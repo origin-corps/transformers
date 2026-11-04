@@ -1,0 +1,69 @@
+# Good first issues
+
+This board contains scoped starter tasks for contributors. The codebase is a substantial C++ project, so please read the relevant source and test before changing behavior.
+
+## How to claim a task
+
+1. Open the linked GitHub issue.
+2. Comment `taking GF-XX` and wait for a maintainer to acknowledge the claim.
+3. Work on one task at a time and open a focused pull request.
+4. If the issue is stale or already being worked on, ask before starting.
+
+A task is not assigned until a maintainer confirms it. Please do not open duplicate pull requests for the same task.
+
+## Starter tasks
+
+### GF-01 — Expand block-codec boundary tests
+
+**Area:** `tests/test_block_codec.cpp` and the relevant codec implementation.
+
+The existing test exercises Q24 encode/decode and Q3, Q6 and Q12 GEMM paths. Add focused regression cases for boundary-sized inputs and invalid or truncated input buffers where the API exposes a defined failure contract.
+
+**Acceptance criteria**
+- Keep test data deterministic.
+- Cover at least one boundary case for an existing codec.
+- Assert numeric/error behavior or the documented failure mode, not merely that the code does not crash.
+- Do not change codec semantics just to make a new test pass.
+
+### GF-02 — Improve autograd regression coverage
+
+**Area:** `tests/test_autograd.cpp`.
+
+Use the existing finite-difference checking approach to add a missing gradient regression case. First inspect the current test file and select an operation or edge case that is not already covered.
+
+**Acceptance criteria**
+- Compare analytic gradients with numeric gradients.
+- Use deterministic inputs and tolerances justified by the operation.
+- Verify gradients are finite.
+- Avoid duplicating an existing test.
+
+### GF-03 — Make backend test evidence easier to interpret
+
+**Area:** `tests/test_backends_realonly.cpp`.
+
+Improve one narrowly scoped diagnostic or regression assertion in the real-backend proof test. Keep unavailable hardware paths honest: a skip or unavailable device must never be reported as a successful compute proof.
+
+**Acceptance criteria**
+- The test remains deterministic on machines without optional accelerator hardware.
+- The output distinguishes pass, fail and skip.
+- Include the exact backend and failure condition in diagnostics.
+
+### GF-04 — Add a small, reproducible quantization benchmark note
+
+**Area:** `bench/` and project documentation.
+
+Document how to run one existing benchmark and report enough environment details for another contributor to reproduce it.
+
+**Acceptance criteria**
+- Point to an existing benchmark rather than inventing a new performance claim.
+- Record compiler, build mode, processor, command and input shape.
+- Clearly label measurements as machine-specific.
+
+## Working rules
+
+- Keep changes small and test-backed.
+- Follow [CONTRIBUTING.md](../CONTRIBUTING.md).
+- Follow the existing C++ style in nearby files.
+- Ask in the issue before broad refactors or public API changes.
+
+If you have an idea for a different starter task, open an issue with a proposed scope and test plan.
