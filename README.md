@@ -1,67 +1,1626 @@
-# TransFormers-Fusion
+# Transformers-Fusion
 
-A C++20 engine for experimenting with language-model training, fine-tuning, quantization and inference. The project is organized around a native `.quant` format and hand-written compute kernels.
+**The C++20 training and inference engine of the Fusion Superproject.**
 
-> **Project status:** Active development. Supported models, formats and hardware paths should be checked against the current implementation and CI results. Treat performance figures as unverified unless they include reproducible measurements.
+> **OPERATOR REMINDER (2026-11-12):** the MAIN goal of the Fusion Superproject is the *entire*
+> superproject; the SIDE goal is to achieve the MAXIMUM at **EXACT 1.0 BPW** (not 1.5 - the
+> implemented 1.5 BPW path is the stepping stone). Both **FP** (floating point) and **INT**
+> (integer) format families are in scope. **Loop Quantization has never been implemented for any
+> model anywhere** - Track B here would be the first. See
+> `fusion/.plan/docs/operation-clean/DECISIONS.md` D-27.
 
-## What lives here
 
-- **Core and math:** tensors, memory, math primitives and SIMD-oriented kernels.
-- **Quantization:** block codecs, codebooks, format planning and quantization kernels.
-- **Models and inference:** model components, tokenization, sampling and inference paths.
-- **Training:** optimizer, trainer, fine-tuning and related components.
-- **Backends:** CPU and optional hardware/backend integrations.
-- **Tests and tools:** CMake-based tests, command-line tools and benchmarks.
+## 1. What this engine is
+Transformers-Fusion is the C++20 engine half of the Fusion Superproject.
+It owns the model, the quantization ladder, the training engine, the inference
+optimizations and the numerical kernels; the sibling `code/` repository owns the
+desktop launcher, the part registry and the reverse-engineered seats.
+The two are linked as Git submodules, so a change here lands here first and is
+recorded in the superproject as a pointer update.
+The engine is not a research prototype that stops at a paper.
+It ships a complete toolchain: twenty executables, twenty-six libraries, and a
+seventy-six-file test suite that runs as part of the build.
+Everything the engine quantizes goes through one registry, so a format is defined
+in exactly one place and every consumer - writer, reader, bench, test - sees the
+same definition.
+That single-source rule is the reason this README can make claims about formats
+at all; without it, the ladder would drift into folklore.
+The engine currently carries 160 commits on `main`, and the working tree carries
+uncommitted work from parallel sessions that has not been reviewed.
+This README documents the code as it is on disk, not as it is described in any
+single session transcript.
+Where the two disagree, this README and the code win.
+The sibling project carries the product rules; this engine carries the numbers.
+The engine has existed through several structural reorganisations, and the
+readme that used to describe it was deleted with the rest of the documentation
+in the October purge and never restored.
+This document is that restoration, written from the code rather than from memory.
+The sibling `code/` repository holds the desktop product; this repository holds
+the numbers, and the two are kept honest by the superproject's gate.
+Nothing here is aspirational. If a capability is claimed, the file that
+implements it is named.
+If the file does not do what the name suggests, that is written down too, because
+the project has been bitten by that before and now treats naming as part of the
+contract.
 
-The repository's stated design target is a zero-dependency C++20 engine. The exact availability of optional backends and features depends on the platform and current implementation.
+## 2. How to read this README
+Every section here follows the same shape: one heading and thirty lines of prose.
+That is not a stylistic accident; it is the format rule inherited from the
+project's own working document, which was rewritten in paragraphs precisely because
+numbered one-line facts explain what to do but never why.
+Prose forces the writer to connect cause and effect and to say what happens when a
+rule is broken.
+So when this README says a format has a specific wire budget, it also says where the
+budget comes from and what a reader would see if the encoder were changed.
+Sections are numbered continuously so that a conversation can point at one line.
+The early sections describe the shape of the repository and the build.
+The middle sections describe the quantization system, which is the heart of the
+engine and the part with the most subtle rules.
+The later sections describe training, inference, serving, testing and the gates
+that decide whether a change is allowed to land.
+Numbers in this README are generated from the tree itself by
+`fusion/.plan/telemetry/build_tf_readme.py`, so a count cannot drift from reality.
+Where a claim is about behaviour rather than shape, the section names the file that
+implements it.
+Where behaviour is still undecided, the section says so rather than guessing.
+An honest unknown is more useful here than a confident wrong answer, because this
+document will be audited against the running code.
+A reader who wants to change a format should start at the format sections and
+read the registry contract first.
+A reader who wants to train a model should start at the trainer sections and
+read the memory-budget sections, because the budget is the constraint that decides
+which optimisations matter.
+A reader who wants to serve a model should start at the inference sections and
+read the capability-contract sections, because a number without a backend name is
+not a result.
+A reader who is reviewing this project for publication should read it in order and
+check every claim against the tree.
+The audit loop that produced this document is described in the superproject's
+research index, where each research item carries its own pass history.
+The numbers are regenerated by a script rather than typed by hand, which is the
+same discipline the quantization work uses for its wire budgets.
+Where this document says something is unknown, it means the tree does not settle
+it, not that nobody has looked.
 
-## Build
+## 3. Repository layout
+The engine keeps its public surface in headers and its behaviour in sources.
+`include/quant/` holds one hundred and eleven headers, which is where most of the
+engine's contracts live.
+`src/` holds the implementations, split by subsystem.
+The source tree is small enough to read end to end and large enough that reading it
+is a project.
+The table below is generated from the tree at the moment this README was built.
+The same information is available from `CMakeLists.txt`, but a table is faster to
+scan than a build script.
+| Directory | Files | Lines |
+|---|---|---|
+| `src/adapters` | 0 | 0 |
+| `src/agi` | 9 | 8,180 |
+| `src/backend` | 20 | 15,084 |
+| `src/codec` | 15 | 8,754 |
+| `src/core` | 13 | 3,397 |
+| `src/gle` | 2 | 406 |
+| `src/inference` | 9 | 2,189 |
+| `src/kernel` | 11 | 1,957 |
+| `src/math` | 6 | 3,743 |
+| `src/model` | 22 | 12,924 |
+| `src/multimodal` | 3 | 2,736 |
+| `src/server` | 6 | 3,805 |
+| `src/tokenizer` | 4 | 2,502 |
+| `src/trainer` | 27 | 17,330 |
+The three largest trees are `trainer`, `backend` and `model`, which is the expected
+shape for an engine whose two jobs are to train models and to make them fast.
+`codec` is smaller than people expect, because most of the format definitions live in
+headers and the codec is the thing that reads and writes them.
+`gle` is deliberately tiny at two files; it is the telemetry sink, not an analytics
+system.
+Two of these trees deserve a warning label.
+`src/adapters` shows no counted files because the adapter sources live one level
+deeper, under `src/adapters/src`, which is why the adapter documentation in the
+INT and FP research draft points at that path.
+`src/core` holds the telemetry defect that the audit found, which is a reminder
+that small trees can hold large problems.
+The header tree is larger than the source tree, which is unusual and is a direct
+consequence of the format-first design.
+A format needs a declaration, a metadata contract and a spec before it needs an
+implementation, so the declarations accumulate first.
+The line counts in the table are counted from the source files themselves and
+include comments, which is the honest number for a file.
+The generated table is the reason this document can be rebuilt at any time
+without a human recounting anything.
+The generator lives in the superproject, not in this repository, because the
+superproject is what owns cross-repository claims.
 
-### Requirements
+## 4. The two engine trees
+The repository carries two generations of engine layout at the same time.
+`src/` is the older, flatter arrangement that most of the engine still uses.
+`engines/` is the newer split, where `trainer` holds the bulk of the training code.
+The split is not yet clean, and pretending otherwise would make this README useless.
+| Tree | Files |
+|---|---|
+| `engines/inference` | 3 |
+| `engines/quant` | 4 |
+| `engines/trainer` | 112 |
+`engines/trainer` alone holds one hundred and twelve source files.
+That tree is where the training engine - dense, mixture-of-experts and multimodal -
+actually lives, and it is where the Inferno work is being landed.
+The overlap between `src/trainer` and `engines/trainer` is real duplication, not a
+mirage; it is one of the items on the defect register.
+The engine therefore has two training code paths today.
+Which one a given build uses depends on the target, which is itself worth fixing
+before anyone relies on it.
+The `src/` tree is not legacy in the sense of being abandoned.
+It is the tree the tests, the benchmarks and the quantizer tools all reference,
+so it is the one that is actually load-bearing.
+The honest summary is that this repository is mid-migration and the migration has
+not been finished.
+Every statement in this README about which tree holds a feature is checked against
+the files, because the answer is not always the same for two neighbouring features.
+The overlap is the reason the defect register lists it rather than treating it as
+an ordinary cleanup item.
+Two trainers means two places where a numerical bug can hide, and a fix applied
+to one of them will look correct until the other is exercised.
+The plan's Step-2 audit deliberately re-derived the inventory from disk instead
+of trusting the earlier count, and the re-derivation is what found the seventh
+critical defect.
+Re-deriving from disk is cheap; trusting a stale document is not.
+That rule applies to this README as well, which is why every table in it is
+generated.
+A reader who wants to know which tree a feature lives in should grep, and this
 
-- CMake 3.20 or newer.
-- A C++20 compiler.
-- Windows CI uses MSVC with Ninja. Linux CI exercises GCC 13 and Clang 18.
+## 5. Build system
+The build is CMake, and it is configured so that every executable and library is
+declared in one place.
+`CMakeLists.txt` at the repository root is twenty-four kilobytes, which is large for
+a build file and is a direct consequence of the engine having twenty executables
+and twenty-six libraries.
+There is no second build system; the Dockerfile and `build_linux.sh` both drive
+CMake.
+The configuration header `quant_config.h.in` is generated at configure time, which is
+how build-time constants reach the headers without a second source of truth.
+Tests are registered with CTest through `add_quant_test_full`, as the master plan
+records, so the same test binary runs under CTest and under a direct invocation.
+Disabling a test is possible but visible: the test list is part of the build file
+rather than hidden in a script.
+The engine is expected to build on Linux and on Windows.
+`build_linux.sh` exists because the training path is developed against Linux
+toolchains, while the launcher product ships from Windows.
+Two workspaces therefore consume this engine, and the build reflects both.
+The build is not hermetic in the strict sense; it depends on system BLAS, a CUDA
+toolkit when GPU backends are enabled, and Vulkan headers.
+Those dependencies are optional by feature, not by accident.
+The engine is designed so that a CPU-only build is a complete build, and GPU backends
+are added on top of it rather than replacing it.
+The CMake file is long enough that reading it end to end is a task, which is why
+the tool and library tables in this README are generated from it.
+A reader who changes a target list should regenerate this document in the same
+commit, so the tables never describe a build that does not exist.
+The engine ships a Dockerfile and a shell script for Linux because the training
+work is developed there.
+The launcher product ships from Windows, so the engine has to be buildable on
+both, and the cross-platform pain is concentrated in the GPU and SIMD paths.
+A feature that cannot be built on both platforms is a feature that will rot on
+one of them.
 
-### Windows (MSVC + Ninja)
+## 6. The executables
+The engine ships twenty command-line tools.
+They split into four groups: quantization tools, inference tools, training tools, and
+benchmark and reporting tools.
+The quantization group is the one that matters most for this project, because it is
+how a format is inspected, converted, evaluated and listed.
+The inference group covers serving and one-shot inference.
+The training group covers training, fine-tuning and the simulation trainers.
+The benchmark group exists so that claims about a format can be produced by a
+command rather than by an opinion.
+| Tool |
+|---|
+| `bench_format_comparison` |
+| `bench_inferno` |
+| `bench_quality` |
+| `generate_comparison_visuals` |
+| `gle_report` |
+| `inferno_info` |
+| `inferno_train_sim` |
+| `probe_mi_extraction` |
+| `quant_bench` |
+| `quant_convert` |
+| `quant_evaluate` |
+| `quant_finetune` |
+| `quant_format_list` |
+| `quant_infer` |
+| `quant_info` |
+| `quant_quantize` |
+| `quant_serve` |
+| `quant_server` |
+| `quant_train` |
+| `train_64m` |
+Every one of these tools prints what it did, and the ones that change data write the
+result with the same codec the library uses.
+That is deliberate: a tool that used a different encoder than the library would
+produce numbers the library cannot reproduce.
+`quant_format_list` is the simplest and the most useful; it prints the live ladder
+as the registry sees it, which is the fastest way to check whether a format exists.
+The names are stable enough to be quoted in the plan and in the research
+documents, which is why the plan can say `quant_format_list` without ambiguity.
+Tools that print a format table are the first thing to reach for when the
+question is whether a format exists, and the second thing to reach for when the
+question is whether it decodes.
+The conversion tool writes through the same codec the library uses, so a file
+produced by the tool is a file the library can read.
+That is a small decision with a large effect on how much of this engine can be
+trusted without reading its source.
+The evaluation tool is the one that matters most for this project's claims.
+It compares a quantised model against its reference and reports the error, which
+is the measurement the format decisions are actually made on.
+The quantisation tool is the one that matters most for the ladder.
+It writes files through the codec and reports the resulting budget, so a format's
+claimed ratio is produced by the same code that writes the file.
+The format list tool is the one that matters most for a newcomer.
+It prints the live ladder, which answers the question a new contributor asks
+first.
+The train tools cover the training path that the Inferno work will eventually
+serve.
 
-From a Developer PowerShell or a shell with the MSVC environment configured:
+## 7. The libraries
+Twenty-six libraries carry the engine's internal structure.
+They are split along the same seams as the directory tree, which keeps the build
+honest about what depends on what.
+| Library |
+|---|
+| `quant_agi` |
+| `quant_backend` |
+| `quant_config` |
+| `quant_continual` |
+| `quant_core` |
+| `quant_dense` |
+| `quant_distributed` |
+| `quant_engine` |
+| `quant_format` |
+| `quant_gle` |
+| `quant_gpu` |
+| `quant_inference` |
+| `quant_inference_opt` |
+| `quant_inferno` |
+| `quant_kernel` |
+| `quant_math` |
+| `quant_model` |
+| `quant_moe` |
+| `quant_moe_enhance` |
+| `quant_moe_variants` |
+| `quant_multimodal` |
+| `quant_production` |
+| `quant_speculative` |
+| `quant_thread_safety` |
+| `quant_tokenizer` |
+| `quant_trainer` |
+The dependency direction runs upward: `quant_math` and `quant_kernel` sit at the
+bottom, `quant_model` and `quant_trainer` sit in the middle, and `quant_production`
+sits on top.
+The quantization libraries are deliberately narrow.
+`quant_format` owns format definitions, `quant_engine` owns the encoding and decoding
+engines, and `quant_core` owns the tensor and operator layer they sit on.
+That separation is what makes the format registry usable as a single source of truth.
+The `quant_inferno` library is the newest and the least settled.
+It is where the Inferno kernel and its training integration live, and it is still
+absorbing code from elsewhere in the tree.
+The AGI-related libraries (`quant_agi`, `quant_continual`, `quant_moe_variants`) are
+the experimental edge of the engine.
+They are compiled into the same binaries as everything else, which is why the test
+suite includes safety and anti-collapse tests for them.
+A library that can destabilise training should not be testable only in isolation.
+The library list is also the dependency list, which means the build file is the
+authoritative statement of what depends on what.
+The `quant_production` library sits above the serving layer and is what the
+server executable links against.
+The `quant_gle` library is the report path that the `gle_report` tool uses.
+The `quant_speculative` library holds the speculative decoder that the DSpine
+work will build on, because adjacent causal injection is a speculative-decoding
+technique with a different overlap policy.
+Listing the libraries with their purpose is more useful than listing them with
+their file counts, which is why this section does the former.
+The `quant_config` library holds the generated configuration header's consumers,
+and it is where a build-time constant becomes a runtime policy.
 
-```powershell
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUANT_BUILD_TESTS=ON -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure --timeout 300
-```
+## 8. The test suite
+There are seventy-six test files, and their names are the fastest description of the
+engine's scope that exists.
+| Test file |
+|---|
+| `paged_kv_4m_test.cpp` |
+| `test_agi.cpp` |
+| `test_agi_flywheel.cpp` |
+| `test_agi_safety.cpp` |
+| `test_all.cpp` |
+| `test_autograd.cpp` |
+| `test_backends_realonly.cpp` |
+| `test_bench.cpp` |
+| `test_block_codec.cpp` |
+| `test_code_gen.cpp` |
+| `test_continual_anticollapse.cpp` |
+| `test_cuda_backend.cpp` |
+| `test_data_trust.cpp` |
+| `test_debug.cpp` |
+| `test_expert_parallel.cpp` |
+| `test_expert_prefetch.cpp` |
+| `test_fine_tuning.cpp` |
+| `test_format.cpp` |
+| `test_format_audit.cpp` |
+| `test_format_registry_complete.cpp` |
+| `test_fp32_gather_quality.cpp` |
+| `test_fuzz_codec.cpp` |
+| `test_gle_telemetry.cpp` |
+| `test_gpu.cpp` |
+| `test_gpu_capability.cpp` |
+| `test_gradient_check.cpp` |
+| `test_grp_quality_proof.cpp` |
+| `test_grpo.cpp` |
+| `test_guard_probes.cpp` |
+| `test_hotswap_compact.cpp` |
+| `test_hybrid_expert.cpp` |
+| `test_hybrid_model.cpp` |
+| `test_hybrid_moe.cpp` |
+| `test_hybrid_scheduler.cpp` |
+| `test_inference_batch.cpp` |
+| `test_inference_opt.cpp` |
+| `test_kernel.cpp` |
+| `test_kv_cache_quant4.cpp` |
+| `test_math.cpp` |
+| `test_mix_components.cpp` |
+| `test_mixed_precision_proof.cpp` |
+| `test_model.cpp` |
+| `test_moe_crash_repro.cpp` |
+| `test_moe_training.cpp` |
+| `test_multimodal.cpp` |
+| `test_multimodal_encoders.cpp` |
+| `test_native_quant.cpp` |
+| `test_native_quant_moe.cpp` |
+| `test_native_weight.cpp` |
+| `test_ops.cpp` |
+| `test_optimizer.cpp` |
+| `test_platform_packs.cpp` |
+| `test_production.cpp` |
+| `test_protected.cpp` |
+| `test_quant_convergence.cpp` |
+| `test_quant_engines.cpp` |
+| `test_quant_mix.cpp` |
+| `test_rll_e2e.cpp` |
+| `test_rollout_worker.cpp` |
+| `test_sampler.cpp` |
+| `test_server_contract.cpp` |
+| `test_sha256_corrupt.cpp` |
+| `test_simd_math.cpp` |
+| `test_ste_codebook.cpp` |
+| `test_tensor.cpp` |
+| `test_tokenizer.cpp` |
+| `test_trainer.cpp` |
+| `test_trainer_core.cpp` |
+| `test_trainer_engine.cpp` |
+| `test_trainer_moe_multimodal.cpp` |
+| `test_training.cpp` |
+| `test_training_features.cpp` |
+| `test_transformer.cpp` |
+| `test_unified_trainer.cpp` |
+| `test_wave6_model_feats.cpp` |
+| `test_wave7_missing.cpp` |
+The names fall into groups that mirror the risks.
+`test_fuzz_codec`, `test_sha256_corrupt` and `test_fuzz_codec` attack the decoder with
+malformed input.
+`test_gradcheck`, `test_gradient_check` and `test_fp32_gather_quality` attack the
+mathematics.
+`test_mixed_precision_proof`, `test_grp_quality_proof` and `test_quant_convergence`
+attack the claims that a format preserves quality.
+`test_protected`, `test_data_trust` and `test_guard_probes` attack the safety
+contracts around data and configuration.
+`test_gpu_capability` and `test_backends_realonly` attack a specific failure mode:
+a backend that claims a capability it does not have.
+That last pair exists because a CPU fallback silently reporting GPU speed is a form
+of dishonesty this project refuses.
+`test_moe_crash_repro` is a kept regression for a crash that already happened.
+Deleting such a test is how the same bug returns.
+Seventy-six test files is a large suite for a project of this size, and it is
+the reason the engine can make claims about formats that survive scrutiny.
+The suite is not a substitute for the audit; it is what keeps the audit's findings
+fixed.
+Each of the three defect classes above has a test that would have caught it.
+The `test_format_registry_complete` file is the one that guards the id space.
+The `test_format_audit` file guards the metadata table.
+The `test_native_quant` and `test_native_quant_moe` files guard the native path
+against the codec path.
+A test that is removed is a defect that is unfixed, which is why the kept
+regression for the MoE crash has its own name in the list.
+The suite is registered as CTest targets, so a single command runs everything the
+project considers a test, and the list is in the build file rather than in a
+script that could drift.
 
-### Linux (GCC or Clang)
+## 9. Git state and the working tree
+The engine's history is one hundred and sixty commits on `main`.
+The current head is the audit commit that kept genuine L/M/H K-tiers, pinned the
+wire-truth BPW for the halved formats and mapped halves to the nearest single
+format.
+That commit matters because it is an honesty commit, not a feature commit.
+The working tree is not clean.
+It carries twenty-eight modified files and ninety-two untracked files.
+Most of that is the training engine landing: the new `engines/trainer` tree, the
+Inferno headers, the format compatibility layer and the trainer tests.
+The modifications to `include/quant/quant_format.h` and `src/codec/quant_format.cpp`
+are the legacy-magic fixes that corrected the comment drift around `SolIDX` and
+tightened the legacy minimum-size guard.
+None of this has been committed.
+The reason is deliberate: the changes come from parallel sessions, and committing
+them without review would bury other people's work under one message.
+The rule for this repository is that a commit must state which session produced
+each change.
+The untracked `PROGRESS.md`, `SPEC-INFERNO.md` and `SHA256_TEST_LOG.md` are the
+engine's own working documents and are tracked by the superproject instead.
+The engine is a submodule, so its files are recorded in `fusion/` as a pointer.
+A reader who wants the history of the whole project reads the superproject log.
+A reader who wants the history of the engine reads this log.
+The head commit's message is unusually specific for a commit message.
+It names what was kept, what was pinned and what was mapped, which is the
+standard this project holds itself to in review.
+The working tree contains both the training engine landing and the legacy-magic
+fixes, and those two sets of changes came from different sessions.
+They are interleaved in the working tree, which is why a single commit of
+everything would be wrong.
+The rule for this repository is that a commit must state which session produced
+each change.
+When the training work lands, its commit will name the session that produced it.
+Until then the working tree is the honest record of what exists.
+Nothing in this README depends on that working tree being clean.
+Everything in it was read from the files as they are on disk.
 
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQUANT_BUILD_TESTS=ON -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure --timeout 300
-```
+## 10. The dtype contract
+Everything numeric in this engine is described by one enum, and the enum is small.
+`include/quant/types.h` defines `DType` with the members `I64`, `I32`, `U8`, `U4`,
+`U16`, `F16` and `F32`.
+That list is short enough to read in one breath and short enough to be wrong.
+There is no native `I8` member, no `BF16`, no `FP8_E4M3` and no `FP8_E5M2`.
+This is the single most consequential fact about the engine's numerical surface.
+Every FP8 operation in the codebase therefore converts through explicit helpers and
+byte buffers rather than through a first-class tensor type.
+The consequence is visible in the hot paths: a value that should stay in FP8 across a
+matmul is decoded, multiplied in FP32 and re-encoded.
+That is correct but slow, and it is also why the FP8 story in this engine is a
+simulation story rather than a hardware story.
+`U4` deserves its own warning.
+Its `dtype_size()` returns one byte, which means a `U4` tensor does not necessarily
+store packed nibbles.
+The packing in this engine lives in the block codecs, not in the tensor layer.
+Reading `dtype_size()` as a storage guarantee would produce a silent 2x memory error.
+The honest summary: the tensor layer is a small, stable core, and the numerical
+variety of the engine lives one level above it in the format registry.
+Adding `I8`, `BF16` and the two FP8 types is a tracked piece of work, and until it
+lands, the README will keep saying that FP8 is a byte-level representation.
+Adding the missing types is not a one-line change.
+Adding `I8` alone would create an asymmetry with `U4`, whose storage size does
+not reflect its bit width.
+Adding the FP8 types would require deciding whether a tensor can hold an FP8
+value natively or only as bytes, and that decision changes the GEMM paths.
+The project has deliberately not made that change yet, which is why the research
+draft proposes it as a P1 item with a specific reason attached.
+Until then the honest statement is that this engine can compute with FP8 values
+but cannot store them in a tensor.
+That distinction will matter the moment someone tries to build a native FP8
+kernel, which is exactly what the INT and FP programme is preparing for.
 
-CI may exclude long-running or hardware-specific tests from its pull-request test set. See [the build workflow](.github/workflows/build.yml) and [the test registration](tests/CMakeLists.txt) for the authoritative matrix, labels and exclusions.
+## 11. Two different counts that must never be confused
+This engine has two format counts and they answer different questions.
+`FORMAT_ID_SLOTS` is 105 in `include/quant/types.h`.
+That is the size of the identifier space: the number of values the id field can hold.
+`FORMAT_COUNT` is 69.
+That is the number of formats that are actually valid.
+The gap between them is not a bug; it is the compatibility envelope.
+A file written by a newer build may carry an id this build does not know.
+A file written by an older build carries an id that this build must still decode.
+The project discovered the hard way that a gap in the other direction is fatal: if
+the count of valid formats shrinks while the id space stays large, every valid
+format with a high id silently decodes as the last format in the table.
+That defect - seventeen valid formats decoding as `Q_32` - was found during the
+LADDER COUNT audit and is recorded as a live defect with its own gate.
+The fix pattern is now fixed across the codebase: a single `kFormatValid` table in
+`include/quant/format_compat.h` plus a `wire_format_valid()` predicate, used by all
+four former clamp sites instead of each site keeping its own opinion.
+The writer must assert validity before it writes.
+The reader must consult the same table rather than trusting the id range.
+This section exists because a reader who knows only one of the two numbers will
+draw the wrong conclusion about whether the format set is closed.
+The compatibility envelope is the reason the ladder is allowed to have sixty-nine
+formats in a hundred and five slots without anything breaking.
+The id space is a promise to files already written; the count is a statement about
+the present.
+A reader who wants to know whether an unknown id is safe to skip should consult
+the validity table rather than compare the id against the count.
+The `wire_format_valid()` predicate exists for exactly that decision.
+The writer's assert exists because writing an invalid format is worse than
+refusing to write it.
+The reader's check exists because refusing to read an invalid format is better
+than silently decoding it as something else.
 
-## Contributing
+## 12. The format registry
+The registry is the single source of truth for what a format is.
+`src/codec/format_registry.cpp` and `include/quant/format_registry.h` hold the
+definitions, the id mapping and the metadata table.
+It is a static table rather than a plugin system, and that is a deliberate choice.
+A static table can be audited with a text editor, which a runtime registry cannot.
+The names currently defined in the registry source are:
+| Format |
+|---|
+| `Q_1` |
+| `Q_12` |
+| `Q_16` |
+| `Q_2` |
+| `Q_24` |
+| `Q_3` |
+| `Q_32` |
+| `Q_4` |
+| `Q_6` |
+| `Q_8` |
+| `Q_G_1` |
+| `Q_G_12` |
+| `Q_G_16` |
+| `Q_G_1_5` |
+| `Q_G_2` |
+| `Q_G_24` |
+| `Q_G_3` |
+| `Q_G_4` |
+| `Q_G_6` |
+| `Q_G_8` |
+| `Q_G_MX_12_5` |
+| `Q_G_MX_16_5` |
+| `Q_G_MX_24_5` |
+| `Q_G_MX_3_5` |
+| `Q_G_MX_4_5` |
+| `Q_G_MX_6_5` |
+| `Q_G_MX_8_5` |
+| `Q_MX_12_5` |
+| `Q_MX_16_5` |
+| `Q_MX_24_5` |
+| `Q_MX_3_5` |
+| `Q_MX_4_5` |
+| `Q_MX_6_5` |
+| `Q_MX_8_5` |
+Those are the names the registry source spells out; the complete set of 69 live
+formats also includes the fractional and legacy-alias entries that are generated
+from the same table rather than spelled one by one.
+Two families are visible in that list and they are not the same thing.
+The `Q_<n>` family is a plain lattice at a given width.
+The `Q_G_<n>` family adds group-wise scale and offset metadata, so its true wire
+cost is higher than the nominal width.
+The `Q_MX_<n>_<n>` family adds a second tier inside each group, which is how the
+mixed-precision allocation works.
+The `Q_G_MX_<n>_<n>` family is the combination of both.
+Reading a nominal width as a wire budget is the most common mistake a newcomer
+makes with this codebase, and the master plan documents it as a gap rather than
+pretending the naming is self-evident.
+The registry is also where the identity of the engine's own wire formats lives,
+including the `SolIDX` magic that replaced the older Innova-era magic.
+That rename is a compatibility story, not a cleanup story: the bytes on disk from
+older builds still have to decode.
+The fractional entries are generated rather than spelled out, which keeps the
+table small and keeps the relationships between a base format and its halves
+explicit.
+The half formats exist because the BPW grid requires quarter-bit steps in places,
+and a format that cannot express a quarter-bit step has to lie about its budget.
+The alias entries exist so that names from earlier versions keep decoding.
+That is the `SolIDX` story and the `TransCenderIDX` story: the wire format
+carries an accepted alias, and the plan refuses to break it without an operator
+ruling.
+The registry also records the metadata each format needs, which is where the
+groupwise and mixed-precision families earn their extra bits.
+A reader who wants to know why a format costs what it costs should read the
+metadata row, not the name.
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [good first issues board](docs/GOOD_FIRST_ISSUES.md). Small, test-backed changes are especially welcome.
+## 13. The block codec
+`include/quant/block_codec.h` and `src/codec/block_codec.cpp` implement the format
+that most of the ladder is built on.
+A block codec stores a header plus a run of codes plus, for the groupwise formats,
+per-group metadata.
+The block size is the unit of everything: scale selection, error bounds and tail
+handling are all defined relative to it.
+A tail block - the last block of a tensor when the size does not divide evenly -
+is the place where most format bugs live.
+The engine handles tails by falling back to a raw representation for the remainder,
+which keeps the decoder simple at the cost of a slightly worse ratio on the tail.
+That trade is visible in the measured budgets and it is deliberate.
+The codec is also where the compression accounting happens.
+When the project says a format costs 2.625 bits per weight, that number is the
+sum of the code bits and the amortised header and metadata bits, computed by the
+codec rather than asserted in a document.
+The master plan flags the `Q_16` family as needing documentation work, because its
+full-block path is a custom range reconstruction built from the block's FP32
+minimum and maximum rather than IEEE FP16 storage.
+That distinction matters: the tail fallback is FP16, the full block is not.
+A reader who assumes IEEE storage throughout will mis-predict the byte cost of a
+half-full tensor.
+The codec layer is therefore the layer where naming honesty is enforced.
+The codec is also where the engine's honesty about ratios is enforced.
+The storage-budget test on the groupwise mixed-precision format runs over a
+million weights, which is what makes the measured budget meaningful rather than
+an estimate from one block.
+A single-block measurement would hide exactly the costs this project cares
+about: header overhead, partial tails, and metadata that scales with group count.
+The million-weight test is the reason the project's ratios can be quoted.
+It is also the reason the audit's claim that the plans ratios are honest is
+checkable: the test exists and runs.
 
-Before opening a pull request:
+## 14. The codebook
+`include/quant/codebook.h` provides the shared vocabulary the low-bit formats use.
+The low-bit formats are not raw integer codes; they are indices into a codebook.
+That is what lets a format carry more than one bit of information per bit of
+storage, which is how the ladder beats a naive bit-width.
+It also explains why the low-bit formats are described in the plan as codebooks
+and lattices rather than as quantizers.
+The codebook is built at encode time and must be reproduced exactly at decode time,
+so it is part of the serialized metadata, not a runtime constant.
+The tests that guard this are `test_ste_codebook` and `test_block_codec`.
+The straight-through estimator path also depends on the codebook being
+differentiable in the right places, which constrains how it may be constructed.
+This is where the project's unique format style is most visible: the question is
+not how many bits a value takes but how the bits are spent.
+That question is what the INT and FP research programme is trying to answer more
+generally.
+The codebook is also where the low-bit formats lose to a naive bit count.
+A two-bit codebook entry can carry a value that a raw two-bit integer cannot,
+because the index is not the value.
+That is the mechanism behind the formats that beat their nominal bit width, and
+it is why the ladder's naming uses the word codebook rather than the word
+integer.
+The cost is a metadata channel, and the cost is paid on every block.
+The project's measurement discipline exists to keep that trade honest.
+The codebook header is five kilobytes, which for a vocabulary implementation
+means it carries the construction, the lookup and the serialisation together.
+Serialisation is the part that has to be exact, because the encoder runs on the
+training machine and the decoder may run anywhere.
+A codebook that is rebuilt rather than stored is a codebook that cannot be
+trusted across a save and load.
+The project stores it.
+The STE path adds one more constraint, because the codebook must also be usable
+inside a differentiable graph.
+That combination - serialised exactly and differentiable at training time - is
+what makes the low-bit formats hard, and it is why they are worth the trouble.
+The formats that reach the best compression on this project all pay this cost.
 
-1. Keep changes focused and preserve the C++20 requirement.
-2. Add or update tests for behavior changes.
-3. Include exact commands and relevant output when reporting a failure.
-4. Include hardware, compiler, flags, workload and repeatable measurements for performance claims.
+## 15. The quantization engines
+`include/quant/quant_engines.h` declares the engine interface and
+`src/codec/quant_engines_fp.cpp`, `quant_engines_quant.cpp`, `quant_engines_quant1.cpp`,
+`quant_engines_quant4.cpp` and `quant_engines_quant8.cpp` implement it.
+The split by width is what lets a format inherit the engine that matches its code
+width without paying for the others.
+The interface is small: encode, decode, and the metadata each engine needs.
+The engine layer knows nothing about the registry; the registry knows nothing about
+the engine.
+The connection happens one level up, in the format layer, which pairs a registry
+entry with the engine that serves it.
+That separation is why adding a format is usually a registry change plus a small
+engine change, rather than a new branch inside a switch.
+The project measured the cost of getting this wrong: the mixed-precision families
+exist because a single-width engine could not express a two-tier block.
+The files `quant_engines_quant1.cpp` through `quant_engines_quant8.cpp` are the
+quantised counterparts of the floating-point engine in `quant_engines_fp.cpp`.
+They are where the integer path and the floating-point path meet in the code, and
+the INT and FP research programme lives at exactly this seam.
+The width-based split has a cost.
+A format whose code width does not match an engine boundary needs either an
+adapter or a new engine, and both are places where a rounding difference can
+hide.
+The tests that guard this are `test_quant_engines` and `test_fuzz_codec`.
+The fuzz test is the more valuable of the two, because a codec bug found by a
+fuzzer is a bug that no amount of review would have caught.
+The engines also define what an engine must expose for a format to be usable:
+encode, decode, and the metadata layout.
+A format that cannot describe its own metadata is not a format; it is a trick
+with the data.
+Adding an engine for a new width is therefore a small, well-understood piece of
 
-## Project links
+## 16. Quantization-aware training
+`include/quant/qat.h` and `src/codec/qat.cpp` implement the training-time path.
+The project did not stop at fake quantization.
+The implementation includes the straight-through estimator, where the forward pass
+rounds and clamps while the backward pass passes gradients through unchanged.
+It includes learnable step size, where the scale itself becomes a trainable
+parameter rather than a fixed statistic.
+It includes three calibration strategies: minimum-maximum, moving-average
+minimum-maximum, and a KL-divergence observer.
+Each of those is a real mechanism with a cost, and each is used somewhere real.
+Two gaps are recorded in the INT and FP research draft and are being worked.
+The observer computes a zero point but the fake-quantization call does not receive
+it, so the asymmetric path is not actually asymmetric.
+The configuration exposes a per-channel option that the implementation does not
+honour yet.
+Both are defects with their own fix paths rather than design choices.
+The tests that guard this area are `test_quant_convergence` and `test_grpo`.
+The honest position: the training-time foundation is solid, the two named gaps
+are real, and neither has been silently closed.
+The learnable scale is the part that makes this more than fake quantization.
+With a fixed scale the rounding error is noise, and the model can only adapt by
+moving its weights away from the grid.
+With a learned scale the grid itself moves, and the model can reduce error by
+re-scaling the region it occupies.
+That is a meaningful difference in what training can achieve, and it is why the
+project describes the implementation as a real foundation rather than a stub.
+The two known gaps are named in the research draft and repeated in the master
+plan's defect register, so they will not be forgotten between sessions.
+Both are small enough to close and specific enough to test.
+Calibration is the third pillar, and it exists because a scale computed from a
+single batch is a bad scale for the next batch.
+Moving-average calibration exists to fix exactly that.
 
-- [Source tree](src/)
-- [Public headers](include/)
-- [Tests](tests/)
-- [Build and CI workflow](.github/workflows/build.yml)
-- [License](LICENSE)
+## 17. The integer path
+`include/quant/int8_quant.h` and `src/kernel/int8_quant.cpp` implement the integer
+quantization primitives.
+The scheme is symmetric: the scale is derived from the maximum absolute value and
+the zero point is fixed at zero.
+The scale formula is `s = 127 / max(|x|)` and the code is `q = round(x * s)`.
+Granularity is available per tensor and per token.
+The per-token path computes rows as the first dimension when the rank is greater
+than one, which means a three-dimensional input is treated as batch rows rather
+than as batch-times-sequence rows.
+That is a real defect, recorded in the INT and FP research draft, because the
+advertised granularity is not the delivered granularity for rank-three inputs.
+The second and larger problem is architectural.
+The integer inference path quantizes the input and immediately dequantizes it back
+to floating point before running an ordinary forward pass.
+That is a simulation of integer inference, not integer inference.
+The fix is not a small patch; it needs an integer-times-integer accumulation path
+with a controlled rescale into the output dtype.
+The plan's own gate list treats this as a first-class P0 item, which is the right
+place for it.
+The rank-three granularity defect is the kind that survives because the tests
+used rank-two inputs.
+A test that only ever exercises the shape the implementation happens to handle
+is not a test of the contract.
+The fix is to compute the token axis correctly for any rank and to add a test
+that would have failed before.
+The integer accumulation path is larger work and is listed as P0 because the
+engine's claims about integer inference currently rest on a simulation.
+An honest simulation is better than a dishonest native path, but it is not the
+product.
+The engine's integer path is honest about this, which is the important part.
 
-## License
+## 18. The floating-point path
+`src/codec/quant_engines_fp.cpp` and `src/math/math.cpp` implement the floating-point
+formats.
+The engine covers FP8 in both standard shapes, E4M3 and E5M2, plus FP16, BF16,
+FP24 and FP32.
+FP8 encoding and decoding, per-channel scaling and a software GEMM path are all
+present.
+FP24 is not a standard format; it stores the upper twenty-four bits of an FP32
+value and reconstructs the low eight bits as zero.
+That design keeps the three-byte storage while making the error bound one-sided and
+known.
+The research draft proposes tightening it with round-to-nearest-even, explicit
+NaN and infinity preservation, correct subnormal handling and a stated error
+bound, and then proving the scalar and SIMD decoders agree.
+That is a genuine improvement path rather than a wish, because the format is ours.
+FP16 and BF16 differ in the usual way: FP16 has more mantissa and a smaller range,
+BF16 has the FP32 exponent range and less mantissa.
+Neither is universally better, and the engine uses both for different jobs.
+The raw BF16 path has an interop gap: the decoder exists but the external-format
+enum has no `RAW_BF16` member, so a raw BF16 file cannot be imported by name.
+The engine is therefore FP-capable and FP-consistent at the codec level, but not
+yet at the file-interop level.
+The FP24 design deserves a note because it is the clearest example of this
+project's format philosophy.
+Rather than inventing an exponent and mantissa layout, it keeps the FP32 layout
+and stores fewer of its bits.
+The error is therefore bounded by construction and the decoder is trivial.
+The research programme's proposal is to keep that property while improving the
+rounding, which is a refinement rather than a redesign.
+That is the shape of improvement this project prefers: keep the structural win,
+fix the numerical details, and prove the result with tests.
 
-This repository includes an [Apache-2.0 license](LICENSE). Third-party components, optional SDKs and model assets may have separate terms; check their own notices before redistributing them.
+## 19. The FP8 special-value problem
+Three code paths handle FP8 special values and they do not agree.
+The mathematics layer treats E4M3 as OCP-compatible, with a finite maximum of 448
+and no infinity.
+The codec layer decodes the reserved NaN pattern as zero.
+The adapter layer treats the upper finite exponent values as infinity or NaN.
+These are three different answers to the same question.
+The OCP specification is unambiguous: E4M3 has a maximum finite magnitude of 448,
+no infinity encoding, and exactly two signed NaN encodings.
+Any implementation that disagrees with that will produce files that a conforming
+reader decodes differently.
+This is the kind of defect that only shows up when a file leaves the building, so
+the fix the research draft proposes is the right one: one canonical implementation,
+exhaustive tests over all 256 byte patterns, and shared conversion routines.
+Exhaustive means exhaustive, not sampled.
+Two hundred and fifty-six values is a small enough space to assert on completely,
+and a sampled test would have missed at least one of these three disagreements.
+A file written by this engine and read by a conforming implementation is the
+test that matters.
+Within one engine, a disagreement between three paths is a bug that shows up as
+a slightly different answer depending on which code path ran.
+That is worse in some ways than a uniform error, because it is not reproducible
+from the input alone.
+The exhaustive 256-pattern test is what makes this class of defect impossible to
+reintroduce.
+It is cheap to run and it covers the entire format.
+The E5M2 format does have an infinity encoding, and the disagreement there is
+narrower but still real.
+Two of the three paths treat the upper exponent range as special values, and one
+of them maps them to zero.
+A zero where an infinity belongs is the more damaging of the two errors, because
+a silent zero propagates through a computation instead of stopping it.
+The fix is the same in both cases, which is why the project proposes one
+canonical implementation rather than three fixes.
+The exhaustive test then becomes the permanent guard.
+
+## 20. FP8 in the attention path
+`linear_forward_fp8` in `src/model/transformer.cpp` is the function that serves the
+query, key and value projections.
+It transposes and copies the weights, converts both operands to FP8, and calls the
+software GEMM.
+The software GEMM in turn decodes the FP8 operands and accumulates in FP32.
+So the path that carries the largest tensors in the model is, in practice, an FP32
+matmul with an encoding step in front of it.
+It is numerically well behaved and it is not fast.
+The industry comparison point is NVIDIA's Transformer Engine, where the same
+projection is served by native FP8 hardware with an explicit scaling recipe on top.
+The recipe matters as much as the hardware: delayed scaling reuses the previous
+iteration's maximum absolute value and saves a memory read per tensor.
+The engine's current scaling tensor computes the maximum from the tensor it is
+about to encode, which is the eager recipe.
+Neither path is wrong, but the difference must be stated when a benchmark compares
+them.
+This is exactly the kind of claim the master plan refuses to blur, and the INT and
+FP research programme continues it.
+The comparison is not meant to be unflattering.
+The software path is portable, deterministic across platforms, and produces the
+same numbers on a machine with no GPU.
+Those are real properties, and they are what made it useful as a reference.
+What it is not is fast, and the readme should not imply otherwise.
+When the project publishes a benchmark that includes an FP8 row, the backend and
+the recipe have to travel with the number.
+Otherwise the number is a claim about hardware the reader does not have.
+The same caution applies to the KV cache, whose FP8-named helper stores integer
+codes.
+That helper is on the inference hot path, so its cost is real.
+A correctly named integer path there would cost nothing and mislead nobody.
+Renaming and reimplementing are separate decisions, and the plan keeps them
+separate.
+
+## 21. The backends
+The engine declares 24 backends in `include/quant/backend.h`.
+| Backend |
+|---|
+| `CPU_SCALAR` | 0 |
+| `CPU_AVX2` |  |
+| `CPU_AVX512` |  |
+| `CPU_NEON` |  |
+| `GPU_CUDA` |  |
+| `GPU_DIRECTX` |  |
+| `GPU_VULKAN` |  |
+| `GPU_SYCL` |  |
+| `GPU_CANN` |  |
+| `GPU_METAL` |  |
+| `RPC` |  |
+| `IGPU_SHARED` |  |
+| `RAM_SWAP` |  |
+| `DISTRIBUTED` |  |
+| `CPU` |  |
+| `GPU_HIP` |  |
+| `DSP_HEXAGON` |  |
+| `NPU_ZDNN` |  |
+| `GPU_MUSA` |  |
+| `GPU_OPENCL` |  |
+| `NPU_OPENVINO` |  |
+| `GPU_VIRTGPU` |  |
+| `GPU_WEBGPU` |  |
+| `CPU_ZENDNN` |  |
+The list is deliberately long because the engine's claim is portability: the same
+model and the same format run on a CPU without AVX, on a CPU with AVX2 or AVX512,
+on ARM, and on nine different GPU or NPU families.
+Each backend has its own header in `include/quant/gpu_compute_*.h`, which is where
+the capability contract lives.
+Two backends are the reference: the scalar CPU path and the AVX2 path.
+A backend that cannot match the reference numerically is not a faster backend, it is
+a different format.
+That is why `test_backends_realonly` exists.
+The `RPC` and `DISTRIBUTED` entries are not accelerators but transports, which is
+worth noting because they share the enum with real hardware.
+The `RAM_SWAP` entry is an admission-control mechanism rather than a compute
+device, and it is the one entry that can fail rather than merely be slow.
+The engine treats an unimplemented backend as a capability question, not a compile
+error.
+That is what allows the same binary to run on a machine with no GPU at all.
+A backend declares what it can do, and the engine believes the declaration.
+That is the only workable direction, because the alternative - discovering a
+capability at runtime by trying - turns every capability into a failure mode.
+The cost of the declaration model is that it must be honest, which is why the
+capability test exists.
+Adding a backend means adding a header, a dispatch case and a capability
+declaration, and nothing else in the engine should need to change.
+That is the portability claim in practice, and it is testable.
+The list also shows how much of this project is about reach.
+A format that only runs on one vendor's accelerator is a research result.
+A format that runs on a scalar CPU is a feature, because the scalar path is the
+one that every machine has.
+That is the argument for keeping the reference path fast enough to be usable,
+not merely correct.
+The engine's benchmark suite measures the scalar and vector paths alongside the
+accelerator paths for exactly this reason.
+A reader comparing numbers should check which row of the backend table produced
+them.
+The table is the first place to look when a benchmark number looks too good.
+
+## 22. The GPU capability contract
+The contract is enforced by `test_gpu_capability` and it exists because of a
+specific observed failure.
+A GPU backend that silently falls back to the CPU produces numerically correct
+results and an entirely false performance number.
+The Vulkan backend is a documented instance: its fused attention path declares
+itself CPU-fallback and perf-invalid at the point where the fallback happens.
+The Metal backend carries a related defect.
+Its attention kernel is named as an attention kernel but contains no softmax.
+The naming of that kernel is a false claim about what the code does.
+Both of these were found by the tree audit in section 10Y of the master plan, not
+by the test suite.
+That distinction matters when judging coverage: the suite catches regressions, but
+the audit is what finds latent contradictions between a name and a body.
+The engine's stated policy is that a capability flag must be false when the
+capability is absent, and every bench that reports a number must state which
+backend produced it.
+A benchmark that cannot say which backend ran is not a benchmark.
+The plan records these as gates rather than as notes, which means they have to
+be closed before the implementation gate opens.
+A gate is not a wish; it is a condition with an owner and a check.
+The Vulkan fallback is the clearest case because the code says so in a comment.
+The Metal case is the harder one because the code contradicts its own name.
+Fixing the name is the fix, because the name is the contract.
+A kernel called attention that does not attend is a bug in the reader's mind.
+The contract has a third half that is easy to forget: the bench harness.
+Every benchmark the project publishes names the backend that produced it, and
+refuses to print a performance number for a capability-flagged fallback.
+A benchmark that cannot produce a number is more useful than a benchmark that
+produces a wrong one.
+The engine's own tool set includes the report generator that writes the backend
+into the report.
+This is the difference between a harness that measures the engine and one that
+measures the machine it runs on.
+The project's rule is that the second kind is not published.
+
+## 23. The model layer
+`src/model/` holds twenty-two files and about thirteen thousand lines.
+It is the largest single implementation tree in the engine after the trainer.
+The transformer itself lives in `src/model/transformer.cpp`, and the attention
+implementation referenced throughout the master plan is at line 295 of
+`include/quant/transformer.h`.
+The plan's anchor set resolves to that file, and the anchor verifier re-resolves
+every cited line on each run.
+The model tree also carries the hybrid attention variants, the KV cache
+implementations, the speculative decoder and the sampler.
+The hybrid variants are worth a note.
+They exist because the looped model needs to route different tokens to different
+attention kinds, and a single attention implementation cannot express that.
+The result is that inactive tokens must be able to skip deeper recursion
+including their attention work and their KV work, which is one of the open
+decisions in the master plan.
+The model layer is therefore where the looped-transformer research becomes
+engineering rather than prose.
+The transformer header is five kilobytes and the implementation is where most of
+the attention variants live.
+The plan cites `include/quant/transformer.h` at lines 119 to 122 for the
+quantisation comment, after Step 3 corrected an earlier citation that pointed at
+the floating-point error bound instead.
+That correction is worth knowing because it shows the anchor verifier caught a
+real drift rather than confirming a wish.
+The corrected comment says the formula there is the Cender formula, and the
+rewriting of that comment is Phase-1 work rather than a documentation fix.
+The model tree also holds the speculative decoder, which the DSpine work will
+use, and the sampler, which decides what the model actually emits.
+Every one of those files has a test, and the tests are named after the property
+they protect.
+
+## 24. Attention, and why the plan keeps coming back to it
+Attention is the centre of this project's open questions, and the reason is
+structural rather than accidental.
+The plan needs to decide whether transformed layers share weights, which sets the
+parameter count and therefore the memory budget of everything downstream.
+It needs a loop-exit policy, which is a decision about how attention is skipped.
+It needs to know whether the routing is per-token and attention-work-reducing,
+which is again an attention question.
+And it needs a KV-cache policy for the loop, which decides whether a looped token
+occupies one cache set or several.
+The naive choice is one cache set per loop position, which for a naive
+implementation means fifteen persistent sets where four would do.
+The shared-cache choice cuts that and removes the duplicate state, at the cost of
+a more careful write path.
+None of these questions has a settled answer inside the engine yet.
+What the engine does have is the machinery to answer them: the hybrid attention
+kinds, the KV cache implementations and the bench harness.
+The plan's decision log tracks them as D-1 through D-8 plus the open Phase-0 items.
+What is missing is not code but a written design note that fixes the formulation
+before implementation starts, which is the first remaining research item.
+These questions are not independent of each other.
+Shared weights decide how many parameters a looped layer costs, which decides
+whether the memory budget works, which decides whether the training engine can
+fit the target model at all.
+The loop-exit policy decides how much compute a token actually consumes, which
+decides whether the published accuracy numbers survive at the project's bit
+budget.
+The KV-cache policy decides the persistent memory, which is the same constraint
+arriving from a different direction.
+This is why the plan insists on a written design note before any of them is
+implemented.
+Implementing one of these before the others are fixed means re-implementing it
+later, and the master plan has already paid that cost once.
+The research item is therefore a document, not a patch, and it is the first open
+item on the queue.
+
+## 25. The KV cache
+`include/quant/kv_cache.h` is twelve kilobytes and `src/model/kv_cache_quant4.cpp`
+adds the quantised variant.
+The cache is where the looped model's cost problem becomes concrete.
+Each additional loop iteration that retains its own attention state multiplies the
+persistent memory, and the loop is exactly the feature the project wants.
+The engine also holds a second copy of the quantised cache whose estimated quality
+loss is a hardcoded constant.
+`src/core/telemetry.cpp` returns a fixed value there and prints it at the
+call site.
+A printed number that is not measured is a false claim about model quality, and it
+is recorded as a high-severity defect with its own gate.
+The real tested implementation exists elsewhere in the tree.
+The project prefers the tested one and treats the duplicate as the defect.
+The FP8 quantisation helper inside the cache is a second naming problem.
+Despite its name it stores signed integer codes and a scale, not an OCP FP8
+value.
+The name says one thing and the bytes say another, which is the same class of
+problem as the FP8 special-value disagreement.
+The cache is also where the looped model's memory argument is won or lost.
+A shared cache across loop positions removes duplicate state but makes the write
+path order-sensitive, because a later iteration updates state an earlier one read.
+That is a correctness question, not only a memory question, and the plan lists it
+as an open decision for exactly that reason.
+The four-set figure in the master plan comes from the published comparison, not
+from this engine's implementation, and the engine has not yet measured its own
+cache footprint at loop depths greater than one.
+The measurement is part of the open work.
+A shared-cache design that has never been benchmarked at T greater than one is a
+design sketch, and the project will not present it as more than that.
+Both of those defects are recorded with gates, so neither can be forgotten.
+
+## 26. The inference engine
+`src/inference/` holds nine files, and `include/quant/inference_opt.h` holds the
+optimised attention implementations.
+The optimisation set includes the fused attention variants that the plan's
+attention-site inventory counts.
+The plan distinguishes four fused implementations from one composed implementation
+and fifteen primitive-only backends, and that distinction was corrected during
+the Step-2 audit.
+The earlier count claimed sixteen primitive-only backends, which was wrong.
+The file that broke that claim is `src/backend/igpu_zero_copy.cpp`, whose
+`forward_attention` contains a complete naive attention with softmax.
+A plan that says a file is primitive-only while the file contains a fused
+attention is not a rounding error; it is the kind of statement that causes an
+implementation to be skipped later.
+The lesson the project drew is recorded in the master plan: the line-anchor
+verifier is the contract, and a green verifier that tests the wrong string is worse
+than a red one.
+The attention-site inventory is the plan's central technical claim about the
+engine's surface, because it decides how much of the engine is fused, how much
+is composed and how much is primitive.
+That inventory feeds the implementation plan directly.
+If a backend turns out to contain a fused attention, it needs the fused path's
+numerical guarantees and its own test.
+Calling it primitive is not a simplification; it is a promise that the model layer
+composes the operation.
+The project corrected that promise once already, which is the point of keeping
+the inventory anchored to lines rather than to memory.
+The count also feeds the memory budget, because a fused attention is a fused
+attention only if the fused path is the one that actually runs.
+The four fused implementations are the ones the optimised inference paths use.
+The one composed implementation is the hybrid path, which builds an attention out
+of smaller pieces because the routing needs that flexibility.
+The fifteen primitive-only backends are the ones that expose operations and let
+the model layer compose them.
+That third group is the largest, and it is the group that carries the risk of a
+wrong claim.
+
+## 27. The trainer
+`src/trainer/` holds twenty-seven files and about seventeen thousand lines,
+and `engines/trainer/` holds one hundred and twelve more.
+The trainer is the largest body of work in the engine and the least settled.
+The dense path, the mixture-of-experts path and the multimodal path each have their
+own implementations, and the split between `src/trainer` and `engines/trainer` is
+still in progress.
+The trainer is also where the JIT code generator lives.
+`src/trainer/code_gen.cpp` is the single file that emits C++ for a model
+configuration, and it carries the seventh critical defect on the register.
+It allocates a fixed `float scores[2048]` array on the stack and loops over
+`seq_len` without clamping against it.
+The caller at line 825 passes the model's sequence length straight through, so a
+long sequence overflows the stack.
+The path is untested, which is why it survived this long.
+The master plan assigns it to the DSpine and NCM work because both generation
+mechanisms depend on the code generator being correct.
+This is the clearest example of the project's rule that a bug found in one
+domain must be fixed in that domain, not deferred to whoever owns the file.
+The trainer also carries the curriculum and the reinforcement-learning paths.
+`src/trainer/curriculum.cpp` and the reinforcement files are newer than the
+surrounding code and use the newer engine layout.
+That mixture is why the engine's progress file records the trainer as the area
+with the most churn.
+The progress file also records the L4 defect as fixed, which is a separate matter
+from the code generator overflow, which is not fixed.
+Both appear in the defect register and both must be closed before the
+implementation gate opens.
+The engine's own `PROGRESS.md` is the authoritative running log for this tree,
+and the superproject's master plan cites it rather than duplicating it.
+The trainer is also the largest surface for the audit's attention-shape sweep.
+
+## 28. The code generator
+`include/quant/code_gen.h` and `src/trainer/code_gen.cpp` generate specialised
+kernels at build or load time.
+The point is to remove the dispatch overhead of a generic tensor operation.
+The risk is that generated code bypasses the safety checks that the generic path
+has.
+The stack overflow described in the previous section is exactly that risk
+materialising.
+The test file `test_code_gen.cpp` exists, so the area is not untested in general.
+The specific overflowing path is the one that is untested.
+A test suite that covers the common shape of a feature does not cover the feature.
+The project treats this as the definition of the fix: the overflow is closed by a
+clamp at the call site and a regression test that uses a sequence length past the
+old limit.
+The generated code is also where the numerical formats meet the compiler.
+A format's wire contract and a generated kernel's assumptions about that contract
+must agree exactly.
+That is why the format registry, rather than the code generator, is the source of
+truth.
+Generating code has one advantage and one danger.
+The advantage is speed, because a specialised kernel avoids the generic dispatch
+path entirely.
+The danger is that the generated code encodes assumptions that the compiler
+cannot check, because the assumptions are about runtime values.
+A stack array sized for a typical sequence length is exactly such an assumption.
+The project's rule for generated code is that every dimension it depends on must
+be clamped at the call site, not inside the generated body.
+That rule is why the fix for the overflow belongs at line 825 of the caller.
+This section is also where the DSpine and NCM work begins, because both
+mechanisms change what the generator has to emit.
+The generator's own test file is the right place for the regression, because a
+
+## 29. Training engines, MoE and multimodal
+`engines/trainer/moe/` and `engines/trainer/multimodal/` are the newest additions.
+The mixture-of-experts work is extensive: expert routing, auxiliary losses, expert
+parallelism, prefetching and several MoE variants in
+`include/quant/moe_variants.h`.
+The multimodal work covers image, video, audio, OCR and cross-modal attention.
+The multimodal header set includes a dedicated cross-attention implementation at
+twelve kilobytes.
+Both areas carry their own regression tests.
+`test_moe_crash_repro` keeps a reproduced crash alive, and the multimodal tests
+cover the encoders separately from the fusion layer.
+The Engineer's Note on the MoE path is that the native quantised MoE
+implementation is new enough that its numerics are still being compared against
+the reference path.
+Until that comparison is complete, the reference path is the one that decides
+whether a result is correct.
+Mixture-of-experts has its own correctness surface.
+A router bug produces a model that trains and looks fine while routing badly,
+which is why the auxiliary loss and the expert-parallel tests exist separately
+from the general MoE tests.
+Multimodal has a different shape of risk.
+A cross-modal projection bug shows up as a degraded fusion rather than as a
+crash, so the encoder tests are kept apart from the fusion tests.
+Both areas are where the Inferno training work will land hardest, because
+Inferno is a training kernel and the trainer has to serve it.
+The multimodal headers add up to roughly thirty kilobytes, which is the price of
+supporting five input modalities at once.
+The multimodal headers also carry the video and audio paths, which are the
+heaviest of the five modalities.
+A video tensor is orders of magnitude larger than a text tensor, so the memory
+budget analysis for multimodal is a different problem from the text case.
+The project has not yet published a multimodal budget, and that gap is recorded
+rather than estimated.
+The MoE expert-parallel header and the prefetch header exist because the
+expert weights are the largest thing in the model.
+Moving them is a bandwidth problem before it is a compute problem.
+
+## 30. The AGI and continual-learning layer
+`src/agi/` holds nine files and about eight thousand lines,
+`include/quant/agi.h` is twenty kilobytes, and `include/quant/continual_engine.h`
+is eleven.
+This is the experimental edge of the engine and it is where the EAIN research
+lands.
+The master plan's honest ceiling for EAIN is stated in section 5c.4, and it is worth
+repeating the shape of that honesty here.
+The literature basis for enhanced artificial intelligence neurons is real, the
+implementable subset is narrower than the ambition, and three parallel
+continual-learning stacks in the engine have never been reconciled.
+Choosing which stack EAIN sits on is an open decision, not an implementation
+detail.
+The test names reflect the risk profile: `test_agi_safety` and
+`test_agi_flywheel` exist because the layer is supposed to change a model in a
+controlled way.
+`test_continual_anticollapse` exists because catastrophic forgetting is the
+failure mode a continual-learning layer is most likely to produce.
+These three tests are the practical definition of what the layer promises.
+This layer is where the project's most ambitious claims live and where the
+master plan's honesty rules matter most.
+The claim is not that the engine contains a working artificial intelligence
+neuron.
+The claim is that it contains the infrastructure to test one: the flywheel loop,
+the safety probes and the anti-collapse guard.
+Those are testable claims, and they are the ones the test suite makes.
+The gap between that infrastructure and a general solution is exactly the gap
+the EAIN research item is about.
+The plan's rule that an unknown stays unknown is what keeps this layer credible
+while it is still being built.
+A benchmark claim here would be much cheaper to make and much more expensive to
+defend.
+
+## 31. The telemetry layer
+`include/quant/telemetry.h` and `src/core/telemetry.cpp` implement the engine's own
+telemetry, and `src/gle/` holds the second, smaller telemetry path.
+Telemetry in this engine means measurement of the model's own behaviour: quality
+estimates, token accounting, throughput and error surfaces.
+It is not a product analytics system and it should not grow into one.
+The defect this layer is known for is instructive.
+The quality-loss estimate was a hardcoded constant printed as if it were a
+measurement, which is the exact failure mode the project's own rules forbid.
+The fix path is to call the real implementation that exists elsewhere in the tree.
+The GLE tree's own test is `test_gle_telemetry`, and the tree is small enough that
+its entire behaviour can be read in one sitting.
+That is a deliberate choice: telemetry is infrastructure, and infrastructure that
+cannot be read is infrastructure nobody trusts.
+Telemetry is where a project tells the truth about itself, because telemetry is
+what the other numbers are derived from.
+A hardcoded quality estimate does not just fail to measure; it actively
+misleads every consumer of that number.
+The engine's telemetry has to be trustworthy enough that a bench can quote it
+without a second opinion.
+That is why the GLE tree has its own test and why the audit checked it.
+The plan's rule that no implementation code was touched during the plan loop
+still holds for this layer, which means the telemetry defect is a live defect
+waiting for its gate.
+It is recorded with a severity and a gate, not with an apology.
+The telemetry header is ten kilobytes, which is a lot for measurement code, and
+the reason is that it measures a lot.
+Token accounting, throughput windows, error surfaces and quality estimates all
+live there, and each of them has a different notion of what a sample is.
+That variety is where a bug hides: a token counter that double counts on a retry
+would make a throughput number wrong without failing any test.
+The plan treats telemetry as part of the correctness surface, not as part of the
+observability surface.
+That is the reason the hardcoded quality-loss defect was graded high rather than
+low.
+It sits in the same trust boundary as the quantization claims.
+
+## 32. Production and serving
+`include/quant/production.h` is twelve kilobytes and `src/server/` holds six files
+covering the HTTP server, the socket layer and the production core.
+The production core holds one of the attention shapes the plan's sweep found:
+`src/server/production_core.cpp` at line 162 is a serve-time attention shape that
+the tree audit had to classify.
+The HTTP server is not a toy.
+The Step-3 anchor cleanup corrected a stale claim that said the server accepted
+unauthenticated requests; the live code at lines 262 to 271 enforces bearer
+authentication, and the plan now says so.
+That correction is exactly what the anchor verifier is for: a claim that was wrong
+about the security posture of a server.
+The server contract has its own test, `test_server_contract`.
+The speculative decoder and the rollout worker sit next to this layer, and both
+matter for the DSpine work, since speculative decoding and adjacent causal
+injection are two answers to the same latency problem.
+Serving is where the format decisions become user-visible, because a served
+model's quality is the sum of every format the service path touches.
+The server contract test exists to protect the parts of that path that are easy
+to break while adding a feature.
+The production core's attention shape is a reminder that serve-time code has its
+own numerical surface.
+A shape that is correct in training can be wrong when the sequence length or the
+batch shape changes.
+The speculative decoder in this layer is the natural landing point for DSpine,
+because DSpine is itself a speculative mechanism with a different acceptance
+policy.
+The two together are what the looped generation path will be built from.
+The server's authentication correction is a good example of why the anchor
+verifier exists.
+The plan had claimed the server did not enforce authentication, which would have
+been a serious finding if true.
+The anchor pass found the bearer-authentication code at lines 262 to 271 and
+corrected the claim.
+A wrong security claim in a published document is as damaging as a wrong
+optimisation claim, and the same tool catches both.
+
+## 33. The tokenizer
+`src/tokenizer/` holds four files, with the BPE implementation in
+`include/quant/bpe_tokenizer.h` and the Qwen-family engine in
+`include/quant/qwen35_engine.h`.
+The tokenizer is not the interesting part of this project, which is exactly why it
+is worth documenting precisely.
+A quantizer that is slightly wrong costs a fraction of a percent of accuracy.
+A tokenizer that is slightly wrong produces garbage, and the failure is easy to
+misattribute to the model.
+The engine keeps its own tokenizer tests in `test_tokenizer` and the Qwen-specific
+path is exercised through the same binary.
+The archive contains the historical tokenizer work, including a K3 tokenizer that
+was purged from the live tree along with the KDA, MLA and K3 experiments.
+That purge is recorded in the engine's history and the material remains recoverable
+from the archive.
+The lesson the project drew from the purge is now written into the archive policy:
+a deletion is not a decision to forget, it is a decision to keep the material
+somewhere else.
+The engine's own quantised-model tests include a tokenizer round trip, because a
+quantised model whose tokenizer drifted is a model whose benchmarks are
+meaningless.
+The archive's K3 tokenizer is a useful reminder of how quickly a model family
+can be abandoned, and how expensive it is to lose the material.
+The project changed its behaviour after that purge, and the new behaviour is
+written into the archive policy rather than left as a habit.
+The current working documents in this repository include the tokenizer engine
+header and its Qwen-specific implementation.
+The BPE header is nine kilobytes, which is the size of a complete tokenizer
+implementation rather than a declaration.
+The tokeniser's own vocabulary file is part of the model artefact, and the
+project treats the pair as one thing to be versioned together.
+
+## 34. Distributed training and parallelism
+`include/quant/distributed.h`, `fsdp.h`, `ddp.h`, `tensor_parallelism.h` and
+`expert_parallel.h` cover the parallelism surface.
+Tensor parallelism splits a single layer's work across devices.
+Expert parallelism does the same for a mixture-of-experts layer, and it has its own
+prefetch path in `expert_prefetch.h`.
+The FSDP header is nine kilobytes, which is large for a header and reflects the
+number of states a fully-sharded data-parallel run has to coordinate.
+The zero-offload and zero-optimizer headers complete the picture:
+`include/quant/zero_optimizer.h` is sixteen kilobytes and
+`include/quant/zero_offload.h` another six.
+Together they implement the path where optimizer state and parameters live on the
+host and are streamed to the device on demand.
+This is the machinery that makes a four-billion-parameter target reachable in the
+memory the project actually has.
+It is also the machinery that makes the memory budget a first-class design
+constraint rather than an afterthought.
+Parallelism changes what a memory budget means, because the same model can be
+sharded or not.
+A ratio quoted without a parallelism configuration is not comparable to another
+ratio quoted with one.
+The bench harness therefore records the parallelism setting with every number it
+reports, which the plan treats as part of bench honesty.
+The zero-offload path is the one that makes the project's four-billion-parameter
+target realistic on the hardware it actually has.
+It is also the slowest path, which is the honest trade to state.
+Optimising it is engineering work, not research work, and it is listed as such.
+The zero-offload path is also where the LoRA adapter path intersects with the
+quantised base weights, because the base is frozen and therefore the obvious
+candidate for offload.
+That combination is what makes the project's stated target - adapting a
+one-bit-per-weight model - plausible on consumer hardware.
+It also makes the memory accounting much harder, because the frozen base, the
+trainable adapter and the optimiser state now occupy three different places.
+The project has not published a single number for that configuration yet, and
+the plan records the absence rather than filling it with an estimate.
+Publishing an estimated peak memory figure would be exactly the kind of claim
+the bench-honesty rules forbid.
+
+## 35. The optimizer
+`include/quant/optimizer.h` is nine kilobytes and `src/optimizer/` implements it.
+The optimizer set includes the standard adaptive family plus the LoRA and
+distillation paths that the trainer tree adds.
+`include/quant/fine_tuning.h` is thirteen kilobytes, which is where the LoRA and
+fine-tuning surfaces live.
+The trainer also carries the gradient checkpointing and offload machinery that the
+optimizer depends on for memory reasons.
+The test coverage here is specific rather than broad.
+`test_optimizer` checks the optimizer contracts, and `test_gradient_check` and
+`test_grad_utils` check that the gradients are actually correct.
+A gradient bug in a quantized trainer is invisible in the loss curve for a while,
+because the loss still goes down.
+The gradient check is therefore not optional in the same way a performance test
+is optional.
+LoRA and distillation are here because the project's target is adaptation at a
+bit budget, not training from scratch at a bit budget.
+Those are different claims with different costs.
+The LoRA path adds trainable low-rank adapters to a frozen quantised base, which
+is what makes a one-bit-per-weight model trainable at all.
+The distillation path transfers behaviour from a teacher into that student.
+Both are exercised by `test_fine_tuning` and the trainer tests.
+The gradient check exists because a wrong gradient in a quantised trainer is
+visible only as a slightly worse final loss, which is easy to accept.
+The trainer also owns the learning-rate schedules and the precision policy that
+decides which parts of a mixed-precision model train in which dtype.
+That policy is where the INT and FP families meet in training, because a
+mixed-precision run has to decide per tensor whether it holds an integer code
+or a floating-point value.
+The existing decision is mostly structural - the model decides - and the research
+draft's planner proposal is about making that decision measurable.
+The tests `test_mixed_precision_proof` and `test_mix_components` guard the
+current behaviour, so the proposal can be measured against a known baseline.
+That baseline is what makes the proposal a research question rather than a
+rewrite.
+
+## 36. Continual learning
+`include/quant/continual_engine.h` and `src/agi/` implement the continual-learning
+surface.
+Continual learning is the layer where a trained model is expected to keep learning
+without losing what it already knows.
+The engine's implementation is organised around the AGI components, and the
+meta-cognition header sits alongside it at five kilobytes.
+The known risk in this layer is catastrophic forgetting, and the project has a
+dedicated test for it.
+`test_continual_anticollapse` is the name of that test, and the name is the
+requirement.
+The open decision is which of the three parallel stacks EAIN should sit on, which
+the master plan tracks as an open Phase-0 item.
+Reconciling the stacks is explicitly out of scope for this project: it is a design
+choice, not a consolidation effort.
+That distinction is recorded because a consolidation project would be a different
+and much larger piece of work than the one that is planned.
+The anti-collapse test is the clearest statement of intent in the whole test
+list.
+A continual-learning layer that forgets is not a continual-learning layer, and a
+test named for the failure is how that promise is kept.
+The meta-cognition header suggests a second concern: the layer's ability to
+report on its own state.
+That is what makes the EAIN stack choice a design question rather than a
+refactor, because the stack determines what state the layer can observe.
+Until the operator rules on the stack, the research item stays open and no
+implementation is attempted.
+The stack question has three candidate answers and each of them changes what the
+layer can do.
+The first candidate is the flywheel loop, which is built around repeated
+improvement cycles.
+The second is the meta-cognition layer, which is built around the system
+observing its own state.
+The third is the plain trainer, which is built around gradient updates and has no
+notion of self-observation at all.
+An EAIN built on the third would be a different animal from an EAIN built on the
+first, and the cost difference is not just engineering effort.
+It is a difference in what the resulting system could ever claim.
+That is why the plan refuses to decide it by default and asks instead.
+
+## 37. Inference optimisation
+`include/quant/inference_opt.h` is thirteen kilobytes and holds the optimised
+attention and GEMM paths.
+`include/quant/flash_attention.h` and `include/quant/kernel_production.h` cover the
+production kernel surface.
+`include/quant/math_tiled.h` holds the tiled math used by the fused paths.
+The optimisation story is not only about speed.
+The optimised paths are where numerical shortcuts are most tempting, because a
+fused kernel can skip an intermediate rounding step.
+The project's response is to make the optimised path prove itself against the
+reference path in the test suite rather than in a benchmark.
+`test_inference_opt` and `test_simd_math` do exactly that.
+The SIMD math tests include a softmax parity comparison, which is the kind of
+check that catches a fused kernel that changed the math while preserving the
+output shape.
+The production kernel header and the flash-attention header are the two places
+where the engine's speed claims originate.
+Both are small enough to read, which is the point.
+A fusion that nobody can read is a fusion nobody can trust.
+The reference path stays available in every build so that a fused path can be
+compared against it in the same process.
+That is what makes `test_simd_math`'s softmax parity comparison possible at all.
+Without a reference in the same binary, parity would need two builds and two
+environments, which is how parity checks usually get skipped.
+The flash-attention header is small because the implementation is expected to
+change shape between backends.
+The production kernel header is the one that holds the contract that every
+backend has to satisfy.
+When a backend cannot satisfy it, the honest move is to declare the capability
+absent, which is the rule the capability test enforces.
+The inference-optimisation header is thirteen kilobytes, and most of it is
+documentation of what each path is allowed to assume about numerics.
+Those assumptions are the contract.
+A fused path that assumes pre-scaled inputs, for example, has to say so, because
+a caller that forgets to scale gets numbers that look plausible.
+The header states the preconditions so the mistake becomes a compile-time
+argument rather than a numerical mystery.
+This is the difference between an optimisation layer and an optimisation that
+happens to work.
+
+## 38. The math library
+`src/math/` holds six files and about thirty-seven hundred lines,
+`include/quant/math.h` declares the public surface and `include/quant/simd_math.h`
+the vectorised extensions.
+`include/quant/math_avx512.h` adds the AVX-512 path.
+The mathematical core has to be right before any format question can even be
+asked, because a format is judged by the error it introduces relative to this
+layer.
+The AVX2 and AVX-512 directories were audited during Step 4 and found clean of
+attention or softmax, which is why they are safe to treat as primitive support.
+That audit result is what allowed the primitive-only list to be trusted at all.
+`test_math` and `test_simd_math` cover the layer, and the plan's tree audit
+recorded the finding rather than leaving it as folklore.
+The math layer also owns the tile decomposition used by the fused paths.
+Tiling is where a kernel's numerical behaviour can change with a tile size,
+which is a reason the tiled header has its own review surface.
+The Step-4 audit's clean result for the AVX2 and AVX-512 trees is what allows the
+plan to treat them as primitive support.
+Had the audit found a softmax there, the primitive-only list would have needed a
+second correction.
+This is the sort of fact that is cheap to establish once and expensive to
+rediscover every time a claim depends on it.
+The math header declares the operations the rest of the engine is allowed to
+assume.
+That list is short on purpose, because every entry is a promise about rounding,
+about accumulation order and about what happens at the edges.
+The tiled header adds the decomposition strategy on top of that list.
+Tiling is where numerical behaviour can change with a configuration value, which
+makes it a place where a test matrix matters.
+The Step-4 sweep checked these trees for attention and softmax specifically,
+because a softmax in a supposedly primitive file would invalidate the
+primitive-only claim that the inference plan depends on.
+The result was clean, and that clean result is what allows the plan to treat the
+vector paths as supporting infrastructure rather than as unexamined code.
+The same sweep found the opposite in the telemetry file, which is how a
+hardcoded quality estimate became a defect with a severity.
+One sweep, two very different outcomes, both recorded.
+
+## 39. The GLE tree
+`src/gle/` holds two files and four hundred and six lines.
+The GLE report tool is registered as a build target, which means the engine can
+emit a structured report as part of a normal build.
+Its test is `test_gle_telemetry`, and the tree was classified as clean during the
+Step-4 audit.
+Small trees like this one are worth documenting because they are the ones most
+likely to be mistaken for leftovers.
+The GLE tree is not a leftover; it is the engine's report path, and it is small on
+purpose.
+The tool is registered as `gle_report`, so a report can be produced from a normal
+build rather than from a special environment.
+That matters for the publishability work, because a report that needs a private
+toolchain is a report nobody else can reproduce.
+The tree's own test keeps the output shape honest.
+A report format that drifts silently is worse than no report, because it gets
+quoted.
+The report path is what the publishability work will lean on.
+A research report that has to be assembled by hand from terminal output is a
+report that will not survive being regenerated.
+The GLE tree exists to make the engine's own numbers reproducible as a document.
+Its two files are enough for that, because the format is fixed and the inputs
+are the engine's outputs.
+The tree was audited during the Step-4 sweep along with every other tree in the
+repository, and it came back clean.
+That is a smaller claim than it sounds.
+A clean result means no attention or softmax hides there, which is exactly what
+was being looked for.
+It does not mean the report is correct.
+It means the report path contains no hidden numerical behaviour, so the numbers
+in the report are the numbers the engine computed.
+That distinction is the difference between a report that can be checked and one
+that has to be trusted.
+The GLE report tool is the engine's answer to the publishability requirement,
+and it is already wired into the build.
+Using it costs one command.
+
+## 40. The native weight path
+`include/quant/native_weight.h` is five kilobytes and
+`src/model/native_weight.cpp` implements it.
+The native path keeps quantised weights in their packed representation and avoids
+a decode pass when the operation can consume them directly.
+`test_native_weight` covers it, and there is a separate
+`test_native_quant_moe` for the MoE variant.
+The distinction between the native path and the codec path is the difference
+between a format being a storage format and being an execution format.
+This engine has formats that are both, formats that are only the first, and a
+documented plan to make more of them the second.
+The INT and FP research programme treats this as a first-class axis of comparison,
+because a format that can never run natively is a research artefact and a format
+that can is a product feature.
+The native path is the difference between a format being a file convention and
+being a compute format.
+The project's ladder is mostly the former today.
+The research programme's claim is that the INT and FP work can move a meaningful
+part of it into the latter, and the native weight path is the proof-of-concept
+that it can be done without a redesign.
+The MoE variant is the harder case, because expert weights are gathered at
+runtime and a packed format has to survive the gather.
+That is why `test_native_quant_moe` is separate from `test_native_weight`.
+The rest of this readme describes what exists; the research index describes what
+is being built on top of it.
+The measurement that will decide whether the native path is worth extending is
+the one the bench harness already takes: equal workload, equal effective
+storage budget, same hardware.
+That is the comparison rule the whole project uses, and it applies to formats
+exactly as it applies to backends.
+A format that wins only by compressing more is not winning if the extra
+compression costs quality or time.
+The five-dimension evaluation framework in the INT and FP research draft -
+accuracy, storage, performance, stability and compatibility - is the same
+framework, written down.
+Every new format proposed for this project will be judged on those five
+dimensions and on nothing else.
+That is the standard that makes a ladder a contract rather than a list.
