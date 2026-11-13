@@ -89,7 +89,9 @@ TF-side review findings (R1-R3) fixed to 100%.
   magic** in `docs/MODEL_MANIFEST.md`; no engine consumer accepts it. The reader's minimum size is
   **23 B** (15 B legacy magic + 8 B header), and every early return after ownership transfer now
   nulls `data_` as well as `mapped_file_`. `tests/test_sha256_corrupt.cpp` gained Test 8:
-  `TransCenderIDX` decodes, `SolIDX`/`InNovaIDX` are rejected. Proof:
+  `TransCenderIDX` decodes, `SolIDX`/`InNovaIDX` are rejected. `InNova` (the pre-rename model
+  family, now `Sol` / `sol-4-flash`) and `InNovaIDX` (the pre-rename wire magic, now retired) are
+  documented **legacy names**, never current identifiers. Proof:
   `build-norm/tests/test_sha256_corrupt.exe` -> **28 tests, 0 failures, exit 0**;
   `SHA256_TEST_LOG.md` regenerated.
 
