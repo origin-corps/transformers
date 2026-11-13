@@ -45,7 +45,7 @@ static std::string to_upper(std::string s) {
 // Nearest single format for a requested --bpw.
 static quant::Format nearest_format_for_bpw(float bpw) {
     if (bpw <= 1.25f) return quant::Format::Q_1;
-    if (bpw <= 1.75f) return quant::Format::Q_1_5;
+    if (bpw <= 1.75f) return quant::Format::Q_1_K_H;
     if (bpw <= 3.0f)  return quant::Format::Q_2;
     if (bpw <= 6.0f)  return quant::Format::Q_G_4;
     if (bpw <= 12.0f) return quant::Format::Q_G_8;
@@ -72,8 +72,8 @@ static bool parse_format_name(const char* name, quant::Format& out, quant::RegFo
     else if (s == "Q_G_4" || s == "QG4")     { out = quant::Format::Q_G_4; }
     else if (s == "Q_G_8" || s == "QG8")     { out = quant::Format::Q_G_8; }
     else if (s == "Q_G_16" || s == "QG16")    { out = quant::Format::Q_G_16; }
-    else if (s == "Q_1_5" || s == "Q1_5" || s == "Q_1_5")     { out = quant::Format::Q_1_5; }
-    else if (s == "Q_G_1_5" || s == "QG_1_5" || s == "Q_G_1_5") { out = quant::Format::Q_G_1_5; }
+    else if (s == "Q_1_5" || s == "Q1_5")                    { out = quant::Format::Q_1_K_H; }
+    else if (s == "Q_G_1_5" || s == "QG_1_5")                 { out = quant::Format::Q_G_1_K_H; }
     // ---- Q_G_MX compounds (adaptive, four-tier) ----
     else if (s == "Q_G_MX_3_5" || s == "QG_MX_3_5" || s == "QG_MX_3.5")   { out = quant::Format::Q_G_MX_3_5;   out_compound = quant::RegFormat::Q_G_MX_3_5;   is_compound = true; }
     else if (s == "Q_G_MX_4_5" || s == "QG_MX_4_5" || s == "QG_MX_4.5")   { out = quant::Format::Q_G_MX_4_5;   out_compound = quant::RegFormat::Q_G_MX_4_5;   is_compound = true; }

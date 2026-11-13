@@ -894,7 +894,7 @@ int main(int argc, char** argv) {
     printf("\n===== HEAD-TO-HEAD BY TIER (best of each family) =====\n");
 
     { // 1.9-2.7 BPW
-        const int q_ids[] = { (int)RegFormat::Q1_5, (int)RegFormat::QG_1_5,
+        const int q_ids[] = { (int)RegFormat::Q_1,   // Q_1_5 + Q_G_1_5 both map here
                               (int)RegFormat::Q_G_MX_3_5, (int)RegFormat::Q_G_MX_4_5,
                               (int)RegFormat::Q_2,
                               (int)RegFormat::Q_G_MX_6_5, (int)RegFormat::Q_G_2 };
@@ -919,7 +919,7 @@ int main(int argc, char** argv) {
                                      qb, ib, (1.0 - qb/ib) * 100.0);
     }
     { // 5-6.6 BPW
-        const int q_ids[] = { (int)RegFormat::Q6_K_M,
+        const int q_ids[] = { (int)RegFormat::Q_6,   // Q_6_K_M maps here
                               (int)RegFormat::Q_G_MX_24_5 };
         const char* ind[] = { "Q5_0", "Q5_1", "Q6_K" };
         printf("\n[5.5-6.6 BPW band]\n");

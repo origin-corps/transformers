@@ -168,7 +168,7 @@ static void test_novograd() {
 
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    printf("TransFormers-Fusion — Optimizer Test Suite\n");
+    printf("Transformers-Fusion — Optimizer Test Suite\n");
     printf("==========================================\n");
 
     test_adamw();

@@ -543,7 +543,7 @@ void verdict(const std::string& a_name, const BenchEntry& a,
 
 int main(int argc, char** argv) {
     std::cout << "==================================================================\n";
-    std::cout << " TransFormers-Fusion Engine — REAL codec benchmark (no hardcoded numbers)\n";
+    std::cout << " Transformers-Fusion Engine — REAL codec benchmark (no hardcoded numbers)\n";
     std::cout << "==================================================================\n";
 
     std::vector<float> gauss(kN);
@@ -578,7 +578,8 @@ int main(int argc, char** argv) {
     }
 
     // Every Q-series format through the production codec (skip unknown holes).
-    for (int v = 0; v < quant::FORMAT_COUNT; ++v) {
+    for (int v = 0; v < quant::FORMAT_ID_SLOTS; ++v) {
+        if (!quant::format_is_valid(static_cast<quant::Format>(v))) continue;
         Format fmt = static_cast<Format>(v);
         if (std::string(quant::format_name(fmt)) == "unknown") continue;
         g_rows.push_back(run_format(fmt, gauss, ""));

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 # Display version: R0001.01 (owner scheme). CMake needs numeric: 1.1.0 mirrors R0001.01.
-project(TransFormers-Fusion VERSION 1.1.0 LANGUAGES CXX)
+project(Transformers-Fusion VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -197,6 +197,32 @@ add_library(quant_dense
   engines/trainer/dense/qat.cpp
   engines/trainer/dense/continual.cpp
   engines/trainer/dense/finetune.cpp
+  engines/trainer/dense/schedulers.cpp
+  engines/trainer/dense/losses.cpp
+  engines/trainer/dense/opt_factory.cpp
+  engines/trainer/dense/precision.cpp
+  engines/trainer/dense/checkpoint.cpp
+  engines/trainer/dense/callbacks.cpp
+  engines/trainer/dense/distributed.cpp
+  engines/trainer/dense/profiler.cpp
+  engines/trainer/dense/ema.cpp
+  engines/trainer/dense/noise.cpp
+  engines/trainer/dense/data_augment.cpp
+  engines/trainer/dense/curriculum.cpp
+  engines/trainer/dense/metrics_dense.cpp
+  engines/trainer/dense/lora.cpp
+  engines/trainer/dense/distill.cpp
+  engines/trainer/dense/regularizers.cpp
+  engines/trainer/dense/rl_align.cpp
+  engines/trainer/dense/grad_utils.cpp
+  engines/trainer/dense/sampler.cpp
+  engines/trainer/dense/init.cpp
+  engines/trainer/dense/hooks.cpp
+  engines/trainer/dense/swa.cpp
+  engines/trainer/dense/pruning.cpp
+  engines/trainer/dense/flops.cpp
+  engines/trainer/dense/mtp.cpp
+  engines/trainer/dense/gradcheck.cpp
 )
 target_include_directories(quant_dense PUBLIC include engines/trainer/dense)
 target_link_libraries(quant_dense PUBLIC quant_trainer quant_continual)
@@ -204,6 +230,12 @@ target_link_libraries(quant_dense PUBLIC quant_trainer quant_continual)
 add_library(quant_moe
   engines/trainer/moe/moe.cpp
   engines/trainer/moe/dispatch.cpp
+  engines/trainer/moe/routers.cpp
+  engines/trainer/moe/expert_parallel.cpp
+  engines/trainer/moe/aux_losses.cpp
+  engines/trainer/moe/layers.cpp
+  engines/trainer/moe/moe_pipeline.cpp
+  engines/trainer/moe/moe_eval.cpp
 )
 target_include_directories(quant_moe PUBLIC include
   engines/trainer/moe
@@ -296,6 +328,15 @@ add_library(quant_multimodal
   engines/trainer/multimodal/dense/modalities.cpp
   engines/trainer/multimodal/dense/codecs.cpp
   engines/trainer/multimodal/moe/modalities.cpp
+  engines/trainer/multimodal/dense/vision.cpp
+  engines/trainer/multimodal/dense/audio.cpp
+  engines/trainer/multimodal/dense/projection.cpp
+  engines/trainer/multimodal/dense/fusion_layers.cpp
+  engines/trainer/multimodal/moe/mm_router.cpp
+  engines/trainer/multimodal/moe/mm_experts.cpp
+  engines/trainer/multimodal/moe/mm_fusion.cpp
+  engines/trainer/multimodal/dense/video.cpp
+  engines/trainer/multimodal/dense/cross_modal.cpp
 )
 target_include_directories(quant_multimodal PUBLIC include
   engines/trainer/multimodal/dense
@@ -422,7 +463,7 @@ if(QUANT_BUILD_TESTS)
                  --output-file ${QUANT_COVERAGE_LCOV_DIR}/coverage_filtered.info
         COMMAND ${GENHTML_PATH} ${QUANT_COVERAGE_LCOV_DIR}/coverage_filtered.info
                  --output-directory ${QUANT_COVERAGE_LCOV_DIR}/html
-                 --title "TransFormers-Fusion Coverage"
+                 --title "Transformers-Fusion Coverage"
                  --legend
         COMMENT "Generating code coverage report in ${QUANT_COVERAGE_LCOV_DIR}/html"
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
@@ -562,7 +603,7 @@ install(DIRECTORY include/quant DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 # Generated header (not the .in template): version/feature macros live in the
 # configured copy at ${CMAKE_BINARY_DIR}/quant_config.h.
 install(FILES "${CMAKE_BINARY_DIR}/quant_config.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-set(CPACK_PACKAGE_NAME "TransFormers-Fusion")
+set(CPACK_PACKAGE_NAME "Transformers-Fusion")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_VENDOR "ORIGIN Labs")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Zero-dependency C++20 AI engine (QUANT format)")

@@ -16,8 +16,20 @@ Two different identities were conflated during the 2026-11-12 rename wave:
 
 `SolIDX` is therefore **not** an engine `.idx` magic. It is reserved for a model manifest: a
 small envelope that describes a packaged Sol model and its tensor inventory. The engine's
-`QUANTIdxReader` must reject `SolIDX` (regression: `tests/test_sha256_corrupt.cpp`, Test 8).
-`InNovaIDX` is a retired project-era name and is rejected everywhere.
+`QuantIDXReader` must reject `SolIDX` (regression: `tests/test_sha256_corrupt.cpp`, Test 8).
+
+## Legacy names
+
+`InNova` and `InNovaIDX` are **legacy names** from the pre-2026-11-12 project era:
+
+- `InNova` was the model family that became `Sol`; the trained ruler model is now `sol-4-flash`
+  ("Sol 4 Flash").
+- `InNovaIDX` was the old wire magic. It became `SolIDX` during the 2026-11-12 rename wave, and
+  D-30 retired the wire-magic half: `InNovaIDX` is rejected by the engine `.idx` reader and is
+  never a current identifier.
+
+Neither name is current. They are kept here only so that historical documents and old files can
+be identified without ambiguity.
 
 ## Wire layout
 

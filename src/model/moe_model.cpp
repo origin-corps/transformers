@@ -411,7 +411,12 @@ void MoEModel::save(const std::string& quant_path) const {
 
             FormatBlockEntry fbe;
             fbe.block_id = block_id++;
-            fbe.format = 5;
+            // L6 truth fix (2026-11-13): the blocks above store RAW FP32 payloads
+            // (bd.format = Format::Q_32, indices = memcpy of float bytes). The table
+            // used to hardcode 5 (Q_8) regardless of the payload — a label that lied
+            // about its bytes, so the reader decoded raw FP32 as Q_8. Write what the
+            // payload actually is.
+            fbe.format = static_cast<uint8_t>(Format::Q_32);
             fbe.cb_bytes = 0;
             ft.push_back(fbe);
             block_count++;

@@ -466,9 +466,9 @@ int main() {
     for (auto& s : scores)
         if (s.type == quant::backend::BackendType::GPU_CUDA) cuda_g = s.gflops;
     if (cuda_g > 0 && best_be_gflops > 0)
-        printf("  Best/CUDA ratio: %.2fx (99x claim needs this >= 99 on live CUDA)\n\n", best_be_gflops / cuda_g);
+        printf("  Best/CUDA ratio: %.2fx (32x target needs this >= 32 on live CUDA)\n\n", best_be_gflops / cuda_g);
     else
-        printf("  Best/CUDA ratio: UNMEASURABLE (CUDA offline here — 99x not verifiable on this host)\n\n");
+        printf("  Best/CUDA ratio: UNMEASURABLE (CUDA offline here — 32x target not verifiable on this host)\n\n");
 
     printf("  ── Gap Analysis: Path to 1 Inferno ──\n\n");
 

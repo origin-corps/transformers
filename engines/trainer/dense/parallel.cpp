@@ -161,7 +161,8 @@ ShardPlan plan_shards(const std::vector<std::string>& names,
         ShardPlan::Entry e;
         e.name = names[i];
         e.rank = r;
-        e.bytes = bytes[i] * 4;
+        // `bytes` is already a byte count — do NOT scale it again.
+        e.bytes = bytes[i];
         p.entries.push_back(e);
         p.rank_bytes[(size_t)r] += e.bytes;
         p.total_bytes += e.bytes;

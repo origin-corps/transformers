@@ -100,9 +100,16 @@ LossOut focal_loss(const Tensor& logits, const Tensor& labels, Tensor& dlogits,
         float pt = std::max(pr[(size_t)r * V + t], 1e-12f);
         float w = alpha * std::pow(1.0f - pt, gamma);
         sum += -w * std::log(pt);
-        for (int64_t v = 0; v < V; v++) dl[r * V + v] = w * pr[(size_t)r * V + v];
-        dl[r * V + t] -= w;
-        dl[r * V + t] += w * pt * gamma * std::log(pt) * (1.0f - pt) / std::max(pt, 1e-6f) * 0.0f;
+        // dL/dz_v = w * (1 - gamma*p_t*log(p_t)/(1-p_t)) * (p_v - delta_vt)
+        // with w = alpha*(1-p_t)^gamma. The modulating term's derivative was
+        // previously dropped entirely (multiplied by 0) and then re-added with
+        // the wrong sign; finite-difference checks catch both.
+        double inv1mp = 1.0 / std::max(1e-6, 1.0 - (double)pt);
+        double common = (double)w * gamma * (double)pt * std::log((double)pt) * inv1mp;
+        for (int64_t v = 0; v < V; v++) {
+            double diff = (double)pr[(size_t)r * V + v] - (v == t ? 1.0 : 0.0);
+            dl[r * V + v] = (float)((double)w * diff - common * diff);
+        }
         n++;
     }
     if (n > 0) for (int64_t i = 0; i < rows * V; i++) dl[i] /= (float)n;

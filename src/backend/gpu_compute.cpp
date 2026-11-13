@@ -255,6 +255,8 @@ struct DirectXCompute::Impl {
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12DescriptorHeap> heap;
     UINT heapIncSize = 0;
+    std::mutex psoMtx;
+    std::unordered_map<std::string, ComPtr<ID3D12PipelineState>> psoCache;
 
     struct GpuBuf {
         ComPtr<ID3D12Resource> res;
@@ -424,6 +426,12 @@ struct DirectXCompute::Impl {
     }
 
     ComPtr<ID3D12PipelineState> make_pso(const char* src, const char* entry) {
+        std::string key = std::string(entry) + "\x01" + src;
+        {
+            std::lock_guard<std::mutex> lk(psoMtx);
+            auto it = psoCache.find(key);
+            if (it != psoCache.end()) return it->second;
+        }
         auto cs = compile_cs(src, entry);
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
         pd.pRootSignature = rootSig.Get();
@@ -431,6 +439,10 @@ struct DirectXCompute::Impl {
         pd.CS.BytecodeLength = cs->GetBufferSize();
         ComPtr<ID3D12PipelineState> pso;
         throw_hr(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso)), "CreatePSO");
+        {
+            std::lock_guard<std::mutex> lk(psoMtx);
+            psoCache.emplace(std::move(key), pso);
+        }
         return pso;
     }
 
@@ -607,7 +619,7 @@ void DirectXCompute::gemm(float alpha, const void* A, const void* B, float beta,
     }
     if (!bA || !bB || !bC) return;
 
-    auto pso = impl_->make_pso(g_gemm_naive_cs, "main");
+    auto pso = impl_->make_pso(g_gemm_cs, "main");
     ID3D12Resource* uavs[] = { bC->res.Get() };
     UINT64 uavSizes[] = { bC->size };
     ID3D12Resource* srvs[] = { bA->res.Get(), bB->res.Get() };

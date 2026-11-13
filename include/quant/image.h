@@ -1,5 +1,5 @@
 // ============================================================================
-// image.h — Image processing types for TransFormers-Fusion
+// image.h — Image processing types for Transformers-Fusion
 // ============================================================================
 #pragma once
 #include "quant/tensor.h"

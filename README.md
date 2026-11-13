@@ -1629,3 +1629,61 @@ framework, written down.
 Every new format proposed for this project will be judged on those five
 dimensions and on nothing else.
 That is the standard that makes a ladder a contract rather than a list.
+
+---
+
+## Build quick start
+
+### Requirements
+
+- CMake 3.20 or newer.
+- A C++20 compiler.
+- Windows CI uses MSVC with Ninja. Linux CI exercises GCC 13 and Clang 18.
+
+### Windows (MSVC + Ninja)
+
+From a Developer PowerShell or a shell with the MSVC environment configured:
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUANT_BUILD_TESTS=ON -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure --timeout 300
+```
+
+### Linux (GCC or Clang)
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQUANT_BUILD_TESTS=ON -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure --timeout 300
+```
+
+CI may exclude long-running or hardware-specific tests from its pull-request test set. See
+[the build workflow](.github/workflows/build.yml) and [the test registration](tests/CMakeLists.txt)
+for the authoritative matrix, labels and exclusions.
+
+## Contributing
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[good first issues board](docs/GOOD_FIRST_ISSUES.md). Small, test-backed changes are especially
+welcome.
+
+Before opening a pull request:
+
+1. Keep changes focused and preserve the C++20 requirement.
+2. Add or update tests for behavior changes.
+3. Include exact commands and relevant output when reporting a failure.
+4. Include hardware, compiler, flags, workload and repeatable measurements for performance claims.
+
+## Project links
+
+- [Source tree](src/)
+- [Public headers](include/)
+- [Tests](tests/)
+- [Build and CI workflow](.github/workflows/build.yml)
+- [License](LICENSE)
+
+## License
+
+This repository includes an [Apache-2.0 license](LICENSE). Third-party components, optional SDKs
+and model assets may have separate terms; check their own notices before redistributing them.

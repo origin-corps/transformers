@@ -1,6 +1,10 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace quant {
 
@@ -55,6 +59,22 @@ private:
 
     void* context_;
     void* command_queue_;
+
+    // Program/kernel cache: build each unique source ONCE, not per launch.
+    // Mirrors the DirectX PSO cache — per-launch clBuildProgram dominated
+    // GEMM benchmark time. Keyed by entry point + source; kernels retain
+    // their cl_program so the program build ref is released after creation.
+    void* get_or_create_kernel(const char* src, const char* entry);
+    std::mutex cache_mtx_;
+    std::unordered_map<std::string, void*> kernel_cache_;
+
+    // Device-buffer pool: alloc() reuses a freed cl_mem of the same size and
+    // free() returns it to the pool instead of releasing it. The launch paths
+    // (gemm/gemv/elt/norm) alloc+free once per call, so this removes the
+    // per-call clCreateBuffer/clReleaseMemObject that dominated GEMM timing.
+    std::mutex buf_mtx_;
+    std::unordered_map<size_t, std::vector<void*>> buf_pool_;
+    std::unordered_map<void*, size_t> buf_sizes_;
 };
 
 } // namespace quant

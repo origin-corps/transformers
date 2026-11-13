@@ -177,14 +177,39 @@ bool GpuComputeOpenCL::init() {
 
 void* GpuComputeOpenCL::alloc(size_t size) {
     if (clCreateBuffer_ && context_) {
+        {
+            std::lock_guard<std::mutex> lk(buf_mtx_);
+            auto it = buf_pool_.find(size);
+            if (it != buf_pool_.end() && !it->second.empty()) {
+                void* p = it->second.back();
+                it->second.pop_back();
+                return p;
+            }
+        }
         int err = 0;
-        return clCreateBuffer_(context_, 4, size, nullptr, &err); // CL_MEM_READ_WRITE = 4
+        void* p = clCreateBuffer_(context_, 4, size, nullptr, &err); // CL_MEM_READ_WRITE = 4
+        if (err != 0 || !p) return nullptr;
+        std::lock_guard<std::mutex> lk(buf_mtx_);
+        buf_sizes_[p] = size;
+        return p;
     }
     return new uint8_t[size];
 }
 
 void GpuComputeOpenCL::free(void* ptr) {
+    if (!ptr) return;
     if (clReleaseMemObject_ && context_) {
+        size_t sz = 0;
+        {
+            std::lock_guard<std::mutex> lk(buf_mtx_);
+            auto it = buf_sizes_.find(ptr);
+            if (it != buf_sizes_.end()) sz = it->second;
+        }
+        if (sz > 0) {
+            std::lock_guard<std::mutex> lk(buf_mtx_);
+            buf_pool_[sz].push_back(ptr);
+            return;
+        }
         clReleaseMemObject_(ptr);
     } else {
         delete[] static_cast<uint8_t*>(ptr);
@@ -192,8 +217,11 @@ void GpuComputeOpenCL::free(void* ptr) {
 }
 
 void GpuComputeOpenCL::copy_to_device(void* dst, const void* src, size_t size) {
+    // Non-blocking H2D: every launch ends with clFinish() (and a blocking
+    // D2H read), so making the enqueue-blocking copies synchronous only
+    // serializes the queue for no benefit.
     if (clEnqueueWriteBuffer_ && command_queue_) {
-        clEnqueueWriteBuffer_(command_queue_, dst, 1, 0, size, src, 0, nullptr, nullptr);
+        clEnqueueWriteBuffer_(command_queue_, dst, 0, 0, size, src, 0, nullptr, nullptr);
     } else {
         std::memcpy(dst, src, size);
     }
@@ -208,6 +236,35 @@ void GpuComputeOpenCL::copy_to_host(void* dst, const void* src, size_t size) {
     } else {
         std::memcpy(dst, src, size);
     }
+}
+
+void* GpuComputeOpenCL::get_or_create_kernel(const char* src, const char* entry) {
+    std::string key = std::string(entry) + "\x01" + src;
+    {
+        std::lock_guard<std::mutex> lk(cache_mtx_);
+        auto it = kernel_cache_.find(key);
+        if (it != kernel_cache_.end()) return it->second;
+    }
+    int err = 0;
+    size_t length = std::strlen(src);
+    void* program = clCreateProgramWithSource_(context_, 1, &src, &length, &err);
+    if (err != 0 || !program)
+        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL: clCreateProgramWithSource failed");
+    if (clBuildProgram_(program, 0, nullptr, nullptr, nullptr, nullptr) != 0) {
+        clReleaseProgram_(program);
+        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL: OpenCL program build failed");
+    }
+    void* kernel = clCreateKernel_(program, entry, &err);
+    if (err != 0 || !kernel) {
+        clReleaseProgram_(program);
+        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL: clCreateKernel failed");
+    }
+    clReleaseProgram_(program); // cl_kernel retains the cl_program
+    {
+        std::lock_guard<std::mutex> lk(cache_mtx_);
+        kernel_cache_[key] = kernel;
+    }
+    return kernel;
 }
 
 void GpuComputeOpenCL::launch_gemm(int m, int n, int k, const float* a, const float* b, float* c) {
@@ -228,20 +285,8 @@ void GpuComputeOpenCL::launch_gemm(int m, int n, int k, const float* a, const fl
     }
 
     int err = 0;
-    const char* src = kOpenCLGEMMKernel;
-    size_t length = std::strlen(src);
-    void* program = clCreateProgramWithSource_(context_, 1, &src, &length, &err);
-    if (err != 0 || !program)
-        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL::launch_gemm: clCreateProgramWithSource failed");
-    if (clBuildProgram_(program, 0, nullptr, nullptr, nullptr, nullptr) != 0) {
-        clReleaseProgram_(program);
-        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL::launch_gemm: OpenCL program build failed");
-    }
-    void* kernel = clCreateKernel_(program, "gemm_kernel", &err);
-    if (err != 0 || !kernel) {
-        clReleaseProgram_(program);
-        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL::launch_gemm: clCreateKernel failed");
-    }
+    void* kernel = get_or_create_kernel(kOpenCLGEMMKernel, "gemm_kernel");
+    (void)err;
 
     int arg_err = 0;
     void* d_a = nullptr;
@@ -264,9 +309,18 @@ void GpuComputeOpenCL::launch_gemm(int m, int n, int k, const float* a, const fl
         arg_err |= clSetKernelArg_(kernel, 5, sizeof(void*), &d_c);
         if (arg_err != 0) throw std::runtime_error("clSetKernelArg failed");
 
-        size_t global_work_size[2] = {(size_t)m, (size_t)n};
+        // Kernel is reqd_work_group_size(16,16). global_work_size MUST be a
+        // multiple of the local size (otherwise CL throws / silently launches
+        // nothing), so round BOTH dims up to 16 and pass the local size
+        // explicitly. dim0 -> col (N), dim1 -> row (M); the kernel guards
+        // row<M && col<N so the partial edge tile is safe. This makes GEMM
+        // correct for ANY shape (not just multiples of 16 or square).
+        size_t local_work_size[2] = {16, 16};
+        size_t global_work_size[2] = {(((size_t)n) + 15) / 16 * 16,
+                                      (((size_t)m) + 15) / 16 * 16};
         if (clEnqueueNDRangeKernel_(command_queue_, kernel, 2, nullptr,
-                                    global_work_size, nullptr, 0, nullptr, nullptr) != 0)
+                                    global_work_size, local_work_size, 0,
+                                    nullptr, nullptr) != 0)
             throw std::runtime_error("clEnqueueNDRangeKernel failed");
         // Must complete before the blocking read below (old code raced).
         if (clFinish_(command_queue_) != 0)
@@ -277,15 +331,11 @@ void GpuComputeOpenCL::launch_gemm(int m, int n, int k, const float* a, const fl
         if (d_a) free(d_a);
         if (d_b) free(d_b);
         if (d_c) free(d_c);
-        clReleaseKernel_(kernel);
-        clReleaseProgram_(program);
         throw;
     }
     free(d_a);
     free(d_b);
     free(d_c);
-    clReleaseKernel_(kernel);
-    clReleaseProgram_(program);
 }
 
 void GpuComputeOpenCL::launch_gemv(int m, int n, const float* a, const float* x, float* y) {
@@ -297,19 +347,9 @@ void GpuComputeOpenCL::launch_gemv(int m, int n, const float* a, const float* x,
         throw std::runtime_error("[REAL-ONLY] GPU_OPENCL::launch_gemv unavailable: incomplete OpenCL launch plumbing");
     }
     int err = 0;
-    const char* src = kOpenCLGEMVKernel;
-    size_t length = std::strlen(src);
-    void* program = clCreateProgramWithSource_(context_, 1, &src, &length, &err);
-    if (err != 0 || !program) throw std::runtime_error("[REAL-ONLY] GPU_OPENCL::launch_gemv: program failed");
-    if (clBuildProgram_(program, 0, nullptr, nullptr, nullptr, nullptr) != 0) {
-        clReleaseProgram_(program);
-        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL::launch_gemv: build failed");
-    }
-    void* kernel = clCreateKernel_(program, "gemv_kernel", &err);
-    if (err != 0 || !kernel) {
-        clReleaseProgram_(program);
-        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL::launch_gemv: kernel failed");
-    }
+    (void)err;
+    void* kernel = get_or_create_kernel(kOpenCLGEMVKernel, "gemv_kernel");
+
     void* d_a = nullptr;
     void* d_x = nullptr;
     void* d_y = nullptr;
@@ -336,15 +376,11 @@ void GpuComputeOpenCL::launch_gemv(int m, int n, const float* a, const float* x,
         if (d_a) free(d_a);
         if (d_x) free(d_x);
         if (d_y) free(d_y);
-        clReleaseKernel_(kernel);
-        clReleaseProgram_(program);
         throw;
     }
     free(d_a);
     free(d_x);
     free(d_y);
-    clReleaseKernel_(kernel);
-    clReleaseProgram_(program);
 }
 
 void GpuComputeOpenCL::run_elt_impl(const char* src, const char* name, int op, float s, int n,
@@ -357,18 +393,9 @@ void GpuComputeOpenCL::run_elt_impl(const char* src, const char* name, int op, f
         throw std::runtime_error("[REAL-ONLY] GPU_OPENCL elt unavailable: incomplete launch plumbing");
     }
     int err = 0;
-    size_t length = std::strlen(src);
-    void* program = clCreateProgramWithSource_(context_, 1, &src, &length, &err);
-    if (err != 0 || !program) throw std::runtime_error("[REAL-ONLY] GPU_OPENCL elt: program failed");
-    if (clBuildProgram_(program, 0, nullptr, nullptr, nullptr, nullptr) != 0) {
-        clReleaseProgram_(program);
-        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL elt: build failed");
-    }
-    void* kernel = clCreateKernel_(program, name, &err);
-    if (err != 0 || !kernel) {
-        clReleaseProgram_(program);
-        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL elt: kernel failed");
-    }
+    (void)err;
+    void* kernel = get_or_create_kernel(src, name);
+
     void* d_a = nullptr;
     void* d_b = nullptr;
     void* d_c = nullptr;
@@ -397,15 +424,11 @@ void GpuComputeOpenCL::run_elt_impl(const char* src, const char* name, int op, f
         if (d_a) free(d_a);
         if (d_b) free(d_b);
         if (d_c) free(d_c);
-        clReleaseKernel_(kernel);
-        clReleaseProgram_(program);
         throw;
     }
     free(d_a);
     free(d_b);
     free(d_c);
-    clReleaseKernel_(kernel);
-    clReleaseProgram_(program);
 }
 
 static void run_elt_kernel(GpuComputeOpenCL* self, const char* src, const char* name,
@@ -443,18 +466,9 @@ void GpuComputeOpenCL::run_norm_impl(const char* src, const char* name, int op, 
         throw std::runtime_error("[REAL-ONLY] GPU_OPENCL norm unavailable: incomplete launch plumbing");
     }
     int err = 0;
-    size_t length = std::strlen(src);
-    void* program = clCreateProgramWithSource_(context_, 1, &src, &length, &err);
-    if (err != 0 || !program) throw std::runtime_error("[REAL-ONLY] GPU_OPENCL norm: program failed");
-    if (clBuildProgram_(program, 0, nullptr, nullptr, nullptr, nullptr) != 0) {
-        clReleaseProgram_(program);
-        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL norm: build failed");
-    }
-    void* kernel = clCreateKernel_(program, name, &err);
-    if (err != 0 || !kernel) {
-        clReleaseProgram_(program);
-        throw std::runtime_error("[REAL-ONLY] GPU_OPENCL norm: kernel failed");
-    }
+    (void)err;
+    void* kernel = get_or_create_kernel(src, name);
+
     void* d_x = nullptr;
     void* d_g = nullptr;
     void* d_b = nullptr;
@@ -490,16 +504,12 @@ void GpuComputeOpenCL::run_norm_impl(const char* src, const char* name, int op, 
         if (d_g) free(d_g);
         if (d_b) free(d_b);
         if (d_y) free(d_y);
-        clReleaseKernel_(kernel);
-        clReleaseProgram_(program);
         throw;
     }
     free(d_x);
     free(d_g);
     free(d_b);
     free(d_y);
-    clReleaseKernel_(kernel);
-    clReleaseProgram_(program);
 }
 
 } // namespace quant

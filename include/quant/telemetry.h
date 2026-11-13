@@ -163,7 +163,7 @@ private:
 // would show 1-2 dominant experts and6-7 starved experts.
 //
 // Example output:
-// [TransFormers-Fusion ROUTE] Expert Utilization (840B tokens, 8 experts):
+// [Transformers-Fusion ROUTE] Expert Utilization (840B tokens, 8 experts):
 //   Expert 0 (TEXT):     ████████████████████ 25.2%
 //   Expert 1 (TEXT):     ████████████████████ 24.8%
 //   Expert 2 (TEXT):     ████████████████████ 25.1%

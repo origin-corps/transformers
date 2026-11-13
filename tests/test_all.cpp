@@ -1,4 +1,4 @@
-// test_all.cpp — Combined master test runner for the entire TransFormers-Fusion engine
+// test_all.cpp — Combined master test runner for the entire Transformers-Fusion engine
 #include "quant/types.h"
 #include "quant/format_registry.h"
 #include "quant/backend.h"
@@ -24,20 +24,26 @@ int main() {
     std::cout << std::unitbuf; // PROD debug: unbuffered so hang point is visible
     std::cerr << std::unitbuf;
     std::cout << "=========================================================================\n";
-    std::cout << "             TransFormers-Fusion AI Engine — Master System Verification               \n";
+    std::cout << "             Transformers-Fusion AI Engine — Master System Verification               \n";
     std::cout << "=========================================================================\n\n";
 
     // 1. Format Registry Verification
     std::cout << "[Subsystem 1] Q-Series Format System Verification...\n";
-    SYS_CHECK(quant::FORMAT_COUNT == 105, "FORMAT_COUNT == 105");
-    for (int i = 0; i < quant::FORMAT_COUNT; i++) {
+    SYS_CHECK(quant::FORMAT_COUNT == 69, "FORMAT_COUNT == 69");
+    SYS_CHECK(quant::FORMAT_ID_SLOTS == 105, "FORMAT_ID_SLOTS == 105");
+    int live_formats = 0;
+    for (int i = 0; i < quant::FORMAT_ID_SLOTS; i++) {
         auto fmt = static_cast<quant::Format>(i);
+        if (!quant::format_is_valid(fmt)) continue;
+        ++live_formats;
         if (!(quant::format_bpw(fmt) > 0.0f && quant::format_name(fmt) != nullptr)) {
             SYS_CHECK(false, "format entry valid");
             break;
         }
     }
-    std::cout << "  -> PASSED: All 105 defined v4 formats (base+K+G+K_G+half+halfGRP+mix, formerly MXQ & formerly QMX) verified!\n\n";
+    SYS_CHECK(live_formats == quant::FORMAT_COUNT, "live format count matches FORMAT_COUNT");
+    std::cout << "  -> PASSED: All 69 live formats verified (base + plain M/H + GRP base + GRP M/H + MX); "
+              << quant::FORMAT_ID_SLOTS << " id slots, 36 retired!\n\n";
 
     // 2. Hardware Backend Verification
     std::cout << "[Subsystem 2] Hardware Compute Backend & CUDA Probing...\n";

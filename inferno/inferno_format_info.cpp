@@ -266,7 +266,7 @@ int main() {
 
     printf("================================================================\n");
     printf("  Q FORMAT INFO — Complete Reference\n");
-    printf("  TransFormers-Fusion Inferno Library\n");
+    printf("  Transformers-Fusion Inferno Library\n");
     printf("================================================================\n\n");
 
     print_base_formats(params);

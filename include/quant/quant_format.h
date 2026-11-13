@@ -167,10 +167,10 @@ struct IdxTensorEntry {
     SHA256Hash name_hash;   // sha256(name) stored in file
 };
 
-class QUANTIdxWriter {
+class QuantIDXWriter {
 public:
-    explicit QUANTIdxWriter(const std::string& path);
-    ~QUANTIdxWriter();
+    explicit QuantIDXWriter(const std::string& path);
+    ~QuantIDXWriter();
 
     // Writes the full idx file: header magic "Transformers-FusionIDX", version,
     // num_tensors, then per-tensor name + computed sha256(name).
@@ -182,10 +182,10 @@ private:
     std::ofstream file_;
 };
 
-class QUANTIdxReader {
+class QuantIDXReader {
 public:
-    explicit QUANTIdxReader(const std::string& path);
-    ~QUANTIdxReader();
+    explicit QuantIDXReader(const std::string& path);
+    ~QuantIDXReader();
 
     // Reads the idx file and recomputes sha256 for every stored tensor name.
     // On the first mismatch throws quant::Error naming the corrupt tensor.
