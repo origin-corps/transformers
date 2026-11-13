@@ -1,4 +1,4 @@
-# Contributing to TransFormers-Fusion
+# Contributing to Transformers-Fusion
 
 Thanks for considering a contribution. Focused changes with reproducible tests are the easiest to review.
 
