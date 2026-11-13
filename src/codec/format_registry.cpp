@@ -32,14 +32,14 @@ static std::vector<FormatDescriptor> build_singles() {
 
     // G variants — TRUE wire BPW (matches types.h format_bpw, audit option-c)
     v.push_back({"Q_G_1",  RegFormat::Q_G_1,  1.0f,   1,    false, true,  256,  0.0f,  0.0f,  "1-bit + block FP16 scale"});
-    v.push_back({"Q_G_2",  RegFormat::Q_G_2,  2.625f, 4,    false, true,  16,   16.0f, 0.0f,  "2-bit affine per-16 (4b scale+min)"});
-    v.push_back({"Q_G_3",  RegFormat::Q_G_3,  3.5f,   8,    false, true,  32,   16.0f, 0.0f,  "3-bit affine per-32 (6b scale+min)"});
-    v.push_back({"Q_G_4",  RegFormat::Q_G_4,  4.5f,   16,   false, true,  32,   16.0f, 0.0f,  "4-bit affine per-32 (6b scale+min)"});
-    v.push_back({"Q_G_6",  RegFormat::Q_G_6,  6.5625f,64,   false, true,  16,   16.0f, 0.0f,  "6-bit Q6_K scheme, per-16 int8 scales"});
-    v.push_back({"Q_G_8",  RegFormat::Q_G_8,  8.5f,   256,  false, true,  32,   16.0f, 0.0f,  "8-bit compound: fp16 scale per-32"});
-    v.push_back({"Q_G_12", RegFormat::Q_G_12, 12.5f,  4096, false, true,  32,   16.0f, 0.0f,  "12-bit compound: fp16 scale per-32"});
-    v.push_back({"Q_G_16", RegFormat::Q_G_16, 16.5f,  0,    false, true,  32,   16.0f, 0.0f,  "16-bit adaptive + mean-residual tail"});
-    v.push_back({"Q_G_24", RegFormat::Q_G_24, 24.5f,  0,    false, true,  32,   8.0f,  0.0f,  "FP24 + mean-residual tail"});
+    v.push_back({"Q_G_2",  RegFormat::Q_G_2,  2.0f, 4,    false, true,  16,   16.0f, 0.0f,  "2-bit affine per-16 (4b scale+min)"});
+    v.push_back({"Q_G_3",  RegFormat::Q_G_3,  3.0f,   8,    false, true,  32,   16.0f, 0.0f,  "3-bit affine per-32 (6b scale+min)"});
+    v.push_back({"Q_G_4",  RegFormat::Q_G_4,  4.0f,   16,   false, true,  32,   16.0f, 0.0f,  "4-bit affine per-32 (6b scale+min)"});
+    v.push_back({"Q_G_6",  RegFormat::Q_G_6,  6.0f,64,   false, true,  16,   16.0f, 0.0f,  "6-bit Q6_K scheme, per-16 int8 scales"});
+    v.push_back({"Q_G_8",  RegFormat::Q_G_8,  8.0f,   256,  false, true,  32,   16.0f, 0.0f,  "8-bit compound: fp16 scale per-32"});
+    v.push_back({"Q_G_12", RegFormat::Q_G_12, 12.0f,  4096, false, true,  32,   16.0f, 0.0f,  "12-bit compound: fp16 scale per-32"});
+    v.push_back({"Q_G_16", RegFormat::Q_G_16, 16.0f,  0,    false, true,  32,   16.0f, 0.0f,  "16-bit adaptive + mean-residual tail"});
+    v.push_back({"Q_G_24", RegFormat::Q_G_24, 24.0f,  0,    false, true,  32,   8.0f,  0.0f,  "FP24 + mean-residual tail"});
 
     const int64_t n_mse = 16384;
     std::vector<float> g_data((size_t)n_mse), u_data((size_t)n_mse), l_data((size_t)n_mse);
@@ -100,7 +100,7 @@ static std::vector<MixDescriptor> build_four_mixes() {
     // ceil(effective_bpw * n / 8) is therefore the true on-disk cap.
     // Tier ratios mirror the plain control shares (70/20/8/2 for the 3.5
     // anchor, etc.) as the design-point prior.
-    v.push_back({"Q_G_MX_3_5",      RegFormat::Q_G_MX_3_5,      4, RegFormat::Q_G_1,      0.70f, RegFormat::Q_G_3,      0.20f, RegFormat::Q_G_8,      0.08f, RegFormat::Q_32,     0.02f, 3.78125f,  true});
+    v.push_back({"Q_G_MX_3_5",      RegFormat::Q_G_MX_3_5,      4, RegFormat::Q_G_1,      0.70f, RegFormat::Q_G_3,      0.20f, RegFormat::Q_G_8,      0.08f, RegFormat::Q_32,     0.02f, 3.50f,  true});
     v.push_back({"Q_G_MX_4_5",      RegFormat::Q_G_MX_4_5,      4, RegFormat::Q_G_2,      0.60f, RegFormat::Q_G_4,      0.25f, RegFormat::Q_G_12,     0.12f, RegFormat::Q_32,     0.03f, 4.50f,  true});
     v.push_back({"Q_G_MX_6_5",      RegFormat::Q_G_MX_6_5,      4, RegFormat::Q_G_3,      0.50f, RegFormat::Q_G_6,      0.30f, RegFormat::Q_G_16,     0.15f, RegFormat::Q_32,     0.05f, 6.50f,  true});
     v.push_back({"Q_G_MX_8_5",      RegFormat::Q_G_MX_8_5,      4, RegFormat::Q_G_4,      0.45f, RegFormat::Q_G_8,      0.35f, RegFormat::Q_G_16,     0.15f, RegFormat::Q_32,     0.05f, 8.50f,  true});

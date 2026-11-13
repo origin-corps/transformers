@@ -277,3 +277,40 @@ set_tests_properties(test_platform_packs PROPERTIES LABELS "core")
 add_quant_test_full(test_agi_safety test_agi_safety.cpp quant_agi quant_model quant_core ${_default_timeout})
 set_tests_properties(test_agi_safety PROPERTIES LABELS "training")
 
+
+# ── Training-engine module proof (engines/trainer/dense numeric checks) ──
+add_executable(test_trainer_engine test_trainer_engine.cpp)
+target_include_directories(test_trainer_engine PRIVATE
+  ${CMAKE_SOURCE_DIR}/include
+  ${CMAKE_SOURCE_DIR}/engines/trainer/dense)
+target_link_libraries(test_trainer_engine PRIVATE quant_dense quant_core quant_math quant_model)
+add_test(NAME test_trainer_engine COMMAND $<TARGET_FILE:test_trainer_engine>)
+set_tests_properties(test_trainer_engine PROPERTIES
+  WORKING_DIRECTORY $<TARGET_FILE_DIR:test_trainer_engine>
+  LABELS "engine;training" TIMEOUT 60)
+
+# ── MoE + multimodal training-engine proof (real numeric checks) ──
+add_executable(test_trainer_moe_multimodal test_trainer_moe_multimodal.cpp)
+target_include_directories(test_trainer_moe_multimodal PRIVATE
+  ${CMAKE_SOURCE_DIR}/include
+  ${CMAKE_SOURCE_DIR}/engines/trainer/moe
+  ${CMAKE_SOURCE_DIR}/engines/trainer/multimodal/dense
+  ${CMAKE_SOURCE_DIR}/engines/trainer/multimodal/moe)
+target_link_libraries(test_trainer_moe_multimodal PRIVATE
+  quant_moe quant_multimodal quant_model quant_trainer quant_core quant_math)
+add_test(NAME test_trainer_moe_multimodal COMMAND $<TARGET_FILE:test_trainer_moe_multimodal>)
+set_tests_properties(test_trainer_moe_multimodal PROPERTIES
+  WORKING_DIRECTORY $<TARGET_FILE_DIR:test_trainer_moe_multimodal>
+  LABELS "engine;training" TIMEOUT 60)
+
+# ── Core training-engine proof (parallel/loss-grad/eval/EWC/QAT/ckpt) ──
+add_executable(test_trainer_core test_trainer_core.cpp)
+target_include_directories(test_trainer_core PRIVATE
+  ${CMAKE_SOURCE_DIR}/include
+  ${CMAKE_SOURCE_DIR}/engines/trainer/dense)
+target_link_libraries(test_trainer_core PRIVATE
+  quant_dense quant_trainer quant_continual quant_model quant_core quant_math)
+add_test(NAME test_trainer_core COMMAND $<TARGET_FILE:test_trainer_core>)
+set_tests_properties(test_trainer_core PROPERTIES
+  WORKING_DIRECTORY $<TARGET_FILE_DIR:test_trainer_core>
+  LABELS "engine;training" TIMEOUT 60)

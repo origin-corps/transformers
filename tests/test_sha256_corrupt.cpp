@@ -1,5 +1,5 @@
 ﻿// test_sha256_corrupt.cpp — SHA256 hash indexing corrupt detection test
-// Tests that QUANTIdxReader detects corruption and reports the tensor name.
+// Tests that QuantIDXReader detects corruption and reports the tensor name.
 #include "quant/quant_format.h"
 #include "quant/types.h"
 #include <cstdio>
@@ -13,7 +13,7 @@
 using namespace quant;
 
 static void test_idx_write_and_read() {
-    TEST_SUITE("Test 1: QUANTIdx write and read");
+    TEST_SUITE("Test 1: QuantIDX write and read");
 
     std::string path = "test_sha256_idx.quantidx";
 
@@ -29,12 +29,12 @@ static void test_idx_write_and_read() {
     };
 
     {
-        QUANTIdxWriter writer(path);
+        QuantIDXWriter writer(path);
         writer.write_idx(1, tensor_names);
         writer.close();
     }
 
-    QUANTIdxReader reader(path);
+    QuantIDXReader reader(path);
     TEST_CHECK(reader.valid(), "idx file opened successfully");
 
     std::vector<std::string> names;
@@ -71,7 +71,7 @@ static void test_corrupt_detection() {
     };
 
     {
-        QUANTIdxWriter writer(path);
+        QuantIDXWriter writer(path);
         writer.write_idx(1, tensor_names);
         writer.close();
     }
@@ -97,7 +97,7 @@ static void test_corrupt_detection() {
         out.close();
     }
 
-    QUANTIdxReader reader(path);
+    QuantIDXReader reader(path);
     TEST_CHECK(reader.valid(), "corrupt idx file still opens");
 
     bool threw = false;
@@ -126,7 +126,7 @@ static void test_magic_header() {
     std::string path = "test_sha256_magic.quantidx";
 
     {
-        QUANTIdxWriter writer(path);
+        QuantIDXWriter writer(path);
         writer.write_idx(1, {"test_tensor"});
         writer.close();
     }
@@ -153,7 +153,7 @@ static void test_legacy_magic_compat() {
     std::vector<std::string> tensor_names = {"wq", "wk", "wv"};
 
     {
-        QUANTIdxWriter writer(path);
+        QuantIDXWriter writer(path);
         writer.write_idx(1, tensor_names);
         writer.close();
     }
@@ -167,7 +167,7 @@ static void test_legacy_magic_compat() {
         file.write(legacy, 22);
     }
 
-    QUANTIdxReader reader(path);
+    QuantIDXReader reader(path);
     TEST_CHECK(reader.valid(), "legacy-magic idx file opens");
 
     std::vector<std::string> names;
@@ -195,7 +195,7 @@ static void test_engine_alias_magic_compat() {
     std::vector<std::string> tensor_names = {"wq", "wk", "wv"};
 
     {
-        QUANTIdxWriter writer(path);
+        QuantIDXWriter writer(path);
         writer.write_idx(1, tensor_names);
         writer.close();
     }
@@ -213,7 +213,7 @@ static void test_engine_alias_magic_compat() {
     }
 
     {
-        QUANTIdxReader reader(path);
+        QuantIDXReader reader(path);
         TEST_CHECK(reader.valid(), "TransCenderIDX legacy alias opens");
 
         std::vector<std::string> names;
@@ -238,7 +238,7 @@ static void test_engine_alias_magic_compat() {
             out.write(bad.data(), (std::streamsize)bad.size());
             out.close();
 
-            QUANTIdxReader reader(path);
+            QuantIDXReader reader(path);
             const std::string msg = "retired magic is rejected: " + magic;
             TEST_CHECK(!reader.valid(), msg.c_str());
         }
@@ -253,7 +253,7 @@ static void test_truncated_file() {
     std::string path = "test_sha256_trunc.quantidx";
 
     {
-        QUANTIdxWriter writer(path);
+        QuantIDXWriter writer(path);
         writer.write_idx(1, {"tensor_a", "tensor_b", "tensor_c"});
         writer.close();
     }
@@ -272,7 +272,7 @@ static void test_truncated_file() {
         out.close();
     }
 
-    QUANTIdxReader reader(path);
+    QuantIDXReader reader(path);
     bool threw = false;
     try {
         reader.read_idx();
@@ -321,7 +321,7 @@ static void test_quant_writer_sha256_dedup() {
 
 // Test 7 (T3.5 wire hardening, 2026-11-13): two fail-loud gates that did not exist
 // before this pass —
-//   (a) the QUANTIdxReader constructor used to memcmp/memcpy the header words from
+//   (a) the QuantIDXReader constructor used to memcmp/memcpy the header words from
 //       beyond the end of a truncated file (a 16-29 byte file with a modern-magic
 //       prefix could satisfy the probe and read version/num_tensors from
 //       beyond-EOF zeros). Every magic now requires the bytes its header needs.
@@ -343,7 +343,7 @@ static void test_wire_hardening() {
             const char tail[7] = {1,0,0,0, 3,0,0};  // version prefix — must never be read
             out.write(tail, 7);                // total 29 bytes < 30 (magic 22 + header 8)
         }
-        QUANTIdxReader reader(path);
+        QuantIDXReader reader(path);
         TEST_CHECK(!reader.valid(),
                    "29-byte file with full modern magic + 7 tail bytes is rejected (header needs 30)");
         bool threw = false;
@@ -359,7 +359,7 @@ static void test_wire_hardening() {
             std::ofstream out(path, std::ios::binary);
             out.write(magic, 22);              // magic only — 22 bytes, no version/num
         }
-        QUANTIdxReader reader(path);
+        QuantIDXReader reader(path);
         TEST_CHECK(!reader.valid(), "22-byte magic-only file is rejected");
         std::filesystem::remove(path);
     }
@@ -441,7 +441,7 @@ int main() {
         log << "## Results\n\n";
         log << "| Test | Status |\n";
         log << "|------|--------|\n";
-        log << "| QUANTIdx write and read | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
+        log << "| QuantIDX write and read | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "| SHA256 corrupt detection (one byte) | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "| Transformers-FusionIDX magic header | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "| Legacy pre-D-28 magic readable | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
@@ -455,8 +455,8 @@ int main() {
         log << "- Verdict: " << (failures == 0 ? "PASSED" : "FAILED") << "\n";
         log << "\n## Proof\n\n";
         log << "- SHA256 hash indexing implemented in src/quant_format.cpp:105-112\n";
-        log << "- Transformers-FusionIDX magic header in QUANTIdxWriter::write_idx() src/codec/quant_format.cpp\n";
-        log << "- Fail-fast corrupt detection with tensor name in QUANTIdxReader::read_idx() src/quant_format.cpp:594\n";
+        log << "- Transformers-FusionIDX magic header in QuantIDXWriter::write_idx() src/codec/quant_format.cpp\n";
+        log << "- Fail-fast corrupt detection with tensor name in QuantIDXReader::read_idx() src/quant_format.cpp:594\n";
         log << "- Content-addressed dedup via SHA256 in QUANTWriter::write_dedup() src/quant_format.cpp:237\n";
         log << "\nFile: tests/test_sha256_corrupt.cpp\n";
     }

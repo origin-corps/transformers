@@ -1,5 +1,5 @@
 // ============================================================================
-// ocr.h — OCR (Optical Character Recognition) types for TransFormers-Fusion
+// ocr.h — OCR (Optical Character Recognition) types for Transformers-Fusion
 // ============================================================================
 #pragma once
 #include "quant/tensor.h"

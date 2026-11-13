@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <fstream>
 #include <filesystem>
+#include <stdexcept>
 #include <thread>
 #include <chrono>
 
@@ -209,6 +210,23 @@ std::string CodeGenerator::gemm_tiled(int64_t M, int64_t N, int64_t K, int tile_
 // ========================================================================
 
 std::string CodeGenerator::generate_attention(int64_t seq_len, int64_t head_dim, int num_heads, SIMDTarget simd) {
+    // V20 boundary guard (2026-11-13): fail loud instead of emitting a kernel that
+    // overruns its score buffer. Clamp-as-truncate is FORBIDDEN here — a silently
+    // truncated attention row would be a bench-honesty lie, not a fix (§2.1b.1).
+    if (seq_len <= 0 || head_dim <= 0 || num_heads <= 0) {
+        throw std::invalid_argument(
+            "CodeGenerator::generate_attention: invalid shape (seq_len=" +
+            std::to_string(seq_len) + ", head_dim=" + std::to_string(head_dim) +
+            ", num_heads=" + std::to_string(num_heads) +
+            ") — all three must be positive (fail-loud contract).");
+    }
+    if (seq_len > 2048) {
+        throw std::invalid_argument(
+            "CodeGenerator::generate_attention: seq_len=" + std::to_string(seq_len) +
+            " exceeds the 2048-token JIT attention ceiling (gate V20). The emitted kernel "
+            "sizes its score buffer on the heap, but the streaming/tiled softmax capability "
+            "fix is not implemented yet — use the flash-attention path for longer sequences.");
+    }
     KernelSpec spec;
     spec.type = KernelType::ATTENTION;
     spec.M = seq_len; spec.N = head_dim; spec.K = num_heads;
@@ -219,7 +237,7 @@ std::string CodeGenerator::generate_attention(int64_t seq_len, int64_t head_dim,
 std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, int num_heads, SIMDTarget simd) {
     std::ostringstream code;
 
-    code << "#include <cstdint>\n#include <cmath>\n";
+    code << "#include <cstdint>\n#include <cmath>\n#include <vector>\n";
     if (simd != SIMDTarget::SCALAR) code << "#include <immintrin.h>\n";
     code << "\nextern \"C\" void quant_attention(\n";
     code << "    const float* __restrict__ Q, const float* __restrict__ K,\n";
@@ -233,7 +251,11 @@ std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, in
     code << indent(2) << "for (int64_t i = 0; i < seq_len; i++) {\n";
 
     code << indent(3) << "float max_score = -1e30f;\n";
-    code << indent(3) << "float scores[" << std::to_string(seq_len > 2048 ? 2048 : seq_len) << "];\n";
+    // V20 (2026-11-13): heap buffer sized to the REAL seq_len. The old stack array was
+    // capped at 2048 while the loops below ran to seq_len — a stack overflow in generated
+    // code for any seq_len > 2048 (the caller never clamped). std::vector keeps the
+    // emitted code standard C++ (no VLA) at every size.
+    code << indent(3) << "std::vector<float> scores(static_cast<size_t>(seq_len), 0.0f);\n";
     code << indent(3) << "for (int64_t j = 0; j < seq_len; j++) {\n";
     code << indent(4) << "float dot = 0.0f;\n";
 
@@ -822,6 +844,11 @@ std::string CodeGenerator::generate_kernel_for_shape(const KernelSpec& spec) {
             code = generate_gemm(spec.M, spec.N, spec.K, spec.simd);
             break;
         case KernelType::ATTENTION:
+            // V20 caller clamp (2026-11-13): spec.M IS the seq_len. generate_attention now
+            // rejects non-positive shapes and seq_len > 2048 with a loud std::invalid_argument
+            // instead of emitting an overflowable kernel. Truncate-clamping spec.M is
+            // forbidden — silently attending over only the first 2048 keys would be a
+            // bench-honesty lie, not a fix.
             code = generate_attention(spec.M, spec.N, static_cast<int>(spec.K), spec.simd);
             break;
         case KernelType::RMS_NORM:
@@ -924,9 +951,9 @@ CodeValidationResult CodeGenerator::validate(const std::string& code) {
     fs::path sandbox;
 #ifdef _WIN32
     const char* tmp = std::getenv("TEMP");
-    sandbox = fs::path(tmp ? tmp : "C:\\Temp") / "TransFormers-Fusion_codegen";
+    sandbox = fs::path(tmp ? tmp : "C:\\Temp") / "Transformers-Fusion_codegen";
 #else
-    sandbox = fs::path("/tmp") / "TransFormers-Fusion_codegen";
+    sandbox = fs::path("/tmp") / "Transformers-Fusion_codegen";
 #endif
 
     std::error_code ec;
@@ -1110,13 +1137,13 @@ void CodeGenerator::init_default_templates() {
     attention_tmpl.kernel_type = KernelType::ATTENTION;
     attention_tmpl.placeholders = {"{{SEQ_LEN}}", "{{HEAD_DIM}}", "{{NUM_HEADS}}"};
     attention_tmpl.template_code =
-        "#include <cstdint>\n#include <cmath>\n"
+        "#include <cstdint>\n#include <cmath>\n#include <vector>\n"
         "extern \"C\" void attention(const float* Q, const float* K, const float* V, float* out,\n"
         "    int64_t seq_len, int64_t head_dim, int num_heads) {\n"
         "    float scale = 1.0f / sqrtf((float)head_dim);\n"
         "    for (int h = 0; h < num_heads; h++) {\n"
         "        for (int64_t i = 0; i < seq_len; i++) {\n"
-        "            float max_s = -1e30; float scores[{{SEQ_LEN}}];\n"
+        "            float max_s = -1e30; std::vector<float> scores(static_cast<size_t>({{SEQ_LEN}}), 0.0f);\n"
         "            for (int64_t j = 0; j < seq_len; j++) {\n"
         "                float dot = 0;\n"
         "                for (int64_t d = 0; d < head_dim; d++)\n"
@@ -1229,7 +1256,7 @@ void CodeGenerator::clear_kernels() {
 std::string CodeGenerator::generate_full_source(const std::vector<GeneratedKernel>& kernels) {
     std::ostringstream code;
     code << "// Auto-generated QUANT kernel collection\n";
-    code << "// Generated by TransFormers-Fusion CodeGenerator\n";
+    code << "// Generated by Transformers-Fusion CodeGenerator\n";
     code << "#include <cstdint>\n#include <cmath>\n";
     code << "#include <immintrin.h>\n\n";
 

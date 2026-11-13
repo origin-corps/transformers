@@ -398,14 +398,14 @@ static void dequant_grp8_compound(const uint8_t* bytes, size_t size, int n, floa
     const uint8_t* sc_raw = bytes + n;
 #if defined(__AVX2__)
     if (ng > 0) {
-        float sc_f[256];
-        for (int g = 0; g < ng; ++g) {
-            uint16_t h = (uint16_t)(sc_raw[(size_t)g * 2] | ((uint16_t)sc_raw[(size_t)g * 2 + 1] << 8));
-            sc_f[g] = f16_to_f32(h);
-        }
+        // Scales are read inline per group (no staging array): a fixed
+        // float sc_f[256] here overflowed the stack for any tensor with
+        // ng = n/32 > 256 (first OOB write at n = 8224) — S1 regression.
         const float* lut = t.levels;
         for (int g = 0; g < ng; ++g) {
-            const float scale = sc_f[g];
+            const uint16_t h = (uint16_t)(sc_raw[(size_t)g * 2] |
+                                          ((uint16_t)sc_raw[(size_t)g * 2 + 1] << 8));
+            const float scale = f16_to_f32(h);
             __m256 scale8 = _mm256_set1_ps(scale);
             const uint8_t* cg = code + g * 32;
             float* og = out + g * 32;
@@ -617,6 +617,81 @@ static uint32_t nearest_fixed_level(int bits, float value) {
         if (d1 >= d0) --lo;
     }
     return (value >= 0.0f) ? (uint32_t)lo : (uint32_t)(half - 1 - (lo - half));
+}
+
+// True-MSE scale fit shared by the fixed-codebook (Q3/Q6/Q12) and lattice
+// (Q2/Q4) encoders. LS-seeded, then a candidate grid + golden-section on the
+// REAL reconstruction error (slots and table clamping included), then an FP16
+// snap neighborhood sweep — the same recipe that lifted Q8 via
+// comp8_fit_scale_fp16. Wire format is untouched: only the FP16 scale value
+// written in the header changes, so payloads stay within budget.
+//   nearest: (value/scale) -> level index      level: index -> level value
+//   slot_count: kScaleSlots positions decode via the (bits-1) even subset;
+//               0 when the layout has no slots (e.g. per-32 compound groups).
+template <typename NearestFn, typename LevelFn>
+static float fit_scale_true_mse(const float* w, int n,
+                                NearestFn nearest, LevelFn level,
+                                int ls_iters, float smult, float seed_maxa_div,
+                                int slot_count) {
+    auto mse_of = [&](double sc) -> double {
+        if (!(sc > 0.0)) return 1e300;
+        double e = 0.0;
+        for (int i = 0; i < n; ++i) {
+            uint32_t idx = nearest((float)((double)w[i] / sc));
+            if (slot_count > 0 && is_slot(i, n, slot_count)) idx &= ~1u;
+            const double d = (double)w[i] - sc * (double)level(idx);
+            e += d * d;
+        }
+        return e;
+    };
+    float maxa = 0.0f;
+    for (int i = 0; i < n; ++i) maxa = std::max(maxa, std::fabs(w[i]));
+    if (!(maxa > 1e-30f) || !(seed_maxa_div > 0.0f)) return 0.0f;
+    double s = (double)maxa / (double)seed_maxa_div * (double)smult;
+    for (int iter = 0; iter < ls_iters && s > 0.0; ++iter) {
+        double num = 0.0, den = 0.0;
+        for (int i = 0; i < n; ++i) {
+            const double l = (double)level(nearest((float)((double)w[i] / s)));
+            num += (double)w[i] * l;
+            den += l * l;
+        }
+        if (den > 1e-20) s = num / den;
+    }
+    if (!(s > 0.0)) return 0.0f;
+    // Candidate grid around the LS seed: catches LS fixed points that sit in
+    // a clipping oscillation (the Q12 46 dB failure mode).
+    static const double kGrid[9] = { 0.60, 0.75, 0.90, 1.00, 1.10, 1.25, 1.40, 0.50, 1.60 };
+    double bs = s, be = mse_of(s);
+    for (double m : kGrid) {
+        const double cand = s * m;
+        const double e = mse_of(cand);
+        if (e < be) { be = e; bs = cand; }
+    }
+    // Golden-section refine in the bracket around the best grid point.
+    double a = bs * 0.90, b = bs * 1.1112;
+    const double phi = 0.6180339887498949;
+    double xc = b - phi * (b - a), xd = a + phi * (b - a);
+    double fc = mse_of(xc), fd = mse_of(xd);
+    for (int it = 0; it < 12 && (b - a) > 1e-9 * (a + b); ++it) {
+        if (fc < fd) { b = xd; xd = xc; fd = fc; xc = b - phi * (b - a); fc = mse_of(xc); }
+        else { a = xc; xc = xd; fc = fd; xd = a + phi * (b - a); fd = mse_of(xd); }
+    }
+    double raw = (fc <= fd) ? xc : xd;
+    if (mse_of(raw) > be) raw = bs;
+    // FP16 snap (the wire stores an FP16 scale) + neighborhood sweep.
+    const uint16_t hf = f32_to_f16((float)raw);
+    float best = f16_to_f32(hf);
+    double best_e = mse_of((double)best);
+    for (int delta = -6; delta <= 6; ++delta) {
+        if (delta == 0) continue;
+        const int hc = (int)hf + delta;
+        if (hc < 1 || hc > 0xFFFF) continue;
+        const float cand = f16_to_f32((uint16_t)hc);
+        if (!(cand > 0.0f)) continue;
+        const double e = mse_of((double)cand);
+        if (e < best_e) { best_e = e; best = cand; }
+    }
+    return best;
 }
 
 static void quant_fixed_codebook(int bits, const float* w, int n,
@@ -1068,10 +1143,17 @@ static int q6k_clamp_level(float ratio) {
 }
 
 static void quant_6k(const float* w, int n, std::vector<uint8_t>& indices, int q6k_passes = 2, int q6k_giters = 4, int q6k_polish = 3, int q6k_joint = 3) {
-    const bool has_d = (n >= 8);
-    const int sc_count = (n >= 32) ? (n / 16) : 0;
     const size_t levels_bytes = ((size_t)n * 6 + 7) / 8;
     const size_t budget = (size_t)std::ceil(6.5625 * (double)n / 8.0);
+    // S2: has_d must be a real BUDGET test, not a size test. With a fixed
+    // FP16 d header (2 bytes) the d-only layout is
+    //   ceil(6n/8) + 2 <= ceil(6.5625 n/8),
+    // which fails for exactly 12 sizes: n in {8..15, 17, 18, 19, 23}, each
+    // by one byte. The old `has_d = (n >= 8)` gate ignored the budget, so
+    // those tails overran the container sized to `total` (raw index pokes
+    // at the end bypassed BitWriter's QUANT_CHECK). n < 8 carries no header.
+    const bool has_d = (n >= 8) && (levels_bytes + 2 <= budget);
+    const int sc_count = (n >= 32) ? (n / 16) : 0;
     // Per-16 scales are only used when they fit inside the honest budget;
     // otherwise the block degrades to a single FP16 scale (d-only), which is
     // in budget for every n < 256.
@@ -1091,6 +1173,16 @@ static void quant_6k(const float* w, int n, std::vector<uint8_t>& indices, int q
 
     // ---- d-only path (8 <= n < 32, or a budget-tight tail) --------------
     if (!use_scales) {
+        // S2: when the FP16 d header does not fit the budget (has_d == false)
+        // the wire carries raw 6-bit levels with implicit d = 1 — the exact
+        // n < 8 contract — so the levels must be fit against d = 1, not
+        // against a fitted scale the decoder cannot see.
+        if (!has_d) {
+            BitWriter bw(indices);
+            for (int i = 0; i < n; ++i)
+                bw.put((uint32_t)(q6k_clamp_level(w[i]) + 32), 6);
+            return;
+        }
         float d = 1.0f;
         double num = 0.0, den = 0.0;
         // Weighted-LS scale with 2 refinement passes (weights = av + |x|).
@@ -1116,9 +1208,16 @@ static void quant_6k(const float* w, int n, std::vector<uint8_t>& indices, int q
             const int l = (d == 0.0f) ? 0 : q6k_clamp_level(w[i] / d);
             bw.put((uint32_t)(l + 32), 6);
         }
-        const uint16_t dh = f32_to_f16(d);
-        indices[levels_bytes] = (uint8_t)(dh & 0xFF);
-        indices[levels_bytes + 1] = (uint8_t)(dh >> 8);
+        // S2: only write the trailing FP16 d header when the budget actually
+        // admits it (has_d). For the 12 sizes where it does not
+        // (n in {8..15, 17, 18, 19, 23}), `total` == levels_bytes and this
+        // write would run past the container AND desynchronise the decoder,
+        // which now also gates on has_d (dequant_6k).
+        if (has_d) {
+            const uint16_t dh = f32_to_f16(d);
+            indices[levels_bytes] = (uint8_t)(dh & 0xFF);
+            indices[levels_bytes + 1] = (uint8_t)(dh >> 8);
+        }
         return;
     }
 
@@ -1238,9 +1337,15 @@ static void quant_6k(const float* w, int n, std::vector<uint8_t>& indices, int q
 }
 
 static void dequant_6k(const uint8_t* bytes, size_t size, int n, float* out) {
-    const bool has_d = (n >= 8);
-    const int sc_count = (n >= 32) ? (n / 16) : 0;
+    // S2: has_d mirrors the encoder's budget test (ceil(6n/8) + 2 <=
+    // ceil(6.5625 n/8)). For the 12 sizes where the d header does not fit
+    // (n in {8..15, 17, 18, 19, 23}) the wire carries raw 6-bit levels with
+    // implicit d = 1 — same as n < 8 — so the decoder must not look for a
+    // trailing FP16 scale (it would read past the payload otherwise).
     const size_t levels_bytes = ((size_t)n * 6 + 7) / 8;
+    const size_t budget = (size_t)std::ceil(6.5625 * (double)n / 8.0);
+    const bool has_d = (n >= 8) && (levels_bytes + 2 <= budget);
+    const int sc_count = (n >= 32) ? (n / 16) : 0;
     float d = 1.0f;
     std::vector<float> sc((size_t)((n + 15) / 16), 1.0f); // one entry per (partial) 16-group
     if (has_d && size >= levels_bytes + 2) {
@@ -2387,10 +2492,20 @@ static void dequant_quad_mix(Format fmt, const uint8_t* indices, size_t idx_byte
 // change (all sizes are n-derived fixed budgets; decode untouched). Old
 // files stay readable and quality can only improve.
 static int k_tier(Format f) {
-    const char* nm = format_name(f);
-    const size_t L = std::strlen(nm);
-    if (L >= 2 && nm[L - 2] == '_' && (nm[L - 1] == 'L' || nm[L - 1] == 'M' || nm[L - 1] == 'H'))
-        return nm[L - 1] == 'L' ? 0 : (nm[L - 1] == 'M' ? 1 : 2);
+    // Tier from the ENUM ID, never from the name string (D-11: a rename
+    // must not change the encoder effort). Id layout per family:
+    //   plain  K_L=10+3i (retired), K_M=11+3i, K_H=12+3i
+    //   GRP    K_L=46+3i (retired), K_M=47+3i, K_H=48+3i
+    // Returns 0 = base/L, 1 = M, 2 = H.
+    const int v = (int)f;
+    if (v >= 10 && v <= 36) {
+        const int r = (v - 10) % 3;
+        return r == 1 ? 1 : (r == 2 ? 2 : 0);
+    }
+    if (v >= 46 && v <= 72) {
+        const int r = (v - 46) % 3;
+        return r == 1 ? 1 : (r == 2 ? 2 : 0);
+    }
     return 0;
 }
 static double k_mse(const float* a, const float* b, int n) {
@@ -2542,13 +2657,13 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
         // so MSE(H)<=MSE(M)<=MSE(L) by construction; layout/bytes unchanged).
         // Q_16/Q_24 (+G) K trios intentionally share one body: their mapping
         // is per-value optimal already (wire ceiling), so tiers coincide. ---
-        case Format::Q_1_K_L: case Format::Q_1_K_M: case Format::Q_1_K_H: {
+        case Format::Q_1_K_M: case Format::Q_1_K_H: {
             if (n < 32) { indices.assign((size_t)(n + 7) / 8, 0); BitWriter bw(indices); for(int i=0;i<n;++i) bw.put(w[i]>=0?1u:0u,1); return true; }
             indices.assign((size_t)(n + 7) / 8, 0); BitWriter bw(indices);
             const float best_f = q1_fit_scale_fp16(w, n, 16, k_tier(fmt));
             bw.put(f32_to_f16(best_f),16); for(int i=0;i<n;++i) if(!is_slot(i,n,16)) bw.put(w[i]>=0?1u:0u,1); return true;
         }
-        case Format::Q_2_K_L: case Format::Q_2_K_M: case Format::Q_2_K_H: {
+        case Format::Q_2_K_M: case Format::Q_2_K_H: {
             const int keff = k_tier(fmt);
             quant_lattice(Format::Q_2, w, n, 2, indices);
             if (!keff) return true;
@@ -2567,7 +2682,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_3_K_L: case Format::Q_3_K_M: case Format::Q_3_K_H: {
+        case Format::Q_3_K_M: case Format::Q_3_K_H: {
             const int keff = k_tier(fmt);
             quant_fixed_codebook(3, w, n, indices);
             if (!keff) return true;
@@ -2586,7 +2701,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_4_K_L: case Format::Q_4_K_M: case Format::Q_4_K_H: {
+        case Format::Q_4_K_M: case Format::Q_4_K_H: {
             const int keff = k_tier(fmt);
             quant_lattice(Format::Q_4, w, n, 4, indices);
             if (!keff) return true;
@@ -2605,7 +2720,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_6_K_L: case Format::Q_6_K_M: case Format::Q_6_K_H: {
+        case Format::Q_6_K_M: case Format::Q_6_K_H: {
             const int keff = k_tier(fmt);
             quant_fixed_codebook(6, w, n, indices);
             if (!keff) return true;
@@ -2624,7 +2739,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_8_K_L: case Format::Q_8_K_M: case Format::Q_8_K_H: {
+        case Format::Q_8_K_M: case Format::Q_8_K_H: {
             const int keff = k_tier(fmt);
             quant_lattice(Format::Q_8, w, n, 8, indices);
             if (!keff) return true;
@@ -2643,7 +2758,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_12_K_L: case Format::Q_12_K_M: case Format::Q_12_K_H: {
+        case Format::Q_12_K_M: case Format::Q_12_K_H: {
             const int keff = k_tier(fmt);
             quant_fixed_codebook(12, w, n, indices);
             if (!keff) return true;
@@ -2662,18 +2777,18 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_16_K_L: case Format::Q_16_K_M: case Format::Q_16_K_H:
+        case Format::Q_16_K_M: case Format::Q_16_K_H:
             quant_q16_enhanced(w, n, indices); return true;
-        case Format::Q_24_K_L: case Format::Q_24_K_M: case Format::Q_24_K_H:
+        case Format::Q_24_K_M: case Format::Q_24_K_H:
             quant_q24(w, n, indices); return true;
         // --- K_G variants: same BPW as GRP, same wire as GRP ---
-        case Format::Q_G_1_K_L: case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: {
+        case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: {
             if (n < 32) { indices.assign((size_t)(n + 7) / 8, 0); BitWriter bw(indices); for(int i=0;i<n;++i) bw.put(w[i]>=0?1u:0u,1); return true; }
             indices.assign((size_t)(n + 7) / 8, 0); BitWriter bw(indices);
             const float best_f2 = q1_fit_scale_fp16(w, n, 16, k_tier(fmt));
             bw.put(f32_to_f16(best_f2),16); for(int i=0;i<n;++i) if(!is_slot(i,n,16)) bw.put(w[i]>=0?1u:0u,1); return true;
         }
-        case Format::Q_G_2_K_L: case Format::Q_G_2_K_M: case Format::Q_G_2_K_H: {
+        case Format::Q_G_2_K_M: case Format::Q_G_2_K_H: {
             const int keff = k_tier(fmt);
             quant_affine(2, w, n, 16, 4, 4, 2.4375f, indices);
             if (!keff) return true;
@@ -2692,7 +2807,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_G_3_K_L: case Format::Q_G_3_K_M: case Format::Q_G_3_K_H: {
+        case Format::Q_G_3_K_M: case Format::Q_G_3_K_H: {
             const int keff = k_tier(fmt);
             quant_affine(3, w, n, 32, 6, 6, 3.4375f, indices);
             if (!keff) return true;
@@ -2711,7 +2826,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_G_4_K_L: case Format::Q_G_4_K_M: case Format::Q_G_4_K_H: {
+        case Format::Q_G_4_K_M: case Format::Q_G_4_K_H: {
             const int keff = k_tier(fmt);
             quant_affine(4, w, n, 32, 6, 6, 4.4375f, indices);
             if (!keff) return true;
@@ -2730,7 +2845,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_G_6_K_L: case Format::Q_G_6_K_M: case Format::Q_G_6_K_H:
+        case Format::Q_G_6_K_M: case Format::Q_G_6_K_H:
             // Same wire as QG6: per-16 int8 scales + FP16 d inside the
             // 6.5625 BPW budget. Truncating to ceil(6.0*n/8) used to discard
             // the scales and decode as raw levels (d=1) — never resize here.
@@ -2752,7 +2867,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_G_8_K_L: case Format::Q_G_8_K_M: case Format::Q_G_8_K_H: {
+        case Format::Q_G_8_K_M: case Format::Q_G_8_K_H: {
             const int keff = k_tier(fmt);
             if (grp8_compound_fits(n)) quant_grp8_compound(w, n, indices);
             else quant_affine(8, w, n, 32, 6, 6, 8.0f, indices);
@@ -2785,7 +2900,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_G_12_K_L: case Format::Q_G_12_K_M: case Format::Q_G_12_K_H: {
+        case Format::Q_G_12_K_M: case Format::Q_G_12_K_H: {
             const int keff = k_tier(fmt);
             const size_t pad12 = (size_t)std::ceil(12.0 * (double)n / 8.0);
             if (grp12_compound_fits(n)) quant_grp12_compound(w, n, indices);
@@ -2821,30 +2936,12 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_G_16_K_L: case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: {
+        case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: {
             quant_q16_enhanced(w, n, indices); const size_t claimed=(size_t)std::ceil(16.0*(double)n/8.0); if(claimed>indices.size() && n%32==0){ std::vector<float> po((size_t)n); dequant_q16_enhanced(indices.data(),indices.size(),n,po.data()); indices.resize(claimed,0); uint8_t* p=indices.data() + (size_t)n*2; for(int g=0;g<n/32;++g){ double m=0; for(int i=0;i<32;++i) m+=(double)w[g*32+i]-po[g*32+i]; m/=32; uint16_t h=f32_to_f16((float)m); p[0]=(uint8_t)(h&0xFF); p[1]=(uint8_t)(h>>8); p+=2; }} else indices.resize(claimed,0); return true; }
-        case Format::Q_G_24_K_L: case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: {
+        case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: {
             quant_q24(w, n, indices); const size_t claimed=(size_t)std::ceil(24.0*(double)n/8.0); if(claimed>indices.size() && n%32==0){ std::vector<float> po((size_t)n); dequant_q24(indices.data(),indices.size(),n,po.data()); indices.resize(claimed,0); uint8_t* p=indices.data()+ (size_t)n*3; for(int g=0;g<n/32;++g){ double m=0; for(int i=0;i<32;++i) m+=(double)w[g*32+i]-po[g*32+i]; m/=32; uint16_t h=f32_to_f16((float)m); p[0]=(uint8_t)(h&0xFF); p[1]=(uint8_t)(h>>8); p+=2; }} else indices.resize(claimed,0); return true; }
         // --- Half BPW plain (Q1.5 etc.) ---
-        case Format::Q_1_5: quant_affine(1, w, n, 32, 6, 6, 1.5f, indices); return true;
-        case Format::Q_2_5: quant_affine(2, w, n, 16, 4, 4, 2.5f, indices); return true;
-        case Format::Q_3_5: quant_affine(3, w, n, 32, 6, 6, 3.5f, indices); return true;
-        case Format::Q_4_5: quant_affine(4, w, n, 32, 6, 6, 4.5f, indices); return true;
-        case Format::Q_6_5: quant_affine(6, w, n, 32, 8, 8, 6.5f, indices); return true;
-        case Format::Q_8_5: if(grp8_compound_fits(n)) quant_grp8_compound(w,n,indices); else quant_affine(8,w,n,32,6,6,8.5f,indices); return true;
-        case Format::Q_12_5: if(grp12_compound_fits(n)) quant_grp12_compound(w,n,indices); else quant_fixed_codebook(12,w,n,indices); return true;
-        case Format::Q_16_5: { quant_q16_enhanced(w,n,indices); indices.resize((size_t)std::ceil(16.5*(double)n/8.0),0); return true; }
-        case Format::Q_24_5: { quant_q24(w,n,indices); indices.resize((size_t)std::ceil(24.5*(double)n/8.0),0); return true; }
         // --- Half BPW GRP exact (Q_G_X_Y) ---
-        case Format::Q_G_1_5: quant_affine(1, w, n, 32, 6, 6, 1.5f, indices); return true;
-        case Format::Q_G_2_5: quant_affine(2, w, n, 16, 4, 4, 2.5f, indices); return true;
-        case Format::Q_G_3_5: quant_affine(3, w, n, 32, 6, 6, 3.5f, indices); return true;
-        case Format::Q_G_4_5: quant_affine(4, w, n, 32, 6, 6, 4.5f, indices); return true;
-        case Format::Q_G_6_5: quant_affine(6, w, n, 32, 8, 8, 6.5f, indices); return true;
-        case Format::Q_G_8_5: if(grp8_compound_fits(n)) quant_grp8_compound(w,n,indices); else quant_affine(8,w,n,32,6,6,8.5f,indices); return true;
-        case Format::Q_G_12_5: if(grp12_compound_fits(n)) quant_grp12_compound(w,n,indices); else quant_fixed_codebook(12,w,n,indices); return true;
-        case Format::Q_G_16_5: { quant_q16_enhanced(w,n,indices); indices.resize((size_t)std::ceil(16.5*(double)n/8.0),0); return true; }
-        case Format::Q_G_24_5: { quant_q24(w,n,indices); indices.resize((size_t)std::ceil(24.5*(double)n/8.0),0); return true; }
         // --- Mix 4-variant (7 plain Q_MX + 7 grouped QG_MX, formerly MXQ & formerly QMX) ---
         case Format::Q_MX_3_5:
         case Format::Q_MX_4_5:
@@ -2973,48 +3070,48 @@ void dequantize_block_all(Format fmt, const uint8_t* indices, size_t idx_bytes, 
             return;
         }
         // --- K plain variants (same wire as base, same BPW, quality L<M<H via encoder search) ---
-        case Format::Q_1_K_L: case Format::Q_1_K_M: case Format::Q_1_K_H: {
+        case Format::Q_1_K_M: case Format::Q_1_K_H: {
             // Phase 7-G4 (D4): 32-wide word extract + blendv, bit-exact.
             dequant_q1_slots_fast(indices, idx_bytes, n, out); return;
         }
-        case Format::Q_2_K_L: case Format::Q_2_K_M: case Format::Q_2_K_H:
+        case Format::Q_2_K_M: case Format::Q_2_K_H:
             dequant_lattice(indices, idx_bytes, n, 2, out); return;
-        case Format::Q_3_K_L: case Format::Q_3_K_M: case Format::Q_3_K_H:
+        case Format::Q_3_K_M: case Format::Q_3_K_H:
             dequant_fixed_codebook(3, indices, idx_bytes, n, out); return;
-        case Format::Q_4_K_L: case Format::Q_4_K_M: case Format::Q_4_K_H:
+        case Format::Q_4_K_M: case Format::Q_4_K_H:
             dequant_lattice(indices, idx_bytes, n, 4, out); return;
-        case Format::Q_6_K_L: case Format::Q_6_K_M: case Format::Q_6_K_H:
+        case Format::Q_6_K_M: case Format::Q_6_K_H:
             dequant_fixed_codebook(6, indices, idx_bytes, n, out); return;
-        case Format::Q_8_K_L: case Format::Q_8_K_M: case Format::Q_8_K_H:
+        case Format::Q_8_K_M: case Format::Q_8_K_H:
             dequant_lattice(indices, idx_bytes, n, 8, out); return;
-        case Format::Q_12_K_L: case Format::Q_12_K_M: case Format::Q_12_K_H:
+        case Format::Q_12_K_M: case Format::Q_12_K_H:
             dequant_fixed_codebook(12, indices, idx_bytes, n, out); return;
-        case Format::Q_16_K_L: case Format::Q_16_K_M: case Format::Q_16_K_H:
+        case Format::Q_16_K_M: case Format::Q_16_K_H:
             dequant_q16_enhanced(indices, idx_bytes, n, out); return;
-        case Format::Q_24_K_L: case Format::Q_24_K_M: case Format::Q_24_K_H:
+        case Format::Q_24_K_M: case Format::Q_24_K_H:
             dequant_q24(indices, idx_bytes, n, out); return;
         // --- K_G variants ---
-        case Format::Q_G_1_K_L: case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: {
+        case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: {
             // Phase 7-G4 (D4): 32-wide word extract + blendv, bit-exact.
             dequant_q1_slots_fast(indices, idx_bytes, n, out); return;
         }
-        case Format::Q_G_2_K_L: case Format::Q_G_2_K_M: case Format::Q_G_2_K_H:
+        case Format::Q_G_2_K_M: case Format::Q_G_2_K_H:
             dequant_affine(2, indices, idx_bytes, n, 16, 4, 4, 2.4375f, out); return;
-        case Format::Q_G_3_K_L: case Format::Q_G_3_K_M: case Format::Q_G_3_K_H:
+        case Format::Q_G_3_K_M: case Format::Q_G_3_K_H:
             dequant_affine(3, indices, idx_bytes, n, 32, 6, 6, 3.4375f, out); return;
-        case Format::Q_G_4_K_L: case Format::Q_G_4_K_M: case Format::Q_G_4_K_H:
+        case Format::Q_G_4_K_M: case Format::Q_G_4_K_H:
             dequant_affine(4, indices, idx_bytes, n, 32, 6, 6, 4.4375f, out); return;
-        case Format::Q_G_6_K_L: case Format::Q_G_6_K_M: case Format::Q_G_6_K_H:
+        case Format::Q_G_6_K_M: case Format::Q_G_6_K_H:
             dequant_6k(indices, idx_bytes, n, out); return;
-        case Format::Q_G_8_K_L: case Format::Q_G_8_K_M: case Format::Q_G_8_K_H:
+        case Format::Q_G_8_K_M: case Format::Q_G_8_K_H:
             if(grp8_compound_fits(n)) dequant_grp8_compound(indices,idx_bytes,n,out); else dequant_affine(8,indices,idx_bytes,n,32,6,6,8.0f,out); return;
-        case Format::Q_G_12_K_L: case Format::Q_G_12_K_M: case Format::Q_G_12_K_H:
+        case Format::Q_G_12_K_M: case Format::Q_G_12_K_H:
             if(grp12_compound_fits(n)) dequant_grp12_compound(indices,idx_bytes,n,out); else dequant_fixed_codebook(12,indices,idx_bytes,n,out); return;
-        case Format::Q_G_16_K_L: case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: {
+        case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: {
             const size_t plain=(size_t)n*2; const size_t claimed=(size_t)std::ceil(16.0*(double)n/8.0);
             if(n%32==0 && idx_bytes>=claimed && claimed>plain){ dequant_q16_enhanced(indices,plain,n,out); const uint8_t* p=indices+plain; for(int g=0;g<n/32;++g){ uint16_t h=(uint16_t)p[0]|((uint16_t)p[1]<<8); p+=2; float m=f16_to_f32(h); for(int i=0;i<32;++i) out[g*32+i]+=m; } } else dequant_q16_enhanced(indices,idx_bytes,n,out); return;
         }
-        case Format::Q_G_24_K_L: case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: {
+        case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: {
             const size_t plain=(size_t)n*3; const size_t claimed=(size_t)std::ceil(24.0*(double)n/8.0);
             if(n%32==0 && idx_bytes>=claimed && claimed>plain){ dequant_q24(indices,plain,n,out); const uint8_t* p=indices+plain; for(int g=0;g<n/32;++g){ uint16_t h=(uint16_t)p[0]|((uint16_t)p[1]<<8); p+=2; float m=f16_to_f32(h);
 #if defined(__AVX2__) || defined(__AVX__)
@@ -3026,25 +3123,7 @@ void dequantize_block_all(Format fmt, const uint8_t* indices, size_t idx_bytes, 
             } } else dequant_q24(indices,idx_bytes,n,out); return;
         }
         // --- Half plain (Q1.5 etc.) ---
-        case Format::Q_1_5: dequant_affine(1, indices, idx_bytes, n, 32, 6, 6, 1.5f, out); return;
-        case Format::Q_2_5: dequant_affine(2, indices, idx_bytes, n, 16, 4, 4, 2.5f, out); return;
-        case Format::Q_3_5: dequant_affine(3, indices, idx_bytes, n, 32, 6, 6, 3.5f, out); return;
-        case Format::Q_4_5: dequant_affine(4, indices, idx_bytes, n, 32, 6, 6, 4.5f, out); return;
-        case Format::Q_6_5: dequant_affine(6, indices, idx_bytes, n, 32, 8, 8, 6.5f, out); return;
-        case Format::Q_8_5: if(grp8_compound_fits(n)) dequant_grp8_compound(indices,idx_bytes,n,out); else dequant_affine(8,indices,idx_bytes,n,32,6,6,8.5f,out); return;
-        case Format::Q_12_5: if(grp12_compound_fits(n)) dequant_grp12_compound(indices,idx_bytes,n,out); else dequant_fixed_codebook(12,indices,idx_bytes,n,out); return;
-        case Format::Q_16_5: dequant_q16_enhanced(indices, idx_bytes, n, out); return;
-        case Format::Q_24_5: dequant_q24(indices, idx_bytes, n, out); return;
         // --- Half GRP (Q_G_X_Y) ---
-        case Format::Q_G_1_5: dequant_affine(1, indices, idx_bytes, n, 32, 6, 6, 1.5f, out); return;
-        case Format::Q_G_2_5: dequant_affine(2, indices, idx_bytes, n, 16, 4, 4, 2.5f, out); return;
-        case Format::Q_G_3_5: dequant_affine(3, indices, idx_bytes, n, 32, 6, 6, 3.5f, out); return;
-        case Format::Q_G_4_5: dequant_affine(4, indices, idx_bytes, n, 32, 6, 6, 4.5f, out); return;
-        case Format::Q_G_6_5: dequant_affine(6, indices, idx_bytes, n, 32, 8, 8, 6.5f, out); return;
-        case Format::Q_G_8_5: if(grp8_compound_fits(n)) dequant_grp8_compound(indices,idx_bytes,n,out); else dequant_affine(8,indices,idx_bytes,n,32,6,6,8.5f,out); return;
-        case Format::Q_G_12_5: if(grp12_compound_fits(n)) dequant_grp12_compound(indices,idx_bytes,n,out); else dequant_fixed_codebook(12,indices,idx_bytes,n,out); return;
-        case Format::Q_G_16_5: dequant_q16_enhanced(indices, idx_bytes, n, out); return;
-        case Format::Q_G_24_5: dequant_q24(indices, idx_bytes, n, out); return;
         // --- Mix 4-variant (7 plain Q_MX + 7 grouped QG_MX, formerly MXQ & formerly QMX) ---
         case Format::Q_MX_3_5:
         case Format::Q_MX_4_5:

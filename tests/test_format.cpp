@@ -16,11 +16,13 @@ void test_format_enum_properties() {
     std::cout << "[Test 1] Testing Format enum properties and helpers..." << std::endl;
 
     // Verify format count
-    assert(quant::FORMAT_COUNT == 105);
+    assert(quant::FORMAT_COUNT == 69);
+    assert(quant::FORMAT_ID_SLOTS == 105);
 
     // Verify all base formats
     for (int i = 0; i <= 9; i++) {
         auto fmt = static_cast<quant::Format>(i);
+        if (!quant::format_is_valid(fmt)) continue;
         assert(quant::format_is_base(fmt));
         assert(!quant::format_is_grp(fmt));
         assert(!quant::format_is_mixed(fmt));
@@ -56,12 +58,20 @@ void test_format_enum_properties() {
         assert(!quant::format_is_base(fmt));
     }
 
-    // Verify half-BPW plain variants (Q1.5..Q24.5 at enum 73..81)
-    for (int i = 73; i <= 81; i++) {
+    // Verify the GRP M/H tiers (enum 47..72; every third id is a retired
+    // K_L hole): grouped, not base, and carrying a real BPW.
+    for (int i = 47; i <= 72; i++) {
+        if (!quant::format_is_valid(static_cast<quant::Format>(i))) continue;
         auto fmt = static_cast<quant::Format>(i);
-        assert(!quant::format_is_grp(fmt));
+        assert(quant::format_is_grp(fmt));
         assert(!quant::format_is_base(fmt));
         assert(quant::format_bpw(fmt) > 0.0f);
+    }
+    // Retired ids are never valid and never carry a BPW.
+    for (int i = 0; i < quant::FORMAT_ID_SLOTS; i++) {
+        auto fmt = static_cast<quant::Format>(i);
+        if (quant::format_is_valid(fmt)) continue;
+        assert(quant::format_bpw(fmt) == 0.0f);
     }
 
     // Verify QUAD_MIX variants
@@ -73,15 +83,18 @@ void test_format_enum_properties() {
     assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_16_5));
     assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_24_5));
 
-    std::cout << "  -> PASSED: All 38 format enum definitions verified!" << std::endl;
+    std::cout << "  -> PASSED: All 69 live format enum definitions verified!" << std::endl;
 }
 
 void test_format_registry() {
     std::cout << "[Test 2] Testing Format Registry registration..." << std::endl;
 
     int valid = 0;
-    for (int i = 0; i < quant::FORMAT_COUNT; i++) {
+    for (int i = 0; i < quant::FORMAT_ID_SLOTS; i++) {
         auto fmt = static_cast<quant::Format>(i);
+        // Retired ids stay addressable (raw uint8 in .quant, no version tag)
+        // but are not live formats: skip them, don't audit their BPW.
+        if (!quant::format_is_valid(fmt)) continue;
         std::string name = quant::format_name(fmt);
         if (name == "unknown") continue;
         float bpw = quant::format_bpw(fmt);
@@ -168,7 +181,7 @@ void test_all_requested_formats() {
 
 int main() {
     std::cout << "=========================================" << std::endl;
-    std::cout << "      TransFormers-Fusion Q-Series Format Test        " << std::endl;
+    std::cout << "      Transformers-Fusion Q-Series Format Test        " << std::endl;
     std::cout << "=========================================" << std::endl;
 
     test_format_enum_properties();

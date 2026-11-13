@@ -52,8 +52,9 @@ int main() {
     int violations = 0;
     std::printf("%-16s %9s %9s %8s %8s  %s\n",
                 "format", "claimBPW", "actual", "PSNR", "bytes", "verdict");
-    for (int id = 0; id < FORMAT_COUNT; ++id) {
+    for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
         const Format f = static_cast<Format>(id);
+        if (!format_is_valid(f)) continue;   // retired ids are not encodable
         std::vector<uint8_t> idx, cb;
         if (!quantize_block_all(f, w.data(), N, idx, cb)) continue;
         std::vector<float> out(N, 0.0f);

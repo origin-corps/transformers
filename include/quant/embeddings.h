@@ -1,5 +1,5 @@
 // ============================================================================
-// embeddings.h — Embedding model types for TransFormers-Fusion
+// embeddings.h — Embedding model types for Transformers-Fusion
 // ============================================================================
 #pragma once
 #include "quant/tensor.h"

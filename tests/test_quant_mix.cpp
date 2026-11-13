@@ -1,6 +1,6 @@
 // ============================================================================
 // test_quant_mix.cpp — MXQ pair Q_MX_3.5 (3.50 wire BPW, plain) and
-// QG_MX_3.5 (3.78125 wire BPW, grouped anchor): adaptive + priority-wise +
+// QG_MX_3.5 (3.50 wire BPW, grouped anchor): adaptive + priority-wise +
 // row/column-aligned allocation with a HARD wire byte budget.
 //
 // Verified here:
@@ -57,7 +57,7 @@ static MixDescriptor single_mix(RegFormat rf, float bpw) {
 }
 
 // WIRE bits-per-weight of a mix id (format_bpw of the compound wire format).
-// Q_MX_3.5 -> 3.50, QG_MX_3.5 -> 3.78125 (per-32 dom scales + per-tier
+// Q_MX_3.5 -> 3.50, QG_MX_3.5 -> 3.50 (per-32 dom scales + per-tier
 // non-dom scales at canonical n=256, see types.h). Budgets MUST use this,
 // never the nominal effective_bpw.
 static float mix_wire_bpw(const MixDescriptor& m) {
@@ -116,7 +116,7 @@ static int64_t plan_bytes(const MixDescriptor& mix, const float* data, int64_t n
 
 int main() {
     TEST_SUITE("QUANT_MIX Tests");
-    printf("=== Q_MX_3.5 (3.50 wire) / QG_MX_3.5 (3.78125 wire anchor) ===\n\n");
+    printf("=== Q_MX_3.5 (3.50 wire) / QG_MX_3.5 (3.50 wire anchor) ===\n\n");
 
     RNG rng(20260802);
 
@@ -129,7 +129,7 @@ int main() {
     const MixDescriptor q0 = p0 ? *p0 : MixDescriptor{};
     const MixDescriptor q1 = p1 ? *p1 : MixDescriptor{};
     TEST_CHECK(std::fabs(q0.effective_bpw - 3.50f) < 1e-4f, "Q_MX_3.5 nominal BPW == 3.50");
-    TEST_CHECK(std::fabs(q1.effective_bpw - 3.78125f) < 1e-4f, "QG_MX_3.5 wire BPW == 3.78125");
+    TEST_CHECK(std::fabs(q1.effective_bpw - 3.50f) < 1e-4f, "QG_MX_3.5 wire BPW == 3.50");
     TEST_CHECK(q0.num_tiers == 4, "Q_MX_3.5 is a 4-tier MXQ");
     TEST_CHECK(q1.num_tiers == 4, "QG_MX_3.5 is a 4-tier MXQ (anchor)");
     TEST_CHECK(q0.tier1_fmt == RegFormat::Q_1 && q0.tier2_fmt == RegFormat::Q_3 &&
@@ -141,14 +141,14 @@ int main() {
     TEST_CHECK(!q0.adaptive, "Q_MX_3.5 plain (non-adaptive flag)");
     TEST_CHECK(q1.adaptive, "QG_MX_3.5 grouped (adaptive)");
     TEST_CHECK(std::fabs(mix_wire_bpw(q0) - 3.50f) < 1e-4f, "Q_MX_3.5 wire BPW == 3.50");
-    TEST_CHECK(std::fabs(mix_wire_bpw(q1) - 3.78125f) < 1e-4f, "QG_MX_3.5 wire BPW == 3.78125");
+    TEST_CHECK(std::fabs(mix_wire_bpw(q1) - 3.50f) < 1e-4f, "QG_MX_3.5 wire BPW == 3.50");
     TEST_CHECK(is_valid_mxq(q0), "q0 is a valid MXQ");
     TEST_CHECK(is_valid_mxq(q1), "q1 anchor is a valid MXQ");
     TEST_CHECK(format_is_mx(regformat_to_format(q0.id)), "q0 id is MXQ family");
     TEST_CHECK(format_is_mx(regformat_to_format(q1.id)), "q1 anchor id is MXQ family");
 
     // select_best_mix(3.50) with no data falls back to nearest effective BPW:
-    // Q_MX_3.5 (3.50) wins over QG_MX_3.5 (3.78125 wire); accept pair (never TWI).
+    // Q_MX_3.5 (3.50) wins over QG_MX_3.5 (3.50 wire); accept pair (never TWI).
     {
         MixDescriptor best = FormatRegistry::select_best_mix(3.50f, nullptr, 0);
         TEST_CHECK(best.num_tiers == 4 && std::fabs(best.effective_bpw - 3.50f) < 1e-4f,
@@ -204,7 +204,7 @@ int main() {
         const int64_t budget1 = (int64_t)std::ceil((double)mix_wire_bpw(q1) * 16384 / 8.0);
         printf("  Q_MX_3.5 @ 16384: %lld/%lld bytes -> %.5f BPW (wire 3.50)\n",
                (long long)b0, (long long)budget0, (double)b0 * 8.0 / 16384.0);
-        printf("  QG_MX_3.5 @ 16384: %lld/%lld bytes -> %.5f BPW (wire 3.78125)\n",
+        printf("  QG_MX_3.5 @ 16384: %lld/%lld bytes -> %.5f BPW (wire 3.50)\n",
                (long long)b1, (long long)budget1, (double)b1 * 8.0 / 16384.0);
         TEST_CHECK(b0 <= budget0 && b1 <= budget1, "no over-budget on the canonical size (wire)");
     }

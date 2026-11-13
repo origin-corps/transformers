@@ -3,7 +3,9 @@
 #include "quant/test.h"
 
 #include <cstdio>
+#include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 using namespace quant;
 using namespace quant::code_gen;
@@ -161,9 +163,98 @@ static void test_compile_smoke() {
     }
 }
 
+// V20 regression (2026-11-13): the JIT attention generator used to emit a stack array
+// capped at 2048 while its loops ran to seq_len — a stack overflow in generated code for
+// any seq_len > 2048, and the only caller (code_gen.cpp generate_kernel_for_shape) passed
+// spec.M with no clamp. Nothing here used to exercise seq_len > 2048 (tests called
+// generate_attention(8, ...) only), so the overflow path was untested. These rows close that.
+static void test_attention_v20_budget() {
+    TEST_SUITE("codegen attention v20 budget");
+    CodeGenerator gen;
+
+    // 1. Small shapes still generate.
+    std::string small = gen.generate_attention(8, 16, 2, SIMDTarget::SCALAR);
+    TEST_CHECK(!small.empty(), "attn seq_len=8 still generates");
+
+    // 2. At the 2048 ceiling the buffer is heap-sized to the REAL seq_len — the old
+    //    `float scores[2048]` truncation is gone.
+    std::string cap = gen.generate_attention(2048, 16, 2, SIMDTarget::SCALAR);
+    TEST_CHECK(!cap.empty(), "attn seq_len=2048 generates (at the ceiling)");
+    TEST_CHECK(contains(cap, "std::vector<float> scores(static_cast<size_t>(seq_len), 0.0f)"),
+               "attn emits a heap score buffer sized to the real seq_len");
+    TEST_CHECK(!contains(cap, "2048];"), "attn no longer emits the capped 2048 stack array");
+    TEST_CHECK(contains(cap, "#include <vector>"), "attn prologue includes <vector>");
+
+    // 3. Above the ceiling the generator boundary fails LOUD (throws), naming gate V20 —
+    //    it must never emit a silently truncated or overflowable kernel.
+    {
+        bool threw = false;
+        std::string msg;
+        try { (void)gen.generate_attention(2049, 16, 2, SIMDTarget::SCALAR); }
+        catch (const std::invalid_argument& e) { threw = true; msg = e.what(); }
+        TEST_CHECK(threw, "attn seq_len=2049 throws invalid_argument (V20 gate)");
+        TEST_CHECK(contains(msg, "V20"), "2049 rejection message names gate V20");
+    }
+    {
+        bool threw = false;
+        try { (void)gen.generate_attention(8224, 16, 2, SIMDTarget::SCALAR); }
+        catch (const std::invalid_argument&) { threw = true; }
+        TEST_CHECK(threw, "attn seq_len=8224 throws at the generator boundary");
+    }
+    {
+        bool threw = false;
+        try { (void)gen.generate_attention(32768, 16, 2, SIMDTarget::SCALAR); }
+        catch (const std::invalid_argument&) { threw = true; }
+        TEST_CHECK(threw, "attn seq_len=32768 throws at the generator boundary");
+    }
+
+    // 4. Non-positive shapes throw too (the old code emitted `float scores[0]` — UB).
+    {
+        bool threw = false;
+        try { (void)gen.generate_attention(0, 16, 2, SIMDTarget::SCALAR); }
+        catch (const std::invalid_argument&) { threw = true; }
+        TEST_CHECK(threw, "attn seq_len=0 throws (old code emitted a zero-size array)");
+    }
+    {
+        bool threw = false;
+        try { (void)gen.generate_attention(8, 0, 2, SIMDTarget::SCALAR); }
+        catch (const std::invalid_argument&) { threw = true; }
+        TEST_CHECK(threw, "attn head_dim=0 throws");
+    }
+
+    // 5. The caller path clamps loud: generate_kernel_for_shape with spec.M > 2048
+    //    must throw instead of generating.
+    {
+        bool threw = false;
+        KernelSpec spec;
+        spec.type = KernelType::ATTENTION;
+        spec.M = 8224; spec.N = 16; spec.K = 2;
+        spec.simd = SIMDTarget::SCALAR;
+        try { (void)gen.generate_kernel_for_shape(spec); }
+        catch (const std::invalid_argument&) { threw = true; }
+        TEST_CHECK(threw, "generate_kernel_for_shape rejects spec.M=8224 (caller clamp)");
+    }
+
+    // 6. The attention_basic template gets the same heap-buffer treatment — its stack
+    //    array `float scores[{{SEQ_LEN}}]` was a stack-exhaustion risk at large SEQ_LEN.
+    {
+        std::unordered_map<std::string, std::string> vars;
+        vars["{{SEQ_LEN}}"] = "8224";
+        vars["{{HEAD_DIM}}"] = "64";
+        vars["{{NUM_HEADS}}"] = "2";
+        std::string t = gen.apply_template("attention_basic", vars);
+        TEST_CHECK(contains(t, "std::vector<float> scores(static_cast<size_t>(8224), 0.0f)"),
+                   "attention_basic template emits a heap buffer at SEQ_LEN=8224");
+        TEST_CHECK(!contains(t, "float scores[8224]"),
+                   "attention_basic template no longer emits a SEQ_LEN stack array");
+        TEST_CHECK(contains(t, "#include <vector>"),
+                   "attention_basic template includes <vector>");
+    }
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    printf("TransFormers-Fusion — CodeGen Test Suite\n");
+    printf("Transformers-Fusion — CodeGen Test Suite\n");
     printf("==========================================\n");
 
     test_gemm_templates();
@@ -172,6 +263,7 @@ int main() {
     test_simd_headers();
     test_optimized_kernel_api();
     test_compile_smoke();
+    test_attention_v20_budget();
 
     printf("\n==========================================\n");
     return TEST_REPORT() > 0 ? 1 : 0;
