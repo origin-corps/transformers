@@ -1,5 +1,5 @@
 // ============================================================================
-// video.h — Video processing types for TransFormers-Fusion
+// video.h — Video processing types for Transformers-Fusion
 // ============================================================================
 #pragma once
 #include "quant/tensor.h"

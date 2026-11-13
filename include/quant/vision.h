@@ -1,5 +1,5 @@
 // ============================================================================
-// vision.h — Vision processing types for TransFormers-Fusion
+// vision.h — Vision processing types for Transformers-Fusion
 // ============================================================================
 #pragma once
 #include "quant/tensor.h"

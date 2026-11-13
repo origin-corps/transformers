@@ -246,13 +246,14 @@ const CapRow& cap_for(quant::Format f) {
         std::to_string((int)f));
 }
 
-// Enumerate every supported codec format from the registry. v4: all 105
-// slots 0..104 are defined (no gaps; slot 19 = Q4_K_L).
+// Enumerate every LIVE codec format (Operation Clean ladder: 69 live ids
+// inside a 105-slot id space; the 36 retired ids are not encodable).
 std::vector<quant::Format> supported_formats() {
     std::vector<quant::Format> out;
     out.reserve((size_t)quant::FORMAT_COUNT);
-    for (int v = 0; v < quant::FORMAT_COUNT; ++v) {
+    for (int v = 0; v < quant::FORMAT_ID_SLOTS; ++v) {
         const auto f = static_cast<quant::Format>(v);
+        if (!quant::format_is_valid(f)) continue;   // retired ids are not encodable
         require(quant::format_bpw(f) > 0.0f,
                 std::string("registry gap: format_bpw==0 for id ") + std::to_string(v));
         out.push_back(f);
@@ -313,7 +314,7 @@ constexpr int kMainTensors = 10000;   // 4 distributions x 2500 blocks
 #else
 constexpr int kMainTensors = 1000;    // Debug: 4 distributions x 250 blocks
 #endif
-constexpr int kFormats = 105;         // v4: FORMAT_COUNT, no gaps
+constexpr int kFormats = 69;          // Operation Clean ladder: live formats
 
 struct PerFormatStats {
     double worst_nmse = 0.0;
@@ -326,13 +327,14 @@ struct PerFormatStats {
 
 int main() {
     std::printf("=========================================\n");
-    std::printf("   TransFormers-Fusion Block Codec Fuzz (L036)\n");
+    std::printf("   Transformers-Fusion Block Codec Fuzz (L036)\n");
     std::printf("=========================================\n");
 
     const std::vector<quant::Format> formats = supported_formats();
     require((int)formats.size() == kFormats,
-            "expected 105 supported formats, got " + std::to_string(formats.size()));
-    std::printf("All 105 enum slots 0..104 defined, no gaps\n");
+"expected 69 live formats, got " + std::to_string(formats.size()));
+std::printf("%d live formats in a %d-slot id space (36 retired)\n",
+                kFormats, quant::FORMAT_ID_SLOTS);
 
     std::vector<PerFormatStats> st(kFormats);
 
@@ -443,6 +445,36 @@ int main() {
         std::printf("pass 3: %llu tail tensors (12 sizes x 4 dists) x %d formats"
                     " = %lld roundtrips (structural checks)\n",
                     (unsigned long long)tensors, kFormats, (long long)trips);
+    }
+
+    // ---- pass 4: large-n regression (S1: dequant_grp8_compound) -------------
+    // dequant_grp8_compound staged group scales in a fixed float sc_f[256];
+    // any tensor with ng = n/32 > 256 (first OOB write at n = 8224, n%32==0)
+    // overflowed the stack. Only the grp8-compound formats reach that path
+    // (Q_G_8 encode+decode; Q_G_8_K_M/K_H and the retired Q_8_5/Q_G_8_5 on
+    // decode), so the regression is exercised through Q_G_8.
+    {
+        const int sizes[] = {8224, 32768};   // ng = 257, 1024
+        const Dist dists[4] = {Dist::Uniform, Dist::Gaussian, Dist::Sparse, Dist::Outlier};
+        unsigned long long trips = 0;
+        for (int sz : sizes) {
+            std::vector<float> lw((size_t)sz);
+            for (int k = 0; k < 4; ++k) {
+                fill_tensor(lw, dists[k], 0.1);
+                for (int fi = 0; fi < kFormats; ++fi) {
+                    const quant::Format f = formats[(size_t)fi];
+                    double mse = 0.0, energy = 0.0;
+                    roundtrip(f, lw, idx, cb, dec, mse, energy,
+                              std::string("large-n/") + dist_name(dists[k]) +
+                              "/n=" + std::to_string(sz) + "/" +
+                              quant::format_name(f));
+                    ++trips;
+                }
+            }
+        }
+        std::printf("pass 4: %d large-n sizes x 4 dists x %d formats = %lld roundtrips"
+                    " (S1: grp8 compound stack-overflow regression)\n",
+                    (int)(sizeof(sizes) / sizeof(sizes[0])), kFormats, (long long)trips);
     }
 
     // ---- quality hierarchy on the gaussian(0.1) slice ----------------------

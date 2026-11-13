@@ -26,11 +26,12 @@ void Qwen35Engine::decode_block(const QUANTReader& rd, uint32_t block_id, uint32
     const uint8_t* raw = rd.block_ptr(block_id);
     if (!raw) return;
     const uint8_t* idx = raw + 8 + cb + 4;
-    // Same wire-format clamp as QUANTReader::read_block: v3 spans 105 ids
-    // (hole at 19); anything else (incl. the 0xFF OOB sentinel) is Q32.
+    // Same wire-format clamp as QUANTReader::read_block: single validity
+    // truth (D-08/D-23), retired ids remapped, out-of-range corrupt bytes
+    // (incl. the 0xFF sentinel) still fall back to Q32 via the remap.
     const uint8_t wire_fmt = rd.format_entry(block_id).format;
-    const Format fmt = (wire_fmt < FORMAT_COUNT && wire_fmt != 19)
-                           ? (Format)wire_fmt : Format::Q_32;
+    const Format fmt = wire_format_valid(wire_fmt) ? (Format)wire_fmt
+                                                   : legacy_format_id_remap(wire_fmt);
     dequantize_block_all(fmt, idx, idx_bytes, raw + 8, cb, nw, out);
 }
 
@@ -142,8 +143,8 @@ bool Qwen35Engine::resolve(const std::string& name, uint32_t rows, uint32_t cols
     // tensor_blocks() range-gates start/count — this clamp covers the
     // remaining corrupt-wire-byte case for the cached display format.
     const uint8_t wire_fmt = reader_->format_entry(start).format;
-    t.fmt = (wire_fmt < FORMAT_COUNT && wire_fmt != 19)
-                ? (Format)wire_fmt : Format::Q_32;
+    t.fmt = wire_format_valid(wire_fmt) ? (Format)wire_fmt
+                                        : legacy_format_id_remap(wire_fmt);
     t.rows = rows;
     t.cols = cols;
     th_[name] = t;

@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// constants.h — Named Constants for TransFormers-Fusion
+// constants.h — Named Constants for Transformers-Fusion
 // ============================================================================
 // Eliminates magic numbers across the entire codebase.
 // Every numeric literal with semantic meaning lives here.

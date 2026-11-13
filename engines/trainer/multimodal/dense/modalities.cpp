@@ -36,6 +36,7 @@ const char* modality_name(Modality m) {
         case Modality::RADAR: return "radar";
         case Modality::IMU: return "imu";
         case Modality::GPS: return "gps";
+        case Modality::DECISIONS: return "decisions";
         default: return "unknown";
     }
 }

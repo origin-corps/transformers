@@ -1,14 +1,14 @@
 #pragma once
 
 // ============================================================================
-// TransFormers-Fusion Fine-Tuning Engine — three native strategies.
+// Transformers-Fusion Fine-Tuning Engine — three native strategies.
 //
 //   1. SelectiveFineTuner        — "where to overwrite": gradient-saliency +
 //                                   Fisher-prior driven block selection.
 //                                   Base weights are updated ONLY in blocks
 //                                   the gradients prove need changing.
 //
-//   2. RankAdapterEngine         — TransFormers-Fusion-native low-rank delta adapters
+//   2. RankAdapterEngine         — Transformers-Fusion-native low-rank delta adapters
 //                                   (Q-Rank): per-layer LOW-RANK delta
 //                                   ΔW ≈ B·A trained with autograd and
 //                                   stored quantized in QUANT/QUANT formats.
@@ -126,7 +126,7 @@ private:
 };
 
 // ============================================================================
-// METHOD 2 — TransFormers-Fusion-native low-rank delta adapters ("Q-Rank")
+// METHOD 2 — Transformers-Fusion-native low-rank delta adapters ("Q-Rank")
 // ============================================================================
 struct RankAdapterConfig {
     int rank = 16;                     // adapter rank (width of the delta path)

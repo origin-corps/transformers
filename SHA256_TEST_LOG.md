@@ -4,7 +4,7 @@
 
 | Test | Status |
 |------|--------|
-| QUANTIdx write and read | PASSED |
+| QuantIDX write and read | PASSED |
 | SHA256 corrupt detection (one byte) | PASSED |
 | Transformers-FusionIDX magic header | PASSED |
 | Legacy pre-D-28 magic readable | PASSED |
@@ -22,8 +22,8 @@
 ## Proof
 
 - SHA256 hash indexing implemented in src/quant_format.cpp:105-112
-- Transformers-FusionIDX magic header in QUANTIdxWriter::write_idx() src/codec/quant_format.cpp
-- Fail-fast corrupt detection with tensor name in QUANTIdxReader::read_idx() src/quant_format.cpp:594
+- Transformers-FusionIDX magic header in QuantIDXWriter::write_idx() src/codec/quant_format.cpp
+- Fail-fast corrupt detection with tensor name in QuantIDXReader::read_idx() src/quant_format.cpp:594
 - Content-addressed dedup via SHA256 in QUANTWriter::write_dedup() src/quant_format.cpp:237
 
 File: tests/test_sha256_corrupt.cpp

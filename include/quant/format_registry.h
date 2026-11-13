@@ -41,33 +41,6 @@ enum class RegFormat : uint32_t {
     Q_G_MX_16_5,
     Q_G_MX_24_5,
 
-    // --- Legacy pre-Fusion aliases (deprecated, same IDs) ---
-    Q1 = 0,  // legacy alias for Q_1
-    Q2 = 1,  // legacy alias for Q_2
-    Q3 = 2,  // legacy alias for Q_3
-    Q4 = 3,  // legacy alias for Q_4
-    Q6 = 4,  // legacy alias for Q_6
-    Q8 = 5,  // legacy alias for Q_8
-    Q12 = 6,  // legacy alias for Q_12
-    Q16 = 7,  // legacy alias for Q_16
-    Q24 = 8,  // legacy alias for Q_24
-    Q32 = 9,  // legacy alias for Q_32
-    QG1 = 10,  // legacy alias for Q_G_1
-    QG2 = 11,  // legacy alias for Q_G_2
-    QG3 = 12,  // legacy alias for Q_G_3
-    QG4 = 13,  // legacy alias for Q_G_4
-    QG6 = 14,  // legacy alias for Q_G_6
-    QG8 = 15,  // legacy alias for Q_G_8
-    QG12 = 16,  // legacy alias for Q_G_12
-    QG16 = 17,  // legacy alias for Q_G_16
-    QG24 = 18,  // legacy alias for Q_G_24
-    QG_MX_3_5 = 26,  // legacy alias for Q_G_MX_3_5
-    QG_MX_4_5 = 27,  // legacy alias for Q_G_MX_4_5
-    QG_MX_6_5 = 28,  // legacy alias for Q_G_MX_6_5
-    QG_MX_8_5 = 29,  // legacy alias for Q_G_MX_8_5
-    QG_MX_12_5 = 30,  // legacy alias for Q_G_MX_12_5
-    QG_MX_16_5 = 31,  // legacy alias for Q_G_MX_16_5
-    QG_MX_24_5 = 32,  // legacy alias for Q_G_MX_24_5
 };
 
 struct FormatDescriptor {
@@ -202,34 +175,16 @@ private:
 
 inline RegFormat format_to_regformat(Format f) {
     switch(f) {
-        case Format::Q_1: case Format::Q_1_K_L: case Format::Q_1_K_M: case Format::Q_1_K_H: case Format::Q_G_1: case Format::Q_G_1_K_L: case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: return RegFormat::Q_1;
-        case Format::Q_2: case Format::Q_2_K_L: case Format::Q_2_K_M: case Format::Q_2_K_H: case Format::Q_G_2: case Format::Q_G_2_K_L: case Format::Q_G_2_K_M: case Format::Q_G_2_K_H: return RegFormat::Q_2;
-        case Format::Q_3: case Format::Q_3_K_L: case Format::Q_3_K_M: case Format::Q_3_K_H: case Format::Q_G_3: case Format::Q_G_3_K_L: case Format::Q_G_3_K_M: case Format::Q_G_3_K_H: return RegFormat::Q_3;
-        case Format::Q_4: case Format::Q_4_K_L: case Format::Q_4_K_M: case Format::Q_4_K_H: case Format::Q_G_4: case Format::Q_G_4_K_L: case Format::Q_G_4_K_M: case Format::Q_G_4_K_H: return RegFormat::Q_4;
-        case Format::Q_6: case Format::Q_6_K_L: case Format::Q_6_K_M: case Format::Q_6_K_H: case Format::Q_G_6: case Format::Q_G_6_K_L: case Format::Q_G_6_K_M: case Format::Q_G_6_K_H: return RegFormat::Q_6;
-        case Format::Q_8: case Format::Q_8_K_L: case Format::Q_8_K_M: case Format::Q_8_K_H: case Format::Q_G_8: case Format::Q_G_8_K_L: case Format::Q_G_8_K_M: case Format::Q_G_8_K_H: return RegFormat::Q_8;
-        case Format::Q_12: case Format::Q_12_K_L: case Format::Q_12_K_M: case Format::Q_12_K_H: case Format::Q_G_12: case Format::Q_G_12_K_L: case Format::Q_G_12_K_M: case Format::Q_G_12_K_H: return RegFormat::Q_12;
-        case Format::Q_16: case Format::Q_16_K_L: case Format::Q_16_K_M: case Format::Q_16_K_H: case Format::Q_G_16: case Format::Q_G_16_K_L: case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: return RegFormat::Q_16;
-        case Format::Q_24: case Format::Q_24_K_L: case Format::Q_24_K_M: case Format::Q_24_K_H: case Format::Q_G_24: case Format::Q_G_24_K_L: case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: return RegFormat::Q_24;
+        case Format::Q_1: case Format::Q_1_K_M: case Format::Q_1_K_H: case Format::Q_G_1: case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: return RegFormat::Q_1;
+        case Format::Q_2: case Format::Q_2_K_M: case Format::Q_2_K_H: case Format::Q_G_2: case Format::Q_G_2_K_M: case Format::Q_G_2_K_H: return RegFormat::Q_2;
+        case Format::Q_3: case Format::Q_3_K_M: case Format::Q_3_K_H: case Format::Q_G_3: case Format::Q_G_3_K_M: case Format::Q_G_3_K_H: return RegFormat::Q_3;
+        case Format::Q_4: case Format::Q_4_K_M: case Format::Q_4_K_H: case Format::Q_G_4: case Format::Q_G_4_K_M: case Format::Q_G_4_K_H: return RegFormat::Q_4;
+        case Format::Q_6: case Format::Q_6_K_M: case Format::Q_6_K_H: case Format::Q_G_6: case Format::Q_G_6_K_M: case Format::Q_G_6_K_H: return RegFormat::Q_6;
+        case Format::Q_8: case Format::Q_8_K_M: case Format::Q_8_K_H: case Format::Q_G_8: case Format::Q_G_8_K_M: case Format::Q_G_8_K_H: return RegFormat::Q_8;
+        case Format::Q_12: case Format::Q_12_K_M: case Format::Q_12_K_H: case Format::Q_G_12: case Format::Q_G_12_K_M: case Format::Q_G_12_K_H: return RegFormat::Q_12;
+        case Format::Q_16: case Format::Q_16_K_M: case Format::Q_16_K_H: case Format::Q_G_16: case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: return RegFormat::Q_16;
+        case Format::Q_24: case Format::Q_24_K_M: case Format::Q_24_K_H: case Format::Q_G_24: case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: return RegFormat::Q_24;
         case Format::Q_32: return RegFormat::Q_32;
-        case Format::Q_1_5: return RegFormat::Q_1;
-        case Format::Q_2_5: return RegFormat::Q_G_2;
-        case Format::Q_3_5: return RegFormat::Q_G_3;
-        case Format::Q_4_5: return RegFormat::Q_G_4;
-        case Format::Q_6_5: return RegFormat::Q_G_6;
-        case Format::Q_8_5: return RegFormat::Q_G_8;
-        case Format::Q_12_5: return RegFormat::Q_G_12;
-        case Format::Q_16_5: return RegFormat::Q_G_16;
-        case Format::Q_24_5: return RegFormat::Q_G_24;
-        case Format::Q_G_1_5: return RegFormat::Q_1;
-        case Format::Q_G_2_5: return RegFormat::Q_G_2;
-        case Format::Q_G_3_5: return RegFormat::Q_G_3;
-        case Format::Q_G_4_5: return RegFormat::Q_G_4;
-        case Format::Q_G_6_5: return RegFormat::Q_G_6;
-        case Format::Q_G_8_5: return RegFormat::Q_G_8;
-        case Format::Q_G_12_5: return RegFormat::Q_G_12;
-        case Format::Q_G_16_5: return RegFormat::Q_G_16;
-        case Format::Q_G_24_5: return RegFormat::Q_G_24;
         case Format::Q_MX_3_5: case Format::Q_G_MX_3_5: return RegFormat::Q_G_MX_3_5;
         case Format::Q_MX_4_5: case Format::Q_G_MX_4_5: return RegFormat::Q_G_MX_4_5;
         case Format::Q_MX_6_5: case Format::Q_G_MX_6_5: return RegFormat::Q_G_MX_6_5;
