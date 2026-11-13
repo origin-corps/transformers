@@ -433,6 +433,11 @@ project considers a test, and the list is in the build file rather than in a
 script that could drift.
 
 ## 9. Git state and the working tree
+
+> **State update (2026-11-13):** the peer-session trainer landing described below is now committed
+> (`e63e2b5`, then `fb774af`), `SPEC-INFERNO.md` is committed with it, and both repositories are
+> clean and pushed. The paragraphs below record the state at the time this section was written.
+
 The engine's history is more than one hundred and sixty commits on `main`.
 The history includes an audit commit that kept genuine L/M/H K-tiers, pinned the
 wire-truth BPW for the halved formats and mapped halves to the nearest single
