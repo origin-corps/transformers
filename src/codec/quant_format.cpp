@@ -1,5 +1,6 @@
 #include "quant/quant_format.h"
 #include "quant/block_codec.h"
+#include "quant/format_compat.h"
 #include <cstring>
 #include <cstdio>
 #include <vector>
@@ -240,6 +241,15 @@ void QUANTWriter::write_format_table(const std::vector<FormatBlockEntry>& entrie
     uint32_t num = (uint32_t)entries.size();
     file_.write((const char*)&num, sizeof(num));
     for (const auto& e : entries) {
+        // T3.5 writer-validity gate (2026-11-13): an invalid or retired wire id must
+        // never reach disk. This is the class of bug where a label lies about the
+        // payload (e.g. a format table claiming Q_8 over raw FP32 bytes) — caught
+        // here, at write time, instead of silently corrupting at decode time.
+        if (!wire_format_valid(e.format)) {
+            throw Error("QUANTWriter::write_format_table: refusing to write block " +
+                        std::to_string(e.block_id) + " with invalid/retired wire format id " +
+                        std::to_string((int)e.format));
+        }
         file_.write((const char*)&e.block_id, sizeof(e.block_id));
         file_.write((const char*)&e.format, sizeof(e.format));
         file_.write((const char*)&e.cb_bytes, sizeof(e.cb_bytes));
@@ -248,6 +258,15 @@ void QUANTWriter::write_format_table(const std::vector<FormatBlockEntry>& entrie
 
 void QUANTWriter::write_block(const BlockData& block) {
     if (!file_.is_open()) return;
+    // T3.5 writer-validity gate (2026-11-13): the block's format must be a live wire
+    // id before any of its payload bytes go out (format_compat.h's stated contract:
+    // "Writers must assert validity before writing"). Retired ids (Q_x_K_L, halves)
+    // are decode-side remaps only — writing them would create a file whose label
+    // carries no live codec.
+    if (!wire_format_valid(static_cast<uint8_t>(block.format))) {
+        throw Error("QUANTWriter::write_block: refusing to write block with invalid/retired wire format id " +
+                    std::to_string((int)static_cast<uint8_t>(block.format)));
+    }
     uint32_t nw = block.num_weights;
     file_.write((const char*)&nw, sizeof(nw));
     uint32_t cb_bytes = (uint32_t)block.codebook.size();
@@ -451,10 +470,13 @@ BlockData QUANTReader::read_block(uint32_t block_id) const {
 
     if (block_id < (uint32_t)cached_ft_.size()) {
         const uint8_t wire_fmt = cached_ft_[block_id].format;
-        // v3 enum spans 105 ids (hole at 19 by design); anything outside the
-        // valid set falls back to Q32 so a corrupt table cannot misdecode.
-        bd.format = (wire_fmt < FORMAT_COUNT && wire_fmt != 19)
-                        ? (Format)wire_fmt : Format::Q_32;
+        // D-08 / D-23 (L4): single validity truth. The old predicate
+        // `wire_fmt < FORMAT_COUNT && wire_fmt != 19` broke the moment
+        // FORMAT_COUNT became the LIVE count (69): it silently decoded 17
+        // valid formats (ids 69,71,72 and all 14 MX ids 91..104) as Q_32.
+        // Retired ids are remapped to the format that decodes their bytes.
+        bd.format = wire_format_valid(wire_fmt) ? (Format)wire_fmt
+                                                : legacy_format_id_remap(wire_fmt);
     }
 
     return bd;
@@ -608,8 +630,10 @@ std::vector<Format> QUANTReader::tensor_formats(const std::string& name) const {
             for (uint32_t b = 0; b < num_blocks && (block_start + b) < (uint32_t)cached_ft_.size(); b++) {
                 uint32_t bid = block_start + b;
                 const uint8_t wire_fmt = cached_ft_[bid].format;
-                fmts.push_back((wire_fmt < FORMAT_COUNT && wire_fmt != 19)
-                                   ? (Format)wire_fmt : Format::Q_32);
+                // D-08 / D-23 (L4): same single truth as read_format_block.
+                fmts.push_back(wire_format_valid(wire_fmt)
+                                   ? (Format)wire_fmt
+                                   : legacy_format_id_remap(wire_fmt));
             }
             return fmts;
         }
@@ -630,10 +654,10 @@ QUANTIdxWriter::~QUANTIdxWriter() {
 
 void QUANTIdxWriter::write_idx(uint32_t version, const std::vector<std::string>& tensor_names) {
     if (!file_.is_open()) return;
-    // Header: magic "TransFormers-FusionIDX" | version | num_tensors
-    // 22B incl NUL; legacy readers accept 15B TransCenderIDX / 10B InNovaIDX.
-    static const char MAGIC[22] = {'T','r','a','n','s','F','o','r','m','e','r','s','-','F','u','s','i','o','n','I','D','X'};
-    file_.write(MAGIC, 15);
+    // Header: magic "Transformers-FusionIDX" | version | num_tensors
+    // 22B incl NUL; legacy readers accept 15B TransCenderIDX (formerly known as).
+    static const char MAGIC[22] = {'T','r','a','n','s','f','o','r','m','e','r','s','-','F','u','s','i','o','n','I','D','X'};
+    file_.write(MAGIC, 22);
     file_.write((const char*)&version, sizeof(version));
     uint32_t num = (uint32_t)tensor_names.size();
     file_.write((const char*)&num, sizeof(num));
@@ -670,16 +694,37 @@ QUANTIdxReader::QUANTIdxReader(const std::string& path)
     mapped_file_ = mf;
     data_ = mapped_file_->ptr();
     file_size_ = mapped_file_->size();
-    // Magic: "TransFormers-FusionIDX" (22B, current), legacy "TransCenderIDX"
-    // (15B) or "InNovaIDX" (10B). Reader accepts all; writer emits current.
-    // Minimum size uses legacy.
+    // Magic: "Transformers-FusionIDX" (22B, current) and "TransCenderIDX" (15B,
+    // legacy engine alias, formerly known as). Reader accepts both; writer emits
+    // current. Model names are not wire-format identities (D-30).
+    // The 2026-11-13 naming normalisation (D-28) lowered the capital F, so files
+    // written before it carry the old spelling with an uppercase 'F' in "Formers".
+    // Both spellings are the same 22 bytes, and the reader accepts the older one,
+    // so existing .idx files keep decoding. Only the writer spelling changed.
+    // Minimum size uses the shortest accepted header: 23B = 15B TransCenderIDX
+    // magic (14 chars + NUL) + version + num_tensors. Model names are not wire
+    // identities, so the retired 7B SolIDX and 10B InNovaIDX headers are gone (D-30).
     // P0 hardening: every early return after ownership transfer nulls
     // mapped_file_ — otherwise ~QUANTIdxReader double-frees the dangling ptr.
-    if (file_size_ < 18) { delete mf; mapped_file_ = nullptr; return; }
-    if (memcmp(data_, "TransFormers-FusionIDX", 21) == 0) { magic_size_ = 22; }
-    else if (memcmp(data_, "TransCenderIDX", 14) == 0) { magic_size_ = 15; }
-    else if (memcmp(data_, "InNovaIDX", 9) == 0) { magic_size_ = 10; }
+    if (file_size_ < 23) { data_ = nullptr; delete mf; mapped_file_ = nullptr; return; }
+    // T3.5 truncated-header hardening (2026-11-13): gate every magic probe on the bytes
+    // it actually needs (22B magic + 8B header = 30 for the modern format, 23 for
+    // TransCenderIDX) BEFORE memcmp, so a truncated or page-end file
+    // never over-reads past its mapping and never accepts header words from
+    // beyond-EOF zeros. (Pre-fix: a 16-byte file could satisfy the memcmp probes.)
+    if (file_size_ >= 30 && memcmp(data_, "Transformers-FusionIDX", 21) == 0) { magic_size_ = 22; }
+    // Pre-D-28 spelling: same 22 bytes, only the 'F' in "Formers" was uppercase.
+    // Compare the bytes explicitly so the source never carries the old spelling.
+    else if (file_size_ >= 30 &&
+             memcmp(data_, "Trans", 5) == 0 &&
+             data_[5] == 'F' &&
+             memcmp(data_ + 6, "ormers-FusionIDX", 15) == 0) { magic_size_ = 22; }
+    else if (file_size_ >= 23 && memcmp(data_, "TransCenderIDX", 14) == 0) { magic_size_ = 15; }
     else { data_ = nullptr; delete mf; mapped_file_ = nullptr; return; }
+    // Defense in depth: the header words must fit inside the file, not the mapping page.
+    if (file_size_ < magic_size_ + sizeof(version_) + sizeof(num_tensors_)) {
+        data_ = nullptr; delete mf; mapped_file_ = nullptr; return;
+    }
     size_t off = magic_size_;
     memcpy(&version_, data_ + off, sizeof(version_)); off += sizeof(version_);
     memcpy(&num_tensors_, data_ + off, sizeof(num_tensors_)); off += sizeof(num_tensors_);

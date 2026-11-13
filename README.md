@@ -433,37 +433,38 @@ project considers a test, and the list is in the build file rather than in a
 script that could drift.
 
 ## 9. Git state and the working tree
-The engine's history is one hundred and sixty commits on `main`.
-The current head is the audit commit that kept genuine L/M/H K-tiers, pinned the
+The engine's history is more than one hundred and sixty commits on `main`.
+The history includes an audit commit that kept genuine L/M/H K-tiers, pinned the
 wire-truth BPW for the halved formats and mapped halves to the nearest single
 format.
 That commit matters because it is an honesty commit, not a feature commit.
 The working tree is not clean.
-It carries twenty-eight modified files and ninety-two untracked files.
-Most of that is the training engine landing: the new `engines/trainer` tree, the
-Inferno headers, the format compatibility layer and the trainer tests.
-The modifications to `include/quant/quant_format.h` and `src/codec/quant_format.cpp`
-are the legacy-magic fixes that corrected the comment drift around `SolIDX` and
-tightened the legacy minimum-size guard.
-None of this has been committed.
-The reason is deliberate: the changes come from parallel sessions, and committing
-them without review would bury other people's work under one message.
+Most of the remaining changes are the training engine landing: the new
+`engines/trainer` tree, the Inferno headers, the format compatibility layer and
+the trainer tests.
+The wire-magic identity fix in `include/quant/quant_format.h` and
+`src/codec/quant_format.cpp` is committed: the `.idx` reader accepts
+`Transformers-FusionIDX` and the legacy `TransCenderIDX` alias, and rejects
+model-era names such as `SolIDX` because a model name is not an engine wire
+identity.
+The same change tightened the legacy minimum-size guard to 23 bytes.
+The rest of the tree is deliberately left uncommitted: those changes come from
+parallel sessions, and committing them without review would bury other people's
+work under one message.
 The rule for this repository is that a commit must state which session produced
 each change.
-The untracked `PROGRESS.md`, `SPEC-INFERNO.md` and `SHA256_TEST_LOG.md` are the
-engine's own working documents and are tracked by the superproject instead.
+`PROGRESS.md` and `SHA256_TEST_LOG.md` are committed with this change;
+`SPEC-INFERNO.md` remains a local working copy until its own review lands.
 The engine is a submodule, so its files are recorded in `fusion/` as a pointer.
 A reader who wants the history of the whole project reads the superproject log.
 A reader who wants the history of the engine reads this log.
-The head commit's message is unusually specific for a commit message.
+The audit commit's message is unusually specific for a commit message.
 It names what was kept, what was pinned and what was mapped, which is the
 standard this project holds itself to in review.
-The working tree contains both the training engine landing and the legacy-magic
-fixes, and those two sets of changes came from different sessions.
+The working tree still mixes the training engine landing with smaller fixes,
+and those sets of changes came from different sessions.
 They are interleaved in the working tree, which is why a single commit of
 everything would be wrong.
-The rule for this repository is that a commit must state which session produced
-each change.
 When the training work lands, its commit will name the session that produced it.
 Until then the working tree is the honest record of what exists.
 Nothing in this README depends on that working tree being clean.
@@ -592,19 +593,23 @@ The `Q_G_MX_<n>_<n>` family is the combination of both.
 Reading a nominal width as a wire budget is the most common mistake a newcomer
 makes with this codebase, and the master plan documents it as a gap rather than
 pretending the naming is self-evident.
-The registry is also where the identity of the engine's own wire formats lives,
-including the `SolIDX` magic that replaced the older Innova-era magic.
-That rename is a compatibility story, not a cleanup story: the bytes on disk from
-older builds still have to decode.
+The registry is also where the identity of the engine's own wire formats lives.
+The `.idx` header accepts `Transformers-FusionIDX` and the legacy
+`TransCenderIDX` spelling, which is the engine's former name.
+That is a compatibility story, not a cleanup story: the bytes on disk from older
+builds still have to decode.
+Model names are not wire identities.
+`SolIDX` is reserved for model manifests, not for the `.idx` header, and its
+layout is documented separately in `docs/MODEL_MANIFEST.md`.
 The fractional entries are generated rather than spelled out, which keeps the
 table small and keeps the relationships between a base format and its halves
 explicit.
 The half formats exist because the BPW grid requires quarter-bit steps in places,
 and a format that cannot express a quarter-bit step has to lie about its budget.
 The alias entries exist so that names from earlier versions keep decoding.
-That is the `SolIDX` story and the `TransCenderIDX` story: the wire format
-carries an accepted alias, and the plan refuses to break it without an operator
-ruling.
+That is the `TransCenderIDX` story: the engine wire format carries its own former
+name, and the plan refuses to break it without an operator ruling.
+A model name never becomes an engine wire magic.
 The registry also records the metadata each format needs, which is where the
 groupwise and mixed-precision families earn their extra bits.
 A reader who wants to know why a format costs what it costs should read the

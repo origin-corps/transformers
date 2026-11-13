@@ -1,4 +1,4 @@
-// test_sha256_corrupt.cpp — SHA256 hash indexing corrupt detection test
+﻿// test_sha256_corrupt.cpp — SHA256 hash indexing corrupt detection test
 // Tests that QUANTIdxReader detects corruption and reports the tensor name.
 #include "quant/quant_format.h"
 #include "quant/types.h"
@@ -121,7 +121,7 @@ static void test_corrupt_detection() {
 }
 
 static void test_magic_header() {
-    TEST_SUITE("Test 3: TransFormers-FusionIDX magic header");
+    TEST_SUITE("Test 3: Transformers-FusionIDX magic header");
 
     std::string path = "test_sha256_magic.quantidx";
 
@@ -137,8 +137,112 @@ static void test_magic_header() {
     file.read(magic, 22);
     file.close();
 
-    TEST_CHECK(std::memcmp(magic, "TransFormers-FusionIDX", 21) == 0, "TransFormers-FusionIDX magic header present");
+    TEST_CHECK(std::memcmp(magic, "Transformers-FusionIDX", 21) == 0, "Transformers-FusionIDX magic header present");
     printf("  Magic: %.22s\n", magic);
+
+    std::filesystem::remove(path);
+}
+
+// D-28 (2026-11-13): the writer now emits "Transformers-FusionIDX". Files written
+// before the rename carry the old spelling with an uppercase 'F' in "Formers"
+// (same 22 bytes). The reader must keep accepting it or existing .quantidx files break.
+static void test_legacy_magic_compat() {
+    TEST_SUITE("Test 6: legacy pre-D-28 magic still readable");
+
+    std::string path = "test_sha256_legacy_magic.quantidx";
+    std::vector<std::string> tensor_names = {"wq", "wk", "wv"};
+
+    {
+        QUANTIdxWriter writer(path);
+        writer.write_idx(1, tensor_names);
+        writer.close();
+    }
+
+    // Rewrite only the magic bytes with the historical spelling.
+    {
+        const char legacy[22] = {'T','r','a','n','s','F','o','r','m','e','r','s','-',
+                                 'F','u','s','i','o','n','I','D','X'};
+        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+        file.seekp(0, std::ios::beg);
+        file.write(legacy, 22);
+    }
+
+    QUANTIdxReader reader(path);
+    TEST_CHECK(reader.valid(), "legacy-magic idx file opens");
+
+    std::vector<std::string> names;
+    bool threw = false;
+    try {
+        names = reader.read_idx();
+    } catch (const Error& e) {
+        threw = true;
+        printf("  Error: %s\n", e.what());
+    }
+
+    TEST_CHECK(!threw, "legacy-magic idx reads without throwing");
+    TEST_CHECK(names == tensor_names, "legacy-magic idx yields the same tensor names");
+
+    std::filesystem::remove(path);
+}
+
+// D-30 (2026-11-13): the wire magic is engine identity only. The legacy
+// "TransCenderIDX" alias must still decode; model-era names ("SolIDX") and the
+// older project-era name ("InNovaIDX") are not wire identities and are rejected.
+static void test_engine_alias_magic_compat() {
+    TEST_SUITE("Test 8: TransCenderIDX legacy alias readable; SolIDX/InNovaIDX rejected");
+
+    std::string path = "test_sha256_engine_alias.quantidx";
+    std::vector<std::string> tensor_names = {"wq", "wk", "wv"};
+
+    {
+        QUANTIdxWriter writer(path);
+        writer.write_idx(1, tensor_names);
+        writer.close();
+    }
+
+    std::ifstream in(path, std::ios::binary);
+    std::string modern((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+    in.close();
+
+    // Legacy engine alias (formerly known as): 15B magic, same remaining header.
+    {
+        std::string legacy = std::string("TransCenderIDX", 15) + modern.substr(22);
+        std::ofstream out(path, std::ios::binary);
+        out.write(legacy.data(), (std::streamsize)legacy.size());
+    }
+
+    {
+        QUANTIdxReader reader(path);
+        TEST_CHECK(reader.valid(), "TransCenderIDX legacy alias opens");
+
+        std::vector<std::string> names;
+        bool threw = false;
+        try {
+            names = reader.read_idx();
+        } catch (const Error& e) {
+            threw = true;
+            printf("  Error: %s\n", e.what());
+        }
+        TEST_CHECK(!threw, "TransCenderIDX legacy alias reads without throwing");
+        TEST_CHECK(names == tensor_names, "TransCenderIDX legacy alias yields the same tensor names");
+    }
+
+    // Retired names must not be accepted as wire identities.
+    {
+        const std::string retired[] = {std::string("SolIDX", 7), std::string("InNovaIDX", 10)};
+        for (const auto& magic : retired) {
+            std::string bad(30, '\0');
+            bad.replace(0, magic.size(), magic);
+            std::ofstream out(path, std::ios::binary);
+            out.write(bad.data(), (std::streamsize)bad.size());
+            out.close();
+
+            QUANTIdxReader reader(path);
+            const std::string msg = "retired magic is rejected: " + magic;
+            TEST_CHECK(!reader.valid(), msg.c_str());
+        }
+    }
 
     std::filesystem::remove(path);
 }
@@ -215,6 +319,104 @@ static void test_quant_writer_sha256_dedup() {
     std::filesystem::remove(path);
 }
 
+// Test 7 (T3.5 wire hardening, 2026-11-13): two fail-loud gates that did not exist
+// before this pass —
+//   (a) the QUANTIdxReader constructor used to memcmp/memcpy the header words from
+//       beyond the end of a truncated file (a 16-29 byte file with a modern-magic
+//       prefix could satisfy the probe and read version/num_tensors from
+//       beyond-EOF zeros). Every magic now requires the bytes its header needs.
+//   (b) QUANTWriter::write_block / write_format_table used to write ANY format id
+//       (format_compat.h even documents "Writers must assert validity before
+//       writing", but no call site did it). A lying label (e.g. Q_8 over raw FP32)
+//       now fails at write time, not at decode time.
+static void test_wire_hardening() {
+    TEST_SUITE("Test 7: wire hardening (truncated header + writer validity gate)");
+
+    // (a) A truncated modern header must be rejected, not silently misread.
+    {
+        std::string path = "test_sha256_trunc_header.quantidx";
+        {
+            const char magic[22] = {'T','r','a','n','s','f','o','r','m','e','r','s','-',
+                                    'F','u','s','i','o','n','I','D','X'};
+            std::ofstream out(path, std::ios::binary);
+            out.write(magic, 22);              // full magic, but no header words after it
+            const char tail[7] = {1,0,0,0, 3,0,0};  // version prefix — must never be read
+            out.write(tail, 7);                // total 29 bytes < 30 (magic 22 + header 8)
+        }
+        QUANTIdxReader reader(path);
+        TEST_CHECK(!reader.valid(),
+                   "29-byte file with full modern magic + 7 tail bytes is rejected (header needs 30)");
+        bool threw = false;
+        try { (void)reader.read_idx(); } catch (const Error&) { threw = true; }
+        TEST_CHECK(threw, "truncated-header reader throws on read_idx (fail-loud)");
+        std::filesystem::remove(path);
+    }
+    {
+        std::string path = "test_sha256_magic_only.quantidx";
+        {
+            const char magic[22] = {'T','r','a','n','s','f','o','r','m','e','r','s','-',
+                                    'F','u','s','i','o','n','I','D','X'};
+            std::ofstream out(path, std::ios::binary);
+            out.write(magic, 22);              // magic only — 22 bytes, no version/num
+        }
+        QUANTIdxReader reader(path);
+        TEST_CHECK(!reader.valid(), "22-byte magic-only file is rejected");
+        std::filesystem::remove(path);
+    }
+
+    // (b) The writer validity gate: invalid/retired ids fail loud; live ids write.
+    {
+        std::string path = "test_sha256_writer_gate.quant";
+        BlockData bad;
+        // id 10 = retired plain Q_x_K_L slot (format_compat.h's remap table) — a
+        // retired id must never reach the wire; note 99 would be a LIVE MX id here.
+        bad.format = static_cast<Format>(10);
+        bad.num_weights = 4;
+        bad.indices.resize(16, 0xAB);
+        bool threw = false;
+        {
+            QUANTWriter writer(path);
+            try {
+                writer.write_block(bad);
+            } catch (const Error& e) {
+                threw = true;
+                printf("  [gate] %s\n", e.what());
+            }
+        }
+        TEST_CHECK(threw, "write_block with invalid wire format id throws (writer gate)");
+        std::filesystem::remove(path);
+
+        BlockData good;
+        good.format = Format::Q_32;
+        good.num_weights = 4;
+        good.indices.resize(16, 0xCD);
+        {
+            QUANTWriter writer(path);
+            bool ok = true;
+            try { writer.write_block(good); } catch (const Error&) { ok = false; }
+            TEST_CHECK(ok, "write_block with live wire format id (Q_32) succeeds");
+        }
+        TEST_CHECK(std::filesystem::exists(path), "valid block produced a .quant file");
+        std::filesystem::remove(path);
+
+        // write_format_table gate as well.
+        std::string tpath = "test_sha256_writer_gate_tbl.quant";
+        bool threw2 = false;
+        {
+            QUANTWriter writer(tpath);
+            FormatBlockEntry e;
+            e.block_id = 0;
+            e.format = 0xFF;  // invalid
+            e.cb_bytes = 0;
+            try {
+                writer.write_format_table({e});
+            } catch (const Error&) { threw2 = true; }
+        }
+        TEST_CHECK(threw2, "write_format_table with invalid wire format id throws");
+        std::filesystem::remove(tpath);
+    }
+}
+
 int main() {
     printf("========================================\n");
     printf("  SHA256 Hash Indexing Test\n");
@@ -223,8 +425,11 @@ int main() {
     test_idx_write_and_read();
     test_corrupt_detection();
     test_magic_header();
+    test_legacy_magic_compat();
+    test_engine_alias_magic_compat();
     test_truncated_file();
     test_quant_writer_sha256_dedup();
+    test_wire_hardening();
 
     int failures = TEST_REPORT();
     printf("========================================\n");
@@ -238,7 +443,9 @@ int main() {
         log << "|------|--------|\n";
         log << "| QUANTIdx write and read | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "| SHA256 corrupt detection (one byte) | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
-        log << "| TransFormers-FusionIDX magic header | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
+        log << "| Transformers-FusionIDX magic header | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
+        log << "| Legacy pre-D-28 magic readable | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
+        log << "| TransCenderIDX alias readable; SolIDX/InNovaIDX rejected | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "| Truncated idx file detection | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "| QUANT writer SHA256 dedup | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "\n## Summary\n\n";
@@ -248,7 +455,7 @@ int main() {
         log << "- Verdict: " << (failures == 0 ? "PASSED" : "FAILED") << "\n";
         log << "\n## Proof\n\n";
         log << "- SHA256 hash indexing implemented in src/quant_format.cpp:105-112\n";
-        log << "- TransFormers-FusionIDX magic header in QUANTIdxWriter::write_idx() src/codec/quant_format.cpp\n";
+        log << "- Transformers-FusionIDX magic header in QUANTIdxWriter::write_idx() src/codec/quant_format.cpp\n";
         log << "- Fail-fast corrupt detection with tensor name in QUANTIdxReader::read_idx() src/quant_format.cpp:594\n";
         log << "- Content-addressed dedup via SHA256 in QUANTWriter::write_dedup() src/quant_format.cpp:237\n";
         log << "\nFile: tests/test_sha256_corrupt.cpp\n";
