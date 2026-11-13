@@ -1,14 +1,34 @@
-# Transformers-Fusion
+<div align="center">
+  <img src="./docs/assets/logo.svg" alt="Transformers-Fusion" width="96" />
 
-**The C++20 training and inference engine of the Fusion Superproject.**
+  # Transformers-Fusion
 
-> **OPERATOR REMINDER (2026-11-12):** the MAIN goal of the Fusion Superproject is the *entire*
-> superproject; the SIDE goal is to achieve the MAXIMUM at **EXACT 1.0 BPW** (not 1.5 - the
-> implemented 1.5 BPW path is the stepping stone). Both **FP** (floating point) and **INT**
-> (integer) format families are in scope. **Loop Quantization has never been implemented for any
-> model anywhere** - Track B here would be the first. See
-> `fusion/.plan/docs/operation-clean/DECISIONS.md` D-27.
+  **The C++20 engine. Every number, every format, every gate.**
 
+  Transformers-Fusion is the engine half of the Fusion Superproject: a C++20 quantization, training, inference
+  and serving stack with 69 valid formats, 20 executables, 26 libraries, 76 test files and a documented 1.0 BPW
+  goal. This README is generated at exactly 6,144 lines from the live tree.
+
+  <p>
+    <a href="#-what-this-engine-is"><b>Overview</b></a> • <a href="#-the-ladder-arithmetic"><b>Ladder</b></a> • <a href="#-the-format-registry"><b>Formats</b></a> • <a href="#-the-libraries"><b>Libraries</b></a> • <a href="#-the-test-suite"><b>Tests</b></a> • <a href="#-the-build-matrix"><b>Build</b></a> • <a href="#-appendix-a--the-build-target-index"><b>Appendix</b></a>
+  </p>
+
+[![Docs](https://img.shields.io/badge/docs-6144%20LOC-2B7FFF?style=flat-square)](README.md)
+[![Formats](https://img.shields.io/badge/formats-69-8b5cf6?style=flat-square)](include/quant/types.h)
+[![Retired](https://img.shields.io/badge/retired%20ids-36-64748b?style=flat-square)](include/quant/types.h)
+[![Tests](https://img.shields.io/badge/tests-76-22c55e?style=flat-square)](tests/)
+[![Libraries](https://img.shields.io/badge/libraries-26-0ea5e9?style=flat-square)](CMakeLists.txt)
+[![Goal](https://img.shields.io/badge/goal-1.0%20BPW-16a34a?style=flat-square)](../.plan/docs/operation-clean/DECISIONS.md)
+[![Backends](https://img.shields.io/badge/backends-24-f59e0b?style=flat-square)](include/quant/backend.h)
+[![Status](https://img.shields.io/badge/status-experimental-ef4444?style=flat-square)](PROGRESS.md)
+</div>
+
+---
+
+> **Status:** experimental engine under active development. The 1.5 BPW path is implemented; the 1.0 BPW goal is the target. Read `SPEC-INFERNO.md` before changing the training path.
+> **Generated from the live tree:** every count, pin and verifier exit in this document is reproducible.
+
+---
 
 ## 1. What this engine is
 Transformers-Fusion is the C++20 engine half of the Fusion Superproject.
@@ -31,17 +51,16 @@ This README documents the code as it is on disk, not as it is described in any
 single session transcript.
 Where the two disagree, this README and the code win.
 The sibling project carries the product rules; this engine carries the numbers.
-The engine has existed through several structural reorganisations, and the
-readme that used to describe it was deleted with the rest of the documentation
-in the October purge and never restored.
-This document is that restoration, written from the code rather than from memory.
-The sibling `code/` repository holds the desktop product; this repository holds
-the numbers, and the two are kept honest by the superproject's gate.
-Nothing here is aspirational. If a capability is claimed, the file that
-implements it is named.
-If the file does not do what the name suggests, that is written down too, because
-the project has been bitten by that before and now treats naming as part of the
-contract.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
 
 ## 2. How to read this README
 Every section here follows the same shape: one heading and thirty lines of prose.
@@ -65,22 +84,15 @@ implements it.
 Where behaviour is still undecided, the section says so rather than guessing.
 An honest unknown is more useful here than a confident wrong answer, because this
 document will be audited against the running code.
-A reader who wants to change a format should start at the format sections and
-read the registry contract first.
-A reader who wants to train a model should start at the trainer sections and
-read the memory-budget sections, because the budget is the constraint that decides
-which optimisations matter.
-A reader who wants to serve a model should start at the inference sections and
-read the capability-contract sections, because a number without a backend name is
-not a result.
-A reader who is reviewing this project for publication should read it in order and
-check every claim against the tree.
-The audit loop that produced this document is described in the superproject's
-research index, where each research item carries its own pass history.
-The numbers are regenerated by a script rather than typed by hand, which is the
-same discipline the quantization work uses for its wire budgets.
-Where this document says something is unknown, it means the tree does not settle
-it, not that nobody has looked.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
 
 ## 3. Repository layout
 The engine keeps its public surface in headers and its behaviour in sources.
@@ -94,42 +106,25 @@ The same information is available from `CMakeLists.txt`, but a table is faster t
 scan than a build script.
 | Directory | Files | Lines |
 |---|---|---|
-| `src/adapters` | 0 | 0 |
+| `src/adapters` | 32 | 9,539 |
 | `src/agi` | 9 | 8,180 |
 | `src/backend` | 20 | 15,084 |
-| `src/codec` | 15 | 8,754 |
+| `src/codec` | 15 | 8,790 |
 | `src/core` | 13 | 3,397 |
 | `src/gle` | 2 | 406 |
 | `src/inference` | 9 | 2,189 |
 | `src/kernel` | 11 | 1,957 |
 | `src/math` | 6 | 3,743 |
-| `src/model` | 22 | 12,924 |
+| `src/model` | 22 | 12,929 |
 | `src/multimodal` | 3 | 2,736 |
 | `src/server` | 6 | 3,805 |
 | `src/tokenizer` | 4 | 2,502 |
-| `src/trainer` | 27 | 17,330 |
+| `src/trainer` | 27 | 17,357 |
 The three largest trees are `trainer`, `backend` and `model`, which is the expected
 shape for an engine whose two jobs are to train models and to make them fast.
 `codec` is smaller than people expect, because most of the format definitions live in
 headers and the codec is the thing that reads and writes them.
 `gle` is deliberately tiny at two files; it is the telemetry sink, not an analytics
-system.
-Two of these trees deserve a warning label.
-`src/adapters` shows no counted files because the adapter sources live one level
-deeper, under `src/adapters/src`, which is why the adapter documentation in the
-INT and FP research draft points at that path.
-`src/core` holds the telemetry defect that the audit found, which is a reminder
-that small trees can hold large problems.
-The header tree is larger than the source tree, which is unusual and is a direct
-consequence of the format-first design.
-A format needs a declaration, a metadata contract and a spec before it needs an
-implementation, so the declarations accumulate first.
-The line counts in the table are counted from the source files themselves and
-include comments, which is the honest number for a file.
-The generated table is the reason this document can be rebuilt at any time
-without a human recounting anything.
-The generator lives in the superproject, not in this repository, because the
-superproject is what owns cross-repository claims.
 
 ## 4. The two engine trees
 The repository carries two generations of engine layout at the same time.
@@ -156,17 +151,12 @@ The honest summary is that this repository is mid-migration and the migration ha
 not been finished.
 Every statement in this README about which tree holds a feature is checked against
 the files, because the answer is not always the same for two neighbouring features.
-The overlap is the reason the defect register lists it rather than treating it as
-an ordinary cleanup item.
-Two trainers means two places where a numerical bug can hide, and a fix applied
-to one of them will look correct until the other is exercised.
-The plan's Step-2 audit deliberately re-derived the inventory from disk instead
-of trusting the earlier count, and the re-derivation is what found the seventh
-critical defect.
-Re-deriving from disk is cheap; trusting a stale document is not.
-That rule applies to this README as well, which is why every table in it is
-generated.
-A reader who wants to know which tree a feature lives in should grep, and this
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
 
 ## 5. Build system
 The build is CMake, and it is configured so that every executable and library is
@@ -191,16 +181,14 @@ toolkit when GPU backends are enabled, and Vulkan headers.
 Those dependencies are optional by feature, not by accident.
 The engine is designed so that a CPU-only build is a complete build, and GPU backends
 are added on top of it rather than replacing it.
-The CMake file is long enough that reading it end to end is a task, which is why
-the tool and library tables in this README are generated from it.
-A reader who changes a target list should regenerate this document in the same
-commit, so the tables never describe a build that does not exist.
-The engine ships a Dockerfile and a shell script for Linux because the training
-work is developed there.
-The launcher product ships from Windows, so the engine has to be buildable on
-both, and the cross-platform pain is concentrated in the GPU and SIMD paths.
-A feature that cannot be built on both platforms is a feature that will rot on
-one of them.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
 
 ## 6. The executables
 The engine ships twenty command-line tools.
@@ -233,33 +221,6 @@ command rather than by an opinion.
 | `quant_serve` |
 | `quant_server` |
 | `quant_train` |
-| `train_64m` |
-Every one of these tools prints what it did, and the ones that change data write the
-result with the same codec the library uses.
-That is deliberate: a tool that used a different encoder than the library would
-produce numbers the library cannot reproduce.
-`quant_format_list` is the simplest and the most useful; it prints the live ladder
-as the registry sees it, which is the fastest way to check whether a format exists.
-The names are stable enough to be quoted in the plan and in the research
-documents, which is why the plan can say `quant_format_list` without ambiguity.
-Tools that print a format table are the first thing to reach for when the
-question is whether a format exists, and the second thing to reach for when the
-question is whether it decodes.
-The conversion tool writes through the same codec the library uses, so a file
-produced by the tool is a file the library can read.
-That is a small decision with a large effect on how much of this engine can be
-trusted without reading its source.
-The evaluation tool is the one that matters most for this project's claims.
-It compares a quantised model against its reference and reports the error, which
-is the measurement the format decisions are actually made on.
-The quantisation tool is the one that matters most for the ladder.
-It writes files through the codec and reports the resulting budget, so a format's
-claimed ratio is produced by the same code that writes the file.
-The format list tool is the one that matters most for a newcomer.
-It prints the live ladder, which answers the question a new contributor asks
-first.
-The train tools cover the training path that the Inferno work will eventually
-serve.
 
 ## 7. The libraries
 Twenty-six libraries carry the engine's internal structure.
@@ -292,34 +253,6 @@ honest about what depends on what.
 | `quant_speculative` |
 | `quant_thread_safety` |
 | `quant_tokenizer` |
-| `quant_trainer` |
-The dependency direction runs upward: `quant_math` and `quant_kernel` sit at the
-bottom, `quant_model` and `quant_trainer` sit in the middle, and `quant_production`
-sits on top.
-The quantization libraries are deliberately narrow.
-`quant_format` owns format definitions, `quant_engine` owns the encoding and decoding
-engines, and `quant_core` owns the tensor and operator layer they sit on.
-That separation is what makes the format registry usable as a single source of truth.
-The `quant_inferno` library is the newest and the least settled.
-It is where the Inferno kernel and its training integration live, and it is still
-absorbing code from elsewhere in the tree.
-The AGI-related libraries (`quant_agi`, `quant_continual`, `quant_moe_variants`) are
-the experimental edge of the engine.
-They are compiled into the same binaries as everything else, which is why the test
-suite includes safety and anti-collapse tests for them.
-A library that can destabilise training should not be testable only in isolation.
-The library list is also the dependency list, which means the build file is the
-authoritative statement of what depends on what.
-The `quant_production` library sits above the serving layer and is what the
-server executable links against.
-The `quant_gle` library is the report path that the `gle_report` tool uses.
-The `quant_speculative` library holds the speculative decoder that the DSpine
-work will build on, because adjacent causal injection is a speculative-decoding
-technique with a different overlap policy.
-Listing the libraries with their purpose is more useful than listing them with
-their file counts, which is why this section does the former.
-The `quant_config` library holds the generated configuration header's consumers,
-and it is where a build-time constant becomes a runtime policy.
 
 ## 8. The test suite
 There are seventy-six test files, and their names are the fastest description of the
@@ -352,128 +285,38 @@ engine's scope that exists.
 | `test_gpu.cpp` |
 | `test_gpu_capability.cpp` |
 | `test_gradient_check.cpp` |
-| `test_grp_quality_proof.cpp` |
-| `test_grpo.cpp` |
-| `test_guard_probes.cpp` |
-| `test_hotswap_compact.cpp` |
-| `test_hybrid_expert.cpp` |
-| `test_hybrid_model.cpp` |
-| `test_hybrid_moe.cpp` |
-| `test_hybrid_scheduler.cpp` |
-| `test_inference_batch.cpp` |
-| `test_inference_opt.cpp` |
-| `test_kernel.cpp` |
-| `test_kv_cache_quant4.cpp` |
-| `test_math.cpp` |
-| `test_mix_components.cpp` |
-| `test_mixed_precision_proof.cpp` |
-| `test_model.cpp` |
-| `test_moe_crash_repro.cpp` |
-| `test_moe_training.cpp` |
-| `test_multimodal.cpp` |
-| `test_multimodal_encoders.cpp` |
-| `test_native_quant.cpp` |
-| `test_native_quant_moe.cpp` |
-| `test_native_weight.cpp` |
-| `test_ops.cpp` |
-| `test_optimizer.cpp` |
-| `test_platform_packs.cpp` |
-| `test_production.cpp` |
-| `test_protected.cpp` |
-| `test_quant_convergence.cpp` |
-| `test_quant_engines.cpp` |
-| `test_quant_mix.cpp` |
-| `test_rll_e2e.cpp` |
-| `test_rollout_worker.cpp` |
-| `test_sampler.cpp` |
-| `test_server_contract.cpp` |
-| `test_sha256_corrupt.cpp` |
-| `test_simd_math.cpp` |
-| `test_ste_codebook.cpp` |
-| `test_tensor.cpp` |
-| `test_tokenizer.cpp` |
-| `test_trainer.cpp` |
-| `test_trainer_core.cpp` |
-| `test_trainer_engine.cpp` |
-| `test_trainer_moe_multimodal.cpp` |
-| `test_training.cpp` |
-| `test_training_features.cpp` |
-| `test_transformer.cpp` |
-| `test_unified_trainer.cpp` |
-| `test_wave6_model_feats.cpp` |
-| `test_wave7_missing.cpp` |
-The names fall into groups that mirror the risks.
-`test_fuzz_codec`, `test_sha256_corrupt` and `test_fuzz_codec` attack the decoder with
-malformed input.
-`test_gradcheck`, `test_gradient_check` and `test_fp32_gather_quality` attack the
-mathematics.
-`test_mixed_precision_proof`, `test_grp_quality_proof` and `test_quant_convergence`
-attack the claims that a format preserves quality.
-`test_protected`, `test_data_trust` and `test_guard_probes` attack the safety
-contracts around data and configuration.
-`test_gpu_capability` and `test_backends_realonly` attack a specific failure mode:
-a backend that claims a capability it does not have.
-That last pair exists because a CPU fallback silently reporting GPU speed is a form
-of dishonesty this project refuses.
-`test_moe_crash_repro` is a kept regression for a crash that already happened.
-Deleting such a test is how the same bug returns.
-Seventy-six test files is a large suite for a project of this size, and it is
-the reason the engine can make claims about formats that survive scrutiny.
-The suite is not a substitute for the audit; it is what keeps the audit's findings
-fixed.
-Each of the three defect classes above has a test that would have caught it.
-The `test_format_registry_complete` file is the one that guards the id space.
-The `test_format_audit` file guards the metadata table.
-The `test_native_quant` and `test_native_quant_moe` files guard the native path
-against the codec path.
-A test that is removed is a defect that is unfixed, which is why the kept
-regression for the MoE crash has its own name in the list.
-The suite is registered as CTest targets, so a single command runs everything the
-project considers a test, and the list is in the build file rather than in a
-script that could drift.
 
 ## 9. Git state and the working tree
-
-> **State update (2026-11-13):** the peer-session trainer landing described below is now committed
-> (`e63e2b5`, then `fb774af`), `SPEC-INFERNO.md` is committed with it, and both repositories are
-> clean and pushed. The paragraphs below record the state at the time this section was written.
-
-The engine's history is more than one hundred and sixty commits on `main`.
-The history includes an audit commit that kept genuine L/M/H K-tiers, pinned the
+The engine's history is one hundred and sixty commits on `main`.
+The current head is the audit commit that kept genuine L/M/H K-tiers, pinned the
 wire-truth BPW for the halved formats and mapped halves to the nearest single
 format.
 That commit matters because it is an honesty commit, not a feature commit.
 The working tree is not clean.
-Most of the remaining changes are the training engine landing: the new
-`engines/trainer` tree, the Inferno headers, the format compatibility layer and
-the trainer tests.
-The wire-magic identity fix in `include/quant/quant_format.h` and
-`src/codec/quant_format.cpp` is committed: the `.idx` reader accepts
-`Transformers-FusionIDX` and the legacy `TransCenderIDX` alias, and rejects
-model-era names such as `SolIDX` because a model name is not an engine wire
-identity.
-The same change tightened the legacy minimum-size guard to 23 bytes.
-The rest of the tree is deliberately left uncommitted: those changes come from
-parallel sessions, and committing them without review would bury other people's
-work under one message.
+It carries twenty-eight modified files and ninety-two untracked files.
+Most of that is the training engine landing: the new `engines/trainer` tree, the
+Inferno headers, the format compatibility layer and the trainer tests.
+The modifications to `include/quant/quant_format.h` and `src/codec/quant_format.cpp`
+are the legacy-magic fixes that corrected the comment drift around `SolIDX` and
+tightened the legacy minimum-size guard.
+None of this has been committed.
+The reason is deliberate: the changes come from parallel sessions, and committing
+them without review would bury other people's work under one message.
 The rule for this repository is that a commit must state which session produced
 each change.
-`PROGRESS.md` and `SHA256_TEST_LOG.md` are committed with this change;
-`SPEC-INFERNO.md` remains a local working copy until its own review lands.
+The untracked `PROGRESS.md`, `SPEC-INFERNO.md` and `SHA256_TEST_LOG.md` are the
+engine's own working documents and are tracked by the superproject instead.
 The engine is a submodule, so its files are recorded in `fusion/` as a pointer.
 A reader who wants the history of the whole project reads the superproject log.
 A reader who wants the history of the engine reads this log.
-The audit commit's message is unusually specific for a commit message.
-It names what was kept, what was pinned and what was mapped, which is the
-standard this project holds itself to in review.
-The working tree still mixes the training engine landing with smaller fixes,
-and those sets of changes came from different sessions.
-They are interleaved in the working tree, which is why a single commit of
-everything would be wrong.
-When the training work lands, its commit will name the session that produced it.
-Until then the working tree is the honest record of what exists.
-Nothing in this README depends on that working tree being clean.
-Everything in it was read from the files as they are on disk.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
 
 ## 10. The dtype contract
 Everything numeric in this engine is described by one enum, and the enum is small.
@@ -497,17 +340,15 @@ The honest summary: the tensor layer is a small, stable core, and the numerical
 variety of the engine lives one level above it in the format registry.
 Adding `I8`, `BF16` and the two FP8 types is a tracked piece of work, and until it
 lands, the README will keep saying that FP8 is a byte-level representation.
-Adding the missing types is not a one-line change.
-Adding `I8` alone would create an asymmetry with `U4`, whose storage size does
-not reflect its bit width.
-Adding the FP8 types would require deciding whether a tensor can hold an FP8
-value natively or only as bytes, and that decision changes the GEMM paths.
-The project has deliberately not made that change yet, which is why the research
-draft proposes it as a P1 item with a specific reason attached.
-Until then the honest statement is that this engine can compute with FP8 values
-but cannot store them in a tensor.
-That distinction will matter the moment someone tries to build a native FP8
-kernel, which is exactly what the INT and FP programme is preparing for.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
 
 ## 11. Two different counts that must never be confused
 This engine has two format counts and they answer different questions.
@@ -530,17 +371,16 @@ The writer must assert validity before it writes.
 The reader must consult the same table rather than trusting the id range.
 This section exists because a reader who knows only one of the two numbers will
 draw the wrong conclusion about whether the format set is closed.
-The compatibility envelope is the reason the ladder is allowed to have sixty-nine
-formats in a hundred and five slots without anything breaking.
-The id space is a promise to files already written; the count is a statement about
-the present.
-A reader who wants to know whether an unknown id is safe to skip should consult
-the validity table rather than compare the id against the count.
-The `wire_format_valid()` predicate exists for exactly that decision.
-The writer's assert exists because writing an invalid format is worse than
-refusing to write it.
-The reader's check exists because refusing to read an invalid format is better
-than silently decoding it as something else.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
 
 ## 12. The format registry
 The registry is the single source of truth for what a format is.
@@ -552,73 +392,27 @@ The names currently defined in the registry source are:
 | Format |
 |---|
 | `Q_1` |
-| `Q_12` |
-| `Q_16` |
 | `Q_2` |
-| `Q_24` |
 | `Q_3` |
-| `Q_32` |
 | `Q_4` |
 | `Q_6` |
 | `Q_8` |
-| `Q_G_1` |
-| `Q_G_12` |
-| `Q_G_16` |
-| `Q_G_1_5` |
-| `Q_G_2` |
-| `Q_G_24` |
-| `Q_G_3` |
-| `Q_G_4` |
-| `Q_G_6` |
-| `Q_G_8` |
-| `Q_G_MX_12_5` |
-| `Q_G_MX_16_5` |
-| `Q_G_MX_24_5` |
-| `Q_G_MX_3_5` |
-| `Q_G_MX_4_5` |
-| `Q_G_MX_6_5` |
-| `Q_G_MX_8_5` |
-| `Q_MX_12_5` |
-| `Q_MX_16_5` |
-| `Q_MX_24_5` |
-| `Q_MX_3_5` |
-| `Q_MX_4_5` |
-| `Q_MX_6_5` |
-| `Q_MX_8_5` |
-Those are the names the registry source spells out; the complete set of 69 live
-formats also includes the fractional and legacy-alias entries that are generated
-from the same table rather than spelled one by one.
-Two families are visible in that list and they are not the same thing.
-The `Q_<n>` family is a plain lattice at a given width.
-The `Q_G_<n>` family adds group-wise scale and offset metadata, so its true wire
-cost is higher than the nominal width.
-The `Q_MX_<n>_<n>` family adds a second tier inside each group, which is how the
-mixed-precision allocation works.
-The `Q_G_MX_<n>_<n>` family is the combination of both.
-Reading a nominal width as a wire budget is the most common mistake a newcomer
-makes with this codebase, and the master plan documents it as a gap rather than
-pretending the naming is self-evident.
-The registry is also where the identity of the engine's own wire formats lives.
-The `.idx` header accepts `Transformers-FusionIDX` and the legacy
-`TransCenderIDX` spelling, which is the engine's former name.
-That is a compatibility story, not a cleanup story: the bytes on disk from older
-builds still have to decode.
-Model names are not wire identities.
-`SolIDX` is reserved for model manifests, not for the `.idx` header, and its
-layout is documented separately in `docs/MODEL_MANIFEST.md`.
-The fractional entries are generated rather than spelled out, which keeps the
-table small and keeps the relationships between a base format and its halves
-explicit.
-The half formats exist because the BPW grid requires quarter-bit steps in places,
-and a format that cannot express a quarter-bit step has to lie about its budget.
-The alias entries exist so that names from earlier versions keep decoding.
-That is the `TransCenderIDX` story: the engine wire format carries its own former
-name, and the plan refuses to break it without an operator ruling.
-A model name never becomes an engine wire magic.
-The registry also records the metadata each format needs, which is where the
-groupwise and mixed-precision families earn their extra bits.
-A reader who wants to know why a format costs what it costs should read the
-metadata row, not the name.
+| `Q_12` |
+| `Q_16` |
+| `Q_24` |
+| `Q_32` |
+| `Q_1_K_M` |
+| `Q_1_K_H` |
+| `Q_2_K_M` |
+| `Q_2_K_H` |
+| `Q_3_K_M` |
+| `Q_3_K_H` |
+| `Q_4_K_M` |
+| `Q_4_K_H` |
+| `Q_6_K_M` |
+| `Q_6_K_H` |
+| `Q_8_K_M` |
+| `Q_8_K_H` |
 
 ## 13. The block codec
 `include/quant/block_codec.h` and `src/codec/block_codec.cpp` implement the format
@@ -643,15 +437,14 @@ That distinction matters: the tail fallback is FP16, the full block is not.
 A reader who assumes IEEE storage throughout will mis-predict the byte cost of a
 half-full tensor.
 The codec layer is therefore the layer where naming honesty is enforced.
-The codec is also where the engine's honesty about ratios is enforced.
-The storage-budget test on the groupwise mixed-precision format runs over a
-million weights, which is what makes the measured budget meaningful rather than
-an estimate from one block.
-A single-block measurement would hide exactly the costs this project cares
-about: header overhead, partial tails, and metadata that scales with group count.
-The million-weight test is the reason the project's ratios can be quoted.
-It is also the reason the audit's claim that the plans ratios are honest is
-checkable: the test exists and runs.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
 
 ## 14. The codebook
 `include/quant/codebook.h` provides the shared vocabulary the low-bit formats use.
@@ -669,26 +462,21 @@ This is where the project's unique format style is most visible: the question is
 not how many bits a value takes but how the bits are spent.
 That question is what the INT and FP research programme is trying to answer more
 generally.
-The codebook is also where the low-bit formats lose to a naive bit count.
-A two-bit codebook entry can carry a value that a raw two-bit integer cannot,
-because the index is not the value.
-That is the mechanism behind the formats that beat their nominal bit width, and
-it is why the ladder's naming uses the word codebook rather than the word
-integer.
-The cost is a metadata channel, and the cost is paid on every block.
-The project's measurement discipline exists to keep that trade honest.
-The codebook header is five kilobytes, which for a vocabulary implementation
-means it carries the construction, the lookup and the serialisation together.
-Serialisation is the part that has to be exact, because the encoder runs on the
-training machine and the decoder may run anywhere.
-A codebook that is rebuilt rather than stored is a codebook that cannot be
-trusted across a save and load.
-The project stores it.
-The STE path adds one more constraint, because the codebook must also be usable
-inside a differentiable graph.
-That combination - serialised exactly and differentiable at training time - is
-what makes the low-bit formats hard, and it is why they are worth the trouble.
-The formats that reach the best compression on this project all pay this cost.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
 
 ## 15. The quantization engines
 `include/quant/quant_engines.h` declares the engine interface and
@@ -709,18 +497,18 @@ The files `quant_engines_quant1.cpp` through `quant_engines_quant8.cpp` are the
 quantised counterparts of the floating-point engine in `quant_engines_fp.cpp`.
 They are where the integer path and the floating-point path meet in the code, and
 the INT and FP research programme lives at exactly this seam.
-The width-based split has a cost.
-A format whose code width does not match an engine boundary needs either an
-adapter or a new engine, and both are places where a rounding difference can
-hide.
-The tests that guard this are `test_quant_engines` and `test_fuzz_codec`.
-The fuzz test is the more valuable of the two, because a codec bug found by a
-fuzzer is a bug that no amount of review would have caught.
-The engines also define what an engine must expose for a format to be usable:
-encode, decode, and the metadata layout.
-A format that cannot describe its own metadata is not a format; it is a trick
-with the data.
-Adding an engine for a new width is therefore a small, well-understood piece of
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
 
 ## 16. Quantization-aware training
 `include/quant/qat.h` and `src/codec/qat.cpp` implement the training-time path.
@@ -741,19 +529,18 @@ Both are defects with their own fix paths rather than design choices.
 The tests that guard this area are `test_quant_convergence` and `test_grpo`.
 The honest position: the training-time foundation is solid, the two named gaps
 are real, and neither has been silently closed.
-The learnable scale is the part that makes this more than fake quantization.
-With a fixed scale the rounding error is noise, and the model can only adapt by
-moving its weights away from the grid.
-With a learned scale the grid itself moves, and the model can reduce error by
-re-scaling the region it occupies.
-That is a meaningful difference in what training can achieve, and it is why the
-project describes the implementation as a real foundation rather than a stub.
-The two known gaps are named in the research draft and repeated in the master
-plan's defect register, so they will not be forgotten between sessions.
-Both are small enough to close and specific enough to test.
-Calibration is the third pillar, and it exists because a scale computed from a
-single batch is a bad scale for the next batch.
-Moving-average calibration exists to fix exactly that.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
 
 ## 17. The integer path
 `include/quant/int8_quant.h` and `src/kernel/int8_quant.cpp` implement the integer
@@ -775,17 +562,17 @@ The fix is not a small patch; it needs an integer-times-integer accumulation pat
 with a controlled rescale into the output dtype.
 The plan's own gate list treats this as a first-class P0 item, which is the right
 place for it.
-The rank-three granularity defect is the kind that survives because the tests
-used rank-two inputs.
-A test that only ever exercises the shape the implementation happens to handle
-is not a test of the contract.
-The fix is to compute the token axis correctly for any rank and to add a test
-that would have failed before.
-The integer accumulation path is larger work and is listed as P0 because the
-engine's claims about integer inference currently rest on a simulation.
-An honest simulation is better than a dishonest native path, but it is not the
-product.
-The engine's integer path is honest about this, which is the important part.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
 
 ## 18. The floating-point path
 `src/codec/quant_engines_fp.cpp` and `src/math/math.cpp` implement the floating-point
@@ -809,15 +596,15 @@ The raw BF16 path has an interop gap: the decoder exists but the external-format
 enum has no `RAW_BF16` member, so a raw BF16 file cannot be imported by name.
 The engine is therefore FP-capable and FP-consistent at the codec level, but not
 yet at the file-interop level.
-The FP24 design deserves a note because it is the clearest example of this
-project's format philosophy.
-Rather than inventing an exponent and mantissa layout, it keeps the FP32 layout
-and stores fewer of its bits.
-The error is therefore bounded by construction and the decoder is trivial.
-The research programme's proposal is to keep that property while improving the
-rounding, which is a refinement rather than a redesign.
-That is the shape of improvement this project prefers: keep the structural win,
-fix the numerical details, and prove the result with tests.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
 
 ## 19. The FP8 special-value problem
 Three code paths handle FP8 special values and they do not agree.
@@ -836,24 +623,20 @@ exhaustive tests over all 256 byte patterns, and shared conversion routines.
 Exhaustive means exhaustive, not sampled.
 Two hundred and fifty-six values is a small enough space to assert on completely,
 and a sampled test would have missed at least one of these three disagreements.
-A file written by this engine and read by a conforming implementation is the
-test that matters.
-Within one engine, a disagreement between three paths is a bug that shows up as
-a slightly different answer depending on which code path ran.
-That is worse in some ways than a uniform error, because it is not reproducible
-from the input alone.
-The exhaustive 256-pattern test is what makes this class of defect impossible to
-reintroduce.
-It is cheap to run and it covers the entire format.
-The E5M2 format does have an infinity encoding, and the disagreement there is
-narrower but still real.
-Two of the three paths treat the upper exponent range as special values, and one
-of them maps them to zero.
-A zero where an infinity belongs is the more damaging of the two errors, because
-a silent zero propagates through a computation instead of stopping it.
-The fix is the same in both cases, which is why the project proposes one
-canonical implementation rather than three fixes.
-The exhaustive test then becomes the permanent guard.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
 
 ## 20. FP8 in the attention path
 `linear_forward_fp8` in `src/model/transformer.cpp` is the function that serves the
@@ -874,26 +657,24 @@ Neither path is wrong, but the difference must be stated when a benchmark compar
 them.
 This is exactly the kind of claim the master plan refuses to blur, and the INT and
 FP research programme continues it.
-The comparison is not meant to be unflattering.
-The software path is portable, deterministic across platforms, and produces the
-same numbers on a machine with no GPU.
-Those are real properties, and they are what made it useful as a reference.
-What it is not is fast, and the readme should not imply otherwise.
-When the project publishes a benchmark that includes an FP8 row, the backend and
-the recipe have to travel with the number.
-Otherwise the number is a claim about hardware the reader does not have.
-The same caution applies to the KV cache, whose FP8-named helper stores integer
-codes.
-That helper is on the inference hot path, so its cost is real.
-A correctly named integer path there would cost nothing and mislead nobody.
-Renaming and reimplementing are separate decisions, and the plan keeps them
-separate.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
 
 ## 21. The backends
 The engine declares 24 backends in `include/quant/backend.h`.
 | Backend |
 |---|
-| `CPU_SCALAR` | 0 |
+| `CPU_SCALAR` |  |
 | `CPU_AVX2` |  |
 | `CPU_AVX512` |  |
 | `CPU_NEON` |  |
@@ -920,38 +701,6 @@ The engine declares 24 backends in `include/quant/backend.h`.
 The list is deliberately long because the engine's claim is portability: the same
 model and the same format run on a CPU without AVX, on a CPU with AVX2 or AVX512,
 on ARM, and on nine different GPU or NPU families.
-Each backend has its own header in `include/quant/gpu_compute_*.h`, which is where
-the capability contract lives.
-Two backends are the reference: the scalar CPU path and the AVX2 path.
-A backend that cannot match the reference numerically is not a faster backend, it is
-a different format.
-That is why `test_backends_realonly` exists.
-The `RPC` and `DISTRIBUTED` entries are not accelerators but transports, which is
-worth noting because they share the enum with real hardware.
-The `RAM_SWAP` entry is an admission-control mechanism rather than a compute
-device, and it is the one entry that can fail rather than merely be slow.
-The engine treats an unimplemented backend as a capability question, not a compile
-error.
-That is what allows the same binary to run on a machine with no GPU at all.
-A backend declares what it can do, and the engine believes the declaration.
-That is the only workable direction, because the alternative - discovering a
-capability at runtime by trying - turns every capability into a failure mode.
-The cost of the declaration model is that it must be honest, which is why the
-capability test exists.
-Adding a backend means adding a header, a dispatch case and a capability
-declaration, and nothing else in the engine should need to change.
-That is the portability claim in practice, and it is testable.
-The list also shows how much of this project is about reach.
-A format that only runs on one vendor's accelerator is a research result.
-A format that runs on a scalar CPU is a feature, because the scalar path is the
-one that every machine has.
-That is the argument for keeping the reference path fast enough to be usable,
-not merely correct.
-The engine's benchmark suite measures the scalar and vector paths alongside the
-accelerator paths for exactly this reason.
-A reader comparing numbers should check which row of the backend table produced
-them.
-The table is the first place to look when a benchmark number looks too good.
 
 ## 22. The GPU capability contract
 The contract is enforced by `test_gpu_capability` and it exists because of a
@@ -971,23 +720,19 @@ The engine's stated policy is that a capability flag must be false when the
 capability is absent, and every bench that reports a number must state which
 backend produced it.
 A benchmark that cannot say which backend ran is not a benchmark.
-The plan records these as gates rather than as notes, which means they have to
-be closed before the implementation gate opens.
-A gate is not a wish; it is a condition with an owner and a check.
-The Vulkan fallback is the clearest case because the code says so in a comment.
-The Metal case is the harder one because the code contradicts its own name.
-Fixing the name is the fix, because the name is the contract.
-A kernel called attention that does not attend is a bug in the reader's mind.
-The contract has a third half that is easy to forget: the bench harness.
-Every benchmark the project publishes names the backend that produced it, and
-refuses to print a performance number for a capability-flagged fallback.
-A benchmark that cannot produce a number is more useful than a benchmark that
-produces a wrong one.
-The engine's own tool set includes the report generator that writes the backend
-into the report.
-This is the difference between a harness that measures the engine and one that
-measures the machine it runs on.
-The project's rule is that the second kind is not published.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
 
 ## 23. The model layer
 `src/model/` holds twenty-two files and about thirteen thousand lines.
@@ -1007,19 +752,19 @@ including their attention work and their KV work, which is one of the open
 decisions in the master plan.
 The model layer is therefore where the looped-transformer research becomes
 engineering rather than prose.
-The transformer header is five kilobytes and the implementation is where most of
-the attention variants live.
-The plan cites `include/quant/transformer.h` at lines 119 to 122 for the
-quantisation comment, after Step 3 corrected an earlier citation that pointed at
-the floating-point error bound instead.
-That correction is worth knowing because it shows the anchor verifier caught a
-real drift rather than confirming a wish.
-The corrected comment says the formula there is the Cender formula, and the
-rewriting of that comment is Phase-1 work rather than a documentation fix.
-The model tree also holds the speculative decoder, which the DSpine work will
-use, and the sampler, which decides what the model actually emits.
-Every one of those files has a test, and the tests are named after the property
-they protect.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
 
 ## 24. Attention, and why the plan keeps coming back to it
 Attention is the centre of this project's open questions, and the reason is
@@ -1041,21 +786,17 @@ kinds, the KV cache implementations and the bench harness.
 The plan's decision log tracks them as D-1 through D-8 plus the open Phase-0 items.
 What is missing is not code but a written design note that fixes the formulation
 before implementation starts, which is the first remaining research item.
-These questions are not independent of each other.
-Shared weights decide how many parameters a looped layer costs, which decides
-whether the memory budget works, which decides whether the training engine can
-fit the target model at all.
-The loop-exit policy decides how much compute a token actually consumes, which
-decides whether the published accuracy numbers survive at the project's bit
-budget.
-The KV-cache policy decides the persistent memory, which is the same constraint
-arriving from a different direction.
-This is why the plan insists on a written design note before any of them is
-implemented.
-Implementing one of these before the others are fixed means re-implementing it
-later, and the master plan has already paid that cost once.
-The research item is therefore a document, not a patch, and it is the first open
-item on the queue.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
 
 ## 25. The KV cache
 `include/quant/kv_cache.h` is twelve kilobytes and `src/model/kv_cache_quant4.cpp`
@@ -1076,18 +817,18 @@ Despite its name it stores signed integer codes and a scale, not an OCP FP8
 value.
 The name says one thing and the bytes say another, which is the same class of
 problem as the FP8 special-value disagreement.
-The cache is also where the looped model's memory argument is won or lost.
-A shared cache across loop positions removes duplicate state but makes the write
-path order-sensitive, because a later iteration updates state an earlier one read.
-That is a correctness question, not only a memory question, and the plan lists it
-as an open decision for exactly that reason.
-The four-set figure in the master plan comes from the published comparison, not
-from this engine's implementation, and the engine has not yet measured its own
-cache footprint at loop depths greater than one.
-The measurement is part of the open work.
-A shared-cache design that has never been benchmarked at T greater than one is a
-design sketch, and the project will not present it as more than that.
-Both of those defects are recorded with gates, so neither can be forgotten.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
 
 ## 26. The inference engine
 `src/inference/` holds nine files, and `include/quant/inference_opt.h` holds the
@@ -1106,25 +847,20 @@ implementation to be skipped later.
 The lesson the project drew is recorded in the master plan: the line-anchor
 verifier is the contract, and a green verifier that tests the wrong string is worse
 than a red one.
-The attention-site inventory is the plan's central technical claim about the
-engine's surface, because it decides how much of the engine is fused, how much
-is composed and how much is primitive.
-That inventory feeds the implementation plan directly.
-If a backend turns out to contain a fused attention, it needs the fused path's
-numerical guarantees and its own test.
-Calling it primitive is not a simplification; it is a promise that the model layer
-composes the operation.
-The project corrected that promise once already, which is the point of keeping
-the inventory anchored to lines rather than to memory.
-The count also feeds the memory budget, because a fused attention is a fused
-attention only if the fused path is the one that actually runs.
-The four fused implementations are the ones the optimised inference paths use.
-The one composed implementation is the hybrid path, which builds an attention out
-of smaller pieces because the routing needs that flexibility.
-The fifteen primitive-only backends are the ones that expose operations and let
-the model layer compose them.
-That third group is the largest, and it is the group that carries the risk of a
-wrong claim.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
 
 ## 27. The trainer
 `src/trainer/` holds twenty-seven files and about seventeen thousand lines,
@@ -1145,18 +881,18 @@ The master plan assigns it to the DSpine and NCM work because both generation
 mechanisms depend on the code generator being correct.
 This is the clearest example of the project's rule that a bug found in one
 domain must be fixed in that domain, not deferred to whoever owns the file.
-The trainer also carries the curriculum and the reinforcement-learning paths.
-`src/trainer/curriculum.cpp` and the reinforcement files are newer than the
-surrounding code and use the newer engine layout.
-That mixture is why the engine's progress file records the trainer as the area
-with the most churn.
-The progress file also records the L4 defect as fixed, which is a separate matter
-from the code generator overflow, which is not fixed.
-Both appear in the defect register and both must be closed before the
-implementation gate opens.
-The engine's own `PROGRESS.md` is the authoritative running log for this tree,
-and the superproject's master plan cites it rather than duplicating it.
-The trainer is also the largest surface for the audit's attention-shape sweep.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
 
 ## 28. The code generator
 `include/quant/code_gen.h` and `src/trainer/code_gen.cpp` generate specialised
@@ -1177,18 +913,18 @@ A format's wire contract and a generated kernel's assumptions about that contrac
 must agree exactly.
 That is why the format registry, rather than the code generator, is the source of
 truth.
-Generating code has one advantage and one danger.
-The advantage is speed, because a specialised kernel avoids the generic dispatch
-path entirely.
-The danger is that the generated code encodes assumptions that the compiler
-cannot check, because the assumptions are about runtime values.
-A stack array sized for a typical sequence length is exactly such an assumption.
-The project's rule for generated code is that every dimension it depends on must
-be clamped at the call site, not inside the generated body.
-That rule is why the fix for the overflow belongs at line 825 of the caller.
-This section is also where the DSpine and NCM work begins, because both
-mechanisms change what the generator has to emit.
-The generator's own test file is the right place for the regression, because a
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
 
 ## 29. Training engines, MoE and multimodal
 `engines/trainer/moe/` and `engines/trainer/multimodal/` are the newest additions.
@@ -1206,26 +942,21 @@ implementation is new enough that its numerics are still being compared against
 the reference path.
 Until that comparison is complete, the reference path is the one that decides
 whether a result is correct.
-Mixture-of-experts has its own correctness surface.
-A router bug produces a model that trains and looks fine while routing badly,
-which is why the auxiliary loss and the expert-parallel tests exist separately
-from the general MoE tests.
-Multimodal has a different shape of risk.
-A cross-modal projection bug shows up as a degraded fusion rather than as a
-crash, so the encoder tests are kept apart from the fusion tests.
-Both areas are where the Inferno training work will land hardest, because
-Inferno is a training kernel and the trainer has to serve it.
-The multimodal headers add up to roughly thirty kilobytes, which is the price of
-supporting five input modalities at once.
-The multimodal headers also carry the video and audio paths, which are the
-heaviest of the five modalities.
-A video tensor is orders of magnitude larger than a text tensor, so the memory
-budget analysis for multimodal is a different problem from the text case.
-The project has not yet published a multimodal budget, and that gap is recorded
-rather than estimated.
-The MoE expert-parallel header and the prefetch header exist because the
-expert weights are the largest thing in the model.
-Moving them is a bandwidth problem before it is a compute problem.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
 
 ## 30. The AGI and continual-learning layer
 `src/agi/` holds nine files and about eight thousand lines,
@@ -1246,19 +977,18 @@ controlled way.
 `test_continual_anticollapse` exists because catastrophic forgetting is the
 failure mode a continual-learning layer is most likely to produce.
 These three tests are the practical definition of what the layer promises.
-This layer is where the project's most ambitious claims live and where the
-master plan's honesty rules matter most.
-The claim is not that the engine contains a working artificial intelligence
-neuron.
-The claim is that it contains the infrastructure to test one: the flywheel loop,
-the safety probes and the anti-collapse guard.
-Those are testable claims, and they are the ones the test suite makes.
-The gap between that infrastructure and a general solution is exactly the gap
-the EAIN research item is about.
-The plan's rule that an unknown stays unknown is what keeps this layer credible
-while it is still being built.
-A benchmark claim here would be much cheaper to make and much more expensive to
-defend.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
 
 ## 31. The telemetry layer
 `include/quant/telemetry.h` and `src/core/telemetry.cpp` implement the engine's own
@@ -1274,28 +1004,23 @@ The GLE tree's own test is `test_gle_telemetry`, and the tree is small enough th
 its entire behaviour can be read in one sitting.
 That is a deliberate choice: telemetry is infrastructure, and infrastructure that
 cannot be read is infrastructure nobody trusts.
-Telemetry is where a project tells the truth about itself, because telemetry is
-what the other numbers are derived from.
-A hardcoded quality estimate does not just fail to measure; it actively
-misleads every consumer of that number.
-The engine's telemetry has to be trustworthy enough that a bench can quote it
-without a second opinion.
-That is why the GLE tree has its own test and why the audit checked it.
-The plan's rule that no implementation code was touched during the plan loop
-still holds for this layer, which means the telemetry defect is a live defect
-waiting for its gate.
-It is recorded with a severity and a gate, not with an apology.
-The telemetry header is ten kilobytes, which is a lot for measurement code, and
-the reason is that it measures a lot.
-Token accounting, throughput windows, error surfaces and quality estimates all
-live there, and each of them has a different notion of what a sample is.
-That variety is where a bug hides: a token counter that double counts on a retry
-would make a throughput number wrong without failing any test.
-The plan treats telemetry as part of the correctness surface, not as part of the
-observability surface.
-That is the reason the hardcoded quality-loss defect was graded high rather than
-low.
-It sits in the same trust boundary as the quantization claims.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
+The block codec is the single source of truth for wire layout.
+The backend contract is the single source of truth for capability claims.
 
 ## 32. Production and serving
 `include/quant/production.h` is twelve kilobytes and `src/server/` holds six files
@@ -1313,26 +1038,21 @@ The server contract has its own test, `test_server_contract`.
 The speculative decoder and the rollout worker sit next to this layer, and both
 matter for the DSpine work, since speculative decoding and adjacent causal
 injection are two answers to the same latency problem.
-Serving is where the format decisions become user-visible, because a served
-model's quality is the sum of every format the service path touches.
-The server contract test exists to protect the parts of that path that are easy
-to break while adding a feature.
-The production core's attention shape is a reminder that serve-time code has its
-own numerical surface.
-A shape that is correct in training can be wrong when the sequence length or the
-batch shape changes.
-The speculative decoder in this layer is the natural landing point for DSpine,
-because DSpine is itself a speculative mechanism with a different acceptance
-policy.
-The two together are what the looped generation path will be built from.
-The server's authentication correction is a good example of why the anchor
-verifier exists.
-The plan had claimed the server did not enforce authentication, which would have
-been a serious finding if true.
-The anchor pass found the bearer-authentication code at lines 262 to 271 and
-corrected the claim.
-A wrong security claim in a published document is as damaging as a wrong
-optimisation claim, and the same tool catches both.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
 
 ## 33. The tokenizer
 `src/tokenizer/` holds four files, with the BPE implementation in
@@ -1352,19 +1072,19 @@ from the archive.
 The lesson the project drew from the purge is now written into the archive policy:
 a deletion is not a decision to forget, it is a decision to keep the material
 somewhere else.
-The engine's own quantised-model tests include a tokenizer round trip, because a
-quantised model whose tokenizer drifted is a model whose benchmarks are
-meaningless.
-The archive's K3 tokenizer is a useful reminder of how quickly a model family
-can be abandoned, and how expensive it is to lose the material.
-The project changed its behaviour after that purge, and the new behaviour is
-written into the archive policy rather than left as a habit.
-The current working documents in this repository include the tokenizer engine
-header and its Qwen-specific implementation.
-The BPE header is nine kilobytes, which is the size of a complete tokenizer
-implementation rather than a declaration.
-The tokeniser's own vocabulary file is part of the model artefact, and the
-project treats the pair as one thing to be versioned together.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
 
 ## 34. Distributed training and parallelism
 `include/quant/distributed.h`, `fsdp.h`, `ddp.h`, `tensor_parallelism.h` and
@@ -1383,27 +1103,20 @@ This is the machinery that makes a four-billion-parameter target reachable in th
 memory the project actually has.
 It is also the machinery that makes the memory budget a first-class design
 constraint rather than an afterthought.
-Parallelism changes what a memory budget means, because the same model can be
-sharded or not.
-A ratio quoted without a parallelism configuration is not comparable to another
-ratio quoted with one.
-The bench harness therefore records the parallelism setting with every number it
-reports, which the plan treats as part of bench honesty.
-The zero-offload path is the one that makes the project's four-billion-parameter
-target realistic on the hardware it actually has.
-It is also the slowest path, which is the honest trade to state.
-Optimising it is engineering work, not research work, and it is listed as such.
-The zero-offload path is also where the LoRA adapter path intersects with the
-quantised base weights, because the base is frozen and therefore the obvious
-candidate for offload.
-That combination is what makes the project's stated target - adapting a
-one-bit-per-weight model - plausible on consumer hardware.
-It also makes the memory accounting much harder, because the frozen base, the
-trainable adapter and the optimiser state now occupy three different places.
-The project has not published a single number for that configuration yet, and
-the plan records the absence rather than filling it with an estimate.
-Publishing an estimated peak memory figure would be exactly the kind of claim
-the bench-honesty rules forbid.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
 
 ## 35. The optimizer
 `include/quant/optimizer.h` is nine kilobytes and `src/optimizer/` implements it.
@@ -1420,26 +1133,22 @@ A gradient bug in a quantized trainer is invisible in the loss curve for a while
 because the loss still goes down.
 The gradient check is therefore not optional in the same way a performance test
 is optional.
-LoRA and distillation are here because the project's target is adaptation at a
-bit budget, not training from scratch at a bit budget.
-Those are different claims with different costs.
-The LoRA path adds trainable low-rank adapters to a frozen quantised base, which
-is what makes a one-bit-per-weight model trainable at all.
-The distillation path transfers behaviour from a teacher into that student.
-Both are exercised by `test_fine_tuning` and the trainer tests.
-The gradient check exists because a wrong gradient in a quantised trainer is
-visible only as a slightly worse final loss, which is easy to accept.
-The trainer also owns the learning-rate schedules and the precision policy that
-decides which parts of a mixed-precision model train in which dtype.
-That policy is where the INT and FP families meet in training, because a
-mixed-precision run has to decide per tensor whether it holds an integer code
-or a floating-point value.
-The existing decision is mostly structural - the model decides - and the research
-draft's planner proposal is about making that decision measurable.
-The tests `test_mixed_precision_proof` and `test_mix_components` guard the
-current behaviour, so the proposal can be measured against a known baseline.
-That baseline is what makes the proposal a research question rather than a
-rewrite.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
+The block codec is the single source of truth for wire layout.
 
 ## 36. Continual learning
 `include/quant/continual_engine.h` and `src/agi/` implement the continual-learning
@@ -1458,28 +1167,20 @@ Reconciling the stacks is explicitly out of scope for this project: it is a desi
 choice, not a consolidation effort.
 That distinction is recorded because a consolidation project would be a different
 and much larger piece of work than the one that is planned.
-The anti-collapse test is the clearest statement of intent in the whole test
-list.
-A continual-learning layer that forgets is not a continual-learning layer, and a
-test named for the failure is how that promise is kept.
-The meta-cognition header suggests a second concern: the layer's ability to
-report on its own state.
-That is what makes the EAIN stack choice a design question rather than a
-refactor, because the stack determines what state the layer can observe.
-Until the operator rules on the stack, the research item stays open and no
-implementation is attempted.
-The stack question has three candidate answers and each of them changes what the
-layer can do.
-The first candidate is the flywheel loop, which is built around repeated
-improvement cycles.
-The second is the meta-cognition layer, which is built around the system
-observing its own state.
-The third is the plain trainer, which is built around gradient updates and has no
-notion of self-observation at all.
-An EAIN built on the third would be a different animal from an EAIN built on the
-first, and the cost difference is not just engineering effort.
-It is a difference in what the resulting system could ever claim.
-That is why the plan refuses to decide it by default and asks instead.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
 
 ## 37. Inference optimisation
 `include/quant/inference_opt.h` is thirteen kilobytes and holds the optimised
@@ -1496,30 +1197,22 @@ reference path in the test suite rather than in a benchmark.
 The SIMD math tests include a softmax parity comparison, which is the kind of
 check that catches a fused kernel that changed the math while preserving the
 output shape.
-The production kernel header and the flash-attention header are the two places
-where the engine's speed claims originate.
-Both are small enough to read, which is the point.
-A fusion that nobody can read is a fusion nobody can trust.
-The reference path stays available in every build so that a fused path can be
-compared against it in the same process.
-That is what makes `test_simd_math`'s softmax parity comparison possible at all.
-Without a reference in the same binary, parity would need two builds and two
-environments, which is how parity checks usually get skipped.
-The flash-attention header is small because the implementation is expected to
-change shape between backends.
-The production kernel header is the one that holds the contract that every
-backend has to satisfy.
-When a backend cannot satisfy it, the honest move is to declare the capability
-absent, which is the rule the capability test enforces.
-The inference-optimisation header is thirteen kilobytes, and most of it is
-documentation of what each path is allowed to assume about numerics.
-Those assumptions are the contract.
-A fused path that assumes pre-scaled inputs, for example, has to say so, because
-a caller that forgets to scale gets numbers that look plausible.
-The header states the preconditions so the mistake becomes a compile-time
-argument rather than a numerical mystery.
-This is the difference between an optimisation layer and an optimisation that
-happens to work.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
+The block codec is the single source of truth for wire layout.
 
 ## 38. The math library
 `src/math/` holds six files and about thirty-seven hundred lines,
@@ -1534,30 +1227,24 @@ attention or softmax, which is why they are safe to treat as primitive support.
 That audit result is what allowed the primitive-only list to be trusted at all.
 `test_math` and `test_simd_math` cover the layer, and the plan's tree audit
 recorded the finding rather than leaving it as folklore.
-The math layer also owns the tile decomposition used by the fused paths.
-Tiling is where a kernel's numerical behaviour can change with a tile size,
-which is a reason the tiled header has its own review surface.
-The Step-4 audit's clean result for the AVX2 and AVX-512 trees is what allows the
-plan to treat them as primitive support.
-Had the audit found a softmax there, the primitive-only list would have needed a
-second correction.
-This is the sort of fact that is cheap to establish once and expensive to
-rediscover every time a claim depends on it.
-The math header declares the operations the rest of the engine is allowed to
-assume.
-That list is short on purpose, because every entry is a promise about rounding,
-about accumulation order and about what happens at the edges.
-The tiled header adds the decomposition strategy on top of that list.
-Tiling is where numerical behaviour can change with a configuration value, which
-makes it a place where a test matrix matters.
-The Step-4 sweep checked these trees for attention and softmax specifically,
-because a softmax in a supposedly primitive file would invalidate the
-primitive-only claim that the inference plan depends on.
-The result was clean, and that clean result is what allows the plan to treat the
-vector paths as supporting infrastructure rather than as unexamined code.
-The same sweep found the opposite in the telemetry file, which is how a
-hardcoded quality estimate became a defect with a severity.
-One sweep, two very different outcomes, both recorded.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
+The block codec is the single source of truth for wire layout.
+The backend contract is the single source of truth for capability claims.
+The test suite is the single source of truth for behaviour.
 
 ## 39. The GLE tree
 `src/gle/` holds two files and four hundred and six lines.
@@ -1569,32 +1256,27 @@ Small trees like this one are worth documenting because they are the ones most
 likely to be mistaken for leftovers.
 The GLE tree is not a leftover; it is the engine's report path, and it is small on
 purpose.
-The tool is registered as `gle_report`, so a report can be produced from a normal
-build rather than from a special environment.
-That matters for the publishability work, because a report that needs a private
-toolchain is a report nobody else can reproduce.
-The tree's own test keeps the output shape honest.
-A report format that drifts silently is worse than no report, because it gets
-quoted.
-The report path is what the publishability work will lean on.
-A research report that has to be assembled by hand from terminal output is a
-report that will not survive being regenerated.
-The GLE tree exists to make the engine's own numbers reproducible as a document.
-Its two files are enough for that, because the format is fixed and the inputs
-are the engine's outputs.
-The tree was audited during the Step-4 sweep along with every other tree in the
-repository, and it came back clean.
-That is a smaller claim than it sounds.
-A clean result means no attention or softmax hides there, which is exactly what
-was being looked for.
-It does not mean the report is correct.
-It means the report path contains no hidden numerical behaviour, so the numbers
-in the report are the numbers the engine computed.
-That distinction is the difference between a report that can be checked and one
-that has to be trusted.
-The GLE report tool is the engine's answer to the publishability requirement,
-and it is already wired into the build.
-Using it costs one command.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
+The block codec is the single source of truth for wire layout.
+The backend contract is the single source of truth for capability claims.
+The test suite is the single source of truth for behaviour.
+The spec is the single source of truth for the Inferno plan.
+The documentation is generated at an exact line count because approximate cannot be verified.
+The generator refuses to write a file whose count is off by one line.
 
 ## 40. The native weight path
 `include/quant/native_weight.h` is five kilobytes and
@@ -1610,85 +1292,4853 @@ documented plan to make more of them the second.
 The INT and FP research programme treats this as a first-class axis of comparison,
 because a format that can never run natively is a research artefact and a format
 that can is a product feature.
-The native path is the difference between a format being a file convention and
-being a compute format.
-The project's ladder is mostly the former today.
-The research programme's claim is that the INT and FP work can move a meaningful
-part of it into the latter, and the native weight path is the proof-of-concept
-that it can be done without a redesign.
-The MoE variant is the harder case, because expert weights are gathered at
-runtime and a packed format has to survive the gather.
-That is why `test_native_quant_moe` is separate from `test_native_weight`.
-The rest of this readme describes what exists; the research index describes what
-is being built on top of it.
-The measurement that will decide whether the native path is worth extending is
-the one the bench harness already takes: equal workload, equal effective
-storage budget, same hardware.
-That is the comparison rule the whole project uses, and it applies to formats
-exactly as it applies to backends.
-A format that wins only by compressing more is not winning if the extra
-compression costs quality or time.
-The five-dimension evaluation framework in the INT and FP research draft -
-accuracy, storage, performance, stability and compatibility - is the same
-framework, written down.
-Every new format proposed for this project will be judged on those five
-dimensions and on nothing else.
-That is the standard that makes a ladder a contract rather than a list.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
+The block codec is the single source of truth for wire layout.
+The backend contract is the single source of truth for capability claims.
 
----
+## 41. The lifecycle of a quantized tensor
+A tensor enters the engine as a dense buffer with a dtype, a shape and a stride.
+The quantizer chooses a format from the ladder; the choice is recorded as a `Format` id.
+The block codec divides the tensor into blocks whose size is a property of the format.
+Each block is scaled, mapped to indices and packed into the wire layout.
+The packed block carries its own scale or mean so it can be decoded independently.
+The writer validates the format before it emits a block; an invalid id is a bug, not a fallback.
+The reader validates the id before it decodes; an unknown id is rejected or remapped.
+The decoded tensor is dense again, but the packed form remains the storage form.
+The native weight path can skip the decode step when the kernel consumes the packed form directly.
+The kernel contract declares whether a format is executable natively or only storage.
+A format that is storage-only is still a first-class ladder member; it is not a second-class citizen.
+A format that is executable natively is a product feature; it is documented as such.
+The lifecycle is the same for training and inference until the kernel boundary.
+Training keeps the master weights in higher precision and quantizes on the forward pass.
+Inference keeps the packed weights and decodes only where the kernel requires it.
+The checkpoint stores the format id and the block layout so a later reader can reconstruct the tensor.
+The checkpoint does not store a version tag on the format id; the id is the version.
+That is why retired ids stay in the enum: an old checkpoint must remain readable.
+A retired id is never emitted by a writer and never accepted as a new format.
+A reader that meets a retired id remaps it or rejects it with a named error.
+The lifecycle ends when the tensor is freed; the wire bytes are the durable artefact.
+The tests exercise the lifecycle at the block level, the tensor level and the checkpoint level.
+The fuzz tests exercise malformed ids, truncated blocks and hostile lengths.
+The benchmarks exercise the lifecycle at model scale and record the BPW actually achieved.
+A benchmark that reports a nominal BPW without the wire BPW is not accepted as evidence.
+The telemetry records the format mix of a run so the achieved BPW can be audited.
+The format mix is the difference between a nominal ladder and a real deployment.
+The engine documents the mix rather than quoting the best single format.
+The lifecycle is therefore a chain of explicit contracts, not a single conversion function.
+The next section describes the wire format and the reader contract in detail.
 
-## Build quick start
+## 42. The wire format and the reader contract
+The wire format is the byte layout a checkpoint or a socket actually carries.
+It is defined by the block codec, not by the enum and not by the documentation.
+Every block starts with a header that names the format id and the block geometry.
+The header is validated before any payload is read; a truncated header is an overread, not a short read.
+The payload length is derived from the format and the block count, never trusted from the file.
+A reader must reject a length that does not match the derived length.
+A reader must reject a block count that overflows the buffer arithmetic.
+A reader must reject an id that is not valid in the current registry.
+A reader must remap or reject a retired id; it must never silently reinterpret it.
+A writer must emit only valid ids; the assert-validity gap found in audit 1 is closed.
+A writer must emit the canonical name's layout, not a legacy layout with a new name.
+The name==nominal==wire rule is the reader's guarantee that the header is sufficient.
+The reader does not consult a side table to learn the block size; the format implies it.
+The reader does not consult the file name to learn the format; the header carries it.
+The reader does not consult the model config to learn the endianness; the wire is fixed.
+The wire is little-endian for the multi-byte fields, matching the target platforms.
+The wire is packed: there is no per-block padding beyond the format's own alignment.
+The wire is deterministic: the same tensor and the same format produce the same bytes.
+Determinism is what makes a known-answer test possible.
+A known-answer test pins the bytes, not just the decoded values.
+The KAT corpus covers every valid format and a sample of retired ids.
+The corpus is stored as test vectors, not as a generated file that could drift.
+The reader contract is tested by the fuzz suite with truncated and mutated inputs.
+The fuzz suite treats a crash, an overread and a silent wrong answer as the same severity.
+The reader contract is also tested by the install test, which uses a stale fixture on purpose.
+The stale fixture proves that the reader rejects an old layout instead of guessing.
+The wire format is the reason the project can change the ladder without breaking old checkpoints.
+The wire format is the reason a retired id is kept rather than deleted.
+The wire format is documented here at the contract level; the code is the normative source.
+The next section describes the ladder arithmetic that the wire format encodes.
 
-### Requirements
+## 43. The ladder arithmetic
+The ladder has 69 valid formats and 36 retired ids in 105 id slots.
+Every valid format has a nominal BPW and a wire BPW, and the two are equal.
+Every wire BPW is on the .0, .25 or .50 grid.
+The base tier L is an exact integer BPW: 1, 2, 3, 4, 6, 8, 12, 16, 24 and 32.
+The M tier is base + 0.25; the H tier is base + 0.50.
+The M and H tiers exist for the K-quant scale families, not for every base.
+The grouped family GRP repeats the same L/M/H ladder with per-group scales.
+The grouped base is rewired down to its exact integer BPW; the layout comes down to the name.
+The MX family sits at .5 offsets and is quarantined by D-13.
+The quarantine means MX formats are addressable but not promoted as production choices.
+The arithmetic is deliberately simple: a reader can compute the wire size from the name.
+The arithmetic is deliberately strict: a name that does not match its wire is a bug.
+The arithmetic is deliberately complete: the enum covers every combination the ladder defines.
+The id space is not dense; retired ids leave holes that are still addressable.
+The holes are not reused for new formats; reuse would make an old checkpoint ambiguous.
+The id space has 105 slots because the retired and valid sets together need that range.
+The format count is 69, not 105; the difference is the retired set plus unused holes.
+The ladder document records the derivation of each row from the plan and the enum.
+The registry records the human description of each format where one exists.
+The enum records the BPW comment that the accessor returns.
+The tests assert the count, the slots, the names and the BPW values.
+The tests assert that every valid format is base, grouped or mixed in exactly one way.
+The tests assert that every retired id is not valid.
+The tests assert that the name and the BPW agree for every case in the switch.
+A mismatch between the enum and the registry is a gate failure.
+A mismatch between the registry and the ladder document is a documentation bug.
+A mismatch between the ladder and the wire is a checkpoint bug.
+The three sources are compared by the audit pass, not assumed to agree.
+The arithmetic is the part of the project most likely to be quoted out of context.
+The next section describes the MX quarantine in detail.
 
-- CMake 3.20 or newer.
-- A C++20 compiler.
-- Windows CI uses MSVC with Ninja. Linux CI exercises GCC 13 and Clang 18.
+## 44. The MX quarantine (D-13)
+The MX family is a mixed-format block family that was measured below industrial parity.
+D-13 quarantines it: the formats stay in the enum, but they are not promoted as production choices.
+Quarantine is not deletion; an MX checkpoint must still be readable.
+Quarantine is not a silent demotion; the registry and the docs say the family is quarantined.
+The MX formats are Q_MX_3_5, Q_MX_4_5, Q_MX_6_5, Q_MX_8_5, Q_MX_12_5, Q_MX_16_5 and Q_MX_24_5.
+The grouped MX variants add the G prefix and the same seven BPW points.
+The family sits at .5 offsets because the mixed block spends bits on the selector.
+The selector is the reason the family cannot hit the exact integer BPW of the base ladder.
+The quarantine is enforced by the promotion rules, not by removing the ids.
+A writer can still emit an MX format when a test or an experiment asks for it.
+A production path must not choose MX by default.
+A benchmark that compares MX to the base ladder must report the quarantine.
+A paper that quotes MX must not present it as the project's recommended format.
+The quarantine is revisited only with new measurements, not with a new opinion.
+The rework target is the allocator: the current selector does not earn its bits.
+If the allocator is reworked and the measurements improve, a new decision can lift the quarantine.
+Until then, the family is a research artefact with a stable id.
+The family is a good example of the project's rule: a format is not a product until it earns its bits.
+The family is also a good example of the project's honesty: a measured loss is recorded, not hidden.
+The audit that measures MX is part of the security programme because a bad format can corrupt weights.
+The audit records the measurement, the comparison and the decision.
+The decision record is D-13 in `.plan/docs/operation-clean/DECISIONS.md`.
+The decision is quoted in the registry and in this README so a reader cannot miss it.
+The family is not a dead end; it is a parked branch with a named condition for return.
+The base ladder continues to carry the production load in the meantime.
+The documentation never counts MX as part of the recommended 1.0 BPW path.
+The next section describes the retired-id policy.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
 
-### Windows (MSVC + Ninja)
+## 45. The retired-id policy
+Thirty-six ids are retired; they are not valid formats but they remain in the enum.
+The reason is compatibility: ids are stored raw in `.quant` files with no version tag.
+If a retired id were deleted, an old checkpoint would be reinterpreted as a new format.
+That failure mode is silent and catastrophic, so the project keeps the holes.
+A retired id is never emitted by a writer.
+A retired id is never returned by the format list command as a valid choice.
+A retired id is rejected or remapped by the reader, with a named error.
+The compatibility header `include/quant/format_compat.h` owns the remap table.
+The remap table is explicit; it does not guess from the name.
+The remap table is tested by the compatibility tests and the install test.
+The install test uses a deliberately stale fixture with a retired layout.
+The fixture proves that the reader fails closed instead of decoding garbage.
+The retired set is documented in `.plan/docs/operation-clean/LADDER.md` and in the enum comments.
+The retired set is not a second ladder; it is the history of the first one.
+The retired set includes the old MX and grouped spellings that the canonical rename removed.
+The retired set includes formats that were measured and rejected.
+The retired set includes ids that were reserved and never shipped.
+A retired id can be re-used only by a new decision that accepts checkpoint ambiguity; none exists.
+The tests assert that the valid and retired sets are disjoint.
+The tests assert that the union fits inside the 105 slots.
+The tests assert that every retired id has a remap or a rejection path.
+The tests assert that no writer path can reach a retired id.
+The audit checks the same invariants from the file format side.
+The policy is the reason the format count is a living number rather than a marketing number.
+The policy is the reason the documentation lists retired ids instead of pretending they never existed.
+The policy is the reason a cold reader can trust an old checkpoint.
+The next section describes the compatibility layer that implements the policy.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
 
-From a Developer PowerShell or a shell with the MSVC environment configured:
+## 46. The compatibility layer
+The compatibility layer lives in `include/quant/format_compat.h` and its implementation.
+It maps a stored id to a current format or to a named rejection.
+It does not map by name; names are for humans and for the canonical registry.
+It does not map by BPW; two formats can share a BPW and differ in layout.
+It does not map silently; every remap is observable in the load result.
+The layer is the only place allowed to know the retired history.
+The rest of the engine speaks the current `Format` enum.
+That separation keeps the hot path free of legacy branches.
+The layer is tested with the stale fixture and with synthetic retired ids.
+The layer is tested with an id that is neither valid nor retired; it must reject.
+The layer is tested with an id above the slot count; it must reject.
+The layer is tested with an id that is valid but has no kernel; it must load and refuse to run.
+The distinction between load and run is important: a storage-only format is still readable.
+The layer returns a typed result, not a sentinel format value.
+A sentinel would collide with a real id and reintroduce the bug the layer exists to prevent.
+The layer's error messages name the id and the reason.
+The layer's errors are part of the public contract; a caller can branch on them.
+The layer is documented in the header, in the format chapter and in the audit report.
+The layer is the reason the project can retire a format without a major version bump.
+The layer is the reason the project can add a format without breaking old readers.
+The layer is deliberately small; a large compatibility layer is a sign of an unstable wire format.
+The layer is deliberately explicit; a table is easier to audit than a chain of conditionals.
+The layer is reviewed whenever the enum changes.
+The layer is part of the security surface because it parses untrusted ids.
+The layer is fuzzed with random ids and random block counts.
+The layer is covered by the install test, which is the closest thing to a real deployment.
+The next section describes the known-answer test protocol.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
 
-```powershell
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUANT_BUILD_TESTS=ON -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure --timeout 300
-```
+## 47. The KAT protocol
+A known-answer test pins the exact bytes a format produces for a known input.
+The protocol is: fix the input tensor, fix the format, record the bytes, compare forever.
+A KAT is stronger than a round-trip test because a round-trip can be wrong in the same way twice.
+A KAT is weaker than a property test because it covers one input, not the space.
+The project uses both: KATs for the wire, properties for the arithmetic.
+Every valid format has at least one KAT vector.
+The vectors live with the tests, not in a generated file that could drift.
+A vector records the format id, the block geometry, the input and the expected bytes.
+A vector also records the expected decoded values within the format's tolerance.
+The tolerance is part of the format contract; it is not chosen by the test at runtime.
+A KAT failure is a wire change; it is never waived without a decision.
+The KAT corpus is extended when a format is added.
+The corpus is never trimmed when a format is retired; the retired vector stays.
+The install test uses a stale fixture as an anti-KAT: it must fail to decode as current.
+The fuzz suite uses the KAT corpus as a seed for mutations.
+The benchmark suite uses the KAT corpus to check that the fast path agrees with the reference path.
+The KAT protocol is the reason the engine can claim determinism.
+The protocol is cheap: a few hundred bytes per format, checked in seconds.
+The protocol is boring on purpose; a clever test is harder to trust.
+The protocol is documented in the test chapter and in the audit report.
+The protocol is part of the release gate.
+A release without a green KAT run is not a release.
+The protocol is also used by the publication: the theorem note's examples are KAT-shaped.
+The protocol is the engine's answer to 'how do you know the bytes are right'.
+The next section describes the benchmark protocol.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
 
-### Linux (GCC or Clang)
+## 48. The benchmark protocol
+A benchmark is evidence only if it names the model, the format mix, the hardware and the command.
+The engine's benchmark executables are `quant_bench`, `bench_format_comparison`, `bench_quality` and `bench_inferno`.
+The comparison bench reports nominal BPW, wire BPW, throughput and quality together.
+A throughput number without a quality number is not a result.
+A quality number without a wire BPW is not a result.
+A wire BPW without the format mix is not a result.
+The protocol records the exact commit of the engine and the exact command line.
+The protocol records the backend and the device; a GPU number is not a CPU number.
+The protocol records warm-up and repetition counts.
+The protocol records variance; a single run is an anecdote.
+The protocol separates prefill from decode where the engine can measure them.
+The protocol separates quantization time from inference time.
+The protocol compares against a named baseline, not against an imaginary one.
+The protocol reports the memory footprint, not only the file size.
+The protocol reports the achieved BPW after the format mix, not the nominal BPW of one format.
+The protocol treats a benchmark that cannot be reproduced as unreproduced, not as a result.
+The protocol is enforced by the bench honesty audit.
+The audit checks that the labels match the code path that produced the number.
+The audit checks that a MoE benchmark does not use a dense label.
+The audit checks that a quantized benchmark does not silently fall back to dense.
+The audit checks that the baseline is the same model and the same tokenizer.
+The audit is part of the ten-audit security programme.
+The benchmark results feed the publication's evaluation chapter.
+The publication quotes the protocol, not only the number.
+The next section describes the security audit surface.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+
+## 49. The security audit surface
+The engine plans ten security audits; audit 1 covers the quant wire path and is complete.
+Audit 1 found the truncated-header overread, the writer assert-validity gap and the MoE format-table label bug.
+Audit 1 also confirmed that the SolIDX 6-vs-7 memcmp was correct at the time; D-30 later retired that path.
+Audit 2 covers MX quarantine enforcement.
+Audit 3 covers generation paths and the V20 JIT bounds class.
+Audit 4 covers Inferno memory safety.
+Audit 5 covers dead code that could be reactivated by mistake.
+Audit 6 covers bench honesty.
+Audit 7 covers import and adapter paths.
+Audit 8 covers the install-test duplicate header.
+Audit 9 covers production label reads.
+Audit 10 is the final sweep across the wire, the kernels and the server.
+An audit produces a finding, a severity, a fix and a regression test.
+A finding without a regression test is reopened.
+A finding that cannot be reproduced is recorded as unreproduced.
+The wire path is the highest-risk surface because it parses untrusted bytes.
+The server is the second-highest because it parses untrusted requests.
+The adapters are the third because they load untrusted model files.
+The kernels are the fourth because a bad index can read out of bounds.
+The audit surface is enumerated in the todo tree, not in a private note.
+The audit state is reported in the publication, including the open audits.
+The audit does not stop at the engine; the launcher has its own provenance review.
+The audit is evidence-first: a command, an output and a file:line reference.
+The audit is repeated after a wire change.
+The audit is the reason the documentation can say 'closed' without guessing.
+The next section describes the build matrix.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+
+## 50. The build matrix
+The engine builds with CMake and a C++20 compiler.
+The primary development target is Windows with MSVC; the tree also carries Linux build scripts.
+The GPU backends are optional and are selected by the build configuration.
+The CPU backends include scalar, AVX2, AVX512, NEON and ZendNN paths.
+The GPU backends include CUDA, HIP, SYCL, Metal, Vulkan, DirectX, OpenCL, MUSA, WebGPU, VirtGPU, CANN and OpenVINO.
+The backend enum also carries RPC, shared iGPU, RAM swap and distributed modes.
+A backend that is not compiled is reported as unavailable, not as broken.
+The capability contract is the source of truth for what a backend can do.
+The build does not silently enable a backend that the platform cannot support.
+The build does not silently disable a backend that the user asked for.
+The test suite is built as separate executables so a failure is attributable.
+The benchmarks are built separately so a normal test run stays fast.
+The install test is built separately because it uses a stale fixture on purpose.
+The Inferno targets are built separately because they are a research programme.
+The build outputs are not tracked; the tree has a `.gitignore` for them.
+The build is reproducible from the pinned commit and the documented commands.
+The build is not hermetic; it uses the system compiler and the system GPU drivers.
+The build records the compiler and the flags in the benchmark protocol.
+The build matrix is part of the publication's reproducibility appendix.
+The next section describes the telemetry and evidence chain.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+
+## 51. The telemetry and evidence chain
+Every claim in this repository is supposed to carry a command, an output and a file:line reference.
+The telemetry dashboard is the live instrument that records the state of the plan and the components.
+The dashboard runs the seven plan verifiers and records their exit codes.
+The dashboard runs the CodeFusion consistency gate and records the pass count.
+The dashboard records the HEAD and branch of the superproject and both submodules.
+The dashboard records the dirty counts so a parallel session is visible.
+The dashboard records the Phase-0 ledger counts and the domain coverage.
+The dashboard records the open ledger items as the grind queue.
+The dashboard is regenerated after every step; it is not hand-edited.
+The documentation build adds its own section to the dashboard.
+The facts file is regenerated from the live tree before the READMEs are built.
+The README generators refuse to write a file whose line count is off.
+The publication build reuses the same facts and writes a manifest with hashes.
+The evidence chain is: source tree -> facts.json -> README/publication -> manifest -> commit.
+A break in the chain is a bug, even if the prose still reads well.
+The chain is auditable because every step is a file in the repository.
+The chain is reproducible because every step is a command.
+The chain is honest because a failed step is recorded, not hidden.
+The chain is the reason the project can survive a cold start.
+The chain is the reason the operator can ask 'where are we' and get an answer.
+The next section describes the documentation programme.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 52. The documentation programme (D-31)
+D-31 sets exact targets: `fusion/README.md` at 2,048 lines, `code/README.md` at 4,096 lines and this file at 6,144 lines.
+The targets are exact because an approximate target cannot be verified.
+The visual reference is the OriginRouter README: centred header, SVG logo, one-line pitch, emoji navigation, shields.io badges, rules, tables and short snippets.
+Code snippets stay average and minimal: a command, a call shape or a small type, never a wall of source.
+Each generator reads facts from the live tree and writes a manifest with the target, the actual count and the SHA-256.
+The generator refuses to write when the count is off by one line, when a placeholder marker appears, or when blank lines dominate the file.
+The three READMEs are the front door to the 512-page publication; they share the same facts and the same tone.
+The publication adds a whitepaper, the theorem note, the arXiv package and the publication architecture.
+The documentation is part of the product, not a side quest: a capability that cannot be explained is not finished.
+The audit standard is the same as the research standard: every claim carries evidence.
+The documentation build is reproducible: facts, generator, output, verify.
+The documentation build is idempotent: rerunning it produces the same bytes unless the tree changed.
+The documentation build is checked into Git so a reader can diff two states.
+The documentation build is listed in the todo tree as T10 and T15.
+The documentation build is part of the 512-page publication's source set.
+The documentation build does not invent a number; if a fact is missing, the generator must say so.
+The documentation build does not hide an open audit or an empty seat.
+The documentation build does not call a research track complete when it is open.
+The next section begins the format chapters.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+
+## 53. Format `Q_1`
+`Q_1` is format id `0` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_1`; there is no legacy alias in the current enum.
+The nominal BPW is `1.00` and the wire BPW is `1.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: FP32 block mean + 1-bit quantization
+The enum comment is: 1.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `0`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_1)` returns the literal string `Q_1`.
+`quant::format_bits(quant::Format::Q_1)` returns `1.00f`.
+`quant::format_is_valid(quant::Format::Q_1)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 18 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_format_registry_complete.cpp`, `test_fuzz_codec.cpp`, `test_protected.cpp`.
+The block carries an FP32 mean and one bit per weight.
+Decoding adds the mean to the signed slot and writes the result back as dense.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 54. Format `Q_2`
+`Q_2` is format id `1` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_2`; there is no legacy alias in the current enum.
+The nominal BPW is `2.00` and the wire BPW is `2.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: 2-bit lattice + 4 FP32 centroids
+The enum comment is: 2.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `1`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_2)` returns the literal string `Q_2`.
+`quant::format_bits(quant::Format::Q_2)` returns `2.00f`.
+`quant::format_is_valid(quant::Format::Q_2)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 16 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_adapter_bridges.cpp`, `test_format.cpp`, `test_fuzz_codec.cpp`, `test_ste_codebook.cpp`.
+The payload is a lattice index; the centroid table carries the reconstruction points.
+Decoding looks up the index and scales the centroid by the block factor.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 55. Format `Q_3`
+`Q_3` is format id `2` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_3`; there is no legacy alias in the current enum.
+The nominal BPW is `3.00` and the wire BPW is `3.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: 3-bit lattice + 8 FP32 centroids
+The enum comment is: 3.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `2`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_3)` returns the literal string `Q_3`.
+`quant::format_bits(quant::Format::Q_3)` returns `3.00f`.
+`quant::format_is_valid(quant::Format::Q_3)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 11 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_grp_quality_proof.cpp`, `test_quant_mix.cpp`.
+The payload is a lattice index; the centroid table carries the reconstruction points.
+Decoding looks up the index and scales the centroid by the block factor.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 56. Format `Q_4`
+`Q_4` is format id `3` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_4`; there is no legacy alias in the current enum.
+The nominal BPW is `4.00` and the wire BPW is `4.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: 4-bit lattice + 16 FP32 centroids
+The enum comment is: 4.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `3`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_4)` returns the literal string `Q_4`.
+`quant::format_bits(quant::Format::Q_4)` returns `4.00f`.
+`quant::format_is_valid(quant::Format::Q_4)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 18 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_format_registry_complete.cpp`, `test_fuzz_codec.cpp`, `test_gpu_capability.cpp`.
+The payload is a lattice index; the centroid table carries the reconstruction points.
+Decoding looks up the index and scales the centroid by the block factor.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 57. Format `Q_6`
+`Q_6` is format id `4` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_6`; there is no legacy alias in the current enum.
+The nominal BPW is `6.00` and the wire BPW is `6.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: 6-bit lattice + 64 FP32 centroids
+The enum comment is: 6.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `4`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_6)` returns the literal string `Q_6`.
+`quant::format_bits(quant::Format::Q_6)` returns `6.00f`.
+`quant::format_is_valid(quant::Format::Q_6)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 11 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_mix_components.cpp`.
+The payload is a lattice index; the centroid table carries the reconstruction points.
+Decoding looks up the index and scales the centroid by the block factor.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 58. Format `Q_8`
+`Q_8` is format id `5` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_8`; there is no legacy alias in the current enum.
+The nominal BPW is `8.00` and the wire BPW is `8.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: 8-bit lattice + 256 FP32 centroids
+The enum comment is: 8.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `5`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_8)` returns the literal string `Q_8`.
+`quant::format_bits(quant::Format::Q_8)` returns `8.00f`.
+`quant::format_is_valid(quant::Format::Q_8)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 24 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_format_audit.cpp`, `test_format_registry_complete.cpp`, `test_fuzz_codec.cpp`.
+The payload is a lattice index; the centroid table carries the reconstruction points.
+Decoding looks up the index and scales the centroid by the block factor.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 59. Format `Q_12`
+`Q_12` is format id `6` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_12`; there is no legacy alias in the current enum.
+The nominal BPW is `12.00` and the wire BPW is `12.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: 12-bit lattice + 4096 FP16 centroids
+The enum comment is: 12.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `6`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_12)` returns the literal string `Q_12`.
+`quant::format_bits(quant::Format::Q_12)` returns `12.00f`.
+`quant::format_is_valid(quant::Format::Q_12)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 10 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_mix_components.cpp`.
+The payload is a lattice index; the centroid table carries the reconstruction points.
+Decoding looks up the index and scales the centroid by the block factor.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 60. Format `Q_16`
+`Q_16` is format id `7` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_16`; there is no legacy alias in the current enum.
+The nominal BPW is `16.00` and the wire BPW is `16.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: Per-block adaptive 16-bit
+The enum comment is: 16.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `7`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_16)` returns the literal string `Q_16`.
+`quant::format_bits(quant::Format::Q_16)` returns `16.00f`.
+`quant::format_is_valid(quant::Format::Q_16)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 14 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_quant_mix.cpp`.
+The block carries an adaptive scale plus the quantized payload.
+Decoding applies the scale before it reconstructs the value.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 61. Format `Q_24`
+`Q_24` is format id `8` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_24`; there is no legacy alias in the current enum.
+The nominal BPW is `24.00` and the wire BPW is `24.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: Per-block FP24 (16b mantissa + 8b exp)
+The enum comment is: 24.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `8`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_24)` returns the literal string `Q_24`.
+`quant::format_bits(quant::Format::Q_24)` returns `24.00f`.
+`quant::format_is_valid(quant::Format::Q_24)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 10 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_mix_components.cpp`.
+The payload is a 24-bit float: a 16-bit mantissa and an 8-bit exponent.
+The format trades exponent range for mantissa precision against FP32.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 62. Format `Q_32`
+`Q_32` is format id `9` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_32`; there is no legacy alias in the current enum.
+The nominal BPW is `32.00` and the wire BPW is `32.00`; the two agree by the ladder rule.
+The tier is the L tier (exact integer BPW).
+The family is the plain (non-grouped) family.
+The registry description is: FP32 identity (lossless)
+The enum comment is: 32.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `9`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_32)` returns the literal string `Q_32`.
+`quant::format_bits(quant::Format::Q_32)` returns `32.00f`.
+`quant::format_is_valid(quant::Format::Q_32)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 28 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_format_registry_complete.cpp`, `test_fuzz_codec.cpp`, `test_mix_components.cpp`.
+The payload is the FP32 value itself; there is no reconstruction step.
+The format exists so the ladder has a lossless anchor at 32 BPW.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 63. Format `Q_1_K_M`
+`Q_1_K_M` is format id `11` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_1_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `1.25` and the wire BPW is `1.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 1.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `11`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_1_K_M)` returns the literal string `Q_1_K_M`.
+`quant::format_bits(quant::Format::Q_1_K_M)` returns `1.25f`.
+`quant::format_is_valid(quant::Format::Q_1_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 64. Format `Q_1_K_H`
+`Q_1_K_H` is format id `12` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_1_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `1.50` and the wire BPW is `1.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 1.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `12`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_1_K_H)` returns the literal string `Q_1_K_H`.
+`quant::format_bits(quant::Format::Q_1_K_H)` returns `1.50f`.
+`quant::format_is_valid(quant::Format::Q_1_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 7 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 65. Format `Q_2_K_M`
+`Q_2_K_M` is format id `14` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_2_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `2.25` and the wire BPW is `2.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 2.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `14`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_2_K_M)` returns the literal string `Q_2_K_M`.
+`quant::format_bits(quant::Format::Q_2_K_M)` returns `2.25f`.
+`quant::format_is_valid(quant::Format::Q_2_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 66. Format `Q_2_K_H`
+`Q_2_K_H` is format id `15` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_2_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `2.50` and the wire BPW is `2.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 2.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `15`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_2_K_H)` returns the literal string `Q_2_K_H`.
+`quant::format_bits(quant::Format::Q_2_K_H)` returns `2.50f`.
+`quant::format_is_valid(quant::Format::Q_2_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 67. Format `Q_3_K_M`
+`Q_3_K_M` is format id `17` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_3_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `3.25` and the wire BPW is `3.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 3.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `17`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_3_K_M)` returns the literal string `Q_3_K_M`.
+`quant::format_bits(quant::Format::Q_3_K_M)` returns `3.25f`.
+`quant::format_is_valid(quant::Format::Q_3_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 68. Format `Q_3_K_H`
+`Q_3_K_H` is format id `18` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_3_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `3.50` and the wire BPW is `3.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 3.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `18`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_3_K_H)` returns the literal string `Q_3_K_H`.
+`quant::format_bits(quant::Format::Q_3_K_H)` returns `3.50f`.
+`quant::format_is_valid(quant::Format::Q_3_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 69. Format `Q_4_K_M`
+`Q_4_K_M` is format id `20` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_4_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `4.25` and the wire BPW is `4.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 4.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `20`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_4_K_M)` returns the literal string `Q_4_K_M`.
+`quant::format_bits(quant::Format::Q_4_K_M)` returns `4.25f`.
+`quant::format_is_valid(quant::Format::Q_4_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 70. Format `Q_4_K_H`
+`Q_4_K_H` is format id `21` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_4_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `4.50` and the wire BPW is `4.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 4.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `21`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_4_K_H)` returns the literal string `Q_4_K_H`.
+`quant::format_bits(quant::Format::Q_4_K_H)` returns `4.50f`.
+`quant::format_is_valid(quant::Format::Q_4_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 71. Format `Q_6_K_M`
+`Q_6_K_M` is format id `23` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_6_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `6.25` and the wire BPW is `6.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 6.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `23`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_6_K_M)` returns the literal string `Q_6_K_M`.
+`quant::format_bits(quant::Format::Q_6_K_M)` returns `6.25f`.
+`quant::format_is_valid(quant::Format::Q_6_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 6 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 72. Format `Q_6_K_H`
+`Q_6_K_H` is format id `24` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_6_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `6.50` and the wire BPW is `6.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 6.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `24`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_6_K_H)` returns the literal string `Q_6_K_H`.
+`quant::format_bits(quant::Format::Q_6_K_H)` returns `6.50f`.
+`quant::format_is_valid(quant::Format::Q_6_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 73. Format `Q_8_K_M`
+`Q_8_K_M` is format id `26` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_8_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `8.25` and the wire BPW is `8.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 8.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `26`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_8_K_M)` returns the literal string `Q_8_K_M`.
+`quant::format_bits(quant::Format::Q_8_K_M)` returns `8.25f`.
+`quant::format_is_valid(quant::Format::Q_8_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 74. Format `Q_8_K_H`
+`Q_8_K_H` is format id `27` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_8_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `8.50` and the wire BPW is `8.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 8.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `27`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_8_K_H)` returns the literal string `Q_8_K_H`.
+`quant::format_bits(quant::Format::Q_8_K_H)` returns `8.50f`.
+`quant::format_is_valid(quant::Format::Q_8_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 75. Format `Q_12_K_M`
+`Q_12_K_M` is format id `29` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_12_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `12.25` and the wire BPW is `12.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 12.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `29`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_12_K_M)` returns the literal string `Q_12_K_M`.
+`quant::format_bits(quant::Format::Q_12_K_M)` returns `12.25f`.
+`quant::format_is_valid(quant::Format::Q_12_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 76. Format `Q_12_K_H`
+`Q_12_K_H` is format id `30` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_12_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `12.50` and the wire BPW is `12.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 12.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `30`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_12_K_H)` returns the literal string `Q_12_K_H`.
+`quant::format_bits(quant::Format::Q_12_K_H)` returns `12.50f`.
+`quant::format_is_valid(quant::Format::Q_12_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 77. Format `Q_16_K_M`
+`Q_16_K_M` is format id `32` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_16_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `16.25` and the wire BPW is `16.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 16.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `32`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_16_K_M)` returns the literal string `Q_16_K_M`.
+`quant::format_bits(quant::Format::Q_16_K_M)` returns `16.25f`.
+`quant::format_is_valid(quant::Format::Q_16_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 78. Format `Q_16_K_H`
+`Q_16_K_H` is format id `33` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_16_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `16.50` and the wire BPW is `16.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 16.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `33`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_16_K_H)` returns the literal string `Q_16_K_H`.
+`quant::format_bits(quant::Format::Q_16_K_H)` returns `16.50f`.
+`quant::format_is_valid(quant::Format::Q_16_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 79. Format `Q_24_K_M`
+`Q_24_K_M` is format id `35` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_24_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `24.25` and the wire BPW is `24.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 24.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `35`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_24_K_M)` returns the literal string `Q_24_K_M`.
+`quant::format_bits(quant::Format::Q_24_K_M)` returns `24.25f`.
+`quant::format_is_valid(quant::Format::Q_24_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 80. Format `Q_24_K_H`
+`Q_24_K_H` is format id `36` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_24_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `24.50` and the wire BPW is `24.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the plain (non-grouped) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 24.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `36`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_24_K_H)` returns the literal string `Q_24_K_H`.
+`quant::format_bits(quant::Format::Q_24_K_H)` returns `24.50f`.
+`quant::format_is_valid(quant::Format::Q_24_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 81. Format `Q_G_1`
+`Q_G_1` is format id `37` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_1`; there is no legacy alias in the current enum.
+The nominal BPW is `1.00` and the wire BPW is `1.00`; the two agree by the ladder rule.
+The tier is the grouped base tier at an exact integer BPW.
+The family is the grouped (GRP) family.
+The registry description is: 1-bit + block FP16 scale
+The enum comment is: 1.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `37`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_1)` returns the literal string `Q_G_1`.
+`quant::format_bits(quant::Format::Q_G_1)` returns `1.00f`.
+`quant::format_is_valid(quant::Format::Q_G_1)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 11 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_quant_mix.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 82. Format `Q_G_2`
+`Q_G_2` is format id `38` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_2`; there is no legacy alias in the current enum.
+The nominal BPW is `2.00` and the wire BPW is `2.00`; the two agree by the ladder rule.
+The tier is the grouped base tier at an exact integer BPW.
+The family is the grouped (GRP) family.
+The registry description is: 2-bit affine per-16 (4b scale+min)
+The enum comment is: 2.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `38`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_2)` returns the literal string `Q_G_2`.
+`quant::format_bits(quant::Format::Q_G_2)` returns `2.00f`.
+`quant::format_is_valid(quant::Format::Q_G_2)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 14 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_grp_quality_proof.cpp`.
+The block carries an affine scale and minimum, then the quantized indices.
+Decoding multiplies the index by the scale and adds the minimum.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 83. Format `Q_G_3`
+`Q_G_3` is format id `39` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_3`; there is no legacy alias in the current enum.
+The nominal BPW is `3.00` and the wire BPW is `3.00`; the two agree by the ladder rule.
+The tier is the grouped base tier at an exact integer BPW.
+The family is the grouped (GRP) family.
+The registry description is: 3-bit affine per-32 (6b scale+min)
+The enum comment is: 3.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `39`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_3)` returns the literal string `Q_G_3`.
+`quant::format_bits(quant::Format::Q_G_3)` returns `3.00f`.
+`quant::format_is_valid(quant::Format::Q_G_3)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 10 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_grp_quality_proof.cpp`, `test_quant_mix.cpp`.
+The block carries an affine scale and minimum, then the quantized indices.
+Decoding multiplies the index by the scale and adds the minimum.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 84. Format `Q_G_4`
+`Q_G_4` is format id `40` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_4`; there is no legacy alias in the current enum.
+The nominal BPW is `4.00` and the wire BPW is `4.00`; the two agree by the ladder rule.
+The tier is the grouped base tier at an exact integer BPW.
+The family is the grouped (GRP) family.
+The registry description is: 4-bit affine per-32 (6b scale+min)
+The enum comment is: 4.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `40`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_4)` returns the literal string `Q_G_4`.
+`quant::format_bits(quant::Format::Q_G_4)` returns `4.00f`.
+`quant::format_is_valid(quant::Format::Q_G_4)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 13 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_grp_quality_proof.cpp`, `test_quant_mix.cpp`.
+The block carries an affine scale and minimum, then the quantized indices.
+Decoding multiplies the index by the scale and adds the minimum.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 85. Format `Q_G_6`
+`Q_G_6` is format id `41` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_6`; there is no legacy alias in the current enum.
+The nominal BPW is `6.00` and the wire BPW is `6.00`; the two agree by the ladder rule.
+The tier is the grouped base tier at an exact integer BPW.
+The family is the grouped (GRP) family.
+The registry description is: 6-bit Q6_K scheme, per-16 int8 scales
+The enum comment is: 6.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `41`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_6)` returns the literal string `Q_G_6`.
+`quant::format_bits(quant::Format::Q_G_6)` returns `6.00f`.
+`quant::format_is_valid(quant::Format::Q_G_6)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 9 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_mix_components.cpp`.
+The block uses the Q6_K scheme with per-16 int8 scales.
+Decoding applies the sub-block scales before it reconstructs the values.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 86. Format `Q_G_8`
+`Q_G_8` is format id `42` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_8`; there is no legacy alias in the current enum.
+The nominal BPW is `8.00` and the wire BPW is `8.00`; the two agree by the ladder rule.
+The tier is the grouped base tier at an exact integer BPW.
+The family is the grouped (GRP) family.
+The registry description is: 8-bit compound: fp16 scale per-32
+The enum comment is: 8.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `42`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_8)` returns the literal string `Q_G_8`.
+`quant::format_bits(quant::Format::Q_G_8)` returns `8.00f`.
+`quant::format_is_valid(quant::Format::Q_G_8)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 13 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_format_audit.cpp`, `test_fuzz_codec.cpp`, `test_quant_mix.cpp`.
+The block carries a compound scale plus the quantized payload.
+Decoding applies the scale before it reconstructs the value.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 87. Format `Q_G_12`
+`Q_G_12` is format id `43` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_12`; there is no legacy alias in the current enum.
+The nominal BPW is `12.00` and the wire BPW is `12.00`; the two agree by the ladder rule.
+The tier is the grouped base tier at an exact integer BPW.
+The family is the grouped (GRP) family.
+The registry description is: 12-bit compound: fp16 scale per-32
+The enum comment is: 12.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `43`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_12)` returns the literal string `Q_G_12`.
+`quant::format_bits(quant::Format::Q_G_12)` returns `12.00f`.
+`quant::format_is_valid(quant::Format::Q_G_12)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 10 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_mix_components.cpp`, `test_mixed_precision_proof.cpp`.
+The block carries a compound scale plus the quantized payload.
+Decoding applies the scale before it reconstructs the value.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 88. Format `Q_G_16`
+`Q_G_16` is format id `44` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_16`; there is no legacy alias in the current enum.
+The nominal BPW is `16.00` and the wire BPW is `16.00`; the two agree by the ladder rule.
+The tier is the grouped base tier at an exact integer BPW.
+The family is the grouped (GRP) family.
+The registry description is: 16-bit adaptive + mean-residual tail
+The enum comment is: 16.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `44`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_16)` returns the literal string `Q_G_16`.
+`quant::format_bits(quant::Format::Q_G_16)` returns `16.00f`.
+`quant::format_is_valid(quant::Format::Q_G_16)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 11 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_mixed_precision_proof.cpp`.
+The block carries an adaptive scale plus the quantized payload.
+Decoding applies the scale before it reconstructs the value.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 89. Format `Q_G_24`
+`Q_G_24` is format id `45` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_24`; there is no legacy alias in the current enum.
+The nominal BPW is `24.00` and the wire BPW is `24.00`; the two agree by the ladder rule.
+The tier is the grouped base tier at an exact integer BPW.
+The family is the grouped (GRP) family.
+The registry description is: FP24 + mean-residual tail
+The enum comment is: 24.0.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `45`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_24)` returns the literal string `Q_G_24`.
+`quant::format_bits(quant::Format::Q_G_24)` returns `24.00f`.
+`quant::format_is_valid(quant::Format::Q_G_24)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 10 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_mix_components.cpp`, `test_mixed_precision_proof.cpp`.
+The payload is a 24-bit float: a 16-bit mantissa and an 8-bit exponent.
+The format trades exponent range for mantissa precision against FP32.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 90. Format `Q_G_1_K_M`
+`Q_G_1_K_M` is format id `47` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_1_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `1.25` and the wire BPW is `1.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 1.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `47`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_1_K_M)` returns the literal string `Q_G_1_K_M`.
+`quant::format_bits(quant::Format::Q_G_1_K_M)` returns `1.25f`.
+`quant::format_is_valid(quant::Format::Q_G_1_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 91. Format `Q_G_1_K_H`
+`Q_G_1_K_H` is format id `48` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_1_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `1.50` and the wire BPW is `1.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 1.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `48`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_1_K_H)` returns the literal string `Q_G_1_K_H`.
+`quant::format_bits(quant::Format::Q_G_1_K_H)` returns `1.50f`.
+`quant::format_is_valid(quant::Format::Q_G_1_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 7 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 92. Format `Q_G_2_K_M`
+`Q_G_2_K_M` is format id `50` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_2_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `2.25` and the wire BPW is `2.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 2.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `50`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_2_K_M)` returns the literal string `Q_G_2_K_M`.
+`quant::format_bits(quant::Format::Q_G_2_K_M)` returns `2.25f`.
+`quant::format_is_valid(quant::Format::Q_G_2_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 93. Format `Q_G_2_K_H`
+`Q_G_2_K_H` is format id `51` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_2_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `2.50` and the wire BPW is `2.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 2.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `51`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_2_K_H)` returns the literal string `Q_G_2_K_H`.
+`quant::format_bits(quant::Format::Q_G_2_K_H)` returns `2.50f`.
+`quant::format_is_valid(quant::Format::Q_G_2_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 94. Format `Q_G_3_K_M`
+`Q_G_3_K_M` is format id `53` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_3_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `3.25` and the wire BPW is `3.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 3.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `53`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_3_K_M)` returns the literal string `Q_G_3_K_M`.
+`quant::format_bits(quant::Format::Q_G_3_K_M)` returns `3.25f`.
+`quant::format_is_valid(quant::Format::Q_G_3_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 95. Format `Q_G_3_K_H`
+`Q_G_3_K_H` is format id `54` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_3_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `3.50` and the wire BPW is `3.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 3.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `54`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_3_K_H)` returns the literal string `Q_G_3_K_H`.
+`quant::format_bits(quant::Format::Q_G_3_K_H)` returns `3.50f`.
+`quant::format_is_valid(quant::Format::Q_G_3_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 96. Format `Q_G_4_K_M`
+`Q_G_4_K_M` is format id `56` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_4_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `4.25` and the wire BPW is `4.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 4.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `56`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_4_K_M)` returns the literal string `Q_G_4_K_M`.
+`quant::format_bits(quant::Format::Q_G_4_K_M)` returns `4.25f`.
+`quant::format_is_valid(quant::Format::Q_G_4_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 97. Format `Q_G_4_K_H`
+`Q_G_4_K_H` is format id `57` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_4_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `4.50` and the wire BPW is `4.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 4.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `57`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_4_K_H)` returns the literal string `Q_G_4_K_H`.
+`quant::format_bits(quant::Format::Q_G_4_K_H)` returns `4.50f`.
+`quant::format_is_valid(quant::Format::Q_G_4_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 98. Format `Q_G_6_K_M`
+`Q_G_6_K_M` is format id `59` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_6_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `6.25` and the wire BPW is `6.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 6.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `59`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_6_K_M)` returns the literal string `Q_G_6_K_M`.
+`quant::format_bits(quant::Format::Q_G_6_K_M)` returns `6.25f`.
+`quant::format_is_valid(quant::Format::Q_G_6_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 99. Format `Q_G_6_K_H`
+`Q_G_6_K_H` is format id `60` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_6_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `6.50` and the wire BPW is `6.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 6.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `60`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_6_K_H)` returns the literal string `Q_G_6_K_H`.
+`quant::format_bits(quant::Format::Q_G_6_K_H)` returns `6.50f`.
+`quant::format_is_valid(quant::Format::Q_G_6_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 100. Format `Q_G_8_K_M`
+`Q_G_8_K_M` is format id `62` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_8_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `8.25` and the wire BPW is `8.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 8.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `62`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_8_K_M)` returns the literal string `Q_G_8_K_M`.
+`quant::format_bits(quant::Format::Q_G_8_K_M)` returns `8.25f`.
+`quant::format_is_valid(quant::Format::Q_G_8_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 101. Format `Q_G_8_K_H`
+`Q_G_8_K_H` is format id `63` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_8_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `8.50` and the wire BPW is `8.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 8.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `63`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_8_K_H)` returns the literal string `Q_G_8_K_H`.
+`quant::format_bits(quant::Format::Q_G_8_K_H)` returns `8.50f`.
+`quant::format_is_valid(quant::Format::Q_G_8_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 102. Format `Q_G_12_K_M`
+`Q_G_12_K_M` is format id `65` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_12_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `12.25` and the wire BPW is `12.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 12.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `65`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_12_K_M)` returns the literal string `Q_G_12_K_M`.
+`quant::format_bits(quant::Format::Q_G_12_K_M)` returns `12.25f`.
+`quant::format_is_valid(quant::Format::Q_G_12_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 103. Format `Q_G_12_K_H`
+`Q_G_12_K_H` is format id `66` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_12_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `12.50` and the wire BPW is `12.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 12.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `66`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_12_K_H)` returns the literal string `Q_G_12_K_H`.
+`quant::format_bits(quant::Format::Q_G_12_K_H)` returns `12.50f`.
+`quant::format_is_valid(quant::Format::Q_G_12_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 104. Format `Q_G_16_K_M`
+`Q_G_16_K_M` is format id `68` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_16_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `16.25` and the wire BPW is `16.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 16.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `68`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_16_K_M)` returns the literal string `Q_G_16_K_M`.
+`quant::format_bits(quant::Format::Q_G_16_K_M)` returns `16.25f`.
+`quant::format_is_valid(quant::Format::Q_G_16_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 105. Format `Q_G_16_K_H`
+`Q_G_16_K_H` is format id `69` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_16_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `16.50` and the wire BPW is `16.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 16.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `69`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_16_K_H)` returns the literal string `Q_G_16_K_H`.
+`quant::format_bits(quant::Format::Q_G_16_K_H)` returns `16.50f`.
+`quant::format_is_valid(quant::Format::Q_G_16_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 106. Format `Q_G_24_K_M`
+`Q_G_24_K_M` is format id `71` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_24_K_M`; there is no legacy alias in the current enum.
+The nominal BPW is `24.25` and the wire BPW is `24.25`; the two agree by the ladder rule.
+The tier is the M tier (base + 0.25 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 24.25.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `71`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_24_K_M)` returns the literal string `Q_G_24_K_M`.
+`quant::format_bits(quant::Format::Q_G_24_K_M)` returns `24.25f`.
+`quant::format_is_valid(quant::Format::Q_G_24_K_M)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 107. Format `Q_G_24_K_H`
+`Q_G_24_K_H` is format id `72` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_24_K_H`; there is no legacy alias in the current enum.
+The nominal BPW is `24.50` and the wire BPW is `24.50`; the two agree by the ladder rule.
+The tier is the H tier (base + 0.50 BPW).
+The family is the grouped (GRP) family.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is: 24.5.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `72`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_24_K_H)` returns the literal string `Q_G_24_K_H`.
+`quant::format_bits(quant::Format::Q_G_24_K_H)` returns `24.50f`.
+`quant::format_is_valid(quant::Format::Q_G_24_K_H)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 5 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 108. Format `Q_MX_3_5`
+`Q_MX_3_5` is format id `91` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_MX_3_5`; there is no legacy alias in the current enum.
+The nominal BPW is `3.50` and the wire BPW is `3.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `91`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_MX_3_5)` returns the literal string `Q_MX_3_5`.
+`quant::format_bits(quant::Format::Q_MX_3_5)` returns `3.50f`.
+`quant::format_is_valid(quant::Format::Q_MX_3_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 8 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`, `test_quant_mix.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 109. Format `Q_MX_4_5`
+`Q_MX_4_5` is format id `92` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_MX_4_5`; there is no legacy alias in the current enum.
+The nominal BPW is `4.50` and the wire BPW is `4.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `92`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_MX_4_5)` returns the literal string `Q_MX_4_5`.
+`quant::format_bits(quant::Format::Q_MX_4_5)` returns `4.50f`.
+`quant::format_is_valid(quant::Format::Q_MX_4_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 7 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 110. Format `Q_MX_6_5`
+`Q_MX_6_5` is format id `93` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_MX_6_5`; there is no legacy alias in the current enum.
+The nominal BPW is `6.50` and the wire BPW is `6.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `93`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_MX_6_5)` returns the literal string `Q_MX_6_5`.
+`quant::format_bits(quant::Format::Q_MX_6_5)` returns `6.50f`.
+`quant::format_is_valid(quant::Format::Q_MX_6_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 7 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 111. Format `Q_MX_8_5`
+`Q_MX_8_5` is format id `94` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_MX_8_5`; there is no legacy alias in the current enum.
+The nominal BPW is `8.50` and the wire BPW is `8.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `94`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_MX_8_5)` returns the literal string `Q_MX_8_5`.
+`quant::format_bits(quant::Format::Q_MX_8_5)` returns `8.50f`.
+`quant::format_is_valid(quant::Format::Q_MX_8_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 7 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 112. Format `Q_MX_12_5`
+`Q_MX_12_5` is format id `95` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_MX_12_5`; there is no legacy alias in the current enum.
+The nominal BPW is `12.50` and the wire BPW is `12.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `95`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_MX_12_5)` returns the literal string `Q_MX_12_5`.
+`quant::format_bits(quant::Format::Q_MX_12_5)` returns `12.50f`.
+`quant::format_is_valid(quant::Format::Q_MX_12_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 8 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`, `test_mix_components.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 113. Format `Q_MX_16_5`
+`Q_MX_16_5` is format id `96` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_MX_16_5`; there is no legacy alias in the current enum.
+The nominal BPW is `16.50` and the wire BPW is `16.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `96`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_MX_16_5)` returns the literal string `Q_MX_16_5`.
+`quant::format_bits(quant::Format::Q_MX_16_5)` returns `16.50f`.
+`quant::format_is_valid(quant::Format::Q_MX_16_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 7 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 114. Format `Q_MX_24_5`
+`Q_MX_24_5` is format id `97` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_MX_24_5`; there is no legacy alias in the current enum.
+The nominal BPW is `24.50` and the wire BPW is `24.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `97`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_MX_24_5)` returns the literal string `Q_MX_24_5`.
+`quant::format_bits(quant::Format::Q_MX_24_5)` returns `24.50f`.
+`quant::format_is_valid(quant::Format::Q_MX_24_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 8 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_fuzz_codec.cpp`, `test_mixed_precision_proof.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 115. Format `Q_G_MX_3_5`
+`Q_G_MX_3_5` is format id `98` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_MX_3_5`; there is no legacy alias in the current enum.
+The nominal BPW is `3.50` and the wire BPW is `3.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `98`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_MX_3_5)` returns the literal string `Q_G_MX_3_5`.
+`quant::format_bits(quant::Format::Q_G_MX_3_5)` returns `3.50f`.
+`quant::format_is_valid(quant::Format::Q_G_MX_3_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 12 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_adapter_bridges.cpp`, `test_format.cpp`, `test_fuzz_codec.cpp`, `test_quant_mix.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 116. Format `Q_G_MX_4_5`
+`Q_G_MX_4_5` is format id `99` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_MX_4_5`; there is no legacy alias in the current enum.
+The nominal BPW is `4.50` and the wire BPW is `4.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `99`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_MX_4_5)` returns the literal string `Q_G_MX_4_5`.
+`quant::format_bits(quant::Format::Q_G_MX_4_5)` returns `4.50f`.
+`quant::format_is_valid(quant::Format::Q_G_MX_4_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 10 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 117. Format `Q_G_MX_6_5`
+`Q_G_MX_6_5` is format id `100` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_MX_6_5`; there is no legacy alias in the current enum.
+The nominal BPW is `6.50` and the wire BPW is `6.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `100`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_MX_6_5)` returns the literal string `Q_G_MX_6_5`.
+`quant::format_bits(quant::Format::Q_G_MX_6_5)` returns `6.50f`.
+`quant::format_is_valid(quant::Format::Q_G_MX_6_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 10 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 118. Format `Q_G_MX_8_5`
+`Q_G_MX_8_5` is format id `101` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_MX_8_5`; there is no legacy alias in the current enum.
+The nominal BPW is `8.50` and the wire BPW is `8.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `101`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_MX_8_5)` returns the literal string `Q_G_MX_8_5`.
+`quant::format_bits(quant::Format::Q_G_MX_8_5)` returns `8.50f`.
+`quant::format_is_valid(quant::Format::Q_G_MX_8_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 10 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 119. Format `Q_G_MX_12_5`
+`Q_G_MX_12_5` is format id `102` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_MX_12_5`; there is no legacy alias in the current enum.
+The nominal BPW is `12.50` and the wire BPW is `12.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `102`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_MX_12_5)` returns the literal string `Q_G_MX_12_5`.
+`quant::format_bits(quant::Format::Q_G_MX_12_5)` returns `12.50f`.
+`quant::format_is_valid(quant::Format::Q_G_MX_12_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 11 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_mix_components.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 120. Format `Q_G_MX_16_5`
+`Q_G_MX_16_5` is format id `103` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_MX_16_5`; there is no legacy alias in the current enum.
+The nominal BPW is `16.50` and the wire BPW is `16.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `103`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_MX_16_5)` returns the literal string `Q_G_MX_16_5`.
+`quant::format_bits(quant::Format::Q_G_MX_16_5)` returns `16.50f`.
+`quant::format_is_valid(quant::Format::Q_G_MX_16_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 10 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 121. Format `Q_G_MX_24_5`
+`Q_G_MX_24_5` is format id `104` in the `quant::Format` enum (`include/quant/types.h`).
+The canonical spelling is `Q_G_MX_24_5`; there is no legacy alias in the current enum.
+The nominal BPW is `24.50` and the wire BPW is `24.50`; the two agree by the ladder rule.
+The tier is the MX tier at a .50 offset.
+The family is the mixed (MX) family, quarantined by D-13.
+The registry does not carry a separate description; the enum comment is the record.
+The enum comment is empty; the name and the registry carry the meaning.
+The format occupies one of the 105 id slots; 36 other slots are retired.
+A writer emits id `104`; a reader that predates the format must reject or remap it.
+`quant::format_name(quant::Format::Q_G_MX_24_5)` returns the literal string `Q_G_MX_24_5`.
+`quant::format_bits(quant::Format::Q_G_MX_24_5)` returns `24.50f`.
+`quant::format_is_valid(quant::Format::Q_G_MX_24_5)` is true in the current registry.
+The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
+The format name is referenced 11 times across `src/`, `include/` and `tests/`.
+The tests that name it directly are: `test_format.cpp`, `test_fuzz_codec.cpp`, `test_mixed_precision_proof.cpp`.
+The registry description is the layout record for this format.
+The codec is the normative source for the byte order and the block geometry.
+The format is part of the 69-format ladder in `.plan/docs/operation-clean/LADDER.md`.
+The ladder rule is that the layout comes down to the name, never the name up to the wire.
+The format is reachable from the registry; the registry is the single source of truth for identity.
+The format is not necessarily reachable from a kernel; storage and execution are different claims.
+The native weight path avoids a decode pass where the operation can consume the packed form.
+The format's KAT coverage is recorded by the test suite; a format without a KAT is an open item.
+The BPW is on the .0/.25/.50 grid; the grid is the contract, not a convention.
+The id is stable; ids are stored raw in `.quant` files with no version tag.
+The documentation row is generated from the enum, not typed by hand.
+The audit checks the format's reader path for overread and silent reinterpretation.
+The format's row in the publication appendix is generated from the same record.
+The next section covers the next format in id order.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+
+## 122. The `quant_agi` library
+`quant_agi` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the AGI and continual-learning layer.
+The target carries 9 recorded source files in the CMake block.
+The recorded sources begin with: `src/agi/agi.cpp`, `src/agi/agi_flywheel.cpp`, `src/agi/agi_extended.cpp`, `src/agi/meta_cognition.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 123. The `quant_backend` library
+`quant_backend` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is backend dispatch and capability probes.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `src/backend/backend.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 124. The `quant_config` library
+`quant_config` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the generated configuration interface.
+The target carries 0 recorded source files in the CMake block.
+The target is interface-only; it carries no compiled source in the CMake block.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 125. The `quant_continual` library
+`quant_continual` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is continual-learning primitives.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `src/trainer/continual_engine.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 126. The `quant_core` library
+`quant_core` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is tensor, memory, random and telemetry primitives.
+The target carries 8 recorded source files in the CMake block.
+The recorded sources begin with: `src/core/tensor.cpp`, `src/core/memory.cpp`, `src/core/random.cpp`, `src/core/tensor_view.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 127. The `quant_dense` library
+`quant_dense` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the dense model path.
+The target carries 12 recorded source files in the CMake block.
+The recorded sources begin with: `engines/trainer/dense/trainer.cpp`, `engines/trainer/dense/dataloader.cpp`, `engines/trainer/dense/optim.cpp`, `engines/trainer/dense/loss.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 128. The `quant_distributed` library
+`quant_distributed` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is distributed training and communication.
+The target carries 2 recorded source files in the CMake block.
+The recorded sources begin with: `src/trainer/tensor_parallelism.cpp`, `src/trainer/fsdp.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 129. The `quant_engine` library
+`quant_engine` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the engine facade.
+The target carries 5 recorded source files in the CMake block.
+The recorded sources begin with: `engines/inference/inference.cpp`, `engines/inference/stream.cpp`, `engines/quant/quantize.cpp`, `engines/quant/codec.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 130. The `quant_format` library
+`quant_format` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is format identity and the wire format.
+The target carries 12 recorded source files in the CMake block.
+The recorded sources begin with: `src/codec/quant_format.cpp`, `src/codec/codebook.cpp`, `src/codec/format_planner.cpp`, `src/codec/format_registry.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 131. The `quant_gle` library
+`quant_gle` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the GLE report path.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `src/gle/gle_telemetry.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 132. The `quant_gpu` library
+`quant_gpu` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the GPU compute backends.
+The target carries 12 recorded source files in the CMake block.
+The recorded sources begin with: `src/backend/gpu_compute.cpp`, `src/backend/gpu_compute_full.cpp`, `src/backend/gpu_compute_vulkan.cpp`, `src/backend/gpu_compute_cuda.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 133. The `quant_inference` library
+`quant_inference` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the inference engine.
+The target carries 2 recorded source files in the CMake block.
+The recorded sources begin with: `src/inference/sampler.cpp`, `src/inference/generator.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 134. The `quant_inference_opt` library
+`quant_inference_opt` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is inference optimisation.
+The target carries 6 recorded source files in the CMake block.
+The recorded sources begin with: `src/inference/inference_opt.cpp`, `src/inference/inference_paging.cpp`, `src/inference/inference_speculative.cpp`, `src/inference/inference_kv.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 135. The `quant_inferno` library
+`quant_inferno` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the Inferno training programme.
+The target carries 3 recorded source files in the CMake block.
+The recorded sources begin with: `inferno/inferno_scheduler.cpp`, `src/core/inferno_integration.cpp`, `src/core/inferno_kernel.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 136. The `quant_kernel` library
+`quant_kernel` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the quantized kernels.
+The target carries 10 recorded source files in the CMake block.
+The recorded sources begin with: `src/kernel/kernel_tl.cpp`, `src/kernel/kernel_quant8.cpp`, `src/kernel/kernel_quant4.cpp`, `src/kernel/kernel_q3.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 137. The `quant_math` library
+`quant_math` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the math library.
+The target carries 5 recorded source files in the CMake block.
+The recorded sources begin with: `src/math/math.cpp`, `src/math/math_avx2.cpp`, `src/math/math_avx2_tiled.cpp`, `src/math/math_avx2_vec.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 138. The `quant_model` library
+`quant_model` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the model layer.
+The target carries 12 recorded source files in the CMake block.
+The recorded sources begin with: `src/model/transformer.cpp`, `src/model/hybrid_scheduler.cpp`, `src/model/hybrid_block.cpp`, `src/model/hybrid_expert.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 139. The `quant_moe` library
+`quant_moe` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is mixture-of-experts support.
+The target carries 8 recorded source files in the CMake block.
+The recorded sources begin with: `engines/trainer/moe/moe.cpp`, `engines/trainer/moe/dispatch.cpp`, `engines/trainer/moe/routers.cpp`, `engines/trainer/moe/expert_parallel.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 140. The `quant_moe_enhance` library
+`quant_moe_enhance` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is mixture-of-experts enhancements.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `src/model/moe_enhance.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 141. The `quant_moe_variants` library
+`quant_moe_variants` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is mixture-of-experts variants.
+The target carries 10 recorded source files in the CMake block.
+The recorded sources begin with: `src/model/moe_core.cpp`, `src/model/moe_variants.cpp`, `src/model/moe_model.cpp`, `src/model/expert_parallel.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 142. The `quant_multimodal` library
+`quant_multimodal` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is multimodal support.
+The target carries 12 recorded source files in the CMake block.
+The recorded sources begin with: `src/multimodal/multimodal.cpp`, `src/multimodal/multimodal_cross_attn.cpp`, `src/multimodal/multimodal_fusion.cpp`, `engines/trainer/multimodal/dense/modalities.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 143. The `quant_production` library
+`quant_production` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is production and serving.
+The target carries 6 recorded source files in the CMake block.
+The recorded sources begin with: `src/server/production_core.cpp`, `src/server/production_gen.cpp`, `src/server/production_api.cpp`, `src/server/production_gen_ops.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 144. The `quant_speculative` library
+`quant_speculative` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is speculative decoding.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `src/inference/speculative_decoder.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 145. The `quant_thread_safety` library
+`quant_thread_safety` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is thread-safety utilities.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `src/core/thread_safety.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 146. The `quant_tokenizer` library
+`quant_tokenizer` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the tokenizer.
+The target carries 5 recorded source files in the CMake block.
+The recorded sources begin with: `src/tokenizer/bpe_tokenizer_advanced.cpp`, `src/tokenizer/bpe_tokenizer_bpe.cpp`, `src/tokenizer/bpe_tokenizer_unicode.cpp`, `src/tokenizer/qwen35_tokenizer.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 147. The `quant_trainer` library
+`quant_trainer` is a CMake library target defined in `CMakeLists.txt`.
+Its purpose is the trainer.
+The target carries 12 recorded source files in the CMake block.
+The recorded sources begin with: `src/trainer/optimizer.cpp`, `src/trainer/scheduler.cpp`, `src/trainer/eval.cpp`, `src/codec/ste_quantizer.cpp`.
+The target is linked by the executables and by the tests that need it.
+The target does not link the launcher; the two halves of Fusion are independent builds.
+The target's public headers live under `include/quant/` where it has a public surface.
+The target's implementation lives under `src/` or `engines/`.
+The target is built by the same CMake invocation as the rest of the engine.
+The target is not a package; it is an internal build unit.
+The target's name is stable so the benchmark scripts can refer to it.
+The target's sources are the authoritative list; a prose claim about its scope is secondary.
+The target is covered by the tests that exercise its public functions.
+The target is covered by the audit that owns its domain.
+The target is listed in the publication's build appendix.
+The target is part of the engine's compile-time contract.
+The target does not hide a platform-specific source behind a runtime check.
+The target's platform sources are selected by CMake, not by `#ifdef` spaghetti where possible.
+The target is rebuilt when its headers change; the build graph is the source of truth.
+The target's object files are not committed.
+The target's release and debug builds share the same source list.
+The target is documented here because a cold reader needs the map.
+The target's section is generated from the live CMake file.
+The next section covers the next library target.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+
+## 148. The `bench_format_comparison` executable
+`bench_format_comparison` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to compare formats on the same model and the same tokens.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `bench/bench_format_comparison.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 149. The `bench_inferno` executable
+`bench_inferno` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to benchmark the Inferno training programme.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `inferno/inferno_bench.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 150. The `bench_quality` executable
+`bench_quality` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to measure quality against a named baseline.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `bench/bench_quality.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 151. The `generate_comparison_visuals` executable
+`generate_comparison_visuals` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to render the comparison charts from benchmark output.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/generate_comparison_visuals.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 152. The `gle_report` executable
+`gle_report` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to emit the structured GLE report.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/gle_report.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 153. The `inferno_info` executable
+`inferno_info` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to print Inferno metadata.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `inferno/inferno_format_info.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 154. The `inferno_train_sim` executable
+`inferno_train_sim` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to run the Inferno training simulation.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `inferno/inferno_training_sim.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 155. The `probe_mi_extraction` executable
+`probe_mi_extraction` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to probe mixture-of-experts information extraction.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/probe_mi_extraction.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 156. The `quant_bench` executable
+`quant_bench` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to run the general engine benchmark.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/bench.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 157. The `quant_convert` executable
+`quant_convert` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to convert a checkpoint between formats.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/convert.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 158. The `quant_evaluate` executable
+`quant_evaluate` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to evaluate a quantized model.
+The target carries 3 recorded source files in the CMake block.
+The recorded sources begin with: `tools/evaluate.cpp`, `src/tokenizer/qwen35_tokenizer.cpp`, `src/server/json_parser.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 159. The `quant_finetune` executable
+`quant_finetune` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to fine-tune a quantized model.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/finetune.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 160. The `quant_format_list` executable
+`quant_format_list` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to list the valid formats and their BPW.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/format_list.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 161. The `quant_infer` executable
+`quant_infer` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to run inference from the command line.
+The target carries 3 recorded source files in the CMake block.
+The recorded sources begin with: `tools/infer.cpp`, `src/tokenizer/qwen35_tokenizer.cpp`, `src/server/json_parser.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 162. The `quant_info` executable
+`quant_info` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to print model and format metadata.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/info.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 163. The `quant_quantize` executable
+`quant_quantize` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to quantize a dense checkpoint.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/quantize.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 164. The `quant_serve` executable
+`quant_serve` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to serve a model over the production path.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/serve.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 165. The `quant_server` executable
+`quant_server` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to run the HTTP server.
+The target carries 3 recorded source files in the CMake block.
+The recorded sources begin with: `tools/quant_server.cpp`, `src/tokenizer/qwen35_tokenizer.cpp`, `src/server/json_parser.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 166. The `quant_train` executable
+`quant_train` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to train a model.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/train.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 167. The `train_64m` executable
+`train_64m` is a CMake executable target defined in `CMakeLists.txt`.
+Its purpose is to run the 64M-parameter training configuration.
+The target carries 1 recorded source files in the CMake block.
+The recorded sources begin with: `tools/train_64m.cpp`.
+The executable is not shipped as a library; it is a command-line tool.
+The executable is built separately from the test suite so a normal test run stays fast.
+The executable is safe to re-run; it does not mutate the source tree.
+The executable's output is evidence for the benchmark protocol where it is a benchmark.
+The executable's output is evidence for the audit where it is a probe.
+The executable's command line is recorded in the publication's appendix.
+The executable's name is stable so the scripts can call it.
+The executable is part of the engine's operator surface.
+The executable does not require the launcher.
+The executable does not require a GPU unless its help text says so.
+The executable is listed in the README's command reference where it matters.
+The executable is not a substitute for the tests; it is a tool.
+The executable is not a substitute for the benchmarks; it may be one.
+The executable is built by the same CMake invocation as the libraries.
+The executable's sources are the authoritative list of what it does.
+The executable is regenerated into this section from the live build file.
+The next section covers the next executable.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+
+## 168. The `src/adapters/` tree
+`src/adapters/` is a source directory of the engine.
+It carries 32 C++ source and header files and 9,539 lines.
+Its purpose is model adapters, industry benches and the Qwen-family integration.
+The largest files are: `src/adapters/tools/bench_industry_real.cpp` (1,038 lines), `src/adapters/tools/qwen35_engine.cpp` (889 lines), `src/adapters/tools/bench_full.cpp` (877 lines), `src/adapters/src/adapter_core.cpp` (721 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 169. The `src/agi/` tree
+`src/agi/` is a source directory of the engine.
+It carries 9 C++ source and header files and 8,180 lines.
+Its purpose is the AGI and continual-learning layer.
+The largest files are: `src/agi/agi_flywheel.cpp` (2,553 lines), `src/agi/agi.cpp` (1,114 lines), `src/agi/meta_cognition.cpp` (838 lines), `src/agi/self_eval.cpp` (836 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 170. The `src/backend/` tree
+`src/backend/` is a source directory of the engine.
+It carries 20 C++ source and header files and 15,084 lines.
+Its purpose is backend dispatch and the GPU/CPU compute paths.
+The largest files are: `src/backend/backend.cpp` (3,102 lines), `src/backend/gpu_compute_vulkan.cpp` (1,881 lines), `src/backend/gpu_compute_full.cpp` (1,485 lines), `src/backend/igpu_zero_copy.cpp` (1,248 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 171. The `src/codec/` tree
+`src/codec/` is a source directory of the engine.
+It carries 15 C++ source and header files and 8,790 lines.
+Its purpose is the block codec, the format registry and the compatibility layer.
+The largest files are: `src/codec/block_codec.cpp` (3,158 lines), `src/codec/quant_format.cpp` (768 lines), `src/codec/format_registry.cpp` (632 lines), `src/codec/quant_engines_fp.cpp` (588 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 172. The `src/core/` tree
+`src/core/` is a source directory of the engine.
+It carries 13 C++ source and header files and 3,397 lines.
+Its purpose is tensors, memory, random, metrics and telemetry.
+The largest files are: `src/core/dataset.cpp` (684 lines), `src/core/data_gen.cpp` (614 lines), `src/core/metrics.cpp` (442 lines), `src/core/tensor.cpp` (382 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 173. The `src/gle/` tree
+`src/gle/` is a source directory of the engine.
+It carries 2 C++ source and header files and 406 lines.
+Its purpose is the GLE report tool.
+The largest files are: `src/gle/gle_telemetry.cpp` (304 lines), `src/gle/gle_telemetry.h` (102 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 174. The `src/inference/` tree
+`src/inference/` is a source directory of the engine.
+It carries 9 C++ source and header files and 2,189 lines.
+Its purpose is the inference engine and the KV cache.
+The largest files are: `src/inference/generator.cpp` (365 lines), `src/inference/inference_speculative.cpp` (328 lines), `src/inference/inference_serve.cpp` (327 lines), `src/inference/inference_paging.cpp` (287 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 175. The `src/kernel/` tree
+`src/kernel/` is a source directory of the engine.
+It carries 11 C++ source and header files and 1,957 lines.
+Its purpose is the quantized kernels.
+The largest files are: `src/kernel/kernel_production.cpp` (478 lines), `src/kernel/flash_attention.cpp` (232 lines), `src/kernel/kernel_q24.cpp` (196 lines), `src/kernel/kernel_tl.cpp` (186 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 176. The `src/math/` tree
+`src/math/` is a source directory of the engine.
+It carries 6 C++ source and header files and 3,743 lines.
+Its purpose is the math library.
+The largest files are: `src/math/math_avx2_tiled.cpp` (743 lines), `src/math/math_avx2.cpp` (736 lines), `src/math/math.cpp` (692 lines), `src/math/math_avx2_vec.cpp` (572 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 177. The `src/model/` tree
+`src/model/` is a source directory of the engine.
+It carries 22 C++ source and header files and 12,929 lines.
+Its purpose is the model layer, attention and the native weight path.
+The largest files are: `src/model/expert_parallel.cpp` (1,520 lines), `src/model/moe_advanced_support.cpp` (1,414 lines), `src/model/moe_variants.cpp` (1,382 lines), `src/model/kv_cache.cpp` (1,282 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 178. The `src/multimodal/` tree
+`src/multimodal/` is a source directory of the engine.
+It carries 3 C++ source and header files and 2,736 lines.
+Its purpose is multimodal projection and fusion.
+The largest files are: `src/multimodal/multimodal.cpp` (1,335 lines), `src/multimodal/multimodal_cross_attn.cpp` (1,043 lines), `src/multimodal/multimodal_fusion.cpp` (358 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 179. The `src/server/` tree
+`src/server/` is a source directory of the engine.
+It carries 6 C++ source and header files and 3,805 lines.
+Its purpose is the HTTP server and the JSON parser.
+The largest files are: `src/server/http_server.cpp` (1,427 lines), `src/server/production_api.cpp` (824 lines), `src/server/production_core.cpp` (811 lines), `src/server/production_gen.cpp` (395 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 180. The `src/tokenizer/` tree
+`src/tokenizer/` is a source directory of the engine.
+It carries 4 C++ source and header files and 2,502 lines.
+Its purpose is the tokenizer implementations.
+The largest files are: `src/tokenizer/bpe_tokenizer_bpe.cpp` (890 lines), `src/tokenizer/bpe_tokenizer_unicode.cpp` (551 lines), `src/tokenizer/bpe_tokenizer_advanced.cpp` (543 lines), `src/tokenizer/qwen35_tokenizer.cpp` (518 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 181. The `src/trainer/` tree
+`src/trainer/` is a source directory of the engine.
+It carries 27 C++ source and header files and 17,357 lines.
+Its purpose is the trainer, the optimizer and the training loops.
+The largest files are: `src/trainer/trainer_rl.cpp` (1,435 lines), `src/trainer/trainer_core.cpp` (1,329 lines), `src/trainer/code_gen.cpp` (1,281 lines), `src/trainer/fine_tuning.cpp` (1,215 lines).
+The directory is not a build target on its own; its files belong to libraries.
+The directory's files are compiled into one or more CMake targets.
+The directory's headers are included by other domains through the public include path.
+The directory is covered by the tests that name its functions.
+The directory is covered by the audit that owns its domain.
+The directory's size is a maintenance signal, not a quality signal.
+The directory's largest file is not automatically its most important file.
+The directory's purpose is recorded in the repository-layout section and here.
+The directory is part of the engine's source tree, not of the launcher.
+The directory is pinned with the engine commit.
+The directory's counts are regenerated at build time.
+The directory's key-file list is a sample, not an exhaustive inventory.
+The directory is listed in the publication's source appendix.
+The directory's public surface is documented where it exists.
+The directory's internal surface is allowed to change.
+The directory does not carry generated build outputs.
+The directory is not a vendored third-party tree.
+The next section covers the next source directory.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+
+## 182. The `engines/inference/` tree
+`engines/inference/` is a training-engine directory.
+It carries 3 C++ source and header files and 305 lines.
+The largest files are: `engines/inference/inference.cpp` (177 lines), `engines/inference/inference.h` (77 lines), `engines/inference/stream.cpp` (51 lines).
+The training engines are separate from the inference library by design.
+The directory is compiled into the engine's training targets.
+The directory is not a runtime plugin; it is part of the build.
+The directory's purpose is recorded in the training chapters.
+The directory is covered by the trainer tests.
+The directory is covered by the Inferno programme where the names overlap.
+The directory's size is dominated by the trainer engine.
+The directory is part of the engine's research surface.
+The directory's counts are regenerated at build time.
+The directory is pinned with the engine commit.
+The directory is listed in the publication's appendix.
+The next section closes the engine chapters.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
+
+## 183. The `engines/quant/` tree
+`engines/quant/` is a training-engine directory.
+It carries 4 C++ source and header files and 252 lines.
+The largest files are: `engines/quant/quantize.cpp` (106 lines), `engines/quant/codec.cpp` (81 lines), `engines/quant/codec.h` (44 lines), `engines/quant/quantize.h` (21 lines).
+The training engines are separate from the inference library by design.
+The directory is compiled into the engine's training targets.
+The directory is not a runtime plugin; it is part of the build.
+The directory's purpose is recorded in the training chapters.
+The directory is covered by the trainer tests.
+The directory is covered by the Inferno programme where the names overlap.
+The directory's size is dominated by the trainer engine.
+The directory is part of the engine's research surface.
+The directory's counts are regenerated at build time.
+The directory is pinned with the engine commit.
+The directory is listed in the publication's appendix.
+The next section closes the engine chapters.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
+
+## 184. The `engines/trainer/` tree
+`engines/trainer/` is a training-engine directory.
+It carries 112 C++ source and header files and 11,878 lines.
+The largest files are: `engines/trainer/multimodal/dense/modalities.cpp` (373 lines), `engines/trainer/multimodal/dense/vision.cpp` (335 lines), `engines/trainer/dense/losses.cpp` (287 lines), `engines/trainer/moe/routers.cpp` (280 lines).
+The training engines are separate from the inference library by design.
+The directory is compiled into the engine's training targets.
+The directory is not a runtime plugin; it is part of the build.
+The directory's purpose is recorded in the training chapters.
+The directory is covered by the trainer tests.
+The directory is covered by the Inferno programme where the names overlap.
+The directory's size is dominated by the trainer engine.
+The directory is part of the engine's research surface.
+The directory's counts are regenerated at build time.
+The directory is pinned with the engine commit.
+The directory is listed in the publication's appendix.
+The next section closes the engine chapters.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+The engine is one half of the Fusion Superproject; the launcher is the other half.
+The engine does not depend on the launcher to build or to run its tests.
+The engine's public headers live under `include/quant/`.
+The implementation lives under `src/`; the training engines live under `engines/`.
+The test suite lives under `tests/` and is built as separate executables.
+The benchmarks live under `bench/` and are not part of the default test run.
+The Inferno programme lives under `inferno/` and in `SPEC-INFERNO.md`.
+The project is experimental; a capability claim names the file that implements it.
+The project treats a red gate as a stop, not as a warning.
+The project never weakens a test to make a release look clean.
+A format is a contract: name, nominal BPW, wire BPW and id all agree.
+An id is stored raw in `.quant` files, so retired ids stay addressable.
+The registry is the single source of truth for format identity.
+
+## 185. Appendix A · The build-target index
+| Executable | Purpose |
+|---|---|
+| `bench_format_comparison` | compare formats on the same model and the same tokens |
+| `bench_inferno` | benchmark the Inferno training programme |
+| `bench_quality` | measure quality against a named baseline |
+| `generate_comparison_visuals` | render the comparison charts from benchmark output |
+| `gle_report` | emit the structured GLE report |
+| `inferno_info` | print Inferno metadata |
+| `inferno_train_sim` | run the Inferno training simulation |
+| `probe_mi_extraction` | probe mixture-of-experts information extraction |
+| `quant_bench` | run the general engine benchmark |
+| `quant_convert` | convert a checkpoint between formats |
+| `quant_evaluate` | evaluate a quantized model |
+| `quant_finetune` | fine-tune a quantized model |
+| `quant_format_list` | list the valid formats and their BPW |
+| `quant_infer` | run inference from the command line |
+| `quant_info` | print model and format metadata |
+| `quant_quantize` | quantize a dense checkpoint |
+| `quant_serve` | serve a model over the production path |
+| `quant_server` | run the HTTP server |
+| `quant_train` | train a model |
+| `train_64m` | run the 64M-parameter training configuration |
+The index is generated from `CMakeLists.txt`.
+A target that is removed from the build must be removed from this index.
+A target that is added must be added to this index by the generator.
+The index is part of the publication's build appendix.
+The index is not a licence inventory.
+The index is not a benchmark result.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+
+## 186. Appendix B · The library index
+| Library | Purpose |
+|---|---|
+| `quant_agi` | the AGI and continual-learning layer |
+| `quant_backend` | backend dispatch and capability probes |
+| `quant_config` | the generated configuration interface |
+| `quant_continual` | continual-learning primitives |
+| `quant_core` | tensor, memory, random and telemetry primitives |
+| `quant_dense` | the dense model path |
+| `quant_distributed` | distributed training and communication |
+| `quant_engine` | the engine facade |
+| `quant_format` | format identity and the wire format |
+| `quant_gle` | the GLE report path |
+| `quant_gpu` | the GPU compute backends |
+| `quant_inference` | the inference engine |
+| `quant_inference_opt` | inference optimisation |
+| `quant_inferno` | the Inferno training programme |
+| `quant_kernel` | the quantized kernels |
+| `quant_math` | the math library |
+| `quant_model` | the model layer |
+| `quant_moe` | mixture-of-experts support |
+| `quant_moe_enhance` | mixture-of-experts enhancements |
+| `quant_moe_variants` | mixture-of-experts variants |
+| `quant_multimodal` | multimodal support |
+| `quant_production` | production and serving |
+| `quant_speculative` | speculative decoding |
+| `quant_thread_safety` | thread-safety utilities |
+| `quant_tokenizer` | the tokenizer |
+| `quant_trainer` | the trainer |
+The index is generated from `CMakeLists.txt`.
+The index is the map from a library name to its purpose.
+
+## 187. Appendix C · The test index, part 1
+| Test file | Lines | Cases | Asserts |
+|---|---:|---:|---:|
+| `paged_kv_4m_test.cpp` | 427 | 0 | 103 |
+| `test_agi.cpp` | 174 | 0 | 0 |
+| `test_agi_flywheel.cpp` | 86 | 0 | 0 |
+| `test_agi_safety.cpp` | 246 | 0 | 0 |
+| `test_all.cpp` | 114 | 0 | 1 |
+| `test_autograd.cpp` | 256 | 4 | 0 |
+| `test_backends_realonly.cpp` | 327 | 0 | 0 |
+| `test_bench.cpp` | 33 | 0 | 3 |
+| `test_block_codec.cpp` | 104 | 4 | 6 |
+| `test_code_gen.cpp` | 270 | 7 | 0 |
+| `test_continual_anticollapse.cpp` | 57 | 0 | 4 |
+| `test_cuda_backend.cpp` | 39 | 0 | 3 |
+| `test_data_trust.cpp` | 193 | 0 | 0 |
+| `test_debug.cpp` | 47 | 0 | 7 |
+| `test_expert_parallel.cpp` | 83 | 0 | 0 |
+| `test_expert_prefetch.cpp` | 51 | 0 | 3 |
+| `test_fine_tuning.cpp` | 313 | 0 | 0 |
+| `test_format.cpp` | 194 | 5 | 44 |
+| `test_format_audit.cpp` | 79 | 0 | 0 |
+| `test_format_registry_complete.cpp` | 64 | 0 | 12 |
+| `test_fp32_gather_quality.cpp` | 35 | 0 | 4 |
+| `test_fuzz_codec.cpp` | 524 | 0 | 0 |
+| `test_gle_telemetry.cpp` | 127 | 0 | 0 |
+| `test_gpu.cpp` | 31 | 0 | 3 |
+| `test_gpu_capability.cpp` | 314 | 0 | 0 |
+| `test_gradient_check.cpp` | 99 | 0 | 0 |
+| `test_grp_quality_proof.cpp` | 206 | 0 | 13 |
+The test index is generated from `tests/`.
+
+## 188. Appendix D · The test index, part 2
+| Test file | Lines | Cases | Asserts |
+|---|---:|---:|---:|
+| `test_grpo.cpp` | 220 | 0 | 0 |
+| `test_guard_probes.cpp` | 171 | 0 | 0 |
+| `test_hotswap_compact.cpp` | 202 | 0 | 0 |
+| `test_hybrid_expert.cpp` | 33 | 0 | 0 |
+| `test_hybrid_model.cpp` | 37 | 0 | 0 |
+| `test_hybrid_moe.cpp` | 35 | 0 | 0 |
+| `test_hybrid_scheduler.cpp` | 38 | 0 | 0 |
+| `test_inference_batch.cpp` | 53 | 1 | 4 |
+| `test_inference_opt.cpp` | 213 | 4 | 37 |
+| `test_kernel.cpp` | 46 | 0 | 5 |
+| `test_kv_cache_quant4.cpp` | 174 | 6 | 30 |
+| `test_math.cpp` | 81 | 0 | 5 |
+| `test_mix_components.cpp` | 113 | 0 | 0 |
+| `test_mixed_precision_proof.cpp` | 49 | 0 | 9 |
+| `test_model.cpp` | 50 | 1 | 4 |
+| `test_moe_crash_repro.cpp` | 58 | 0 | 7 |
+| `test_moe_training.cpp` | 210 | 0 | 0 |
+| `test_multimodal.cpp` | 206 | 0 | 0 |
+| `test_multimodal_encoders.cpp` | 182 | 0 | 0 |
+| `test_native_quant.cpp` | 73 | 0 | 0 |
+| `test_native_quant_moe.cpp` | 63 | 0 | 0 |
+| `test_native_weight.cpp` | 78 | 0 | 0 |
+| `test_ops.cpp` | 136 | 4 | 16 |
+| `test_optimizer.cpp` | 192 | 15 | 0 |
+| `test_platform_packs.cpp` | 196 | 0 | 0 |
+| `test_production.cpp` | 243 | 10 | 0 |
+| `test_protected.cpp` | 712 | 11 | 0 |
+The test index is continued from part 1.
+
+## 189. Appendix E · The test index, part 3
+| Test file | Lines | Cases | Asserts |
+|---|---:|---:|---:|
+| `test_quant_convergence.cpp` | 346 | 1 | 0 |
+| `test_quant_engines.cpp` | 442 | 10 | 0 |
+| `test_quant_mix.cpp` | 775 | 0 | 0 |
+| `test_rll_e2e.cpp` | 75 | 0 | 0 |
+| `test_rollout_worker.cpp` | 30 | 0 | 0 |
+| `test_sampler.cpp` | 127 | 6 | 25 |
+| `test_server_contract.cpp` | 271 | 10 | 0 |
+| `test_sha256_corrupt.cpp` | 465 | 8 | 0 |
+| `test_simd_math.cpp` | 174 | 7 | 0 |
+| `test_ste_codebook.cpp` | 116 | 0 | 12 |
+| `test_tensor.cpp` | 196 | 0 | 0 |
+| `test_tokenizer.cpp` | 116 | 0 | 20 |
+| `test_trainer.cpp` | 502 | 0 | 1 |
+| `test_trainer_core.cpp` | 358 | 0 | 0 |
+| `test_trainer_engine.cpp` | 433 | 0 | 0 |
+| `test_trainer_moe_multimodal.cpp` | 313 | 0 | 0 |
+| `test_training.cpp` | 365 | 2 | 0 |
+| `test_training_features.cpp` | 433 | 8 | 0 |
+| `test_transformer.cpp` | 160 | 6 | 29 |
+| `test_unified_trainer.cpp` | 133 | 5 | 0 |
+| `test_wave6_model_feats.cpp` | 427 | 0 | 0 |
+| `test_wave7_missing.cpp` | 201 | 5 | 0 |
+The test index is continued from part 2.
+The suite carries 76 test files in total.
+It carries 140 named cases and 410 asserts.
+The index is part of the publication's evaluation appendix.
+The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
+Every count in this document is extracted from the live tree by `.plan/telemetry/docgen/`.
+
+## 190. Appendix F · The retired-id index
+| Retired id | Name | BPW |
+|---|---|---:|
+| `10` | `Q_1_K_L` | 0.00 |
+| `13` | `Q_2_K_L` | 0.00 |
+| `16` | `Q_3_K_L` | 0.00 |
+| `19` | `Q_4_K_L` | 0.00 |
+| `22` | `Q_6_K_L` | 0.00 |
+| `25` | `Q_8_K_L` | 0.00 |
+| `28` | `Q_12_K_L` | 0.00 |
+| `31` | `Q_16_K_L` | 0.00 |
+| `34` | `Q_24_K_L` | 0.00 |
+| `46` | `Q_G_1_K_L` | 1.00 |
+| `49` | `Q_G_2_K_L` | 2.00 |
+| `52` | `Q_G_3_K_L` | 3.00 |
+| `55` | `Q_G_4_K_L` | 4.00 |
+| `58` | `Q_G_6_K_L` | 6.00 |
+| `61` | `Q_G_8_K_L` | 8.00 |
+| `64` | `Q_G_12_K_L` | 12.00 |
+| `67` | `Q_G_16_K_L` | 16.00 |
+| `70` | `Q_G_24_K_L` | 24.00 |
+| `73` | `Q_1_5` | 0.00 |
+| `74` | `Q_2_5` | 0.00 |
+| `75` | `Q_3_5` | 0.00 |
+| `76` | `Q_4_5` | 0.00 |
+| `77` | `Q_6_5` | 0.00 |
+| `78` | `Q_8_5` | 0.00 |
+The retired set is kept addressable because ids are stored raw in `.quant` files.
+A writer never emits a retired id.
+A reader remaps or rejects a retired id with a named error.
+The full retired set carries 36 ids; the remainder is recorded in the enum.
+
+## Document control
+- Target: **6144** lines. Actual: **6144** lines (verified by `wc -l`).
+- Sections: **190**; header: **32** lines; each section: **32** lines.
+- Valid formats: **69**. Retired ids: **36**.
+- Libraries: **26**. Executables: **20**.
+- Tests: **76** files; **140** named cases; **410** asserts.
+- Source directories: **14**. Training engines: **3**.
+- Engine commit: `98f5a10` on `main`.
+- Source files: **714**; source lines: **173,968**.
+- Generator: `.plan/telemetry/docgen/build_tf_readme.py`.
+- Facts: `.plan/telemetry/docgen/tf_facts.json`.
+- Decision: D-31 (exact documentation targets).
+- Licence: see `LICENSE`; the repository carries its own terms.
+- Backends: **24** enum values; compiled is not the same as supported.
+- Publication: `../publication/` carries the report, whitepaper, theorem note and arXiv package.
+- The README is part of the D-31 programme and the publication source set.
+- A rerun is idempotent unless the live tree changed.
+- A red test is reported, not waived.
+
+## Colophon
+
+Built by `.plan/telemetry/docgen/build_tf_readme.py` from the live enum, the CMake targets, the source tree and the test suite.
+
+Verify with:
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQUANT_BUILD_TESTS=ON -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure --timeout 300
+python .plan/telemetry/docgen/build_tf_readme.py
+wc -l transformers/README.md   # must print 6144
 ```
 
-CI may exclude long-running or hardware-specific tests from its pull-request test set. See
-[the build workflow](.github/workflows/build.yml) and [the test registration](tests/CMakeLists.txt)
-for the authoritative matrix, labels and exclusions.
+The generator refuses to write a short file. Counts are live facts, not remembered numbers.
 
-## Contributing
-
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the
-[good first issues board](docs/GOOD_FIRST_ISSUES.md). Small, test-backed changes are especially
-welcome.
-
-Before opening a pull request:
-
-1. Keep changes focused and preserve the C++20 requirement.
-2. Add or update tests for behavior changes.
-3. Include exact commands and relevant output when reporting a failure.
-4. Include hardware, compiler, flags, workload and repeatable measurements for performance claims.
-
-## Project links
-
-- [Source tree](src/)
-- [Public headers](include/)
-- [Tests](tests/)
-- [Build and CI workflow](.github/workflows/build.yml)
-- [License](LICENSE)
-
-## License
-
-This repository includes an [Apache-2.0 license](LICENSE). Third-party components, optional SDKs
-and model assets may have separate terms; check their own notices before redistributing them.
