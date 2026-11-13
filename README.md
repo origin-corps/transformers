@@ -1698,14 +1698,14 @@ The project treats a red gate as a stop, not as a warning.
 `Q_1` is format id `0` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_1`; there is no legacy alias in the current enum.
 The nominal BPW is `1.00` and the wire BPW is `1.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: FP32 block mean + 1-bit quantization
 The enum comment is: 1.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `0`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_1)` returns the literal string `Q_1`.
-`quant::format_bits(quant::Format::Q_1)` returns `1.00f`.
+`quant::format_bits(quant::Format::Q_1)` returns `1.0f`.
 `quant::format_is_valid(quant::Format::Q_1)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 18 times across `src/`, `include/` and `tests/`.
@@ -1730,14 +1730,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_2` is format id `1` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_2`; there is no legacy alias in the current enum.
 The nominal BPW is `2.00` and the wire BPW is `2.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: 2-bit lattice + 4 FP32 centroids
 The enum comment is: 2.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `1`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_2)` returns the literal string `Q_2`.
-`quant::format_bits(quant::Format::Q_2)` returns `2.00f`.
+`quant::format_bits(quant::Format::Q_2)` returns `2.0f`.
 `quant::format_is_valid(quant::Format::Q_2)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 16 times across `src/`, `include/` and `tests/`.
@@ -1762,14 +1762,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_3` is format id `2` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_3`; there is no legacy alias in the current enum.
 The nominal BPW is `3.00` and the wire BPW is `3.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: 3-bit lattice + 8 FP32 centroids
 The enum comment is: 3.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `2`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_3)` returns the literal string `Q_3`.
-`quant::format_bits(quant::Format::Q_3)` returns `3.00f`.
+`quant::format_bits(quant::Format::Q_3)` returns `3.0f`.
 `quant::format_is_valid(quant::Format::Q_3)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 11 times across `src/`, `include/` and `tests/`.
@@ -1794,14 +1794,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_4` is format id `3` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_4`; there is no legacy alias in the current enum.
 The nominal BPW is `4.00` and the wire BPW is `4.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: 4-bit lattice + 16 FP32 centroids
 The enum comment is: 4.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `3`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_4)` returns the literal string `Q_4`.
-`quant::format_bits(quant::Format::Q_4)` returns `4.00f`.
+`quant::format_bits(quant::Format::Q_4)` returns `4.0f`.
 `quant::format_is_valid(quant::Format::Q_4)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 18 times across `src/`, `include/` and `tests/`.
@@ -1826,14 +1826,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_6` is format id `4` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_6`; there is no legacy alias in the current enum.
 The nominal BPW is `6.00` and the wire BPW is `6.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: 6-bit lattice + 64 FP32 centroids
 The enum comment is: 6.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `4`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_6)` returns the literal string `Q_6`.
-`quant::format_bits(quant::Format::Q_6)` returns `6.00f`.
+`quant::format_bits(quant::Format::Q_6)` returns `6.0f`.
 `quant::format_is_valid(quant::Format::Q_6)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 11 times across `src/`, `include/` and `tests/`.
@@ -1858,14 +1858,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_8` is format id `5` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_8`; there is no legacy alias in the current enum.
 The nominal BPW is `8.00` and the wire BPW is `8.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: 8-bit lattice + 256 FP32 centroids
 The enum comment is: 8.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `5`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_8)` returns the literal string `Q_8`.
-`quant::format_bits(quant::Format::Q_8)` returns `8.00f`.
+`quant::format_bits(quant::Format::Q_8)` returns `8.0f`.
 `quant::format_is_valid(quant::Format::Q_8)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 24 times across `src/`, `include/` and `tests/`.
@@ -1890,14 +1890,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_12` is format id `6` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_12`; there is no legacy alias in the current enum.
 The nominal BPW is `12.00` and the wire BPW is `12.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: 12-bit lattice + 4096 FP16 centroids
 The enum comment is: 12.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `6`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_12)` returns the literal string `Q_12`.
-`quant::format_bits(quant::Format::Q_12)` returns `12.00f`.
+`quant::format_bits(quant::Format::Q_12)` returns `12.0f`.
 `quant::format_is_valid(quant::Format::Q_12)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 10 times across `src/`, `include/` and `tests/`.
@@ -1922,14 +1922,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_16` is format id `7` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_16`; there is no legacy alias in the current enum.
 The nominal BPW is `16.00` and the wire BPW is `16.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: Per-block adaptive 16-bit
 The enum comment is: 16.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `7`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_16)` returns the literal string `Q_16`.
-`quant::format_bits(quant::Format::Q_16)` returns `16.00f`.
+`quant::format_bits(quant::Format::Q_16)` returns `16.0f`.
 `quant::format_is_valid(quant::Format::Q_16)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 14 times across `src/`, `include/` and `tests/`.
@@ -1954,14 +1954,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_24` is format id `8` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_24`; there is no legacy alias in the current enum.
 The nominal BPW is `24.00` and the wire BPW is `24.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: Per-block FP24 (16b mantissa + 8b exp)
 The enum comment is: 24.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `8`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_24)` returns the literal string `Q_24`.
-`quant::format_bits(quant::Format::Q_24)` returns `24.00f`.
+`quant::format_bits(quant::Format::Q_24)` returns `24.0f`.
 `quant::format_is_valid(quant::Format::Q_24)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 10 times across `src/`, `include/` and `tests/`.
@@ -1986,14 +1986,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_32` is format id `9` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_32`; there is no legacy alias in the current enum.
 The nominal BPW is `32.00` and the wire BPW is `32.00`; the two agree by the ladder rule.
-The tier is the L tier (exact integer BPW).
+The tier is L (exact integer BPW).
 The family is the plain (non-grouped) family.
 The registry description is: FP32 identity (lossless)
 The enum comment is: 32.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `9`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_32)` returns the literal string `Q_32`.
-`quant::format_bits(quant::Format::Q_32)` returns `32.00f`.
+`quant::format_bits(quant::Format::Q_32)` returns `32.0f`.
 `quant::format_is_valid(quant::Format::Q_32)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 28 times across `src/`, `include/` and `tests/`.
@@ -2018,7 +2018,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_1_K_M` is format id `11` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_1_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `1.25` and the wire BPW is `1.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 1.25.
@@ -2050,14 +2050,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_1_K_H` is format id `12` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_1_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `1.50` and the wire BPW is `1.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 1.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `12`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_1_K_H)` returns the literal string `Q_1_K_H`.
-`quant::format_bits(quant::Format::Q_1_K_H)` returns `1.50f`.
+`quant::format_bits(quant::Format::Q_1_K_H)` returns `1.5f`.
 `quant::format_is_valid(quant::Format::Q_1_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 7 times across `src/`, `include/` and `tests/`.
@@ -2082,7 +2082,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_2_K_M` is format id `14` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_2_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `2.25` and the wire BPW is `2.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 2.25.
@@ -2114,14 +2114,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_2_K_H` is format id `15` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_2_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `2.50` and the wire BPW is `2.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 2.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `15`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_2_K_H)` returns the literal string `Q_2_K_H`.
-`quant::format_bits(quant::Format::Q_2_K_H)` returns `2.50f`.
+`quant::format_bits(quant::Format::Q_2_K_H)` returns `2.5f`.
 `quant::format_is_valid(quant::Format::Q_2_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -2146,7 +2146,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_3_K_M` is format id `17` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_3_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `3.25` and the wire BPW is `3.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 3.25.
@@ -2178,14 +2178,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_3_K_H` is format id `18` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_3_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `3.50` and the wire BPW is `3.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 3.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `18`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_3_K_H)` returns the literal string `Q_3_K_H`.
-`quant::format_bits(quant::Format::Q_3_K_H)` returns `3.50f`.
+`quant::format_bits(quant::Format::Q_3_K_H)` returns `3.5f`.
 `quant::format_is_valid(quant::Format::Q_3_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -2210,7 +2210,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_4_K_M` is format id `20` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_4_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `4.25` and the wire BPW is `4.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 4.25.
@@ -2242,14 +2242,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_4_K_H` is format id `21` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_4_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `4.50` and the wire BPW is `4.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 4.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `21`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_4_K_H)` returns the literal string `Q_4_K_H`.
-`quant::format_bits(quant::Format::Q_4_K_H)` returns `4.50f`.
+`quant::format_bits(quant::Format::Q_4_K_H)` returns `4.5f`.
 `quant::format_is_valid(quant::Format::Q_4_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -2274,7 +2274,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_6_K_M` is format id `23` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_6_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `6.25` and the wire BPW is `6.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 6.25.
@@ -2306,14 +2306,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_6_K_H` is format id `24` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_6_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `6.50` and the wire BPW is `6.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 6.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `24`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_6_K_H)` returns the literal string `Q_6_K_H`.
-`quant::format_bits(quant::Format::Q_6_K_H)` returns `6.50f`.
+`quant::format_bits(quant::Format::Q_6_K_H)` returns `6.5f`.
 `quant::format_is_valid(quant::Format::Q_6_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -2338,7 +2338,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_8_K_M` is format id `26` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_8_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `8.25` and the wire BPW is `8.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 8.25.
@@ -2370,14 +2370,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_8_K_H` is format id `27` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_8_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `8.50` and the wire BPW is `8.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 8.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `27`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_8_K_H)` returns the literal string `Q_8_K_H`.
-`quant::format_bits(quant::Format::Q_8_K_H)` returns `8.50f`.
+`quant::format_bits(quant::Format::Q_8_K_H)` returns `8.5f`.
 `quant::format_is_valid(quant::Format::Q_8_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -2402,7 +2402,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_12_K_M` is format id `29` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_12_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `12.25` and the wire BPW is `12.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 12.25.
@@ -2434,14 +2434,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_12_K_H` is format id `30` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_12_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `12.50` and the wire BPW is `12.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 12.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `30`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_12_K_H)` returns the literal string `Q_12_K_H`.
-`quant::format_bits(quant::Format::Q_12_K_H)` returns `12.50f`.
+`quant::format_bits(quant::Format::Q_12_K_H)` returns `12.5f`.
 `quant::format_is_valid(quant::Format::Q_12_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -2466,7 +2466,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_16_K_M` is format id `32` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_16_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `16.25` and the wire BPW is `16.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 16.25.
@@ -2498,14 +2498,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_16_K_H` is format id `33` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_16_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `16.50` and the wire BPW is `16.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 16.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `33`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_16_K_H)` returns the literal string `Q_16_K_H`.
-`quant::format_bits(quant::Format::Q_16_K_H)` returns `16.50f`.
+`quant::format_bits(quant::Format::Q_16_K_H)` returns `16.5f`.
 `quant::format_is_valid(quant::Format::Q_16_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -2530,7 +2530,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_24_K_M` is format id `35` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_24_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `24.25` and the wire BPW is `24.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 24.25.
@@ -2562,14 +2562,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_24_K_H` is format id `36` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_24_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `24.50` and the wire BPW is `24.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the plain (non-grouped) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 24.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `36`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_24_K_H)` returns the literal string `Q_24_K_H`.
-`quant::format_bits(quant::Format::Q_24_K_H)` returns `24.50f`.
+`quant::format_bits(quant::Format::Q_24_K_H)` returns `24.5f`.
 `quant::format_is_valid(quant::Format::Q_24_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -2594,14 +2594,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_1` is format id `37` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_1`; there is no legacy alias in the current enum.
 The nominal BPW is `1.00` and the wire BPW is `1.00`; the two agree by the ladder rule.
-The tier is the grouped base tier at an exact integer BPW.
+The tier is grouped base (an exact integer BPW).
 The family is the grouped (GRP) family.
 The registry description is: 1-bit + block FP16 scale
 The enum comment is: 1.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `37`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_1)` returns the literal string `Q_G_1`.
-`quant::format_bits(quant::Format::Q_G_1)` returns `1.00f`.
+`quant::format_bits(quant::Format::Q_G_1)` returns `1.0f`.
 `quant::format_is_valid(quant::Format::Q_G_1)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 11 times across `src/`, `include/` and `tests/`.
@@ -2626,14 +2626,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_2` is format id `38` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_2`; there is no legacy alias in the current enum.
 The nominal BPW is `2.00` and the wire BPW is `2.00`; the two agree by the ladder rule.
-The tier is the grouped base tier at an exact integer BPW.
+The tier is grouped base (an exact integer BPW).
 The family is the grouped (GRP) family.
 The registry description is: 2-bit affine per-16 (4b scale+min)
 The enum comment is: 2.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `38`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_2)` returns the literal string `Q_G_2`.
-`quant::format_bits(quant::Format::Q_G_2)` returns `2.00f`.
+`quant::format_bits(quant::Format::Q_G_2)` returns `2.0f`.
 `quant::format_is_valid(quant::Format::Q_G_2)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 14 times across `src/`, `include/` and `tests/`.
@@ -2658,14 +2658,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_3` is format id `39` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_3`; there is no legacy alias in the current enum.
 The nominal BPW is `3.00` and the wire BPW is `3.00`; the two agree by the ladder rule.
-The tier is the grouped base tier at an exact integer BPW.
+The tier is grouped base (an exact integer BPW).
 The family is the grouped (GRP) family.
 The registry description is: 3-bit affine per-32 (6b scale+min)
 The enum comment is: 3.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `39`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_3)` returns the literal string `Q_G_3`.
-`quant::format_bits(quant::Format::Q_G_3)` returns `3.00f`.
+`quant::format_bits(quant::Format::Q_G_3)` returns `3.0f`.
 `quant::format_is_valid(quant::Format::Q_G_3)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 10 times across `src/`, `include/` and `tests/`.
@@ -2690,14 +2690,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_4` is format id `40` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_4`; there is no legacy alias in the current enum.
 The nominal BPW is `4.00` and the wire BPW is `4.00`; the two agree by the ladder rule.
-The tier is the grouped base tier at an exact integer BPW.
+The tier is grouped base (an exact integer BPW).
 The family is the grouped (GRP) family.
 The registry description is: 4-bit affine per-32 (6b scale+min)
 The enum comment is: 4.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `40`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_4)` returns the literal string `Q_G_4`.
-`quant::format_bits(quant::Format::Q_G_4)` returns `4.00f`.
+`quant::format_bits(quant::Format::Q_G_4)` returns `4.0f`.
 `quant::format_is_valid(quant::Format::Q_G_4)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 13 times across `src/`, `include/` and `tests/`.
@@ -2722,14 +2722,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_6` is format id `41` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_6`; there is no legacy alias in the current enum.
 The nominal BPW is `6.00` and the wire BPW is `6.00`; the two agree by the ladder rule.
-The tier is the grouped base tier at an exact integer BPW.
+The tier is grouped base (an exact integer BPW).
 The family is the grouped (GRP) family.
 The registry description is: 6-bit Q6_K scheme, per-16 int8 scales
 The enum comment is: 6.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `41`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_6)` returns the literal string `Q_G_6`.
-`quant::format_bits(quant::Format::Q_G_6)` returns `6.00f`.
+`quant::format_bits(quant::Format::Q_G_6)` returns `6.0f`.
 `quant::format_is_valid(quant::Format::Q_G_6)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 9 times across `src/`, `include/` and `tests/`.
@@ -2754,14 +2754,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_8` is format id `42` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_8`; there is no legacy alias in the current enum.
 The nominal BPW is `8.00` and the wire BPW is `8.00`; the two agree by the ladder rule.
-The tier is the grouped base tier at an exact integer BPW.
+The tier is grouped base (an exact integer BPW).
 The family is the grouped (GRP) family.
 The registry description is: 8-bit compound: fp16 scale per-32
 The enum comment is: 8.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `42`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_8)` returns the literal string `Q_G_8`.
-`quant::format_bits(quant::Format::Q_G_8)` returns `8.00f`.
+`quant::format_bits(quant::Format::Q_G_8)` returns `8.0f`.
 `quant::format_is_valid(quant::Format::Q_G_8)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 13 times across `src/`, `include/` and `tests/`.
@@ -2786,14 +2786,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_12` is format id `43` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_12`; there is no legacy alias in the current enum.
 The nominal BPW is `12.00` and the wire BPW is `12.00`; the two agree by the ladder rule.
-The tier is the grouped base tier at an exact integer BPW.
+The tier is grouped base (an exact integer BPW).
 The family is the grouped (GRP) family.
 The registry description is: 12-bit compound: fp16 scale per-32
 The enum comment is: 12.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `43`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_12)` returns the literal string `Q_G_12`.
-`quant::format_bits(quant::Format::Q_G_12)` returns `12.00f`.
+`quant::format_bits(quant::Format::Q_G_12)` returns `12.0f`.
 `quant::format_is_valid(quant::Format::Q_G_12)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 10 times across `src/`, `include/` and `tests/`.
@@ -2818,14 +2818,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_16` is format id `44` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_16`; there is no legacy alias in the current enum.
 The nominal BPW is `16.00` and the wire BPW is `16.00`; the two agree by the ladder rule.
-The tier is the grouped base tier at an exact integer BPW.
+The tier is grouped base (an exact integer BPW).
 The family is the grouped (GRP) family.
 The registry description is: 16-bit adaptive + mean-residual tail
 The enum comment is: 16.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `44`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_16)` returns the literal string `Q_G_16`.
-`quant::format_bits(quant::Format::Q_G_16)` returns `16.00f`.
+`quant::format_bits(quant::Format::Q_G_16)` returns `16.0f`.
 `quant::format_is_valid(quant::Format::Q_G_16)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 11 times across `src/`, `include/` and `tests/`.
@@ -2850,14 +2850,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_24` is format id `45` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_24`; there is no legacy alias in the current enum.
 The nominal BPW is `24.00` and the wire BPW is `24.00`; the two agree by the ladder rule.
-The tier is the grouped base tier at an exact integer BPW.
+The tier is grouped base (an exact integer BPW).
 The family is the grouped (GRP) family.
 The registry description is: FP24 + mean-residual tail
 The enum comment is: 24.0.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `45`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_24)` returns the literal string `Q_G_24`.
-`quant::format_bits(quant::Format::Q_G_24)` returns `24.00f`.
+`quant::format_bits(quant::Format::Q_G_24)` returns `24.0f`.
 `quant::format_is_valid(quant::Format::Q_G_24)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 10 times across `src/`, `include/` and `tests/`.
@@ -2882,7 +2882,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_1_K_M` is format id `47` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_1_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `1.25` and the wire BPW is `1.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 1.25.
@@ -2914,14 +2914,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_1_K_H` is format id `48` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_1_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `1.50` and the wire BPW is `1.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 1.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `48`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_1_K_H)` returns the literal string `Q_G_1_K_H`.
-`quant::format_bits(quant::Format::Q_G_1_K_H)` returns `1.50f`.
+`quant::format_bits(quant::Format::Q_G_1_K_H)` returns `1.5f`.
 `quant::format_is_valid(quant::Format::Q_G_1_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 7 times across `src/`, `include/` and `tests/`.
@@ -2946,7 +2946,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_2_K_M` is format id `50` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_2_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `2.25` and the wire BPW is `2.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 2.25.
@@ -2978,14 +2978,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_2_K_H` is format id `51` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_2_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `2.50` and the wire BPW is `2.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 2.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `51`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_2_K_H)` returns the literal string `Q_G_2_K_H`.
-`quant::format_bits(quant::Format::Q_G_2_K_H)` returns `2.50f`.
+`quant::format_bits(quant::Format::Q_G_2_K_H)` returns `2.5f`.
 `quant::format_is_valid(quant::Format::Q_G_2_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -3010,7 +3010,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_3_K_M` is format id `53` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_3_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `3.25` and the wire BPW is `3.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 3.25.
@@ -3042,14 +3042,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_3_K_H` is format id `54` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_3_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `3.50` and the wire BPW is `3.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 3.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `54`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_3_K_H)` returns the literal string `Q_G_3_K_H`.
-`quant::format_bits(quant::Format::Q_G_3_K_H)` returns `3.50f`.
+`quant::format_bits(quant::Format::Q_G_3_K_H)` returns `3.5f`.
 `quant::format_is_valid(quant::Format::Q_G_3_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -3074,7 +3074,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_4_K_M` is format id `56` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_4_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `4.25` and the wire BPW is `4.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 4.25.
@@ -3106,14 +3106,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_4_K_H` is format id `57` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_4_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `4.50` and the wire BPW is `4.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 4.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `57`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_4_K_H)` returns the literal string `Q_G_4_K_H`.
-`quant::format_bits(quant::Format::Q_G_4_K_H)` returns `4.50f`.
+`quant::format_bits(quant::Format::Q_G_4_K_H)` returns `4.5f`.
 `quant::format_is_valid(quant::Format::Q_G_4_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -3138,7 +3138,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_6_K_M` is format id `59` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_6_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `6.25` and the wire BPW is `6.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 6.25.
@@ -3170,14 +3170,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_6_K_H` is format id `60` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_6_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `6.50` and the wire BPW is `6.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 6.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `60`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_6_K_H)` returns the literal string `Q_G_6_K_H`.
-`quant::format_bits(quant::Format::Q_G_6_K_H)` returns `6.50f`.
+`quant::format_bits(quant::Format::Q_G_6_K_H)` returns `6.5f`.
 `quant::format_is_valid(quant::Format::Q_G_6_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -3202,7 +3202,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_8_K_M` is format id `62` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_8_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `8.25` and the wire BPW is `8.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 8.25.
@@ -3234,14 +3234,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_8_K_H` is format id `63` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_8_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `8.50` and the wire BPW is `8.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 8.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `63`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_8_K_H)` returns the literal string `Q_G_8_K_H`.
-`quant::format_bits(quant::Format::Q_G_8_K_H)` returns `8.50f`.
+`quant::format_bits(quant::Format::Q_G_8_K_H)` returns `8.5f`.
 `quant::format_is_valid(quant::Format::Q_G_8_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -3266,7 +3266,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_12_K_M` is format id `65` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_12_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `12.25` and the wire BPW is `12.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 12.25.
@@ -3298,14 +3298,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_12_K_H` is format id `66` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_12_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `12.50` and the wire BPW is `12.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 12.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `66`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_12_K_H)` returns the literal string `Q_G_12_K_H`.
-`quant::format_bits(quant::Format::Q_G_12_K_H)` returns `12.50f`.
+`quant::format_bits(quant::Format::Q_G_12_K_H)` returns `12.5f`.
 `quant::format_is_valid(quant::Format::Q_G_12_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -3330,7 +3330,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_16_K_M` is format id `68` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_16_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `16.25` and the wire BPW is `16.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 16.25.
@@ -3362,14 +3362,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_16_K_H` is format id `69` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_16_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `16.50` and the wire BPW is `16.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 16.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `69`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_16_K_H)` returns the literal string `Q_G_16_K_H`.
-`quant::format_bits(quant::Format::Q_G_16_K_H)` returns `16.50f`.
+`quant::format_bits(quant::Format::Q_G_16_K_H)` returns `16.5f`.
 `quant::format_is_valid(quant::Format::Q_G_16_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -3394,7 +3394,7 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_24_K_M` is format id `71` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_24_K_M`; there is no legacy alias in the current enum.
 The nominal BPW is `24.25` and the wire BPW is `24.25`; the two agree by the ladder rule.
-The tier is the M tier (base + 0.25 BPW).
+The tier is M (base + 0.25 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 24.25.
@@ -3426,14 +3426,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_24_K_H` is format id `72` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_24_K_H`; there is no legacy alias in the current enum.
 The nominal BPW is `24.50` and the wire BPW is `24.50`; the two agree by the ladder rule.
-The tier is the H tier (base + 0.50 BPW).
+The tier is H (base + 0.50 BPW).
 The family is the grouped (GRP) family.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is: 24.5.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `72`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_24_K_H)` returns the literal string `Q_G_24_K_H`.
-`quant::format_bits(quant::Format::Q_G_24_K_H)` returns `24.50f`.
+`quant::format_bits(quant::Format::Q_G_24_K_H)` returns `24.5f`.
 `quant::format_is_valid(quant::Format::Q_G_24_K_H)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 5 times across `src/`, `include/` and `tests/`.
@@ -3458,14 +3458,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_MX_3_5` is format id `91` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_MX_3_5`; there is no legacy alias in the current enum.
 The nominal BPW is `3.50` and the wire BPW is `3.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `91`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_MX_3_5)` returns the literal string `Q_MX_3_5`.
-`quant::format_bits(quant::Format::Q_MX_3_5)` returns `3.50f`.
+`quant::format_bits(quant::Format::Q_MX_3_5)` returns `3.5f`.
 `quant::format_is_valid(quant::Format::Q_MX_3_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 8 times across `src/`, `include/` and `tests/`.
@@ -3490,14 +3490,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_MX_4_5` is format id `92` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_MX_4_5`; there is no legacy alias in the current enum.
 The nominal BPW is `4.50` and the wire BPW is `4.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `92`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_MX_4_5)` returns the literal string `Q_MX_4_5`.
-`quant::format_bits(quant::Format::Q_MX_4_5)` returns `4.50f`.
+`quant::format_bits(quant::Format::Q_MX_4_5)` returns `4.5f`.
 `quant::format_is_valid(quant::Format::Q_MX_4_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 7 times across `src/`, `include/` and `tests/`.
@@ -3522,14 +3522,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_MX_6_5` is format id `93` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_MX_6_5`; there is no legacy alias in the current enum.
 The nominal BPW is `6.50` and the wire BPW is `6.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `93`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_MX_6_5)` returns the literal string `Q_MX_6_5`.
-`quant::format_bits(quant::Format::Q_MX_6_5)` returns `6.50f`.
+`quant::format_bits(quant::Format::Q_MX_6_5)` returns `6.5f`.
 `quant::format_is_valid(quant::Format::Q_MX_6_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 7 times across `src/`, `include/` and `tests/`.
@@ -3554,14 +3554,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_MX_8_5` is format id `94` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_MX_8_5`; there is no legacy alias in the current enum.
 The nominal BPW is `8.50` and the wire BPW is `8.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `94`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_MX_8_5)` returns the literal string `Q_MX_8_5`.
-`quant::format_bits(quant::Format::Q_MX_8_5)` returns `8.50f`.
+`quant::format_bits(quant::Format::Q_MX_8_5)` returns `8.5f`.
 `quant::format_is_valid(quant::Format::Q_MX_8_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 7 times across `src/`, `include/` and `tests/`.
@@ -3586,14 +3586,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_MX_12_5` is format id `95` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_MX_12_5`; there is no legacy alias in the current enum.
 The nominal BPW is `12.50` and the wire BPW is `12.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `95`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_MX_12_5)` returns the literal string `Q_MX_12_5`.
-`quant::format_bits(quant::Format::Q_MX_12_5)` returns `12.50f`.
+`quant::format_bits(quant::Format::Q_MX_12_5)` returns `12.5f`.
 `quant::format_is_valid(quant::Format::Q_MX_12_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 8 times across `src/`, `include/` and `tests/`.
@@ -3618,14 +3618,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_MX_16_5` is format id `96` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_MX_16_5`; there is no legacy alias in the current enum.
 The nominal BPW is `16.50` and the wire BPW is `16.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `96`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_MX_16_5)` returns the literal string `Q_MX_16_5`.
-`quant::format_bits(quant::Format::Q_MX_16_5)` returns `16.50f`.
+`quant::format_bits(quant::Format::Q_MX_16_5)` returns `16.5f`.
 `quant::format_is_valid(quant::Format::Q_MX_16_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 7 times across `src/`, `include/` and `tests/`.
@@ -3650,14 +3650,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_MX_24_5` is format id `97` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_MX_24_5`; there is no legacy alias in the current enum.
 The nominal BPW is `24.50` and the wire BPW is `24.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `97`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_MX_24_5)` returns the literal string `Q_MX_24_5`.
-`quant::format_bits(quant::Format::Q_MX_24_5)` returns `24.50f`.
+`quant::format_bits(quant::Format::Q_MX_24_5)` returns `24.5f`.
 `quant::format_is_valid(quant::Format::Q_MX_24_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 8 times across `src/`, `include/` and `tests/`.
@@ -3682,14 +3682,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_MX_3_5` is format id `98` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_MX_3_5`; there is no legacy alias in the current enum.
 The nominal BPW is `3.50` and the wire BPW is `3.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `98`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_MX_3_5)` returns the literal string `Q_G_MX_3_5`.
-`quant::format_bits(quant::Format::Q_G_MX_3_5)` returns `3.50f`.
+`quant::format_bits(quant::Format::Q_G_MX_3_5)` returns `3.5f`.
 `quant::format_is_valid(quant::Format::Q_G_MX_3_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 12 times across `src/`, `include/` and `tests/`.
@@ -3714,14 +3714,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_MX_4_5` is format id `99` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_MX_4_5`; there is no legacy alias in the current enum.
 The nominal BPW is `4.50` and the wire BPW is `4.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `99`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_MX_4_5)` returns the literal string `Q_G_MX_4_5`.
-`quant::format_bits(quant::Format::Q_G_MX_4_5)` returns `4.50f`.
+`quant::format_bits(quant::Format::Q_G_MX_4_5)` returns `4.5f`.
 `quant::format_is_valid(quant::Format::Q_G_MX_4_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 10 times across `src/`, `include/` and `tests/`.
@@ -3746,14 +3746,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_MX_6_5` is format id `100` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_MX_6_5`; there is no legacy alias in the current enum.
 The nominal BPW is `6.50` and the wire BPW is `6.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `100`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_MX_6_5)` returns the literal string `Q_G_MX_6_5`.
-`quant::format_bits(quant::Format::Q_G_MX_6_5)` returns `6.50f`.
+`quant::format_bits(quant::Format::Q_G_MX_6_5)` returns `6.5f`.
 `quant::format_is_valid(quant::Format::Q_G_MX_6_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 10 times across `src/`, `include/` and `tests/`.
@@ -3778,14 +3778,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_MX_8_5` is format id `101` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_MX_8_5`; there is no legacy alias in the current enum.
 The nominal BPW is `8.50` and the wire BPW is `8.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `101`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_MX_8_5)` returns the literal string `Q_G_MX_8_5`.
-`quant::format_bits(quant::Format::Q_G_MX_8_5)` returns `8.50f`.
+`quant::format_bits(quant::Format::Q_G_MX_8_5)` returns `8.5f`.
 `quant::format_is_valid(quant::Format::Q_G_MX_8_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 10 times across `src/`, `include/` and `tests/`.
@@ -3810,14 +3810,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_MX_12_5` is format id `102` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_MX_12_5`; there is no legacy alias in the current enum.
 The nominal BPW is `12.50` and the wire BPW is `12.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `102`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_MX_12_5)` returns the literal string `Q_G_MX_12_5`.
-`quant::format_bits(quant::Format::Q_G_MX_12_5)` returns `12.50f`.
+`quant::format_bits(quant::Format::Q_G_MX_12_5)` returns `12.5f`.
 `quant::format_is_valid(quant::Format::Q_G_MX_12_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 11 times across `src/`, `include/` and `tests/`.
@@ -3842,14 +3842,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_MX_16_5` is format id `103` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_MX_16_5`; there is no legacy alias in the current enum.
 The nominal BPW is `16.50` and the wire BPW is `16.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `103`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_MX_16_5)` returns the literal string `Q_G_MX_16_5`.
-`quant::format_bits(quant::Format::Q_G_MX_16_5)` returns `16.50f`.
+`quant::format_bits(quant::Format::Q_G_MX_16_5)` returns `16.5f`.
 `quant::format_is_valid(quant::Format::Q_G_MX_16_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 10 times across `src/`, `include/` and `tests/`.
@@ -3874,14 +3874,14 @@ The engine is C++20 and builds with CMake; the details are in `CMakeLists.txt`.
 `Q_G_MX_24_5` is format id `104` in the `quant::Format` enum (`include/quant/types.h`).
 The canonical spelling is `Q_G_MX_24_5`; there is no legacy alias in the current enum.
 The nominal BPW is `24.50` and the wire BPW is `24.50`; the two agree by the ladder rule.
-The tier is the MX tier at a .50 offset.
+The tier is MX (a .50 offset).
 The family is the mixed (MX) family, quarantined by D-13.
 The registry does not carry a separate description; the enum comment is the record.
 The enum comment is empty; the name and the registry carry the meaning.
 The format occupies one of the 105 id slots; 36 other slots are retired.
 A writer emits id `104`; a reader that predates the format must reject or remap it.
 `quant::format_name(quant::Format::Q_G_MX_24_5)` returns the literal string `Q_G_MX_24_5`.
-`quant::format_bits(quant::Format::Q_G_MX_24_5)` returns `24.50f`.
+`quant::format_bits(quant::Format::Q_G_MX_24_5)` returns `24.5f`.
 `quant::format_is_valid(quant::Format::Q_G_MX_24_5)` is true in the current registry.
 The format is base, grouped or mixed in exactly one way; the helpers do not overlap.
 The format name is referenced 11 times across `src/`, `include/` and `tests/`.
