@@ -169,7 +169,7 @@ uint8_t Q4Engine::quantize(float val) const {
         const float r = std::uniform_real_distribution<float>(0.0f, 1.0f)(rng);
         return (uint8_t)(r < d1 / (d1 + d2) ? i2 : i1);
     }
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     __m256 v = _mm256_set1_ps(val);
     __m256 cb0 = _mm256_loadu_ps(codebook_.data());
     __m256 cb1 = _mm256_loadu_ps(codebook_.data() + 8);
@@ -205,7 +205,7 @@ float Q4Engine::dequantize(uint8_t idx) const {
 Tensor Q4Engine::dequant_tensor(const uint8_t* indices, int64_t n) const {
     Tensor out({n});
     float* od = out.data<float>();
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     if (n >= 8) {
         dequant_tensor_quant4_avx2(indices, od, n, codebook_.data());
         return out;
@@ -241,7 +241,7 @@ Tensor Q4Engine::quant_gemm(const Tensor& a, const uint8_t* b_idx,
     C.zero_();
     const float* ad = a.data<float>();
     float* cd = C.data<float>();
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     quant_gemm_quant4_avx2(ad, cd, b_idx, M, N, K, codebook_.data());
 #else
     for (int64_t m = 0; m < M; ++m) {

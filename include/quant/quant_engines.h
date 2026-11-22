@@ -1,9 +1,18 @@
 #pragma once
+#include "quant/arch_features.h"
 #include "quant/tensor.h"
 #include "quant/types.h"
 #include <vector>
 #include <cstdint>
 #include <string>
+
+// QUANT_HAS_AVX2 is a compatibility alias for the build-system-owned
+// QUANT_AVX2 macro (see arch_features.h). Historical code in this header and
+// in src/codec gated helpers on QUANT_HAS_AVX2, but nothing ever defined it, so
+// those branches were dead on every x86 build. Bind it now exactly once.
+#if defined(QUANT_AVX2) && !defined(QUANT_HAS_AVX2)
+#  define QUANT_HAS_AVX2 1
+#endif
 
 namespace quant {
 namespace engines {

@@ -166,7 +166,7 @@ Tensor QuantEngine::quant_gemm(const Tensor& a, const Tensor& b_packed,
     float* cd = C.data<float>();
     const uint8_t* pd = reinterpret_cast<const uint8_t*>(b_packed.data<float>());
     const float* sd = b_scales.data<float>();
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     quant_gemm_quant_avx2(ad, cd, pd, sd, M, N, K, block_size_);
 #else
     for (int64_t m = 0; m < M; ++m) {

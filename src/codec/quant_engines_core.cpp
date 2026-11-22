@@ -10,7 +10,7 @@ namespace engines {
 // ===========================================================================
 // AVX2 SIMD-accelerated quantize/dequantize batch operations
 // ===========================================================================
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
 
 void dequant_tensor_quant8_avx2(const uint8_t* indices, float* out,
                                       int64_t n, const float* cb) {
@@ -159,7 +159,7 @@ void quant_gemm_quant_avx2(const float* ad, float* cd,
     }
 }
 
-#endif // QUANT_HAS_AVX2
+#endif // QUANT_AVX2
 
 } // namespace engines
 } // namespace quant
