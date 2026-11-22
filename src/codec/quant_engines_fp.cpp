@@ -9,6 +9,21 @@
 namespace quant {
 namespace engines {
 
+// Forward declarations for the AVX2 FP8 helpers defined at the bottom of this
+// file. They were `static` and called from above their definition — that
+// compiles only if the call sites are compiled out, which is exactly what
+// happened while QUANT_HAS_AVX2 was never defined (see
+// .plan/inference-gauntlet/BASELINE.md §7, defect #2/#3). Declaring them here
+// makes the AVX2 path real and type-checked.
+#ifdef QUANT_AVX2
+static void dequant_tensor_fp8_avx2(const uint8_t* data, float* out,
+                                     int64_t n, bool e5m2);
+static void quant_gemm_fp8_avx2(const float* ad, float* cd,
+                                 const uint8_t* b_q,
+                                 int64_t M, int64_t N, int64_t K,
+                                 bool e5m2);
+#endif
+
 // ===========================================================================
 // FP8 E4M3: 1 sign + 4 exponent + 3 mantissa bits
 // Range: [-448, 448], no inf/nan (uses all 8-bit patterns for values)
@@ -53,7 +68,7 @@ uint8_t fp8_e4m3_quantize(float val) {
 Tensor fp8_e4m3_dequant_tensor(const uint8_t* data, int64_t n) {
     Tensor out({n});
     float* od = out.data<float>();
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     if (n >= 16) {
         dequant_tensor_fp8_avx2(data, od, n, false);
         return out;
@@ -108,7 +123,7 @@ uint8_t fp8_e5m2_quantize(float val) {
 Tensor fp8_e5m2_dequant_tensor(const uint8_t* data, int64_t n) {
     Tensor out({n});
     float* od = out.data<float>();
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     if (n >= 16) {
         dequant_tensor_fp8_avx2(data, od, n, true);
         return out;
@@ -153,7 +168,7 @@ Tensor fp8_e4m3_quant_gemm(const Tensor& a, const uint8_t* b_q,
     C.zero_();
     const float* ad = a.data<float>();
     float* cd = C.data<float>();
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     quant_gemm_fp8_avx2(ad, cd, b_q, M, N, K, false);
 #else
     for (int64_t m = 0; m < M; ++m) {
@@ -240,7 +255,7 @@ Tensor fp8_e5m2_quant_gemm(const Tensor& a, const uint8_t* b_q,
     C.zero_();
     const float* ad = a.data<float>();
     float* cd = C.data<float>();
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     quant_gemm_fp8_avx2(ad, cd, b_q, M, N, K, true);
 #else
     for (int64_t m = 0; m < M; ++m) {
@@ -342,7 +357,7 @@ float compute_quant_snr(const Tensor& original, const Tensor& reconstructed) {
 // ===========================================================================
 // AVX2 SIMD-accelerated quantize/dequantize batch operations
 // ===========================================================================
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
 
 static void dequant_tensor_fp8_avx2(const uint8_t* data, float* out,
                                      int64_t n, bool e5m2) {
@@ -403,7 +418,7 @@ static void quant_gemm_fp8_avx2(const float* ad, float* cd,
     }
 }
 
-#endif // QUANT_HAS_AVX2
+#endif // QUANT_AVX2
 
 // ===========================================================================
 // Q16 Engine: FP16 storage (2 bytes per weight), no codebook

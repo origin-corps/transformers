@@ -260,7 +260,11 @@ add_library(quant_backend
   src/backend/backend.cpp
 )
 target_include_directories(quant_backend PUBLIC include)
-target_link_libraries(quant_backend PUBLIC quant_math quant_gpu)
+# quant_kernel is required: backend.cpp:155 calls kernel::avx2_gemm. The
+# dependency was invisible while the AVX2 path was compiled out (see
+# .plan/inference-gauntlet/BASELINE.md §7) — with AVX2 enabled the link
+# failed on an undefined quant::kernel::avx2_gemm.
+target_link_libraries(quant_backend PUBLIC quant_math quant_kernel quant_gpu)
 
 # All MoE variants
 add_library(quant_moe_variants
