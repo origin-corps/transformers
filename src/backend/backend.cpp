@@ -147,9 +147,16 @@ public:
 
     void gemm(float alpha, const Tensor& A, const Tensor& B, float beta, Tensor& C) override {
         require_available(is_available(), "CPU_AVX2", "gemm", "AVX2 unavailable on this host");
-        int M = (int)A.numel() / (int)A.dim(A.rank() - 1);
-        int K = (int)A.dim(A.rank() - 1);
-        int N = (int)B.dim(B.rank() - 1);
+        // kernel::avx2_gemm computes row-major C[M,N] from A[M,K] and
+        // B stored as [K,N] -- the SAME layout contract as math::gemm (the
+        // scalar reference) and every other backend. Do not "optimise" this
+        // into a Bt/GEMV-bt call: doing so silently produces wrong numbers
+        // for every beta/alpha combination (caught by
+        // tests/test_backends_realonly.exe T2/T3: max-abs-err 3.01 vs 1e-3).
+        // See .plan/inference-gauntlet/DEFECTS.md D-4.
+        const int M = (int)A.dim(0);
+        const int K = (int)A.dim(1);
+        const int N = (int)B.dim(1);
         Tensor C_orig;
         if (beta != 0.0f) C_orig.copy_from(C);
         kernel::avx2_gemm(A.data<float>(), B.data<float>(), C.data<float>(), M, N, K);

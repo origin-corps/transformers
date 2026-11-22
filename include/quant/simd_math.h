@@ -15,23 +15,32 @@
 // ============================================================================
 
 #include "quant/tensor.h"
+#include "quant/arch_features.h"
 #include <cstdint>
 #include <cmath>
 
-#if defined(__AVX2__) || defined(_MSC_VER)
+// QUANT_AVX2 / QUANT_AVX512 come from the build system, which enables them
+// only after a live CPUID probe proved this machine can EXECUTE the ISA.
+// QUANT_HAS_AVX2 / QUANT_HAS_AVX512 are the historical spellings kept as
+// aliases so the existing #ifdef sites keep working.
+#if defined(QUANT_AVX2)
 #include <immintrin.h>
-#define QUANT_HAS_AVX2 1
+#  if !defined(QUANT_HAS_AVX2)
+#    define QUANT_HAS_AVX2 1
+#  endif
 #endif
 
-#if defined(__AVX512F__)
+#if defined(QUANT_AVX512)
 #include <immintrin.h>
-#define QUANT_HAS_AVX512 1
+#  if !defined(QUANT_HAS_AVX512)
+#    define QUANT_HAS_AVX512 1
+#  endif
 #endif
 
 namespace quant {
 namespace simd {
 
-#if defined(__AVX2__) || defined(_MSC_VER)
+#if defined(QUANT_AVX2)
 static inline __m256 quant_exp_ps(__m256 x) {
     __m256 ln2 = _mm256_set1_ps(1.4426950408889634f);
     __m256 t = _mm256_mul_ps(x, ln2);
@@ -226,9 +235,15 @@ CpuFeatures detect_cpu_features();
 } // namespace simd
 } // namespace quant
 
-#ifdef QUANT_HAS_AVX2
-#undef QUANT_HAS_AVX2
-#endif
-#ifdef QUANT_HAS_AVX512
-#undef QUANT_HAS_AVX512
-#endif
+// NOTE (2026-11-16, inference-gauntlet): this header used to #undef
+// QUANT_HAS_AVX2 / QUANT_HAS_AVX512 at its end. Those macros are file-local
+// include guards for <immintrin.h> and the intrinsic blocks above — they are
+// NOT feature macros, and the #undef made the feature invisible to every
+// consumer TU that included this header (e.g. kernel_gemm.cpp gated its AVX2
+// GEMM on QUANT_HAS_AVX2 and always compiled its scalar fallback).
+//
+// The architecture feature macros are QUANT_AVX2 / QUANT_AVX512, defined from
+// the build system (cmake/compiler.cmake && cmake/arch.cmake) after a RUNTIME
+// CPUID probe confirms the build host can execute the ISA. They are stable
+// for the whole translation unit and must not be touched here.
+// See .plan/inference-gauntlet/BASELINE.md §7 (defect #1–#3).
