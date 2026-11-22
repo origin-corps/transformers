@@ -2,6 +2,7 @@
 #include "quant/types.h"
 #include "quant/tensor.h"
 #include "quant/codebook.h"
+#include "quant/arch_features.h"
 #include <cstdint>
 
 namespace quant {

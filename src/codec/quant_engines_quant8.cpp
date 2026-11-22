@@ -182,7 +182,7 @@ float Q8Engine::dequantize(uint8_t idx) const {
 Tensor Q8Engine::dequant_tensor(const uint8_t* indices, int64_t n) const {
     Tensor out({n});
     float* od = out.data<float>();
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     if (n >= 8) {
         dequant_tensor_quant8_avx2(indices, od, n, codebook_.data());
         return out;
@@ -211,7 +211,7 @@ Tensor Q8Engine::quant_gemm(const Tensor& a, const uint8_t* b_idx,
     C.zero_();
     const float* ad = a.data<float>();
     float* cd = C.data<float>();
-#ifdef QUANT_HAS_AVX2
+#ifdef QUANT_AVX2
     quant_gemm_quant8_avx2(ad, cd, b_idx, M, N, K, codebook_.data());
 #else
     for (int64_t m = 0; m < M; ++m) {
