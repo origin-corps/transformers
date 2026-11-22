@@ -8,6 +8,7 @@
 #if defined(QUANT_AVX2)
 
 #include <immintrin.h>
+#include "quant/detail/exp_avx2.h"
 
 namespace quant {
 namespace math {
@@ -22,7 +23,7 @@ void vec_exp(float* dst, const float* src, int n) {
     for (; i + 8 <= n; i += 8) {
         __m256 v = _mm256_loadu_ps(src + i);
         __m256 cl = _mm256_min_ps(_mm256_max_ps(v, clamp_lo), clamp_hi);
-        _mm256_storeu_ps(dst + i, exp_ps(cl));
+        _mm256_storeu_ps(dst + i, detail::exp_ps(cl));
     }
     for (; i < n; i++) dst[i] = std::exp(std::max(-88.376f, std::min(88.376f, src[i])));
 }
@@ -67,7 +68,7 @@ void vec_sigmoid(float* dst, const float* src, int n) {
         __m256 v = _mm256_loadu_ps(src + i);
         __m256 neg = _mm256_sub_ps(_mm256_setzero_ps(), v);
         __m256 cl = _mm256_min_ps(_mm256_max_ps(neg, clamp_lo), clamp_hi);
-        __m256 e = exp_ps(cl);
+        __m256 e = detail::exp_ps(cl);
         _mm256_storeu_ps(dst + i, _mm256_div_ps(one, _mm256_add_ps(one, e)));
     }
     for (; i < n; i++) dst[i] = 1.0f / (1.0f + std::exp(-src[i]));
@@ -84,7 +85,7 @@ void vec_tanh(float* dst, const float* src, int n) {
         __m256 v2 = _mm256_mul_ps(v, two);
         __m256 neg = _mm256_sub_ps(_mm256_setzero_ps(), v2);
         __m256 cl = _mm256_min_ps(_mm256_max_ps(neg, clamp_lo), clamp_hi);
-        __m256 e = exp_ps(cl);
+        __m256 e = detail::exp_ps(cl);
         __m256 sig = _mm256_div_ps(one, _mm256_add_ps(one, e));
         _mm256_storeu_ps(dst + i, _mm256_sub_ps(_mm256_mul_ps(two, sig), one));
     }
@@ -136,7 +137,7 @@ void vec_erf(float* dst, const float* src, int n) {
         __m256 exp_arg = _mm256_sub_ps(_mm256_setzero_ps(), _mm256_mul_ps(x2, ratio));
         // Clamp for stability
         exp_arg = _mm256_max_ps(exp_arg, _mm256_set1_ps(-88.376f));
-        __m256 e = exp_ps(exp_arg);
+        __m256 e = detail::exp_ps(exp_arg);
         __m256 erf_abs = _mm256_sqrt_ps(_mm256_sub_ps(one, e));
         // Apply sign of x
         __m256 sign = _mm256_or_ps(_mm256_and_ps(x, _mm256_set1_ps(-0.0f)),
@@ -166,7 +167,7 @@ void vec_softmax_stable(float* dst, const float* src, int n) {
     i = 0;
     for (; i + 8 <= n; i += 8) {
         __m256 v = _mm256_loadu_ps(src + i);
-        __m256 e = exp_ps(_mm256_sub_ps(v, mx_bc));
+        __m256 e = detail::exp_ps(_mm256_sub_ps(v, mx_bc));
         _mm256_storeu_ps(dst + i, e);
         sumv = _mm256_add_ps(sumv, e);
     }
@@ -326,7 +327,7 @@ void vec_silu(float* dst, const float* src, int n) {
         __m256 v = _mm256_loadu_ps(src + i);
         __m256 neg = _mm256_sub_ps(_mm256_setzero_ps(), v);
         __m256 cl = _mm256_min_ps(_mm256_max_ps(neg, clamp_lo), clamp_hi);
-        __m256 e = exp_ps(cl);
+        __m256 e = detail::exp_ps(cl);
         __m256 sig = _mm256_div_ps(one, _mm256_add_ps(one, e));
         _mm256_storeu_ps(dst + i, _mm256_mul_ps(v, sig));
     }

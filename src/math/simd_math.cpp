@@ -259,49 +259,54 @@ void rope_scalar(float* q, float* k,
 void rope_avx2(float* q, float* k,
                const float* cos_cache, const float* sin_cache,
                int64_t head_dim, int64_t seq_len, int64_t pos_offset) {
-    int64_t half_dim = head_dim / 2;
+    const int64_t half_dim = head_dim / 2;
     for (int64_t pos = 0; pos < seq_len; ++pos) {
-        int64_t cache_idx = (pos + pos_offset) * half_dim;
+        const int64_t cache_idx = (pos + pos_offset) * half_dim;
+        float* qrow = q + pos * head_dim;
+        float* krow = k ? (k + pos * head_dim) : nullptr;
+
+        // 8-wide body. The vector width is 8 floats, so the stride MUST be 8.
+        // The previous implementation stepped by 4 while loading 8 floats:
+        //   - lanes 4..7 were re-rotated on the next iteration (wrong values),
+        //   - the tail load at `i + half_dim` read past the end of the row
+        //     (heap corruption, STATUS_HEAP_CORRUPTION 0xC0000374) whenever
+        //     half_dim was not a multiple of 8.
+        // See .plan/inference-gauntlet/DEFECTS.md D-2.
         int64_t i = 0;
-        for (; i + 4 <= half_dim; i += 4) {
-            __m256 c = _mm256_loadu_ps(cos_cache + cache_idx + i);
-            __m256 s = _mm256_loadu_ps(sin_cache + cache_idx + i);
+        for (; i + 8 <= half_dim; i += 8) {
+            const __m256 c = _mm256_loadu_ps(cos_cache + cache_idx + i);
+            const __m256 s = _mm256_loadu_ps(sin_cache + cache_idx + i);
 
-            // Q rotation (4 complex pairs = 8 floats)
-            __m256 q0123 = _mm256_loadu_ps(q + pos * head_dim + i);
-            __m256 q4567 = _mm256_loadu_ps(q + pos * head_dim + i + half_dim);
-            // Rotate: q0' = q0*c - q4*s, q4' = q0*s + q4*c
-            __m256 q_rot = _mm256_mul_ps(q0123, c);
-            q_rot = _mm256_fmsub_ps(q4567, s, q_rot);
-            __m256 q_rot2 = _mm256_mul_ps(q0123, s);
-            q_rot2 = _mm256_fmadd_ps(q4567, c, q_rot2);
-            _mm256_storeu_ps(q + pos * head_dim + i, q_rot);
-            _mm256_storeu_ps(q + pos * head_dim + i + half_dim, q_rot2);
+            const __m256 q_lo = _mm256_loadu_ps(qrow + i);
+            const __m256 q_hi = _mm256_loadu_ps(qrow + i + half_dim);
+            // lo' = lo*c - hi*s ; hi' = lo*s + hi*c
+            const __m256 q_lo_r = _mm256_fnmadd_ps(q_hi, s, _mm256_mul_ps(q_lo, c));
+            const __m256 q_hi_r = _mm256_fmadd_ps(q_hi, c, _mm256_mul_ps(q_lo, s));
+            _mm256_storeu_ps(qrow + i, q_lo_r);
+            _mm256_storeu_ps(qrow + i + half_dim, q_hi_r);
 
-            // K rotation (same pattern)
-            if (k) {
-                __m256 k0123 = _mm256_loadu_ps(k + pos * head_dim + i);
-                __m256 k4567 = _mm256_loadu_ps(k + pos * head_dim + i + half_dim);
-                __m256 k_rot = _mm256_mul_ps(k0123, c);
-                k_rot = _mm256_fmsub_ps(k4567, s, k_rot);
-                __m256 k_rot2 = _mm256_mul_ps(k0123, s);
-                k_rot2 = _mm256_fmadd_ps(k4567, c, k_rot2);
-                _mm256_storeu_ps(k + pos * head_dim + i, k_rot);
-                _mm256_storeu_ps(k + pos * head_dim + i + half_dim, k_rot2);
+            if (krow) {
+                const __m256 k_lo = _mm256_loadu_ps(krow + i);
+                const __m256 k_hi = _mm256_loadu_ps(krow + i + half_dim);
+                const __m256 k_lo_r = _mm256_fnmadd_ps(k_hi, s, _mm256_mul_ps(k_lo, c));
+                const __m256 k_hi_r = _mm256_fmadd_ps(k_hi, c, _mm256_mul_ps(k_lo, s));
+                _mm256_storeu_ps(krow + i, k_lo_r);
+                _mm256_storeu_ps(krow + i + half_dim, k_hi_r);
             }
         }
+        // Scalar tail for half_dim % 8 != 0.
         for (; i < half_dim; ++i) {
-            float c = cos_cache[cache_idx + i];
-            float s = sin_cache[cache_idx + i];
-            float q0 = q[pos * head_dim + i];
-            float q1 = q[pos * head_dim + i + half_dim];
-            q[pos * head_dim + i] = q0 * c - q1 * s;
-            q[pos * head_dim + i + half_dim] = q0 * s + q1 * c;
-            if (k) {
-                float k0 = k[pos * head_dim + i];
-                float k1 = k[pos * head_dim + i + half_dim];
-                k[pos * head_dim + i] = k0 * c - k1 * s;
-                k[pos * head_dim + i + half_dim] = k0 * s + k1 * c;
+            const float c = cos_cache[cache_idx + i];
+            const float s = sin_cache[cache_idx + i];
+            const float q0 = qrow[i];
+            const float q1 = qrow[i + half_dim];
+            qrow[i] = q0 * c - q1 * s;
+            qrow[i + half_dim] = q0 * s + q1 * c;
+            if (krow) {
+                const float k0 = krow[i];
+                const float k1 = krow[i + half_dim];
+                krow[i] = k0 * c - k1 * s;
+                krow[i + half_dim] = k0 * s + k1 * c;
             }
         }
     }
@@ -426,10 +431,16 @@ void gemv_avx2(const float* A, const float* x, float* y,
             __m256 b = _mm256_loadu_ps(x + k);
             sum = _mm256_fmadd_ps(a, b, sum);
         }
-        float s = _mm_cvtss_f32(_mm_hadd_ps(
-            _mm_hadd_ps(_mm256_castps256_ps128(sum),
-                        _mm256_extractf128_ps(sum, 1)),
-            _mm256_castps256_ps128(sum)));
+        // 8-lane -> 1: fold the two 128-bit halves FIRST, then hadd twice.
+        // The previous expression folded `lo` into itself on the second hadd,
+        // so lanes 4..7 of the accumulator were silently dropped and every
+        // K >= 8 GEMM row returned roughly half its true value.
+        // See .plan/inference-gauntlet/DEFECTS.md D-3.
+        __m128 s4 = _mm_add_ps(_mm256_castps256_ps128(sum),
+                               _mm256_extractf128_ps(sum, 1));
+        s4 = _mm_hadd_ps(s4, s4);
+        s4 = _mm_hadd_ps(s4, s4);
+        float s = _mm_cvtss_f32(s4);
         for (; k < K; ++k) s += A[m * K + k] * x[k];
         y[m] = alpha * s + beta * y[m];
     }
