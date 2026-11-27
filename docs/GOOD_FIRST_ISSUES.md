@@ -7,13 +7,15 @@ This board contains scoped starter tasks for contributors. The codebase is a sub
 1. Open the linked GitHub issue and check its comments and linked pull requests for active work.
 2. Read the Fusion Superproject planning context linked in [CONTRIBUTING.md](../CONTRIBUTING.md): Dashboard → Grind To-Do Tree → Decision Log → Architecture Master Plan. Use the Development Blueprint there for the broader workflow.
 3. Comment **taking GF-XX** on the issue so other contributors know you are working on it. This is a coordination signal, not a request for permission. Once you have checked for conflicting active work, **start immediately; no maintainer acknowledgment is needed**.
-4. Work on one task at a time and open a focused pull request.
+4. Work on one starter task at a time and open a focused pull request.
 
 If another contributor already has an active implementation, coordinate in the issue thread before duplicating the work. Keep the issue’s goal and acceptance criteria as the scope; discuss unclear requirements or proposed scope changes in the issue.
 
 ## Starter tasks
 
 ### GF-01 — Expand block-codec boundary tests
+
+**Issue:** [#1](https://github.com/origin-labs-ai/transformers/issues/1)
 
 **Area:** **tests/test_block_codec.cpp** and the relevant codec implementation.
 
@@ -27,6 +29,8 @@ The existing test exercises Q24 encode/decode and Q3, Q6 and Q12 GEMM paths. Add
 
 ### GF-02 — Improve autograd regression coverage
 
+**Issue:** [#2](https://github.com/origin-labs-ai/transformers/issues/2)
+
 **Area:** **tests/test_autograd.cpp**.
 
 Use the existing finite-difference checking approach to add a missing gradient regression case. First inspect the current test file and select an operation or edge case that is not already covered.
@@ -39,6 +43,8 @@ Use the existing finite-difference checking approach to add a missing gradient r
 
 ### GF-03 — Make backend test evidence easier to interpret
 
+**Issue:** [#3](https://github.com/origin-labs-ai/transformers/issues/3)
+
 **Area:** **tests/test_backends_realonly.cpp**.
 
 Improve one narrowly scoped diagnostic or regression assertion in the real-backend proof test. Keep unavailable hardware paths honest: a skip or unavailable device must never be reported as a successful compute proof.
@@ -50,6 +56,8 @@ Improve one narrowly scoped diagnostic or regression assertion in the real-backe
 
 ### GF-04 — Add a small, reproducible quantization benchmark note
 
+**Issue:** [#4](https://github.com/origin-labs-ai/transformers/issues/4)
+
 **Area:** **bench/** and project documentation.
 
 Document how to run one existing benchmark and report enough environment details for another contributor to reproduce it.
@@ -58,6 +66,27 @@ Document how to run one existing benchmark and report enough environment details
 - Point to an existing benchmark rather than inventing a new performance claim.
 - Record compiler, build mode, processor, command and input shape.
 - Clearly label measurements as machine-specific.
+
+### GF-05 — Research EAIN and document the evidence boundary
+
+**Issue:** [#6](https://github.com/origin-labs-ai/transformers/issues/6)
+
+**Area:** EAIN research references in the Fusion Superproject’s research index/master plan, plus the relevant Transformers-Fusion research documentation.
+
+This is a research task, not an implementation request. Review the literature already referenced by the superproject, define EAIN (Enhanced Artificial Intelligence Neurons) as the project currently frames it, and compare it with related neuron, unit, and loop mechanisms. Separate established published results from project hypotheses and open design questions.
+
+**Acceptance criteria**
+- Define EAIN terminology and scope without presenting a project hypothesis as established science.
+- Link each literature claim to a verifiable paper and section.
+- Record candidate mechanisms, expected benefits, failure modes, and falsifiable evaluation questions.
+- Identify the missing evidence required before an implementation decision.
+- Do not add unsupported performance claims or implement an unvalidated architecture.
+
+## AI-assisted contribution policy
+
+AI-assisted work is fully welcome across these starter tasks. Contributors may use coding agents, chat assistants, research assistants, code generation, and AI-powered IDE features throughout the work. There is no requirement to work manually or avoid AI-generated material.
+
+Contributors remain responsible for their submissions: review generated changes, verify claims against repository code and primary sources, run relevant checks, and correct anything inaccurate. Never provide API keys, OAuth tokens, credentials, private data, or other secrets to an AI service. Respect project and third-party licenses.
 
 ## Working rules
 
