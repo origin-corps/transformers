@@ -1,4 +1,5 @@
 #include "quant/ste_quantizer.h"
+#include "quant/types.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -317,81 +318,16 @@ void STEQuantizer::quantize_Q1(const float* src, uint8_t* dst, float* scale, int
 }
 
 int STEQuantizer::bits_for_format(Format f) const {
-    switch (f) {
-        case Format::Q_1: return 1;
-        case Format::Q_2: return 2;
-        case Format::Q_3: return 3;
-        case Format::Q_4: return 4;
-        case Format::Q_6: return 6;
-        case Format::Q_8: return 8;
-        case Format::Q_12: return 12;
-        case Format::Q_16: return 16;
-        case Format::Q_24: return 24;
-        case Format::Q_32: return 32;
-        // K variants -> base BPW
-        case Format::Q_1_K_L: case Format::Q_1_K_M: case Format::Q_1_K_H: return 1;
-        case Format::Q_2_K_L: case Format::Q_2_K_M: case Format::Q_2_K_H: return 2;
-        case Format::Q_3_K_L: case Format::Q_3_K_M: case Format::Q_3_K_H: return 3;
-        case Format::Q_4_K_L: case Format::Q_4_K_M: case Format::Q_4_K_H: return 4;
-        case Format::Q_6_K_L: case Format::Q_6_K_M: case Format::Q_6_K_H: return 6;
-        case Format::Q_8_K_L: case Format::Q_8_K_M: case Format::Q_8_K_H: return 8;
-        case Format::Q_12_K_L: case Format::Q_12_K_M: case Format::Q_12_K_H: return 12;
-        case Format::Q_16_K_L: case Format::Q_16_K_M: case Format::Q_16_K_H: return 16;
-        case Format::Q_24_K_L: case Format::Q_24_K_M: case Format::Q_24_K_H: return 24;
-        // GRP exact -> base BPW
-        case Format::Q_G_1: return 1;
-        case Format::Q_G_2: return 2;
-        case Format::Q_G_3: return 3;
-        case Format::Q_G_4: return 4;
-        case Format::Q_G_6: return 6;
-        case Format::Q_G_8: return 8;
-        case Format::Q_G_12: return 12;
-        case Format::Q_G_16: return 16;
-        case Format::Q_G_24: return 24;
-        // K_G variants -> base BPW
-        case Format::Q_G_1_K_L: case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: return 1;
-        case Format::Q_G_2_K_L: case Format::Q_G_2_K_M: case Format::Q_G_2_K_H: return 2;
-        case Format::Q_G_3_K_L: case Format::Q_G_3_K_M: case Format::Q_G_3_K_H: return 3;
-        case Format::Q_G_4_K_L: case Format::Q_G_4_K_M: case Format::Q_G_4_K_H: return 4;
-        case Format::Q_G_6_K_L: case Format::Q_G_6_K_M: case Format::Q_G_6_K_H: return 6;
-        case Format::Q_G_8_K_L: case Format::Q_G_8_K_M: case Format::Q_G_8_K_H: return 8;
-        case Format::Q_G_12_K_L: case Format::Q_G_12_K_M: case Format::Q_G_12_K_H: return 12;
-        case Format::Q_G_16_K_L: case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: return 16;
-        case Format::Q_G_24_K_L: case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: return 24;
-        // half-BPW plain -> base BPW
-        case Format::Q_1_5: return 1;
-        case Format::Q_2_5: return 2;
-        case Format::Q_3_5: return 3;
-        case Format::Q_4_5: return 4;
-        case Format::Q_6_5: return 6;
-        case Format::Q_8_5: return 8;
-        case Format::Q_12_5: return 12;
-        case Format::Q_16_5: return 16;
-        case Format::Q_24_5: return 24;
-        // half-BPW GRP -> base BPW
-        case Format::Q_G_1_5: return 1;
-        case Format::Q_G_2_5: return 2;
-        case Format::Q_G_3_5: return 3;
-        case Format::Q_G_4_5: return 4;
-        case Format::Q_G_6_5: return 6;
-        case Format::Q_G_8_5: return 8;
-        case Format::Q_G_12_5: return 12;
-        case Format::Q_G_16_5: return 16;
-        case Format::Q_G_24_5: return 24;
-        // MX plain / grouped -> base BPW
-        case Format::Q_MX_3_5: case Format::Q_G_MX_3_5: return 3;
-        case Format::Q_MX_4_5: case Format::Q_G_MX_4_5: return 4;
-        case Format::Q_MX_6_5: case Format::Q_G_MX_6_5: return 6;
-        case Format::Q_MX_8_5: case Format::Q_G_MX_8_5: return 8;
-        case Format::Q_MX_12_5: case Format::Q_G_MX_12_5: return 12;
-        case Format::Q_MX_16_5: case Format::Q_G_MX_16_5: return 16;
-        case Format::Q_MX_24_5: case Format::Q_G_MX_24_5: return 24;
-        default: return 8;
-    }
+    // L3: the base codec's level count comes from the SINGLE ladder truth in
+    // quant/types.h. This used to be a hand-maintained 70-line duplicate that
+    // had drifted from the ladder and silently returned 8 for any unknown id;
+    // a retired / unknown format now yields 0 and the callers fail loud.
+    return quant::format_base_bits(f);
 }
 
 Tensor STEQuantizer::fake_quantize_qat(const Tensor& fp32_weight, float scale_override) {
     int bits = bits_for_format(target_format_);
+    QUANT_CHECK(bits > 0, "STEQuantizer::fake_quantize_qat: format has no base bit width (retired id?)");
     int qmin, qmax;
     qat::get_qrange_bits(bits, true, false, qmin, qmax);
     float scale = scale_override;
@@ -409,6 +345,7 @@ Tensor STEQuantizer::fake_quantize_qat(const Tensor& fp32_weight, float scale_ov
 
 Tensor STEQuantizer::lsq_quantize(const Tensor& fp32_weight, Tensor& scale_param) {
     int bits = bits_for_format(target_format_);
+    QUANT_CHECK(bits > 0, "STEQuantizer::lsq_quantize: format has no base bit width (retired id?)");
     int qmin, qmax;
     qat::get_qrange_bits(bits, true, false, qmin, qmax);
     return qat::lsq_fake_quantize(fp32_weight, scale_param, qmin, qmax);
@@ -416,6 +353,7 @@ Tensor STEQuantizer::lsq_quantize(const Tensor& fp32_weight, Tensor& scale_param
 
 Tensor STEQuantizer::fake_quantize_with_observer(const Tensor& fp32_weight, qat::Observer& obs, int bits) {
     int b = bits > 0 ? bits : bits_for_format(target_format_);
+    QUANT_CHECK(b > 0, "STEQuantizer::fake_quantize_with_observer: format has no base bit width (retired id?)");
     return qat::fake_quantize_with_observer(fp32_weight, obs, b, true);
 }
 

@@ -353,8 +353,50 @@ inline float format_bpw(Format f) {
         default: return 0.0f;
     }
 }
+// D-13 quarantine: the 14 MX (4-tier mix) formats are kept and their wire /
+// persistence contracts still hold, but they are NOT eligible for a dominance
+// or quality claim: their 2-iteration-LS tier allocator measures -21..-37 dB
+// against industrial references at the same BPW. They are marked here (single
+// truth), carried through the registry, and excluded from the dominance
+// tables; an adaptive rework of the allocator is a separate, later effort.
+//
+// This is the ONLY place the quarantine set is defined.
+inline bool format_is_quarantined(Format f) {
+    const int v = (int)f;
+    // MX ids 91..104 (Q_MX_3_5 .. Q_G_MX_24_5).
+    return v >= 91 && v <= 104 && format_is_valid(f);
+}
+
 inline float format_nominal_bpw(Format f) { return format_bpw(f); }
 inline float format_wire_bpw(Format f)     { return format_bpw(f); }
+
+// The BASE family's uniform quantization bit width — the number of levels the
+// base codec uses. A K/GRP tier refines the base payload with a refinement
+// region that is NOT a uniform-bit quantizer, so the STE levels stay at the
+// base width while the tier's WIRE budget stays at base + 0.25 / + 0.50.
+//
+// This is the SINGLE ladder truth for "how many bits does this format's base
+// quantizer use". It replaces the hand-maintained duplicate that
+// src/codec/ste_quantizer.cpp used to carry (which had drifted and silently
+// defaulted unknown ids to 8 bits).
+//
+// Returns 0 for a retired / unknown id — callers must fail loud, never
+// substitute a default bit width.
+inline int format_base_bits(Format f) {
+    const int v = (int)f;
+    static const int kBase[10]   = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32};
+    static const int kFamily[9]  = {1, 2, 3, 4, 6, 8, 12, 16, 24};
+    if (v >= 0 && v <= 9) return kBase[v];              // base Q_1 .. Q_32
+    if (v >= 11 && v <= 36) return kFamily[(v - 11) / 3];   // plain M/H tiers
+    if (v >= 37 && v <= 45) return kFamily[v - 37];     // GRP base
+    if (v >= 47 && v <= 72) return kFamily[(v - 47) / 3];   // GRP M/H tiers
+    if (v >= 91 && v <= 104) {                          // MX mixes (quarantined)
+        static const int kMx[14] = {3, 4, 6, 8, 12, 16, 24,
+                                    3, 4, 6, 8, 12, 16, 24};
+        return kMx[v - 91];
+    }
+    return 0;                                            // retired / unknown
+}
 
 // Class predicates. All gated on format_is_valid (retired ids are not
 // selectable, enumerable, or writable).

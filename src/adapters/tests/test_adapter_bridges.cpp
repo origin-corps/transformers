@@ -134,14 +134,14 @@ static void test_qg_mx_budget_at_scale() {
     }
     check(budget_ok, "every QG_MX block fits its claimed byte budget");
 
-    const double expected = 3.78125 * (double)N / 8.0;
+    const double expected = 3.50 * (double)N / 8.0;
     const double actual = (double)total_bytes;
     char message[256];
     std::snprintf(message, sizeof(message),
                   "QG_MX file bytes %.0f vs claimed %.0f (%.2f%% off)",
                   actual, expected, 100.0 * (actual - expected) / expected);
     check(std::fabs(actual - expected) / expected < 0.01, message);
-    std::fprintf(stdout, "QG_MX_3.5 @ 1M weights: %zu bytes (claim 3.78125 BPW -> %.0f)\n",
+    std::fprintf(stdout, "QG_MX_3.5 @ 1M weights: %zu bytes (claim 3.50 BPW -> %.0f)\n",
                  total_bytes, expected);
 }
 
@@ -277,7 +277,8 @@ static void write_u64_le(std::ofstream& f, uint64_t v) {
 static void test_block_fp8_loader() {
     std::fprintf(stdout, "\n=== L059 Block-FP8 Loader Tests ===\n");
     const std::string path = "test_block_fp8.safetensors";
-    // weight "w": 4x F8_E4M3 bytes [0x38, 0x38, 0xBC, 0x00] = [1, 1, -1, 0]
+    // weight "w": 4x F8_E4M3 bytes [0x38, 0x38, 0xB8, 0x00] = [1, 1, -1, 0]
+    // (0xB8, not 0xBC: E4M3 bias-7 makes 0xBC = -1.5; 0xB8 is the -1.0 code)
     // scale "w_scale": 2x F32 [0.5, 2.0], block = 2
     // expected: [0.5, 0.5, -2.0, 0.0]
     const std::string header =
@@ -287,7 +288,7 @@ static void test_block_fp8_loader() {
         std::ofstream f(path, std::ios::binary);
         write_u64_le(f, (uint64_t)header.size());
         f.write(header.data(), (std::streamsize)header.size());
-        const uint8_t wbytes[4] = {0x38, 0x38, 0xBC, 0x00};
+        const uint8_t wbytes[4] = {0x38, 0x38, 0xB8, 0x00};
         f.write(reinterpret_cast<const char*>(wbytes), 4);
         const float scales[2] = {0.5f, 2.0f};
         f.write(reinterpret_cast<const char*>(scales), 8);
@@ -309,7 +310,7 @@ static void test_block_fp8_loader() {
     for (const auto& t : plain) {
         if (t.name == "w" && t.data.size() == 4) {
             check(std::fabs(t.data[0] - 1.0f) < 1e-6f, "plain F8_E4M3 0x38 = 1.0 (decoder fix)");
-            check(std::fabs(t.data[2] + 1.0f) < 1e-6f, "plain F8_E4M3 0xBC = -1.0 (decoder fix)");
+            check(std::fabs(t.data[2] + 1.0f) < 1e-6f, "plain F8_E4M3 0xB8 = -1.0 (decoder fix)");
         }
     }
     // Honest failures.

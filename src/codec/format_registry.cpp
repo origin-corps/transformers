@@ -94,10 +94,11 @@ static std::vector<MixDescriptor> build_four_mixes() {
     // the 3.5 anchor, etc.); each maps via the existing regformat_to_format()
     // to its grouped wire Format (QG1->QG1, QG3->QG3, QG8->QG8, Q32->Q32), so
     // allocate_mix_blocks encodes every block with the grouped codec.
-    // effective_bpw is the WIRE BPW from types.h format_bpw (QG_MX_3.5 =
-    // 3.78125 at canonical n=256: per-32 dom scales + per-tier non-dom
-    // scales), never the nominal label — the allocator's hard byte budget
+    // effective_bpw is the WIRE BPW from types.h format_bpw, never the
+    // nominal label — the allocator's hard byte budget
     // ceil(effective_bpw * n / 8) is therefore the true on-disk cap.
+    // (Q_G_MX_3_5 rewired 3.78125 -> 3.50 with the ladder, D-22/D-13; the
+    // stale 3.78125 figure in this comment was a doc-drift bug.)
     // Tier ratios mirror the plain control shares (70/20/8/2 for the 3.5
     // anchor, etc.) as the design-point prior.
     v.push_back({"Q_G_MX_3_5",      RegFormat::Q_G_MX_3_5,      4, RegFormat::Q_G_1,      0.70f, RegFormat::Q_G_3,      0.20f, RegFormat::Q_G_8,      0.08f, RegFormat::Q_32,     0.02f, 3.50f,  true});
@@ -107,6 +108,10 @@ static std::vector<MixDescriptor> build_four_mixes() {
     v.push_back({"Q_G_MX_12_5",     RegFormat::Q_G_MX_12_5,     4, RegFormat::Q_G_6,      0.40f, RegFormat::Q_G_12,     0.35f, RegFormat::Q_G_24,     0.20f, RegFormat::Q_32,     0.05f, 12.50f, true});
     v.push_back({"Q_G_MX_16_5",     RegFormat::Q_G_MX_16_5,     4, RegFormat::Q_G_8,      0.35f, RegFormat::Q_G_16,     0.40f, RegFormat::Q_G_24,     0.20f, RegFormat::Q_32,     0.05f, 16.50f, true});
     v.push_back({"Q_G_MX_24_5",     RegFormat::Q_G_MX_24_5,     4, RegFormat::Q_G_12,     0.25f, RegFormat::Q_G_16,     0.30f, RegFormat::Q_G_24,     0.35f, RegFormat::Q_32,     0.10f, 24.50f, true});
+    // D-13: EVERY row in this table is one of the 14 MX mixes, so the whole
+    // table is quarantined. Marked here (not per row) so a new mix cannot be
+    // added without inheriting the quarantine.
+    for (auto& m : v) m.quarantined = true;
     return v;
 }
 
@@ -122,6 +127,18 @@ const std::vector<MixDescriptor>& FormatRegistry::get_all_twi_mixes() {
 
 const std::vector<MixDescriptor>& FormatRegistry::get_all_four_mixes() {
     static const std::vector<MixDescriptor> s = build_four_mixes();
+    return s;
+}
+
+const std::vector<MixDescriptor>& FormatRegistry::get_all_mixes() {
+    // All MX mixes: concatenation of the twi + four tables (twi is currently
+    // empty; kept separate so new rows land in exactly one table).
+    static const std::vector<MixDescriptor> s = [] {
+        std::vector<MixDescriptor> v = get_all_twi_mixes();
+        const auto& four = get_all_four_mixes();
+        v.insert(v.end(), four.begin(), four.end());
+        return v;
+    }();
     return s;
 }
 

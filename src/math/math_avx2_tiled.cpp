@@ -27,261 +27,106 @@ static inline float* wr(Tensor& t) { return t.data<float>(); }
 using detail::exp_ps;
 
 // ---------------------------------------------------------------------------
-// Scalar inner kernels for edge tiles
+// AVX2 inner kernel over PACKED panels.
 // ---------------------------------------------------------------------------
-static void micro_scalar_ab(const float* A, const float* B, float* C,
-                            int64_t M, int64_t N, int64_t K,
-                            int64_t lda, int64_t ldb, int64_t ldc) {
-    for (int64_t i = 0; i < M; i++) {
-        for (int64_t j = 0; j < N; j++) {
-            float sum = 0.0f;
-            for (int64_t k = 0; k < K; k++) {
-                sum += A[i * lda + k] * B[k * ldb + j];
-            }
-            C[i * ldc + j] += sum;
-        }
-    }
-}
-
-static void micro_scalar_atb(const float* A, const float* B, float* C,
+// DEFECT FIX (2026-11-18, D-6): this entire tiled-GEMM subsystem had never
+// been compiled before the AVX2 enablement fix (BASELINE.md §7) — it lived
+// behind #if defined(QUANT_AVX2) while no build ever defined that macro.
+// Three live bugs surfaced the moment it compiled:
+//   1. acc[6][2] indexed by ii < M with M up to TILE_M=64 — stack overflow
+//      (SIGSEGV at runtime; reproduced with a 128x128x128 call).
+//   2. micro_6x16_abt / micro_6x16_atbt mixed 8 consecutive k-values of A
+//      into one accumulator lane set — algebraically wrong for TransB.
+//   3. gemm_tiled_act applied the activation over M*ldc elements, i.e. over
+//      row-stride padding, reading/writing past each row's N columns.
+// The fix restructures on the proven ggml/llama.cpp pattern (see
+// .ref/llama.cpp/ggml/src/ggml-cpu/): transpose is handled ONCE at panel
+// pack time, the micro-kernel always runs on canonical packed panels, and
+// the register tile is bounded by the actual tile extents.
+static void micro_packed_4x8(const float* A, const float* B, float* C,
                              int64_t M, int64_t N, int64_t K,
                              int64_t lda, int64_t ldb, int64_t ldc) {
-    for (int64_t i = 0; i < M; i++) {
-        for (int64_t j = 0; j < N; j++) {
-            float sum = 0.0f;
+    constexpr int64_t MR = 4;
+    constexpr int64_t NR = 8;
+
+    for (int64_t i0 = 0; i0 < M; i0 += MR) {
+        const int64_t mrows = (i0 + MR <= M) ? MR : (M - i0);
+        for (int64_t j0 = 0; j0 < N; j0 += NR) {
+            const int64_t ncols = (j0 + NR <= N) ? NR : (N - j0);
+
+            __m256 acc[MR];
+            for (int64_t r = 0; r < MR; r++) acc[r] = _mm256_setzero_ps();
+
             for (int64_t k = 0; k < K; k++) {
-                sum += A[k * lda + i] * B[k * ldb + j];
+                const float* b_row = B + k * ldb + j0;
+                __m256 bv;
+                if (ncols == NR) {
+                    bv = _mm256_loadu_ps(b_row);
+                } else {
+                    alignas(32) float btail[NR] = {0,0,0,0,0,0,0,0};
+                    for (int64_t t = 0; t < ncols; t++) btail[t] = b_row[t];
+                    bv = _mm256_load_ps(btail);
+                }
+                for (int64_t r = 0; r < mrows; r++) {
+                    const __m256 av = _mm256_set1_ps(A[(i0 + r) * lda + k]);
+                    acc[r] = _mm256_fmadd_ps(av, bv, acc[r]);
+                }
             }
-            C[i * ldc + j] += sum;
-        }
-    }
-}
 
-static void micro_scalar_abt(const float* A, const float* B, float* C,
-                             int64_t M, int64_t N, int64_t K,
-                             int64_t lda, int64_t ldb, int64_t ldc) {
-    for (int64_t i = 0; i < M; i++) {
-        for (int64_t j = 0; j < N; j++) {
-            float sum = 0.0f;
-            for (int64_t k = 0; k < K; k++) {
-                sum += A[i * lda + k] * B[j * ldb + k];
-            }
-            C[i * ldc + j] += sum;
-        }
-    }
-}
-
-static void micro_scalar_atbt(const float* A, const float* B, float* C,
-                              int64_t M, int64_t N, int64_t K,
-                              int64_t lda, int64_t ldb, int64_t ldc) {
-    for (int64_t i = 0; i < M; i++) {
-        for (int64_t j = 0; j < N; j++) {
-            float sum = 0.0f;
-            for (int64_t k = 0; k < K; k++) {
-                sum += A[k * lda + i] * B[j * ldb + k];
-            }
-            C[i * ldc + j] += sum;
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// AVX2 inner kernel: 6×16 micro-tile (2 × __m256 per column pair)
-// ---------------------------------------------------------------------------
-// Software prefetch: pull next iteration's B-row and A-column into L1 cache
-// while the CPU executes the current FMA. On Haswell-Skylake, this hides
-// ~5-10 cycle DRAM-to-L1 latency by overlapping with the 3-cycle FMA.
-static void micro_6x16_ab(const float* A, const float* B, float* C,
-                           int64_t M, int64_t N, int64_t K,
-                           int64_t lda, int64_t ldb, int64_t ldc) {
-    __m256 acc[6][2];
-    for (int64_t ii = 0; ii < 6; ii++) {
-        acc[ii][0] = _mm256_setzero_ps();
-        acc[ii][1] = _mm256_setzero_ps();
-    }
-
-    for (int64_t k = 0; k < K; k++) {
-        __m256 b0 = _mm256_loadu_ps(B + k * ldb);
-        __m256 b1 = _mm256_loadu_ps(B + k * ldb + 8);
-
-        // Prefetch next B-row (64 bytes ahead = 2 cache lines)
-        if (k + 1 < K) {
-            _mm_prefetch((const char*)(B + (k + 1) * ldb), _MM_HINT_T0);
-            _mm_prefetch((const char*)(B + (k + 1) * ldb + 8), _MM_HINT_T0);
-        }
-
-        for (int64_t ii = 0; ii < M; ii++) {
-            // Prefetch next A column for the same row
-            if (k + 1 < K)
-                _mm_prefetch((const char*)(A + ii * lda + k + 1), _MM_HINT_T0);
-            __m256 a_bc = _mm256_set1_ps(A[ii * lda + k]);
-            acc[ii][0] = _mm256_fmadd_ps(a_bc, b0, acc[ii][0]);
-            acc[ii][1] = _mm256_fmadd_ps(a_bc, b1, acc[ii][1]);
-        }
-    }
-
-    // Store results using aligned stores where C is aligned, otherwise unaligned
-    for (int64_t ii = 0; ii < M; ii++) {
-        __m256 c0 = _mm256_loadu_ps(C + ii * ldc);
-        __m256 c1 = _mm256_loadu_ps(C + ii * ldc + 8);
-        _mm256_storeu_ps(C + ii * ldc,     _mm256_add_ps(c0, acc[ii][0]));
-        _mm256_storeu_ps(C + ii * ldc + 8, _mm256_add_ps(c1, acc[ii][1]));
-    }
-}
-
-static void micro_6x16_atb(const float* A, const float* B, float* C,
-                            int64_t M, int64_t N, int64_t K,
-                            int64_t lda, int64_t ldb, int64_t ldc) {
-    __m256 acc[6][2];
-    for (int64_t ii = 0; ii < 6; ii++) {
-        acc[ii][0] = _mm256_setzero_ps();
-        acc[ii][1] = _mm256_setzero_ps();
-    }
-
-    for (int64_t k = 0; k < K; k++) {
-        __m256 b0 = _mm256_loadu_ps(B + k * ldb);
-        __m256 b1 = _mm256_loadu_ps(B + k * ldb + 8);
-
-        for (int64_t ii = 0; ii < M; ii++) {
-            __m256 a_bc = _mm256_set1_ps(A[k * lda + ii]);
-            acc[ii][0] = _mm256_fmadd_ps(a_bc, b0, acc[ii][0]);
-            acc[ii][1] = _mm256_fmadd_ps(a_bc, b1, acc[ii][1]);
-        }
-    }
-
-    for (int64_t ii = 0; ii < M; ii++) {
-        __m256 c0 = _mm256_loadu_ps(C + ii * ldc);
-        __m256 c1 = _mm256_loadu_ps(C + ii * ldc + 8);
-        _mm256_storeu_ps(C + ii * ldc,     _mm256_add_ps(c0, acc[ii][0]));
-        _mm256_storeu_ps(C + ii * ldc + 8, _mm256_add_ps(c1, acc[ii][1]));
-    }
-}
-
-static void micro_6x16_abt(const float* A, const float* B, float* C,
-                            int64_t M, int64_t N, int64_t K,
-                            int64_t lda, int64_t ldb, int64_t ldc) {
-    __m256 acc[6][2];
-    for (int64_t ii = 0; ii < 6; ii++) {
-        acc[ii][0] = _mm256_setzero_ps();
-        acc[ii][1] = _mm256_setzero_ps();
-    }
-
-    for (int64_t k = 0; k < K; k++) {
-        for (int64_t jj = 0; jj < 2; jj++) {
-            __m256 b_bc = _mm256_set1_ps(B[jj * 8 + k * ldb]);
-            for (int64_t ii = 0; ii < M; ii++) {
-                __m256 a_v = _mm256_loadu_ps(A + ii * lda + k);
-                if (jj == 0)
-                    acc[ii][0] = _mm256_fmadd_ps(a_v, b_bc, acc[ii][0]);
-                else
-                    acc[ii][1] = _mm256_fmadd_ps(a_v, b_bc, acc[ii][1]);
+            for (int64_t r = 0; r < mrows; r++) {
+                float* crow = C + (i0 + r) * ldc + j0;
+                if (ncols == NR) {
+                    const __m256 prev = _mm256_loadu_ps(crow);
+                    _mm256_storeu_ps(crow, _mm256_add_ps(prev, acc[r]));
+                } else {
+                    alignas(32) float cout[NR];
+                    _mm256_store_ps(cout, acc[r]);
+                    for (int64_t t = 0; t < ncols; t++) crow[t] += cout[t];
+                }
             }
         }
     }
-
-    for (int64_t ii = 0; ii < M; ii++) {
-        __m256 c0 = _mm256_loadu_ps(C + ii * ldc);
-        __m256 c1 = _mm256_loadu_ps(C + ii * ldc + 8);
-        _mm256_storeu_ps(C + ii * ldc,     _mm256_add_ps(c0, acc[ii][0]));
-        _mm256_storeu_ps(C + ii * ldc + 8, _mm256_add_ps(c1, acc[ii][1]));
-    }
-}
-
-static void micro_6x16_atbt(const float* A, const float* B, float* C,
-                             int64_t M, int64_t N, int64_t K,
-                             int64_t lda, int64_t ldb, int64_t ldc) {
-    __m256 acc[6][2];
-    for (int64_t ii = 0; ii < 6; ii++) {
-        acc[ii][0] = _mm256_setzero_ps();
-        acc[ii][1] = _mm256_setzero_ps();
-    }
-
-    for (int64_t k = 0; k < K; k++) {
-        for (int64_t jj = 0; jj < 2; jj++) {
-            __m256 b_bc = _mm256_set1_ps(B[jj * 8 + k * ldb]);
-            for (int64_t ii = 0; ii < M; ii++) {
-                __m256 a_v = _mm256_set1_ps(A[k * lda + ii]);
-                if (jj == 0)
-                    acc[ii][0] = _mm256_fmadd_ps(a_v, b_bc, acc[ii][0]);
-                else
-                    acc[ii][1] = _mm256_fmadd_ps(a_v, b_bc, acc[ii][1]);
-            }
-        }
-    }
-
-    for (int64_t ii = 0; ii < M; ii++) {
-        __m256 c0 = _mm256_loadu_ps(C + ii * ldc);
-        __m256 c1 = _mm256_loadu_ps(C + ii * ldc + 8);
-        _mm256_storeu_ps(C + ii * ldc,     _mm256_add_ps(c0, acc[ii][0]));
-        _mm256_storeu_ps(C + ii * ldc + 8, _mm256_add_ps(c1, acc[ii][1]));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Micro-kernel dispatch by transpose variant
-// ---------------------------------------------------------------------------
-typedef void (*MicroFn)(const float*, const float*, float*,
-                        int64_t, int64_t, int64_t,
-                        int64_t, int64_t, int64_t);
-
-static MicroFn select_micro_ab(Transpose trans) {
-    switch (trans) {
-        case Transpose::None:   return micro_6x16_ab;
-        case Transpose::TransA: return micro_6x16_atb;
-        case Transpose::TransB: return micro_6x16_abt;
-        case Transpose::TransAB:return micro_6x16_atbt;
-    }
-    return micro_6x16_ab;
-}
-
-static MicroFn select_micro_scalar(Transpose trans) {
-    switch (trans) {
-        case Transpose::None:   return micro_scalar_ab;
-        case Transpose::TransA: return micro_scalar_atb;
-        case Transpose::TransB: return micro_scalar_abt;
-        case Transpose::TransAB:return micro_scalar_atbt;
-    }
-    return micro_scalar_ab;
 }
 
 // ---------------------------------------------------------------------------
 // Panel packing: copy a rectangular panel from A/B into contiguous buffer
 // with optional transpose, enabling stride-1 loads in the micro-kernel.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Panel packing (transpose handled ONCE here, never in the micro-kernel).
+// Both panels are emitted in canonical row-major packed form:
+//   packed_A: [rows=m_tile][cols=k_tile]
+//   packed_B: [rows=k_tile][cols=n_tile]
+// so micro_packed_4x8 can always assume ld == cols with no transpose logic.
+// ---------------------------------------------------------------------------
 static void pack_panel_a(const float* A, int64_t lda,
-                         float* panel, int64_t rows, int64_t cols,
-                         Transpose trans) {
-    if (trans == Transpose::None || trans == Transpose::TransB) {
-        for (int64_t i = 0; i < rows; i++)
-            for (int64_t k = 0; k < cols; k++)
-                panel[i * cols + k] = A[i * lda + k];
+                         float* panel, int64_t m_tile, int64_t k_tile,
+                         bool trans_a) {
+    if (!trans_a) {
+        for (int64_t i = 0; i < m_tile; i++)
+            for (int64_t k = 0; k < k_tile; k++)
+                panel[i * k_tile + k] = A[i * lda + k];
     } else {
-        for (int64_t i = 0; i < rows; i++)
-            for (int64_t k = 0; k < cols; k++)
-                panel[i * cols + k] = A[k * lda + i];
+        for (int64_t i = 0; i < m_tile; i++)
+            for (int64_t k = 0; k < k_tile; k++)
+                panel[i * k_tile + k] = A[k * lda + i];
     }
 }
 
 static void pack_panel_b(const float* B, int64_t ldb,
-                         float* panel, int64_t rows, int64_t cols,
-                         Transpose trans) {
-    if (trans == Transpose::None || trans == Transpose::TransA) {
-        for (int64_t k = 0; k < rows; k++)
-            for (int64_t j = 0; j < cols; j++)
-                panel[k * cols + j] = B[k * ldb + j];
+                         float* panel, int64_t k_tile, int64_t n_tile,
+                         bool trans_b) {
+    if (!trans_b) {
+        for (int64_t k = 0; k < k_tile; k++)
+            for (int64_t j = 0; j < n_tile; j++)
+                panel[k * n_tile + j] = B[k * ldb + j];
     } else {
-        for (int64_t k = 0; k < rows; k++)
-            for (int64_t j = 0; j < cols; j++)
-                panel[k * cols + j] = B[j * ldb + k];
+        for (int64_t k = 0; k < k_tile; k++)
+            for (int64_t j = 0; j < n_tile; j++)
+                panel[k * n_tile + j] = B[j * ldb + k];
     }
 }
 
-// ---------------------------------------------------------------------------
-// Core tiled GEMM: C = alpha * op(A) * op(B) + beta * C
-//
-// Uses 64×64 tiles in M×N, 64 in K. Inner kernel is 6×16 with AVX2 FMA.
-// Panels are packed into L1-sized buffers for contiguous access.
-// ---------------------------------------------------------------------------
 void gemm_tiled(float alpha,
                 const float* A, int64_t lda,
                 const float* B, int64_t ldb,
@@ -311,8 +156,6 @@ void gemm_tiled(float alpha,
     bool trans_a = (trans == Transpose::TransA || trans == Transpose::TransAB);
     bool trans_b = (trans == Transpose::TransB || trans == Transpose::TransAB);
 
-    MicroFn micro = select_micro_ab(trans);
-
     // 64-byte cache-line aligned panels for optimal SIMD load/store throughput.
     // Misaligned accesses can cost 1-2 extra cycles per _mm256_loadu_ps on some microarchitectures.
     alignas(64) float panel_A[TILE_M * TILE_K];
@@ -333,29 +176,48 @@ void gemm_tiled(float alpha,
                 const float* A_panel = A_use + i0 * lda_use + k0;
                 const float* B_panel = B_use + k0 * ldb_use + j0;
 
-                int64_t panel_a_rows = trans_a ? k_tile : m_tile;
-                int64_t panel_a_cols = trans_a ? m_tile : k_tile;
-                int64_t panel_b_rows = trans_b ? n_tile : k_tile;
-                int64_t panel_b_cols = trans_b ? k_tile : n_tile;
+                // CANONICAL panel shapes (D-6): the micro-kernel is not
+                // transpose-aware — the transpose is applied ONCE here, at pack
+                // time, so panel_A is always the M×K tile and panel_B always the
+                // K×N tile. (The pre-D-6 code swapped these dims for TransA /
+                // TransB because the old 6×16 kernels indexed A transposed;
+                // carrying that swap over to the canonical kernel would read
+                // panel_A as K×M and silently compute the wrong product.)
+                const int64_t panel_a_rows = m_tile;
+                const int64_t panel_a_cols = k_tile;
+                const int64_t panel_b_rows = k_tile;
+                const int64_t panel_b_cols = n_tile;
 
                 pack_panel_a(A_panel, lda_use, panel_A,
-                             panel_a_rows, panel_a_cols,
-                             (trans_a) ? Transpose::TransA : Transpose::None);
+                             panel_a_rows, panel_a_cols, trans_a);
+                // BLAS contract: C = alpha*op(A)*op(B) + beta*C. Fold alpha into
+                // the packed A panel here, so the beta-scaled C term is NOT
+                // multiplied by alpha a second time (the pre-D-6 code applied a
+                // final C *= alpha, which produced alpha*S + alpha*beta*C0).
+                if (alpha != 1.0f) {
+                    const int64_t n_panel = panel_a_rows * panel_a_cols;
+                    for (int64_t t = 0; t < n_panel; ++t) panel_A[t] *= alpha;
+                }
                 pack_panel_b(B_panel, ldb_use, panel_B,
-                             panel_b_rows, panel_b_cols,
-                             (trans_b) ? Transpose::TransB : Transpose::None);
+                             panel_b_rows, panel_b_cols, trans_b);
 
-                if (m_tile >= 6 && n_tile >= 16) {
-                    micro(panel_A, panel_B, C_use + i0 * ldc_use + j0,
-                          m_tile, n_tile, k_tile,
-                          trans_a ? m_tile : k_tile,
-                          trans_b ? k_tile : n_tile,
-                          ldc_use);
+                if (m_tile >= 4 && n_tile >= 8) {
+                    micro_packed_4x8(panel_A, panel_B, C_use + i0 * ldc_use + j0,
+                                      m_tile, n_tile, k_tile,
+                                      panel_a_cols, panel_b_cols, ldc_use);
                 } else {
-                    MicroFn micro_s = select_micro_scalar(trans);
-                    micro_s(A_panel, B_panel, C_use + i0 * ldc_use + j0,
-                            m_tile, n_tile, k_tile,
-                            lda_use, ldb_use, ldc_use);
+                    // Edge tile: a plain scalar loop over the SAME canonical
+                    // panels, so both paths compute the identical product.
+                    float* Ctile = C_use + i0 * ldc_use + j0;
+                    for (int64_t r = 0; r < m_tile; ++r) {
+                        for (int64_t j = 0; j < n_tile; ++j) {
+                            float sum = 0.0f;
+                            for (int64_t k = 0; k < k_tile; ++k)
+                                sum += panel_A[r * panel_a_cols + k] *
+                                       panel_B[k * panel_b_cols + j];
+                            Ctile[r * ldc_use + j] += sum;
+                        }
+                    }
                 }
 
                 if (k0 + TILE_K < K) {
@@ -366,12 +228,6 @@ void gemm_tiled(float alpha,
                 }
             }
         }
-    }
-
-    if (alpha != 1.0f) {
-        for (int64_t i = 0; i < M; i++)
-            for (int64_t j = 0; j < N; j++)
-                C_use[i * ldc_use + j] *= alpha;
     }
 }
 
@@ -464,6 +320,10 @@ static void apply_activation(float* C, int64_t count, Activation act) {
         case Activation::ReLU: apply_relu(C, count); break;
         case Activation::GELU: apply_gelu(C, count); break;
         case Activation::SiLU: apply_silu(C, count); break;
+        // Gated variants (SwiGLU/GeGLU) are composed by the caller as two GEMMs
+        // plus an elementwise gate*up product - they cannot be applied to a
+        // single C buffer, so they are explicit no-ops here.
+        case Activation::SwiGLU: case Activation::GeGLU: break;
     }
 }
 
@@ -479,8 +339,13 @@ void gemm_tiled_act(float alpha,
                     Activation act,
                     Transpose trans) {
     gemm_tiled(alpha, A, lda, B, ldb, beta, C, ldc, M, N, K, trans);
-    if (act != Activation::None)
-        apply_activation(C, M * ldc, act);
+    if (act != Activation::None) {
+        // D-6 bug #3: the activation must run over each row's N VALID columns,
+        // not over M*ldc elements. ldc is the row stride, so M*ldc walks into
+        // the row padding (and past the buffer when ldc > N).
+        for (int64_t i = 0; i < M; ++i)
+            apply_activation(C + i * ldc, N, act);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -496,8 +361,11 @@ void gemm_tiled_bias_act(float alpha,
                          Activation act,
                          Transpose trans) {
     gemm_tiled_bias(alpha, A, lda, B, ldb, beta, C, ldc, M, N, K, bias, trans);
-    if (act != Activation::None)
-        apply_activation(C, M * ldc, act);
+    if (act != Activation::None) {
+        // D-6 bug #3 (same as gemm_tiled_act): per row, N valid columns only.
+        for (int64_t i = 0; i < M; ++i)
+            apply_activation(C + i * ldc, N, act);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -617,14 +485,12 @@ void gemm_tiled(float alpha,
                 }
                 sum += a_val * b_val;
             }
-            C[i * ldc + j] += sum;
+            // BLAS contract: C = alpha*op(A)*op(B) + beta*C. Fold alpha into the
+            // product here so the beta-scaled C term keeps its own scale (the
+            // pre-D-6 code applied a final C *= alpha, which produced
+            // alpha*S + alpha*beta*C0 instead of alpha*S + beta*C0).
+            C[i * ldc + j] += alpha * sum;
         }
-    }
-
-    if (alpha != 1.0f) {
-        for (int64_t i = 0; i < M; i++)
-            for (int64_t j = 0; j < N; j++)
-                C[i * ldc + j] *= alpha;
     }
 }
 

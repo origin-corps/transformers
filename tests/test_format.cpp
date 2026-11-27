@@ -19,6 +19,36 @@ void test_format_enum_properties() {
     assert(quant::FORMAT_COUNT == 69);
     assert(quant::FORMAT_ID_SLOTS == 105);
 
+    // L2d: the 36 retired ids are addressable but NEVER valid. Pinning the
+    // exact retired set (not just the total) makes this a real invariant:
+    // 105 slots - 36 named-and-invalid ids = exactly 69 live ids, so no
+    // other id can have silently gone invalid or been resurrected.
+    {
+        const int retired[] = {
+            // plain K_L (the base id IS the L tier)
+            10, 13, 16, 19, 22, 25, 28, 31, 34,
+            // GRP K_L
+            46, 49, 52, 55, 58, 61, 64, 67, 70,
+            // half-BPW families, superseded by the M/H tiers
+            73, 74, 75, 76, 77, 78, 79, 80, 81,
+            82, 83, 84, 85, 86, 87, 88, 89, 90};
+        int invalid = 0;
+        for (int i = 0; i < quant::FORMAT_ID_SLOTS; i++) {
+            if (!quant::format_is_valid(static_cast<quant::Format>(i))) ++invalid;
+        }
+        assert(invalid == 36);
+        assert(invalid + quant::FORMAT_COUNT == quant::FORMAT_ID_SLOTS);
+        for (int id : retired) {
+            auto fmt = static_cast<quant::Format>(id);
+            assert(!quant::format_is_valid(fmt));
+            assert(quant::format_bpw(fmt) == 0.0f);
+        }
+        // format_is_half is dead: no id, live or retired, reports half.
+        for (int i = 0; i < quant::FORMAT_ID_SLOTS; i++) {
+            assert(!quant::format_is_half(static_cast<quant::Format>(i)));
+        }
+    }
+
     // Verify all base formats
     for (int i = 0; i <= 9; i++) {
         auto fmt = static_cast<quant::Format>(i);

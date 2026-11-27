@@ -30,6 +30,17 @@ set_tests_properties(test_tensor     PROPERTIES LABELS "core")
 add_quant_test_full(test_math       test_math.cpp       quant_math                              ${_default_timeout})
 set_tests_properties(test_math       PROPERTIES LABELS "core")
 
+# D-6: numerical proof for the AVX2 tiled-GEMM rewrite (panel packing +
+# transpose variants + activation bounds). The subsystem was dead code until
+# the AVX2 enablement fix, so it had no test at all.
+add_quant_test_full(test_math_tiled test_math_tiled.cpp quant_math                  ${_default_timeout})
+set_tests_properties(test_math_tiled PROPERTIES LABELS "core")
+
+# D-13: the MX quarantine set is pinned exactly (kept, registry-marked, never
+# a dominance claim, never deleted).
+add_quant_test_full(test_mx_quarantine test_mx_quarantine.cpp quant_format          ${_default_timeout})
+set_tests_properties(test_mx_quarantine PROPERTIES LABELS "core")
+
 add_quant_test_full(test_format     test_format.cpp     quant_format                            ${_default_timeout})
 set_tests_properties(test_format     PROPERTIES LABELS "core")
 
@@ -165,6 +176,12 @@ set_tests_properties(test_format_registry_complete PROPERTIES LABELS "core")
 
 add_quant_test_full(grp_proof_test test_grp_quality_proof.cpp quant_format quant_core quant_model quant_trainer quant_tokenizer quant_kernel quant_math quant_inference      ${_long_timeout})
 set_tests_properties(grp_proof_test PROPERTIES LABELS "core")
+
+add_quant_test_full(test_tier_order test_tier_order.cpp quant_format quant_core quant_model quant_trainer quant_tokenizer quant_kernel quant_math quant_inference      ${_long_timeout})
+set_tests_properties(test_tier_order PROPERTIES LABELS "codec;core" TIMEOUT 600)
+
+add_quant_test_full(test_ternary_tail test_ternary_tail.cpp quant_format quant_core ${_default_timeout})
+set_tests_properties(test_ternary_tail PROPERTIES LABELS "codec;core")
 
 add_quant_test_full(test_fp32_gather_quality test_fp32_gather_quality.cpp quant_format quant_core      ${_long_timeout})
 set_tests_properties(test_fp32_gather_quality PROPERTIES LABELS "core")
