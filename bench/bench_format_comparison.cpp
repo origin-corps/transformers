@@ -578,10 +578,19 @@ int main(int argc, char** argv) {
     }
 
     // Every Q-series format through the production codec (skip unknown holes).
+    // D-13: the quarantined MX mixes are measured and reported, but in their
+    // OWN table — they must never appear in a dominance table, because their
+    // tier allocator sits -21..-37 dB below industrial references at equal BPW.
+    std::vector<BenchEntry> q_rows;
     for (int v = 0; v < quant::FORMAT_ID_SLOTS; ++v) {
         if (!quant::format_is_valid(static_cast<quant::Format>(v))) continue;
         Format fmt = static_cast<Format>(v);
         if (std::string(quant::format_name(fmt)) == "unknown") continue;
+        if (quant::format_is_quarantined(fmt)) {
+            q_rows.push_back(run_format(fmt, gauss, "QUARANTINED (D-13)"));
+            q_rows.push_back(run_format_tensors(fmt, rw.tensors, "QUARANTINED (D-13)"));
+            continue;
+        }
         g_rows.push_back(run_format(fmt, gauss, ""));
         r_rows.push_back(run_format_tensors(fmt, rw.tensors, ""));
     }
@@ -597,6 +606,12 @@ int main(int argc, char** argv) {
 
     print_table(g_rows, "GAUSSIAN WEIGHTS (sigma=0.1, 65536 floats)");
     print_table(r_rows, "REAL TRAINED MODEL WEIGHTS (" + std::to_string(rw.total) + " floats)");
+    if (!q_rows.empty()) {
+        sort_rows(q_rows);
+        print_table(q_rows,
+                    "QUARANTINED (D-13) - measured, NOT a dominance claim: the MX "
+                    "tier allocator is -21..-37 dB below industrial refs at equal BPW");
+    }
 
     // ASCII PSNR chart (gaussian rows, top 20 by PSNR).
     std::cout << "\n== PSNR bar chart (gaussian) ==" << std::endl;
