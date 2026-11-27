@@ -83,6 +83,10 @@ struct MixDescriptor {
     // measured reconstruction benefit per byte, under a HARD budget equal to
     // the claimed effective_bpw. Non-adaptive mixes keep the registry ratios.
     bool adaptive = false;
+    // D-13: the 14 MX mixes are quarantined — kept and measurable, but never
+    // a dominance/quality claim (their tier allocator is below industrial
+    // parity by -21..-37 dB). Set once, in the registry builder.
+    bool quarantined = false;
 };
 
 struct QuantResult {
@@ -121,6 +125,9 @@ public:
     static const std::vector<FormatDescriptor>& get_all_singles();
     static const std::vector<MixDescriptor>& get_all_twi_mixes();
     static const std::vector<MixDescriptor>& get_all_four_mixes();
+    // All MX mixes (the 14 D-13 quarantined rows), single source for the
+    // quarantine check. Concatenation of the twi + four tables.
+    static const std::vector<MixDescriptor>& get_all_mixes();
 
     static FormatDescriptor get_single_format(float target_bpw);
     static MixDescriptor get_twi_mix(float target_bpw);

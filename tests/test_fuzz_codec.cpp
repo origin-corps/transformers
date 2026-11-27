@@ -137,7 +137,13 @@ const CapRow kCaps[] = {
     // GRP variants
     { quant::Format::Q_G_1,          3.00, false },
     { quant::Format::Q_G_2,          1.60, false },  // per-16 affine (4b sc+min)
-    { quant::Format::Q_G_3,          0.80, false },
+    // D-22a: at B.00 a GRP base cannot carry per-group state, so Q_G_3 is a
+    // byte-identical ALIAS of Q_3 and inherits its cap (worst measured NMSE
+    // 0.9522 on the deterministic outlier corpus). The old 0.80 belonged to
+    // the pre-D-22a grouped encoder, which was a different (and non-conforming
+    // 3.4375 BPW) codec. Same for the two GRP_3 K tiers below: refinement can
+    // only lower NMSE, never raise it.
+    { quant::Format::Q_G_3,          1.00, false },
     { quant::Format::Q_G_4,          0.60, false },
     { quant::Format::Q_G_6,          0.25, false },  // Q6_K scheme, per-16 int8 scales
     { quant::Format::Q_G_8,          0.10, false },
@@ -180,9 +186,9 @@ const CapRow kCaps[] = {
     { quant::Format::Q_G_2_K_L,      1.60, false },
     { quant::Format::Q_G_2_K_M,      1.60, false },
     { quant::Format::Q_G_2_K_H,      1.60, false },
-    { quant::Format::Q_G_3_K_L,      0.80, false },
-    { quant::Format::Q_G_3_K_M,      0.80, false },
-    { quant::Format::Q_G_3_K_H,      0.80, false },
+    { quant::Format::Q_G_3_K_L,      1.00, false },  // D-22a alias of Q_3; see base row
+    { quant::Format::Q_G_3_K_M,      1.00, false },
+    { quant::Format::Q_G_3_K_H,      1.00, false },
     { quant::Format::Q_G_4_K_L,      0.60, false },
     { quant::Format::Q_G_4_K_M,      0.60, false },
     { quant::Format::Q_G_4_K_H,      0.60, false },

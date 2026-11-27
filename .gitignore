@@ -128,3 +128,7 @@ install_test/
 # Local CI-repro scratch logs (ctest/build output captures)
 build-*-*.txt
 build-*.log
+
+# Adapter-conformance test outputs written by src/adapters/tests/test_adapter_bridges.cpp
+test_adapter.quant
+test_adapter_raw.fp32

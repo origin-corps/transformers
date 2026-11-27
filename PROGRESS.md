@@ -172,6 +172,21 @@ TF-side review findings (R1-R3) fixed to 100%.
   step6 **PASSED** · arxiv **67/67**. Sonar/Zenix effort-slider decisions parked
   (DECISIONS.md D-24…D-26). **No implementation code touched.**
 
+- **2026-11-14 — L2 codec track COMPLETE (L2 + L2b + L2c + L2d).** All 69 live formats are
+  wire-exact; GRP bases `Q_G_2..Q_G_24` are byte-identical aliases of plain `Q_2..Q_24` (D-22a;
+  `Q_G_1` keeps its binary slot codec). K-tier wire is `[L payload][signed per-span DC
+  corrections]`, with H's q width resolved adaptively from the region size. Two real ordering
+  bugs found and fixed: the GRP correction quantum (span-32 probe `nz=0/8`, 0.000% gain →
+  `2^(B+3)` gives 0.689%) and the `n=48, b=1` H-span coverage bug (H was 17.785% worse; adaptive
+  width `[9,16]` now always funds M's span count). New tests: `test_tier_order.cpp` (433 lines;
+  strict `L<M<H`, `4/66` allowed b=24 float-floor ties, aggregate strict everywhere) and
+  `test_ternary_tail.cpp` (348 lines; exact `ceil(1.5n/8)` bytes for n=1..512, n=256 = 48 B with
+  232 trits + 24 slots, prefix-identical `Q_1` fallback below n=12, truncation-safe). L2d pinned in
+  `test_format.cpp` (exactly 36 invalid ids of 105, exact retired set, `format_is_half` false).
+  Gate: **`ctest --test-dir build-gate -j 4` → 78/78 passed, 0 failed, 97.00 s**; fuzz
+  **69/10052/693588/0**; audit **BPW violations: 0**. Full record:
+  `.plan/docs/operation-clean/L2-CLOSEOUT.md`, ruling D-32, contract LADDER.md §L2 tier wire.
+
 ## Next
 
 | # | Step | State |
@@ -183,13 +198,19 @@ TF-side review findings (R1-R3) fixed to 100%.
 | 4 | S3 kill +1 allowance | pending |
 | — | **L4** | **FIXED — verified 2026-11-10** (all four clamp sites now call `wire_format_valid()` / `legacy_format_id_remap()`; the old predicate survives only in comments). **Do NOT redo it.** |
 | — | L1 | **ALREADY DONE by another session** (types.h:146-166) — verify, don't redo |
-| — | L2 | pending (block_codec.cpp rewires + M/H encoders + ternary) |
+| — | **L2** | **DONE 2026-11-14** — wire rewire + M/H tier encoders + ternary `Q_1_K_H` landed; `test_tier_order` / `test_ternary_tail` new and green; full record `.plan/docs/operation-clean/L2-CLOSEOUT.md`, ruling D-32. **Do NOT redo it.** |
 | — | L3 | partially done (format_registry.h/.cpp modified) — verify |
 | — | **Master-plan Step 2** | **done 2026-11-10** — KAT inventory rebuilt from disk; 7th CRITICAL (JIT stack overflow) found; §16 reconciled (gap G-12) |
 | — | **Master-plan Step 3** | **done 2026-11-12** — 153/153 anchors + 79/79 continuation refs resolve; 8 drifted citations fixed |
 | — | **Master-plan Step 4** | **done 2026-11-12** — §10Y written for all 7 trees; new defect (fabricated quality metric) + gates V28/V29 |
 | — | **Master-plan Step 5** | **done 2026-11-12** — §6.1 decisions D-1..D-8; GAP-/OC-G- namespace split; gates V30-V33 |
 | — | **Master-plan Step 6** | **done 2026-11-12** — final whole-plan verification; 67/67 arXiv live; 33/33 Phase-0 bullets explicitly tagged + status ledger added; **the master-plan loop is COMPLETE** |
+
+**Superproject queue — explicitly PENDING (not started):** T1.2–T1.4 decision memos ·
+T6.1 NCM Appendix F.1.1/I read · T11.1–T11.3 `_archive` mining + cross-links ·
+T12.1–T12.4 PDF completeness audit. Canonical status:
+`fusion/.plan/telemetry/TODO-TREE.md` §SESSION STATUS — 2026-11-14. T10.3c README batch 2 is
+**already complete** (`wc -l transformers/README.md` = 6144), so the queue entry was stale.
 
 ## Key facts (verified with evidence)
 
