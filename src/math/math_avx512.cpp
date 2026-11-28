@@ -11,6 +11,15 @@
 
 #include <immintrin.h>
 
+// __builtin_expect is a GCC/clang builtin; MSVC has no equivalent. Provide a
+// no-op shim so the AVX512 paths compile on MSVC too (it does not change
+// generated semantics, only branch hints).
+#if defined(_MSC_VER) && !defined(__clang__)
+#  ifndef __builtin_expect
+#    define __builtin_expect(x, c) (x)
+#  endif
+#endif
+
 namespace quant {
 namespace math {
 
@@ -51,27 +60,14 @@ static inline __m512 exp_ps_avx512(__m512 x) {
 // ---------------------------------------------------------------------------
 
 static inline float hmax_ps_avx512(__m512 v) {
-    __m256 hi256 = _mm512_extractf32x8_ps(v, 1);
-    __m256 lo256 = _mm512_castps512_ps256(v);
-    __m256 mx256 = _mm256_max_ps(lo256, hi256);
-    __m128 hi128 = _mm256_extractf128_ps(mx256, 1);
-    __m128 lo128 = _mm256_castps256_ps128(mx256);
-    __m128 mx128 = _mm_max_ps(lo128, hi128);
-    mx128 = _mm_max_ps(mx128, _mm_shuffle_ps(mx128, mx128, _MM_SHUFFLE(2,3,0,1)));
-    mx128 = _mm_max_ps(mx128, _mm_shuffle_ps(mx128, mx128, _MM_SHUFFLE(1,0,3,2)));
-    return _mm_cvtss_f32(mx128);
+    // _mm512_reduce_max_ps needs only AVX512F (no AVX512DQ) and exists on
+    // MSVC, GCC and clang; avoids _mm512_extractf32x8_ps (AVX512DQ).
+    return _mm512_reduce_max_ps(v);
 }
 
 static inline float hadd_ps_avx512(__m512 v) {
-    __m256 hi256 = _mm512_extractf32x8_ps(v, 1);
-    __m256 lo256 = _mm512_castps512_ps256(v);
-    __m256 sum256 = _mm256_add_ps(lo256, hi256);
-    __m128 hi128 = _mm256_extractf128_ps(sum256, 1);
-    __m128 lo128 = _mm256_castps256_ps128(sum256);
-    __m128 sum128 = _mm_add_ps(lo128, hi128);
-    sum128 = _mm_hadd_ps(sum128, sum128);
-    sum128 = _mm_hadd_ps(sum128, sum128);
-    return _mm_cvtss_f32(sum128);
+    // _mm512_reduce_add_ps needs only AVX512F; avoids _mm512_extractf32x8_ps.
+    return _mm512_reduce_add_ps(v);
 }
 
 // ---------------------------------------------------------------------------
