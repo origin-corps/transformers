@@ -371,7 +371,7 @@ void moe_softmax_topk(float* probs, int64_t* indices, float* weights,
 
         float sum = 0.0f;
         int64_t e = 0;
-#if defined(QUANT_AVX2) || defined(__AVX2__)
+#if defined(QUANT_AVX2)
         {
             __m256 maxv8 = _mm256_set1_ps(maxv);
             __m256 sumv = _mm256_setzero_ps();
