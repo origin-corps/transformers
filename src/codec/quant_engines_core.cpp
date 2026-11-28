@@ -4,6 +4,10 @@
 #include <cstring>
 #include <algorithm>
 
+#ifdef QUANT_AVX2
+#include <immintrin.h>
+#endif
+
 namespace quant {
 namespace engines {
 
@@ -163,3 +167,4 @@ void quant_gemm_quant_avx2(const float* ad, float* cd,
 
 } // namespace engines
 } // namespace quant
+
