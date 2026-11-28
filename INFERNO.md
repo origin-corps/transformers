@@ -1,4 +1,4 @@
-# SPEC-INFERNO.md — Transformers-Fusion Training Engine Specification
+# INFERNO.md — Transformers-Fusion Training Engine Specification
 # =====================================================================
 # Target device : AMD Radeon Vega 7 / 5600GT integrated GPU (iGPU), Windows x64
 # Compiler     : Clang 22.1.7, C++20, Ninja + MSVC runtime
