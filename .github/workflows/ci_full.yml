@@ -125,6 +125,9 @@ jobs:
         # the POSIX conditionals below; Git Bash ships on windows-latest).
         shell: bash
         run: |
+          # A restored cache may carry a stale CMakeCache (e.g. pre-rename repo
+          # path). Always configure a clean build tree.
+          rm -rf build
           # Compiler selection: "msvc" sentinel (Windows leg) = export
           # NOTHING so CMake picks cl.exe from the msvc-dev-cmd PATH.
           # (An empty-string CC export breaks compiler detection; an
@@ -339,3 +342,4 @@ jobs:
           done
           if [ -f /tmp/orphans.txt ]; then echo "FAIL: orphaned tests exist"; cat /tmp/orphans.txt; exit 1; fi
           echo "Shard-union gate: all $(wc -l < /tmp/all_tests.txt) tests covered"
+
