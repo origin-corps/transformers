@@ -4,6 +4,10 @@
 #include <cmath>
 #include <cstring>
 #include <algorithm>
+
+#ifdef QUANT_AVX2
+#include <immintrin.h>
+#endif
 #include <cfloat>
 
 namespace quant {
@@ -601,3 +605,4 @@ float Q32Engine::quant_snr(const Tensor& original, const Tensor& reconstructed) 
 
 } // namespace engines
 } // namespace quant
+
