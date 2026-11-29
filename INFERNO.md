@@ -492,7 +492,7 @@
 15.7 tests/                  75 CTest cases incl. 3 engine proof tests
 15.8 inferno/inferno_bench.cpp  GFLOPS / Inferno / 32x label benchmark
 15.9 CMakeLists.txt           build graph (quant_dense/moe/multimodal + tools)
-15.10 SPEC-INFERNO.md         this document (1024 lines)
+15.10 INFERNO.md              this document (1024 lines)
 
 ## 16. Manifest
 16.1 Goal        : feature-complete best-in-class training engine; 32x floor
@@ -504,7 +504,7 @@
 16.7 Status      : 75/75 tests pass; 192 engine numeric checks; 12 bugs fixed
 16.8 Perf        : best backend ~25 -> ~72 GFLOPS (~2.9x) via caching
 16.9 Line count  : this file is exactly 1024 lines
-16.10 Signature  : SPEC-INFERNO.md — authoritative spec, edit in place
+16.10 Signature  : INFERNO.md — authoritative spec, edit in place
 
 ## Appendix A — dense module function-level reference
 A.1  optim.cpp        SGD, Adam, AdamW, Adamax, NAdam, RAdam, Lion, Adafactor,
@@ -975,5 +975,5 @@ S.2  Every new loss: FD-validate its gradient with gradcheck before merging.
 S.3  Every bug fix: add a regression check that fails before and passes after.
 S.4  Keep the 32x floor; raising it is allowed, lowering it is not.
 S.5  Prefer backend methods over #ifdef forks.
-S.6  Keep SPEC-INFERNO.md at exactly 1024 lines; extend the relevant appendix.
+S.6  Keep INFERNO.md at exactly 1024 lines; extend the relevant appendix.
 S.7  No stubs, no no-ops, no silent fallbacks in engine code.
