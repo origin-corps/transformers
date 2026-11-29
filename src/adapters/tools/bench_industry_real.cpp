@@ -903,7 +903,7 @@ int main(int argc, char** argv) {
         const char* ind[] = { "Q2_K" };
         printf("\n[1.5-2.7 BPW band]\n");
         double qb = 0, ib = 0;
-        row(pick(rs, q_ids, 7), 'Q', &qb);
+        row(pick(rs, q_ids, 6), 'Q', &qb);  // array has 6 ids; the old 7 read one past the end
         row(pick_ind(ind, 1), 'I', &ib);
         if (qb > 0 && ib > 0) printf("  => QUANT at %.3f BPW vs industry at %.3f BPW (QUANT uses %.1f%% fewer bits)\n",
                                      qb, ib, (1.0 - qb/ib) * 100.0);

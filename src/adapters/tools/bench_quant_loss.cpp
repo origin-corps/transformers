@@ -135,7 +135,10 @@ int main(int argc, char** argv) {
         std::printf("%-56s %10lld %12.4e %7.1f %7.4f\n",
                     "AVERAGE", (long long)total_elems, avg_mse, avg_snr, avg_rel);
         std::printf("Metrics over %d tensors | BF16 reference (zero-loss -> FP32 then quantized)\n", total_tensors);
-        std::printf("Q2 @2.0 BPW | Expected inference loss: negligible\n");
+        // Operation Clean Q2: this line hardcoded prose - a claim, not a
+        // measurement. Print the measured numbers instead.
+        std::printf("%s @%.2f BPW (registry nominal) | measured avg SNR %.1f dB over %d tensors\n",
+                    quant_fmt.name.c_str(), (double)quant_fmt.bpw, avg_snr, total_tensors);
     } else {
         std::fprintf(stderr, "Error: no tensors loaded\n");
         return 1;
