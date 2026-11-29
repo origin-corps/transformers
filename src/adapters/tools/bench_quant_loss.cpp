@@ -54,11 +54,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    FormatDescriptor quant_fmt = FormatRegistry::parse_format_name("Q_2");
-    if (quant_fmt.name.empty()) {
-        std::fprintf(stderr, "Error: Q2 not found in registry\n");
-        return 1;
-    }
+    // Operation Clean L3: parse_format_name throws on an unknown name now,
+    // so a bad registry state fails loud instead of the old silent default.
+    const FormatDescriptor quant_fmt = FormatRegistry::parse_format_name("Q_2");
 
     // Collect shard files
     std::vector<std::string> shard_files;
