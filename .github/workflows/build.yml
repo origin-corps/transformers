@@ -96,6 +96,7 @@ jobs:
         run: >
           cmake -S . -B build-gcc
           -DCMAKE_BUILD_TYPE=Release
+          -DQUANT_AVX2=ON
           -DQUANT_BUILD_TESTS=ON
           -DQUANT_BUILD_BENCHMARKS=OFF
           -DQUANT_BUILD_TOOLS=ON
