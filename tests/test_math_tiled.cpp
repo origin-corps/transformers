@@ -56,15 +56,6 @@ void ref_gemm(float alpha,
     }
 }
 
-float max_abs_diff(const float* a, const float* b, size_t n) {
-    float m = 0.0f;
-    for (size_t i = 0; i < n; ++i) {
-        const float d = std::fabs(a[i] - b[i]);
-        if (d > m) m = d;
-    }
-    return m;
-}
-
 // Max abs difference over each row's N VALID columns only.
 //
 // C is stored with a row stride `ldc` that is normally > N, so the memory
@@ -192,3 +183,4 @@ int main() {
     printf("\n==========================================\n");
     return TEST_REPORT() > 0 ? 1 : 0;
 }
+
