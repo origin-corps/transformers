@@ -368,7 +368,6 @@ inline bool format_is_quarantined(Format f) {
 }
 
 inline float format_nominal_bpw(Format f) { return format_bpw(f); }
-inline float format_wire_bpw(Format f)     { return format_bpw(f); }
 
 // The BASE family's uniform quantization bit width — the number of levels the
 // base codec uses. A K/GRP tier refines the base payload with a refinement
@@ -428,74 +427,10 @@ inline bool format_is_twi_mix(Format f) { (void)f; return false; }
 inline bool format_is_quad_mix(Format f) { return format_is_mx(f); }
 
 // Base-family bit width of a format (0 for the MX mixes).
-inline int format_family_bits(Format f) {
-    switch (f) {
-        case Format::Q_1: return 1;
-        case Format::Q_2: return 2;
-        case Format::Q_3: return 3;
-        case Format::Q_4: return 4;
-        case Format::Q_6: return 6;
-        case Format::Q_8: return 8;
-        case Format::Q_12: return 12;
-        case Format::Q_16: return 16;
-        case Format::Q_24: return 24;
-        case Format::Q_32: return 32;
-        case Format::Q_1_K_M: case Format::Q_1_K_H: return 1;
-        case Format::Q_2_K_M: case Format::Q_2_K_H: return 2;
-        case Format::Q_3_K_M: case Format::Q_3_K_H: return 3;
-        case Format::Q_4_K_M: case Format::Q_4_K_H: return 4;
-        case Format::Q_6_K_M: case Format::Q_6_K_H: return 6;
-        case Format::Q_8_K_M: case Format::Q_8_K_H: return 8;
-        case Format::Q_12_K_M: case Format::Q_12_K_H: return 12;
-        case Format::Q_16_K_M: case Format::Q_16_K_H: return 16;
-        case Format::Q_24_K_M: case Format::Q_24_K_H: return 24;
-        case Format::Q_G_1: return 1;
-        case Format::Q_G_2: return 2;
-        case Format::Q_G_3: return 3;
-        case Format::Q_G_4: return 4;
-        case Format::Q_G_6: return 6;
-        case Format::Q_G_8: return 8;
-        case Format::Q_G_12: return 12;
-        case Format::Q_G_16: return 16;
-        case Format::Q_G_24: return 24;
-        case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: return 1;
-        case Format::Q_G_2_K_M: case Format::Q_G_2_K_H: return 2;
-        case Format::Q_G_3_K_M: case Format::Q_G_3_K_H: return 3;
-        case Format::Q_G_4_K_M: case Format::Q_G_4_K_H: return 4;
-        case Format::Q_G_6_K_M: case Format::Q_G_6_K_H: return 6;
-        case Format::Q_G_8_K_M: case Format::Q_G_8_K_H: return 8;
-        case Format::Q_G_12_K_M: case Format::Q_G_12_K_H: return 12;
-        case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: return 16;
-        case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: return 24;
-        default: return 0;
-    }
-}
 
-inline int format_codebook_size(Format f) {
-    switch (format_family_bits(f)) {
-        case 1: return 1;
-        case 2: return 4;
-        case 3: return 8;
-        case 4: return 16;
-        case 6: return 64;
-        case 8: return 256;
-        case 12: return 4096;
-        default: return 0;
-    }
-}
 
 enum class DType : uint8_t { I64,I32,U8,U4,U16,F16,F32 };
 inline size_t dtype_size(DType dt){ switch(dt){case DType::I64:return 8;case DType::I32:return 4;case DType::U8:return 1;case DType::U4:return 1;case DType::U16:return 2;case DType::F16:return 2;case DType::F32:return 4;default:return 0;}}
-inline DType format_to_dtype(Format f) {
-    switch (format_family_bits(f)) {
-        case 1: case 2: case 3: case 6: case 8: return DType::U8;
-        case 4: return DType::U4;
-        case 12: return DType::U16;
-        case 16: case 24: return DType::F16;
-        case 32: return DType::F32;
-        default: return DType::U8;
-    }
-}
 
 struct Shape{int64_t dims[8];int rank;Shape():rank(0){dims[0]=dims[1]=dims[2]=dims[3]=dims[4]=dims[5]=dims[6]=dims[7]=0;}explicit Shape(int64_t d0):rank(1){dims[0]=d0;dims[1]=dims[2]=dims[3]=dims[4]=dims[5]=dims[6]=dims[7]=0;}Shape(int64_t d0,int64_t d1):rank(2){dims[0]=d0;dims[1]=d1;dims[2]=dims[3]=dims[4]=dims[5]=dims[6]=dims[7]=0;}Shape(int64_t d0,int64_t d1,int64_t d2):rank(3){dims[0]=d0;dims[1]=d1;dims[2]=d2;dims[3]=dims[4]=dims[5]=dims[6]=dims[7]=0;}Shape(std::initializer_list<int64_t> l):rank((int)l.size()){dims[0]=dims[1]=dims[2]=dims[3]=dims[4]=dims[5]=dims[6]=dims[7]=0;if(rank>8)throw std::runtime_error("Shape: rank exceeds maximum of 8");int i=0;for(auto x:l)dims[i++]=x;}int64_t& operator[](int i){if(i<0||i>=rank)throw std::out_of_range("Shape index out of range");return dims[i];}const int64_t& operator[](int i) const{if(i<0||i>=rank)throw std::out_of_range("Shape index out of range");return dims[i];}int64_t numel() const{int64_t n=1;for(int i=0;i<rank;i++)n*=dims[i];return n;}bool operator==(const Shape& o) const{if(rank!=o.rank)return false;for(int i=0;i<rank;i++)if(dims[i]!=o.dims[i])return false;return true;}bool operator!=(const Shape& o) const{return !(*this==o);}std::string to_string() const{std::string s="[";for(int i=0;i<rank;i++){if(i)s+=",";s+=std::to_string(dims[i]);}s+="]";return s;}};
 struct Status{bool ok;std::string msg;Status():ok(true){}Status(const std::string& e):ok(false),msg(e){}static Status error(const std::string& m){return Status(m);}static Status success(){return Status();}explicit operator bool() const{return ok;}};
