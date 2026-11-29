@@ -1,5 +1,5 @@
 // ============================================================================
-// bench_industry_real.cpp — REAL-WEIGHT benchmark: QUANT vs industry codecs
+// bench_industry_real.cpp — REAL-WEIGHT benchmark: Quant vs industry codecs
 // ----------------------------------------------------------------------------
 // Loads a real model (GGUF Q8_0 ~near-lossless ground truth) via gguf_bridge,
 // dequantizes every weight tensor to FP32, then quantizes + dequantizes each
@@ -7,7 +7,7 @@
 //   - industry formats, ported byte-exactly from llama.cpp (ggml-quants.c):
 //       Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, F16  (32-weight blocks)
 //       Q2_K, Q4_K, Q6_K, Q8_K              (256-weight super-blocks)
-//   - native QUANT formats through FormatRegistry (singles + adaptive mixes).
+//   - native Quant formats through FormatRegistry (singles + adaptive mixes).
 //
 // Every format is measured on the SAME data (each tensor's 256-aligned prefix,
 // so block quantizers are never starved by a tail), and aggregated as a
@@ -715,10 +715,10 @@ static bool eval_quant_mix(const float* data, int64_t n, const MixDescriptor& mi
 
 struct Runner {
     std::string name;
-    bool is_quant = false;      // true → QUANT single; 'mix' handled separately
-    FormatDescriptor fmt;       // for QUANT singles
-    const MixDescriptor* mix = nullptr; // for QUANT mixes
-    int rf_id = -1;             // RegFormat id for QUANT formats; -1 for industry
+    bool is_quant = false;      // true → Quant single; 'mix' handled separately
+    FormatDescriptor fmt;       // for Quant singles
+    const MixDescriptor* mix = nullptr; // for Quant mixes
+    int rf_id = -1;             // RegFormat id for Quant formats; -1 for industry
 
     double sse = 0;
     double bytes = 0;
@@ -743,7 +743,7 @@ int main(int argc, char** argv) {
     std::string path = argv[1];
     bool verbose = argc > 2 && std::string(argv[2]) == "--verbose";
 
-    printf("== bench_industry_real : REAL-WEIGHT QUANT vs industry codecs ==\n");
+    printf("== bench_industry_real : REAL-WEIGHT Quant vs industry codecs ==\n");
     printf("model: %s\n\n", path.c_str());
 
     auto tensors = load_gguf(path, false);
@@ -777,7 +777,7 @@ int main(int argc, char** argv) {
     };
     for (const char* nm : quant_singles) {
         FormatDescriptor fd = FormatRegistry::parse_format_name(nm);
-        Runner r; r.name = std::string("QUANT  ") + nm; r.is_quant = true; r.fmt = fd;
+        Runner r; r.name = std::string("Quant  ") + nm; r.is_quant = true; r.fmt = fd;
         r.rf_id = (int)fd.id;
         rs.push_back(r);
     }
@@ -790,7 +790,7 @@ int main(int argc, char** argv) {
     for (RegFormat rf : mix_ids) {
         const MixDescriptor* md = find_mix_descriptor(rf);
         if (!md) continue;
-        Runner r; r.name = std::string("QUANT  ") + md->name; r.is_quant = true;
+        Runner r; r.name = std::string("Quant  ") + md->name; r.is_quant = true;
         r.mix = md; r.rf_id = (int)rf; r.fmt.id = RegFormat::Q_32; // mark as mix via mix pointer
         rs.push_back(r);
     }
@@ -857,7 +857,7 @@ int main(int argc, char** argv) {
                r.name.c_str(), bpw, mse, psnr, psnr / bpw, (double)r.weights/1e6);
     }
 
-    // ── tier head-to-head (best QUANT vs best industry in each band) ───────
+    // ── tier head-to-head (best Quant vs best industry in each band) ───────
     struct Tier { const char* label; const int* q; int nq; const char* const* ind; int ni; };
     auto pick = [&](std::vector<Runner>& src, const int* ids, int n) -> Runner* {
         Runner* best = nullptr;
@@ -905,7 +905,7 @@ int main(int argc, char** argv) {
         double qb = 0, ib = 0;
         row(pick(rs, q_ids, 6), 'Q', &qb);  // array has 6 ids; the old 7 read one past the end
         row(pick_ind(ind, 1), 'I', &ib);
-        if (qb > 0 && ib > 0) printf("  => QUANT at %.3f BPW vs industry at %.3f BPW (QUANT uses %.1f%% fewer bits)\n",
+        if (qb > 0 && ib > 0) printf("  => Quant at %.3f BPW vs industry at %.3f BPW (Quant uses %.1f%% fewer bits)\n",
                                      qb, ib, (1.0 - qb/ib) * 100.0);
     }
     { // 4-4.5 BPW
@@ -917,7 +917,7 @@ int main(int argc, char** argv) {
         double qb = 0, ib = 0;
         row(pick(rs, q_ids, 4), 'Q', &qb);
         row(pick_ind(ind, 2), 'I', &ib);
-        if (qb > 0 && ib > 0) printf("  => QUANT at %.3f BPW vs industry at %.3f BPW (QUANT uses %.1f%% fewer bits)\n",
+        if (qb > 0 && ib > 0) printf("  => Quant at %.3f BPW vs industry at %.3f BPW (Quant uses %.1f%% fewer bits)\n",
                                      qb, ib, (1.0 - qb/ib) * 100.0);
     }
     { // 5-6.6 BPW
@@ -928,7 +928,7 @@ int main(int argc, char** argv) {
         double qb = 0, ib = 0;
         row(pick(rs, q_ids, 2), 'Q', &qb);
         row(pick_ind(ind, 3), 'I', &ib);
-        if (qb > 0 && ib > 0) printf("  => QUANT at %.3f BPW vs industry at %.3f BPW (QUANT uses %.1f%% fewer bits)\n",
+        if (qb > 0 && ib > 0) printf("  => Quant at %.3f BPW vs industry at %.3f BPW (Quant uses %.1f%% fewer bits)\n",
                                      qb, ib, (1.0 - qb/ib) * 100.0);
     }
     { // 8-9.1 BPW
@@ -939,7 +939,7 @@ int main(int argc, char** argv) {
         double qb = 0, ib = 0;
         row(pick(rs, q_ids, 3), 'Q', &qb);
         row(pick_ind(ind, 2), 'I', &ib);
-        if (qb > 0 && ib > 0) printf("  => QUANT at %.3f BPW vs industry at %.3f BPW (QUANT uses %.1f%% fewer bits)\n",
+        if (qb > 0 && ib > 0) printf("  => Quant at %.3f BPW vs industry at %.3f BPW (Quant uses %.1f%% fewer bits)\n",
                                      qb, ib, (1.0 - qb/ib) * 100.0);
     }
     { // 16 BPW

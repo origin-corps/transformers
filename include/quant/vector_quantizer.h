@@ -81,7 +81,7 @@ private:
 // Q8 Codebook VQ — 256-entry FP32 codebook for salient weights
 // ============================================================================
 // Maps quantized indices (uint8) back to FP32 values via lookup table.
-// Used for the 1% most important weights in the QUANT format.
+// Used for the 1% most important weights in the Quant format.
 // ============================================================================
 
 class Q8VectorQuantizer {

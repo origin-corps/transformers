@@ -1,5 +1,5 @@
 // ============================================================================
-// adapter_core.cpp -- QUANT mixed-precision funnel + foreign dtype dequantization
+// adapter_core.cpp -- Quant mixed-precision funnel + foreign dtype dequantization
 // ============================================================================
 #include "adapters/adapter_core.h"
 #include "quant/quant_format.h"
@@ -112,9 +112,9 @@ ExternalFormat detect_format(const std::string& path) {
         }
     }
 
-    // QUANT: "QUA1"
+    // Quant: "QUA1"
     if (got >= 4 && std::memcmp(magic, "QUA1", 4) == 0)
-        return ExternalFormat::QUANT;
+        return ExternalFormat::Quant;
 
     // Fallback: extension-based detection (works even for non-existent files).
     auto ends_with = [](const std::string& s, const std::string& suf) {
@@ -132,7 +132,7 @@ ExternalFormat detect_format(const std::string& path) {
     if (ends_with(path, ".safetensors"))
         return ExternalFormat::SAFETENSORS;
     if (ends_with(path, ".quant"))
-        return ExternalFormat::QUANT;
+        return ExternalFormat::Quant;
     if (ends_with(path, ".fp32") || ends_with(path, ".f32") || ends_with(path, ".bin") ||
         ends_with(path, ".raw") || ends_with(path, ".weights"))
         return ExternalFormat::RAW_FP32;
@@ -148,7 +148,7 @@ const char* external_format_name(ExternalFormat f) {
         case ExternalFormat::RAW_FP8_E5M2: return "raw_fp8_e5m2";
         case ExternalFormat::GGUF:         return "gguf";
         case ExternalFormat::SAFETENSORS:   return "safetensors";
-        case ExternalFormat::QUANT:          return "quant";
+        case ExternalFormat::Quant:          return "quant";
         default:                           return "unknown";
     }
 }
@@ -156,7 +156,7 @@ const char* external_format_name(ExternalFormat f) {
 // Per-block quantization (canonical in-budget block codec)
 //
 // quantize_block() delegates to quant::quantize_block_all (quant/block_codec.h):
-// the single source of truth for on-disk block payloads. All 105 QUANT/QUANT
+// the single source of truth for on-disk block payloads. All 105 Quant/Quant
 // formats are supported and never exceed their claimed BPW.
 
 // Quality-first per-tensor routing (native, in-house):
@@ -195,7 +195,7 @@ Format select_tensor_format(const std::string& name, int64_t numel, Format base)
     return base;
 }
 
-// Quantize one block to `fmt`, filling codebook + indices. Every QUANT/QUANT
+// Quantize one block to `fmt`, filling codebook + indices. Every Quant/Quant
 // format (0..104) is supported via the canonical block codec.
 bool quantize_block(Format fmt, const float* w, int n,
                     std::vector<uint8_t>& indices, std::vector<uint8_t>& codebook) {
@@ -335,8 +335,8 @@ std::vector<Format> allocate_tensor_formats(const std::string& name, int64_t num
 
 // The funnel: AdapterTensors (FP32) -> .quant file
 //
-// QUANT on-disk layout: HEADER | FORMAT_TABLE | TENSOR_TABLE | BLOCK_DATA
-// Blocks MUST be written last so that QUANTReader can compute data_offset_
+// Quant on-disk layout: HEADER | FORMAT_TABLE | TENSOR_TABLE | BLOCK_DATA
+// Blocks MUST be written last so that QuantReader can compute data_offset_
 // correctly from the sizes of the preceding tables.
 //
 // Blocks are quantized with a per-tensor format: `cfg.format` by default,
@@ -359,8 +359,8 @@ bool write_quant_mixed(const std::vector<AdapterTensor>& tensors,
                      const BridgeConfig& cfg) {
     if (cfg.output_path.empty()) return false;
 
-    QUANTWriter writer(cfg.output_path);
-    QUANTHeader hdr;
+    QuantWriter writer(cfg.output_path);
+    QuantHeader hdr;
     std::memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;

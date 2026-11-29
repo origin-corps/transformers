@@ -125,9 +125,9 @@ Tensor DenseToMoEPruner::prune_ffn(const Tensor& gate, const Tensor& up, const T
 }
 
 // ============================================================================
-// F3: MoEQUANTFormat — binary save/load with proper shape serialization
+// F3: MoEQuantFormat — binary save/load with proper shape serialization
 // ============================================================================
-void MoEQUANTFormat::save_experts(const std::vector<Tensor>& experts,
+void MoEQuantFormat::save_experts(const std::vector<Tensor>& experts,
                                  const std::string& path) {
     FILE* fp = std::fopen(path.c_str(), "wb");
     if (!fp) return;
@@ -157,7 +157,7 @@ void MoEQUANTFormat::save_experts(const std::vector<Tensor>& experts,
     std::fclose(fp);
 }
 
-std::vector<Tensor> MoEQUANTFormat::load_experts(const std::string& path) {
+std::vector<Tensor> MoEQuantFormat::load_experts(const std::string& path) {
     std::vector<Tensor> experts;
     FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) return experts;

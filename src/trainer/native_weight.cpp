@@ -150,9 +150,9 @@ Q4Codebook& NativeQWeightStore::global_quant4_codebook() {
     return cb;
 }
 
-// ─── QUANTWeight ──────────────────────────────────────────────────
+// ─── QuantWeight ──────────────────────────────────────────────────
 
-float QUANTWeight::dequantize() const {
+float QuantWeight::dequantize() const {
     switch (fmt) {
         case NativeFormat::Q1: return scale * quant1_value(idx);
         case NativeFormat::Q4:    return scale * NativeQWeightStore::global_quant4_codebook().centroid(idx);
@@ -161,7 +161,7 @@ float QUANTWeight::dequantize() const {
     }
 }
 
-uint8_t QUANTWeight::quantize(float val) const {
+uint8_t QuantWeight::quantize(float val) const {
     switch (fmt) {
         case NativeFormat::Q1: {
             float norm = val / scale;
@@ -179,15 +179,15 @@ uint8_t QUANTWeight::quantize(float val) const {
     }
 }
 
-// ─── QUANTBlock ───────────────────────────────────────────────────
+// ─── QuantBlock ───────────────────────────────────────────────────
 
-QUANTBlock::QUANTBlock(NativeFormat f, size_t B)
+QuantBlock::QuantBlock(NativeFormat f, size_t B)
     : indices(std::make_unique<uint8_t[]>(B)), fmt(f), block_size(B) {
     std::memset(indices.get(), 0, B * sizeof(uint8_t));
     scale = 1.0f;
 }
 
-float QUANTBlock::dequantize(size_t i) const {
+float QuantBlock::dequantize(size_t i) const {
     switch (fmt) {
         case NativeFormat::Q1: return scale * quant1_value(indices[i]);
         case NativeFormat::Q4:    return scale * NativeQWeightStore::global_quant4_codebook().centroid(indices[i]);
@@ -196,7 +196,7 @@ float QUANTBlock::dequantize(size_t i) const {
     }
 }
 
-uint8_t QUANTBlock::quantize(size_t i, float val) const {
+uint8_t QuantBlock::quantize(size_t i, float val) const {
     float norm = val / scale;
     switch (fmt) {
         case NativeFormat::Q1: {
@@ -239,7 +239,7 @@ void NativeQWeightStore::convert_from_fp32(const float* src) {
         size_t b = i / block_size_;
         size_t off = i % block_size_;
         NativeFormat fmt = formats_[b];
-        // Initial scale = max absolute value in block (for QUANT/Q1)
+        // Initial scale = max absolute value in block (for Quant/Q1)
         // For Q8: scale = range of weights in block
         if (off == 0) {
             // Compute block scale

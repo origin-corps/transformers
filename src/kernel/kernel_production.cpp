@@ -1,5 +1,5 @@
 // ============================================================================
-// kernel_production.cpp — Production SIMD kernels for QUANT inference
+// kernel_production.cpp — Production SIMD kernels for Quant inference
 // ============================================================================
 #include "quant/kernel_production.h"
 #include "quant/kernel.h"
@@ -51,7 +51,7 @@ int detect_cpu_isa() {
 #endif
 }
 
-// ── QUANT helpers ─────────────────────────────────────────────────────────
+// ── Quant helpers ─────────────────────────────────────────────────────────
 
 [[maybe_unused]] static inline float decode_quant(uint8_t byte, int shift) {
     int val = (byte >> (shift * 2)) & 3;
@@ -137,7 +137,7 @@ static void gemv_quant_tiled_avx2(const uint8_t* packed_w, float scale,
             const uint8_t* w_row = packed_w + (int64_t)m * bytes_per_row;
             int k = 0;
             for (; k + 32 <= K; k += 32) {
-                // Load 8 bytes = 32 QUANT values
+                // Load 8 bytes = 32 Quant values
                 __m128i bytes = _mm_loadl_epi64((const __m128i*)(w_row + k / 4));
                 // Decode each byte into 4 floats using LUT
                 for (int b = 0; b < 8; b++) {

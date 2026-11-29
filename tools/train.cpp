@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
                   << " env=" << (env_seed ? env_seed : "-") << ")" << std::endl;
     }
 
-    std::cout << "=== QUANT Training ===\n";
+    std::cout << "=== Quant Training ===\n";
     std::cout << "Model: " << args.model_path << "\n";
     std::cout << "Data: " << args.data_path << "\n";
 

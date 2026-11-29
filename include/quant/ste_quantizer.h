@@ -6,7 +6,7 @@
 
 namespace quant {
 
-// Straight-Through Estimator for QUANT-native training
+// Straight-Through Estimator for Quant-native training
 class STEQuantizer {
 public:
     STEQuantizer() = default;
@@ -27,7 +27,7 @@ public:
     Tensor quantize_with_codebook(const Tensor& fp32_weight, CodebookQ8& codebook);
     Tensor quantize_with_codebook(const Tensor& fp32_weight, CodebookQ4& codebook);
     
-    // Quantize to QUANT/Q1 with scale
+    // Quantize to Quant/Q1 with scale
     void quantize_quant(const float* src, uint8_t* dst, float* scale, int64_t n);
     void quantize_Q1(const float* src, uint8_t* dst, float* scale, int64_t n);
     

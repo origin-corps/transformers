@@ -154,7 +154,7 @@ bool MemoryTracker::verify_footprint(int64_t model_params, float target_bpw, flo
     float actual_bpw = breakdown_.bpw();
     float diff = std::abs(actual_bpw - target_bpw);
     bool ok = diff <= tolerance;
-    printf("[Transformers-Fusion VERIFY] QUANT Format: %s (actual: %.2f BPW, target: %.2f BPW, diff: %.3f)\n",
+    printf("[Transformers-Fusion VERIFY] Quant Format: %s (actual: %.2f BPW, target: %.2f BPW, diff: %.3f)\n",
            ok ? "PASS" : "FAIL", actual_bpw, target_bpw, diff);
     return ok;
 }
@@ -253,7 +253,7 @@ int64_t KVCacheQuantizer::quantize_old_states(Tensor& k_cache, Tensor& v_cache,
     int64_t quant4_end = std::max((int64_t)0, full_end - cfg_.quant4_window);
 
     // Simulate quantization: zero out states beyond full-precision window
-    // (In real impl, would quantize to Q4/QUANT and store compressed)
+    // (In real impl, would quantize to Q4/Quant and store compressed)
     int64_t bytes_per_token = k_cache.dim(2) * sizeof(float);
     int64_t quantized_tokens = full_end;
     int64_t saved = quantized_tokens * bytes_per_token * 2; // K + V
@@ -264,7 +264,7 @@ int64_t KVCacheQuantizer::quantize_old_states(Tensor& k_cache, Tensor& v_cache,
 void KVCacheQuantizer::restore_for_attention(const Tensor& quantized_k,
                                               Tensor& restored_k,
                                               int64_t start, int64_t end) {
-    // In real impl: dequantize from Q4/QUANT to FP32
+    // In real impl: dequantize from Q4/Quant to FP32
     // For now, just copy
     int64_t seq_len = end - start;
     int64_t hidden = quantized_k.dim(quantized_k.rank() - 1);
@@ -314,10 +314,10 @@ void TelemetryPrinter::print_routing_report(float load_balance_loss) {
 
 void TelemetryPrinter::print_kv_quant_report() {
     KVCacheQuantizer quant;
-    printf("[Transformers-Fusion KV-QUANT] KV-Cache Quantizer:\n");
+    printf("[Transformers-Fusion KV-Quant] KV-Cache Quantizer:\n");
     printf("  Full-precision window: %lld tokens\n", (long long)quant.config().full_precision_window);
     printf("  Q4 window: %lld tokens\n", (long long)quant.config().quant4_window);
-    printf("  Beyond: QUANT (1.5-bit)\n");
+    printf("  Beyond: Quant (1.5-bit)\n");
     printf("  Estimated quality loss: %.2f%%\n", quant.estimated_quality_loss() * 100.0f);
 }
 

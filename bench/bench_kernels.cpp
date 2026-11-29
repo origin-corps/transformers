@@ -413,7 +413,7 @@ static void bench_fused_gemm_act() {
 // main
 // ---------------------------------------------------------------------------
 int main() {
-    std::cout << "=== QUANT Kernel Throughput Benchmarks ===" << std::endl;
+    std::cout << "=== Quant Kernel Throughput Benchmarks ===" << std::endl;
     std::cout << "Minimum 1000 iterations per test. Timing via std::chrono." << std::endl;
 
     bench_gemm_comparison();

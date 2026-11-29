@@ -1,5 +1,5 @@
 // ============================================================================
-// gguf_bridge.cpp — GGUF parser + dequantizer -> AdapterTensors -> QUANT mixed
+// gguf_bridge.cpp — GGUF parser + dequantizer -> AdapterTensors -> Quant mixed
 // ============================================================================
 #include "adapters/gguf_bridge.h"
 #include "adapters/adapter_core.h"

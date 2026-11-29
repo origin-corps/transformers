@@ -23,8 +23,8 @@ private:
     float sparsity_;
 };
 
-// F3: MoE + QUANT format — quantized experts
-class MoEQUANTFormat {
+// F3: MoE + Quant format — quantized experts
+class MoEQuantFormat {
 public:
     static void save_experts(const std::vector<Tensor>& experts,
                               const std::string& path);

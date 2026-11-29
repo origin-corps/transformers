@@ -1,5 +1,5 @@
 // ============================================================================
-// quant_adapt.cpp — CLI: Convert any external format -> QUANT mixed-precision
+// quant_adapt.cpp — CLI: Convert any external format -> Quant mixed-precision
 // ============================================================================
 // Usage:
 //   quant_adapt --input <model.{gguf,safetensors,fp32,fp16,bin}> \
@@ -20,13 +20,13 @@ using namespace quant::adapters;
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr,
-            "QUANT ADAPT — Convert any external format to QUANT mixed-precision\n\n"
+            "Quant ADAPT — Convert any external format to Quant mixed-precision\n\n"
             "Usage:\n"
             "  quant_adapt --input <model.{gguf,safetensors,fp32,fp16,bin}> \\\n"
             "            --output <output.quant> [--bpw 2.0] [--block-size 256] [--verbose]\n\n"
             "Options:\n"
             "  --input <path>       Input model (GGUF, Safetensors, FP32, FP16, FP8, INT8)\n"
-            "  --output <path>      Output QUANT mixed-precision file\n"
+            "  --output <path>      Output Quant mixed-precision file\n"
             "  --bpw <float>        Target bits-per-weight (default: 2.0)\n"
             "  --block-size <N>     Block size for mixed allocation (default: 256)\n"
             "  --adaptive           Use activation-based importance scoring\n"
@@ -77,12 +77,12 @@ int main(int argc, char** argv) {
     }
 
     ExternalFormat fmt = detect_format(input_path);
-    std::fprintf(stdout, "QUANT ADAPT: input=%s format=%s -> %s bpw=%.2f\n",
+    std::fprintf(stdout, "Quant ADAPT: input=%s format=%s -> %s bpw=%.2f\n",
                  input_path.c_str(), external_format_name(fmt),
                  cfg.output_path.c_str(), cfg.target_bpw);
 
-    if (fmt == ExternalFormat::QUANT) {
-        std::fprintf(stderr, "Error: input is already QUANT format. Nothing to convert.\n");
+    if (fmt == ExternalFormat::Quant) {
+        std::fprintf(stderr, "Error: input is already Quant format. Nothing to convert.\n");
         return 1;
     }
 
@@ -112,11 +112,11 @@ int main(int argc, char** argv) {
 
     bool ok = write_quant_mixed(tensors, cfg);
     if (!ok) {
-        std::fprintf(stderr, "Error: QUANT write failed.\n");
+        std::fprintf(stderr, "Error: Quant write failed.\n");
         return 1;
     }
 
-    std::fprintf(stdout, "Success: QUANT model written to %s (target bpw=%.2f)\n",
+    std::fprintf(stdout, "Success: Quant model written to %s (target bpw=%.2f)\n",
                  cfg.output_path.c_str(), cfg.target_bpw);
     return 0;
 }

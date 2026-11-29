@@ -1,12 +1,12 @@
 // ============================================================================
-// quant_import.cpp — CLI: auto-detect format & import -> single-format QUANT file
+// quant_import.cpp — CLI: auto-detect format & import -> single-format Quant file
 // ============================================================================
 // Usage:
 //   quant_import --input <path> --output <out.quant> [--format Q2]
 //              [--bpw 2.0] [--block-size 256] [--verbose]
 //
 // Detects input format by magic bytes / extension, then dispatches to the
-// appropriate bridge (GGUF, Safetensors, raw FP32/FP16/FP8, or re-quant QUANT).
+// appropriate bridge (GGUF, Safetensors, raw FP32/FP16/FP8, or re-quant Quant).
 //
 // Sharded safetensors models (directory with model.safetensors.index.json, or
 // the index file itself) are imported shard-by-shard into ONE .quant file.
@@ -161,9 +161,9 @@ static bool import_sharded(const std::string& input, const BridgeConfig& cfg) {
         if (std::find(shards.begin(), shards.end(), e.second) == shards.end())
             shards.push_back(e.second);
 
-    QUANTWriter writer(cfg.output_path);
+    QuantWriter writer(cfg.output_path);
     std::fprintf(stderr, "[3] writer created\n");
-    QUANTHeader hdr;
+    QuantHeader hdr;
     std::memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;
@@ -311,13 +311,13 @@ static bool import_sharded(const std::string& input, const BridgeConfig& cfg) {
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr,
-            "QUANT IMPORT — Auto-detect format & import to a single-format QUANT file\n\n"
+            "Quant IMPORT — Auto-detect format & import to a single-format Quant file\n\n"
             "Usage:\n"
             "  quant_import --input <path> --output <out.quant> [options]\n\n"
             "Options:\n"
             "  --input <path>        Input model path (any supported format, or a\n"
             "                        sharded safetensors directory / index.json)\n"
-            "  --output <path>       Output QUANT file\n"
+            "  --output <path>       Output Quant file\n"
             "  --format <name>       Quantization format for ALL blocks\n"
             "                        (default: QG_MX_4_5, adaptive QG_MX)\n"
             "                        Singles: Q1/Q2/Q4/Q8/Q16/Q32, QG1/QG2/QG4/QG8/QG16,\n"
@@ -437,7 +437,7 @@ int main(int argc, char** argv) {
         switch (fmt) {
             case ExternalFormat::GGUF:         ok = gguf_to_quant(input_path, cfg);    break;
             case ExternalFormat::SAFETENSORS:  ok = safetensors_to_quant(input_path, cfg); break;
-            case ExternalFormat::QUANT:          ok = ptq_requant_quant(input_path, cfg); break;
+            case ExternalFormat::Quant:          ok = ptq_requant_quant(input_path, cfg); break;
             case ExternalFormat::RAW_FP16:
             case ExternalFormat::RAW_FP8_E4M3:
             case ExternalFormat::RAW_FP8_E5M2:

@@ -1,5 +1,5 @@
 // ============================================================================
-// ptq_bridge.cpp — raw foreign-dtype weights -> QUANT mixed-precision
+// ptq_bridge.cpp — raw foreign-dtype weights -> Quant mixed-precision
 // ============================================================================
 #include "adapters/ptq_bridge.h"
 #include "adapters/adapter_core.h"
@@ -86,7 +86,7 @@ bool ptq_raw(const std::string& input_path, ExternalFormat fmt,
 }
 
 bool ptq_requant_quant(const std::string& input_quant, const BridgeConfig& cfg) {
-    QUANTReader reader(input_quant);
+    QuantReader reader(input_quant);
     if (!reader.valid()) return false;
 
     auto names = reader.tensor_names();

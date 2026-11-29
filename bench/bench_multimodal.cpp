@@ -191,7 +191,7 @@ static void bench_cross_modal_attention() {
 }
 
 int main() {
-    std::cout << "=== QUANT Multimodal Benchmarks ===\n";
+    std::cout << "=== Quant Multimodal Benchmarks ===\n";
 
     bench_vision_encoder();
     bench_audio_encoder();

@@ -214,17 +214,17 @@ private:
 #endif
 
 // ===========================================================================
-// QUANTWriter
+// QuantWriter
 // ===========================================================================
 
-QUANTWriter::QUANTWriter(const std::string& path)
+QuantWriter::QuantWriter(const std::string& path)
     : file_(path, std::ios::binary) {}
 
-QUANTWriter::~QUANTWriter() {
+QuantWriter::~QuantWriter() {
     if (file_.is_open()) close();
 }
 
-void QUANTWriter::write_header(const QUANTHeader& hdr, const uint8_t* config_data) {
+void QuantWriter::write_header(const QuantHeader& hdr, const uint8_t* config_data) {
     if (!file_.is_open()) return;
     file_.write(hdr.magic, 4);
     file_.write((const char*)&hdr.version, sizeof(hdr.version));
@@ -235,7 +235,7 @@ void QUANTWriter::write_header(const QUANTHeader& hdr, const uint8_t* config_dat
     }
 }
 
-void QUANTWriter::write_format_table(const std::vector<FormatBlockEntry>& entries) {
+void QuantWriter::write_format_table(const std::vector<FormatBlockEntry>& entries) {
     if (!file_.is_open()) return;
     uint32_t num = (uint32_t)entries.size();
     file_.write((const char*)&num, sizeof(num));
@@ -245,7 +245,7 @@ void QUANTWriter::write_format_table(const std::vector<FormatBlockEntry>& entrie
         // payload (e.g. a format table claiming Q_8 over raw FP32 bytes) — caught
         // here, at write time, instead of silently corrupting at decode time.
         if (!wire_format_valid(e.format)) {
-            throw Error("QUANTWriter::write_format_table: refusing to write block " +
+            throw Error("QuantWriter::write_format_table: refusing to write block " +
                         std::to_string(e.block_id) + " with invalid/retired wire format id " +
                         std::to_string((int)e.format));
         }
@@ -255,7 +255,7 @@ void QUANTWriter::write_format_table(const std::vector<FormatBlockEntry>& entrie
     }
 }
 
-void QUANTWriter::write_block(const BlockData& block) {
+void QuantWriter::write_block(const BlockData& block) {
     if (!file_.is_open()) return;
     // T3.5 writer-validity gate (2026-11-13): the block's format must be a live wire
     // id before any of its payload bytes go out (format_compat.h's stated contract:
@@ -263,7 +263,7 @@ void QUANTWriter::write_block(const BlockData& block) {
     // are decode-side remaps only — writing them would create a file whose label
     // carries no live codec.
     if (!wire_format_valid(static_cast<uint8_t>(block.format))) {
-        throw Error("QUANTWriter::write_block: refusing to write block with invalid/retired wire format id " +
+        throw Error("QuantWriter::write_block: refusing to write block with invalid/retired wire format id " +
                     std::to_string((int)static_cast<uint8_t>(block.format)));
     }
     uint32_t nw = block.num_weights;
@@ -280,12 +280,12 @@ void QUANTWriter::write_block(const BlockData& block) {
     }
 }
 
-void QUANTWriter::write_raw(const char* data, size_t size) {
+void QuantWriter::write_raw(const char* data, size_t size) {
     if (!file_.is_open() || !data || size == 0) return;
     file_.write(data, (std::streamsize)size);
 }
 
-size_t QUANTWriter::write_dedup(const uint8_t* data, size_t size) {
+size_t QuantWriter::write_dedup(const uint8_t* data, size_t size) {
     if (!file_.is_open() || !data || size == 0) return (size_t)-1;
     SHA256Hash h = sha256(data, size);
     static const char hexmap[] = "0123456789abcdef";
@@ -307,7 +307,7 @@ size_t QUANTWriter::write_dedup(const uint8_t* data, size_t size) {
     return offset;
 }
 
-void QUANTWriter::write_tensor_table(const std::vector<TensorEntry>& entries,
+void QuantWriter::write_tensor_table(const std::vector<TensorEntry>& entries,
                                     const std::vector<std::string>& names) {
     if (!file_.is_open()) return;
     uint32_t num = (uint32_t)entries.size();
@@ -324,36 +324,36 @@ void QUANTWriter::write_tensor_table(const std::vector<TensorEntry>& entries,
     }
 }
 
-void QUANTWriter::close() {
+void QuantWriter::close() {
     if (file_.is_open()) {
         file_.close();
     }
 }
 
 // ===========================================================================
-// QUANTReader
+// QuantReader
 // ===========================================================================
 
-QUANTReader::QUANTReader(const std::string& path)
+QuantReader::QuantReader(const std::string& path)
     : mapped_file_(nullptr), data_(nullptr), file_size_(0),
       format_table_offset_(0), tensor_table_offset_(0), data_offset_(0),
       num_format_blocks_(0), num_tensors_(0), valid_(false)
 {
     // P0 fix: unique_ptr ownership (was raw new, leaked on every early
     // return) + valid_ gate (was valid() true on corrupt-magic bail) +
-    // sizeof(QUANTHeader) (was hardcoded 16).
+    // sizeof(QuantHeader) (was hardcoded 16).
     auto mf = std::make_unique<MappedFile>();
     if (!mf->open(path.c_str())) return;
     mapped_file_ = std::move(mf);
     data_ = mapped_file_->ptr();
     file_size_ = mapped_file_->size();
 
-    if (file_size_ < sizeof(QUANTHeader)) return;
-    memcpy(&header_, data_, sizeof(QUANTHeader));
+    if (file_size_ < sizeof(QuantHeader)) return;
+    memcpy(&header_, data_, sizeof(QuantHeader));
 
     if (memcmp(header_.magic, "QUA1", 4) != 0) return;
 
-    format_table_offset_ = sizeof(QUANTHeader) + header_.config_size;
+    format_table_offset_ = sizeof(QuantHeader) + header_.config_size;
     if (format_table_offset_ + sizeof(uint32_t) > file_size_) return;
 
     const uint8_t* p = data_ + format_table_offset_;
@@ -414,30 +414,30 @@ QUANTReader::QUANTReader(const std::string& path)
     valid_ = true; // P0: whole header walk succeeded — file is valid
 }
 
-QUANTReader::~QUANTReader() = default; // P0: mapped_file_ is unique_ptr now
+QuantReader::~QuantReader() = default; // P0: mapped_file_ is unique_ptr now
 
-const QUANTHeader& QUANTReader::header() const {
+const QuantHeader& QuantReader::header() const {
     return header_;
 }
 
-std::vector<uint8_t> QUANTReader::read_config() const {
+std::vector<uint8_t> QuantReader::read_config() const {
     // Guard against a corrupt/truncated header: config must fit in the file.
     if (header_.config_size == 0 || !data_) return {};
-    if (sizeof(QUANTHeader) + header_.config_size > file_size_) return {};
+    if (sizeof(QuantHeader) + header_.config_size > file_size_) return {};
     std::vector<uint8_t> cfg(header_.config_size);
-    memcpy(cfg.data(), data_ + sizeof(QUANTHeader), header_.config_size);
+    memcpy(cfg.data(), data_ + sizeof(QuantHeader), header_.config_size);
     return cfg;
 }
 
-std::vector<FormatBlockEntry> QUANTReader::read_format_table() const {
+std::vector<FormatBlockEntry> QuantReader::read_format_table() const {
     return cached_ft_;
 }
 
-size_t QUANTReader::num_blocks() const {
+size_t QuantReader::num_blocks() const {
     return num_format_blocks_;
 }
 
-BlockData QUANTReader::read_block(uint32_t block_id) const {
+BlockData QuantReader::read_block(uint32_t block_id) const {
     BlockData bd;
     bd.format = Format::Q_32;
     if (block_id >= (uint32_t)block_offsets_.size()) return bd;
@@ -446,7 +446,7 @@ BlockData QUANTReader::read_block(uint32_t block_id) const {
     // an uninitialized/truncated entry). Check with pure size_t arithmetic
     // before forming the pointer, so a corrupt offset cannot cause an
     // out-of-bounds read.
-    if (block_offsets_[block_id] < sizeof(QUANTHeader)) return bd;
+    if (block_offsets_[block_id] < sizeof(QuantHeader)) return bd;
     if ((size_t)block_offsets_[block_id] + sizeof(uint32_t) * 2 > file_size_) return bd;
 
     const uint8_t* p = data_ + block_offsets_[block_id];
@@ -481,9 +481,9 @@ BlockData QUANTReader::read_block(uint32_t block_id) const {
     return bd;
 }
 
-const uint8_t* QUANTReader::block_ptr(uint32_t block_id) const {
+const uint8_t* QuantReader::block_ptr(uint32_t block_id) const {
     if (block_id >= (uint32_t)block_offsets_.size()) return nullptr;
-    if (block_offsets_[block_id] < sizeof(QUANTHeader)) return nullptr;
+    if (block_offsets_[block_id] < sizeof(QuantHeader)) return nullptr;
     if ((size_t)block_offsets_[block_id] + sizeof(uint32_t) * 2 > file_size_) return nullptr;
     return data_ + block_offsets_[block_id];
 }
@@ -491,10 +491,10 @@ const uint8_t* QUANTReader::block_ptr(uint32_t block_id) const {
 // P0 hardening: stored cb/idx sizes are file-controlled. block_ptr() only
 // guarantees the first 8 bytes (nw + cb_bytes); consumers that read past
 // them must gate on this first.
-bool QUANTReader::block_sizes(uint32_t block_id, uint32_t* cb_bytes, uint32_t* idx_bytes) const {
+bool QuantReader::block_sizes(uint32_t block_id, uint32_t* cb_bytes, uint32_t* idx_bytes) const {
     if (block_id >= (uint32_t)block_offsets_.size() || !data_) return false;
     size_t off = block_offsets_[block_id];
-    if (off < sizeof(QUANTHeader)) return false;
+    if (off < sizeof(QuantHeader)) return false;
     if (off + sizeof(uint32_t) * 2 > file_size_) return false;
     const uint8_t* p = data_ + off;
     const uint8_t* end = data_ + file_size_;
@@ -507,7 +507,7 @@ bool QUANTReader::block_sizes(uint32_t block_id, uint32_t* cb_bytes, uint32_t* i
     return true;
 }
 
-bool QUANTReader::tensor_blocks(const std::string& name, uint32_t& start, uint32_t& count) const {
+bool QuantReader::tensor_blocks(const std::string& name, uint32_t& start, uint32_t& count) const {
     if (!data_) return false;
     const uint8_t* end = data_ + file_size_;
     const uint8_t* p = data_ + tensor_table_offset_;
@@ -533,7 +533,7 @@ bool QUANTReader::tensor_blocks(const std::string& name, uint32_t& start, uint32
     return false;
 }
 
-Tensor QUANTReader::read_tensor(const std::string& name) const {
+Tensor QuantReader::read_tensor(const std::string& name) const {
     if (!data_) return Tensor();
     const uint8_t* end = data_ + file_size_;
     const uint8_t* p = data_ + tensor_table_offset_;
@@ -589,7 +589,7 @@ Tensor QUANTReader::read_tensor(const std::string& name) const {
     return Tensor();
 }
 
-std::vector<std::string> QUANTReader::tensor_names() const {
+std::vector<std::string> QuantReader::tensor_names() const {
     if (!data_) return {};
     std::vector<std::string> names;
     const uint8_t* p = data_ + tensor_table_offset_;
@@ -607,7 +607,7 @@ std::vector<std::string> QUANTReader::tensor_names() const {
     return names;
 }
 
-std::vector<Format> QUANTReader::tensor_formats(const std::string& name) const {
+std::vector<Format> QuantReader::tensor_formats(const std::string& name) const {
     if (!data_) return {};
     std::vector<Format> fmts;
     const uint8_t* p = data_ + tensor_table_offset_;

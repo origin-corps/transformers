@@ -14,7 +14,7 @@
 namespace quant {
 namespace native {
 
-NativeQUANTTrainer::NativeQUANTTrainer(DenseModel* model, const NativeTrainConfig& cfg)
+NativeQuantTrainer::NativeQuantTrainer(DenseModel* model, const NativeTrainConfig& cfg)
     : model_(model), cfg_(cfg) {
     quant::collect_dense_params(model_, model_params_);
     total_params_ = 0;
@@ -43,7 +43,7 @@ NativeQUANTTrainer::NativeQUANTTrainer(DenseModel* model, const NativeTrainConfi
     best_eval_loss_ = 1e30;
 }
 
-void NativeQUANTTrainer::push_weights_to_model() {
+void NativeQuantTrainer::push_weights_to_model() {
     weight_store_->dequantize(temp_weight_buffer_.get());
     size_t offset = 0;
     for (auto* p : model_params_) {
@@ -53,7 +53,7 @@ void NativeQUANTTrainer::push_weights_to_model() {
     }
 }
 
-void NativeQUANTTrainer::pull_gradients_from_model() {
+void NativeQuantTrainer::pull_gradients_from_model() {
     size_t offset = 0;
     for (auto* p : model_params_) {
         size_t n = (size_t)p->numel();
@@ -67,7 +67,7 @@ void NativeQUANTTrainer::pull_gradients_from_model() {
     }
 }
 
-void NativeQUANTTrainer::update_sensitivity() {
+void NativeQuantTrainer::update_sensitivity() {
     float alpha = 2.0f / (float)(cfg_.sens_window + 1);
     for (size_t i = 0; i < total_params_; i++) {
         float g_abs = std::abs(grad_buffer_[i]);
@@ -77,7 +77,7 @@ void NativeQUANTTrainer::update_sensitivity() {
     sens_step_++;
 }
 
-void NativeQUANTTrainer::allocate_formats() {
+void NativeQuantTrainer::allocate_formats() {
     weight_store_->reallocate_by_sensitivity(sensitivity_.get(),
                                               cfg_.frac_quant8,
                                               cfg_.frac_quant);
@@ -85,7 +85,7 @@ void NativeQUANTTrainer::allocate_formats() {
     weight_store_->convert_from_fp32(temp_weight_buffer_.get());
 }
 
-void NativeQUANTTrainer::apply_two_timescale_sgd() {
+void NativeQuantTrainer::apply_two_timescale_sgd() {
     float lr_s = cfg_.lr_scale;
     float lr_w = cfg_.lr_weight;
     if (cfg_.lr_decay > 0.0f) {
@@ -130,7 +130,7 @@ void NativeQUANTTrainer::apply_two_timescale_sgd() {
     weight_store_->apply_quant_update(grad_buffer_.get(), 0.0f, lr_w);
 }
 
-NativeTrainMetrics NativeQUANTTrainer::train_step(const float* input, const float* target,
+NativeTrainMetrics NativeQuantTrainer::train_step(const float* input, const float* target,
                                                   size_t batch_size, size_t seq_len) {
     NativeTrainMetrics metrics;
     push_weights_to_model();
@@ -182,9 +182,9 @@ NativeTrainMetrics NativeQUANTTrainer::train_step(const float* input, const floa
     return metrics;
 }
 
-void NativeQUANTTrainer::warmup_phase(const std::vector<std::vector<float>>& data) {
+void NativeQuantTrainer::warmup_phase(const std::vector<std::vector<float>>& data) {
     if (data.empty()) return;
-    std::cout << "[NativeQUANT] Warmup: " << cfg_.warmup_steps << " FP32 steps\n";
+    std::cout << "[NativeQuant] Warmup: " << cfg_.warmup_steps << " FP32 steps\n";
     size_t offset = 0;
     for (auto* p : model_params_) {
         size_t n = (size_t)p->numel();
@@ -223,16 +223,16 @@ void NativeQUANTTrainer::warmup_phase(const std::vector<std::vector<float>>& dat
         }
     }
     allocate_formats();
-    std::cout << "[NativeQUANT] CID: Q8=" << (cfg_.frac_quant8 * 100.0f)
+    std::cout << "[NativeQuant] CID: Q8=" << (cfg_.frac_quant8 * 100.0f)
               << "% T=" << (cfg_.frac_quant * 100.0f)
               << "% B=" << ((1.0f - cfg_.frac_quant8 - cfg_.frac_quant) * 100.0f) << "%\n";
 }
 
-void NativeQUANTTrainer::train(const std::vector<std::vector<float>>& train_data,
+void NativeQuantTrainer::train(const std::vector<std::vector<float>>& train_data,
                               const std::vector<std::vector<float>>& eval_data) {
     if (train_data.empty()) return;
     warmup_phase(train_data);
-    std::cout << "\n[NativeQUANT] Training (" << cfg_.max_steps << " steps)\n";
+    std::cout << "\n[NativeQuant] Training (" << cfg_.max_steps << " steps)\n";
     for (size_t step = 0; step < cfg_.max_steps; step++) {
         size_t idx = step % train_data.size();
         std::vector<float> seq = train_data[idx];
@@ -257,7 +257,7 @@ void NativeQUANTTrainer::train(const std::vector<std::vector<float>>& train_data
     }
 }
 
-double NativeQUANTTrainer::evaluate(const std::vector<std::vector<float>>& eval_data) {
+double NativeQuantTrainer::evaluate(const std::vector<std::vector<float>>& eval_data) {
     if (eval_data.empty()) return 0.0;
     push_weights_to_model();
     AutogradEngine::set_enabled(false);
@@ -278,7 +278,7 @@ double NativeQUANTTrainer::evaluate(const std::vector<std::vector<float>>& eval_
     return total / (double)std::max((size_t)1, eval_data.size());
 }
 
-void NativeQUANTTrainer::save_checkpoint(const std::string& path) {
+void NativeQuantTrainer::save_checkpoint(const std::string& path) {
     std::ofstream f(path, std::ios::binary);
     if (!f) { throw std::runtime_error("Cannot write " + path); }
     uint32_t magic = 0x4F494C4E;
@@ -303,7 +303,7 @@ void NativeQUANTTrainer::save_checkpoint(const std::string& path) {
     f.close();
 }
 
-void NativeQUANTTrainer::load_checkpoint(const std::string& path) {
+void NativeQuantTrainer::load_checkpoint(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) { throw std::runtime_error("Cannot read " + path); }
     uint32_t magic, version;

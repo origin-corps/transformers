@@ -21,7 +21,7 @@
 //                                          changed, so this is best-effort
 //                                          and the caller logs it)
 //   * half   Q_G_x_5   -> remap to Q_G_x_K_H
-// Writers must assert validity before writing (see the QUANTWriter call
+// Writers must assert validity before writing (see the QuantWriter call
 // sites in src/codec/quant_format.cpp).
 // ============================================================================
 #include "quant/types.h"

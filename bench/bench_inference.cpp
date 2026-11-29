@@ -109,7 +109,7 @@ static void bench_model_size(const quant::TransformerConfig& cfg) {
         {"FP32",   32.0f},
         {"Q_8",    8.0f},
         {"Q_4",    4.0f},
-        {"QUANT",  1.50f},
+        {"Quant",  1.50f},
         {"Q_1",   1.0f},
     };
 
@@ -135,7 +135,7 @@ static void bench_model_size(const quant::TransformerConfig& cfg) {
 // main
 // ---------------------------------------------------------------------------
 int main() {
-    std::cout << "=== QUANT Inference Benchmarks ===" << std::endl;
+    std::cout << "=== Quant Inference Benchmarks ===" << std::endl;
 
     // Standard transformer configs
     struct TestCase {

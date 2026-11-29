@@ -8,7 +8,7 @@
 namespace quant {
 namespace kernel {
 
-// TL1 precompute: group of 2 QUANT weights
+// TL1 precompute: group of 2 Quant weights
 // 9 possible sums {-2,-1,0,1,2} * scales
 void tl1_precompute_lut(const int8_t* activations, int8_t* lut,
                         int K, [[maybe_unused]] float scales) {
@@ -63,7 +63,7 @@ void tl1_gemm(const Tensor& weights, const Tensor& activations,
 
             tl1_precompute_lut(a_row, lut.data(), K, 1.0f);
 
-            // QUANT ternary weights {-1,0,+1} are packed 2 bits each, 4 per
+            // Quant ternary weights {-1,0,+1} are packed 2 bits each, 4 per
             // byte. Each LUT group covers a PAIR of weights (w0, w1); the
             // row layout is lut[g*9 + (w0+1)*3 + (w1+1)].
             for (int i = 0; i + 1 < K; i += 2) {
@@ -89,10 +89,10 @@ void tl1_gemm(const Tensor& weights, const Tensor& activations,
     }
 }
 
-// TL2: Group of 3 QUANT weights → 27 entry LUT per group
-// 3 QUANT weights per group, each {-1,0,+1} → 3^3 = 27 combinations
+// TL2: Group of 3 Quant weights → 27 entry LUT per group
+// 3 Quant weights per group, each {-1,0,+1} → 3^3 = 27 combinations
 // Storage: 4 groups of 3 weights packed into 3 bytes (12 bits for 4×3=12 values)
-// We use the same QUANT encoding: 00=-1, 01=0, 10=+1 (2 bits each)
+// We use the same Quant encoding: 00=-1, 01=0, 10=+1 (2 bits each)
 
 static inline int decode_tl2(uint8_t packed, int shift) {
     int val = (packed >> shift) & 3;

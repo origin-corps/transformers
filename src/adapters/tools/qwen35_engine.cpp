@@ -14,9 +14,9 @@ static const int HID = 4096;
 static const int MAX_BATCH = 512;
 
 // ---- block decode ---------------------------------------------------------
-// Every QUANT/QUANT format (0..14) is decoded via the canonical block codec, so
+// Every Quant/Quant format (0..14) is decoded via the canonical block codec, so
 // the engine runs QG_MX files too (they are per-block formats).
-void Qwen35Engine::decode_block(const QUANTReader& rd, uint32_t block_id, uint32_t nw, float* out) {
+void Qwen35Engine::decode_block(const QuantReader& rd, uint32_t block_id, uint32_t nw, float* out) {
     for (uint32_t i = 0; i < 256; i++) out[i] = 0.0f;
     // P0 hardening: raw pointer math below advances 8+cb+4 bytes past the
     // block start, but block_ptr() only guarantees the first 8 bytes.
@@ -26,7 +26,7 @@ void Qwen35Engine::decode_block(const QUANTReader& rd, uint32_t block_id, uint32
     const uint8_t* raw = rd.block_ptr(block_id);
     if (!raw) return;
     const uint8_t* idx = raw + 8 + cb + 4;
-    // Same wire-format clamp as QUANTReader::read_block: single validity
+    // Same wire-format clamp as QuantReader::read_block: single validity
     // truth (D-08/D-23), retired ids remapped, out-of-range corrupt bytes
     // (incl. the 0xFF sentinel) still fall back to Q32 via the remap.
     const uint8_t wire_fmt = rd.format_entry(block_id).format;
@@ -216,7 +216,7 @@ bool Qwen35Engine::load(const std::string& quant_path) {
     delete reader_; reader_ = nullptr;
     delete[] scratch_; scratch_ = nullptr;
     ok_ = false;
-    reader_ = new (std::nothrow) QUANTReader(quant_path);
+    reader_ = new (std::nothrow) QuantReader(quant_path);
     if (!reader_ || !reader_->valid()) return fail();
 
     if (!resolve("model.language_model.embed_tokens.weight", 248320, 4096)) return fail();

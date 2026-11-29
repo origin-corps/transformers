@@ -10,7 +10,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: dump_quant <model.quant> <tensor_name> [count]\n");
         return 1;
     }
-    quant::QUANTReader reader(argv[1]);
+    quant::QuantReader reader(argv[1]);
     if (!reader.valid()) { std::fprintf(stderr, "cannot open %s\n", argv[1]); return 1; }
     std::string name = argv[2];
     int count = argc >= 4 ? std::atoi(argv[3]) : 8;

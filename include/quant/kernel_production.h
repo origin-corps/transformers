@@ -1,5 +1,5 @@
 // ============================================================================
-// kernel_production.h — Production SIMD kernels for QUANT inference
+// kernel_production.h — Production SIMD kernels for Quant inference
 // ----------------------------------------------------------------------------
 // Tiled GEMV, batch GEMV, and calibration-aware kernels for:
 //   Q1_5 (1.50-bit, 4 values/byte), Q4 (4-bit, 2/byte), Q8 (8-bit, 1/byte)
@@ -19,7 +19,7 @@ namespace prod {
 int detect_cpu_isa();  // 2=AVX2, 1=SSE4.1, 0=scalar
 
 // ── Tiled GEMV (cache-blocked M dimension) ─────────────────────────────────
-// y = scale * (W @ x), where W is in QUANT format.
+// y = scale * (W @ x), where W is in Quant format.
 // tile_m = rows processed per cache-blocking step (default: L1/line_size)
 
 void gemv_quant_tiled(const uint8_t* packed_w, float scale,

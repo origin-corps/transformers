@@ -41,7 +41,7 @@ public:
     // Find which weight blocks need updating based on gradient magnitude
     std::vector<int> find_trainable_blocks(const Tensor& gradients, float threshold);
     
-    // Apply gradient update in QUANT format via STE
+    // Apply gradient update in Quant format via STE
     void apply_quant_update(const Tensor& fp32_grad, Tensor& quant_weight, Format fmt);
     
     // Save fine-tuned model
