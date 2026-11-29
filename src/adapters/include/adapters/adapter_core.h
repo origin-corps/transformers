@@ -1,13 +1,13 @@
 // ============================================================================
-// adapter_core.h — Common types + QUANT mixed-precision funnel for ADAPTER-EDITION
+// adapter_core.h — Common types + Quant mixed-precision funnel for ADAPTER-EDITION
 // ----------------------------------------------------------------------------
 // Every external-format bridge (PTQ, GGUF, Safetensors) loads weights into
 // AdapterTensor (always FP32), then funnels through write_quant_mixed() which
 // via the parent project's FormatRegistry + codebooks and writes a .quant file.
 //
 // Design rule: NOTHING leaves the adapter edition in a foreign format. The only
-// on-disk product is an QUANT mixed-precision (.quant) file — so a user who shows
-// up with GGUF, safetensors, FP32/FP16/FP8 model always gets a native QUANT model.
+// on-disk product is an Quant mixed-precision (.quant) file — so a user who shows
+// up with GGUF, safetensors, FP32/FP16/FP8 model always gets a native Quant model.
 // ============================================================================
 #pragma once
 
@@ -36,7 +36,7 @@ struct AdapterTensor {
     bool empty() const { return data.empty(); }
 };
 
-// Configuration for the QUANT conversion funnel.
+// Configuration for the Quant conversion funnel.
 struct BridgeConfig {
     // Single on-disk format for ALL blocks (default: QG2 at
     // 2.625 BPW, highly recommended).
@@ -88,12 +88,12 @@ struct MixedWriteResult {
 
 // Single conversion funnel: take FP32 AdapterTensors, allocate a per-block
 // mixed-precision format by importance (magnitude), quantize each block with
-// the matching codebook/QUANT format logic, and write a .quant file.
+// the matching codebook/Quant format logic, and write a .quant file.
 // Returns true on success. This is the ONLY exit point of the adapter edition.
 bool write_quant_mixed(const std::vector<AdapterTensor>& tensors,
                      const BridgeConfig& cfg);
 
-// Quantize one FP32 block into the QUANT on-disk representation of `fmt`
+// Quantize one FP32 block into the Quant on-disk representation of `fmt`
 // (codebook + indices). Exposed for streaming/sharded importers that build
 // blocks incrementally and write the .quant file themselves.
 bool quantize_block(Format fmt, const float* w, int n,
@@ -147,7 +147,7 @@ enum class ExternalFormat {
     RAW_FP8_E5M2,
     GGUF,
     SAFETENSORS,
-    QUANT,
+    Quant,
     UNKNOWN
 };
 

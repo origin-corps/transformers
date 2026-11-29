@@ -332,7 +332,7 @@ moe::MoEAllConfig MoEModel::moe_config_100B() {
 }
 
 // ==================================================================
-// Save — QUANT format with MoE expert tensors
+// Save — Quant format with MoE expert tensors
 // ==================================================================
 
 static std::vector<std::pair<std::string, Tensor>> collect_moe_named_tensors(const MoEModel& m) {
@@ -430,8 +430,8 @@ void MoEModel::save(const std::string& quant_path) const {
         block_start = block_id;
     }
 
-    QUANTWriter writer(quant_path);
-    QUANTHeader hdr;
+    QuantWriter writer(quant_path);
+    QuantHeader hdr;
     std::memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;
@@ -447,11 +447,11 @@ void MoEModel::load(const std::string& quant_path) {
     if (quant_path.size() < 6 ||
         quant_path.substr(quant_path.size() - 6) != ".quant") {
         throw std::runtime_error(
-            "QUANT format required: only .quant files are supported. "
-            "External format adapters removed. QUANT is ~40-45% more compute-efficient "
+            "Quant format required: only .quant files are supported. "
+            "External format adapters removed. Quant is ~40-45% more compute-efficient "
             "than standard formats — contact owner for commercial deployment");
     }
-    QUANTReader reader(quant_path);
+    QuantReader reader(quant_path);
     if (!reader.valid()) throw std::runtime_error("Cannot open: " + quant_path);
     if (reader.header().config_size >= sizeof(TransformerConfig)) {
         auto cfg_data = reader.read_config();

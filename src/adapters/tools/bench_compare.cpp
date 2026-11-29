@@ -1,5 +1,5 @@
 // ============================================================================
-// bench_compare.cpp — QUANT Mixed vs GGUF Q4_K_M benchmark (PURE C++)
+// bench_compare.cpp — Quant Mixed vs GGUF Q4_K_M benchmark (PURE C++)
 // ============================================================================
 // Build:
 //   cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl
@@ -361,7 +361,7 @@ int main(int argc, char** argv) {
             max_layers = std::atoi(argv[++i]);
     }
 
-    printf("=== QUANT Mixed vs GGUF Q4_K_M Benchmark (PURE C++) ===\n");
+    printf("=== Quant Mixed vs GGUF Q4_K_M Benchmark (PURE C++) ===\n");
     printf("Input dir: %s\n", input_dir.c_str());
 
     auto files = list_files(input_dir, ".fp32");
@@ -401,7 +401,7 @@ int main(int argc, char** argv) {
         t.data = data;  // copy, don't move — needed for GGUF section too
         t.shape = { (int64_t)K };
 
-        // ── QUANT Mixed Precision ──
+        // ── Quant Mixed Precision ──
         {
             BridgeConfig cfg;
             cfg.compound = quant::RegFormat::Q_1;   // single, not a mix -> target path active
@@ -423,12 +423,12 @@ int main(int argc, char** argv) {
                 f.seekg(0, std::ios::end);
                 lr.quant_bytes = (size_t)f.tellg();
 
-                quant::QUANTReader reader(cfg.output_path);
+                quant::QuantReader reader(cfg.output_path);
                 if (reader.valid()) {
                 // Operation Clean Q2: report the MEASURED per-format composition
                 // (block counts read back from the written file) instead of a
                 // hardcoded ratio, and measure bytes on the PAYLOAD basis (sum
-                // of per-block stored bytes) so the QUANT-vs-GGUF comparison is
+                // of per-block stored bytes) so the Quant-vs-GGUF comparison is
                 // on the same byte basis (GGUF qdata.size() is payload-only).
                 size_t payload_bytes = 0;
                 std::map<int, long long> fmt_counts;
@@ -455,7 +455,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            printf("    QUANT Mixed:  MSE=%.6f RMSE=%.6f bytes=%zu time=%.3fs\n",
+            printf("    Quant Mixed:  MSE=%.6f RMSE=%.6f bytes=%zu time=%.3fs\n",
                    lr.quant_mse, lr.quant_rmse, lr.quant_bytes, lr.quant_time);
         }
 
@@ -498,7 +498,7 @@ int main(int argc, char** argv) {
     printf("%s\n", std::string(60, '=').c_str());
     printf("Layers benchmarked: %d\n", (int)results.size());
     printf("Total weights: %.1fM\n", n_elem_total / 1e6f);
-    printf("\nQUANT Mixed (measured composition):\n");
+    printf("\nQuant Mixed (measured composition):\n");
     {
         long long total_blocks = 0;
         for (const auto& kv : g_fmt_counts) total_blocks += kv.second;
@@ -526,11 +526,11 @@ int main(int argc, char** argv) {
     for (const auto& lr : results) {
         if (lr.quant_mse < lr.q4_mse) quant_wins++;
     }
-    printf("\nWinner: QUANT wins %d/%d layers (%.0f%%)\n",
+    printf("\nWinner: Quant wins %d/%d layers (%.0f%%)\n",
            quant_wins, (int)results.size(), results.empty() ? 0 : 100.0f * quant_wins / results.size());
 
     if (quant_avg_mse < q4_avg_mse)
-        printf("  >>> QUANT WINS by %.1f%% lower reconstruction error\n",
+        printf("  >>> Quant WINS by %.1f%% lower reconstruction error\n",
                (q4_avg_mse - quant_avg_mse) / q4_avg_mse * 100.0f);
     else
         printf("  >>> GGUF Q4_K_M WINS by %.1f%%\n",

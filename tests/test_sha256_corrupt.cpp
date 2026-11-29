@@ -287,18 +287,18 @@ static void test_truncated_file() {
 }
 
 static void test_quant_writer_sha256_dedup() {
-    TEST_SUITE("Test 5: QUANT writer SHA256 dedup");
+    TEST_SUITE("Test 5: Quant writer SHA256 dedup");
 
     std::string path = "test_sha256_dedup.quant";
 
-    QUANTHeader hdr;
+    QuantHeader hdr;
     std::memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;
     hdr.config_size = 0;
 
     {
-        QUANTWriter writer(path);
+        QuantWriter writer(path);
         writer.write_header(hdr, nullptr);
 
         std::vector<uint8_t> data1(1024, 0x42);
@@ -325,7 +325,7 @@ static void test_quant_writer_sha256_dedup() {
 //       beyond the end of a truncated file (a 16-29 byte file with a modern-magic
 //       prefix could satisfy the probe and read version/num_tensors from
 //       beyond-EOF zeros). Every magic now requires the bytes its header needs.
-//   (b) QUANTWriter::write_block / write_format_table used to write ANY format id
+//   (b) QuantWriter::write_block / write_format_table used to write ANY format id
 //       (format_compat.h even documents "Writers must assert validity before
 //       writing", but no call site did it). A lying label (e.g. Q_8 over raw FP32)
 //       now fails at write time, not at decode time.
@@ -375,7 +375,7 @@ static void test_wire_hardening() {
         bad.indices.resize(16, 0xAB);
         bool threw = false;
         {
-            QUANTWriter writer(path);
+            QuantWriter writer(path);
             try {
                 writer.write_block(bad);
             } catch (const Error& e) {
@@ -391,7 +391,7 @@ static void test_wire_hardening() {
         good.num_weights = 4;
         good.indices.resize(16, 0xCD);
         {
-            QUANTWriter writer(path);
+            QuantWriter writer(path);
             bool ok = true;
             try { writer.write_block(good); } catch (const Error&) { ok = false; }
             TEST_CHECK(ok, "write_block with live wire format id (Q_32) succeeds");
@@ -403,7 +403,7 @@ static void test_wire_hardening() {
         std::string tpath = "test_sha256_writer_gate_tbl.quant";
         bool threw2 = false;
         {
-            QUANTWriter writer(tpath);
+            QuantWriter writer(tpath);
             FormatBlockEntry e;
             e.block_id = 0;
             e.format = 0xFF;  // invalid
@@ -447,7 +447,7 @@ int main() {
         log << "| Legacy pre-D-28 magic readable | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "| TransCenderIDX alias readable; SolIDX/InNovaIDX rejected | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "| Truncated idx file detection | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
-        log << "| QUANT writer SHA256 dedup | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
+        log << "| Quant writer SHA256 dedup | " << (failures == 0 ? "PASSED" : "FAILED") << " |\n";
         log << "\n## Summary\n\n";
         log << "- Total tests: " << tr.tests_run << "\n";
         log << "- Passed: " << (tr.tests_run - tr.failures) << "\n";
@@ -457,7 +457,7 @@ int main() {
         log << "- SHA256 hash indexing implemented in src/quant_format.cpp:105-112\n";
         log << "- Transformers-FusionIDX magic header in QuantIDXWriter::write_idx() src/codec/quant_format.cpp\n";
         log << "- Fail-fast corrupt detection with tensor name in QuantIDXReader::read_idx() src/quant_format.cpp:594\n";
-        log << "- Content-addressed dedup via SHA256 in QUANTWriter::write_dedup() src/quant_format.cpp:237\n";
+        log << "- Content-addressed dedup via SHA256 in QuantWriter::write_dedup() src/quant_format.cpp:237\n";
         log << "\nFile: tests/test_sha256_corrupt.cpp\n";
     }
 

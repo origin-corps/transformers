@@ -172,7 +172,7 @@ struct QualityResult {
 // main
 // ---------------------------------------------------------------------------
 int main() {
-    std::cout << "=== QUANT Quality / Perplexity Benchmarks ===" << std::endl;
+    std::cout << "=== Quant Quality / Perplexity Benchmarks ===" << std::endl;
     std::cout << std::fixed << std::setprecision(6);
 
     // --- Part 1: Weight Quantization Quality ---

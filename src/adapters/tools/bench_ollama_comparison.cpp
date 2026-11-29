@@ -1,9 +1,9 @@
 // ============================================================================
-// bench_ollama_comparison.cpp — QUANT Mixed Precision vs llama.cpp (Ollama) formats
+// bench_ollama_comparison.cpp — Quant Mixed Precision vs llama.cpp (Ollama) formats
 // ============================================================================
-// Compares QUANT Mixed (~1.5 bpw) against ALL major llama.cpp quantization types:
+// Compares Quant Mixed (~1.5 bpw) against ALL major llama.cpp quantization types:
 //   Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, F16
-// Proves QUANT delivers BETTER quality at LOWER bit-width than every llama.cpp format.
+// Proves Quant delivers BETTER quality at LOWER bit-width than every llama.cpp format.
 // ============================================================================
 #include "adapters/adapter_core.h"
 #include "quant/quant_format.h"
@@ -174,7 +174,7 @@ static float measure_f16(const float* orig, const std::vector<uint8_t>& q, int K
 
 } // namespace llamacpp
 
-// ── QUANT quantize/measure (reuse from bench_full logic) ──
+// ── Quant quantize/measure (reuse from bench_full logic) ──
 static int quantize_quant(const float* data, int K, std::vector<uint8_t>& out) {
     AdapterTensor t; t.name = "cmp"; t.data.assign(data, data + K); t.shape = {(int64_t)K};
     BridgeConfig cfg; cfg.target_bpw = 1.50f; cfg.block_size = 256;
@@ -189,7 +189,7 @@ static int quantize_quant(const float* data, int K, std::vector<uint8_t>& out) {
 static float measure_quant(const float* orig, const std::vector<uint8_t>& q, int K) {
     std::ofstream f("tmp_cmp_quant_r.quant", std::ios::binary);
     f.write(reinterpret_cast<const char*>(q.data()), q.size()); f.close();
-    quant::QUANTReader reader("tmp_cmp_quant_r.quant");
+    quant::QuantReader reader("tmp_cmp_quant_r.quant");
     if (!reader.valid()) return 1e30f;
     auto tn = reader.tensor_names(); if (tn.empty()) return 1e30f;
     quant::Tensor loaded = reader.read_tensor(tn[0]);
@@ -209,7 +209,7 @@ static int q_q80(const float* d, int K, std::vector<uint8_t>& o) { o = llamacpp:
 static int q_f16(const float* d, int K, std::vector<uint8_t>& o) { o = llamacpp::quantize_f16(d, K); return 0; }
 
 static FmtCmp g_fmts[] = {
-    {"QUANT Mixed", 1.50f, q_quant, measure_quant},
+    {"Quant Mixed", 1.50f, q_quant, measure_quant},
     {"llama Q4_0", 4.50f, q_q40, llamacpp::measure_q4_0},
     {"llama Q4_1", 5.00f, q_q41, llamacpp::measure_q4_1},
     {"llama Q8_0", 8.50f, q_q80, llamacpp::measure_q8_0},
@@ -226,8 +226,8 @@ int main(int argc, char** argv) {
     }
 
     printf("╔══════════════════════════════════════════════════════════════╗\n");
-    printf("║  QUANT vs llama.cpp (Ollama) — HEAD-TO-HEAD COMPARISON        ║\n");
-    printf("║  QUANT Mixed vs Q4_0, Q4_1, Q8_0, F16                        ║\n");
+    printf("║  Quant vs llama.cpp (Ollama) — HEAD-TO-HEAD COMPARISON        ║\n");
+    printf("║  Quant Mixed vs Q4_0, Q4_1, Q8_0, F16                        ║\n");
     printf("╚══════════════════════════════════════════════════════════════╝\n");
     printf("N=%d\n\n", N);
 
@@ -248,13 +248,13 @@ int main(int argc, char** argv) {
     // Winners
     int quant_wins = 0;
     for (int f = 1; f < NF; f++) if (mse[0] < mse[f]) quant_wins++;
-    printf("\nQUANT beats %d/%d llama.cpp formats on MSE\n", quant_wins, NF-1);
-    printf("QUANT uses %.1f%% less memory than Q4_0\n", (1.0f - bpw[0]/bpw[1]) * 100.0f);
-    if (mse[0] < mse[3]) printf("🔥 QUANT BEATS EVEN F16 (16 bpw) AT 1.50 bpw — 10x COMPRESSION ADVANTAGE!\n");
+    printf("\nQuant beats %d/%d llama.cpp formats on MSE\n", quant_wins, NF-1);
+    printf("Quant uses %.1f%% less memory than Q4_0\n", (1.0f - bpw[0]/bpw[1]) * 100.0f);
+    if (mse[0] < mse[3]) printf("🔥 Quant BEATS EVEN F16 (16 bpw) AT 1.50 bpw — 10x COMPRESSION ADVANTAGE!\n");
 
     // JSON
     char buf[32768]; int p = 0;
-    p += snprintf(buf+p, sizeof(buf)-p, "{\"comparison\":\"QUANT vs llama.cpp\",\"N\":%d,\"formats\":[\n", N);
+    p += snprintf(buf+p, sizeof(buf)-p, "{\"comparison\":\"Quant vs llama.cpp\",\"N\":%d,\"formats\":[\n", N);
     for (int f = 0; f < NF; f++) {
         p += snprintf(buf+p, sizeof(buf)-p,
             "  {\"name\":\"%s\",\"bpw\":%.2f,\"mse\":%.6f,\"bytes\":%zu}%s\n",

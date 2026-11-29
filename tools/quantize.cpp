@@ -105,7 +105,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::cout << "QUANT Quantization Tool\n";
+    std::cout << "Quant Quantization Tool\n";
     std::cout << "Input: " << args.input_path << "\n";
     std::cout << "Output: " << args.output_path << "\n";
     std::cout << "Format: " << args.format << "\n";
@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    QUANTReader reader(args.input_path);
+    QuantReader reader(args.input_path);
     if (!reader.valid()) {
         std::cerr << "Error: cannot open " << args.input_path << "\n";
         return 1;
@@ -142,8 +142,8 @@ int main(int argc, char** argv) {
     auto tensor_names = reader.tensor_names();
     std::cout << "Found " << tensor_names.size() << " tensors\n";
 
-    QUANTWriter writer(args.output_path);
-    QUANTHeader hdr;
+    QuantWriter writer(args.output_path);
+    QuantHeader hdr;
     std::memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;

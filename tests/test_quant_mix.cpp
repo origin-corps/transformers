@@ -450,8 +450,8 @@ int main() {
 
         const char* out_path = "test_quant_mix_ptq.quant";
         {
-            QUANTWriter writer(out_path);
-            QUANTHeader hdr;
+            QuantWriter writer(out_path);
+            QuantHeader hdr;
             std::memcpy(hdr.magic, "QUA1", 4);
             hdr.version = 1;
             hdr.flags = 0;
@@ -494,7 +494,7 @@ int main() {
             writer.close();
         }
 
-        QUANTReader reader(out_path);
+        QuantReader reader(out_path);
         TEST_CHECK(reader.valid(), "PTQ file opened");
         if (reader.valid()) {
             for (const auto& t : tensors) {
@@ -641,7 +641,7 @@ int main() {
             for (size_t s = 0; s + 1 < t.size(); s++)
                 t[s] = t[s + 1];
 
-        native::NativeQUANTTrainer trainer(&model, ncfg);
+        native::NativeQuantTrainer trainer(&model, ncfg);
         trainer.warmup_phase(train_data);
         double initial_loss = 0.0, final_loss = 0.0;
         for (size_t step = 0; step < ncfg.max_steps; step++) {

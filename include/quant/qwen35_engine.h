@@ -46,7 +46,7 @@ private:
     void attn_prefill(int L, const float* qvec, const float* kvec, const float* vvec,
                       int pos, float* y);
 
-    QUANTReader* reader_;
+    QuantReader* reader_;
     bool ok_;
     bool skip_full_ = false;   // debug: bypass full-attention layers
     bool skip_gla_ = false;    // debug: bypass GLA layers
@@ -86,7 +86,7 @@ private:
 
     uint64_t rng_;
 
-    static void decode_block(const QUANTReader& rd, uint32_t block_id, uint32_t nw, float* out);
+    static void decode_block(const QuantReader& rd, uint32_t block_id, uint32_t nw, float* out);
 };
 
 } // namespace quant

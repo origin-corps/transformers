@@ -8,13 +8,13 @@
 namespace quant {
 namespace kernel {
 
-// TL1: QUANT Lookup Table, groups of 2
+// TL1: Quant Lookup Table, groups of 2
 void tl1_gemm(const Tensor& weights, const Tensor& activations,
               Tensor& output, int M, int N, int K);
 void tl1_precompute_lut(const int8_t* activations, int8_t* lut,
                         int K, float scales);
 
-// TL2: QUANT Lookup Table, groups of 3 (element-wise mirror consolidation)
+// TL2: Quant Lookup Table, groups of 3 (element-wise mirror consolidation)
 void tl2_gemm(const Tensor& weights, const Tensor& activations,
               Tensor& output, int M, int N, int K);
 void tl2_precompute_lut(const int8_t* activations, int8_t* lut,

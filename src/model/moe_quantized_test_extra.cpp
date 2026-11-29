@@ -339,7 +339,7 @@ bool test_moe_routing_statistics() {
         MoEAllConfig cfg; cfg.num_experts = 8; cfg.top_k = 2; cfg.expert_hidden_size = 256;
         QuantMoE m(D, cfg); auto out = m.forward(x);
         out.tokens_dropped = 0;
-        check_routing_stats("QUANT_MOE_stats", out, B, S, D, passed, total);
+        check_routing_stats("QuantMoE_stats", out, B, S, D, passed, total);
     }
     {
         MoEAllConfig cfg; cfg.num_experts = 8; cfg.top_k = 2; cfg.expert_hidden_size = 256;

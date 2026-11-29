@@ -9,7 +9,7 @@
 //   1. Cache-Hit Logger: L1/L2 vs RAM fetches in SIMD kernels
 //   2. Memory Tracker: Live VRAM/RAM breakdown (Weights/Gradients/Optimizer)
 //   3. Routing Histogram: ASCII histogram of expert utilization
-//   4. KV-Cache Quantizer: Dynamic cast of old KV states to Q4/QUANT
+//   4. KV-Cache Quantizer: Dynamic cast of old KV states to Q4/Quant
 // ============================================================================
 
 #include "quant/tensor.h"
@@ -89,14 +89,14 @@ private:
 // Memory Tracker
 // ============================================================================
 // Tracks live memory usage breakdown:
-//   - Model weights (FP32 / QUANT format)
+//   - Model weights (FP32 / Quant format)
 //   - Gradients
 //   - Optimizer states (AdamW: m + v)
 //   - Activations (checkpointed vs non-checkpointed)
 //   - KV Cache
 //   - CPU offloaded
 //
-// For the README claim: "~2.6GB for14B MoE in QUANT format"
+// For the README claim: "~2.6GB for14B MoE in Quant format"
 // ============================================================================
 
 struct MemoryBreakdown {
@@ -143,7 +143,7 @@ public:
     // Print formatted report
     void print_report(int64_t model_params, float target_bpw) const;
 
-    // Verify QUANT format claim: model footprint = params * bpw / 8
+    // Verify Quant format claim: model footprint = params * bpw / 8
     bool verify_footprint(int64_t model_params, float target_bpw,
                           float tolerance = 0.1f) const;
 
@@ -221,10 +221,10 @@ private:
 // For1M token context, KV cache is massive:
 //   1M tokens * 2048 hidden * 2 (K+V) * 4 bytes = ~16GB
 //
-// Strategy: Keep recent tokens in FP32, quantize older tokens to Q4/QUANT.
+// Strategy: Keep recent tokens in FP32, quantize older tokens to Q4/Quant.
 // This is a sliding window approach:
 //   - Last N tokens: FP32 (full precision for attention)
-//   - Older tokens: Q4 (4-bit) or QUANT (2-bit)
+//   - Older tokens: Q4 (4-bit) or Quant (2-bit)
 //
 // Result: 16GB KV cache → ~2-4GB with minimal quality loss.
 // ============================================================================
@@ -232,7 +232,7 @@ private:
 struct KVQuantConfig {
     int64_t full_precision_window = 4096;   // Keep last 4K tokens in FP32
     int64_t quant4_window = 32768;            // Next 32K in Q4
-    // Beyond: QUANT
+    // Beyond: Quant
     bool enabled = true;
 };
 
