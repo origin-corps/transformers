@@ -496,7 +496,11 @@ FormatDescriptor FormatRegistry::parse_format_name(const std::string& name) {
         if (s.name == name) return s;
         if (norm(s.name) == want) return s;
     }
-    return {};
+    // Operation Clean L3: a miss used to return a default FormatDescriptor
+    // (id Q_32) - a silent default that let a typo'd name silently quantize
+    // in Q_32 and print a BPW the file never honored. Loud failure instead:
+    // throw naming the requested string.
+    throw Error("parse_format_name: unknown format name '" + name + "'");
 }
 
 // Canonical wire accounting for a quantized payload: every byte needed to
