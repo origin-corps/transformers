@@ -241,6 +241,10 @@ static bool import_sharded(const std::string& input, const BridgeConfig& cfg) {
             if (num_blocks == 0) continue;
 
             uint32_t block_start = block_id;
+            // Operation Clean L5/Q2: per-tensor ACTUAL bytes (see write path
+            // in adapter_core.cpp); the verbose report prints the real number,
+            // not an estimate derived from the nominal effective BPW.
+            uint64_t tensor_bytes_accum = 0;
             for (int b = 0; b < num_blocks; b++) {
                 int64_t start = plan.block_starts[(size_t)b];
                 int n = (int)plan.block_lens[(size_t)b];
@@ -257,6 +261,7 @@ static bool import_sharded(const std::string& input, const BridgeConfig& cfg) {
                 fe.cb_bytes = (uint32_t)block.codebook.size();
                 ft_entries.push_back(fe);
                 total_bytes += (double)quant::block_claimed_bytes(bfmt, (uint32_t)n);
+                tensor_bytes_accum += quant::block_claimed_bytes(bfmt, (uint32_t)n);
                 total_weights += n;
             }
             TensorEntry te;
@@ -265,11 +270,15 @@ static bool import_sharded(const std::string& input, const BridgeConfig& cfg) {
             te.num_blocks = (uint32_t)num_blocks;
             tensor_entries.push_back(te);
 
-            if (cfg.verbose)
-                std::printf("  %-48s blocks=%-5d bpw~%.2f raw=%lldKB\n",
-                            t.name.c_str(), num_blocks,
-                            estimate_mixed_bpw(numel, bs, eff_bpw),
+            if (cfg.verbose) {
+                // Q2 bench honesty: print the ACTUAL per-tensor budget, not an
+                // estimate derived from the nominal effective BPW.
+                const double tensor_bpw = numel > 0
+                    ? (double)tensor_bytes_accum * 8.0 / (double)numel : 0.0;
+                std::printf("  %-48s blocks=%-5d bpw=%.3f (actual) target=%.3f raw=%lldKB\n",
+                            t.name.c_str(), num_blocks, tensor_bpw, eff_bpw,
                             (long long)((numel * 4) / 1024));
+            }
         }
     }
 
