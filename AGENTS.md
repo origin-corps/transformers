@@ -49,7 +49,7 @@ Work top-down; verify before you trust docs (docs drift; **live code wins**).
    `cmake --build transformers/build-norm` and
    `ctest --test-dir transformers/build-norm -C Release --output-on-failure`
    (expect 100% pass). Verify a real run; never fake "done".
-7. **Reference.** `.ref/` (reference checkouts), `docs/`, `graphify-out/`
+7. **Reference.** `_ref/` (reference checkouts), `docs/`, `graphify-out/`
    (generated knowledge graph; gitignored), `.rea-tmp/`/`.ztmp/` (scratch;
    gitignored), `code/payloads/` (agent payloads). `_archive` = reference only.
 8. **Search.** `rg`/`glob` for symbols; check `FORMAT_COUNT`/`kFormatValid`
