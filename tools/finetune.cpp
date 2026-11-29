@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::cout << "=== QUANT Fine-Tuning ===\n";
+    std::cout << "=== Quant Fine-Tuning ===\n";
     std::cout << "Base model: " << args.model_path << "\n";
     std::cout << "Data: " << args.data_path << "\n";
     std::cout << "Output: " << args.output_path << "\n";

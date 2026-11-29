@@ -331,13 +331,13 @@ int main() {
     printf("  | FP8 E4  | 8      | ~42      | Good(range) |\n");
     printf("  | FP8 E5  | 8      | ~36      | Good(exp)   |\n");
     printf("  | Q4    | 4      | ~24      | PEFT fine-tuning |\n");
-    printf("  | QUANT   | ~1.6   | ~12      | Specialized |\n");
+    printf("  | Quant   | ~1.6   | ~12      | Specialized |\n");
     printf("  | Q1    | 1      | ~6       | Specialized |\n");
     printf("  +---------+--------+----------+-------------+\n");
     printf("\n  With stochastic rounding + STE + FP32 master weights:\n");
     printf("  Q8 matches FP32 quality for training (proof above).\n");
     printf("  Q4 is best for PEFT/parameter-efficient fine-tuning.\n");
-    printf("  QUANT/Q1 excels for extreme compression inference.\n");
+    printf("  Quant/Q1 excels for extreme compression inference.\n");
     printf("\nNOTE: the table above is THEORETICAL (nominal SNR per bit width), not a\n"
            "measurement. The measured numbers are the ones checked earlier in this run.\n");
 

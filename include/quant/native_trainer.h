@@ -13,7 +13,7 @@ namespace native {
 struct NativeTrainConfig {
     // Architecture
     size_t block_size = 128;     // B=128 (default)
-    size_t warmup_steps = 100;   // FP32 steps before transitioning to native QUANT
+    size_t warmup_steps = 100;   // FP32 steps before transitioning to native Quant
     
     // CID allocation fractions
     float frac_quant8 = 0.01f;     // top 1% by sensitivity
@@ -47,7 +47,7 @@ struct NativeTrainConfig {
     size_t sens_window = 10;     // moving average window for gradient norms
 };
 
-// Training metrics specific to native QUANT
+// Training metrics specific to native Quant
 struct NativeTrainMetrics {
     double loss = 0.0;
     double scale_lr = 0.0;
@@ -60,12 +60,12 @@ struct NativeTrainMetrics {
     double avg_scale = 1.0;
 };
 
-// Native QUANT Trainer — no FP32 master weights
+// Native Quant Trainer — no FP32 master weights
 // Implements two-timescale SGD from Theorem 5d.3
-class NativeQUANTTrainer {
+class NativeQuantTrainer {
 public:
-    NativeQUANTTrainer(DenseModel* model, const NativeTrainConfig& cfg = NativeTrainConfig());
-    ~NativeQUANTTrainer() = default;
+    NativeQuantTrainer(DenseModel* model, const NativeTrainConfig& cfg = NativeTrainConfig());
+    ~NativeQuantTrainer() = default;
     
     // Main training entry point
     void train(const std::vector<std::vector<float>>& train_data,
@@ -77,10 +77,10 @@ public:
     NativeTrainMetrics train_step(const float* input, const float* target,
                                    size_t batch_size, size_t seq_len);
     
-    // Evaluation (no QUANT updates)
+    // Evaluation (no Quant updates)
     double evaluate(const std::vector<std::vector<float>>& eval_data);
     
-    // Save native QUANT checkpoint
+    // Save native Quant checkpoint
     void save_checkpoint(const std::string& path);
     void load_checkpoint(const std::string& path);
 

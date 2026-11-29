@@ -1,5 +1,5 @@
 // ============================================================================
-// safetensors_bridge.cpp — Safetensors JSON+raw parser -> AdapterTensors -> QUANT
+// safetensors_bridge.cpp — Safetensors JSON+raw parser -> AdapterTensors -> Quant
 // ============================================================================
 #include "adapters/safetensors_bridge.h"
 #include "adapters/adapter_core.h"

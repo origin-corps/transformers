@@ -11,7 +11,7 @@
 //   2. RankAdapterEngine         — Transformers-Fusion-native low-rank delta adapters
 //                                   (Q-Rank): per-layer LOW-RANK delta
 //                                   ΔW ≈ B·A trained with autograd and
-//                                   stored quantized in QUANT/QUANT formats.
+//                                   stored quantized in Quant/Quant formats.
 //                                   100% native implementation — no external
 //                                   adapter code of any kind is used.
 //
@@ -23,7 +23,7 @@
 //                                   gate decides when the slots may speak.
 //
 // All three are real training loops over the existing autograd / optimizer /
-// QUANT-format stack. No stubs.
+// Quant-format stack. No stubs.
 // ============================================================================
 
 #include "quant/types.h"
@@ -100,7 +100,7 @@ public:
         int block_size, float sigma, float fisher_bias,
         float min_frac, float* threshold_out);
 
-    // Quantized QUANT save of the updated model.
+    // Quantized Quant save of the updated model.
     void save(const std::string& path) const;
 
     const Stats& stats() const { return stats_; }

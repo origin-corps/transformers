@@ -410,8 +410,8 @@ static bool convert_raw_fp32(const std::string& in_path, const std::string& out_
     quant::Tensor weights(quant::Shape{1, (int64_t)num_floats}, quant::DType::F32);
     memcpy(weights.data(), data.data(), file_size);
 
-    quant::QUANTWriter writer(out_path);
-    quant::QUANTHeader hdr;
+    quant::QuantWriter writer(out_path);
+    quant::QuantHeader hdr;
     memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;
@@ -441,7 +441,7 @@ static bool convert_raw_fp32(const std::string& in_path, const std::string& out_
     return true;
 }
 
-// High-level GGUF conversion: reads via read_gguf(), optionally compresses with FormatPlanner, writes QUANT
+// High-level GGUF conversion: reads via read_gguf(), optionally compresses with FormatPlanner, writes Quant
 static bool convert_gguf(const std::string& in_path, const std::string& out_path, float target_bpw) {
     std::vector<float> all_weights;
     std::vector<int64_t> all_shapes;
@@ -449,8 +449,8 @@ static bool convert_gguf(const std::string& in_path, const std::string& out_path
     if (!read_gguf(in_path, all_weights, all_shapes, all_names, false))
         return false;
 
-    quant::QUANTWriter writer(out_path);
-    quant::QUANTHeader hdr;
+    quant::QuantWriter writer(out_path);
+    quant::QuantHeader hdr;
     memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;
@@ -540,7 +540,7 @@ static bool convert_gguf(const std::string& in_path, const std::string& out_path
     for (auto& block : block_data) writer.write_block(block);
 
     writer.close();
-    std::cout << "Converted " << all_names.size() << " tensors to QUANT: " << out_path;
+    std::cout << "Converted " << all_names.size() << " tensors to Quant: " << out_path;
     if (use_compression) {
         const double achieved = (total_qweights > 0)
             ? total_qbytes * 8.0 / (double)total_qweights : 0.0;
@@ -554,7 +554,7 @@ static bool convert_gguf(const std::string& in_path, const std::string& out_path
 
 int main(int argc, char** argv) {
     auto args = parse_args(argc, argv);
-    std::cout << "QUANT Converter" << std::endl;
+    std::cout << "Quant Converter" << std::endl;
 
     if (args.input_path.empty() || args.output_path.empty()) {
         std::cerr << "Error: --input and --output are required\n";

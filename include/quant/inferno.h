@@ -30,7 +30,7 @@ struct InfernoFormat {
 
 // Canonical singles wired to quant::Format one-truth (types.h:22-67,
 // FORMAT_COUNT=105, wire BPW via format_bpw). Inferno tables carry only
-// these names — no QUANT*/Q0/Q1K aliases. IW = 32 / wire BPW.
+// these names — no Quant*/Q0/Q1K aliases. IW = 32 / wire BPW.
 inline const InfernoFormat inferno_formats[] = {
     {"Q_1",   1.0,     32.0},
     {"Q_2",   2.0,     16.0},

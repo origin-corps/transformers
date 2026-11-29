@@ -17,7 +17,7 @@ using moe::MoEVariant;
 using moe::SparseMoE;
 using moe::MoEOutput;
 
-NativeQUANTMoEModel::NativeQUANTMoEModel(const NativeMoEConfig& cfg)
+NativeQuantMoEModel::NativeQuantMoEModel(const NativeMoEConfig& cfg)
     : cfg_(cfg), total_params_(0), emb_params_(0), head_params_(0)
 {
 #ifdef QUANT_DEBUG
@@ -83,23 +83,23 @@ NativeQUANTMoEModel::NativeQUANTMoEModel(const NativeMoEConfig& cfg)
 #ifdef QUANT_DEBUG
 #endif
 
-    printf("[NativeQUANTMoE] Config: hidden=%lld layers=%lld experts=%lld top_k=%lld\n",
+    printf("[NativeQuantMoE] Config: hidden=%lld layers=%lld experts=%lld top_k=%lld\n",
            (long long)cfg_.hidden_size, (long long)cfg_.num_layers,
            (long long)cfg_.num_experts, (long long)cfg_.top_k);
-    printf("[NativeQUANTMoE] Total params: %lld (%.2fM)\n",
+    printf("[NativeQuantMoE] Total params: %lld (%.2fM)\n",
            (long long)total_params_, total_params_ / 1e6);
 #ifdef QUANT_DEBUG
 #endif
 }
 
-NativeQUANTMoEModel::~NativeQUANTMoEModel() {
+NativeQuantMoEModel::~NativeQuantMoEModel() {
     delete emb_;
     delete moe_;
     delete norm_;
     delete lm_head_;
 }
 
-void NativeQUANTMoEModel::collect_all_params(std::vector<Tensor*>& params) {
+void NativeQuantMoEModel::collect_all_params(std::vector<Tensor*>& params) {
     params.push_back(&emb_->weight);
     for (auto& l : layers_) {
         params.push_back(&l->attention_norm.weight);
@@ -123,7 +123,7 @@ void NativeQUANTMoEModel::collect_all_params(std::vector<Tensor*>& params) {
         params.push_back(&lm_head_->bias);
 }
 
-Tensor NativeQUANTMoEModel::forward(const Tensor& input_ids) {
+Tensor NativeQuantMoEModel::forward(const Tensor& input_ids) {
 #ifdef QUANT_DEBUG
     printf("[DBG:FWD] begin B=%lld S=%lld\n", (long long)input_ids.dim(0), (long long)input_ids.dim(1)); fflush(stdout);
 #endif
@@ -153,13 +153,13 @@ Tensor NativeQUANTMoEModel::forward(const Tensor& input_ids) {
     return logits;
 }
 
-void NativeQUANTMoEModel::backward(const Tensor& loss) {
+void NativeQuantMoEModel::backward(const Tensor& loss) {
     Tensor& loss_mut = const_cast<Tensor&>(loss);
     auto& engine = AutogradEngine::instance();
     engine.backward(loss_mut);
 }
 
-void NativeQUANTMoEModel::apply_update(float lr_scale, float lr_weight) {
+void NativeQuantMoEModel::apply_update(float lr_scale, float lr_weight) {
     std::vector<Tensor*> params;
     collect_all_params(params);
     for (Tensor* t : params) {
@@ -175,7 +175,7 @@ void NativeQUANTMoEModel::apply_update(float lr_scale, float lr_weight) {
     }
 }
 
-void NativeQUANTMoEModel::init_from_fp32() {
+void NativeQuantMoEModel::init_from_fp32() {
     std::vector<Tensor*> params;
     collect_all_params(params);
     for (Tensor* t : params) {
@@ -186,10 +186,10 @@ void NativeQUANTMoEModel::init_from_fp32() {
             d[i] = d[i];
         }
     }
-    printf("[NativeQUANTMoE] init_from_fp32: %zu params initialized\n", params.size());
+    printf("[NativeQuantMoE] init_from_fp32: %zu params initialized\n", params.size());
 }
 
-NativeMoEMetrics NativeQUANTMoEModel::step(const float* input_ids, const float* targets,
+NativeMoEMetrics NativeQuantMoEModel::step(const float* input_ids, const float* targets,
                                            size_t B, size_t S, float lr_s, float lr_w) {
     (void)lr_s;
     (void)lr_w;
@@ -215,7 +215,7 @@ NativeMoEMetrics NativeQUANTMoEModel::step(const float* input_ids, const float* 
     return m;
 }
 
-void NativeQUANTMoEModel::push_weights() {
+void NativeQuantMoEModel::push_weights() {
     std::vector<Tensor*> params;
     collect_all_params(params);
     for (Tensor* t : params) {
@@ -228,7 +228,7 @@ void NativeQUANTMoEModel::push_weights() {
     }
 }
 
-void NativeQUANTMoEModel::pull_gradients() {
+void NativeQuantMoEModel::pull_gradients() {
     std::vector<Tensor*> params;
     collect_all_params(params);
     for (Tensor* t : params) {
@@ -241,11 +241,11 @@ void NativeQUANTMoEModel::pull_gradients() {
     }
 }
 
-void NativeQUANTMoEModel::print_memory_report() const {
+void NativeQuantMoEModel::print_memory_report() const {
     size_t weight_bytes = total_params_ * sizeof(float);
     size_t quant_bytes = total_params_ / 8 * 3;
     printf("[MEMORY] FP32 weights: %.2f MB\n", weight_bytes / 1e6);
-    printf("[MEMORY] QUANT 1.50 BPW:  %.2f MB\n", quant_bytes / 1e6);
+    printf("[MEMORY] Quant 1.50 BPW:  %.2f MB\n", quant_bytes / 1e6);
     printf("[MEMORY] Savings:       %.1fx\n", (float)weight_bytes / quant_bytes);
 }
 

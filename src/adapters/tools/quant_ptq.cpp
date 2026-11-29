@@ -1,5 +1,5 @@
 // ============================================================================
-// quant_ptq.cpp — CLI: Post-Training Quantization -> QUANT mixed-precision
+// quant_ptq.cpp — CLI: Post-Training Quantization -> Quant mixed-precision
 // ============================================================================
 // Usage:
 //   quant_ptq --input <path> [--format raw_fp32|raw_fp16|raw_fp8_e4m3|raw_fp8_e5m2|gguf|safetensors|quant] \\
@@ -20,7 +20,7 @@ using namespace quant::adapters;
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr,
-            "QUANT PTQ — Post-Training Quantization to QUANT mixed-precision\n\n"
+            "Quant PTQ — Post-Training Quantization to Quant mixed-precision\n\n"
             "Usage:\n"
             "  quant_ptq --input <path> --output <out.quant> [options]\n\n"
             "Options:\n"
@@ -89,16 +89,16 @@ int main(int argc, char** argv) {
         else if (fmt_str == "raw_fp8_e5m2")                    fmt = ExternalFormat::RAW_FP8_E5M2;
         else if (fmt_str == "gguf")                            fmt = ExternalFormat::GGUF;
         else if (fmt_str == "safetensors")                      fmt = ExternalFormat::SAFETENSORS;
-        else if (fmt_str == "quant")                             fmt = ExternalFormat::QUANT;
+        else if (fmt_str == "quant")                             fmt = ExternalFormat::Quant;
         else { std::fprintf(stderr, "Error: unknown format '%s'.\n", fmt_str.c_str()); return 1; }
     }
 
-    std::fprintf(stdout, "QUANT PTQ: input=%s fmt=%s output=%s bpw=%.2f\n",
+    std::fprintf(stdout, "Quant PTQ: input=%s fmt=%s output=%s bpw=%.2f\n",
                  input_path.c_str(), external_format_name(fmt),
                  cfg.output_path.c_str(), cfg.target_bpw);
 
     bool ok = false;
-    if (fmt == ExternalFormat::QUANT) {
+    if (fmt == ExternalFormat::Quant) {
         ok = ptq_requant_quant(input_path, cfg);
     } else if (fmt == ExternalFormat::GGUF) {
         ok = gguf_to_quant(input_path, cfg);
@@ -112,6 +112,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Error: PTQ failed for %s\n", input_path.c_str());
         return 1;
     }
-    std::fprintf(stdout, "Success: wrote QUANT mixed-precision model to %s\n", cfg.output_path.c_str());
+    std::fprintf(stdout, "Success: wrote Quant mixed-precision model to %s\n", cfg.output_path.c_str());
     return 0;
 }

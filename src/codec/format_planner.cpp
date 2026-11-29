@@ -179,7 +179,7 @@ FormatPlan FormatPlanner::allocate(int num_weight_blocks, int weights_per_block)
     // ordered) blocks, and the tier's RegFormat is mapped to its real Format
     // through the registry helper regformat_to_format(). This covers ARBITRARY
     // tier sets, including GRP formats (QG1..QG8, Q0_G) and
-    // QUANT adaptive mixes, so the plan's achieved BPW is honest (it no longer
+    // Quant adaptive mixes, so the plan's achieved BPW is honest (it no longer
     // collapses a 4/2-tier mix like QUANT_QUAD_MIX_Q0/SARK_MIX_Q0 to Q1).
     const bool use_twi = (best_two_diff < single_diff &&
                           best_two_diff < best_four_diff);

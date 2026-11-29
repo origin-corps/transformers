@@ -236,7 +236,7 @@ static void bench_gradient_compute() {
 }
 
 int main() {
-    std::cout << "=== QUANT Training Benchmarks ===\n";
+    std::cout << "=== Quant Training Benchmarks ===\n";
 
     bench_forward_throughput();
     bench_backward_throughput();

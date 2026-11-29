@@ -132,7 +132,7 @@ Tensor DenseModel::forward(const Tensor& input_ids, const Tensor& positions,
 }
 
 // ========================================================================
-// REAL save: write all named weight tensors to QUANT format
+// REAL save: write all named weight tensors to Quant format
 // ========================================================================
 
 static std::vector<std::pair<std::string, Tensor>> collect_named_tensors(const DenseModel& m) {
@@ -211,8 +211,8 @@ void DenseModel::save(const std::string& quant_path) const {
     }
 
     // Write: header → format table → tensor table → block data
-    QUANTWriter writer(quant_path);
-    QUANTHeader hdr;
+    QuantWriter writer(quant_path);
+    QuantHeader hdr;
     std::memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;
@@ -317,8 +317,8 @@ void DenseModel::save_quantized(const std::string& quant_path, Format fmt) const
         block_start = block_id;
     }
 
-    QUANTWriter writer(quant_path);
-    QUANTHeader hdr;
+    QuantWriter writer(quant_path);
+    QuantHeader hdr;
     std::memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;
@@ -331,18 +331,18 @@ void DenseModel::save_quantized(const std::string& quant_path, Format fmt) const
 }
 
 // ========================================================================
-// REAL load: read named tensors from QUANT format and assign to model
+// REAL load: read named tensors from Quant format and assign to model
 // ========================================================================
 
 void DenseModel::load(const std::string& quant_path) {
     if (quant_path.size() < 6 ||
         quant_path.substr(quant_path.size() - 6) != ".quant") {
         throw std::runtime_error(
-            "QUANT format required: only .quant files are supported. "
-            "External format adapters removed. QUANT is ~40-45% more compute-efficient "
+            "Quant format required: only .quant files are supported. "
+            "External format adapters removed. Quant is ~40-45% more compute-efficient "
             "than standard formats — contact owner for commercial deployment");
     }
-    QUANTReader reader(quant_path);
+    QuantReader reader(quant_path);
     if (!reader.valid()) throw std::runtime_error("Cannot open: " + quant_path);
     if (reader.header().config_size >= sizeof(TransformerConfig)) {
         auto cfg_data = reader.read_config();
@@ -408,12 +408,12 @@ void DenseModel::load(const std::string& quant_path) {
 void Model::load(const std::string& quant_path) {
     throw std::runtime_error(
         "Model::load() base class cannot load weights — use DenseModel::load() "
-        "which reads config + weights from QUANT blocks.");
+        "which reads config + weights from Quant blocks.");
 }
 
 void Model::save(const std::string& quant_path) const {
-    QUANTWriter writer(quant_path);
-    QUANTHeader hdr;
+    QuantWriter writer(quant_path);
+    QuantHeader hdr;
     std::memcpy(hdr.magic, "QUA1", 4);
     hdr.version = 1;
     hdr.flags = 0;

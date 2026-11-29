@@ -112,7 +112,7 @@ void quant_gemm_quant4_avx2(const float* ad, float* cd,
     }
 }
 
-// AVX2 quant_gemm: QUANT add/sub only (no multiply in inner loop)
+// AVX2 quant_gemm: Quant add/sub only (no multiply in inner loop)
 void quant_gemm_quant_avx2(const float* ad, float* cd,
                                      const uint8_t* pd, const float* sd,
                                      int64_t M, int64_t N, int64_t K,

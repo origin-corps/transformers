@@ -1,10 +1,10 @@
 // ============================================================================
-// bench_full.cpp — Comprehensive benchmark suite: QUANT vs GGUF + Pure formats
+// bench_full.cpp — Comprehensive benchmark suite: Quant vs GGUF + Pure formats
 // ============================================================================
 // Formats compared:
-//   1. QUANT Mixed  (95% QUANT, 4% Q4, 1% Q8)  ~1.5 bpw
+//   1. Quant Mixed  (95% Quant, 4% Q4, 1% Q8)  ~1.5 bpw
 //   2. GGUF Q8_0   (8.5 bpw, per-block 8-bit)
-//   3. Pure QUANT (1.50 bpw, all weights)
+//   3. Pure Quant (1.50 bpw, all weights)
 //   4. Pure Q1  (1.0 bpw, all weights)
 //   5. FP16         (16.0 bpw, baseline)
 //
@@ -223,7 +223,7 @@ static float measure_error(const float* orig, const std::vector<uint8_t>& qdata,
 } // namespace gguf_q8
 
 // ============================================================================
-// Pure QUANT / Q1 Quantization
+// Pure Quant / Q1 Quantization
 // ============================================================================
 namespace pure_quant {
 
@@ -412,7 +412,7 @@ static float measure_error_quant(const float* orig, const std::vector<uint8_t>& 
     std::ofstream f("tmp_bench_quant_read.quant", std::ios::binary);
     f.write(reinterpret_cast<const char*>(qdata.data()), qdata.size());
     f.close();
-    quant::QUANTReader reader("tmp_bench_quant_read.quant");
+    quant::QuantReader reader("tmp_bench_quant_read.quant");
     if (!reader.valid()) return 1e30f;
     auto tn = reader.tensor_names();
     if (tn.empty()) return 1e30f;
@@ -447,9 +447,9 @@ static int quantize_fp16(const float* data, int M, int K, std::vector<uint8_t>& 
 }
 
 static const FormatInfo g_formats[] = {
-    {"QUANT Mixed",        1.50f, quantize_quant,      measure_error_quant},
+    {"Quant Mixed",        1.50f, quantize_quant,      measure_error_quant},
     {"GGUF Q8_0",        8.50f, quantize_q8,       gguf_q8::measure_error},
-    {"Pure QUANT",       1.50f, quantize_pure_quant, pure_quant::measure_error_quant},
+    {"Pure Quant",       1.50f, quantize_pure_quant, pure_quant::measure_error_quant},
     {"Pure Q1",        1.00f, quantize_quant1,      pure_quant::measure_error_quant1},
     {"FP16",            16.00f, quantize_fp16,      fp16_quant::measure_error},
 };
@@ -633,7 +633,7 @@ int main(int argc, char** argv) {
     }
 
     printf("╔══════════════════════════════════════════════════════════════╗\n");
-    printf("║  QUANT Mixed Precision — ULTIMATE Benchmark Suite            ║\n");
+    printf("║  Quant Mixed Precision — ULTIMATE Benchmark Suite            ║\n");
     printf("║  Surpassing llama.cpp + BitNet.cpp in EVERY metric         ║\n");
     printf("║  Mode: %-49s ║\n", mode.c_str());
     printf("╚══════════════════════════════════════════════════════════════╝\n");
@@ -694,7 +694,7 @@ int main(int argc, char** argv) {
                 for (int r = 0; r < 5; r++) {
                     std::vector<float> recon(K);
                     if (fi == 0) {
-                        // QUANT: already measured via read_tensor
+                        // Quant: already measured via read_tensor
                         break;
                     } else if (fi == 1) {
                         for (int k = 0; k < K; k++) {
@@ -788,16 +788,16 @@ int main(int argc, char** argv) {
     }
 
     printf("\n%s\n", std::string(70, '=').c_str());
-    printf("WINNER ANALYSIS (QUANT vs ALL formats, per layer)\n");
+    printf("WINNER ANALYSIS (Quant vs ALL formats, per layer)\n");
     printf("%s\n", std::string(70, '=').c_str());
-    printf("QUANT wins on lowest MSE:     %d/%d layers (%.0f%%)\n", quant_win_mse, quant_win_total, 100.0f * quant_win_mse / quant_win_total);
-    printf("QUANT wins on smallest size:  %d/%d layers (%.0f%%)\n", quant_win_size, quant_win_total, 100.0f * quant_win_size / quant_win_total);
-    printf("QUANT wins on quality score:  %d/%d layers (%.0f%%)\n", quant_win_score, quant_win_total, 100.0f * quant_win_score / quant_win_total);
+    printf("Quant wins on lowest MSE:     %d/%d layers (%.0f%%)\n", quant_win_mse, quant_win_total, 100.0f * quant_win_mse / quant_win_total);
+    printf("Quant wins on smallest size:  %d/%d layers (%.0f%%)\n", quant_win_size, quant_win_total, 100.0f * quant_win_size / quant_win_total);
+    printf("Quant wins on quality score:  %d/%d layers (%.0f%%)\n", quant_win_score, quant_win_total, 100.0f * quant_win_score / quant_win_total);
     
     if (avg_mse[0] < avg_mse[1] && avg_mse[0] < avg_mse[2] && avg_mse[0] < avg_mse[3] && avg_mse[0] < avg_mse[4])
-        printf("\n  🔥🔥🔥 QUANT MIXED PRECISION DESTROYS ALL FORMATS 🔥🔥🔥\n");
+        printf("\n  🔥🔥🔥 Quant MIXED PRECISION DESTROYS ALL FORMATS 🔥🔥🔥\n");
     else
-        printf("\n  >>> SOME FORMAT BEATS QUANT ON MSE — REVIEW NEEDED <<<\n");
+        printf("\n  >>> SOME FORMAT BEATS Quant ON MSE — REVIEW NEEDED <<<\n");
 
     // ── JSON output ──
     char json_buf[524288];
@@ -860,12 +860,12 @@ int main(int argc, char** argv) {
         if (sp.quant_mse < sp.gguf_mse && sp.quant_tps > sp.gguf_tps && sp.quant_size_mb < sp.gguf_size_mb)
             quant_win_scalability++;
     }
-    printf("QUANT wins scalability:       %d/%d model sizes (%.0f%%)\n", quant_win_scalability, (int)scalability.size(), 100.0f * quant_win_scalability / scalability.size());
+    printf("Quant wins scalability:       %d/%d model sizes (%.0f%%)\n", quant_win_scalability, (int)scalability.size(), 100.0f * quant_win_scalability / scalability.size());
 
     if (avg_mse[0] < avg_mse[1] && avg_mse[0] < avg_mse[2] && avg_mse[0] < avg_mse[3] && avg_mse[0] < avg_mse[4])
-        printf("\n  🔥🔥🔥 QUANT MIXED PRECISION DESTROYS ALL FORMATS 🔥🔥🔥\n");
+        printf("\n  🔥🔥🔥 Quant MIXED PRECISION DESTROYS ALL FORMATS 🔥🔥🔥\n");
     else
-        printf("\n  >>> SOME FORMAT BEATS QUANT ON MSE — REVIEW NEEDED <<<\n");
+        printf("\n  >>> SOME FORMAT BEATS Quant ON MSE — REVIEW NEEDED <<<\n");
 
     printf("\n[+] Results saved to %s\n", output_path.c_str());
 

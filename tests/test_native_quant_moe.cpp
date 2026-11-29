@@ -1,4 +1,4 @@
-// test_native_quant_moe.cpp — NativeQUANTMoEModel forward + training step
+// test_native_quant_moe.cpp — NativeQuantMoEModel forward + training step
 #include "quant/native_quant_moe.h"
 #include "quant/tensor.h"
 #include "quant/test.h"
@@ -24,7 +24,7 @@ int main() {
     ncfg.vocab_size = 64;
     ncfg.max_seq_len = 32;
 
-    NativeQUANTMoEModel model(ncfg);
+    NativeQuantMoEModel model(ncfg);
     TEST_CHECK(model.total_params() > 0, "model has parameters");
     model.init_from_fp32();
 
@@ -58,6 +58,6 @@ int main() {
     model.print_memory_report();
 
     int failures = TEST_REPORT();
-    printf("\nNATIVE QUANT MOE TEST %s\n", failures == 0 ? "PASSED" : "FAILED");
+    printf("\nNATIVE Quant MOE TEST %s\n", failures == 0 ? "PASSED" : "FAILED");
     return failures > 0 ? 1 : 0;
 }

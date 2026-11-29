@@ -597,7 +597,7 @@ public:
 };
 
 // ========================================================================
-// 22. Quant MoE — QUANT quantized expert weights
+// 22. Quant MoE — Quant quantized expert weights
 // ========================================================================
 
 class QuantMoE {
