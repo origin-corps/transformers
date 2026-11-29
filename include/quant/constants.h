@@ -41,7 +41,6 @@ constexpr int    Q4_CENTROIDS        = 16;
 constexpr int    Q8_CENTROIDS        = 256;
 constexpr int    Q1_5_CENTROIDS    = 4;
 constexpr int    Q16_CENTROIDS       = 0;    // Q16 stores raw FP16, no centroids
-constexpr int    QUANT_FORMAT_COUNT      = 15;
 
 constexpr float  FP16_MAX_VALUE        = 65504.0f;
 constexpr float  FP32_EPSILON          = 1e-8f;
