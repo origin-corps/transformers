@@ -162,11 +162,14 @@ const char* external_format_name(ExternalFormat f) {
 // Quality-first per-tensor routing (native, in-house):
 //  - Critical small tensors (A_log, dt_bias, norms, conv1d, biases) stay
 //    lossless Q32 — low-bit quantization destroys them.
-//  - Embedding tables (embed_tokens, lm_head) must NOT be sparsified: the
-//    2.0 BPW sparse format keeps only ~8% of weights (92% zeros) which
-//    breaks the model. They are routed to the best DENSE GRP format within
-//    the claimed BPW (e.g. QG2 @ 2.625 -> Q4-class quality -- the native
-//    "GRP wins at 2x BPW" ladder).
+//  - All other tensors route to the GRP format at the SAME wire BPW as base
+//    (GRP codes weigh better than plain at equal BPW per the ladder design).
+//    Operation Clean L5: the legacy bucket remap (b<=2 -> Q_G_2, b<=4 ->
+//    Q_G_4, ...) raised the stored BPW above the caller's budget decision
+//    (base Q_1_K_H at 1.5 was remapped to Q_G_2 at 2.0, Q_4_K_H at 4.5 to
+//    Q_G_8 at 8.0), violating the "never exceeds the target" contract, so
+//    the remap is now BPW-PRESERVING: exact-BPW GRP match, and base is kept
+//    verbatim when no GRP format exists at that BPW.
 Format select_tensor_format(const std::string& name, int64_t numel, Format base) {
     const bool critical =
         name.find("A_log") != std::string::npos ||
@@ -178,18 +181,18 @@ Format select_tensor_format(const std::string& name, int64_t numel, Format base)
         name.find("in_proj_b") != std::string::npos ||
         (name.size() >= 5 && name.compare(name.size() - 5, 5, ".bias") == 0);
     if (critical && numel <= 262144) return Format::Q_32;
-    const bool embedding =
-        name.find("embed_tokens") != std::string::npos ||
-        name.find("lm_head") != std::string::npos;
-    if (critical && numel <= 262144) return Format::Q_32;
 
+    // BPW-preserving GRP refinement: exact wire-BPW match only, so the guard
+    // can never raise (or waste) the caller's budget decision.
     const float b = format_bpw(base);
-    if (b <= 1.0f)  return Format::Q_G_1;
-    if (b <= 2.0f)  return Format::Q_G_2;
-    if (b <= 4.0f)  return Format::Q_G_4;
-    if (b <= 8.0f)  return Format::Q_G_8;
-    if (b <= 16.0f) return Format::Q_G_16;
-    return Format::Q_32;
+    for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
+        const Format f = static_cast<Format>(id);
+        if (!format_is_valid(f) || format_bpw(f) <= 0.0f) continue;
+        if (std::strncmp(format_name(f), "Q_G_", 4) != 0) continue; // GRP family only
+        if (format_bpw(f) != b) continue;                           // exact-BPW match only
+        return f;
+    }
+    return base;
 }
 
 // Quantize one block to `fmt`, filling codebook + indices. Every QUANT/QUANT
@@ -205,6 +208,42 @@ const MixDescriptor* find_mix_descriptor(RegFormat rf) {
     for (const auto& m : FormatRegistry::get_all_four_mixes())
         if (m.id == rf) return &m;
     return nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Operation Clean L5: pick the single format that honours a target BPW.
+//
+// Rule: among all LIVE single formats whose wire BPW is <= target, take the
+// one with the LARGEST wire BPW (best quality that still fits the budget);
+// if no format fits, take the smallest live format. The selection is
+// deterministic and never exceeds the target.
+//
+// This is what makes cfg.target_bpw authoritative instead of a comment that
+// says "ignored" while the writer emits cfg.format.
+// ---------------------------------------------------------------------------
+Format pick_single_format_for_target(float target_bpw) {
+    Format best = Format::Q_1;
+    float best_bpw = -1.0f;
+    for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
+        const Format f = static_cast<Format>(id);
+        if (!format_is_valid(f)) continue;
+        const float bpw = format_bpw(f);
+        if (bpw <= 0.0f) continue;
+        if (bpw > target_bpw + 1e-6f) continue;      // never exceed the target
+        if (bpw > best_bpw) { best_bpw = bpw; best = f; }
+    }
+    if (best_bpw < 0.0f) {
+        // Nothing fits under the target: take the smallest live format.
+        float smallest = -1.0f;
+        for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
+            const Format f = static_cast<Format>(id);
+            if (!format_is_valid(f)) continue;
+            const float bpw = format_bpw(f);
+            if (bpw <= 0.0f) continue;
+            if (smallest < 0.0f || bpw < smallest) { smallest = bpw; best = f; }
+        }
+    }
+    return best;
 }
 
 // Fill a flat 256-block plan (used for non-adaptive paths so every caller
@@ -329,8 +368,23 @@ bool write_quant_mixed(const std::vector<AdapterTensor>& tensors,
     writer.write_header(hdr, nullptr);
 
     const int bs = cfg.block_size > 0 ? cfg.block_size : 256;
-    const Format fmt = cfg.format;
+    // Operation Clean L5: the target BPW is honoured, not ignored.
+    //
+    // Precedence:
+    //   * `compound` names a live mix  -> the mix contract wins (it carries
+    //     its own fixed effective BPW and its own block allocation).
+    //   * otherwise, target_bpw > 0     -> the best single format whose wire
+    //     BPW fits under the target is selected and written.
+    //   * otherwise                    -> cfg.format verbatim.
+    //
+    // Before this change the writer always emitted cfg.format, so every
+    // caller that asked for (say) 1.5 BPW got cfg.format instead — the
+    // benches that printed "Mixed 1.50" were reporting a number the file
+    // did not honour.
     const MixDescriptor* mix = find_mix_descriptor(cfg.compound);
+    const Format fmt = (!mix && cfg.target_bpw > 0.0f)
+        ? pick_single_format_for_target(cfg.target_bpw)
+        : cfg.format;
     const float eff_bpw = mix ? mix->effective_bpw : format_bpw(fmt);
 
     std::vector<FormatBlockEntry> ft_entries;
@@ -361,6 +415,7 @@ bool write_quant_mixed(const std::vector<AdapterTensor>& tensors,
         if (num_blocks == 0) continue;
 
         uint32_t block_start = block_id;
+        uint64_t tensor_bytes_accum = 0;
 
         for (int b = 0; b < num_blocks; b++) {
             int64_t start = plan.block_starts[(size_t)b];
@@ -382,6 +437,8 @@ bool write_quant_mixed(const std::vector<AdapterTensor>& tensors,
 
             total_bytes += (double)(all_blocks.back().indices.size() +
                                     all_blocks.back().codebook.size());
+            tensor_bytes_accum += all_blocks.back().indices.size() +
+                                  all_blocks.back().codebook.size();
             total_weights += n;
         }
 
@@ -392,9 +449,15 @@ bool write_quant_mixed(const std::vector<AdapterTensor>& tensors,
         tensor_entries.push_back(te);
 
         if (cfg.verbose) {
-            std::printf("  %-48s blocks=%-5d bpw~%.2f raw=%lldKB\n",
-                        t.name.c_str(), num_blocks,
-                        estimate_mixed_bpw(numel, bs, eff_bpw),
+            // Report the ACTUAL bytes this tensor stored, not the estimate
+            // from the nominal effective BPW (Operation Clean L5 / Q2 bench
+            // honesty): a per-tensor claim that does not match the bytes on
+            // disk is exactly the kind of number the ladder must not print.
+            const double tensor_bytes = (double)(tensor_bytes_accum);
+            const double tensor_bpw = numel > 0
+                ? tensor_bytes * 8.0 / (double)numel : 0.0;
+            std::printf("  %-48s blocks=%-5d bpw=%.3f (actual) target=%.3f raw=%lldKB\n",
+                        t.name.c_str(), num_blocks, tensor_bpw, eff_bpw,
                         (long long)((numel * 4) / 1024));
         }
     }
