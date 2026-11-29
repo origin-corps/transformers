@@ -37,11 +37,10 @@ namespace quant {
 // 6-bit min per 32-weight group plus FP16 d/dm (128 + 6 + 6 + 4 = 144 B per
 // 256-block = 4.5 BPW, exactly the Q4_K budget). QG8 keeps per-16-group
 // 7-bit scales + FP16 d (14 + 2 = 16 B per 256-block = 0.5 BPW). The overhead
-// is included in the honest claimed BPW (QG2=2.625, QG4=4.5,
-// QG8=8.5; full blocks land exactly at 84/144/272 bytes). This is our
+// is included in the honest claimed BPW. This is our
 // own native layout with a Lloyd-refined plain least-squares fitter (not
 // GGML's weighted heuristic). A tail that cannot afford the group header
-// inside ceil(bpw*n/8)+1 degrades deterministically to the plain grouped
+// inside ceil(bpw*n/8) degrades deterministically to the plain grouped
 // codec (quant_grp16/dequant_grp16), which encoder and decoder compute the
 // same way.
 // FP16 d. QG1 and QG_1_5 store a single block-level FP16 scale
@@ -62,10 +61,14 @@ namespace quant {
 // Quantize one block into its canonical payload. `codebook` is used only by
 // Q1 (FP16 block means); every other format leaves it empty.
 //
-// Budget contract (enforced by tests/test_block_codec.cpp):
-//   full blocks (n = 256): stored bytes == ceil(claimed_bpw * n / 8) exactly;
-//   tail blocks:           stored bytes <= ceil(claimed_bpw * n / 8) + 1
-//                          (one byte of container alignment per tail block).
+// Budget contract (enforced by tests/test_block_codec.cpp and
+// tests/test_wire_budgets.cpp):
+//   stored bytes <= ceil(claimed_bpw * n / 8) — for FULL blocks (n = 256) and
+//   for TAIL blocks alike. The former "+1 container-alignment byte" allowance
+//   was removed by Operation Clean task S3 (2026-11-18): after the L2 codec
+//   rewire all 69 live formats fit the strict budget (measured 0/1794
+//   format x size combinations over budget), so the allowance only masked
+//   regressions.
 bool quantize_block_all(Format fmt, const float* w, int n,
                         std::vector<uint8_t>& indices, std::vector<uint8_t>& codebook);
 
