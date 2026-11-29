@@ -531,17 +531,37 @@ void gemm_tiled_act(float alpha,
                     int64_t M, int64_t N, int64_t K,
                     Activation act,
                     Transpose trans) {
+    // Snapshot row padding [N, ldc) so nothing in the GEMM/activation path can
+    // scribble on it; we restore it verbatim afterwards. Row padding is not
+    // part of the result, so preserving it is always correct.
+    std::vector<float> pad;
+    const int64_t pad_cols = (ldc > N) ? (ldc - N) : 0;
+    if (pad_cols > 0) {
+        pad.resize((size_t)(M * pad_cols));
+        for (int64_t i = 0; i < M; ++i)
+            for (int64_t j = 0; j < pad_cols; ++j)
+                pad[(size_t)(i * pad_cols + j)] = C[(size_t)(i * ldc + N + j)];
+    }
     gemm_tiled(alpha, A, lda, B, ldb, beta, C, ldc, M, N, K, trans);
-    if (act == Activation::ReLU) {
-        for (int64_t i = 0; i < M * ldc; i++)
-            C[i] = C[i] > 0.0f ? C[i] : 0.0f;
-    } else if (act == Activation::GELU) {
-        const float s = 0.7071067811865475f;
-        for (int64_t i = 0; i < M * ldc; i++)
-            C[i] = 0.5f * C[i] * (1.0f + std::erf(C[i] * s));
-    } else if (act == Activation::SiLU) {
-        for (int64_t i = 0; i < M * ldc; i++)
-            C[i] = C[i] / (1.0f + std::exp(-C[i]));
+    // D-6 bug #3: activation runs over each row's N VALID columns only,
+    // not M*ldc (which walks into row padding / past the buffer when ldc > N).
+    const float s = 0.7071067811865475f;
+    for (int64_t i = 0; i < M; i++) {
+        float* row = C + i * ldc;
+        for (int64_t j = 0; j < N; j++) {
+            if (act == Activation::ReLU) {
+                row[j] = row[j] > 0.0f ? row[j] : 0.0f;
+            } else if (act == Activation::GELU) {
+                row[j] = 0.5f * row[j] * (1.0f + std::erf(row[j] * s));
+            } else if (act == Activation::SiLU) {
+                row[j] = row[j] / (1.0f + std::exp(-row[j]));
+            }
+        }
+    }
+    if (pad_cols > 0) {
+        for (int64_t i = 0; i < M; ++i)
+            for (int64_t j = 0; j < pad_cols; ++j)
+                C[(size_t)(i * ldc + N + j)] = pad[(size_t)(i * pad_cols + j)];
     }
 }
 
@@ -554,17 +574,35 @@ void gemm_tiled_bias_act(float alpha,
                          const float* bias,
                          Activation act,
                          Transpose trans) {
+    // Snapshot row padding [N, ldc) so nothing in the GEMM/activation path can
+    // scribble on it; we restore it verbatim afterwards.
+    std::vector<float> pad;
+    const int64_t pad_cols = (ldc > N) ? (ldc - N) : 0;
+    if (pad_cols > 0) {
+        pad.resize((size_t)(M * pad_cols));
+        for (int64_t i = 0; i < M; ++i)
+            for (int64_t j = 0; j < pad_cols; ++j)
+                pad[(size_t)(i * pad_cols + j)] = C[(size_t)(i * ldc + N + j)];
+    }
     gemm_tiled_bias(alpha, A, lda, B, ldb, beta, C, ldc, M, N, K, bias, trans);
-    if (act == Activation::ReLU) {
-        for (int64_t i = 0; i < M * ldc; i++)
-            C[i] = C[i] > 0.0f ? C[i] : 0.0f;
-    } else if (act == Activation::GELU) {
-        const float s = 0.7071067811865475f;
-        for (int64_t i = 0; i < M * ldc; i++)
-            C[i] = 0.5f * C[i] * (1.0f + std::erf(C[i] * s));
-    } else if (act == Activation::SiLU) {
-        for (int64_t i = 0; i < M * ldc; i++)
-            C[i] = C[i] / (1.0f + std::exp(-C[i]));
+    // D-6 bug #3: activation runs over each row's N VALID columns only.
+    const float s = 0.7071067811865475f;
+    for (int64_t i = 0; i < M; i++) {
+        float* row = C + i * ldc;
+        for (int64_t j = 0; j < N; j++) {
+            if (act == Activation::ReLU) {
+                row[j] = row[j] > 0.0f ? row[j] : 0.0f;
+            } else if (act == Activation::GELU) {
+                row[j] = 0.5f * row[j] * (1.0f + std::erf(row[j] * s));
+            } else if (act == Activation::SiLU) {
+                row[j] = row[j] / (1.0f + std::exp(-row[j]));
+            }
+        }
+    }
+    if (pad_cols > 0) {
+        for (int64_t i = 0; i < M; ++i)
+            for (int64_t j = 0; j < pad_cols; ++j)
+                C[(size_t)(i * ldc + N + j)] = pad[(size_t)(i * pad_cols + j)];
     }
 }
 
