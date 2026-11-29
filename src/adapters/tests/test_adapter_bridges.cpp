@@ -323,6 +323,81 @@ static void test_block_fp8_loader() {
     std::remove(path.c_str());
 }
 
+// Operation Clean L5: cfg.target_bpw must be honoured end-to-end: the actual
+// BPW measured from the on-disk file size must never exceed the requested
+// target BPW and must move monotonically with it. Before L5 the writer always
+// emitted cfg.format, so a caller asking for 1.5 BPW silently got the
+// default format instead.
+static void test_target_bpw_honored() {
+    std::fprintf(stdout, "\n=== Target BPW Honored (L5) Tests ===\n");
+
+    constexpr int64_t N = 1 << 20; // 1M weights = 4096 full 256-blocks, no tail
+    std::vector<float> data((size_t)N);
+    std::mt19937 rng(7);
+    std::normal_distribution<float> dist(0.0f, 0.1f);
+    for (auto& v : data) v = dist(rng);
+
+    AdapterTensor t;
+    t.name = "l5.weight";
+    t.shape = {N};
+    t.data = data;
+
+    // Writes at the given config, reads the file back through QUANTReader and
+    // reports BOTH the stored format (from the format table) and the file BPW
+    // (on-disk size based; includes per-block container metadata, so it runs
+    // slightly ABOVE the wire BPW). Removes the file so the tree stays clean.
+    auto write_probe = [&](float target, Format fmt_arg, RegFormat compound,
+                           double* file_bpw, Format* used_fmt) -> bool {
+        BridgeConfig cfg;
+        cfg.compound = compound; // single RegFormat -> no mix descriptor -> target path active
+        cfg.format = fmt_arg;
+        cfg.target_bpw = target;
+        cfg.block_size = 256;
+        cfg.output_path = "test_l5_target.quant";
+        if (!write_quant_mixed({t}, cfg)) return false;
+        {
+            QUANTReader r("test_l5_target.quant");
+            if (!r.valid()) return false;
+            const std::vector<FormatBlockEntry> ft = r.read_format_table();
+            if (ft.empty()) return false;
+            *used_fmt = static_cast<Format>(ft.front().format);
+        }
+        FILE* fp = std::fopen("test_l5_target.quant", "rb");
+        if (!fp) return false;
+        std::fseek(fp, 0, SEEK_END);
+        const long bytes = std::ftell(fp);
+        std::fclose(fp);
+        std::remove("test_l5_target.quant");
+        *file_bpw = bytes > 0 ? (double)bytes * 8.0 / (double)N : -1.0;
+        return true;
+    };
+
+    double bpw_15 = 0.0, bpw_45 = 0.0, bpw_85 = 0.0;
+    Format f15 = Format::Q_32, f45 = Format::Q_32, f85 = Format::Q_32;
+    const bool ok15 = write_probe(1.5f, Format::Q_1, RegFormat::Q_1, &bpw_15, &f15);
+    const bool ok45 = write_probe(4.5f, Format::Q_1, RegFormat::Q_1, &bpw_45, &f45);
+    const bool ok85 = write_probe(8.5f, Format::Q_1, RegFormat::Q_1, &bpw_85, &f85);
+
+    std::fprintf(stdout, "L5: stored formats 1.5->id=%d bpw=%.3f | 4.5->id=%d bpw=%.3f | "
+                         "8.5->id=%d bpw=%.3f | file 1.5->%.3f 4.5->%.3f 8.5->%.3f\n",
+                 (int)f15, format_bpw(f15), (int)f45, format_bpw(f45),
+                 (int)f85, format_bpw(f85), bpw_15, bpw_45, bpw_85);
+
+    check(ok15 && ok45 && ok85, "L5: write + readback at targets 1.5/4.5/8.5 succeeded");
+    check((int)f15 < FORMAT_ID_SLOTS, "L5: stored format id inside the valid ladder");
+    check(format_bpw(f15) <= 1.5f + 1e-6f, "L5: stored format wire BPW <= target 1.5");
+    check(format_bpw(f45) <= 4.5f + 1e-6f, "L5: stored format wire BPW <= target 4.5");
+    check(format_bpw(f85) <= 8.5f + 1e-6f, "L5: stored format wire BPW <= target 8.5");
+    check(format_bpw(f15) < format_bpw(f45),
+          "L5: target 1.5 stores a strictly lower-BPW format than 4.5");
+    check(format_bpw(f45) < format_bpw(f85),
+          "L5: target 4.5 stores a strictly lower-BPW format than 8.5");
+    check(bpw_15 < bpw_45 - 0.5,
+          "L5: file BPW moves monotonically with the target (1.5 < 4.5)");
+    check(bpw_45 < bpw_85 - 0.5,
+          "L5: file BPW moves monotonically with the target (4.5 < 8.5)");
+}
+
 int main() {
     std::fprintf(stdout, "========================================\n");
     std::fprintf(stdout, "  ADAPTER-EDITION SMOKE TESTS\n");
@@ -331,6 +406,7 @@ int main() {
     test_fp_conversions();
     test_format_detection();
     test_mixed_write();
+    test_target_bpw_honored();
     test_qg_mx_budget_at_scale();
     test_raw_load();
     test_llama_loader();
