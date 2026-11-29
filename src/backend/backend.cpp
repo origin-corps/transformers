@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#if defined(QUANT_AVX2) || defined(QUANT_AVX512)
+#include <immintrin.h>
+#endif
 // REAL ONLY: every accelerator header is included unconditionally so the
 // factory has a case for every BackendType on every platform. Availability
 // is decided at RUNTIME via is_*_available() + init()+is_initialized(),
@@ -306,7 +309,7 @@ public:
                     _mm512_storeu_ps(cd + m * N + n, _mm512_fmadd_ps(a_val, bv, cv));
                 }
                 for (; n < N; ++n)
-                    cd[m * N + n] += a_val[0] * bd[k * N + n];
+                    cd[m * N + n] += (ad[m * K + k] * a) * bd[k * N + n];
             }
         }
     }
