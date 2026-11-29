@@ -49,8 +49,21 @@ struct BridgeConfig {
     // effective_bpw. Defaults to the single format above.
     RegFormat compound = RegFormat::Q_G_2;
 
-    // Kept for CLI/API compatibility; write_quant_mixed ignores it in favor of
-    // `format`. The nearest matching format is chosen when set.
+    // Target bits-per-weight for the written file (Operation Clean L5).
+    //
+    // Precedence:
+    //   1. `compound` names a real mix  -> the mix's own effective_bpw wins
+    //      and this value is ignored (the mix carries a fixed contract).
+    //   2. otherwise                    -> the nearest SINGLE format whose
+    //      wire BPW is <= this target is selected, and the file is written
+    //      in that format. The selection never exceeds the target.
+    //
+    // Before L5 this field was documented as ignored and write_quant_mixed
+    // always wrote cfg.format, so every caller asking for "Mixed 1.50" got
+    // whatever cfg.format happened to be. The benches in bench/ that claim a
+    // target BPW were therefore reporting a number the file did not honour.
+    //
+    // Set to <= 0 to disable the target and use `format` verbatim.
     float target_bpw = 2.0f;
 
     // Weights per block (block-shared scale / codebook granularity).
