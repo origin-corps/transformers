@@ -57,7 +57,6 @@ public:
     
 private:
     std::ofstream file_;
-    size_t data_start_;
     struct BlobIndex { size_t offset; size_t size; };
     std::unordered_map<std::string, BlobIndex> blob_index_; // hex_sha256 -> {offset, size}
 };

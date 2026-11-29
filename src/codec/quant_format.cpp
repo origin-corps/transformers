@@ -218,7 +218,7 @@ private:
 // ===========================================================================
 
 QUANTWriter::QUANTWriter(const std::string& path)
-    : file_(path, std::ios::binary), data_start_(0) {}
+    : file_(path, std::ios::binary) {}
 
 QUANTWriter::~QUANTWriter() {
     if (file_.is_open()) close();
@@ -233,7 +233,6 @@ void QUANTWriter::write_header(const QUANTHeader& hdr, const uint8_t* config_dat
     if (config_data && hdr.config_size > 0) {
         file_.write((const char*)config_data, hdr.config_size);
     }
-    data_start_ = (size_t)file_.tellp();
 }
 
 void QUANTWriter::write_format_table(const std::vector<FormatBlockEntry>& entries) {

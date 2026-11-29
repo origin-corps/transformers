@@ -241,13 +241,5 @@ inline Format regformat_to_format(RegFormat rf) {
     }
 }
 
-// Rule: names are nominal family labels, format_bpw() is wire truth.
-// RegFormat twins delegate to the Format accessors via regformat_to_format.
-inline float regformat_nominal_bpw(RegFormat rf) {
-    return format_nominal_bpw(regformat_to_format(rf));
-}
-inline float regformat_wire_bpw(RegFormat rf) {
-    return format_wire_bpw(regformat_to_format(rf));
-}
 
 } // namespace quant
