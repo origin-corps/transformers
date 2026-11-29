@@ -27,6 +27,7 @@
 #include <map>
 
 #ifdef _WIN32
+#define NOMINMAX  // Windows.h min/max macros clobber std::min/std::max below
 #include <Windows.h>
 #else
 #include <sys/stat.h>
@@ -326,6 +327,11 @@ static void save_json(const std::string& path, const std::string& json) {
 // Benchmark
 // ============================================================================
 
+// Operation Clean Q2: aggregated MEASURED per-format composition of every
+// written .quant file (block counts from the format tables), printed at the
+// summary instead of the old hardcoded ratio prose.
+static std::map<int, long long> g_fmt_counts;
+
 struct LayerResult {
     std::string name;
     int M = 0, K = 0;
@@ -398,6 +404,10 @@ int main(int argc, char** argv) {
         // ── QUANT Mixed Precision ──
         {
             BridgeConfig cfg;
+            cfg.compound = quant::RegFormat::Q_1;   // single, not a mix -> target path active
+            // Operation Clean Q2: honour the 1.50 BPW target. The BridgeConfig
+            // default compound names the Q_G_2 mix, which would win over the
+            // target; naming a single RegFormat here keeps the target path active.
             cfg.target_bpw = 1.50f;
             cfg.block_size = 256;
             cfg.output_path = input_dir + "/" + name + "_mixed.quant";
@@ -415,6 +425,22 @@ int main(int argc, char** argv) {
 
                 quant::QUANTReader reader(cfg.output_path);
                 if (reader.valid()) {
+                // Operation Clean Q2: report the MEASURED per-format composition
+                // (block counts read back from the written file) instead of a
+                // hardcoded ratio, and measure bytes on the PAYLOAD basis (sum
+                // of per-block stored bytes) so the QUANT-vs-GGUF comparison is
+                // on the same byte basis (GGUF qdata.size() is payload-only).
+                size_t payload_bytes = 0;
+                std::map<int, long long> fmt_counts;
+                const auto ft = reader.read_format_table();
+                for (const auto& fe : ft) {
+                    uint32_t cb = 0, ix = 0;
+                    if (reader.block_sizes(fe.block_id, &cb, &ix))
+                        payload_bytes += (size_t)cb + (size_t)ix;
+                    fmt_counts[(int)fe.format]++;
+                }
+                lr.quant_bytes = payload_bytes;
+                for (const auto& kv : fmt_counts) g_fmt_counts[kv.first] += kv.second;
                     auto tn = reader.tensor_names();
                     if (!tn.empty()) {
                         quant::Tensor loaded = reader.read_tensor(tn[0]);
@@ -472,7 +498,20 @@ int main(int argc, char** argv) {
     printf("%s\n", std::string(60, '=').c_str());
     printf("Layers benchmarked: %d\n", (int)results.size());
     printf("Total weights: %.1fM\n", n_elem_total / 1e6f);
-    printf("\nQUANT Mixed (95%% QUANT, 4%% Q4, 1%% Q8):\n");
+    printf("\nQUANT Mixed (measured composition):\n");
+    {
+        long long total_blocks = 0;
+        for (const auto& kv : g_fmt_counts) total_blocks += kv.second;
+        if (total_blocks == 0) {
+            printf("  (no blocks written)\n");
+        } else {
+            for (const auto& kv : g_fmt_counts) {
+                printf("  %-12s %lld blocks (%.1f%%)\n",
+                       quant::format_name((quant::Format)kv.first),
+                       kv.second, 100.0 * (double)kv.second / (double)total_blocks);
+            }
+        }
+    }
     printf("  Avg MSE:   %.6f\n", quant_avg_mse);
     printf("  Avg RMSE:  %.6f\n", sqrtf(quant_avg_mse));
     printf("  Size:      %.1fKB / %.1fKB (%.1f%%)\n",
