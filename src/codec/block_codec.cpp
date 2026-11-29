@@ -619,8 +619,9 @@ static uint32_t nearest_fixed_level(int bits, float value) {
     return (value >= 0.0f) ? (uint32_t)lo : (uint32_t)(half - 1 - (lo - half));
 }
 
-// True-MSE scale fit shared by the fixed-codebook (Q3/Q6/Q12) and lattice
-// (Q2/Q4) encoders. LS-seeded, then a candidate grid + golden-section on the
+// True-MSE scale fit used by the fixed-codebook (Q3/Q6/Q12) encoders; the
+// lattice (Q2/Q4/Q8) encoders fit the same recipe via comp8_fit_scale_fp16.
+// LS-seeded, then a candidate grid + golden-section on the
 // REAL reconstruction error (slots and table clamping included), then an FP16
 // snap neighborhood sweep — the same recipe that lifted Q8 via
 // comp8_fit_scale_fp16. Wire format is untouched: only the FP16 scale value
@@ -695,7 +696,8 @@ static float fit_scale_true_mse(const float* w, int n,
 }
 
 static void quant_fixed_codebook(int bits, const float* w, int n,
-                                 std::vector<uint8_t>& indices, int fixed_iters = 3, float fixed_smult = 1.0f) {
+                                 std::vector<uint8_t>& indices, int fixed_iters = -1,
+                                 float fixed_smult = 1.0f) {
     const float claimed = (bits == 3) ? 3.0f : (bits == 6) ? 6.0f : 12.0f;
     const size_t budget_bits = (size_t)std::ceil(claimed * (double)n);
     indices.assign((budget_bits + 7) / 8, 0);
@@ -708,19 +710,19 @@ static void quant_fixed_codebook(int bits, const float* w, int n,
     const float max_lvl = fixed_level_value(bits, (uint32_t)((1u << bits) - 1u));
     float maxa = 0.0f;
     for (int i = 0; i < n; ++i) maxa = std::max(maxa, std::fabs(w[i]));
-    float s = (maxa > 1e-30f) ? maxa / max_lvl * fixed_smult : 0.0f;
-    if (s > 0.0f) {
-        for (int iter = 0; iter < fixed_iters; ++iter) {
-            double num = 0.0, den = 0.0;
-            for (int i = 0; i < n; ++i) {
-                const float l = fixed_level_value(bits, nearest_fixed_level(bits, w[i] / s));
-                num += (double)w[i] * (double)l;
-                den += (double)l * (double)l;
-            }
-            if (den > 1e-20) s = (float)(num / den);
-        }
-    }
-    if (!(s > 0.0f)) s = 0.0f;
+    // Operation Clean Q1: the scale is fitted by TRUE reconstruction MSE --
+    // LS seed, candidate grid (catches the LS clipping-oscillation fixed
+    // point that capped Q_12 at 46.36 dB), golden-section refine and an
+    // FP16-snap neighborhood sweep. Wire untouched: only the FP16 scale in
+    // the header changes, payloads stay in budget. The lattice (Q2/Q4/Q8)
+    // encoders already fit by golden-section via comp8_fit_scale_fp16, so
+    // the dead flag on fit_scale_true_mse lifts with this wiring.
+    const float s = fit_scale_true_mse(
+        w, n,
+        [bits](float v) { return nearest_fixed_level(bits, v); },
+        [bits](uint32_t idx) { return fixed_level_value(bits, idx); },
+        /*ls_iters=*/(fixed_iters < 0 ? 3 : fixed_iters), /*smult=*/fixed_smult,
+        /*seed_maxa_div=*/max_lvl, /*slot_count=*/slot_count);
     BitWriter bw(indices);
     bw.put(f32_to_f16(s), 16);
     for (int i = 0; i < n; ++i) {
