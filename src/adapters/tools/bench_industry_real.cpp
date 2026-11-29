@@ -769,12 +769,14 @@ int main(int argc, char** argv) {
     add_industry("INDUSTRY F16", 16.0);
 
     const char* quant_singles[] = {
-        "Q_1_5", "Q_G_1_5", "Q_2", "Q_G_2",
+        // Operation Clean L3: canonical ladder names (Q_1_5/Q_G_1_5 are
+        // retired ids); parse_format_name throws on an unknown name now,
+        // so the old silent-default skip check is gone.
+        "Q_1_K_H", "Q_G_1_K_H", "Q_2", "Q_G_2",
         "Q_4", "Q_G_4", "Q_6_K_M", "Q_8", "Q_G_8", "Q_16"
     };
     for (const char* nm : quant_singles) {
         FormatDescriptor fd = FormatRegistry::parse_format_name(nm);
-        if (fd.id == RegFormat::Q_32 && std::string(nm) != "Q_32") continue;
         Runner r; r.name = std::string("QUANT  ") + nm; r.is_quant = true; r.fmt = fd;
         r.rf_id = (int)fd.id;
         rs.push_back(r);
