@@ -1038,11 +1038,6 @@ static void dequant_grp16(int bits, const uint8_t* bytes, size_t size, int n,
 static bool grp12_compound_fits(int n) {
     return n >= 32 && n % 32 == 0 && (size_t)n * 12 + (size_t)(n / 32) * 16 == (size_t)std::ceil(12.5 * (double)n);
 }
-static bool grp16_pad_fits(int n, float claimed) {
-    const size_t plain_bytes = (claimed == 16.5f) ? (size_t)n * 2 : (size_t)n * 3;
-    const size_t claimed_bytes = (size_t)std::ceil(claimed * (double)n / 8.0);
-    return n >= 32 && n % 32 == 0 && plain_bytes + 16 == claimed_bytes;
-}
 static void quant_grp12_compound(const float* w, int n, std::vector<uint8_t>& indices, int g12_iters = 3, float g12_smult = 1.0f) {
     const int ng = n / 32;
     indices.assign(((size_t)n * 12 + (size_t)ng * 16 + 7) / 8, 0);
