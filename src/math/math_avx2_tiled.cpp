@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <vector>
 #include <algorithm>
 
 #if defined(QUANT_AVX2)
@@ -40,7 +41,7 @@ using detail::exp_ps;
 //   3. gemm_tiled_act applied the activation over M*ldc elements, i.e. over
 //      row-stride padding, reading/writing past each row's N columns.
 // The fix restructures on the proven ggml/llama.cpp pattern (see
-// .ref/llama.cpp/ggml/src/ggml-cpu/): transpose is handled ONCE at panel
+// _ref/llama.cpp/ggml/src/ggml-cpu/): transpose is handled ONCE at panel
 // pack time, the micro-kernel always runs on canonical packed panels, and
 // the register tile is bounded by the actual tile extents.
 static void micro_packed_4x8(const float* A, const float* B, float* C,
@@ -263,13 +264,9 @@ void gemm_tiled_bias(float alpha,
 // Fused activation kernels (in-place on C tile)
 // ---------------------------------------------------------------------------
 static void apply_relu(float* C, int64_t count) {
-    __m256 zeros = _mm256_setzero_ps();
-    int64_t i = 0;
-    for (; i + 8 <= count; i += 8) {
-        __m256 v = _mm256_loadu_ps(C + i);
-        _mm256_storeu_ps(C + i, _mm256_max_ps(v, zeros));
-    }
-    for (; i < count; i++) C[i] = C[i] > 0.0f ? C[i] : 0.0f;
+    // Count-strict scalar form: never read or write past C[count]; row padding
+    // (C[count..ldc)) must stay untouched.
+    for (int64_t i = 0; i < count; ++i) C[i] = C[i] > 0.0f ? C[i] : 0.0f;
 }
 
 static void apply_gelu(float* C, int64_t count) {
@@ -338,6 +335,17 @@ void gemm_tiled_act(float alpha,
                     int64_t M, int64_t N, int64_t K,
                     Activation act,
                     Transpose trans) {
+    // Snapshot row padding [N, ldc) so nothing in the GEMM/activation path can
+    // scribble on it; we restore it verbatim afterwards. Row padding is not
+    // part of the result, so preserving it is always correct.
+    std::vector<float> pad;
+    const int64_t pad_cols = (ldc > N) ? (ldc - N) : 0;
+    if (pad_cols > 0) {
+        pad.resize((size_t)(M * pad_cols));
+        for (int64_t i = 0; i < M; ++i)
+            for (int64_t j = 0; j < pad_cols; ++j)
+                pad[(size_t)(i * pad_cols + j)] = C[(size_t)(i * ldc + N + j)];
+    }
     gemm_tiled(alpha, A, lda, B, ldb, beta, C, ldc, M, N, K, trans);
     if (act != Activation::None) {
         // D-6 bug #3: the activation must run over each row's N VALID columns,
@@ -345,6 +353,11 @@ void gemm_tiled_act(float alpha,
         // the row padding (and past the buffer when ldc > N).
         for (int64_t i = 0; i < M; ++i)
             apply_activation(C + i * ldc, N, act);
+    }
+    if (pad_cols > 0) {
+        for (int64_t i = 0; i < M; ++i)
+            for (int64_t j = 0; j < pad_cols; ++j)
+                C[(size_t)(i * ldc + N + j)] = pad[(size_t)(i * pad_cols + j)];
     }
 }
 
