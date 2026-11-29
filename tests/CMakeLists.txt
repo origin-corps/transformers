@@ -43,6 +43,8 @@ set_tests_properties(test_mx_quarantine PROPERTIES LABELS "core")
 
 add_quant_test_full(test_wire_budgets test_wire_budgets.cpp quant_format        ${_default_timeout})
 set_tests_properties(test_wire_budgets PROPERTIES LABELS "codec")
+add_quant_test_full(test_inferno_pin test_inferno_pin.cpp quant_format        ${_default_timeout})
+set_tests_properties(test_inferno_pin PROPERTIES LABELS "codec")
 
 add_quant_test_full(test_format     test_format.cpp     quant_format                            ${_default_timeout})
 set_tests_properties(test_format     PROPERTIES LABELS "core")
