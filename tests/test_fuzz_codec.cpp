@@ -279,12 +279,17 @@ void roundtrip(quant::Format fmt, const std::vector<float>& w,
             ctx + ": quantize_block_all returned false");
     require(!idx.empty() || !cb.empty(),
             ctx + ": encoder produced empty payload");
-    // Budget contract (include/quant/block_codec.h): full blocks exact,
-    // tails allowed one extra container-alignment byte.
+    // Budget contract (include/quant/block_codec.h): the stored payload never
+    // exceeds ceil(claimed_bpw * n / 8) bytes — for FULL blocks and for tail
+    // blocks alike. The former "+1 container-alignment byte" allowance was
+    // removed by Operation Clean task S3: after the L2 codec rewire every one
+    // of the 69 live formats fits the strict budget (measured: 0/1794
+    // format x size combinations over budget), so the allowance only hid
+    // regressions. Any overrun now FAILS instead of passing.
     const size_t claimed = quant::block_claimed_bytes(fmt, (uint32_t)n);
-    require(idx.size() + cb.size() <= claimed + 1,
+    require(idx.size() + cb.size() <= claimed,
             ctx + ": payload " + std::to_string((unsigned long long)(idx.size() + cb.size())) +
-            " B exceeds claimed budget " + std::to_string((unsigned long long)claimed) + " B (+1)");
+            " B exceeds claimed budget " + std::to_string((unsigned long long)claimed) + " B");
 
     dec.assign((size_t)n, 0.0f);
     quant::dequantize_block_all(fmt, idx.data(), idx.size(), cb.data(),
