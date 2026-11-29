@@ -25,7 +25,7 @@ inline const char* native_format_name(NativeFormat f) {
     }
 }
 
-// QUANT codebook values
+// Quant codebook values
 inline float quant1_value(uint8_t idx) {
     return static_cast<float>(static_cast<int>(idx)) - 1.0f; // 0→-1, 1→0, 2→+1
 }
@@ -73,7 +73,7 @@ private:
 };
 
 // Per-weight representation (B=1 mode, theoretical)
-struct QUANTWeight {
+struct QuantWeight {
     uint8_t idx;
     float scale;
     NativeFormat fmt;
@@ -82,21 +82,21 @@ struct QUANTWeight {
 };
 
 // Block-shared representation (B=128 default)
-struct QUANTBlock {
+struct QuantBlock {
     std::unique_ptr<uint8_t[]> indices;  // [block_size]
     float scale;
     NativeFormat fmt;
     size_t block_size;
 
-    QUANTBlock(NativeFormat f, size_t B);
-    QUANTBlock(const QUANTBlock&) = delete;
-    QUANTBlock& operator=(const QUANTBlock&) = delete;
-    ~QUANTBlock() = default;
+    QuantBlock(NativeFormat f, size_t B);
+    QuantBlock(const QuantBlock&) = delete;
+    QuantBlock& operator=(const QuantBlock&) = delete;
+    ~QuantBlock() = default;
     float dequantize(size_t i) const;
     uint8_t quantize(size_t i, float val) const;
 };
 
-// Native QUANT weight store — no FP32 master weights
+// Native Quant weight store — no FP32 master weights
 class NativeQWeightStore {
 public:
     NativeQWeightStore(size_t num_weights, size_t block_size = 128);
@@ -107,7 +107,7 @@ public:
     void initialize(const float* fp32_weights, const float* sensitivity,
                     float frac_quant8 = 0.01f, float frac_quant1 = 0.95f);
 
-    // Convert FP32 weights to QUANT format using existing format assignment
+    // Convert FP32 weights to Quant format using existing format assignment
     void convert_from_fp32(const float* src);
 
     // Dequantize all weights to FP32 buffer

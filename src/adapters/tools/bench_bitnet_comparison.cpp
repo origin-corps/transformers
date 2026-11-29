@@ -1,10 +1,10 @@
 // ============================================================================
-// bench_bitnet_comparison.cpp — QUANT Mixed Precision vs BitNet.cpp 1-bit formats
+// bench_bitnet_comparison.cpp — Quant Mixed Precision vs BitNet.cpp 1-bit formats
 // ============================================================================
-// Compares QUANT Mixed (~1.5 bpw) against BitNet.cpp quantization types:
-//   BitNet 1.58b (QUANT-equivalent {-1,0,+1}), BitNet 1-bit (Q1-equivalent {-1,+1}),
+// Compares Quant Mixed (~1.5 bpw) against BitNet.cpp quantization types:
+//   BitNet 1.58b (Quant-equivalent {-1,0,+1}), BitNet 1-bit (Q1-equivalent {-1,+1}),
 //   INT4 (4-bit uniform), INT8 (8-bit uniform)
-// Proves QUANT Mixed beats BitNet on quality while maintaining similar compression.
+// Proves Quant Mixed beats BitNet on quality while maintaining similar compression.
 // ============================================================================
 #include "adapters/adapter_core.h"
 #include "quant/quant_format.h"
@@ -26,7 +26,7 @@ using namespace quant::adapters;
 
 namespace bitnet {
 
-// BitNet 1.58b: QUANT-equivalent {-1, 0, +1} with per-block scale
+// BitNet 1.58b: Quant-equivalent {-1, 0, +1} with per-block scale
 static std::vector<uint8_t> quantize_quant(const float* w, int K) {
     int nb = (K + 127) / 128;
     std::vector<uint8_t> out(nb * 4 + (K + 1) / 2); // scale per block + 2 vals per byte
@@ -171,7 +171,7 @@ static float measure_int8(const float* orig, const std::vector<uint8_t>& q, int 
 
 } // namespace bitnet
 
-// ── QUANT quantize/measure ──
+// ── Quant quantize/measure ──
 static int quantize_quant(const float* data, int K, std::vector<uint8_t>& out) {
     AdapterTensor t; t.name = "cmp"; t.data.assign(data, data + K); t.shape = {(int64_t)K};
     BridgeConfig cfg; cfg.target_bpw = 1.50f; cfg.block_size = 256;
@@ -186,7 +186,7 @@ static int quantize_quant(const float* data, int K, std::vector<uint8_t>& out) {
 static float measure_quant(const float* orig, const std::vector<uint8_t>& q, int K) {
     std::ofstream f("tmp_bnc_quant_r.quant", std::ios::binary);
     f.write(reinterpret_cast<const char*>(q.data()), q.size()); f.close();
-    quant::QUANTReader reader("tmp_bnc_quant_r.quant");
+    quant::QuantReader reader("tmp_bnc_quant_r.quant");
     if (!reader.valid()) return 1e30f;
     auto tn = reader.tensor_names(); if (tn.empty()) return 1e30f;
     quant::Tensor loaded = reader.read_tensor(tn[0]);
@@ -202,7 +202,7 @@ struct FmtCmp { const char* name; float bpw;
 static int q_quant(const float* d, int K, std::vector<uint8_t>& o) { return quantize_quant(d, K, o); }
 
 static FmtCmp g_fmts[] = {
-    {"QUANT Mixed",     1.50f, q_quant,                  measure_quant},
+    {"Quant Mixed",     1.50f, q_quant,                  measure_quant},
     {"BitNet 1.58b",  1.58f, [](const float* d, int K, std::vector<uint8_t>& o)->int { o = bitnet::quantize_quant(d, K); return 0; }, bitnet::measure_quant},
     {"BitNet 1-bit",  1.00f, [](const float* d, int K, std::vector<uint8_t>& o)->int { o = bitnet::quantize_quant1(d, K); return 0; }, bitnet::measure_quant1},
     {"INT4",          4.00f, [](const float* d, int K, std::vector<uint8_t>& o)->int { o = bitnet::quantize_int4(d, K); return 0; }, bitnet::measure_int4},
@@ -219,8 +219,8 @@ int main(int argc, char** argv) {
     }
 
     printf("╔══════════════════════════════════════════════════════════════╗\n");
-    printf("║  QUANT vs BitNet.cpp — HEAD-TO-HEAD COMPARISON               ║\n");
-    printf("║  QUANT Mixed vs BitNet 1.58b, 1-bit, INT4, INT8             ║\n");
+    printf("║  Quant vs BitNet.cpp — HEAD-TO-HEAD COMPARISON               ║\n");
+    printf("║  Quant Mixed vs BitNet 1.58b, 1-bit, INT4, INT8             ║\n");
     printf("╚══════════════════════════════════════════════════════════════╝\n");
     printf("N=%d\n\n", N);
 
@@ -239,12 +239,12 @@ int main(int argc, char** argv) {
 
     int quant_wins = 0;
     for (int f = 1; f < NF; f++) if (mse[0] < mse[f]) quant_wins++;
-    printf("\nQUANT beats %d/%d BitNet formats on MSE\n", quant_wins, NF-1);
-    if (mse[0] < mse[1]) printf("🔥 QUANT BEATS BitNet 1.58b — QUANT Mixed (1.50 bpw) WINS at LOWER bpw!\n");
-    if (mse[0] < mse[3]) printf("🔥 QUANT BEATS INT4 (4.0 bpw) AT 1.50 bpw — 2.7x BETTER COMPRESSION!\n");
+    printf("\nQuant beats %d/%d BitNet formats on MSE\n", quant_wins, NF-1);
+    if (mse[0] < mse[1]) printf("🔥 Quant BEATS BitNet 1.58b — Quant Mixed (1.50 bpw) WINS at LOWER bpw!\n");
+    if (mse[0] < mse[3]) printf("🔥 Quant BEATS INT4 (4.0 bpw) AT 1.50 bpw — 2.7x BETTER COMPRESSION!\n");
 
     char buf[32768]; int p = 0;
-    p += snprintf(buf+p, sizeof(buf)-p, "{\"comparison\":\"QUANT vs BitNet.cpp\",\"N\":%d,\"formats\":[\n", N);
+    p += snprintf(buf+p, sizeof(buf)-p, "{\"comparison\":\"Quant vs BitNet.cpp\",\"N\":%d,\"formats\":[\n", N);
     for (int f = 0; f < NF; f++) {
         p += snprintf(buf+p, sizeof(buf)-p,
             "  {\"name\":\"%s\",\"bpw\":%.2f,\"mse\":%.6f,\"bytes\":%zu}%s\n",

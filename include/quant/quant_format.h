@@ -13,7 +13,7 @@ namespace quant {
 class MappedFile;
 
 #pragma pack(push, 1)
-struct QUANTHeader {
+struct QuantHeader {
     char magic[4];      // "QUA1"
     uint32_t version;   // packed: major<<22 | minor<<12 | patch
     uint32_t flags;
@@ -40,12 +40,12 @@ struct BlockData {
     uint32_t num_weights;
 };
 
-class QUANTWriter {
+class QuantWriter {
 public:
-    explicit QUANTWriter(const std::string& path);
-    ~QUANTWriter();
+    explicit QuantWriter(const std::string& path);
+    ~QuantWriter();
     
-    void write_header(const QUANTHeader& hdr, const uint8_t* config_data);
+    void write_header(const QuantHeader& hdr, const uint8_t* config_data);
     void write_format_table(const std::vector<FormatBlockEntry>& entries);
     void write_block(const BlockData& block);
     void write_raw(const char* data, size_t size);
@@ -61,16 +61,16 @@ private:
     std::unordered_map<std::string, BlobIndex> blob_index_; // hex_sha256 -> {offset, size}
 };
 
-class QUANTReader {
+class QuantReader {
 public:
-    explicit QUANTReader(const std::string& path);
-    ~QUANTReader();
-    QUANTReader(const QUANTReader&) = delete;
-    QUANTReader& operator=(const QUANTReader&) = delete;
-    QUANTReader(QUANTReader&&) noexcept = default;
-    QUANTReader& operator=(QUANTReader&&) noexcept = default;
+    explicit QuantReader(const std::string& path);
+    ~QuantReader();
+    QuantReader(const QuantReader&) = delete;
+    QuantReader& operator=(const QuantReader&) = delete;
+    QuantReader(QuantReader&&) noexcept = default;
+    QuantReader& operator=(QuantReader&&) noexcept = default;
     
-    const QUANTHeader& header() const;
+    const QuantHeader& header() const;
     std::vector<uint8_t> read_config() const;
     std::vector<FormatBlockEntry> read_format_table() const;
     BlockData read_block(uint32_t block_id) const;
@@ -138,7 +138,7 @@ private:
     std::unique_ptr<MappedFile> mapped_file_;
     const uint8_t* data_;
     size_t file_size_;
-    QUANTHeader header_;
+    QuantHeader header_;
     size_t format_table_offset_;
     size_t tensor_table_offset_;
     size_t data_offset_;
@@ -150,7 +150,7 @@ private:
 };
 
 // ===========================================================================
-// QUANT Idx — SHA256 integrity-checked index file format
+// Quant Idx — SHA256 integrity-checked index file format
 // Header: magic "Transformers-FusionIDX" | version | num_tensors
 // Then for each tensor: name_len | name bytes | sha256(name) [32 bytes]
 // On read, each tensor name is re-hashed and compared fail-fast; the first

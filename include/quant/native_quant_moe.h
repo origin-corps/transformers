@@ -37,10 +37,10 @@ struct NativeMoEMetrics {
     size_t active_params = 0;
 };
 
-class NativeQUANTMoEModel {
+class NativeQuantMoEModel {
 public:
-    explicit NativeQUANTMoEModel(const NativeMoEConfig& cfg);
-    ~NativeQUANTMoEModel();
+    explicit NativeQuantMoEModel(const NativeMoEConfig& cfg);
+    ~NativeQuantMoEModel();
 
     Tensor forward(const Tensor& input_ids);
     void backward(const Tensor& loss);

@@ -170,13 +170,13 @@ static void test_fp8_e5m2() {
     TEST_CHECK(std::isfinite(err), "E5M2 quant_error finite");
 }
 
-// QUANT quantize/dequantize
+// Quant quantize/dequantize
 static void test_quant() {
     TEST_SUITE("Quant");
     QuantEngine te(32);
     int64_t N = 64;
     Tensor orig({N});
-    // Normalized weights in [-1, 1] — typical for QUANT quantization
+    // Normalized weights in [-1, 1] — typical for Quant quantization
     for (int64_t i = 0; i < N; i++)
         orig.data<float>()[i] = (float)(i - 32) / 32.0f;
     Tensor q = te.quantize(orig);
@@ -289,7 +289,7 @@ static void test_quant_error_metrics() {
     TEST_CHECK(std::isfinite(snr), "quant_snr finite for identical");
 }
 
-// Per-block Q8 vs uniform 8-bit grid: QUANT codebook beats plain uniform grid
+// Per-block Q8 vs uniform 8-bit grid: Quant codebook beats plain uniform grid
 static void test_perblock_quant8_beats_uniform8() {
     TEST_SUITE("Per-block Q8 vs uniform 8-bit grid");
     const int64_t N = 100320;
@@ -353,7 +353,7 @@ static void test_perblock_quant8_beats_uniform8() {
     TEST_CHECK(quant8_mse < u8_mse, "Q8 per-block beats u8_0 uniform");
 }
 
-// Per-block Q4 vs uniform 4-bit grid: QUANT codebook beats plain uniform grid
+// Per-block Q4 vs uniform 4-bit grid: Quant codebook beats plain uniform grid
 static void test_perblock_quant4_beats_uniform4() {
     TEST_SUITE("Per-block Q4 vs uniform 4-bit grid");
     const int64_t N = 100320;

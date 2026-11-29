@@ -1,5 +1,5 @@
 // ============================================================================
-// gguf_bridge.h — GGUF loader: GGUF -> AdapterTensors (FP32) -> QUANT mixed
+// gguf_bridge.h — GGUF loader: GGUF -> AdapterTensors (FP32) -> Quant mixed
 // ============================================================================
 #pragma once
 #include "adapters/adapter_core.h"
@@ -13,7 +13,7 @@ namespace adapters {
 // Supports GGML types: F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, Q2_K, Q6_K.
 std::vector<AdapterTensor> load_gguf(const std::string& path, bool verbose = false);
 
-// GGUF -> QUANT mixed-precision file.
+// GGUF -> Quant mixed-precision file.
 bool gguf_to_quant(const std::string& input_path, const BridgeConfig& cfg);
 
 } // namespace adapters

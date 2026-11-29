@@ -155,7 +155,7 @@ static void bench_inference(const std::string& model_path, const std::string& pr
 
 int main(int argc, char** argv) {
     auto args = parse_args(argc, argv);
-    std::cout << "QUANT Benchmark Suite\n";
+    std::cout << "Quant Benchmark Suite\n";
 
     if (args.run_kernels) {
         if (args.kernel == "matmul" || args.kernel == "all") {

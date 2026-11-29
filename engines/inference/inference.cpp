@@ -80,7 +80,7 @@ Status InferenceEngine::load(const std::string& quant_path) {
         if (owns_model_) { delete model_; model_ = nullptr; owns_model_ = false; }
         if (owns_tokenizer_) { delete tokenizer_; tokenizer_ = nullptr; owns_tokenizer_ = false; }
 
-        QUANTReader reader(quant_path);
+        QuantReader reader(quant_path);
         auto config_data = reader.read_config();
 
         TransformerConfig model_cfg;

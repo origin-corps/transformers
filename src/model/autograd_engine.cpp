@@ -462,7 +462,7 @@ void AutogradEngine::clear() {
     output_to_node_.clear();
     next_is_checkpoint_ = false;
     // param_map_ is intentionally PRESERVED: some callers (e.g.
-    // NativeQUANTTrainer) register parameters once in the constructor and
+    // NativeQuantTrainer) register parameters once in the constructor and
     // rely on the mapping surviving backward()+clear() per step. Stale
     // entries are validated at lookup time (data() == key) in backward().
 }

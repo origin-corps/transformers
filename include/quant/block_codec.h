@@ -8,7 +8,7 @@
 namespace quant {
 
 // ============================================================================
-// Canonical QUANT block codec — single source of truth for on-disk block payloads.
+// Canonical Quant block codec — single source of truth for on-disk block payloads.
 //
 // Every format's payload is self-contained in `indices` (and optionally
 // `codebook` for Q1 block means) and occupies AT MOST the claimed BPW:

@@ -8,7 +8,7 @@ namespace quant {
 namespace engines {
 
 // ===========================================================================
-// QUANT Engine: {-1, 0, +1} with per-block scale (BitNet b1.58)
+// Quant Engine: {-1, 0, +1} with per-block scale (BitNet b1.58)
 // ===========================================================================
 
 QuantEngine::QuantEngine(int64_t block_size) : block_size_(block_size) {}
@@ -91,7 +91,7 @@ Tensor QuantEngine::dequantize(const Tensor& packed, const Tensor& scales, int64
 }
 
 // ===========================================================================
-// QUANT Engine: Extensions
+// Quant Engine: Extensions
 // ===========================================================================
 
 Tensor QuantEngine::quantize_batch(const Tensor& t) {
@@ -197,7 +197,7 @@ Tensor QuantEngine::quant_gemm(const Tensor& a, const Tensor& b_packed,
 
 void QuantEngine::quantize_per_channel(const Tensor& t, int channel_dim,
                                           Tensor& q, Tensor& scales) {
-    QUANT_CHECK(t.rank() == 2, "QUANT per-channel expects 2D tensor");
+    QUANT_CHECK(t.rank() == 2, "Quant per-channel expects 2D tensor");
     int64_t d0 = t.dim(0), d1 = t.dim(1);
     int64_t channels = (channel_dim == 0) ? d0 : d1;
     int64_t other = (channel_dim == 0) ? d1 : d0;

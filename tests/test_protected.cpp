@@ -178,7 +178,7 @@ void test_flash_attention_reference() {
 void test_kernel_tl_gemm() {
     int64_t M = 4, N = 4, K = 16;
     // The kernel's layout is one ceil(K/4)-byte packed row per (m,n) pair:
-    // M*N*ceil(K/4) bytes total, QUANT ternary {-1,0,+1} packed 2 bits each.
+    // M*N*ceil(K/4) bytes total, Quant ternary {-1,0,+1} packed 2 bits each.
     Tensor w(Shape{M * N * ((K + 3) / 4)}, DType::U8);
     Tensor a(Shape{K, N}, DType::F32);
     Tensor out(Shape{M, N}, DType::F32);
@@ -243,8 +243,8 @@ void test_quant_format_roundtrip() {
     // Write via serialized format
     std::string path = "_test_protect_quant.quant";
     {
-        QUANTWriter writer(path);
-        QUANTHeader hdr;
+        QuantWriter writer(path);
+        QuantHeader hdr;
         std::memcpy(hdr.magic, "QUA1", 4);
         hdr.version = (1 << 22) | (0 << 12) | 0;
         hdr.flags = 0;
@@ -282,7 +282,7 @@ void test_quant_format_roundtrip() {
         writer.close();
     }
 
-    QUANTReader reader(path);
+    QuantReader reader(path);
     Tensor loaded = reader.read_tensor("layer1.w");
 
     float max_err = 0;
@@ -291,7 +291,7 @@ void test_quant_format_roundtrip() {
         if (err > max_err) max_err = err;
     }
     PROTECT_TEST("P6 quant format roundtrip max_err < 1e-5", max_err < 1e-5f);
-    std::cout << "  QUANT roundtrip max error: " << max_err << std::endl;
+    std::cout << "  Quant roundtrip max error: " << max_err << std::endl;
     std::remove(path.c_str());
 }
 
@@ -579,8 +579,8 @@ void test_bpe_roundtrip() {
 //      block_ptr nullptr, block_sizes false, tensor_formats empty.
 //   B: format-table count = 0xFFFFFFFF -> reader invalid (no OOB walk/OOM).
 static void write_p6b_valid(const std::string& path) {
-    QUANTWriter writer(path);
-    QUANTHeader hdr;
+    QuantWriter writer(path);
+    QuantHeader hdr;
     std::memcpy(hdr.magic, "QUA1", 4);
     hdr.version = (1 << 22) | (0 << 12) | 0;
     hdr.flags = 0;
@@ -642,7 +642,7 @@ void test_quant_format_corrupt_failclosed() {
         std::memcpy(a.data() + 40, &bad_count, 4);
         const std::string pa = "_test_protect_p6b_a.quant";
         write_file_bytes(pa, a);
-        QUANTReader rd(pa);
+        QuantReader rd(pa);
         PROTECT_TEST("P6b corrupt-range file still header-valid", rd.valid());
         uint32_t st = 0, ct = 0;
         PROTECT_TEST("P6b tensor_blocks rejects OOB range", !rd.tensor_blocks("w", st, ct));
@@ -672,7 +672,7 @@ void test_quant_format_corrupt_failclosed() {
         std::memcpy(b.data() + 16, &huge, 4);
         const std::string pb = "_test_protect_p6b_b.quant";
         write_file_bytes(pb, b);
-        QUANTReader rd(pb);
+        QuantReader rd(pb);
         PROTECT_TEST("P6b huge block-count -> invalid (no OOB walk/OOM)", !rd.valid());
         std::remove(pb.c_str());
     }

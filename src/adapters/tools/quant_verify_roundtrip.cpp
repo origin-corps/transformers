@@ -204,10 +204,10 @@ int main(int argc, char** argv) {
     auto wm = parse_weight_map(read_text_file(index_path));
     if (wm.empty()) { std::printf("ERROR: no weight_map in %s\n", index_path.c_str()); return 1; }
 
-    quant::QUANTReader reader(quant_path);
+    quant::QuantReader reader(quant_path);
     if (!reader.valid()) { std::printf("ERROR: cannot open %s\n", quant_path.c_str()); return 1; }
     auto names = reader.tensor_names();
-    std::printf("QUANT file: %zu tensors; weight_map: %zu\n", names.size(), wm.size());
+    std::printf("Quant file: %zu tensors; weight_map: %zu\n", names.size(), wm.size());
 
     int checked = 0;
     double total_mse = 0.0;

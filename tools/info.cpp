@@ -13,10 +13,10 @@ int main(int argc, char** argv) {
     }
 
     try {
-        quant::QUANTReader reader(argv[1]);
+        quant::QuantReader reader(argv[1]);
         auto& hdr = reader.header();
 
-        std::cout << "QUANT Model: " << argv[1] << std::endl;
+        std::cout << "Quant Model: " << argv[1] << std::endl;
         std::cout << "Magic: " << std::string(hdr.magic, 4) << std::endl;
         std::cout << "Version: " << hdr.version << std::endl;
         std::cout << "Flags: 0x" << std::hex << hdr.flags << std::dec << std::endl;

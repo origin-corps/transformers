@@ -1,4 +1,4 @@
-// test_native_quant.cpp — NativeQWeightStore + NativeQUANTTrainer
+// test_native_quant.cpp — NativeQWeightStore + NativeQuantTrainer
 #include "quant/native_trainer.h"
 #include "quant/model.h"
 #include "quant/transformer.h"
@@ -12,7 +12,7 @@ using namespace quant;
 
 int main() {
     TEST_SUITE("native_quant");
-    printf("=== Native QUANT training test ===\n\n");
+    printf("=== Native Quant training test ===\n\n");
 
     TransformerConfig cfg;
     cfg.vocab_size = 64;
@@ -48,7 +48,7 @@ int main() {
         for (size_t s = 0; s + 1 < t.size(); s++)
             t[s] = t[s + 1];
 
-    native::NativeQUANTTrainer trainer(&model, ncfg);
+    native::NativeQuantTrainer trainer(&model, ncfg);
     trainer.warmup_phase(train_data);
 
     double initial_loss = 0.0, final_loss = 0.0;
@@ -68,6 +68,6 @@ int main() {
     TEST_CHECK(trainer.config().block_size == 64, "trainer config roundtrip");
 
     int failures = TEST_REPORT();
-    printf("\nNATIVE QUANT TEST %s\n", failures == 0 ? "PASSED" : "FAILED");
+    printf("\nNATIVE Quant TEST %s\n", failures == 0 ? "PASSED" : "FAILED");
     return failures > 0 ? 1 : 0;
 }

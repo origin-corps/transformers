@@ -61,7 +61,7 @@ static QuantBenchResult bench_all_quant_gemm(int64_t M, int64_t N, int64_t K) {
     }
     std::cerr << "  Q8 done: " << r.quant8_gflops << " GFLOPS\n";
 
-    // TL1: QUANT packed ternary weights — the kernel's layout is one
+    // TL1: Quant packed ternary weights — the kernel's layout is one
     // ceil(K/4)-byte packed row per (m,n) pair, i.e. M*N*ceil(K/4) bytes.
     {
         Tensor w(Shape{M * N * ((K + 3) / 4)}, DType::U8);
@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
     int64_t M = 256, N = 256, K = 256;
     if (argc > 3) { M = std::atol(argv[1]); N = std::atol(argv[2]); K = std::atol(argv[3]); }
     std::cout << std::fixed << std::setprecision(2);
-    std::cout << "=== QUANT Quantized GEMM Benchmarks (" << M << "x" << N << "x" << K << ") ===\n";
+    std::cout << "=== Quant Quantized GEMM Benchmarks (" << M << "x" << N << "x" << K << ") ===\n";
     QuantBenchResult r = bench_all_quant_gemm(M, N, K);
     std::cout << "FP32:  " << r.fp32_gflops << " GFLOPS\n";
     std::cout << "Q8:  " << r.quant8_gflops << " GFLOPS";

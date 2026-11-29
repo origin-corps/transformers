@@ -1,5 +1,5 @@
 // ============================================================================
-// safetensors_bridge.h — Safetensors loader -> AdapterTensors (FP32) -> QUANT mixed
+// safetensors_bridge.h — Safetensors loader -> AdapterTensors (FP32) -> Quant mixed
 // ============================================================================
 #pragma once
 #include "adapters/adapter_core.h"
@@ -13,7 +13,7 @@ namespace adapters {
 // Supports dtypes: F32, F16, BF16, I64, I32, I16, I8, U8, BOOL, F8_E4M3, F8_E5M2.
 std::vector<AdapterTensor> load_safetensors(const std::string& path, bool verbose = false);
 
-// Safetensors -> QUANT mixed-precision file.
+// Safetensors -> Quant mixed-precision file.
 bool safetensors_to_quant(const std::string& input_path, const BridgeConfig& cfg);
 
 // L059: split block-FP8 expert tensors (Qwen3.8 class: grouped BF16/F32 work
@@ -39,7 +39,7 @@ BlockFp8Group load_block_fp8_pair(const std::string& path,
                                   const std::string& scale_key,
                                   int64_t block = 128);
 
-// Block-FP8 pair -> QUANT file through the standard mixed funnel.
+// Block-FP8 pair -> Quant file through the standard mixed funnel.
 bool block_fp8_safetensors_to_quant(const std::string& input_path,
                                     const std::string& weight_key,
                                     const std::string& scale_key,

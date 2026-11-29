@@ -61,7 +61,7 @@ static void test_format_detection() {
     check(detect_format("test.fp16") == ExternalFormat::RAW_FP16, ".fp16 = RAW_FP16");
     check(detect_format("test.gguf") == ExternalFormat::GGUF, ".gguf = GGUF");
     check(detect_format("test.safetensors") == ExternalFormat::SAFETENSORS, ".safetensors = SAFETENSORS");
-    check(detect_format("test.quant") == ExternalFormat::QUANT, ".quant = QUANT");
+    check(detect_format("test.quant") == ExternalFormat::Quant, ".quant = Quant");
     check(detect_format("test.fp8e4m3") == ExternalFormat::RAW_FP8_E4M3, ".fp8e4m3 = FP8");
     check(detect_format("test.unknown") == ExternalFormat::UNKNOWN, ".unknown = UNKNOWN");
 }
@@ -342,7 +342,7 @@ static void test_target_bpw_honored() {
     t.shape = {N};
     t.data = data;
 
-    // Writes at the given config, reads the file back through QUANTReader and
+    // Writes at the given config, reads the file back through QuantReader and
     // reports BOTH the stored format (from the format table) and the file BPW
     // (on-disk size based; includes per-block container metadata, so it runs
     // slightly ABOVE the wire BPW). Removes the file so the tree stays clean.
@@ -356,7 +356,7 @@ static void test_target_bpw_honored() {
         cfg.output_path = "test_l5_target.quant";
         if (!write_quant_mixed({t}, cfg)) return false;
         {
-            QUANTReader r("test_l5_target.quant");
+            QuantReader r("test_l5_target.quant");
             if (!r.valid()) return false;
             const std::vector<FormatBlockEntry> ft = r.read_format_table();
             if (ft.empty()) return false;
