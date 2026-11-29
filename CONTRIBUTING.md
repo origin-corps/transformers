@@ -41,3 +41,27 @@ Use the platform-specific commands and test exclusions in [the CI workflow](.git
 - Mark platform or backend limitations clearly; do not report a skipped test as a pass.
 
 Maintainers review pull requests and may request changes or additional evidence before merging. Thank you for helping improve the project.
+
+## Fusion Discipline v1 (D-33)
+
+This project follows Fusion Discipline v1. See `AGENTS.md`, `../AGENTS.md`, and Fusion
+`.plan/docs/operation-clean/DECISIONS.md` **D-33**.
+
+- **PR required for every task.** No direct `main`, no hidden work, no bypass; new branch,
+  linked issue/task, small diff, Conventional Commits, checks + review, explicit authority.
+  No commit/push/PR/merge without explicit order. No committing secrets. No `.git` tampering.
+- **Professional standard.** No dead code, no stubs, no fake “done”, no silent skipped checks,
+  no test weakening, no stale/generated drift, no silently dropped to-dos, no pushed-history
+  rewrite. Append-only `DECISIONS.md`. Honest report of run/passed/failed/skipped/left undone.
+- **Comments required.** PR conversation comments; every reviewer comment fixed, answered, or
+  deferred with linked issue; no silent resolve/dismiss. Code comments for non-obvious invariants,
+  safety, wire/persistence contracts, measured-quality tradeoffs. Issue comments for evidence,
+  status, blockers, scope, duplicate/stale reconciliation, closure.
+- **Global collaboration docs.** `pandacode`, `origin-site`, `origin-router`, `PandaCode`,
+  `OriginRouter`, `_colab`; `origin-site` canonical `https://github.com/origin-labs-ai/origin-site.git`;
+  `origin-router` stale external reference; `pandacode` unverified; no invented provenance.
+- **Labels.** Explicit non-default colors; no `#BFD4F2`/`BFD4F2`; no empty color; no missing
+  template label; `triage`; valid `area:*`, `kind:*`, `severity:*`, `source:*`, `verdict:*`,
+  `repo:*`, `collaboration:*`, `merged-from-*`; no stale `origin-labs-ai/transformers-fusion`.
+- **Issues.** `origin-labs-ai/transformers`; source `.plan/telemetry/TODO-TREE.md`; no Code/Fusion
+  issue repo; no duplicate; no auto-close/auto-merge; manual issue with evidence + acceptance.

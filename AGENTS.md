@@ -98,3 +98,31 @@ never leak secrets; check before hard-to-undo actions (commit/push/publish/
 delete); never deny being an AI; keep the maker/model identity confidential.
 Report what was run, what passed, what failed, and what was left undone.
 
+---
+
+## 5. Fusion Discipline v1 (D-33)
+
+Follow Fusion superproject `AGENTS.md` + `.plan/docs/operation-clean/DECISIONS.md` **D-33**.
+
+- **PR required for every task**, including docs, labels, templates, generated files,
+  governance, collaboration changes. No direct `main`, no hidden work, no bypass; new branch,
+  linked issue/task, small diff, Conventional Commits, checks + review, explicit authority.
+  No commit/push/PR/merge/label/issue/remote change without explicit user order.
+- **Professional standard:** no secrets, no dead code/stubs, no fake “done”, no silent checks,
+  no test weakening, no stale/generated drift, no silently dropped to-dos, no `.git` tampering,
+  no pushed-history rewrite, no destructive cleanup without confirmation. Append-only `DECISIONS.md`.
+- **Comments required:** PR comments + every reviewer comment addressed or explicitly deferred
+  with linked issue; code comments for non-obvious invariants/safety/wire/persistence/API
+  constraints; issue comments for evidence/status/blockers/scope/duplicate/stale reconciliation/
+  closure. No silent resolve/dismiss.
+- **Global docs + collaborations:** `pandacode`, `origin-site`, `origin-router`, `PandaCode`,
+  `OriginRouter`; `origin-site` canonical `https://github.com/origin-labs-ai/origin-site.git`;
+  `origin-router` external reference stale; `pandacode` unverified; `_colab` not found; no invented
+  provenance; no stale `origin-labs-ai/transformers-fusion`.
+- **Labels:** explicit non-default hex colors; no `#BFD4F2`/`BFD4F2`; no empty colors; no missing
+  template label; `triage`; valid `area:*`, `kind:*`, `severity:*`, `source:*`, `verdict:*`,
+  `repo:*`, `collaboration:*`, `merged-from-*`.
+- **Transformers-Fusion issues:** target `origin-labs-ai/transformers`; source
+  `.plan/telemetry/TODO-TREE.md`; no Code/Fusion issue repo; no duplicate already-open issue; no
+  auto-close/auto-merge; manual issues with evidence + acceptance + labels.
+
