@@ -247,10 +247,12 @@ set_tests_properties(
 )
 
 # ── codec fuzz roundtrip (L036) ───────────────────────────────────
-# Debug needs ~600-900s for 1.05M roundtrips; Release passes fast.
-# Keep coverage, bump TIMEOUT only (logic verified in Release).
+# The full 10k-tensor / 69-format corpus is intentionally unchanged.
+# CI evidence: nightly ASAN shard completed this test in 750s, while the
+# GCC-15 ASAN matrix leg reached CTest's 900s per-test timeout. Give the
+# slower sanitizer/compiler combination enough time; do not reduce coverage.
 add_quant_test_full(test_fuzz_codec test_fuzz_codec.cpp quant_kernel quant_format quant_core ${_long_timeout})
-set_tests_properties(test_fuzz_codec PROPERTIES LABELS "codec;core" TIMEOUT 900)
+set_tests_properties(test_fuzz_codec PROPERTIES LABELS "codec;core" TIMEOUT 1200)
 
 # ── BPW ironclad probe (audit 2026-08-26): claims vs actual bytes ──
 add_quant_test_full(test_format_audit test_format_audit.cpp quant_kernel quant_format quant_core ${_default_timeout})
