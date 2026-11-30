@@ -104,9 +104,17 @@ void fill_tensor(std::vector<float>& w, Dist d, double sigma) {
     std::exit(1);
 }
 
-void require(bool cond, const std::string& msg) {
-    if (!cond) die(msg);
-}
+// Build diagnostic strings only on failure. FUZZ_REQUIRE is used in the
+// per-element/per-format hot loops below; eagerly concatenating `ctx` and
+// `std::to_string(i)` on every successful check caused hundreds of millions
+// of avoidable allocations in sanitizer builds, stretching this test past
+// its 900-second timeout without finding a codec defect.
+#define FUZZ_REQUIRE(condition, ...) \
+    do { \
+        if (!(condition)) { \
+            die(__VA_ARGS__); \
+        } \
+    } while (false)
 
 // ---- per-format NMSE caps ---------------------------------------------------
 // NMSE := MSE / E[w^2] of one roundtripped tensor; cap must hold for every
@@ -260,7 +268,7 @@ std::vector<quant::Format> supported_formats() {
     for (int v = 0; v < quant::FORMAT_ID_SLOTS; ++v) {
         const auto f = static_cast<quant::Format>(v);
         if (!quant::format_is_valid(f)) continue;   // retired ids are not encodable
-        require(quant::format_bpw(f) > 0.0f,
+        FUZZ_REQUIRE(quant::format_bpw(f) > 0.0f,
                 std::string("registry gap: format_bpw==0 for id ") + std::to_string(v));
         out.push_back(f);
     }
@@ -275,9 +283,9 @@ void roundtrip(quant::Format fmt, const std::vector<float>& w,
                double& mse, double& energy, const std::string& ctx) {
     const int n = (int)w.size();
 
-    require(quant::quantize_block_all(fmt, w.data(), n, idx, cb),
+    FUZZ_REQUIRE(quant::quantize_block_all(fmt, w.data(), n, idx, cb),
             ctx + ": quantize_block_all returned false");
-    require(!idx.empty() || !cb.empty(),
+    FUZZ_REQUIRE(!idx.empty() || !cb.empty(),
             ctx + ": encoder produced empty payload");
     // Budget contract (include/quant/block_codec.h): the stored payload never
     // exceeds ceil(claimed_bpw * n / 8) bytes — for FULL blocks and for tail
@@ -287,18 +295,18 @@ void roundtrip(quant::Format fmt, const std::vector<float>& w,
     // format x size combinations over budget), so the allowance only hid
     // regressions. Any overrun now FAILS instead of passing.
     const size_t claimed = quant::block_claimed_bytes(fmt, (uint32_t)n);
-    require(idx.size() + cb.size() <= claimed,
+    FUZZ_REQUIRE(idx.size() + cb.size() <= claimed,
             ctx + ": payload " + std::to_string((unsigned long long)(idx.size() + cb.size())) +
             " B exceeds claimed budget " + std::to_string((unsigned long long)claimed) + " B");
 
     dec.assign((size_t)n, 0.0f);
     quant::dequantize_block_all(fmt, idx.data(), idx.size(), cb.data(),
                                 cb.size(), (uint32_t)n, dec.data());
-    require(dec.size() == (size_t)n, ctx + ": decode dimension mismatch");
+    FUZZ_REQUIRE(dec.size() == (size_t)n, ctx + ": decode dimension mismatch");
 
     double se = 0.0, en = 0.0;
     for (int i = 0; i < n; ++i) {
-        require(std::isfinite(dec[(size_t)i]),
+        FUZZ_REQUIRE(std::isfinite(dec[(size_t)i]),
                 ctx + ": non-finite decoded output at [" + std::to_string(i) + "]");
         const double diff = (double)dec[(size_t)i] - (double)w[(size_t)i];
         se += diff * diff;
@@ -309,7 +317,7 @@ void roundtrip(quant::Format fmt, const std::vector<float>& w,
 
     if (cap_for(fmt).exact) {
         for (int i = 0; i < n; ++i)
-            require(dec[(size_t)i] == w[(size_t)i],
+            FUZZ_REQUIRE(dec[(size_t)i] == w[(size_t)i],
                     ctx + ": Q32 roundtrip not bit-exact at [" + std::to_string(i) + "]");
     }
 }
@@ -342,7 +350,7 @@ int main() {
     std::printf("=========================================\n");
 
     const std::vector<quant::Format> formats = supported_formats();
-    require((int)formats.size() == kFormats,
+    FUZZ_REQUIRE((int)formats.size() == kFormats,
 "expected 69 live formats, got " + std::to_string(formats.size()));
 std::printf("%d live formats in a %d-slot id space (36 retired)\n",
                 kFormats, quant::FORMAT_ID_SLOTS);
@@ -374,12 +382,12 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
                       std::string("tensor#") + std::to_string(t) + "/" +
                       dist_name(d) + "/" + quant::format_name(f));
 
-            require(energy > 1e-30,
+            FUZZ_REQUIRE(energy > 1e-30,
                     "generator produced zero-energy tensor (bug in test)");
             const double nmse = mse / energy;
             const CapRow& cr = cap_for(f);
             if (!cr.exact) {
-                require(nmse <= cr.cap,
+                FUZZ_REQUIRE(nmse <= cr.cap,
                         std::string(quant::format_name(f)) + " NMSE " +
                         std::to_string(nmse) + " exceeds bound " +
                         std::to_string(cr.cap) + " on tensor #" +
@@ -414,7 +422,7 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
                 const double nmse = mse / energy;
                 const CapRow& cr = cap_for(f);
                 if (!cr.exact) {
-                    require(nmse <= cr.cap,
+                    FUZZ_REQUIRE(nmse <= cr.cap,
                             std::string(quant::format_name(f)) +
                             " NMSE exceeds bound on multiblock/" +
                             dist_name(dists[k]));
@@ -494,7 +502,7 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
     auto gauss_mean = [&](quant::Format f) -> double {
         for (int i = 0; i < kFormats; ++i)
             if (formats[(size_t)i] == f) {
-                require(st[(size_t)i].gauss_cnt > 0, "empty gaussian slice");
+                FUZZ_REQUIRE(st[(size_t)i].gauss_cnt > 0, "empty gaussian slice");
                 return st[(size_t)i].gauss_sum / (double)st[(size_t)i].gauss_cnt;
             }
         die("format missing from registry");
@@ -503,11 +511,11 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
     const double m_q3     = gauss_mean(quant::Format::Q_3);
     const double m_q3_grp = gauss_mean(quant::Format::Q_G_3);
     const double m_q4_grp = gauss_mean(quant::Format::Q_G_4);
-    require(m_q3_grp <= m_q3 * 1.13 + 1e-15,   // GRP@3.5 within +0.5 dB of Q3@3.0
+    FUZZ_REQUIRE(m_q3_grp <= m_q3 * 1.13 + 1e-15,   // GRP@3.5 within +0.5 dB of Q3@3.0
             "QG3 mean NMSE regressed vs plain Q3 on gaussian slice");
-    require(m_q4_grp < m_q3_grp,               // more bits -> better (strict)
+    FUZZ_REQUIRE(m_q4_grp < m_q3_grp,               // more bits -> better (strict)
             "QG4 does not beat QG3 on gaussian slice");
-    require(m_q3_grp < m_q2_grp,               // fewer bits -> worse (strict)
+    FUZZ_REQUIRE(m_q3_grp < m_q2_grp,               // fewer bits -> worse (strict)
             "QG2 is not worse than QG3 on gaussian slice");
     std::printf("hierarchy (gaussian sigma=0.1 mean NMSE): "
                 "QG2=%.3g > QG3=%.3g > QG4=%.3g; Q3=%.3g\n",
