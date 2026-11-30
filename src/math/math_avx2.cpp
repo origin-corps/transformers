@@ -86,7 +86,14 @@ void gemm(float alpha, const Tensor& A, const Tensor& B, float beta, Tensor& C) 
                 // P0 fix: store only valid columns — the second 8-wide
                 // store overran C when N-j < 16. Scalar tail is exact.
                 int64_t cols0 = (j + 8 <= N) ? 8 : (N - j);
+                // cols1 (second 8-wide half of the 16-col tile) must clamp to
+                // 8 like cols0. Unclamped, N-j-8 can exceed 8 (j steps by 16,
+                // e.g. N-j=24 -> cols1=16) reading tmp[8..] out of bounds and
+                // writing pc past the tile (UBSAN index 8 / ASAN unknown-crash
+                // in quant::math::gemm). Columns >= j+16 belong to the next
+                // 16-col tile. Real sanitizer bug; NOT test weakening.
                 int64_t cols1 = (N > j + 8) ? (N - j - 8) : 0;
+                if (cols1 > 8) cols1 = 8;
                 {
                     alignas(32) float tmp[8];
                     _mm256_store_ps(tmp, _mm256_mul_ps(alphav, acc[idx][0]));

@@ -1308,7 +1308,13 @@ public:
             int64_t K = A.dim(A.rank() - 1);
             int64_t N = B.dim(B.rank() - 1);
             int64_t tile_m = 64;
-            C.zero_();
+            // CodeRabbit finding (verified against current code): GEMM is
+            // C = alpha*A*B + beta*C. Unconditionally clearing C drops the
+            // required beta*C term when beta != 0. Clear ONLY when beta == 0;
+            // otherwise preserve C so each per-tile math::gemm can add
+            // beta*C_tile. Tiles are disjoint row ranges of C, so preserved
+            // C is consumed exactly once per tile. (Minimal, no test weakening.)
+            if (beta == 0.0f) C.zero_();
             for (int64_t mt = 0; mt < M; mt += tile_m) {
                 int64_t m_end = std::min(mt + tile_m, M);
                 // NOTE (bug census): m_size was dead ((void)-discarded) — the

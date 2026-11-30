@@ -289,7 +289,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     continue-on-error: false
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    # No skipped sanitizer validation: run on pull_request too, not just
+    # schedule/manual/push. The PR-speed legs keep their documented speed
+    # excludes (full suite + sanitizers run here, no excludes). User order:
+    # `CI Full / nightly-full-asan (pull_request)` must NOT be skipped.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' || github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
