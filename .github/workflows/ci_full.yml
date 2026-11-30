@@ -328,7 +328,7 @@ jobs:
       - name: Assign registered tests to sanitizer shards and verify coverage
         env:
           SHARD: ${{ matrix.shard }}
-          SHARD_COUNT: 3
+          SHARD_COUNT: "3"
         run: |
           python3 - <<'PY'
           import json
@@ -409,9 +409,12 @@ jobs:
               ))
           print("This job will run shard {}: {}".format(shard_number, ", ".join(selected)))
           PY
+
       - name: Full ASAN tests (shard ${{ matrix.shard }}/3, no excludes)
         timeout-minutes: 90
         shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           SHARD_REGEX="$(cat build-asan-full/ctest-shard-regex.txt)"
           if [[ -z "$SHARD_REGEX" ]]; then
