@@ -10,6 +10,7 @@
 #include <vector>
 #include <algorithm>
 #include <utility>
+#include <stdexcept>
 
 #if defined(QUANT_AVX2) || defined(__AVX2__)
 #include <immintrin.h>
@@ -277,6 +278,16 @@ Attention::Attention(const TransformerConfig& cfg)
       use_fp8(cfg.use_fp8),
       fp8_e4m3(cfg.fp8_use_e4m3)
 {
+    // GQA assigns each query head to a fixed-size group of KV heads. A
+    // non-divisible head count makes integer group mapping produce a KV
+    // index outside [0, num_kv_heads), so reject the invalid config early.
+    if (num_heads <= 0 || num_kv_heads <= 0 || num_kv_heads > num_heads ||
+        num_heads % num_kv_heads != 0) {
+        throw std::invalid_argument(
+            "Attention: num_heads must be positive and evenly divisible by "
+            "num_kv_heads (with 0 num_kv_heads meaning num_heads)");
+    }
+
     if (cfg.rope_scaling_mode != RoPEScalingMode::None) {
         rope = RotaryEmbedding(cfg.head_dim, cfg.max_seq_len, cfg.rope_theta,
                                cfg.rope_scaling_mode, cfg.rope_scaling_factor,
