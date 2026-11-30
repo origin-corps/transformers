@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cmath>
 #include <vector>
+#include <stdexcept>
 
 static bool all_finite(const quant::Tensor& t) {
     const float* d = t.data<float>();
@@ -70,6 +71,20 @@ void test_gqa_forward() {
     assert(logits.shape() == quant::Shape({1, 2, 32}));
     assert(all_finite(logits));
     assert(cache.context_len(0) == 2);
+}
+
+void test_gqa_rejects_non_divisible_heads() {
+    quant::TransformerConfig cfg = tiny_cfg();
+    cfg.num_heads = 10;
+    cfg.num_kv_heads = 3;
+
+    bool rejected = false;
+    try {
+        quant::Attention attention(cfg);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    assert(rejected);
 }
 
 void test_rope_linear_flag() {
@@ -151,6 +166,7 @@ int main() {
     std::cout << "[Test] Running Transformer test..." << std::endl;
     test_forward_shape_finite();
     test_gqa_forward();
+    test_gqa_rejects_non_divisible_heads();
     test_rope_linear_flag();
     test_rope_ntk_flag();
     test_rope_yarn_flags();
