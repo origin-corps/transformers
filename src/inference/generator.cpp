@@ -236,6 +236,11 @@ bool StreamingGenerator::generate(const std::vector<int>& prompt_ids,
 
     if (handler_.on_start) handler_.on_start();
 
+    if (prompt_ids.empty()) {
+        if (handler_.on_error) handler_.on_error("prompt_ids must not be empty");
+        return false;
+    }
+
     output_ids_ = prompt_ids;
 
     int64_t B = 1;
