@@ -79,7 +79,7 @@ jobs:
           # already proves clang-18 is available from the base Ubuntu image,
           # so install from there (no custom apt.llvm.org repo) and verify.
           sudo apt-get update
-          sudo apt-get install -y clang-18 clang++-18 lld-18
+          sudo apt-get install -y clang-18 lld-18
           clang-18 --version
           clang++-18 --version
 
