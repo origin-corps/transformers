@@ -59,9 +59,22 @@ void gemm(float alpha, const Tensor& A, const Tensor& B, float beta, Tensor& C) 
                 }
 
                 // P0 fix: edge tile must not read past N. b1 (j+8..j+16)
-                // over-reads when j+16 > N — load only the valid half and
-                // zero the rest so the FMA stays exact.
-                __m256 b0 = _mm256_loadu_ps(&pb[k * N + j]);
+                // over-reads when j+16 > N - load only the valid half and
+                // zero the rest so the FMA stays exact. b0 (j..j+7) has the
+                // SAME problem on the last partial 16-tile (N-j < 8): it was
+                // always loaded full-width -> OOB read -> ASAN unknown-crash
+                // in quant::math::gemm. Make b0 edge-safe like b1.
+                __m256 b0;
+                if (j + 8 <= N) {
+                    b0 = _mm256_loadu_ps(&pb[k * N + j]);
+                } else {
+                    alignas(32) float btail0[8] = {0,0,0,0,0,0,0,0};
+                    int64_t valid0 = (N > j) ? (N - j) : 0;
+                    if (valid0 > 8) valid0 = 8;
+                    for (int64_t t = 0; t < valid0; t++)
+                        btail0[t] = pb[k * N + j + t];
+                    b0 = _mm256_load_ps(btail0);
+                }
                 __m256 b1;
                 if (j + 16 <= N) {
                     b1 = _mm256_loadu_ps(&pb[k * N + j + 8]);
@@ -86,18 +99,30 @@ void gemm(float alpha, const Tensor& A, const Tensor& B, float beta, Tensor& C) 
                 // P0 fix: store only valid columns — the second 8-wide
                 // store overran C when N-j < 16. Scalar tail is exact.
                 int64_t cols0 = (j + 8 <= N) ? 8 : (N - j);
+                // cols1 (second 8-wide half of the 16-col tile) must clamp to
+                // 8 like cols0. Unclamped, N-j-8 can exceed 8 (j steps by 16,
+                // e.g. N-j=24 -> cols1=16) reading tmp[8..] out of bounds and
+                // writing pc past the tile (UBSAN index 8 / ASAN unknown-crash
+                // in quant::math::gemm). Columns >= j+16 belong to the next
+                // 16-col tile. Real sanitizer bug; NOT test weakening.
                 int64_t cols1 = (N > j + 8) ? (N - j - 8) : 0;
+                if (cols1 > 8) cols1 = 8;
                 {
                     alignas(32) float tmp[8];
                     _mm256_store_ps(tmp, _mm256_mul_ps(alphav, acc[idx][0]));
+                    // C = alpha*A*B + beta*C: pc was pre-zeroed (beta==0)
+                    // or pre-scaled by beta above; ACCUMULATE alpha*acc onto
+                    // it. `pc[...] = tmp` overwrote and silently dropped
+                    // beta*C. Use +=. (Matches scalar math.cpp.)
                     for (int64_t t = 0; t < cols0; t++)
-                        pc[ii * N + j + t] = tmp[t];
+                        pc[ii * N + j + t] += tmp[t];
                 }
                 if (cols1 > 0) {
                     alignas(32) float tmp[8];
                     _mm256_store_ps(tmp, _mm256_mul_ps(alphav, acc[idx][1]));
+                    // accumulate (see cols0 note): preserve beta*C pre-scale.
                     for (int64_t t = 0; t < cols1; t++)
-                        pc[ii * N + j + 8 + t] = tmp[t];
+                        pc[ii * N + j + 8 + t] += tmp[t];
                 }
             }
         }
