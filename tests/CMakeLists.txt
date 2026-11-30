@@ -132,6 +132,9 @@ set_tests_properties(test_inference_opt PROPERTIES LABELS "inference")
 add_quant_test_full(test_inference_batch test_inference_batch.cpp quant_inference quant_inference_opt quant_model quant_math quant_core quant_moe_variants ${_default_timeout})
 set_tests_properties(test_inference_batch PROPERTIES LABELS "inference")
 
+add_quant_test_full(test_streaming_empty_prompt test_streaming_empty_prompt.cpp quant_inference ${_default_timeout})
+set_tests_properties(test_streaming_empty_prompt PROPERTIES LABELS "inference")
+
 add_quant_test_full(test_ops          test_ops.cpp          quant_kernel quant_math quant_core quant_model quant_inference quant_backend quant_format ${_default_timeout})
 set_tests_properties(test_ops          PROPERTIES LABELS "inference")
 
