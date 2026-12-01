@@ -90,10 +90,10 @@ void fill_dist(std::vector<float>& w, int d, std::mt19937& rng) {
 // values are quoted so a reviewer can check the floor against reality:
 //   Q_1 3.85 · Q_2 6.89 · Q_3 12.63 · Q_4 18.77 · Q_6 26.25 · Q_8 42.78
 //   Q_12 37.15 · Q_16 90.00 · Q_24 97.55 · Q_32 lossless
-//   Q_MX_3_5 7.03 · Q_MX_4_5 12.36 · Q_MX_6_5 20.74 · Q_MX_8_5 23.46
-//   Q_MX_12_5 26.47 · Q_MX_16_5 41.34 · Q_MX_24_5 43.98
-//   Q_G_MX_3_5 6.23 · Q_G_MX_4_5 12.99 · Q_G_MX_6_5 22.70 · Q_G_MX_8_5 23.75
-//   Q_G_MX_12_5 48.09 · Q_G_MX_16_5 35.12 · Q_G_MX_24_5 47.22
+//   Q_MX_3_K_M 7.03 · Q_MX_4_K_M 12.36 · Q_MX_6_K_M 20.74 · Q_MX_8_K_M 23.46
+//   Q_MX_12_K_M 26.47 · Q_MX_16_K_M 41.34 · Q_MX_24_K_M 43.98
+//   Q_G_MX_3_K_M 6.23 · Q_G_MX_4_K_M 12.99 · Q_G_MX_6_K_M 22.70 · Q_G_MX_8_K_M 23.75
+//   Q_G_MX_12_K_M 48.09 · Q_G_MX_16_K_M 35.12 · Q_G_MX_24_K_M 47.22
 // The MX rows are low because the MX family is QUARANTINED (D-13): the
 // floors pin their current behaviour so a further regression is caught, and
 // so a future promotion must raise them deliberately.
@@ -113,24 +113,24 @@ const PsnrFloor kPsnrFloors[] = {
     { "Q_24",    94.0 },   // measured 97.55
     { "Q_32",   200.0 },   // lossless (measured 999) — any error is a bug
     // plain M/H tiers (+~1 / +~2 dB over the base)
-    { "Q_1_K_M",  1.0 },   // measured 4.68
-    { "Q_1_K_H",  3.0 },   // measured 6.34
-    { "Q_2_K_M",  5.0 },   // measured 8.36
-    { "Q_2_K_H",  5.0 },   // measured 8.80
-    { "Q_3_K_M",  9.0 },   // measured 12.86
-    { "Q_3_K_H", 10.0 },   // measured 13.30
-    { "Q_4_K_M", 16.0 },   // measured 19.02
-    { "Q_4_K_H", 17.0 },   // measured 20.68
-    { "Q_6_K_M", 23.0 },   // measured 26.45
-    { "Q_6_K_H", 27.0 },   // measured 30.10
-    { "Q_8_K_M", 38.0 },   // measured 41.20
-    { "Q_8_K_H", 41.0 },   // measured 44.54
-    { "Q_12_K_M",34.0 },   // measured 37.50
-    { "Q_12_K_H",53.0 },   // measured 56.62
-    { "Q_16_K_M",86.0 },   // measured 89.25
-    { "Q_16_K_H",87.0 },   // measured 90.36
-    { "Q_24_K_M",95.0 },   // measured 98.17
-    { "Q_24_K_H",95.0 },   // measured 98.52
+    { "Q_1_K_L",  1.0 },   // measured 4.68
+    { "Q_1_K_M",  3.0 },   // measured 6.34
+    { "Q_2_K_L",  5.0 },   // measured 8.36
+    { "Q_2_K_M",  5.0 },   // measured 8.80
+    { "Q_3_K_L",  9.0 },   // measured 12.86
+    { "Q_3_K_M", 10.0 },   // measured 13.30
+    { "Q_4_K_L", 16.0 },   // measured 19.02
+    { "Q_4_K_M", 17.0 },   // measured 20.68
+    { "Q_6_K_L", 23.0 },   // measured 26.45
+    { "Q_6_K_M", 27.0 },   // measured 30.10
+    { "Q_8_K_L", 38.0 },   // measured 41.20
+    { "Q_8_K_M", 41.0 },   // measured 44.54
+    { "Q_12_K_L",34.0 },   // measured 37.50
+    { "Q_12_K_M",53.0 },   // measured 56.62
+    { "Q_16_K_L",86.0 },   // measured 89.25
+    { "Q_16_K_M",87.0 },   // measured 90.36
+    { "Q_24_K_L",95.0 },   // measured 98.17
+    { "Q_24_K_M",95.0 },   // measured 98.52
     // GRP base family
     { "Q_G_1",    1.0 },   // measured 4.38
     { "Q_G_2",    3.0 },   // measured 6.69
@@ -142,39 +142,39 @@ const PsnrFloor kPsnrFloors[] = {
     { "Q_G_16",   87.0 },  // measured 90.33
     { "Q_G_24",   95.0 },  // measured 98.09
     // GRP M/H tiers
-    { "Q_G_1_K_M", 0.0 },  // measured 3.94
-    { "Q_G_1_K_H", 0.0 },  // measured 3.75
-    { "Q_G_2_K_M", 4.0 },  // measured 7.45
-    { "Q_G_2_K_H", 6.0 },  // measured 9.09
-    { "Q_G_3_K_M",11.0 },  // measured 14.34
-    { "Q_G_3_K_H", 9.0 },  // measured 12.39
-    { "Q_G_4_K_M",14.0 },  // measured 17.88
-    { "Q_G_4_K_H",17.0 },  // measured 20.47
-    { "Q_G_6_K_M",22.0 },  // measured 25.97
-    { "Q_G_6_K_H",27.0 },  // measured 30.83
-    { "Q_G_8_K_M",40.0 },  // measured 43.50
-    { "Q_G_8_K_H",35.0 },  // measured 38.94
-    { "Q_G_12_K_M",35.0 }, // measured 38.72
-    { "Q_G_12_K_H",52.0 }, // measured 55.88
-    { "Q_G_16_K_M",86.0 }, // measured 89.27
-    { "Q_G_16_K_H",85.0 }, // measured 88.69
-    { "Q_G_24_K_M",94.0 }, // measured 97.79
-    { "Q_G_24_K_H",95.0 }, // measured 98.21
+    { "Q_G_1_K_L", 0.0 },  // measured 3.94
+    { "Q_G_1_K_M", 0.0 },  // measured 3.75
+    { "Q_G_2_K_L", 4.0 },  // measured 7.45
+    { "Q_G_2_K_M", 6.0 },  // measured 9.09
+    { "Q_G_3_K_L",11.0 },  // measured 14.34
+    { "Q_G_3_K_M", 9.0 },  // measured 12.39
+    { "Q_G_4_K_L",14.0 },  // measured 17.88
+    { "Q_G_4_K_M",17.0 },  // measured 20.47
+    { "Q_G_6_K_L",22.0 },  // measured 25.97
+    { "Q_G_6_K_M",27.0 },  // measured 30.83
+    { "Q_G_8_K_L",40.0 },  // measured 43.50
+    { "Q_G_8_K_M",35.0 },  // measured 38.94
+    { "Q_G_12_K_L",35.0 }, // measured 38.72
+    { "Q_G_12_K_M",52.0 }, // measured 55.88
+    { "Q_G_16_K_L",86.0 }, // measured 89.27
+    { "Q_G_16_K_M",85.0 }, // measured 88.69
+    { "Q_G_24_K_L",94.0 }, // measured 97.79
+    { "Q_G_24_K_M",95.0 }, // measured 98.21
     // MX family (QUARANTINED per D-13 — floors pin current behaviour)
-    { "Q_MX_3_5",      4.0 },  // measured 7.03
-    { "Q_MX_4_5",      9.0 },  // measured 12.36
-    { "Q_MX_6_5",     17.0 },  // measured 20.74
-    { "Q_MX_8_5",     20.0 },  // measured 23.46
-    { "Q_MX_12_5",    23.0 },  // measured 26.47
-    { "Q_MX_16_5",    38.0 },  // measured 41.34
-    { "Q_MX_24_5",    40.0 },  // measured 43.98
-    { "Q_G_MX_3_5",   3.0 },  // measured 6.23
-    { "Q_G_MX_4_5",   9.0 },  // measured 12.99
-    { "Q_G_MX_6_5",  19.0 },  // measured 22.70
-    { "Q_G_MX_8_5",  20.0 },  // measured 23.75
-    { "Q_G_MX_12_5", 45.0 },  // measured 48.09
-    { "Q_G_MX_16_5", 32.0 },  // measured 35.12
-    { "Q_G_MX_24_5", 44.0 },  // measured 47.22
+    { "Q_MX_3_K_M",      4.0 },  // measured 7.03
+    { "Q_MX_4_K_M",      9.0 },  // measured 12.36
+    { "Q_MX_6_K_M",     17.0 },  // measured 20.74
+    { "Q_MX_8_K_M",     20.0 },  // measured 23.46
+    { "Q_MX_12_K_M",    23.0 },  // measured 26.47
+    { "Q_MX_16_K_M",    38.0 },  // measured 41.34
+    { "Q_MX_24_K_M",    40.0 },  // measured 43.98
+    { "Q_G_MX_3_K_M",   3.0 },  // measured 6.23
+    { "Q_G_MX_4_K_M",   9.0 },  // measured 12.99
+    { "Q_G_MX_6_K_M",  19.0 },  // measured 22.70
+    { "Q_G_MX_8_K_M",  20.0 },  // measured 23.75
+    { "Q_G_MX_12_K_M", 45.0 },  // measured 48.09
+    { "Q_G_MX_16_K_M", 32.0 },  // measured 35.12
+    { "Q_G_MX_24_K_M", 44.0 },  // measured 47.22
 };
 
 double psnr_floor_for(const char* name) {

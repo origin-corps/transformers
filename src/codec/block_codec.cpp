@@ -1991,7 +1991,7 @@ struct QuadMixTier {
 
 // Per-32 scale grouping is for a MULTI-LEVEL dominant tier only. A 1-bit
 // (sign-only) tier grouped per 32 costs ~0.5 BPW of scale tail; when 92% of
-// the block sits in that tier (Q_G_MX_3_5/4_5) the mix budget cannot pay for
+// the block sits in that tier (Q_G_MX_3_K_M/4_5) the mix budget cannot pay for
 // it, the guard cannot demote anything (1-bit is the bottom tier) and the
 // collapse backstop fires — which used to render the whole tensor as unit
 // signs (NMSE ~364 on gaussian(0.05), the D-13 catastrophic path). Dropping
@@ -2059,24 +2059,24 @@ static bool quad_mix_needs_collapse(const std::array<QuadMixTier, 4>& config,
 }
 
 static bool quad_mix_is_grp(Format fmt) {
-    return fmt == Format::Q_G_MX_3_5 || fmt == Format::Q_G_MX_4_5 || fmt == Format::Q_G_MX_6_5 || fmt == Format::Q_G_MX_8_5 || fmt == Format::Q_G_MX_12_5 || fmt == Format::Q_G_MX_16_5 || fmt == Format::Q_G_MX_24_5;
+    return fmt == Format::Q_G_MX_3_K_M || fmt == Format::Q_G_MX_4_K_M || fmt == Format::Q_G_MX_6_K_M || fmt == Format::Q_G_MX_8_K_M || fmt == Format::Q_G_MX_12_K_M || fmt == Format::Q_G_MX_16_K_M || fmt == Format::Q_G_MX_24_K_M;
 }
 static std::array<QuadMixTier, 4> quad_mix_get_config(Format fmt) {
     switch (fmt) {
-        case Format::Q_MX_3_5:      return {{{1, 92.0f}, {2, 1.5f}, {4, 6.0f}, {32, 0.5f}}};
-        case Format::Q_MX_4_5:      return {{{1, 58.5f}, {2, 2.0f}, {4, 39.0f}, {32, 0.5f}}};
-        case Format::Q_MX_6_5:      return {{{1, 1.5f}, {2, 4.0f}, {4, 93.0f}, {32, 1.5f}}};
-        case Format::Q_MX_8_5:      return {{{1, 2.5f}, {2, 1.0f}, {4, 88.0f}, {32, 8.5f}}};
-        case Format::Q_MX_12_5:     return {{{1, 0.5f}, {3, 2.0f}, {8, 87.5f}, {32, 10.0f}}};
-        case Format::Q_MX_16_5:     return {{{1, 4.5f}, {2, 7.0f}, {16, 88.0f}, {32, 0.5f}}};
-        case Format::Q_MX_24_5:     return {{{1, 2.5f}, {2, 5.0f}, {24, 92.0f}, {32, 0.5f}}};
-        case Format::Q_G_MX_3_5:  return {{{1, 92.0f}, {2, 4.0f}, {4, 3.0f}, {32, 1.0f}}};
-        case Format::Q_G_MX_4_5:  return {{{1, 58.5f}, {2, 1.0f}, {4, 39.5f}, {32, 1.0f}}};
-        case Format::Q_G_MX_6_5:  return {{{1, 0.5f}, {3, 5.0f}, {4, 93.0f}, {32, 1.5f}}};
-        case Format::Q_G_MX_8_5:  return {{{1, 0.5f}, {3, 2.0f}, {4, 89.0f}, {32, 8.5f}}};
-        case Format::Q_G_MX_12_5: return {{{1, 1.5f}, {2, 2.5f}, {8, 85.0f}, {32, 11.0f}}};
-        case Format::Q_G_MX_16_5: return {{{1, 10.0f}, {2, 1.0f}, {16, 88.0f}, {32, 1.0f}}};
-        case Format::Q_G_MX_24_5: return {{{1, 2.5f}, {2, 5.0f}, {24, 91.5f}, {32, 1.0f}}};
+        case Format::Q_MX_3_K_M:      return {{{1, 92.0f}, {2, 1.5f}, {4, 6.0f}, {32, 0.5f}}};
+        case Format::Q_MX_4_K_M:      return {{{1, 58.5f}, {2, 2.0f}, {4, 39.0f}, {32, 0.5f}}};
+        case Format::Q_MX_6_K_M:      return {{{1, 1.5f}, {2, 4.0f}, {4, 93.0f}, {32, 1.5f}}};
+        case Format::Q_MX_8_K_M:      return {{{1, 2.5f}, {2, 1.0f}, {4, 88.0f}, {32, 8.5f}}};
+        case Format::Q_MX_12_K_M:     return {{{1, 0.5f}, {3, 2.0f}, {8, 87.5f}, {32, 10.0f}}};
+        case Format::Q_MX_16_K_M:     return {{{1, 4.5f}, {2, 7.0f}, {16, 88.0f}, {32, 0.5f}}};
+        case Format::Q_MX_24_K_M:     return {{{1, 2.5f}, {2, 5.0f}, {24, 92.0f}, {32, 0.5f}}};
+        case Format::Q_G_MX_3_K_M:  return {{{1, 92.0f}, {2, 4.0f}, {4, 3.0f}, {32, 1.0f}}};
+        case Format::Q_G_MX_4_K_M:  return {{{1, 58.5f}, {2, 1.0f}, {4, 39.5f}, {32, 1.0f}}};
+        case Format::Q_G_MX_6_K_M:  return {{{1, 0.5f}, {3, 5.0f}, {4, 93.0f}, {32, 1.5f}}};
+        case Format::Q_G_MX_8_K_M:  return {{{1, 0.5f}, {3, 2.0f}, {4, 89.0f}, {32, 8.5f}}};
+        case Format::Q_G_MX_12_K_M: return {{{1, 1.5f}, {2, 2.5f}, {8, 85.0f}, {32, 11.0f}}};
+        case Format::Q_G_MX_16_K_M: return {{{1, 10.0f}, {2, 1.0f}, {16, 88.0f}, {32, 1.0f}}};
+        case Format::Q_G_MX_24_K_M: return {{{1, 2.5f}, {2, 5.0f}, {24, 91.5f}, {32, 1.0f}}};
         default: return {{{1, 0.0f}, {2, 0.0f}, {4, 0.0f}, {32, 0.0f}}};
     }
 }
@@ -2524,7 +2524,7 @@ static double k_mse(const float* a, const float* b, int n) {
 }
 
 // ========================================================================
-// L2 — tier refinement region + Q_1_K_H ternary codec (2026-11-13)
+// L2 — tier refinement region + Q_1_K_M ternary codec (2026-11-13)
 // ========================================================================
 //
 // A K tier's wire is:  [ base payload ][ refinement region ]
@@ -2827,7 +2827,7 @@ static void tier_refine_apply(const uint8_t* refine, size_t ref_bytes, float* ou
 }
 
 // ========================================================================
-// Q_1_K_H — pure ternary codec at EXACT 1.50 BPW (operator ruling D-02)
+// Q_1_K_M — pure ternary codec at EXACT 1.50 BPW (operator ruling D-02)
 // ========================================================================
 //
 // Wire: [ FP16 scale (16 bits) ][ base-3 trit stream ][ zero padding ]
@@ -2860,7 +2860,7 @@ static int q1_ternary_trit_count(int n, long long budget_bits) {
     return (int)k;
 }
 
-// Can a Q_1_K_H payload at this (n, bpw) carry a ternary layout at all?
+// Can a Q_1_K_M payload at this (n, bpw) carry a ternary layout at all?
 // Shared by the encoder and decoder so the fallback decision is identical.
 static inline bool q1_ternary_layout_ok(int n, float bpw) {
     if (n <= 0) return false;
@@ -3203,7 +3203,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
         // DC corrections scored by the REFINED MSE, so MSE(H) <= MSE(M) <=
         // MSE(L) on every input by construction. (H runs the deeper search;
         // its grid is a strict superset of M's, so it cannot lose.) ---
-        case Format::Q_1_K_M: {
+        case Format::Q_1_K_L: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float) {
                 q1_binary_encode(w, n, it < 0 ? 0 : it, out);
             };
@@ -3213,7 +3213,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             k_tier_encode_generic(fmt, w, n, 1.0f, false, enc, dec, nullptr, nullptr, 0, indices);
             return true;
         }
-        case Format::Q_1_K_H: {
+        case Format::Q_1_K_M: {
             // D-02: H of the Q_1 family is PURE TERNARY at exact 1.50 BPW.
             // Tiny tails that cannot fund a scale fall back to the binary L
             // layout padded to the same wire (never inflate).
@@ -3226,7 +3226,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             }
             return true;
         }
-        case Format::Q_2_K_M: case Format::Q_2_K_H: {
+        case Format::Q_2_K_L: case Format::Q_2_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_lattice(Format::Q_2, w, n, 2, out);
                 else quant_lattice(Format::Q_2, w, n, 2, out, it, sm);
@@ -3240,7 +3240,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_3_K_M: case Format::Q_3_K_H: {
+        case Format::Q_3_K_L: case Format::Q_3_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_fixed_codebook(3, w, n, out);
                 else quant_fixed_codebook(3, w, n, out, it, sm);
@@ -3254,7 +3254,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_4_K_M: case Format::Q_4_K_H: {
+        case Format::Q_4_K_L: case Format::Q_4_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_lattice(Format::Q_4, w, n, 4, out);
                 else quant_lattice(Format::Q_4, w, n, 4, out, it, sm);
@@ -3268,7 +3268,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_6_K_M: case Format::Q_6_K_H: {
+        case Format::Q_6_K_L: case Format::Q_6_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_fixed_codebook(6, w, n, out);
                 else quant_fixed_codebook(6, w, n, out, it, sm);
@@ -3282,7 +3282,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_8_K_M: case Format::Q_8_K_H: {
+        case Format::Q_8_K_L: case Format::Q_8_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_lattice(Format::Q_8, w, n, 8, out);
                 else quant_lattice(Format::Q_8, w, n, 8, out, it, sm);
@@ -3296,7 +3296,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_12_K_M: case Format::Q_12_K_H: {
+        case Format::Q_12_K_L: case Format::Q_12_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_fixed_codebook(12, w, n, out);
                 else quant_fixed_codebook(12, w, n, out, it, sm);
@@ -3310,7 +3310,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_16_K_M: case Format::Q_16_K_H: {
+        case Format::Q_16_K_L: case Format::Q_16_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int, float) {
                 quant_q16_enhanced(w, n, out);
             };
@@ -3320,7 +3320,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             k_tier_encode_generic(fmt, w, n, 16.0f, false, enc, dec, nullptr, nullptr, 0, indices);
             return true;
         }
-        case Format::Q_24_K_M: case Format::Q_24_K_H: {
+        case Format::Q_24_K_L: case Format::Q_24_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int, float) {
                 quant_q24(w, n, out);
             };
@@ -3331,7 +3331,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             return true;
         }
         // --- K_G tiers: same [L payload][refinement] shape, grouped spans. ---
-        case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: {
+        case Format::Q_G_1_K_L: case Format::Q_G_1_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float) {
                 q1_binary_encode(w, n, it < 0 ? 0 : it, out);
             };
@@ -3344,7 +3344,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 1 : 0, indices);
             return true;
         }
-        case Format::Q_G_2_K_M: case Format::Q_G_2_K_H: {
+        case Format::Q_G_2_K_L: case Format::Q_G_2_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_lattice(Format::Q_2, w, n, 2, out);
                 else quant_lattice(Format::Q_2, w, n, 2, out, it, sm);
@@ -3358,7 +3358,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_G_3_K_M: case Format::Q_G_3_K_H: {
+        case Format::Q_G_3_K_L: case Format::Q_G_3_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_fixed_codebook(3, w, n, out);
                 else quant_fixed_codebook(3, w, n, out, it, sm);
@@ -3372,7 +3372,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_G_4_K_M: case Format::Q_G_4_K_H: {
+        case Format::Q_G_4_K_L: case Format::Q_G_4_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_lattice(Format::Q_4, w, n, 4, out);
                 else quant_lattice(Format::Q_4, w, n, 4, out, it, sm);
@@ -3386,7 +3386,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_G_6_K_M: case Format::Q_G_6_K_H: {
+        case Format::Q_G_6_K_L: case Format::Q_G_6_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_fixed_codebook(6, w, n, out);
                 else quant_fixed_codebook(6, w, n, out, it, sm);
@@ -3400,7 +3400,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_G_8_K_M: case Format::Q_G_8_K_H: {
+        case Format::Q_G_8_K_L: case Format::Q_G_8_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_lattice(Format::Q_8, w, n, 8, out);
                 else quant_lattice(Format::Q_8, w, n, 8, out, it, sm);
@@ -3414,7 +3414,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_G_12_K_M: case Format::Q_G_12_K_H: {
+        case Format::Q_G_12_K_L: case Format::Q_G_12_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int it, float sm) {
                 if (it < 0) quant_fixed_codebook(12, w, n, out);
                 else quant_fixed_codebook(12, w, n, out, it, sm);
@@ -3428,7 +3428,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
                                   k_tier(fmt) >= 2 ? 6 : 0, indices);
             return true;
         }
-        case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: {
+        case Format::Q_G_16_K_L: case Format::Q_G_16_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int, float) {
                 quant_q16_enhanced(w, n, out);
             };
@@ -3438,7 +3438,7 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             k_tier_encode_generic(fmt, w, n, 16.0f, true, enc, dec, nullptr, nullptr, 0, indices);
             return true;
         }
-        case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: {
+        case Format::Q_G_24_K_L: case Format::Q_G_24_K_M: {
             auto enc = [&](std::vector<uint8_t>& out, int, float) {
                 quant_q24(w, n, out);
             };
@@ -3451,20 +3451,20 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
         // --- Half BPW plain (Q1.5 etc.) ---
         // --- Half BPW GRP exact (Q_G_X_Y) ---
         // --- Mix 4-variant (7 plain Q_MX + 7 grouped QG_MX, formerly MXQ & formerly QMX) ---
-        case Format::Q_MX_3_5:
-        case Format::Q_MX_4_5:
-        case Format::Q_MX_6_5:
-        case Format::Q_MX_8_5:
-        case Format::Q_MX_12_5:
-        case Format::Q_MX_16_5:
-        case Format::Q_MX_24_5:
-        case Format::Q_G_MX_3_5:
-        case Format::Q_G_MX_4_5:
-        case Format::Q_G_MX_6_5:
-        case Format::Q_G_MX_8_5:
-        case Format::Q_G_MX_12_5:
-        case Format::Q_G_MX_16_5:
-        case Format::Q_G_MX_24_5:
+        case Format::Q_MX_3_K_M:
+        case Format::Q_MX_4_K_M:
+        case Format::Q_MX_6_K_M:
+        case Format::Q_MX_8_K_M:
+        case Format::Q_MX_12_K_M:
+        case Format::Q_MX_16_K_M:
+        case Format::Q_MX_24_K_M:
+        case Format::Q_G_MX_3_K_M:
+        case Format::Q_G_MX_4_K_M:
+        case Format::Q_G_MX_6_K_M:
+        case Format::Q_G_MX_8_K_M:
+        case Format::Q_G_MX_12_K_M:
+        case Format::Q_G_MX_16_K_M:
+        case Format::Q_G_MX_24_K_M:
             quant_quad_mix(fmt, w, n, indices);
             return true;
         default: return false;
@@ -3539,100 +3539,100 @@ void dequantize_block_all(Format fmt, const uint8_t* indices, size_t idx_bytes, 
             return;
         }
         // --- K plain tiers: base decode + refinement region ---
-        case Format::Q_1_K_M:
+        case Format::Q_1_K_L:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 1.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); },
                 out);
             return;
-        case Format::Q_1_K_H:
+        case Format::Q_1_K_M:
             if (q1_ternary_layout_ok(n, 1.5f)) {
                 q1_ternary_decode(indices, idx_bytes, n, 1.5f, out);
             } else {
                 dequant_q1_slots_fast(indices, idx_bytes, n, out);
             }
             return;
-        case Format::Q_2_K_M: case Format::Q_2_K_H:
+        case Format::Q_2_K_L: case Format::Q_2_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 2.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_lattice(b, sz, n, 2, o); },
                 out);
             return;
-        case Format::Q_3_K_M: case Format::Q_3_K_H:
+        case Format::Q_3_K_L: case Format::Q_3_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 3.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_fixed_codebook(3, b, sz, n, o); },
                 out);
             return;
-        case Format::Q_4_K_M: case Format::Q_4_K_H:
+        case Format::Q_4_K_L: case Format::Q_4_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 4.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_lattice(b, sz, n, 4, o); },
                 out);
             return;
-        case Format::Q_6_K_M: case Format::Q_6_K_H:
+        case Format::Q_6_K_L: case Format::Q_6_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 6.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_fixed_codebook(6, b, sz, n, o); },
                 out);
             return;
-        case Format::Q_8_K_M: case Format::Q_8_K_H:
+        case Format::Q_8_K_L: case Format::Q_8_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 8.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_lattice(b, sz, n, 8, o); },
                 out);
             return;
-        case Format::Q_12_K_M: case Format::Q_12_K_H:
+        case Format::Q_12_K_L: case Format::Q_12_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 12.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_fixed_codebook(12, b, sz, n, o); },
                 out);
             return;
-        case Format::Q_16_K_M: case Format::Q_16_K_H:
+        case Format::Q_16_K_L: case Format::Q_16_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 16.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_q16_enhanced(b, sz, n, o); },
                 out);
             return;
-        case Format::Q_24_K_M: case Format::Q_24_K_H:
+        case Format::Q_24_K_L: case Format::Q_24_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 24.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_q24(b, sz, n, o); },
                 out);
             return;
         // --- K_G tiers: grouped refinement spans ---
-        case Format::Q_G_1_K_M: case Format::Q_G_1_K_H:
+        case Format::Q_G_1_K_L: case Format::Q_G_1_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 1.0f, true,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); },
                 out);
             return;
-        case Format::Q_G_2_K_M: case Format::Q_G_2_K_H:
+        case Format::Q_G_2_K_L: case Format::Q_G_2_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 2.0f, true,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_lattice(b, sz, n, 2, o); },
                 out);
             return;
-        case Format::Q_G_3_K_M: case Format::Q_G_3_K_H:
+        case Format::Q_G_3_K_L: case Format::Q_G_3_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 3.0f, true,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_fixed_codebook(3, b, sz, n, o); },
                 out);
             return;
-        case Format::Q_G_4_K_M: case Format::Q_G_4_K_H:
+        case Format::Q_G_4_K_L: case Format::Q_G_4_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 4.0f, true,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_lattice(b, sz, n, 4, o); },
                 out);
             return;
-        case Format::Q_G_6_K_M: case Format::Q_G_6_K_H:
+        case Format::Q_G_6_K_L: case Format::Q_G_6_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 6.0f, true,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_fixed_codebook(6, b, sz, n, o); },
                 out);
             return;
-        case Format::Q_G_8_K_M: case Format::Q_G_8_K_H:
+        case Format::Q_G_8_K_L: case Format::Q_G_8_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 8.0f, true,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_lattice(b, sz, n, 8, o); },
                 out);
             return;
-        case Format::Q_G_12_K_M: case Format::Q_G_12_K_H:
+        case Format::Q_G_12_K_L: case Format::Q_G_12_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 12.0f, true,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_fixed_codebook(12, b, sz, n, o); },
                 out);
             return;
-        case Format::Q_G_16_K_M: case Format::Q_G_16_K_H:
+        case Format::Q_G_16_K_L: case Format::Q_G_16_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 16.0f, true,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_q16_enhanced(b, sz, n, o); },
                 out);
             return;
-        case Format::Q_G_24_K_M: case Format::Q_G_24_K_H:
+        case Format::Q_G_24_K_L: case Format::Q_G_24_K_M:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 24.0f, true,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_q24(b, sz, n, o); },
                 out);
@@ -3640,20 +3640,20 @@ void dequantize_block_all(Format fmt, const uint8_t* indices, size_t idx_bytes, 
         // --- Half plain (Q1.5 etc.) ---
         // --- Half GRP (Q_G_X_Y) ---
         // --- Mix 4-variant (7 plain Q_MX + 7 grouped QG_MX, formerly MXQ & formerly QMX) ---
-        case Format::Q_MX_3_5:
-        case Format::Q_MX_4_5:
-        case Format::Q_MX_6_5:
-        case Format::Q_MX_8_5:
-        case Format::Q_MX_12_5:
-        case Format::Q_MX_16_5:
-        case Format::Q_MX_24_5:
-        case Format::Q_G_MX_3_5:
-        case Format::Q_G_MX_4_5:
-        case Format::Q_G_MX_6_5:
-        case Format::Q_G_MX_8_5:
-        case Format::Q_G_MX_12_5:
-        case Format::Q_G_MX_16_5:
-        case Format::Q_G_MX_24_5:
+        case Format::Q_MX_3_K_M:
+        case Format::Q_MX_4_K_M:
+        case Format::Q_MX_6_K_M:
+        case Format::Q_MX_8_K_M:
+        case Format::Q_MX_12_K_M:
+        case Format::Q_MX_16_K_M:
+        case Format::Q_MX_24_K_M:
+        case Format::Q_G_MX_3_K_M:
+        case Format::Q_G_MX_4_K_M:
+        case Format::Q_G_MX_6_K_M:
+        case Format::Q_G_MX_8_K_M:
+        case Format::Q_G_MX_12_K_M:
+        case Format::Q_G_MX_16_K_M:
+        case Format::Q_G_MX_24_K_M:
             dequant_quad_mix(fmt, indices, idx_bytes, nw, out);
             return;
         default: return;
