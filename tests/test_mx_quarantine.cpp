@@ -62,12 +62,12 @@ int main() {
                    ("retired id is not quarantined: " + std::to_string(v)).c_str());
     }
 
-    // 4. D-22/D-13: Q_G_MX_3_5 rewired 3.78125 -> 3.50 so the name == wire
+    // 4. D-22/D-13: Q_G_MX_3_K_M rewired 3.78125 -> 3.50 so the name == wire
     //    grid includes the MX family.
-    TEST_CHECK(format_bpw(Format::Q_G_MX_3_5) == 3.50f,
-               "Q_G_MX_3_5 wire BPW is exactly 3.50 (not the stale 3.78125)");
-    TEST_CHECK(format_bpw(Format::Q_MX_3_5) == 3.50f,
-               "Q_MX_3_5 wire BPW is exactly 3.50");
+    TEST_CHECK(format_bpw(Format::Q_G_MX_3_K_M) == 3.50f,
+               "Q_G_MX_3_K_M wire BPW is exactly 3.50 (not the stale 3.78125)");
+    TEST_CHECK(format_bpw(Format::Q_MX_3_K_M) == 3.50f,
+               "Q_MX_3_K_M wire BPW is exactly 3.50");
 
     // 5. The registry carries the mark, and it marks every MX row.
     {
@@ -89,9 +89,9 @@ int main() {
                    ("live format has a base bit width: " + std::to_string(v)).c_str());
     }
     TEST_CHECK(format_base_bits(Format::Q_1) == 1, "Q_1 base bits == 1");
-    TEST_CHECK(format_base_bits(Format::Q_1_K_H) == 1, "Q_1_K_H base bits == 1 (ternary base)");
-    TEST_CHECK(format_base_bits(Format::Q_24_K_M) == 24, "Q_24_K_M base bits == 24");
-    TEST_CHECK(format_base_bits(Format::Q_G_8_K_H) == 8, "Q_G_8_K_H base bits == 8");
+    TEST_CHECK(format_base_bits(Format::Q_1_K_M) == 1, "Q_1_K_M base bits == 1 (ternary base)");
+    TEST_CHECK(format_base_bits(Format::Q_24_K_L) == 24, "Q_24_K_L base bits == 24");
+    TEST_CHECK(format_base_bits(Format::Q_G_8_K_M) == 8, "Q_G_8_K_M base bits == 8");
     TEST_CHECK(format_base_bits(Format::Q_16) == 16, "Q_16 base bits == 16");
 
     printf("\n=============================================\n");

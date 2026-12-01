@@ -695,7 +695,7 @@ int main(int argc, char** argv) {
             std::cout << "  [industrial] " << r.note << ": ";
             verdict(r.grp, find(rows, r.grp), r.ind, find(rows, r.ind), max_abs);
         }
-        verdict("Q_QUAD_MIX@24.5_G", find_fmt(rows, Format::Q_G_MX_24_5),
+        verdict("Q_QUAD_MIX@24.5_G", find_fmt(rows, Format::Q_G_MX_24_K_M),
                 "IEEE FP16", find(rows, "[ref] IEEE FP16"), max_abs);
         (void)max_abs;
     }

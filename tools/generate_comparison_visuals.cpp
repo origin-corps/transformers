@@ -104,15 +104,15 @@ int main() {
         struct PairDef { const char* a; const char* b; };
         PairDef pairs[] = {
             {"Q_16", "[ref] IEEE FP16"},
-            {"Q_G_MX_16_5", "[ref] IEEE FP16"},
+            {"Q_G_MX_16_K_M", "[ref] IEEE FP16"},
             {"Q_G_8_5", "[ref] GGUF Q8_0"},
-            {"Q_MX_8_5", "[ref] GGUF Q8_0"},
+            {"Q_MX_8_K_M", "[ref] GGUF Q8_0"},
             {"Q_G_6_5", "[ref] GGUF Q6_K"},
             {"Q_G_4_5", "[ref] GGUF Q4_K"},
-            {"Q_G_MX_4_5", "[ref] GGUF Q4_K"},
+            {"Q_G_MX_4_K_M", "[ref] GGUF Q4_K"},
             {"Q_G_1", "[ref] BitNet b1.58"},
             {"Q_G_1", "[ref] Binary 1-bit"},
-            {"Q_8_K_M", "[ref] INT8 uniform"},
+            {"Q_8_K_L", "[ref] INT8 uniform"},
         };
         auto find_row = [&](const std::string& n) -> const Row* {
             for (auto& r : rs) if (r.format == n) return &r;

@@ -128,32 +128,32 @@ constexpr int kBlocksPerDist = 8;
 quant::Format tier_format(int bits, bool grp, int tier) {
     switch (bits) {
         case 1:
-            return grp ? (tier == 0 ? quant::Format::Q_G_1 : tier == 1 ? quant::Format::Q_G_1_K_M : quant::Format::Q_G_1_K_H)
-                       : (tier == 0 ? quant::Format::Q_1 : tier == 1 ? quant::Format::Q_1_K_M : quant::Format::Q_1_K_H);
+            return grp ? (tier == 0 ? quant::Format::Q_G_1 : tier == 1 ? quant::Format::Q_G_1_K_L : quant::Format::Q_G_1_K_M)
+                       : (tier == 0 ? quant::Format::Q_1 : tier == 1 ? quant::Format::Q_1_K_L : quant::Format::Q_1_K_M);
         case 2:
-            return grp ? (tier == 0 ? quant::Format::Q_G_2 : tier == 1 ? quant::Format::Q_G_2_K_M : quant::Format::Q_G_2_K_H)
-                       : (tier == 0 ? quant::Format::Q_2 : tier == 1 ? quant::Format::Q_2_K_M : quant::Format::Q_2_K_H);
+            return grp ? (tier == 0 ? quant::Format::Q_G_2 : tier == 1 ? quant::Format::Q_G_2_K_L : quant::Format::Q_G_2_K_M)
+                       : (tier == 0 ? quant::Format::Q_2 : tier == 1 ? quant::Format::Q_2_K_L : quant::Format::Q_2_K_M);
         case 3:
-            return grp ? (tier == 0 ? quant::Format::Q_G_3 : tier == 1 ? quant::Format::Q_G_3_K_M : quant::Format::Q_G_3_K_H)
-                       : (tier == 0 ? quant::Format::Q_3 : tier == 1 ? quant::Format::Q_3_K_M : quant::Format::Q_3_K_H);
+            return grp ? (tier == 0 ? quant::Format::Q_G_3 : tier == 1 ? quant::Format::Q_G_3_K_L : quant::Format::Q_G_3_K_M)
+                       : (tier == 0 ? quant::Format::Q_3 : tier == 1 ? quant::Format::Q_3_K_L : quant::Format::Q_3_K_M);
         case 4:
-            return grp ? (tier == 0 ? quant::Format::Q_G_4 : tier == 1 ? quant::Format::Q_G_4_K_M : quant::Format::Q_G_4_K_H)
-                       : (tier == 0 ? quant::Format::Q_4 : tier == 1 ? quant::Format::Q_4_K_M : quant::Format::Q_4_K_H);
+            return grp ? (tier == 0 ? quant::Format::Q_G_4 : tier == 1 ? quant::Format::Q_G_4_K_L : quant::Format::Q_G_4_K_M)
+                       : (tier == 0 ? quant::Format::Q_4 : tier == 1 ? quant::Format::Q_4_K_L : quant::Format::Q_4_K_M);
         case 6:
-            return grp ? (tier == 0 ? quant::Format::Q_G_6 : tier == 1 ? quant::Format::Q_G_6_K_M : quant::Format::Q_G_6_K_H)
-                       : (tier == 0 ? quant::Format::Q_6 : tier == 1 ? quant::Format::Q_6_K_M : quant::Format::Q_6_K_H);
+            return grp ? (tier == 0 ? quant::Format::Q_G_6 : tier == 1 ? quant::Format::Q_G_6_K_L : quant::Format::Q_G_6_K_M)
+                       : (tier == 0 ? quant::Format::Q_6 : tier == 1 ? quant::Format::Q_6_K_L : quant::Format::Q_6_K_M);
         case 8:
-            return grp ? (tier == 0 ? quant::Format::Q_G_8 : tier == 1 ? quant::Format::Q_G_8_K_M : quant::Format::Q_G_8_K_H)
-                       : (tier == 0 ? quant::Format::Q_8 : tier == 1 ? quant::Format::Q_8_K_M : quant::Format::Q_8_K_H);
+            return grp ? (tier == 0 ? quant::Format::Q_G_8 : tier == 1 ? quant::Format::Q_G_8_K_L : quant::Format::Q_G_8_K_M)
+                       : (tier == 0 ? quant::Format::Q_8 : tier == 1 ? quant::Format::Q_8_K_L : quant::Format::Q_8_K_M);
         case 12:
-            return grp ? (tier == 0 ? quant::Format::Q_G_12 : tier == 1 ? quant::Format::Q_G_12_K_M : quant::Format::Q_G_12_K_H)
-                       : (tier == 0 ? quant::Format::Q_12 : tier == 1 ? quant::Format::Q_12_K_M : quant::Format::Q_12_K_H);
+            return grp ? (tier == 0 ? quant::Format::Q_G_12 : tier == 1 ? quant::Format::Q_G_12_K_L : quant::Format::Q_G_12_K_M)
+                       : (tier == 0 ? quant::Format::Q_12 : tier == 1 ? quant::Format::Q_12_K_L : quant::Format::Q_12_K_M);
         case 16:
-            return grp ? (tier == 0 ? quant::Format::Q_G_16 : tier == 1 ? quant::Format::Q_G_16_K_M : quant::Format::Q_G_16_K_H)
-                       : (tier == 0 ? quant::Format::Q_16 : tier == 1 ? quant::Format::Q_16_K_M : quant::Format::Q_16_K_H);
+            return grp ? (tier == 0 ? quant::Format::Q_G_16 : tier == 1 ? quant::Format::Q_G_16_K_L : quant::Format::Q_G_16_K_M)
+                       : (tier == 0 ? quant::Format::Q_16 : tier == 1 ? quant::Format::Q_16_K_L : quant::Format::Q_16_K_M);
         default:
-            return grp ? (tier == 0 ? quant::Format::Q_G_24 : tier == 1 ? quant::Format::Q_G_24_K_M : quant::Format::Q_G_24_K_H)
-                       : (tier == 0 ? quant::Format::Q_24 : tier == 1 ? quant::Format::Q_24_K_M : quant::Format::Q_24_K_H);
+            return grp ? (tier == 0 ? quant::Format::Q_G_24 : tier == 1 ? quant::Format::Q_G_24_K_L : quant::Format::Q_G_24_K_M)
+                       : (tier == 0 ? quant::Format::Q_24 : tier == 1 ? quant::Format::Q_24_K_L : quant::Format::Q_24_K_M);
     }
 }
 
