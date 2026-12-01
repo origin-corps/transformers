@@ -1,6 +1,15 @@
-FROM ubuntu:24.04 AS builder
+FROM ubuntu:24.04 AS runtime-base
 
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+# Fetch package indexes once. The builder inherits this stage, avoiding two
+# concurrent apt-get update operations against the Ubuntu mirrors.
+RUN apt-get -o Acquire::Retries=5 update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        libstdc++6 \
+    && useradd -m -s /bin/false appuser
+
+FROM runtime-base AS builder
+
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     cmake \
     g++-13 \
     gcc-13 \
@@ -39,12 +48,7 @@ RUN cmake -B build -G Ninja \
 RUN ctest --test-dir build --output-on-failure --timeout 300 \
     --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_fuzz_codec"
 
-FROM ubuntu:24.04
-
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    libstdc++6 \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd -m -s /bin/false appuser
+FROM runtime-base
 
 WORKDIR /app
 
@@ -55,7 +59,7 @@ COPY --from=builder /app/build/bench_kernels .
 COPY --from=builder /app/build/bench_inference .
 COPY --from=builder /app/build/bench_quality .
 
-RUN chown -R appuser:appuser /app
+RUN rm -rf /var/lib/apt/lists/* && chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 8080
