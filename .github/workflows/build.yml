@@ -135,8 +135,20 @@ jobs:
 
       - name: Install compiler
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-18
+          set -e
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
+              && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y clang-18; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "Failed to install clang-18 after 5 attempts"
+              exit 1
+            fi
+            echo "Ubuntu mirror/package download failed (attempt $attempt); retrying"
+            sudo rm -rf /var/lib/apt/lists/*
+            sleep "$((attempt * 10))"
+          done
 
       - name: Configure
         env:
