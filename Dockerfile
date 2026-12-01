@@ -1,17 +1,20 @@
 FROM ubuntu:24.04 AS builder
 
-# Retry the complete update+install transaction. apt-get update can exit 0
-# after partial mirror failures, so the install must succeed before indexes
-# are discarded or the image build proceeds.
+# Use the same regional Ubuntu archive mirror as the GitHub-hosted runner.
+# Public archive.ubuntu.com/security.ubuntu.com endpoints are not reachable
+# reliably from Docker build containers on this runner network.
+ARG UBUNTU_MIRROR=http://archive.ubuntu.com/ubuntu
 RUN set -eux; \
-    for attempt in 1 2 3 4 5; do \
-      if apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
-        && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends \
+    sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#${UBUNTU_MIRROR%/}/#g" /etc/apt/sources.list.d/ubuntu.sources; \
+    grep -n "^URIs:" /etc/apt/sources.list.d/ubuntu.sources; \
+    for attempt in 1 2 3; do \
+      if apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update \
+        && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends \
           cmake g++-13 gcc-13 ninja-build git; then \
         break; \
       fi; \
-      if [ "$attempt" -eq 5 ]; then echo "APT update/install failed after 5 attempts"; exit 1; fi; \
-      echo "APT mirror/download attempt $attempt failed; retrying"; \
+      if [ "$attempt" -eq 3 ]; then echo "Ubuntu regional mirror update/install failed after 3 attempts"; exit 1; fi; \
+      echo "Ubuntu regional mirror attempt $attempt failed; retrying"; \
       rm -rf /var/lib/apt/lists/*; \
       sleep "$((attempt * 10))"; \
     done; \
@@ -47,8 +50,7 @@ RUN cmake -B build -G Ninja \
 RUN ctest --test-dir build --output-on-failure --timeout 300 \
     --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_fuzz_codec"
 
-# Ubuntu 24.04 already includes libstdc++6; do not perform a second apt
-# transaction in the slim runtime stage (which only needs the C++ runtime).
+# Ubuntu 24.04 already includes libstdc++6; do not run apt in the runtime stage.
 FROM ubuntu:24.04 AS runtime
 
 RUN useradd -m -s /bin/false appuser
@@ -66,8 +68,7 @@ USER appuser
 
 EXPOSE 8080
 
-# Binary-presence probe: no-arg run prints Usage to stderr and exits 1 —
-# grep for it so a present+executable binary reports healthy (exit 0).
+# Binary-presence probe: no-arg run prints Usage to stderr and exits 1.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
   CMD ./quant_infer 2>&1 | grep -q Usage
 
