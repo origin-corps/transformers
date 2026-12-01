@@ -1,4 +1,4 @@
-// test_autograd.cpp — grad-chain: matmul/add/mul backward correctness vs numeric grad
+// test_autograd.cpp — grad-chain: matmul/add/mul/silu/rms_norm backward correctness vs numeric grad
 #include "quant/autograd.h"
 #include "quant/tensor.h"
 #include "quant/test.h"
@@ -241,6 +241,88 @@ static void test_grad_chain() {
     engine.reset();
 }
 
+static void test_silu_backward() {
+    TEST_SUITE("autograd silu");
+    auto& engine = AutogradEngine::instance();
+
+    // Deterministic inputs spanning negative, exact zero, and positive values
+    // (silu is smooth and bounded in curvature here, so f32 central differences
+    // with kEps=1e-3 have O(eps_mach/kEps) ~ 1e-4 noise, well under kTol=1e-2).
+    Tensor x(Shape{2, 4}, DType::F32);
+    static constexpr float kVals[8] = {
+        -2.0f, -1.25f, -0.5f, 0.0f, 0.25f, 0.75f, 1.5f, 2.25f
+    };
+    float* xd = x.data<float>();
+    for (int64_t i = 0; i < x.numel(); i++) xd[i] = kVals[i];
+    x.requires_grad(true);
+
+    engine.reset();
+    engine.register_parameter(&x);
+    AutogradEngine::set_enabled(true);
+    Tensor out = AutogradEngine::silu_op(x);
+    float fwd = sum_loss(out);
+    engine.backward(out);
+    engine.clear();
+    AutogradEngine::set_enabled(false);
+
+    TEST_CHECK(std::isfinite(fwd), "silu forward finite");
+    TEST_CHECK(x.has_grad(), "silu: x has grad");
+    TEST_CHECK(all_finite(x.grad()), "silu: grad(x) finite");
+    // Analytical check at x = 0: d/dx [x * sigmoid(x)]|_{x=0} = sigmoid(0) = 0.5
+    TEST_CHECK(std::fabs(x.grad().data<float>()[3] - 0.5f) < 1e-5f,
+               "silu: grad(0) equals 0.5");
+
+    auto loss_fn = [&]() -> float {
+        Tensor o = AutogradEngine::silu_op(x);
+        return sum_loss(o);
+    };
+    float max_err = check_vs_numeric({&x}, loss_fn, "silu");
+    TEST_CHECK(max_err < kTol, "silu backward matches numeric grad");
+    engine.reset();
+}
+
+static void test_rms_norm_backward() {
+    TEST_SUITE("autograd rms_norm");
+    auto& engine = AutogradEngine::instance();
+    // Matches the 1e-5 epsilon contract in rms_norm_grad().
+    constexpr float kRmsEps = 1e-5f;
+
+    // Multi-row input with non-uniform gamma exercises both the coupled
+    // per-row Jacobian w.r.t. x and cross-row accumulation w.r.t. gamma.
+    // Well-conditioned non-zero rows keep central-difference error well
+    // below kTol=1e-2 at kEps=1e-3 in float32.
+    Tensor x(Shape{2, 4}, DType::F32);
+    Tensor gamma(Shape{4}, DType::F32);
+    fill_det(x, 0.8f, 0.25f);
+    fill_det(gamma, 0.5f, 1.0f);
+    x.requires_grad(true);
+    gamma.requires_grad(true);
+
+    engine.reset();
+    engine.register_parameter(&x);
+    engine.register_parameter(&gamma);
+    AutogradEngine::set_enabled(true);
+    Tensor out = AutogradEngine::rms_norm_op(x, gamma, kRmsEps);
+    float fwd = sum_loss(out);
+    engine.backward(out);
+    engine.clear();
+    AutogradEngine::set_enabled(false);
+
+    TEST_CHECK(std::isfinite(fwd), "rms_norm forward finite");
+    TEST_CHECK(x.has_grad(), "rms_norm: x has grad");
+    TEST_CHECK(gamma.has_grad(), "rms_norm: gamma has grad");
+    TEST_CHECK(all_finite(x.grad()), "rms_norm: grad(x) finite");
+    TEST_CHECK(all_finite(gamma.grad()), "rms_norm: grad(gamma) finite");
+
+    auto loss_fn = [&]() -> float {
+        Tensor o = AutogradEngine::rms_norm_op(x, gamma, kRmsEps);
+        return sum_loss(o);
+    };
+    float max_err = check_vs_numeric({&x, &gamma}, loss_fn, "rms_norm");
+    TEST_CHECK(max_err < kTol, "rms_norm backward matches numeric grad");
+    engine.reset();
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     printf("Transformers-Fusion — Autograd Test Suite\n");
@@ -250,6 +332,8 @@ int main() {
     test_add_backward();
     test_mul_backward();
     test_grad_chain();
+    test_silu_backward();
+    test_rms_norm_backward();
 
     printf("\n==========================================\n");
     return TEST_REPORT() > 0 ? 1 : 0;
