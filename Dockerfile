@@ -1,28 +1,27 @@
-FROM ubuntu:24.04 AS runtime-base
+FROM ubuntu:24.04 AS builder
 
-# Fetch package indexes once. The builder inherits this stage, avoiding two
-# concurrent apt-get update operations against the Ubuntu mirrors.
-RUN apt-get -o Acquire::Retries=5 update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        libstdc++6 \
-    && useradd -m -s /bin/false appuser
-
-FROM runtime-base AS builder
-
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    cmake \
-    g++-13 \
-    gcc-13 \
-    ninja-build \
-    git \
-    && rm -rf /var/lib/apt/lists/*
+# Retry the complete update+install transaction. apt-get update can exit 0
+# after partial mirror failures, so the install must succeed before indexes
+# are discarded or the image build proceeds.
+RUN set -eux; \
+    for attempt in 1 2 3 4 5; do \
+      if apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
+        && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends \
+          cmake g++-13 gcc-13 ninja-build git; then \
+        break; \
+      fi; \
+      if [ "$attempt" -eq 5 ]; then echo "APT update/install failed after 5 attempts"; exit 1; fi; \
+      echo "APT mirror/download attempt $attempt failed; retrying"; \
+      rm -rf /var/lib/apt/lists/*; \
+      sleep "$((attempt * 10))"; \
+    done; \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY . .
 
-# P2 fix: CMake sets no RUNTIME_OUTPUT_DIRECTORY, so binaries land at the
-# build-root and build/tests/ — NOT build/tools/ or build/bench/. Also gated
-# -DQUANT_AVX2=ON on amd64 only (breaks ARM image builds otherwise).
+# CMake sets no RUNTIME_OUTPUT_DIRECTORY, so binaries land at the build root
+# and build/tests/ — NOT build/tools/ or build/bench/. Gate AVX2 on amd64 only.
 ARG TARGETARCH=amd64
 RUN cmake -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -48,8 +47,11 @@ RUN cmake -B build -G Ninja \
 RUN ctest --test-dir build --output-on-failure --timeout 300 \
     --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_fuzz_codec"
 
-FROM runtime-base
+# Ubuntu 24.04 already includes libstdc++6; do not perform a second apt
+# transaction in the slim runtime stage (which only needs the C++ runtime).
+FROM ubuntu:24.04 AS runtime
 
+RUN useradd -m -s /bin/false appuser
 WORKDIR /app
 
 COPY --from=builder /app/build/quant_infer .
@@ -59,15 +61,13 @@ COPY --from=builder /app/build/bench_kernels .
 COPY --from=builder /app/build/bench_inference .
 COPY --from=builder /app/build/bench_quality .
 
-RUN rm -rf /var/lib/apt/lists/* && chown -R appuser:appuser /app
+RUN chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 8080
 
 # Binary-presence probe: no-arg run prints Usage to stderr and exits 1 —
 # grep for it so a present+executable binary reports healthy (exit 0).
-# NOTE: HEALTHCHECK takes CMD + shell form (no CMD-SHELL keyword — that is
-# a parse error, 2026-09-13). Runs under /bin/sh -c so pipes work.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
   CMD ./quant_infer 2>&1 | grep -q Usage
 
