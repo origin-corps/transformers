@@ -166,7 +166,7 @@ const char* external_format_name(ExternalFormat f) {
 //    (GRP codes weigh better than plain at equal BPW per the ladder design).
 //    Operation Clean L5: the legacy bucket remap (b<=2 -> Q_G_2, b<=4 ->
 //    Q_G_4, ...) raised the stored BPW above the caller's budget decision
-//    (base Q_1_K_H at 1.5 was remapped to Q_G_2 at 2.0, Q_4_K_H at 4.5 to
+//    (base Q_1_K_M at 1.5 was remapped to Q_G_2 at 2.0, Q_4_K_M at 4.5 to
 //    Q_G_8 at 8.0), violating the "never exceeds the target" contract, so
 //    the remap is now BPW-PRESERVING: exact-BPW GRP match, and base is kept
 //    verbatim when no GRP format exists at that BPW.

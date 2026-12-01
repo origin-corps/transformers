@@ -46,7 +46,7 @@ static std::string to_upper(std::string s) {
 // Nearest single format for a requested --bpw.
 static quant::Format nearest_format_for_bpw(float bpw) {
     if (bpw <= 1.25f) return quant::Format::Q_1;
-    if (bpw <= 1.75f) return quant::Format::Q_1_K_H;
+    if (bpw <= 1.75f) return quant::Format::Q_1_K_M;
     if (bpw <= 3.0f)  return quant::Format::Q_2;
     if (bpw <= 6.0f)  return quant::Format::Q_G_4;
     if (bpw <= 12.0f) return quant::Format::Q_G_8;
@@ -353,7 +353,7 @@ int main(int argc, char** argv) {
     // Default format: QG_MX_4_5 — adaptive QG_MX.
     // --bpw 1.75 selects QG_MX_3_5 (adaptive QG_MX).
     cfg.format = quant::Format::Q_4;
-    cfg.compound = quant::RegFormat::Q_G_MX_4_5;
+    cfg.compound = quant::RegFormat::Q_G_MX_4_K_M;
     cfg.target_bpw = 2.0f;
     cfg.block_size = 256;
     std::string input_path;
@@ -396,12 +396,12 @@ int main(int argc, char** argv) {
     if (bpw_given) {
         if (std::fabs(cfg.target_bpw - 1.75f) < 0.01f) {
             cfg.format = quant::Format::Q_2;
-            cfg.compound = quant::RegFormat::Q_G_MX_3_5;   // QG_MX_3_5 via --bpw 1.75
-            cfg.target_bpw = quant::format_bpw(quant::Format::Q_G_MX_3_5);  // wire 3.78125
+            cfg.compound = quant::RegFormat::Q_G_MX_3_K_M;   // QG_MX_3_5 via --bpw 1.75
+            cfg.target_bpw = quant::format_bpw(quant::Format::Q_G_MX_3_K_M);  // wire 3.78125
         } else if (std::fabs(cfg.target_bpw - 2.0f) < 0.01f) {
             cfg.format = quant::Format::Q_4;
-            cfg.compound = quant::RegFormat::Q_G_MX_4_5;  // QG_MX_4_5 via --bpw 2.0
-            cfg.target_bpw = quant::format_bpw(quant::Format::Q_G_MX_4_5);  // wire 4.5
+            cfg.compound = quant::RegFormat::Q_G_MX_4_K_M;  // QG_MX_4_5 via --bpw 2.0
+            cfg.target_bpw = quant::format_bpw(quant::Format::Q_G_MX_4_K_M);  // wire 4.5
         } else {
             cfg.format = nearest_format_for_bpw(cfg.target_bpw);
             cfg.compound = quant::format_to_regformat(cfg.format);

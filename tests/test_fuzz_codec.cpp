@@ -154,95 +154,57 @@ const CapRow kCaps[] = {
     // search-depth knobs, not layout changes), so they inherit plain caps.
     { quant::Format::Q_1_K_L,          3.00, false },
     { quant::Format::Q_1_K_M,          3.00, false },
-    { quant::Format::Q_1_K_H,          3.00, false },
     { quant::Format::Q_2_K_L,          1.50, false },
     { quant::Format::Q_2_K_M,          1.50, false },
-    { quant::Format::Q_2_K_H,          1.50, false },
     { quant::Format::Q_3_K_L,          1.00, false },  // same encoder as Q3 (search-depth knobs only)
     { quant::Format::Q_3_K_M,          1.00, false },
-    { quant::Format::Q_3_K_H,          1.00, false },
     { quant::Format::Q_4_K_L,          0.60, false },
     { quant::Format::Q_4_K_M,          0.60, false },
-    { quant::Format::Q_4_K_H,          0.60, false },
     { quant::Format::Q_6_K_L,          0.20, false },
     { quant::Format::Q_6_K_M,          0.20, false },
-    { quant::Format::Q_6_K_H,          0.20, false },
     { quant::Format::Q_8_K_L,          0.08, false },
     { quant::Format::Q_8_K_M,          0.08, false },
-    { quant::Format::Q_8_K_H,          0.08, false },
     { quant::Format::Q_12_K_L,         0.05, false },
     { quant::Format::Q_12_K_M,         0.05, false },
-    { quant::Format::Q_12_K_H,         0.05, false },
     { quant::Format::Q_16_K_L,         1e-5, false },
     { quant::Format::Q_16_K_M,         1e-5, false },
-    { quant::Format::Q_16_K_H,         1e-5, false },
     { quant::Format::Q_24_K_L,         1e-7, false },
     { quant::Format::Q_24_K_M,         1e-7, false },
-    { quant::Format::Q_24_K_H,         1e-7, false },
     // K_G variants — same wire as the GRP twins (see block_codec dispatch)
     { quant::Format::Q_G_1_K_L,      3.00, false },
     { quant::Format::Q_G_1_K_M,      3.00, false },
-    { quant::Format::Q_G_1_K_H,      3.00, false },
     { quant::Format::Q_G_2_K_L,      1.60, false },
     { quant::Format::Q_G_2_K_M,      1.60, false },
-    { quant::Format::Q_G_2_K_H,      1.60, false },
     { quant::Format::Q_G_3_K_L,      1.00, false },  // D-22a alias of Q_3; see base row
     { quant::Format::Q_G_3_K_M,      1.00, false },
-    { quant::Format::Q_G_3_K_H,      1.00, false },
     { quant::Format::Q_G_4_K_L,      0.60, false },
     { quant::Format::Q_G_4_K_M,      0.60, false },
-    { quant::Format::Q_G_4_K_H,      0.60, false },
     { quant::Format::Q_G_6_K_L,      0.25, false },
     { quant::Format::Q_G_6_K_M,      0.25, false },
-    { quant::Format::Q_G_6_K_H,      0.25, false },
     { quant::Format::Q_G_8_K_L,      0.10, false },
     { quant::Format::Q_G_8_K_M,      0.10, false },
-    { quant::Format::Q_G_8_K_H,      0.10, false },
     { quant::Format::Q_G_12_K_L,     0.08, false },
     { quant::Format::Q_G_12_K_M,     0.08, false },
-    { quant::Format::Q_G_12_K_H,     0.08, false },
     { quant::Format::Q_G_16_K_L,     0.08, false },
     { quant::Format::Q_G_16_K_M,     0.08, false },
-    { quant::Format::Q_G_16_K_H,     0.08, false },
     { quant::Format::Q_G_24_K_L,     0.08, false },
     { quant::Format::Q_G_24_K_M,     0.08, false },
-    { quant::Format::Q_G_24_K_H,     0.08, false },
-    // Half-BPW plain (affine / compound paths per block_codec dispatch)
-    { quant::Format::Q_1_5,            3.00, false },
-    { quant::Format::Q_2_5,            1.60, false },
-    { quant::Format::Q_3_5,            0.80, false },
-    { quant::Format::Q_4_5,            0.60, false },
-    { quant::Format::Q_6_5,            0.25, false },
-    { quant::Format::Q_8_5,            0.10, false },
-    { quant::Format::Q_12_5,           0.08, false },
-    { quant::Format::Q_16_5,           1e-5, false },
-    { quant::Format::Q_24_5,           1e-7, false },
-    // Half-BPW GRP — identical wire to the half plain rows
-    { quant::Format::Q_G_1_5,       3.00, false },
-    { quant::Format::Q_G_2_5,       1.60, false },
-    { quant::Format::Q_G_3_5,       0.80, false },
-    { quant::Format::Q_G_4_5,       0.60, false },
-    { quant::Format::Q_G_6_5,       0.25, false },
-    { quant::Format::Q_G_8_5,       0.10, false },
-    { quant::Format::Q_G_12_5,      0.08, false },
-    { quant::Format::Q_G_16_5,      1e-5, false },
-    { quant::Format::Q_G_24_5,      1e-7, false },
     // QUAD_MIX plain — dominant tier governs; GRP caps are conservative here
-    { quant::Format::Q_MX_3_5,          4.00, false },
-    { quant::Format::Q_MX_4_5,          4.00, false },
-    { quant::Format::Q_MX_6_5,          2.00, false },
-    { quant::Format::Q_MX_8_5,          2.00, false },
-    { quant::Format::Q_MX_12_5,         2.00, false },
-    { quant::Format::Q_MX_16_5,         2.00, false },
-    { quant::Format::Q_MX_24_5,         2.00, false },
+    { quant::Format::Q_MX_3_K_M,          4.00, false },
+    { quant::Format::Q_MX_4_K_M,          4.00, false },
+    { quant::Format::Q_MX_6_K_M,          2.00, false },
+    { quant::Format::Q_MX_8_K_M,          2.00, false },
+    { quant::Format::Q_MX_12_K_M,         2.00, false },
+    { quant::Format::Q_MX_16_K_M,         2.00, false },
+    { quant::Format::Q_MX_24_K_M,         2.00, false },
     // QUAD_MIX GRP — dominant tier governs the cap
-    { quant::Format::Q_G_MX_3_5,      4.00, false },  // 92% sign tier
-    { quant::Format::Q_G_MX_4_5,      4.00, false },  // 58.5% sign tier
-    { quant::Format::Q_G_MX_6_5,      2.00, false },  // KNOWN: outlier tensors NMSE ~2.0-2.5, mix allocation Phase-3 scope (see test_quant_mix)
-    { quant::Format::Q_G_MX_8_5,      2.00, false },
-    { quant::Format::Q_G_MX_12_5,     2.00, false },
-    { quant::Format::Q_G_MX_16_5,     2.00, false },
-    { quant::Format::Q_G_MX_24_5,     2.00, false },
+    { quant::Format::Q_G_MX_3_K_M,      4.00, false },  // 92% sign tier
+    { quant::Format::Q_G_MX_4_K_M,      4.00, false },  // 58.5% sign tier
+    { quant::Format::Q_G_MX_6_K_M,      2.00, false },  // KNOWN: outlier tensors NMSE ~2.0-2.5, mix allocation Phase-3 scope (see test_quant_mix)
+    { quant::Format::Q_G_MX_8_K_M,      2.00, false },
+    { quant::Format::Q_G_MX_12_K_M,     2.00, false },
+    { quant::Format::Q_G_MX_16_K_M,     2.00, false },
+    { quant::Format::Q_G_MX_24_K_M,     2.00, false },
 };
 
 const CapRow& cap_for(quant::Format f) {
@@ -325,7 +287,7 @@ constexpr int kMainTensors = 10000;   // 4 distributions x 2500 blocks
 #else
 constexpr int kMainTensors = 1000;    // Debug: 4 distributions x 250 blocks
 #endif
-constexpr int kFormats = 69;          // Operation Clean ladder: live formats
+constexpr int kFormats = quant::FORMAT_COUNT;  // live formats (69 pre-T-KS1; 138 K-shift)
 
 struct PerFormatStats {
     double worst_nmse = 0.0;
@@ -343,7 +305,7 @@ int main() {
 
     const std::vector<quant::Format> formats = supported_formats();
     require((int)formats.size() == kFormats,
-"expected 69 live formats, got " + std::to_string(formats.size()));
+"expected kFormats live formats, got " + std::to_string(formats.size()));
 std::printf("%d live formats in a %d-slot id space (36 retired)\n",
                 kFormats, quant::FORMAT_ID_SLOTS);
 
@@ -462,7 +424,7 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
     // dequant_grp8_compound staged group scales in a fixed float sc_f[256];
     // any tensor with ng = n/32 > 256 (first OOB write at n = 8224, n%32==0)
     // overflowed the stack. Only the grp8-compound formats reach that path
-    // (Q_G_8 encode+decode; Q_G_8_K_M/K_H and the retired Q_8_5/Q_G_8_5 on
+    // (Q_G_8 encode+decode; Q_G_8_K_L/K_H and the retired Q_8_5/Q_G_8_5 on
     // decode), so the regression is exercised through Q_G_8.
     {
         const int sizes[] = {8224, 32768};   // ng = 257, 1024

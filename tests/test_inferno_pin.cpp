@@ -1,7 +1,7 @@
 // test_inferno_pin.cpp — Operation Clean L3: one truth for BPWs.
 //
 // The Inferno engine kept its own {name, bpw, info_weight} tables that
-// drifted from the wire registry (Q_G_MX_3_5 still said 3.78125 after L7
+// drifted from the wire registry (Q_G_MX_3_K_M still said 3.78125 after L7
 // moved the wire format to exactly 3.50). This pin fails the suite whenever
 // an Inferno row stops matching format_name()/format_bpw() of the live wire
 // ladder, so the tables can never silently drift again.
