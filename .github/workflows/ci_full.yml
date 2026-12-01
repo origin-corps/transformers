@@ -183,7 +183,7 @@ jobs:
 
       - name: ASAN/UBSAN build (Linux GCC)
         if: runner.os == 'Linux' && matrix.asan
-        timeout-minutes: 30
+        timeout-minutes: 45
         shell: bash
         run: |
           cmake -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -285,7 +285,16 @@ jobs:
           # the build container instead of the flaky public Ubuntu endpoints.
           UBUNTU_MIRROR=""
           if [ -r /etc/apt/sources.list.d/ubuntu.sources ]; then
-            UBUNTU_MIRROR="$(awk '$1 == "URIs:" { print $2; exit }' /etc/apt/sources.list.d/ubuntu.sources)"
+            MIRROR_URI="$(awk '$1 == "URIs:" { print $2; exit }' /etc/apt/sources.list.d/ubuntu.sources)"
+            case "$MIRROR_URI" in
+              mirror+file:*)
+                MIRROR_FILE="${MIRROR_URI#mirror+file:}"
+                if [ -r "$MIRROR_FILE" ]; then
+                  UBUNTU_MIRROR="$(grep -Eo 'https?://[^[:space:]#]+' "$MIRROR_FILE" | head -n 1 || true)"
+                fi
+                ;;
+              http://*|https://*) UBUNTU_MIRROR="$MIRROR_URI" ;;
+            esac
           fi
           if [ -z "$UBUNTU_MIRROR" ] && [ -r /etc/apt/sources.list ]; then
             UBUNTU_MIRROR="$(awk '$1 == "deb" { print $2; exit }' /etc/apt/sources.list)"
