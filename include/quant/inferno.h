@@ -56,7 +56,7 @@ inline constexpr int INFERNO_NUM_FORMATS =
     static_cast<int>(sizeof(inferno_formats) / sizeof(inferno_formats[0]));
 
 // Mix effective BPW from format_registry.cpp (Q_MX_*/QG_MX_* wire BPW).
-// Names are canonical v3 display names (Q_MX_3.5 etc).
+// Names are canonical display names (Q_MX_3_K_M etc).
 inline const InfernoFormat inferno_mix_formats[] = {
     {"Q_MX_3_K_M",   3.5,     32.0 / 3.5},
     {"Q_MX_4_K_M",   4.5,     32.0 / 4.5},

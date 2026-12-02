@@ -45,15 +45,25 @@ inline bool wire_format_valid(uint8_t wire_fmt) {
 //   half   Q_G_x_5  ids 82..90     -> GRP H tiers 48,51,...,72
 inline Format legacy_format_id_remap(uint8_t wire_fmt) {
     if (wire_fmt >= FORMAT_ID_SLOTS) return Format::Q_32;
+    // K-shift id-space reuse conflict (CodeRabbit review, PR #43): T-KS1 marks
+    // ids 73..81 / 82..90 LIVE as Q_*_K_H / Q_G_*_K_H, but pre-K-shift v3 files
+    // carry raw half-BPW Q_x_5 / Q_G_x_5 bytes in those same ids and the file
+    // has NO version tag. The new K_H ids are LOCKED (writer-refuse) and have
+    // no codec yet (T-KS3), so no valid new K_H payload can occupy these ids;
+    // therefore remap legacy-half ids to K_M BEFORE the live-id passthrough so
+    // old bytes are not silently dispatched to a new live format. (Open D-35
+    // ruling on a policy choice; this picks "remap legacy first", not a
+    // version-marker / retired-73 scheme, which would need a wire format
+    // change. Best-effort per the half-BPW note above.)
+    if (wire_fmt >= 73 && wire_fmt <= 81)
+        return (Format)(12 + 3 * (wire_fmt - 73));              // plain half -> K_M
+    if (wire_fmt >= 82 && wire_fmt <= 90)
+        return (Format)(48 + 3 * (wire_fmt - 82));              // GRP half -> GRP K_M
     if (kFormatValid[wire_fmt]) return (Format)wire_fmt;
     if (wire_fmt >= 10 && wire_fmt <= 34 && ((wire_fmt - 10) % 3) == 0)
         return (Format)((wire_fmt - 10) / 3);                  // plain K_L -> base
     if (wire_fmt >= 46 && wire_fmt <= 70 && ((wire_fmt - 46) % 3) == 0)
         return (Format)(37 + (wire_fmt - 46) / 3);              // GRP K_L -> GRP base
-    if (wire_fmt >= 73 && wire_fmt <= 81)
-        return (Format)(12 + 3 * (wire_fmt - 73));              // plain half -> H tier
-    if (wire_fmt >= 82 && wire_fmt <= 90)
-        return (Format)(48 + 3 * (wire_fmt - 82));              // GRP half -> GRP H tier
     return Format::Q_32;  // caller logs once per file
 }
 
@@ -62,6 +72,9 @@ inline Format legacy_format_id_remap(uint8_t wire_fmt) {
 // and the caller logs them.
 inline bool legacy_remap_is_exact(uint8_t wire_fmt) {
     if (wire_fmt >= FORMAT_ID_SLOTS) return false;
+    // Half-BPW legacy ids 73..81 / 82..90 are remapped best-effort (layout
+    // changed); they are not exact even though those ids are now live K_H.
+    if (wire_fmt >= 73 && wire_fmt <= 90) return false;
     if (kFormatValid[wire_fmt]) return true;
     return (wire_fmt >= 10 && wire_fmt <= 34 && ((wire_fmt - 10) % 3) == 0) ||
            (wire_fmt >= 46 && wire_fmt <= 70 && ((wire_fmt - 46) % 3) == 0);
