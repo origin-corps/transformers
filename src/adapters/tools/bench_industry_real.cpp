@@ -772,8 +772,11 @@ int main(int argc, char** argv) {
         // Operation Clean L3: canonical ladder names (Q_1_5/Q_G_1_5 are
         // retired ids); parse_format_name throws on an unknown name now,
         // so the old silent-default skip check is gone.
-        "Q_1_K_M", "Q_G_1_K_M", "Q_2", "Q_G_2",
-        "Q_4", "Q_G_4", "Q_6_K_L", "Q_8", "Q_G_8", "Q_16"
+        // Q_1_K_M/Q_G_1_K_M/Q_6_K_L are live formats but NOT registered
+        // singles; parse_format_name throws on unregistered names, so use
+        // registered canonical singles here (CodeRabbit review, PR #43).
+        "Q_1", "Q_G_1", "Q_2", "Q_G_2",
+        "Q_4", "Q_G_4", "Q_6", "Q_8", "Q_G_8", "Q_16"
     };
     for (const char* nm : quant_singles) {
         FormatDescriptor fd = FormatRegistry::parse_format_name(nm);

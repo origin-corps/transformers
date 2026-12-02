@@ -327,7 +327,7 @@ int main(int argc, char** argv) {
             "                        formats adaptively by measured benefit per byte\n"
             "                        under a hard BPW budget (never exceeded).\n"
             "  --bpw <float>         Named MIX profile selector (legacy shorthand):\n"
-            "                        1.75 -> QG_MX_3_5 (wire spend 3.78125 BPW),\n"
+            "                        1.75 -> Q_G_MX_3_K_M (wire spend 3.50 BPW),\n"
             "                        2.0 -> QG_MX_4_5 (wire spend 4.5 BPW).\n"
             "                        Other values map to the nearest single\n"
             "                        format at its wire BPW. NOTE: the MIX profiles\n"
@@ -397,7 +397,7 @@ int main(int argc, char** argv) {
         if (std::fabs(cfg.target_bpw - 1.75f) < 0.01f) {
             cfg.format = quant::Format::Q_2;
             cfg.compound = quant::RegFormat::Q_G_MX_3_K_M;   // QG_MX_3_5 via --bpw 1.75
-            cfg.target_bpw = quant::format_bpw(quant::Format::Q_G_MX_3_K_M);  // wire 3.78125
+            cfg.target_bpw = quant::format_bpw(quant::Format::Q_G_MX_3_K_M);  // wire 3.50
         } else if (std::fabs(cfg.target_bpw - 2.0f) < 0.01f) {
             cfg.format = quant::Format::Q_4;
             cfg.compound = quant::RegFormat::Q_G_MX_4_K_M;  // QG_MX_4_5 via --bpw 2.0
