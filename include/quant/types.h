@@ -16,9 +16,11 @@ enum class RoPEScalingMode : uint8_t { None, Linear, NTK, YARN };
 // ============================================================
 // Format enum - Fusion canonical quantization formats (Operation Clean).
 //
-// Contract (docs/operation-clean/LADDER.md): 69 live formats, every
-// name == nominal == wire BPW, every wire BPW on the .0 / .25 / .50 grid.
-//   base (L) = exact integer BPW | M = base + 0.25 | H = base + 0.50
+// Contract (docs/operation-clean/LADDER.md; K-shift wave D-34..D-41):
+// 138 live formats, every name == nominal == wire BPW, every wire BPW on the
+// .0 / .25 / .50 / .75 grid.
+//   base = exact integer BPW | K_L = base + 0.25 | K_M = base + 0.50
+//   K_H = base + 0.75 (D-36/D-37)
 //   Q_1 = binary at exact 1.00 (G-1)
 //   Q_1_K_M = PURE TERNARY at exact 1.50 - ternary's only home (G-2)
 //   GRP base is rewired DOWN to its exact integer BPW (G-5: the layout
@@ -539,6 +541,36 @@ inline bool format_is_quarantined(Format f) {
 
 inline float format_nominal_bpw(Format f) { return format_bpw(f); }
 
+// D-35 Gate-Lift LOCKED lifecycle set: valid id + writer-refuse + registry-skip
+// in find_closest_single until the format's implementation wave lands
+// (T-KS3/T-KS4). LOCKED set per D-35: new K_H tiers (73-90), renamed MX family
+// (91-104), ExoSpan base-5 (105-110), MX full grid (111-152), Q_MX_1_K_H (153)
+// and Q_F8_* (173-174). LOCKED is independent of `format_is_quarantined`
+// (D-13/D-35 separate axes) and does NOT imply codec absence; see
+// format_codec_available. NOTE: this is the honest LOCKED set; current
+// registry/writer wiring is tracked separately (open D-35 reconciliation).
+inline bool format_is_locked(Format f) {
+    const int v = (int)f;
+    if (!format_is_valid(f)) return false;
+    return (v >= 73 && v <= 90) || (v >= 91 && v <= 104) ||
+           (v >= 105 && v <= 153) || v == 173 || v == 174;
+}
+
+// Is a real quantize_block_all / dequantize_block_all codec wired for this id?
+// Live originals + the MX 14 have a codec; the new K-shift LOCKED ids do NOT
+// until T-KS3..T-KS8 land. Writer-facing selection must exclude codec-less
+// formats so no empty payload is emitted (Codex review, PR #43).
+inline bool format_codec_available(Format f) {
+    const int v = (int)f;
+    if (!format_is_valid(f)) return false;
+    const bool codecless_new =
+        (v >= 73 && v <= 90) ||                 // K_H (+0.75) tier
+        (v >= 105 && v <= 110) ||               // ExoSpan 5-bit (D-34)
+        (v >= 111 && v <= 153 && !(v >= 91 && v <= 104)) ||  // MX full grid + Q_MX_1_K_H
+        v == 173 || v == 174;                   // Q_F8_E4M3 / Q_F8_E5M2
+    return !codecless_new;
+}
+
 // The BASE family's uniform quantization bit width — the number of levels the
 // base codec uses. A K/GRP tier refines the base payload with a refinement
 // region that is NOT a uniform-bit quantizer, so the STE levels stay at the
@@ -553,6 +585,10 @@ inline float format_nominal_bpw(Format f) { return format_bpw(f); }
 // substitute a default bit width.
 inline int format_base_bits(Format f) {
     const int v = (int)f;
+    // Retired / unknown ids are never a base width; fail loud (return 0).
+    // Checked first so retired in-range ids (e.g. 13, 49) cannot fall through
+    // a family range. (CodeRabbit review, PR #43.)
+    if (!format_is_valid(f)) return 0;
     static const int kBase[10]   = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32};
     static const int kFamily[9]  = {1, 2, 3, 4, 6, 8, 12, 16, 24};
     if (v >= 0 && v <= 9) return kBase[v];              // base Q_1 .. Q_32

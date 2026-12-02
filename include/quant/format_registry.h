@@ -77,8 +77,8 @@ struct MixDescriptor {
     //             tier shared); each tier maps via the existing
     //             regformat_to_format() to its grouped wire Format, so the
     //             allocator encodes with the grouped codec. effective_bpw is
-    //             the WIRE BPW from types.h format_bpw (QG_MX_3.5 = 3.78125
-    //             at canonical n=256), never the nominal label.
+    //             the WIRE BPW from types.h format_bpw (Q_G_MX_3_K_M = 3.50
+    //             -> 112 bytes at canonical n=256), never the nominal label.
     // Adaptive mixes (QG_MX): blocks are assigned to member formats by
     // measured reconstruction benefit per byte, under a HARD budget equal to
     // the claimed effective_bpw. Non-adaptive mixes keep the registry ratios.
