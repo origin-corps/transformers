@@ -478,10 +478,13 @@ std::string FormatRegistry::get_format_table() {
 
 FormatDescriptor FormatRegistry::parse_format_name(const std::string& name) {
     const auto& singles = get_all_singles();
-    // Fusion canonical + backward compat: accept new canonical (Q_1, Q_G_4,
-    // Q_G_MX_3_K_M...), legacy underscore (Q1, QG4, QG_MX_3_5...) and legacy
-    // dotted (Q1.5, Q_MX_3.5, QG_MX_3.5...). Normalization removes '_' and '.'
-    // and uppercases, collapsing all three spellings to one key.
+    // Single-format parser: looks up registered SINGLES (get_all_singles())
+    // only. Accepts case variations and '_'/'.' punctuation variations of a
+    // registered single's canonical name (e.g. Q_1, Q_G_4, q.g.4...). Mix /
+    // MX names are NOT singles: use get_all_mixes() / select_best_mix() for
+    // Q_MX_* / Q_G_MX_*. Retired/legacy spellings are remapped at the wire
+    // layer (format_compat.h), not here. Normalization removes '_' and '.'
+    // and uppercases, collapsing the spellings to one key.
     auto norm = [](const std::string& s) {
         std::string o;
         o.reserve(s.size());
@@ -564,7 +567,7 @@ FormatRegistry::MixBlockPlan FormatRegistry::allocate_mix_blocks(
     // HARD byte budget: the claimed effective BPW is a cap that is never
     // exceeded; bytes are spent only where they buy measurable quality.
     // effective_bpw carries the WIRE BPW (types.h format_bpw of the compound
-    // mix id — e.g. QG_MX_3.5 = 3.78125), never the nominal label, so this
+    // mix id — e.g. Q_G_MX_3_K_M = 3.50), never the nominal label, so this
     // budget is the true on-disk cap for both plain and grouped ladders.
     const int64_t budget =
         (int64_t)std::ceil((double)mix.effective_bpw * (double)n / 8.0);

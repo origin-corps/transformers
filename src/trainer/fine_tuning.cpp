@@ -287,7 +287,12 @@ void SelectiveFineTuner::ste_roundtrip_block(float* data, int64_t n, Format fmt)
     // this exact block, then dequantize returns the straight-through values.
     // (STEQuantizer::forward trains a fresh per-tensor codebook per call —
     // correct per-tensor but coarser than per-block — so it is not used here.)
-    FormatDescriptor desc = FormatRegistry::parse_format_name(format_name(fmt));
+    // format_name returns nullptr for a retired/unknown id; never construct a
+    // std::string from null (UB). Fail with the parser's named Error instead.
+    const char* fmt_name = format_name(fmt);
+    if (!fmt_name) throw Error(std::string("parse_format_name: unknown format name '") +
+                               std::to_string((int)fmt) + "'");
+    FormatDescriptor desc = FormatRegistry::parse_format_name(fmt_name);
     if (desc.name.empty()) return;
     QuantResult qr = FormatRegistry::quantize(data, n, desc);
     if (!qr.success) return;
@@ -821,7 +826,12 @@ void RankAdapterEngine::save(const std::string& path) const {
     // stay loadable; a DoRA engine writes v2.
     write_u32(f, cfg_.use_dora ? 2u : 1u);
     write_u32(f, (uint32_t)adapters_.size());
-    FormatDescriptor desc = FormatRegistry::parse_format_name(format_name(cfg_.factor_format));
+    // format_name returns nullptr for a retired/unknown id; never construct a
+    // std::string from null (UB). Fail with the parser's named Error instead.
+    const char* factor_name = format_name(cfg_.factor_format);
+    if (!factor_name) throw Error(std::string("parse_format_name: unknown format name '") +
+                                  std::to_string((int)cfg_.factor_format) + "'");
+    FormatDescriptor desc = FormatRegistry::parse_format_name(factor_name);
     if (desc.name.empty()) desc = FormatRegistry::get_single_format(8.0f);
     for (const auto& ad : adapters_) {
         int64_t li = ad.layer_index;
