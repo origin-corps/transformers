@@ -132,6 +132,9 @@ set_tests_properties(test_inference_opt PROPERTIES LABELS "inference")
 add_quant_test_full(test_inference_batch test_inference_batch.cpp quant_inference quant_inference_opt quant_model quant_math quant_core quant_moe_variants ${_default_timeout})
 set_tests_properties(test_inference_batch PROPERTIES LABELS "inference")
 
+add_quant_test_full(test_streaming_empty_prompt test_streaming_empty_prompt.cpp quant_inference ${_default_timeout})
+set_tests_properties(test_streaming_empty_prompt PROPERTIES LABELS "inference")
+
 add_quant_test_full(test_ops          test_ops.cpp          quant_kernel quant_math quant_core quant_model quant_inference quant_backend quant_format ${_default_timeout})
 set_tests_properties(test_ops          PROPERTIES LABELS "inference")
 
@@ -244,10 +247,12 @@ set_tests_properties(
 )
 
 # ── codec fuzz roundtrip (L036) ───────────────────────────────────
-# Debug needs ~600-900s for 1.05M roundtrips; Release passes fast.
-# Keep coverage, bump TIMEOUT only (logic verified in Release).
+# The full 10k-tensor / 69-format corpus is intentionally unchanged.
+# CI evidence: the nightly ASAN shard completed this test in 750s, but
+# the GCC-15 ASAN matrix leg exceeded the prior 1200s per-test limit under
+# runner load. Keep the full fuzz corpus enabled and allow a 30-minute budget.
 add_quant_test_full(test_fuzz_codec test_fuzz_codec.cpp quant_kernel quant_format quant_core ${_long_timeout})
-set_tests_properties(test_fuzz_codec PROPERTIES LABELS "codec;core" TIMEOUT 900)
+set_tests_properties(test_fuzz_codec PROPERTIES LABELS "codec;core" TIMEOUT 1800)
 
 # ── BPW ironclad probe (audit 2026-08-26): claims vs actual bytes ──
 add_quant_test_full(test_format_audit test_format_audit.cpp quant_kernel quant_format quant_core ${_default_timeout})
