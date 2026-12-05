@@ -94,7 +94,9 @@ public:
     std::vector<std::vector<std::pair<int, float>>> token_logprobs() const { return token_logprobs_; }
     
     float tokens_per_sec() const;
-    int num_tokens_generated() const { return (int)output_ids_.size() - 1; }
+    int num_tokens_generated() const {
+        return output_ids_.empty() ? 0 : (int)output_ids_.size() - 1;
+    }
     bool stopped() const { return stopped_; }
     
     void request_stop();
