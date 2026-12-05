@@ -236,6 +236,21 @@ bool StreamingGenerator::generate(const std::vector<int>& prompt_ids,
 
     if (handler_.on_start) handler_.on_start();
 
+    // Follow-up (separate from Issue #12): reject a null model BEFORE any
+    // inference. `if (model_)` below only guarded kv-cache init; model_->forward
+    // was called unguarded (null deref is UB, not caught by try/catch). Fire
+    // on_error and return, never touch the model. (prompt_ids.empty() guard
+    // above is the Issue #12 empty-prompt rejection, unchanged.)
+    if (!model_) {
+        if (handler_.on_error) handler_.on_error("model is null");
+        return false;
+    }
+
+    if (prompt_ids.empty()) {
+        if (handler_.on_error) handler_.on_error("prompt_ids must not be empty");
+        return false;
+    }
+
     output_ids_ = prompt_ids;
 
     int64_t B = 1;
@@ -358,7 +373,16 @@ bool StreamingGenerator::generate(const std::string& prompt, const StreamingConf
         return false;
     }
     auto ids = tokenizer_->encode(prompt);
-    if (ids.empty()) ids.push_back(1);
+    // Follow-up: empty-string BOS fallback preserved, but use the tokenizer's
+    // own BOS id instead of a hardcoded 1 (not every tokenizer uses BOS=1;
+    // e.g. bpe_tokenizer variants use 3/101, qwen35 has no BOS (-1)).
+    // Only inject a BOS when the tokenizer actually has one; fall back to 1
+    // only if a tokenizer reports no BOS yet produced no tokens (preserves
+    // prior empty-string behavior). Separate from Issue #12 core scope.
+    if (ids.empty()) {
+        int bos = tokenizer_->bos_id();
+        ids.push_back(bos >= 0 ? bos : 1);
+    }
     return generate(ids, cfg);
 }
 

@@ -1,19 +1,30 @@
 FROM ubuntu:24.04 AS builder
 
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    cmake \
-    g++-13 \
-    gcc-13 \
-    ninja-build \
-    git \
-    && rm -rf /var/lib/apt/lists/*
+# Use the same regional Ubuntu archive mirror as the GitHub-hosted runner.
+# Public archive.ubuntu.com/security.ubuntu.com endpoints are not reachable
+# reliably from Docker build containers on this runner network.
+ARG UBUNTU_MIRROR=http://archive.ubuntu.com/ubuntu
+RUN set -eux; \
+    sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#${UBUNTU_MIRROR%/}/#g" /etc/apt/sources.list.d/ubuntu.sources; \
+    grep -n "^URIs:" /etc/apt/sources.list.d/ubuntu.sources; \
+    for attempt in 1 2 3; do \
+      if apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update \
+        && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends \
+          cmake g++-13 gcc-13 ninja-build git; then \
+        break; \
+      fi; \
+      if [ "$attempt" -eq 3 ]; then echo "Ubuntu regional mirror update/install failed after 3 attempts"; exit 1; fi; \
+      echo "Ubuntu regional mirror attempt $attempt failed; retrying"; \
+      rm -rf /var/lib/apt/lists/*; \
+      sleep "$((attempt * 10))"; \
+    done; \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY . .
 
-# P2 fix: CMake sets no RUNTIME_OUTPUT_DIRECTORY, so binaries land at the
-# build-root and build/tests/ — NOT build/tools/ or build/bench/. Also gated
-# -DQUANT_AVX2=ON on amd64 only (breaks ARM image builds otherwise).
+# CMake sets no RUNTIME_OUTPUT_DIRECTORY, so binaries land at the build root
+# and build/tests/ — NOT build/tools/ or build/bench/. Gate AVX2 on amd64 only.
 ARG TARGETARCH=amd64
 RUN cmake -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -39,13 +50,10 @@ RUN cmake -B build -G Ninja \
 RUN ctest --test-dir build --output-on-failure --timeout 300 \
     --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_fuzz_codec"
 
-FROM ubuntu:24.04
+# Ubuntu 24.04 already includes libstdc++6; do not run apt in the runtime stage.
+FROM ubuntu:24.04 AS runtime
 
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    libstdc++6 \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd -m -s /bin/false appuser
-
+RUN useradd -m -s /bin/false appuser
 WORKDIR /app
 
 COPY --from=builder /app/build/quant_infer .
@@ -60,10 +68,7 @@ USER appuser
 
 EXPOSE 8080
 
-# Binary-presence probe: no-arg run prints Usage to stderr and exits 1 —
-# grep for it so a present+executable binary reports healthy (exit 0).
-# NOTE: HEALTHCHECK takes CMD + shell form (no CMD-SHELL keyword — that is
-# a parse error, 2026-09-13). Runs under /bin/sh -c so pipes work.
+# Binary-presence probe: no-arg run prints Usage to stderr and exits 1.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
   CMD ./quant_infer 2>&1 | grep -q Usage
 

@@ -1,0 +1,70 @@
+# CodeQL — advanced (workflow) setup for Transformers-Fusion.
+#
+# Replaces the default-setup "dynamic" flow: with default setup, the
+# "CodeQL / Adjust Configuration (dynamic)" check on main showed `skipped`
+# permanently (the dynamic-configuration job only executes when the language
+# configuration needs adjustment — e.g. a detected language change or a failed
+# analyzer — and with both `actions` and `c-cpp` passing there was never a
+# reason for it to run). An explicit workflow gives every CodeQL check a real,
+# runnable job and keeps the same language coverage the default setup had
+# converged to: `actions` (GitHub workflow security) + `c-cpp`.
+#
+# Query suite: `default` (matches the previous default-setup coverage).
+# `security-extended` is a deliberate follow-up candidate and is NOT enabled
+# here until its result quality on this repo is measured (D-58: a line/config
+# earns its place only when it improves the result).
+#
+# Triggers: push to main, PRs to main, weekly schedule. PR runs analyze the
+# merge commit; schedule keeps the security baseline fresh between PRs.
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly, Monday 03:17 UTC (off the top of the hour to reduce runner contention).
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  # Superseded runs on the same ref are cancelled; main always completes.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [c-cpp, actions]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          # Dependency snapshot for build-mode C/C++ provenance (best effort;
+          # the repo has no external package manager for the C++ tree).
+          dependency-caching: true
+
+      # C/C++ needs a real build for extractors to see compilation units.
+      # autobuild auto-detects the CMake build on the ubuntu runner.
+      - name: Autobuild
+        if: matrix.language == 'c-cpp'
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: '/language:${{ matrix.language }}'

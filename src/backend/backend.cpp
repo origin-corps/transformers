@@ -1308,7 +1308,13 @@ public:
             int64_t K = A.dim(A.rank() - 1);
             int64_t N = B.dim(B.rank() - 1);
             int64_t tile_m = 64;
-            C.zero_();
+            // CodeRabbit finding (verified against current code): GEMM is
+            // C = alpha*A*B + beta*C. Unconditionally clearing C drops the
+            // required beta*C term when beta != 0. Clear ONLY when beta == 0;
+            // otherwise preserve C so each per-tile math::gemm can add
+            // beta*C_tile. Tiles are disjoint row ranges of C, so preserved
+            // C is consumed exactly once per tile. (Minimal, no test weakening.)
+            if (beta == 0.0f) C.zero_();
             for (int64_t mt = 0; mt < M; mt += tile_m) {
                 int64_t m_end = std::min(mt + tile_m, M);
                 // NOTE (bug census): m_size was dead ((void)-discarded) — the
@@ -2483,8 +2489,15 @@ bool is_avx2_available() {
 bool is_avx512_available() {
 #if defined(__aarch64__) || defined(__arm__)
     return false;
-#elif !defined(QUANT_AVX512)
-    // Same binary-vs-CPU skew guard as AVX2 above.
+#elif !defined(QUANT_AVX512) || !defined(QUANT_AVX2)
+    // Same binary-vs-CPU skew guard as AVX2 above, PLUS: the real
+    // CPUAVX512Backend is only compiled `#if defined(QUANT_AVX2) &&
+    // defined(QUANT_AVX512)`. CMake can auto-detect AVX2=OFF + AVX512=ON,
+    // which used to make is_avx512_available()==true (CPUID bit16 + QUANT_AVX512)
+    // while a STUB CPUAVX512Backend (is_available()==false, gemm throws) was
+    // built, so auto-selection picked CPU_AVX512 and benchmark_operation
+    // returned 0.000 GFLOPS. Only report available when the AVX-512 kernels
+    // are actually compiled AND AVX2 (its fallback) is available.
     return false;
 #else
     int cpu_info[4] = {0};
