@@ -27,16 +27,17 @@ struct ConvertArgs {
 static ConvertArgs parse_args(int argc, char** argv) {
     ConvertArgs args;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--input") == 0 && i + 1 < argc)
-            args.input_path = argv[++i];
-        else if (strcmp(argv[i], "--output") == 0 && i + 1 < argc)
-            args.output_path = argv[++i];
-        else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc)
-            args.input_fmt = argv[++i];
-        else if (strcmp(argv[i], "--bpw") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--input") == 0)
+            args.input_path = quant::cli_parse::next_value(argc, argv, i);
+        else if (strcmp(argv[i], "--output") == 0)
+            args.output_path = quant::cli_parse::next_value(argc, argv, i);
+        else if (strcmp(argv[i], "--format") == 0)
+            args.input_fmt = quant::cli_parse::next_value(argc, argv, i);
+        else if (strcmp(argv[i], "--bpw") == 0) {
             // BUGFIX (bug census): bare atof fail-open (garbage → 0.0 =
             // silent no-compression). Validated + range-checked.
-            args.target_bpw = quant::cli_parse::parse_float(argv[i-1], argv[++i]);
+            args.target_bpw = quant::cli_parse::parse_float(
+                "--bpw", quant::cli_parse::next_value(argc, argv, i));
             if (!(args.target_bpw >= 0.0f) || args.target_bpw > 32.0f) {
                 std::cerr << "Error: --bpw needs 0..32\n";
                 exit(2);
@@ -50,6 +51,8 @@ static ConvertArgs parse_args(int argc, char** argv) {
             std::cout << "  --verbose      Verbose output\n";
             std::cout << "\nFormats: 1.0(quant1) 1.50(quant) 4.0(quant4) 8.0(quant8) 16.0(fp16) 32.0(fp32)\n";
             exit(0);
+        } else {
+            quant::cli_parse::unknown_argument(argv[i]);
         }
     }
     return args;
