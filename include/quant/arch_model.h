@@ -159,7 +159,10 @@ struct FusionArchLayer {
         return it != tensors.end() && it->second.present;
     }
     void set(const std::string& role, FusionTensor tensor) {
-        tensor.name = role;
+        // keep the wire name when present (unique per layer); role is the key
+        if (tensor.name.empty()) {
+            tensor.name = role;
+        }
         tensors[role] = std::move(tensor);
     }
 };
