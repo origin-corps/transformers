@@ -7,7 +7,7 @@
 #include "model_shim_misc.h"
 #undef SUBPROCESS_IMPLEMENTATION
 
-#include "hash/sha256/sha256.h"
+#include "fusion_mtmd_hash.h"
 
 #include <algorithm>
 #include <cctype>
@@ -740,24 +740,13 @@ std::string decode(const std::string & input) {
 // ---------------------------------------------------------------------------
 
 std::array<uint8_t, 32> fusion_common_hash_sha256(const void * data, size_t len) {
-    sha256_t ctx;
-    sha256_init(&ctx);
-    sha256_update(&ctx, (const unsigned char *) data, len);
-    std::array<uint8_t, 32> digest {};
-    sha256_final(&ctx, digest.data());
-    return digest;
+    // Deduplicated at integration: canonical vendored SHA-256 lives in
+    // third_party/fusion_mtmd_hash (wrapper API); no second copy.
+    return fusion_mtmd_hash_sha256(data, len);
 }
 
 std::string fusion_common_hash_sha256_hex(const void * data, size_t len) {
-    static const char hex[] = "0123456789abcdef";
-    auto digest = fusion_common_hash_sha256(data, len);
-    std::string out;
-    out.reserve(64);
-    for (uint8_t b : digest) {
-        out += hex[b >> 4];
-        out += hex[b & 15];
-    }
-    return out;
+    return fusion_mtmd_hash_sha256_hex(data, len);
 }
 
 // ---------------------------------------------------------------------------
