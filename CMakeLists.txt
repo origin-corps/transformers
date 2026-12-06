@@ -133,6 +133,11 @@ add_library(quant_arch_models STATIC
   src/model/arch/lfm_base.cpp
   src/model/arch/rwkv6_base.cpp
   src/model/arch/rwkv7_base.cpp
+  src/model/arch/llama.cpp
+  src/model/arch/qwen.cpp
+  src/model/arch/qwen2.cpp
+  src/model/arch/qwen3.cpp
+  src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC include)
 set_target_properties(quant_arch_models PROPERTIES CXX_STANDARD 20)
