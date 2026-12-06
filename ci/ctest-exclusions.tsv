@@ -1,0 +1,67 @@
+# ci/ctest-exclusions.tsv - single source for per-profile CTest exclusions.
+# Columns (tab-separated): profile <TAB> pattern <TAB> reason
+# `pattern` is a CTest test-name regex fragment; the generator
+# (ci/gen_ctest_exclusions.py) unions a profile's rows into one
+# --exclude-regex alternation. Patterns intentionally use the same bare
+# substrings as .github/workflows/build.yml / ci_full.yml (e.g. test_gpu
+# also matches test_gpu_capability; that aliasing is documented there and
+# preserved here, not silently "fixed").
+# Regenerate snapshots after editing: python ci/gen_ctest_exclusions.py --write-snapshots
+debug-main	test_fuzz_codec	PR-speed heavies: 138-format fuzz corpus has a 3600s budget in tests/CMakeLists.txt; full run belongs to nightly shards
+debug-main	test_gpu	build.yml PR set excludes GPU-probe tests on CPU runners (test_gpu_capability matches by substring too)
+debug-main	test_moe_training	build.yml PR-speed set; long-timeout training test runs in nightly
+debug-main	test_native_quant	build.yml PR-speed set; long-timeout training test runs in nightly
+debug-main	test_paged_kv_4m	build.yml PR-speed set; long-timeout inference test runs in nightly
+debug-main	test_protected	build.yml PR-speed set; long-timeout protection suite runs in nightly
+debug-main	test_training	build.yml PR-speed set; substring also covers test_training_features (documented in ci_full.yml)
+release-main	test_fuzz_codec	PR-speed heavies: 138-format fuzz corpus has a 3600s budget in tests/CMakeLists.txt; full run belongs to nightly shards
+release-main	test_gpu	build.yml PR set excludes GPU-probe tests on CPU runners (test_gpu_capability matches by substring too)
+release-main	test_moe_training	build.yml PR-speed set; long-timeout training test runs in nightly
+release-main	test_native_quant	build.yml PR-speed set; long-timeout training test runs in nightly
+release-main	test_paged_kv_4m	build.yml PR-speed set; long-timeout inference test runs in nightly
+release-main	test_protected	build.yml PR-speed set; long-timeout protection suite runs in nightly
+release-main	test_training	build.yml PR-speed set; substring also covers test_training_features (documented in ci_full.yml)
+low-perf	test_all	low-perf profile drops the long-timeout aggregate suite
+low-perf	test_fuzz_codec	3600s fuzz corpus is not low-perf eligible
+low-perf	test_gpu	CPU-only low-perf runners have no GPU probe target
+low-perf	test_moe_crash_repro	low-perf profile drops long-timeout distributed repro
+low-perf	test_moe_training	PR-speed heavies plus low-perf drop of training heavies
+low-perf	test_native_quant	PR-speed heavies plus low-perf drop of training heavies
+low-perf	test_paged_kv_4m	PR-speed heavies; 4M-page KV test is not low-perf eligible
+low-perf	test_production	low-perf profile drops the long-timeout production suite
+low-perf	test_protected	PR-speed heavies; protection suite is not low-perf eligible
+low-perf	test_training	PR-speed heavies; training suites are not low-perf eligible
+model	test_fuzz_codec	model profile runs label-filtered model tests only; fuzz corpus stays in nightly
+model	test_gpu	model profile does not probe GPU devices
+model	test_training	model profile excludes training heavies (label scope is model, not training)
+behavior	test_download-model	behavior profile never downloads models; no-download portable tests only (upstream fixture-download analogue)
+apple-main	test_cuda_backend	no CUDA toolchain on macOS runners
+apple-main	test_fuzz_codec	PR-speed heavies on macOS main profile
+apple-main	test_gpu	no CUDA device probe on macOS runners
+apple-main	test_moe_training	PR-speed heavies on macOS main profile
+apple-main	test_native_quant	PR-speed heavies on macOS main profile
+apple-main	test_paged_kv_4m	PR-speed heavies on macOS main profile
+apple-main	test_protected	PR-speed heavies on macOS main profile
+apple-main	test_training	PR-speed heavies on macOS main profile
+vulkan-main	test_cuda_backend	vulkan-main profile has no CUDA device; CUDA backend tests stay in the cuda workflow
+vulkan-main	test_fuzz_codec	PR-speed heavies on vulkan-main profile
+vulkan-main	test_gpu	vulkan-main uses backend-label tests, not the standalone GPU probe binary test
+vulkan-main	test_moe_training	PR-speed heavies on vulkan-main profile
+vulkan-main	test_native_quant	PR-speed heavies on vulkan-main profile
+vulkan-main	test_paged_kv_4m	PR-speed heavies on vulkan-main profile
+vulkan-main	test_protected	PR-speed heavies on vulkan-main profile
+vulkan-main	test_training	PR-speed heavies on vulkan-main profile
+openvino-main	test_cuda_backend	openvino-main profile has no CUDA device
+openvino-main	test_fuzz_codec	PR-speed heavies on openvino-main profile
+openvino-main	test_gpu	openvino-main does not run the standalone CUDA GPU probe
+openvino-main	test_moe_training	PR-speed heavies on openvino-main profile
+openvino-main	test_native_quant	PR-speed heavies on openvino-main profile
+openvino-main	test_paged_kv_4m	PR-speed heavies on openvino-main profile
+openvino-main	test_protected	PR-speed heavies on openvino-main profile
+openvino-main	test_training	PR-speed heavies on openvino-main profile
+hrx	test_cuda_backend	hrx profile targets the HRX self-hosted backend, not CUDA devices
+hrx	test_fuzz_codec	hrx profile keeps the backend run short; fuzz corpus stays in nightly
+hrx	test_gpu	hrx profile does not run the standalone CUDA GPU probe
+hrx	test_training	hrx backend profile excludes training heavies
+sanitize	test_fuzz_codec	sanitizer runs exclude the 3600s fuzz corpus (it has dedicated nightly ASAN shards in ci_full.yml)
+sanitize	test_gpu	sanitizer profile is CPU-only; GPU probe binary is excluded
