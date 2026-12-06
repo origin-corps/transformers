@@ -1,0 +1,33 @@
+//
+// MIT license
+// Copyright (C) 2024 Intel Corporation
+// SPDX-License-Identifier: MIT
+//
+
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+
+#ifndef QUANT_TENSOR_SYCL_MMQ_HPP
+#define QUANT_TENSOR_SYCL_MMQ_HPP
+
+#include "common.hpp"
+
+void quant_tensor_sycl_op_mul_mat_q(
+    quant_tensor_backend_sycl_context & ctx,
+    const quant_tensor_tensor* src0,
+    const quant_tensor_tensor* src1,
+    quant_tensor_tensor* dst,
+    const char* src0_dd_i,
+    const float* src1_ddf_i,
+    const char* src1_ddq_i,
+    float* dst_dd_i,
+    const int64_t row_low,
+    const int64_t row_high,
+    const int64_t src1_ncols,
+    const int64_t src1_padded_row_size,
+    const dpct::queue_ptr& stream);
+
+#endif // QUANT_TENSOR_SYCL_MMQ_HPP
