@@ -40,6 +40,11 @@ static void pin_thread_to_core(int core_id) {
 #if defined(_MSC_VER)
     DWORD_PTR mask = 1ULL << core_id;
     SetThreadAffinityMask(GetCurrentThread(), mask);
+#elif defined(__ANDROID__)
+    cpu_set_t cpuset;
+    CPU_ZERO(&cpuset);
+    CPU_SET(core_id, &cpuset);
+    sched_setaffinity(0, sizeof(cpu_set_t), &cpuset);
 #elif defined(__linux__)
     cpu_set_t cpuset;
     CPU_ZERO(&cpuset);

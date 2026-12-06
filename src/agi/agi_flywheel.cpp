@@ -20,6 +20,9 @@
 #include <chrono>
 #include <regex>
 #include <cstdio>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <memory>
 #include <vector>
 #ifdef _WIN32
@@ -1490,7 +1493,12 @@ bool Flywheel::run_with_timeout(const std::string& binary, double timeout_sec,
                       " 2> " + escape_path(stderr_file.string()) + "; exit $?";
     // On Linux, timeout returns 124 if the command timed out
     auto start = std::chrono::steady_clock::now();
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    exit_code = -1;  // std::system unavailable on iOS
+    (void)cmd;
+#else
     exit_code = std::system(("sh -c " + escape_path(cmd)).c_str());
+#endif
     auto end = std::chrono::steady_clock::now();
 
     // Parse the exit code from the shell
@@ -1807,7 +1815,12 @@ bool Flywheel::sandbox_benchmark(const std::string& code, const std::string& tas
     std::string compile_cmd = "g++ -x c++ -std=c++20 -O2 -o \"" + exe_path.string() + "\" \"" + src_path.string() + "\" 2>&1";
 #endif
 
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    int compile_ret = -1;  // std::system unavailable on iOS
+    (void)compile_cmd;
+#else
     int compile_ret = std::system(compile_cmd.c_str());
+#endif
     if (compile_ret != 0 || !fs::exists(exe_path)) {
         ops_per_sec = 0;
         avg_latency_ms = 0;
@@ -1828,7 +1841,11 @@ bool Flywheel::sandbox_benchmark(const std::string& code, const std::string& tas
     std::string run_cmd = "timeout 30 " + escape_path(exe_path.string()) +
                           " > " + escape_path(stdout_file) +
                           " 2> " + escape_path(stderr_file);
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    (void)run_cmd;  // std::system unavailable on iOS; outputs stay empty
+#else
     std::system(("sh -c " + escape_path(run_cmd)).c_str());
+#endif
 #endif
 
     stdout_out = read_file_contents(stdout_file);
@@ -1909,7 +1926,12 @@ SandboxResult Flywheel::sandbox_compile_and_test(const std::string& code, const 
     std::string compile_cmd = "g++ -x c++ -std=c++20 -o \"" + exe_path.string() + "\" \"" + src_path.string() + "\" 2>&1";
 #endif
 
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    int compile_ret = -1;  // std::system unavailable on iOS
+    (void)compile_cmd;
+#else
     int compile_ret = std::system(compile_cmd.c_str());
+#endif
     auto compile_end = std::chrono::steady_clock::now();
     result.runtime_ms = (double)std::chrono::duration_cast<std::chrono::milliseconds>(compile_end - compile_start).count();
 
