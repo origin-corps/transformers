@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
             std::string reply = tokenizer->decode(gen);
             std::printf("%s\n", reply.c_str());
             if (qwen) history.push_back({"assistant", reply, ""});
-            else history.push_back({"user", line, ""});  // plain mode: template unused
+            // Plain mode keeps no history: prompts are sent verbatim.
         }
         return 0;
     } catch (const std::exception& e) {
