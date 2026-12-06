@@ -2507,7 +2507,10 @@ static void quant_q5(const float* w, int n, std::vector<uint8_t>& indices, int f
     if (s > 0.0f) { for (int it = 0; it < fixed_iters; ++it) { double num = 0.0, den = 0.0;
             for (int i = 0; i < n; ++i) { const float l = q5_level(q5_nearest(s == 0.0f ? 0.0f : w[i] / s)); num += (double)w[i] * (double)l; den += (double)l * (double)l; }
             if (den > 1e-20) s = (float)(num / den) * fixed_smult; } }
-    if (!(s > 0.0f)) s = 0.0f; bw.put(f32_to_f16(s), 16);
+    if (!(s > 0.0f)) s = 0.0f;
+    if (s > 65504.0f) s = 65504.0f;  // largest finite FP16: stored scale must stay finite
+    s = f16_to_f32(f32_to_f16(s));   // select indices against the exact stored scale
+    bw.put(f32_to_f16(s), 16);
     for (int i = 0; i < n; ++i) { const bool sl = is_slot(i, n, slot_count); uint32_t idx = q5_nearest(s == 0.0f ? 0.0f : w[i] / s);
         if (sl) { idx &= ~1u; bw.put(idx >> 1, 4); } else bw.put(idx, 5); } }
 static void dequant_q5(const uint8_t* bytes, size_t size, int n, float* out) {
@@ -2965,13 +2968,14 @@ static void tri_read_bits(BitReader& br, int nbits, TriBig& v) {
 }
 
 // Ternary reconstruction MSE for a candidate scale s (levels {-s,0,+s},
-// decision boundary at |w| = s/2, slot positions forced to 0).
+// decision boundary at |w| = s/2, slot positions forced to 0 when z > 0;
+// z == 0 keeps every position, matching encode/decode slot handling).
 static double q1_ternary_mse(const float* w, int n, float s, int z) {
     double e = 0.0;
     const float half = s * 0.5f;
     for (int i = 0; i < n; ++i) {
         double r = 0.0;
-        if (z > 0 && !is_slot(i, n, z)) {
+        if (z == 0 || !is_slot(i, n, z)) {
             const float a = std::fabs(w[i]);
             if (a >= half) r = (w[i] >= 0.0f) ? (double)s : -(double)s;
         }
@@ -3245,9 +3249,31 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             return true;
         }
         case Format::Q_1_K_H: {   // D-36/D-37 K_H +0.75; Q_1_K_H 1.75; T-KS3
+            // Tier-order guarantee vs Q_1_K_M (pure ternary): the binary+
+            // refinement candidate can lose to ternary on sparse blocks
+            // (e.g. [1,-1,0,...] is exact in ternary). Also evaluate the
+            // ternary reconstruction at the same 1.75 BPW budget and keep
+            // it only when strictly better. Mode marker: ternary payloads
+            // carry the FP16 scale with its sign bit flipped (byte1 0x80);
+            // binary payloads always store a non-negative scale (sign 0),
+            // so the marker is unambiguous and binary payloads written
+            // before this candidate existed decode unchanged. n>=32 only
+            // (scale-bearing layout).
             auto enc = [&](std::vector<uint8_t>& out, int it, float) { q1_binary_encode(w, n, it < 0 ? 0 : it, out); };
             auto dec = [&](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); };
-            k_tier_encode_generic(fmt, w, n, 1.0f, false, enc, dec, nullptr, nullptr, 0, indices); return true; }
+            k_tier_encode_generic(fmt, w, n, 1.0f, false, enc, dec, nullptr, nullptr, 0, indices);
+            if (n >= 32 && q1_ternary_layout_ok(n, 1.75f)) {
+                std::vector<float> bd((size_t)n), td((size_t)n);
+                k_tier_decode_generic(fmt, indices.data(), indices.size(), n, 1.0f, false, dec, bd.data());
+                std::vector<uint8_t> tern;
+                q1_ternary_encode(w, n, 1.75f, tern);
+                q1_ternary_decode(tern.data(), tern.size(), n, 1.75f, td.data());
+                if (k_mse(w, td.data(), n) < k_mse(w, bd.data(), n)) {
+                    if (tern.size() >= 2) tern[1] = (uint8_t)(tern[1] ^ 0x80u);
+                    indices.swap(tern);
+                }
+            }
+            return true; }
         case Format::Q_1_K_M: {
             // D-02: H of the Q_1 family is PURE TERNARY at exact 1.50 BPW.
             // Tiny tails that cannot fund a scale fall back to the binary L
@@ -3648,8 +3674,16 @@ void dequantize_block_all(Format fmt, const uint8_t* indices, size_t idx_bytes, 
                 dequant_q1_slots_fast(indices, idx_bytes, n, out);
             }
             return;
-        case Format::Q_1_K_H:
-            k_tier_decode_generic(fmt, indices, idx_bytes, n, 1.0f, false, [n](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); }, out); return;
+        case Format::Q_1_K_H: {
+            // Ternary-candidate marker (see encoder): FP16 scale sign bit.
+            if (idx_bytes >= 2 && n >= 32 && (indices[1] & 0x80u) &&
+                q1_ternary_layout_ok(n, 1.75f)) {
+                std::vector<uint8_t> tmp(indices, indices + idx_bytes);
+                tmp[1] = (uint8_t)(tmp[1] ^ 0x80u);
+                q1_ternary_decode(tmp.data(), tmp.size(), n, 1.75f, out);
+                return;
+            }
+            k_tier_decode_generic(fmt, indices, idx_bytes, n, 1.0f, false, [n](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); }, out); return; }
         case Format::Q_2_K_L: case Format::Q_2_K_M: case Format::Q_2_K_H:
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 2.0f, false,
                 [n](const uint8_t* b, size_t sz, float* o) { dequant_lattice(b, sz, n, 2, o); },
