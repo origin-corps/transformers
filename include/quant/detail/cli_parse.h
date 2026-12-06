@@ -19,9 +19,11 @@ namespace cli_parse {
     std::exit(2);
 }
 
+// A following option is treated as a missing value, so `--output --verbose`
+// cannot write a file named "--verbose". Empty values pass through unchanged.
 inline const char* next_value(int argc, char** argv, int& index) {
     const char* flag = argv[index];
-    if (index + 1 >= argc || argv[index + 1][0] == '\0' ||
+    if (index + 1 >= argc ||
         std::strncmp(argv[index + 1], "--", 2) == 0 ||
         std::strcmp(argv[index + 1], "-h") == 0) {
         std::cerr << "Error: " << flag
