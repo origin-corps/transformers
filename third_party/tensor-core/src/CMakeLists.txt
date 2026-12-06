@@ -1,3 +1,4 @@
+# Fusion change (upstream src/CMakeLists.txt @ 4b326040f9303c302abf1ab9703261be2286b167): comment updated for SGEMM rename.
 include(CheckCXXCompilerFlag)
 include("../cmake/common.cmake")
 
@@ -440,7 +441,7 @@ endfunction()
 
 function(quant_tensor_add_cpu_backend_variant tag_name)
     set(QUANT_TENSOR_CPU_TAG_NAME ${tag_name})
-    # other: OPENMP LLAMAFILE CPU_HBM
+    # other: OPENMP SGEMM CPU_HBM
     if (QUANT_TENSOR_SYSTEM_ARCH STREQUAL "x86")
         foreach (feat NATIVE
                       SSE42

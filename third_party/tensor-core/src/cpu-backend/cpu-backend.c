@@ -1,3 +1,4 @@
+// Fusion change (upstream src/cpu-backend/cpu-backend.c @ 4b326040f9303c302abf1ab9703261be2286b167): SGEMM backend-internal rename (dir/include/helper/macro/public probe) to Fusion naming.
 #define _CRT_SECURE_NO_DEPRECATE // Disables "unsafe" warnings on Windows
 #define _USE_MATH_DEFINES // For M_PI on MSVC
 
@@ -44,11 +45,11 @@
 #endif
 
 #if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
-#undef QUANT_TENSOR_USE_LLAMAFILE
+#undef QUANT_TENSOR_USE_SGEMM
 #endif
 
-#ifdef QUANT_TENSOR_USE_LLAMAFILE
-#include "llamafile/sgemm.h"
+#ifdef QUANT_TENSOR_USE_SGEMM
+#include "sgemm/sgemm.h"
 #endif
 
 #ifdef QUANT_TENSOR_USE_CPU_RISCV64_SPACEMIT
@@ -1388,7 +1389,7 @@ void quant_tensor_compute_forward_mul_mat(
     //   compute by src0 rows
 
     // TODO: extract to "extra_op"
-#if QUANT_TENSOR_USE_LLAMAFILE
+#if QUANT_TENSOR_USE_SGEMM
     // broadcast factors
     const int64_t r2 = ne12 / ne02;
     const int64_t r3 = ne13 / ne03;
@@ -1398,7 +1399,7 @@ void quant_tensor_compute_forward_mul_mat(
     if (!params->use_ref && src1_cont) {
         for (int64_t i13 = 0; i13 < ne13; i13++)
             for (int64_t i12 = 0; i12 < ne12; i12++)
-                if (!llamafile_sgemm(params,
+                if (!quant_tensor_sgemm(params,
                                      ne01, ne11, ne00/quant_tensor_blck_size(src0->type),
                                      (const char *)src0->data + i12/r2*nb02 + i13/r3*nb03,
                                      nb01/quant_tensor_type_size(src0->type),
@@ -1472,14 +1473,14 @@ UseQuant-tensorGemm1:;
 
     quant_tensor_barrier(params->threadpool);
 
-#if QUANT_TENSOR_USE_LLAMAFILE
+#if QUANT_TENSOR_USE_SGEMM
     if (!params->use_ref && src1->type != vec_dot_type) {
         const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
         const size_t row_size = quant_tensor_row_size(vec_dot_type, ne10);
 
         for (int64_t i13 = 0; i13 < ne13; i13++)
             for (int64_t i12 = 0; i12 < ne12; i12++)
-                if (!llamafile_sgemm(params,
+                if (!quant_tensor_sgemm(params,
                                      ne01, ne11, ne00/quant_tensor_blck_size(src0->type),
                                      (const char *)src0->data + i12/r2*nb02 + i13/r3*nb03,
                                      nb01/quant_tensor_type_size(src0->type),
@@ -3923,8 +3924,8 @@ int quant_tensor_cpu_has_wasm_simd(void) {
 #endif
 }
 
-int quant_tensor_cpu_has_llamafile(void) {
-#if defined(QUANT_TENSOR_USE_LLAMAFILE)
+int quant_tensor_cpu_has_sgemm(void) {
+#if defined(QUANT_TENSOR_USE_SGEMM)
     return 1;
 #else
     return 0;

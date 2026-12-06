@@ -17,7 +17,8 @@
 // row, round-robin across all minion hart-0s. Hart 1 assists with K packing.
 //******************************************************************************
 
-#include "quant_tensor_tensor.h"
+// Fusion change (upstream src/et-backend/et-kernels/src/flash_attn_ext_f16_me.c @ 4b326040f9303c302abf1ab9703261be2286b167): include et_tensor.h (Fusion-renamed tensor params header).
+#include "et_tensor.h"
 #include "math_fp.h"
 #include "platform.h"
 #include "tensor.h"

@@ -1,3 +1,4 @@
+// Fusion change (upstream src/cpu-backend/sgemm/sgemm.h @ 4b326040f9303c302abf1ab9703261be2286b167): internal SGEMM helper renamed to Fusion quant_tensor_* naming; dir renamed from depth-2 upstream stem.
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
@@ -16,7 +17,7 @@
 extern "C" {
 #endif
 
-bool llamafile_sgemm(const struct quant_tensor_compute_params * params, int64_t, int64_t, int64_t,
+bool quant_tensor_sgemm(const struct quant_tensor_compute_params * params, int64_t, int64_t, int64_t,
                      const void *, int64_t, const void *, int64_t, void *, int64_t,
                      int, int, int);
 
