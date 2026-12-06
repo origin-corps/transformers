@@ -71,7 +71,7 @@ struct MockArchSpec {
     bool include_output = false; // otherwise the tok_embd fallback is used
 };
 
-std::vector<uint8_t> build_mock_llama_bytes(const MockArchSpec& spec);
+std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec);
 std::vector<uint8_t> build_mock_qwen_bytes(const MockArchSpec& spec);
 std::vector<uint8_t> build_mock_qwen2_bytes(const MockArchSpec& spec);
 std::vector<uint8_t> build_mock_qwen3_bytes(const MockArchSpec& spec);
