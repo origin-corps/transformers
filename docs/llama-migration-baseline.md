@@ -133,3 +133,29 @@ slices, 2026-12-06) and land per wave as follows: tensor-core DONE
 (`src/model_server/model_*.cpp`, exe `fusion-model-server`); mtmd
 (`include/quant/fusion_mtmd*.h`, `src/fusion_mtmd/`); tests/CI/triage
 per the tests-wave design (CTest label tokens preserved verbatim).
+
+## Execution division (operator-decided 2026-12-06, Turn 28)
+
+Rule for every slice: whatever file is taken is translated WHOLE into
+pure C++20 under Fusion naming — no scaffolding, no half files. Backend
+inference implementations are full; backend training optimizations stay
+marked stubs for now ("filhaal"), except where a slice proves hardware
+evidence. Every agent runs three labelled optimization passes on its own
+output (correctness, performance, simplification) before handoff.
+
+| Agent | Owns (entire field, nothing sliced thinner) |
+|---|---|
+| G1 Tensor library | `third_party/tensor-core/` complete: core, all 19 backend dirs, all CPU variants (x86 14 + ARM/Android/Apple/PowerPC/s390x/RISC-V), optimizer module (necessity-filtered + optimized), build matrix, zero-upstream-name gate |
+| L1 Models | all 184 architectures (W0 catalog done; W1 bases → W8 closeout) |
+| L2 Vocab+grammar | vocab, both unicode units + generated tables, grammar, schema-to-grammar, trie; GGUF tokenizer DTO |
+| L3 Server | full model server (context/http/models/slots/tools/mcp/realtime), UI severance stub |
+| L4 MTMD | mtmd core + all 73 projector models + media decode (image/audio/video) |
+| L5 Common | shared common layer: chat/Jinja, JSON wrapper decision, sampling, speculative, args/log/download/preset/fit |
+| L6 Tests/CI/triage | all 111+ tests, benches, ci run/selection, workflows, labeler + issue/PR label templates adapted to our registry |
+| L7 Tools | every tool dir except server/mtmd: measuring tools (perplexity, llama-bench, imatrix, batched-bench, fit-params, tuning) + quantize/tokenize/gguf-split/export-lora/cvector/tts/completion/cli/connect/rpc/results |
+| L8 Converters/examples | per-arch converters + gguf-py equivalent (C++20), examples, pocs, scripts, media/models data; TODO-ledger execution office for cross-slice rows |
+
+Self (integrator): branch/worktree protocol per agent (own branch,
+merge sequentially with parent build + tests after each), patch ledger,
+TODO ledger gates, final verification. Launch happens only on the
+operator's next word after this decision record.
