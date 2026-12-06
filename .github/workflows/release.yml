@@ -46,7 +46,7 @@ concurrency:
 
 env:
   CMAKE_ARGS: "-DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON -DQUANT_BUILD_ADAPTERS=ON -DCMAKE_BUILD_TYPE=Release"
-  EXPECTED_ASSETS: "39"
+  EXPECTED_ASSETS: "37"
 
 jobs:
   check-release:
@@ -339,29 +339,26 @@ jobs:
           archive: false
 
   linux-s390x:
-    name: linux-s390x (${{ matrix.suffix }})
+    name: linux-s390x (cross)
     needs: [check-release]
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04-s390x
-            suffix: ubuntu-s390x
-          - os: ubuntu-26.04-s390x
-            suffix: ubuntu-26.04-s390x
-    runs-on: ${{ matrix.os }}
+    # Cross-compiled on x64: GitHub's native s390x runner pool is tiny and
+    # jobs queue for hours (observed twice). Target remains genuine s390x.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Dependencies
+      - name: Dependencies (s390x cross compiler)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc g++
-      - name: Build
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu
+      - name: Build (cross)
         run: |
-          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }}
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++ \
+            -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
           cmake --build build --parallel
       - name: Package
         shell: bash
@@ -373,7 +370,7 @@ jobs:
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
           cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
-          tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-s390x.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -381,18 +378,18 @@ jobs:
           archive: false
 
   linux-zdnn-s390x:
-    name: linux-zdnn-s390x
+    name: linux-zdnn-s390x (cross)
     needs: [check-release]
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
-    runs-on: ubuntu-26.04-s390x
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Dependencies
+      - name: Dependencies (s390x cross compiler)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc g++ curl jq
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu curl jq
       - name: Fetch ZDNN SDK
         env:
           GH_TOKEN: ${{ github.token }}
@@ -401,10 +398,13 @@ jobs:
           mkdir -p zdnn-sdk
           gh release download --repo IBM/zDNN --pattern '*s390x*tar.gz' --dir zdnn-sdk || \
             gh release download --repo IBM/zDNN --pattern '*.tar.gz' --dir zdnn-sdk
-          ls -R zdnn-sdk | head -30
-      - name: Build
+          find zdnn-sdk -name '*.so*' | head -20
+      - name: Build (cross)
         run: |
-          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ZENDNN=ON
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ZENDNN=ON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++ \
+            -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
           cmake --build build --parallel
       - name: Package
         shell: bash
@@ -416,6 +416,7 @@ jobs:
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
           cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
           find zdnn-sdk -name '*.so*' -exec cp {} "transformers-$TAG/" \; 2>/dev/null || true
+          ls "transformers-$TAG" | grep -E '^libzdnn' >/dev/null || { echo "FAIL: no ZDNN runtime libs staged"; exit 1; }
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-zdnn-s390x.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
@@ -741,7 +742,8 @@ jobs:
         run: |
           $TAG = "${{ needs.check-release.outputs.tag_name }}"
           New-Item -ItemType Directory -Force -Path "cudart-transformers-$TAG", dist | Out-Null
-          python -m pip install "nvidia-cuda-runtime-${{ matrix.pipcuda }}" "nvidia-cublas-${{ matrix.pipcuda }}"
+          if ("${{ matrix.pipcuda }}" -eq "cu13") { python -m pip install nvidia-cuda-runtime nvidia-cublas } else { python -m pip install "nvidia-cuda-runtime-${{ matrix.pipcuda }}" "nvidia-cublas-${{ matrix.pipcuda }}" }
+          if ($LASTEXITCODE -ne 0) { Write-Error "FAIL: pip install of CUDA runtime packages failed"; exit 1 }
           python -c "import glob,os,shutil,site; dlls=[]; [dlls.extend(glob.glob(os.path.join(p,'nvidia','**','*.dll'),recursive=True)) for p in site.getsitepackages()]; keep=[d for d in dlls if any(k in os.path.basename(d) for k in ('cudart','cublas'))]; print('cudart staged:',keep); [shutil.copy(d,'cudart-transformers-$TAG') for d in keep]"
           if (-not (Get-ChildItem "cudart-transformers-$TAG" -File)) { Write-Error "FAIL: no CUDA runtime dlls staged"; exit 1 }
           Compress-Archive -Path "cudart-transformers-$TAG" -DestinationPath "dist\cudart-transformers-$TAG-bin-win-cuda-${{ matrix.label }}-${{ matrix.build }}.zip"
@@ -788,42 +790,6 @@ jobs:
           path: dist/*.zip
           archive: false
 
-  windows-rocm:
-    name: windows-rocm
-    needs: [check-release]
-    if: ${{ needs.check-release.outputs.should_release == 'true' }}
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-      - name: Build
-        shell: cmd
-        run: |
-          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSINSTALL=%%i
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" x64 >nul
-          where ninja >nul 2>&1 || choco install ninja -y
-          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ROCM=ON
-          cmake --build build --parallel
-      - name: Package
-        shell: pwsh
-        run: |
-          $TAG = "${{ needs.check-release.outputs.tag_name }}"
-          New-Item -ItemType Directory -Force -Path "transformers-$TAG\rocm-runtime", dist | Out-Null
-          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
-          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
-          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
-          python -m pip install rocm
-          python -c "import glob,os,shutil,site; dlls=[]; [dlls.extend(glob.glob(os.path.join(p,'rocm*','**','*.dll'),recursive=True)) for p in site.getsitepackages()]; print('rocm dlls:',dlls[:20]); [shutil.copy(d,'transformers-$TAG/rocm-runtime') for d in dlls]"
-          if (-not (Get-ChildItem "transformers-$TAG\rocm-runtime" -File)) { Write-Error "FAIL: no ROCm runtime libs staged"; exit 1 }
-          if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
-          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-rocm-10.0-x64.zip"
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          path: dist/*.zip
-          archive: false
-
   windows-sycl:
     name: windows-sycl
     needs: [check-release]
@@ -835,7 +801,19 @@ jobs:
           fetch-depth: 0
       - name: Install oneAPI SYCL
         shell: pwsh
-        run: choco install intel.oneapi.win.cpp-dpcpp-common intel.oneapi.win.mkl.devel intel.oneapi.win.tbb.devel intel.oneapi.win.dnnl -y
+        run: |
+          $installers = @(
+            @("https://registrationcenter-download.intel.com/akdlm/IRC_NAS/b177a006-5cd9-4cb2-807f-8199cc73d53c/intel-deep-learning-essentials-2026.2.0.638_offline.exe", "intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel:intel.oneapi.win.tbb.devel"),
+            @("https://registrationcenter-download.intel.com/akdlm/IRC_NAS/8f905666-c85c-43fb-9bd0-2618c7ecd33b/intel-onednn-2026.1.0.622_offline.exe", "intel.oneapi.win.dnnl")
+          )
+          foreach ($pair in $installers) {
+            curl.exe --output "$env:TEMP\webimage.exe" --url $pair[0] --retry 5 --retry-delay 5
+            & "$env:TEMP\webimage.exe" -s -x -f webimage_extracted --log extract.log
+            if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI extract failed"; exit 1 }
+            & ".\webimage_extracted\bootstrapper.exe" -s --action install "--components=$($pair[1])" --eula=accept -p=NEED_VS2017_INTEGRATION=0 -p=NEED_VS2019_INTEGRATION=0 -p=NEED_VS2022_INTEGRATION=0 --log-dir=.
+            if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI install failed"; exit 1 }
+            Remove-Item -Recurse -Force webimage_extracted -ErrorAction SilentlyContinue
+          }
       - name: Build
         shell: cmd
         run: |
@@ -1038,7 +1016,7 @@ jobs:
 
   publish:
     name: Publish Release
-    needs: [check-release, linux-cpu, linux-scalar, linux-zendnn, linux-vulkan, linux-cuda, linux-s390x, linux-zdnn-s390x, linux-openvino, linux-rocm, linux-sycl, linux-snapdragon, windows-cpu, windows-vulkan, windows-cuda, windows-openvino, windows-rocm, windows-sycl, macos, android-arm64, android-snapdragon, xcframework]
+    needs: [check-release, linux-cpu, linux-scalar, linux-zendnn, linux-vulkan, linux-cuda, linux-s390x, linux-zdnn-s390x, linux-openvino, linux-rocm, linux-sycl, linux-snapdragon, windows-cpu, windows-vulkan, windows-cuda, windows-openvino, windows-sycl, macos, android-arm64, android-snapdragon, xcframework]
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -1118,7 +1096,7 @@ jobs:
             echo "- [Ubuntu x64 (CPU ZenDNN)]($DL/transformers-$TAG-bin-ubuntu-cpu-zendnn-x64.tar.gz)"
             echo "- [Ubuntu arm64 (CPU)]($DL/transformers-$TAG-bin-ubuntu-arm64.tar.gz)"
             echo "- [Ubuntu s390x (CPU)]($DL/transformers-$TAG-bin-ubuntu-s390x.tar.gz)"
-            echo "- [Ubuntu 26.04 s390x (CPU)]($DL/transformers-$TAG-bin-ubuntu-26.04-s390x.tar.gz)"
+            echo "- Ubuntu 26.04 s390x (CPU) DISABLED (cross-built on the 24.04 s390x sysroot only)"
             echo "- [Ubuntu s390x (zDNN)]($DL/transformers-$TAG-bin-ubuntu-zdnn-s390x.tar.gz)"
             echo "- [Ubuntu x64 (Vulkan)]($DL/transformers-$TAG-bin-ubuntu-vulkan-x64.tar.gz)"
             echo "- [Ubuntu arm64 (Vulkan)]($DL/transformers-$TAG-bin-ubuntu-vulkan-arm64.tar.gz)"
@@ -1146,7 +1124,7 @@ jobs:
             echo "- Windows arm64 (OpenCL Adreno) DISABLED (no Adreno SDK build integration yet)"
             echo "- [Windows x64 (OpenVINO)]($DL/transformers-$TAG-bin-win-openvino-x64.zip)"
             echo "- [Windows x64 (SYCL)]($DL/transformers-$TAG-bin-win-sycl-x64.zip)"
-            echo "- [Windows x64 (ROCm)]($DL/transformers-$TAG-bin-win-rocm-10.0-x64.zip)"
+            echo "- Windows x64 (ROCm) DISABLED (no Windows HIP SDK staging source in CI; Ubuntu ROCm asset below is unaffected)"
             echo "- DirectX 12: included at runtime in Windows builds (not a separate asset)"
             echo ""
             echo "**openEuler:**"
