@@ -377,6 +377,17 @@ if(QUANT_CUDA)
   target_compile_definitions(quant_backend PRIVATE QUANT_USE_CUDA)
 endif()
 
+# Optional backend paths (dlopen-based backends; SDK presence is probed at
+# runtime, these options compile in the matching QUANT_USE_* path for
+# release flavor builds. Default OFF keeps standard builds unchanged.)
+foreach(_quant_backend OPENCL OPENVINO SYCL ROCM CANN HEXAGON MUSA WEBGPU VIRTGPU ZENDNN)
+  option(QUANT_${_quant_backend} "Enable ${_quant_backend} backend path" OFF)
+  if(QUANT_${_quant_backend})
+    target_compile_definitions(quant_gpu PRIVATE QUANT_USE_${_quant_backend})
+    target_compile_definitions(quant_backend PRIVATE QUANT_USE_${_quant_backend})
+  endif()
+endforeach()
+
 # Apple ObjC runtime: gpu_compute_metal.cpp calls objc_getClass/objc_msgSend/
 # sel_registerName directly (dynamic Metal dispatch, no Metal SDK needed).
 # These live in libobjc (/usr/lib) — NOT auto-linked for plain C++ targets,
