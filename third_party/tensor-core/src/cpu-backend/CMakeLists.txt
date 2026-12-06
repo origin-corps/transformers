@@ -1,3 +1,4 @@
+# Fusion change (upstream src/cpu-backend/CMakeLists.txt @ 4b326040f9303c302abf1ab9703261be2286b167): SGEMM source paths/macro follow Fusion rename.
 function(quant_tensor_add_cpu_backend_features cpu_name arch)
     # The feature detection code is compiled as a separate target so that
     # it can be built without the architecture flags
@@ -5,6 +6,7 @@ function(quant_tensor_add_cpu_backend_features cpu_name arch)
     # build, using set_source_files_properties() to set the arch flags is not possible
     set(QUANT_TENSOR_CPU_FEATS_NAME ${cpu_name}-feats)
     add_library(${QUANT_TENSOR_CPU_FEATS_NAME} OBJECT cpu-backend/arch/${arch}/cpu-feats.cpp)
+    # Fusion change (upstream src/cpu-backend/CMakeLists.txt @ 4b326040f9303c302abf1ab9703261be2286b167): verified ../include is correct here -- relative include dirs in this function resolve at the src/ call site, giving tensor-core/include (changing it breaks the *-feats objects, proven by the ALL_VARIANTS build).
     target_include_directories(${QUANT_TENSOR_CPU_FEATS_NAME} PRIVATE . ../include)
     target_compile_definitions(${QUANT_TENSOR_CPU_FEATS_NAME} PRIVATE ${ARGN})
     target_compile_definitions(${QUANT_TENSOR_CPU_FEATS_NAME} PRIVATE QUANT_TENSOR_BACKEND_DL QUANT_TENSOR_BACKEND_BUILD QUANT_TENSOR_BACKEND_SHARED)
@@ -81,12 +83,12 @@ function(quant_tensor_add_cpu_backend_variant_impl tag_name)
         target_link_libraries(${QUANT_TENSOR_CPU_NAME} PRIVATE ${QUANT_TENSOR_OPENMP_TARGET_C} ${QUANT_TENSOR_OPENMP_TARGET_CXX})
     endif()
 
-    if (QUANT_TENSOR_LLAMAFILE)
-        target_compile_definitions(${QUANT_TENSOR_CPU_NAME} PRIVATE QUANT_TENSOR_USE_LLAMAFILE)
+    if (QUANT_TENSOR_SGEMM)
+        target_compile_definitions(${QUANT_TENSOR_CPU_NAME} PRIVATE QUANT_TENSOR_USE_SGEMM)
 
         list(APPEND QUANT_TENSOR_CPU_SOURCES
-                    cpu-backend/llamafile/sgemm.cpp
-                    cpu-backend/llamafile/sgemm.h)
+                    cpu-backend/sgemm/sgemm.cpp
+                    cpu-backend/sgemm/sgemm.h)
     endif()
 
     if (QUANT_TENSOR_CPU_HBM)
