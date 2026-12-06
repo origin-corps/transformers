@@ -166,7 +166,7 @@ const char* external_format_name(ExternalFormat f) {
 //    (GRP codes weigh better than plain at equal BPW per the ladder design).
 //    Operation Clean L5: the legacy bucket remap (b<=2 -> Q_G_2, b<=4 ->
 //    Q_G_4, ...) raised the stored BPW above the caller's budget decision
-//    (base Q_1_K_H at 1.5 was remapped to Q_G_2 at 2.0, Q_4_K_H at 4.5 to
+//    (base Q_1_K_M at 1.5 was remapped to Q_G_2 at 2.0, Q_4_K_M at 4.5 to
 //    Q_G_8 at 8.0), violating the "never exceeds the target" contract, so
 //    the remap is now BPW-PRESERVING: exact-BPW GRP match, and base is kept
 //    verbatim when no GRP format exists at that BPW.
@@ -187,7 +187,7 @@ Format select_tensor_format(const std::string& name, int64_t numel, Format base)
     const float b = format_bpw(base);
     for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
         const Format f = static_cast<Format>(id);
-        if (!format_is_valid(f) || format_bpw(f) <= 0.0f) continue;
+        if (!format_is_valid(f) || !format_codec_available(f) || format_bpw(f) <= 0.0f) continue;
         if (std::strncmp(format_name(f), "Q_G_", 4) != 0) continue; // GRP family only
         if (format_bpw(f) != b) continue;                           // exact-BPW match only
         return f;
@@ -227,17 +227,21 @@ Format pick_single_format_for_target(float target_bpw) {
     for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
         const Format f = static_cast<Format>(id);
         if (!format_is_valid(f)) continue;
+        // Codex P1: never select a LOCKED / codec-less format for writing;
+        // its codec is not implemented (T-KS3+) and would emit empty payloads.
+        if (!format_codec_available(f)) continue;
         const float bpw = format_bpw(f);
         if (bpw <= 0.0f) continue;
         if (bpw > target_bpw + 1e-6f) continue;      // never exceed the target
         if (bpw > best_bpw) { best_bpw = bpw; best = f; }
     }
     if (best_bpw < 0.0f) {
-        // Nothing fits under the target: take the smallest live format.
+        // Nothing fits under the target: take the smallest codec-available live format.
         float smallest = -1.0f;
         for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
             const Format f = static_cast<Format>(id);
             if (!format_is_valid(f)) continue;
+            if (!format_codec_available(f)) continue;
             const float bpw = format_bpw(f);
             if (bpw <= 0.0f) continue;
             if (smallest < 0.0f || bpw < smallest) { smallest = bpw; best = f; }
@@ -426,7 +430,11 @@ bool write_quant_mixed(const std::vector<AdapterTensor>& tensors,
             BlockData block;
             block.format = bfmt;
             block.num_weights = (uint32_t)n;
-            quantize_block(bfmt, t.data.data() + start, n, block.indices, block.codebook);
+            // Codex P1: reject before writing; never emit an empty payload
+            // under a valid format id if the canonical codec cannot encode it.
+            if (!quantize_block(bfmt, t.data.data() + start, n, block.indices, block.codebook)) {
+                return false;
+            }
             all_blocks.push_back(std::move(block));
 
             FormatBlockEntry fe;

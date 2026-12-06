@@ -112,7 +112,7 @@ static void test_qg_mx_budget_at_scale() {
 
     const MixDescriptor* mix = nullptr;
     for (const auto& m : FormatRegistry::get_all_four_mixes())
-        if (m.name == "Q_G_MX_3_5") mix = &m;
+        if (m.name == "Q_G_MX_3_K_M") mix = &m;
     check(mix != nullptr, "QG_MX_3.5 registered");
     if (!mix) return;
 
