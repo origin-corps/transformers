@@ -136,6 +136,7 @@ const CapRow kCaps[] = {
                                                      // keeps ~5% headroom; broken codecs (2x scale -> 4+, NaN)
                                                      // still trip it by orders of magnitude.
     { quant::Format::Q_4,              0.60, false },
+    { quant::Format::Q_5,              0.30, false },
     { quant::Format::Q_6,              0.20, false },  // quantile table puts levels near 0
     { quant::Format::Q_8,              0.08, false },  // step^2/4 bound: (A/rms)^2/255^2 << cap
     { quant::Format::Q_12,             0.05, false },
@@ -215,42 +216,76 @@ const CapRow kCaps[] = {
     { quant::Format::Q_G_24_K_L,     0.08, false },
     { quant::Format::Q_G_24_K_M,     0.08, false },
     { quant::Format::Q_G_24_K_H,     0.08, false },
-    // Half-BPW plain (affine / compound paths per block_codec dispatch)
-    { quant::Format::Q_1_5,            3.00, false },
-    { quant::Format::Q_2_5,            1.60, false },
-    { quant::Format::Q_3_5,            0.80, false },
-    { quant::Format::Q_4_5,            0.60, false },
-    { quant::Format::Q_6_5,            0.25, false },
-    { quant::Format::Q_8_5,            0.10, false },
-    { quant::Format::Q_12_5,           0.08, false },
-    { quant::Format::Q_16_5,           1e-5, false },
-    { quant::Format::Q_24_5,           1e-7, false },
-    // Half-BPW GRP — identical wire to the half plain rows
-    { quant::Format::Q_G_1_5,       3.00, false },
-    { quant::Format::Q_G_2_5,       1.60, false },
-    { quant::Format::Q_G_3_5,       0.80, false },
-    { quant::Format::Q_G_4_5,       0.60, false },
-    { quant::Format::Q_G_6_5,       0.25, false },
-    { quant::Format::Q_G_8_5,       0.10, false },
-    { quant::Format::Q_G_12_5,      0.08, false },
-    { quant::Format::Q_G_16_5,      1e-5, false },
-    { quant::Format::Q_G_24_5,      1e-7, false },
-    // QUAD_MIX plain — dominant tier governs; GRP caps are conservative here
-    { quant::Format::Q_MX_3_5,          4.00, false },
-    { quant::Format::Q_MX_4_5,          4.00, false },
-    { quant::Format::Q_MX_6_5,          2.00, false },
-    { quant::Format::Q_MX_8_5,          2.00, false },
-    { quant::Format::Q_MX_12_5,         2.00, false },
-    { quant::Format::Q_MX_16_5,         2.00, false },
-    { quant::Format::Q_MX_24_5,         2.00, false },
+    // Q_5 K tiers (D-34 + D-36; T-KS3): K_L/K_M/K_H refine strictly.
+    { quant::Format::Q_5_K_L,    0.30, false },
+    { quant::Format::Q_5_K_M,    0.30, false },
+    { quant::Format::Q_5_K_H,    0.30, false },
+    { quant::Format::Q_G_5,      0.30, false },
+    { quant::Format::Q_G_5_K_L,  0.30, false },
+    // Q_F8 (D-39): native FP8; raw FP8 per weight. E4M3 3-bit mantissa is
+    // tighter than E5M2 2-bit mantissa; both well under Q_8.
+    { quant::Format::Q_F8_E4M3,  0.03, false },
+    { quant::Format::Q_F8_E5M2,  0.10, false },    // QUAD_MIX plain — dominant tier governs; GRP caps are conservative here
+    { quant::Format::Q_MX_3_K_M,          4.00, false },
+    { quant::Format::Q_MX_4_K_M,          4.00, false },
+    { quant::Format::Q_MX_6_K_M,          2.00, false },
+    { quant::Format::Q_MX_8_K_M,          2.00, false },
+    { quant::Format::Q_MX_12_K_M,         2.00, false },
+    { quant::Format::Q_MX_16_K_M,         2.00, false },
+    { quant::Format::Q_MX_24_K_M,         2.00, false },
+    // K-shift MX full grid (D-38; T-KS3): honest uniform-K-tier wire; T-KS4 mixed pending; no dominance.
+    { quant::Format::Q_MX_3_0, 4.00, false },
+    { quant::Format::Q_MX_3_K_L, 4.00, false },
+    { quant::Format::Q_MX_3_K_H, 4.00, false },
+    { quant::Format::Q_MX_4_0, 2.00, false },
+    { quant::Format::Q_MX_4_K_L, 2.00, false },
+    { quant::Format::Q_MX_4_K_H, 2.00, false },
+    { quant::Format::Q_MX_6_0, 2.00, false },
+    { quant::Format::Q_MX_6_K_L, 2.00, false },
+    { quant::Format::Q_MX_6_K_H, 2.00, false },
+    { quant::Format::Q_MX_8_0, 2.00, false },
+    { quant::Format::Q_MX_8_K_L, 2.00, false },
+    { quant::Format::Q_MX_8_K_H, 2.00, false },
+    { quant::Format::Q_MX_12_0, 2.00, false },
+    { quant::Format::Q_MX_12_K_L, 2.00, false },
+    { quant::Format::Q_MX_12_K_H, 2.00, false },
+    { quant::Format::Q_MX_16_0, 2.00, false },
+    { quant::Format::Q_MX_16_K_L, 2.00, false },
+    { quant::Format::Q_MX_16_K_H, 2.00, false },
+    { quant::Format::Q_MX_24_0, 2.00, false },
+    { quant::Format::Q_MX_24_K_L, 2.00, false },
+    { quant::Format::Q_MX_24_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_3_0, 4.00, false },
+    { quant::Format::Q_G_MX_3_K_L, 4.00, false },
+    { quant::Format::Q_G_MX_3_K_H, 4.00, false },
+    { quant::Format::Q_G_MX_4_0, 2.00, false },
+    { quant::Format::Q_G_MX_4_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_4_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_6_0, 2.00, false },
+    { quant::Format::Q_G_MX_6_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_6_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_8_0, 2.00, false },
+    { quant::Format::Q_G_MX_8_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_8_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_12_0, 2.00, false },
+    { quant::Format::Q_G_MX_12_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_12_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_16_0, 2.00, false },
+    { quant::Format::Q_G_MX_16_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_16_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_24_0, 2.00, false },
+    { quant::Format::Q_G_MX_24_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_24_K_H, 2.00, false },
+    // Q_MX_1_K_H (D-40, 1.75; T-KS3): honest 1.75 wire.
+    { quant::Format::Q_MX_1_K_H, 4.00, false },
     // QUAD_MIX GRP — dominant tier governs the cap
-    { quant::Format::Q_G_MX_3_5,      4.00, false },  // 92% sign tier
-    { quant::Format::Q_G_MX_4_5,      4.00, false },  // 58.5% sign tier
-    { quant::Format::Q_G_MX_6_5,      2.00, false },  // KNOWN: outlier tensors NMSE ~2.0-2.5, mix allocation Phase-3 scope (see test_quant_mix)
-    { quant::Format::Q_G_MX_8_5,      2.00, false },
-    { quant::Format::Q_G_MX_12_5,     2.00, false },
-    { quant::Format::Q_G_MX_16_5,     2.00, false },
-    { quant::Format::Q_G_MX_24_5,     2.00, false },
+    { quant::Format::Q_G_MX_3_K_M,      4.00, false },  // 92% sign tier
+    { quant::Format::Q_G_MX_4_K_M,      4.00, false },  // 58.5% sign tier
+    { quant::Format::Q_G_MX_6_K_M,      2.00, false },  // KNOWN: outlier tensors NMSE ~2.0-2.5, mix allocation Phase-3 scope (see test_quant_mix)
+    { quant::Format::Q_G_MX_8_K_M,      2.00, false },
+    { quant::Format::Q_G_MX_12_K_M,     2.00, false },
+    { quant::Format::Q_G_MX_16_K_M,     2.00, false },
+    { quant::Format::Q_G_MX_24_K_M,     2.00, false },
 };
 
 const CapRow& cap_for(quant::Format f) {
@@ -333,7 +368,7 @@ constexpr int kMainTensors = 10000;   // 4 distributions x 2500 blocks
 #else
 constexpr int kMainTensors = 1000;    // Debug: 4 distributions x 250 blocks
 #endif
-constexpr int kFormats = 69;          // Operation Clean ladder: live formats
+constexpr int kFormats = quant::FORMAT_COUNT;  // live formats (69 pre-T-KS1; 138 K-shift)
 
 struct PerFormatStats {
     double worst_nmse = 0.0;
@@ -351,7 +386,7 @@ int main() {
 
     const std::vector<quant::Format> formats = supported_formats();
     FUZZ_REQUIRE((int)formats.size() == kFormats,
-"expected 69 live formats, got " + std::to_string(formats.size()));
+"expected kFormats live formats, got " + std::to_string(formats.size()));
 std::printf("%d live formats in a %d-slot id space (36 retired)\n",
                 kFormats, quant::FORMAT_ID_SLOTS);
 
@@ -470,7 +505,7 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
     // dequant_grp8_compound staged group scales in a fixed float sc_f[256];
     // any tensor with ng = n/32 > 256 (first OOB write at n = 8224, n%32==0)
     // overflowed the stack. Only the grp8-compound formats reach that path
-    // (Q_G_8 encode+decode; Q_G_8_K_M/K_H and the retired Q_8_5/Q_G_8_5 on
+    // (Q_G_8 encode+decode; Q_G_8_K_L/K_H and the retired Q_8_5/Q_G_8_5 on
     // decode), so the regression is exercised through Q_G_8.
     {
         const int sizes[] = {8224, 32768};   // ng = 257, 1024

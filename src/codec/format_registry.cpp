@@ -82,13 +82,13 @@ static std::vector<MixDescriptor> build_four_mixes() {
     // format_bpw for Q_MX_*). Ratios are block-share priors kept for the
     // non-adaptive path (allocate_mix_blocks itself spends the hard budget by
     // benefit-per-byte, so ratios are documentation of the design point).
-    v.push_back({"Q_MX_3_5",          RegFormat::Q_MX_3_5,          4, RegFormat::Q_1,      0.70f, RegFormat::Q_3,      0.20f, RegFormat::Q_8,      0.08f, RegFormat::Q_32,     0.02f, 3.50f,  false});
-    v.push_back({"Q_MX_4_5",          RegFormat::Q_MX_4_5,          4, RegFormat::Q_2,      0.60f, RegFormat::Q_4,      0.25f, RegFormat::Q_12,     0.12f, RegFormat::Q_32,     0.03f, 4.50f,  false});
-    v.push_back({"Q_MX_6_5",          RegFormat::Q_MX_6_5,          4, RegFormat::Q_3,      0.50f, RegFormat::Q_6,      0.30f, RegFormat::Q_16,     0.15f, RegFormat::Q_32,     0.05f, 6.50f,  false});
-    v.push_back({"Q_MX_8_5",          RegFormat::Q_MX_8_5,          4, RegFormat::Q_4,      0.45f, RegFormat::Q_8,      0.35f, RegFormat::Q_16,     0.15f, RegFormat::Q_32,     0.05f, 8.50f,  false});
-    v.push_back({"Q_MX_12_5",         RegFormat::Q_MX_12_5,         4, RegFormat::Q_6,      0.40f, RegFormat::Q_12,     0.35f, RegFormat::Q_24,     0.20f, RegFormat::Q_32,     0.05f, 12.50f, false});
-    v.push_back({"Q_MX_16_5",         RegFormat::Q_MX_16_5,         4, RegFormat::Q_8,      0.35f, RegFormat::Q_16,     0.40f, RegFormat::Q_24,     0.20f, RegFormat::Q_32,     0.05f, 16.50f, false});
-    v.push_back({"Q_MX_24_5",         RegFormat::Q_MX_24_5,         4, RegFormat::Q_12,     0.25f, RegFormat::Q_16,     0.30f, RegFormat::Q_24,     0.35f, RegFormat::Q_32,     0.10f, 24.50f, false});
+    v.push_back({"Q_MX_3_K_M",          RegFormat::Q_MX_3_K_M,          4, RegFormat::Q_1,      0.70f, RegFormat::Q_3,      0.20f, RegFormat::Q_8,      0.08f, RegFormat::Q_32,     0.02f, 3.50f,  false});
+    v.push_back({"Q_MX_4_K_M",          RegFormat::Q_MX_4_K_M,          4, RegFormat::Q_2,      0.60f, RegFormat::Q_4,      0.25f, RegFormat::Q_12,     0.12f, RegFormat::Q_32,     0.03f, 4.50f,  false});
+    v.push_back({"Q_MX_6_K_M",          RegFormat::Q_MX_6_K_M,          4, RegFormat::Q_3,      0.50f, RegFormat::Q_6,      0.30f, RegFormat::Q_16,     0.15f, RegFormat::Q_32,     0.05f, 6.50f,  false});
+    v.push_back({"Q_MX_8_K_M",          RegFormat::Q_MX_8_K_M,          4, RegFormat::Q_4,      0.45f, RegFormat::Q_8,      0.35f, RegFormat::Q_16,     0.15f, RegFormat::Q_32,     0.05f, 8.50f,  false});
+    v.push_back({"Q_MX_12_K_M",         RegFormat::Q_MX_12_K_M,         4, RegFormat::Q_6,      0.40f, RegFormat::Q_12,     0.35f, RegFormat::Q_24,     0.20f, RegFormat::Q_32,     0.05f, 12.50f, false});
+    v.push_back({"Q_MX_16_K_M",         RegFormat::Q_MX_16_K_M,         4, RegFormat::Q_8,      0.35f, RegFormat::Q_16,     0.40f, RegFormat::Q_24,     0.20f, RegFormat::Q_32,     0.05f, 16.50f, false});
+    v.push_back({"Q_MX_24_K_M",         RegFormat::Q_MX_24_K_M,         4, RegFormat::Q_12,     0.25f, RegFormat::Q_16,     0.30f, RegFormat::Q_24,     0.35f, RegFormat::Q_32,     0.10f, 24.50f, false});
     // QG_MX_* — GROUPED ladder (adaptive, adaptive=true). Tiers are the
     // grouped QG* counterparts of the plain ladder above (QG1/QG3/QG8/Q32 for
     // the 3.5 anchor, etc.); each maps via the existing regformat_to_format()
@@ -97,17 +97,17 @@ static std::vector<MixDescriptor> build_four_mixes() {
     // effective_bpw is the WIRE BPW from types.h format_bpw, never the
     // nominal label — the allocator's hard byte budget
     // ceil(effective_bpw * n / 8) is therefore the true on-disk cap.
-    // (Q_G_MX_3_5 rewired 3.78125 -> 3.50 with the ladder, D-22/D-13; the
+    // (Q_G_MX_3_K_M rewired 3.78125 -> 3.50 with the ladder, D-22/D-13; the
     // stale 3.78125 figure in this comment was a doc-drift bug.)
     // Tier ratios mirror the plain control shares (70/20/8/2 for the 3.5
     // anchor, etc.) as the design-point prior.
-    v.push_back({"Q_G_MX_3_5",      RegFormat::Q_G_MX_3_5,      4, RegFormat::Q_G_1,      0.70f, RegFormat::Q_G_3,      0.20f, RegFormat::Q_G_8,      0.08f, RegFormat::Q_32,     0.02f, 3.50f,  true});
-    v.push_back({"Q_G_MX_4_5",      RegFormat::Q_G_MX_4_5,      4, RegFormat::Q_G_2,      0.60f, RegFormat::Q_G_4,      0.25f, RegFormat::Q_G_12,     0.12f, RegFormat::Q_32,     0.03f, 4.50f,  true});
-    v.push_back({"Q_G_MX_6_5",      RegFormat::Q_G_MX_6_5,      4, RegFormat::Q_G_3,      0.50f, RegFormat::Q_G_6,      0.30f, RegFormat::Q_G_16,     0.15f, RegFormat::Q_32,     0.05f, 6.50f,  true});
-    v.push_back({"Q_G_MX_8_5",      RegFormat::Q_G_MX_8_5,      4, RegFormat::Q_G_4,      0.45f, RegFormat::Q_G_8,      0.35f, RegFormat::Q_G_16,     0.15f, RegFormat::Q_32,     0.05f, 8.50f,  true});
-    v.push_back({"Q_G_MX_12_5",     RegFormat::Q_G_MX_12_5,     4, RegFormat::Q_G_6,      0.40f, RegFormat::Q_G_12,     0.35f, RegFormat::Q_G_24,     0.20f, RegFormat::Q_32,     0.05f, 12.50f, true});
-    v.push_back({"Q_G_MX_16_5",     RegFormat::Q_G_MX_16_5,     4, RegFormat::Q_G_8,      0.35f, RegFormat::Q_G_16,     0.40f, RegFormat::Q_G_24,     0.20f, RegFormat::Q_32,     0.05f, 16.50f, true});
-    v.push_back({"Q_G_MX_24_5",     RegFormat::Q_G_MX_24_5,     4, RegFormat::Q_G_12,     0.25f, RegFormat::Q_G_16,     0.30f, RegFormat::Q_G_24,     0.35f, RegFormat::Q_32,     0.10f, 24.50f, true});
+    v.push_back({"Q_G_MX_3_K_M",      RegFormat::Q_G_MX_3_K_M,      4, RegFormat::Q_G_1,      0.70f, RegFormat::Q_G_3,      0.20f, RegFormat::Q_G_8,      0.08f, RegFormat::Q_32,     0.02f, 3.50f,  true});
+    v.push_back({"Q_G_MX_4_K_M",      RegFormat::Q_G_MX_4_K_M,      4, RegFormat::Q_G_2,      0.60f, RegFormat::Q_G_4,      0.25f, RegFormat::Q_G_12,     0.12f, RegFormat::Q_32,     0.03f, 4.50f,  true});
+    v.push_back({"Q_G_MX_6_K_M",      RegFormat::Q_G_MX_6_K_M,      4, RegFormat::Q_G_3,      0.50f, RegFormat::Q_G_6,      0.30f, RegFormat::Q_G_16,     0.15f, RegFormat::Q_32,     0.05f, 6.50f,  true});
+    v.push_back({"Q_G_MX_8_K_M",      RegFormat::Q_G_MX_8_K_M,      4, RegFormat::Q_G_4,      0.45f, RegFormat::Q_G_8,      0.35f, RegFormat::Q_G_16,     0.15f, RegFormat::Q_32,     0.05f, 8.50f,  true});
+    v.push_back({"Q_G_MX_12_K_M",     RegFormat::Q_G_MX_12_K_M,     4, RegFormat::Q_G_6,      0.40f, RegFormat::Q_G_12,     0.35f, RegFormat::Q_G_24,     0.20f, RegFormat::Q_32,     0.05f, 12.50f, true});
+    v.push_back({"Q_G_MX_16_K_M",     RegFormat::Q_G_MX_16_K_M,     4, RegFormat::Q_G_8,      0.35f, RegFormat::Q_G_16,     0.40f, RegFormat::Q_G_24,     0.20f, RegFormat::Q_32,     0.05f, 16.50f, true});
+    v.push_back({"Q_G_MX_24_K_M",     RegFormat::Q_G_MX_24_K_M,     4, RegFormat::Q_G_12,     0.25f, RegFormat::Q_G_16,     0.30f, RegFormat::Q_G_24,     0.35f, RegFormat::Q_32,     0.10f, 24.50f, true});
     // D-13: EVERY row in this table is one of the 14 MX mixes, so the whole
     // table is quarantined. Marked here (not per row) so a new mix cannot be
     // added without inheriting the quarantine.
@@ -478,10 +478,13 @@ std::string FormatRegistry::get_format_table() {
 
 FormatDescriptor FormatRegistry::parse_format_name(const std::string& name) {
     const auto& singles = get_all_singles();
-    // Fusion canonical + backward compat: accept new canonical (Q_1, Q_G_4,
-    // Q_G_MX_3_5...), legacy underscore (Q1, QG4, QG_MX_3_5...) and legacy
-    // dotted (Q1.5, Q_MX_3.5, QG_MX_3.5...). Normalization removes '_' and '.'
-    // and uppercases, collapsing all three spellings to one key.
+    // Single-format parser: looks up registered SINGLES (get_all_singles())
+    // only. Accepts case variations and '_'/'.' punctuation variations of a
+    // registered single's canonical name (e.g. Q_1, Q_G_4, q.g.4...). Mix /
+    // MX names are NOT singles: use get_all_mixes() / select_best_mix() for
+    // Q_MX_* / Q_G_MX_*. Retired/legacy spellings are remapped at the wire
+    // layer (format_compat.h), not here. Normalization removes '_' and '.'
+    // and uppercases, collapsing the spellings to one key.
     auto norm = [](const std::string& s) {
         std::string o;
         o.reserve(s.size());
@@ -564,7 +567,7 @@ FormatRegistry::MixBlockPlan FormatRegistry::allocate_mix_blocks(
     // HARD byte budget: the claimed effective BPW is a cap that is never
     // exceeded; bytes are spent only where they buy measurable quality.
     // effective_bpw carries the WIRE BPW (types.h format_bpw of the compound
-    // mix id — e.g. QG_MX_3.5 = 3.78125), never the nominal label, so this
+    // mix id — e.g. Q_G_MX_3_K_M = 3.50), never the nominal label, so this
     // budget is the true on-disk cap for both plain and grouped ladders.
     const int64_t budget =
         (int64_t)std::ceil((double)mix.effective_bpw * (double)n / 8.0);

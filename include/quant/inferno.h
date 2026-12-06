@@ -56,22 +56,22 @@ inline constexpr int INFERNO_NUM_FORMATS =
     static_cast<int>(sizeof(inferno_formats) / sizeof(inferno_formats[0]));
 
 // Mix effective BPW from format_registry.cpp (Q_MX_*/QG_MX_* wire BPW).
-// Names are canonical v3 display names (Q_MX_3.5 etc).
+// Names are canonical display names (Q_MX_3_K_M etc).
 inline const InfernoFormat inferno_mix_formats[] = {
-    {"Q_MX_3_5",   3.5,     32.0 / 3.5},
-    {"Q_MX_4_5",   4.5,     32.0 / 4.5},
-    {"Q_MX_6_5",   6.5,     32.0 / 6.5},
-    {"Q_MX_8_5",   8.5,     32.0 / 8.5},
-    {"Q_MX_12_5",  12.5,    32.0 / 12.5},
-    {"Q_MX_16_5",  16.5,    32.0 / 16.5},
-    {"Q_MX_24_5",  24.5,    32.0 / 24.5},
-    {"Q_G_MX_3_5",  3.5,      32.0 / 3.5},
-    {"Q_G_MX_4_5",  4.5,     32.0 / 4.5},
-    {"Q_G_MX_6_5",  6.5,     32.0 / 6.5},
-    {"Q_G_MX_8_5",  8.5,     32.0 / 8.5},
-    {"Q_G_MX_12_5", 12.5,    32.0 / 12.5},
-    {"Q_G_MX_16_5", 16.5,    32.0 / 16.5},
-    {"Q_G_MX_24_5", 24.5,    32.0 / 24.5},
+    {"Q_MX_3_K_M",   3.5,     32.0 / 3.5},
+    {"Q_MX_4_K_M",   4.5,     32.0 / 4.5},
+    {"Q_MX_6_K_M",   6.5,     32.0 / 6.5},
+    {"Q_MX_8_K_M",   8.5,     32.0 / 8.5},
+    {"Q_MX_12_K_M",  12.5,    32.0 / 12.5},
+    {"Q_MX_16_K_M",  16.5,    32.0 / 16.5},
+    {"Q_MX_24_K_M",  24.5,    32.0 / 24.5},
+    {"Q_G_MX_3_K_M",  3.5,      32.0 / 3.5},
+    {"Q_G_MX_4_K_M",  4.5,     32.0 / 4.5},
+    {"Q_G_MX_6_K_M",  6.5,     32.0 / 6.5},
+    {"Q_G_MX_8_K_M",  8.5,     32.0 / 8.5},
+    {"Q_G_MX_12_K_M", 12.5,    32.0 / 12.5},
+    {"Q_G_MX_16_K_M", 16.5,    32.0 / 16.5},
+    {"Q_G_MX_24_K_M", 24.5,    32.0 / 24.5},
 };
 inline constexpr int INFERNO_NUM_MIXES =
     static_cast<int>(sizeof(inferno_mix_formats) / sizeof(inferno_mix_formats[0]));

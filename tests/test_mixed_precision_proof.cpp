@@ -32,11 +32,11 @@ int main() {
     // first), so request the GRP descriptor directly from the mix table.
     const quant::MixDescriptor* mix24_5 = nullptr;
     for (const auto& m : quant::FormatRegistry::get_all_four_mixes()) {
-        if (m.id == quant::RegFormat::Q_G_MX_24_5) { mix24_5 = &m; break; }
+        if (m.id == quant::RegFormat::Q_G_MX_24_K_M) { mix24_5 = &m; break; }
     }
     assert(mix24_5 != nullptr);
     // QG_MX_* is the GROUPED ladder: tiers are grouped variants (registry
-    // format_registry.cpp). Plain ladder Q_MX_24_5 uses Q12/Q16/Q24/Q32.
+    // format_registry.cpp). Plain ladder Q_MX_24_K_M uses Q12/Q16/Q24/Q32.
     assert(mix24_5->tier1_fmt == quant::RegFormat::Q_G_12);
     assert(mix24_5->tier2_fmt == quant::RegFormat::Q_G_16);
     assert(mix24_5->tier3_fmt == quant::RegFormat::Q_G_24);

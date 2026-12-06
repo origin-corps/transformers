@@ -29,8 +29,8 @@ int main() {
 
     // 1. Format Registry Verification
     std::cout << "[Subsystem 1] Q-Series Format System Verification...\n";
-    SYS_CHECK(quant::FORMAT_COUNT == 69, "FORMAT_COUNT == 69");
-    SYS_CHECK(quant::FORMAT_ID_SLOTS == 105, "FORMAT_ID_SLOTS == 105");
+    SYS_CHECK(quant::FORMAT_COUNT == 138, "FORMAT_COUNT == 138");  // T-KS1 K-shift (was 69)
+    SYS_CHECK(quant::FORMAT_ID_SLOTS == 180, "FORMAT_ID_SLOTS == 180");
     int live_formats = 0;
     for (int i = 0; i < quant::FORMAT_ID_SLOTS; i++) {
         auto fmt = static_cast<quant::Format>(i);

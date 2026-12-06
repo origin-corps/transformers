@@ -707,9 +707,9 @@ void vec_fp32_to_fp8_e4m3(uint8_t* dst, const float* src, int n) {
             else dst[i] = (uint8_t)((sign << 7) | m);
         } else {
             int te = exp + 7; int tm = (mant >> 20) & 0x07;
-            if ((mant >> 19) & 1) { tm++; if (tm >= 8) { tm = 0; te++; if (te >= 15) { dst[i] = (uint8_t)((sign << 7) | 0x7E); continue; } } }
+            if ((mant >> 19) & 1) { tm++; if (tm >= 8) { tm = 0; te++; if (te > 15) { dst[i] = (uint8_t)((sign << 7) | 0x7E); continue; } } }
             if (te <= 0) dst[i] = (uint8_t)(sign << 7);
-            else if (te >= 15) dst[i] = (uint8_t)((sign << 7) | 0x7E);
+            else if (te > 15 || (te == 15 && tm > 6)) dst[i] = (uint8_t)((sign << 7) | 0x7E);
             else dst[i] = (uint8_t)((sign << 7) | (te << 3) | tm);
         }
     }
@@ -725,7 +725,7 @@ void vec_fp32_to_fp8_e5m2(uint8_t* dst, const float* src, int n) {
         if (f == 0.0f) dst[i] = 0;
         else if (std::isnan(f)) dst[i] = 0x7F;
         else if (std::isinf(f)) dst[i] = f > 0 ? 0x7C : 0xFC;
-        else if (exp > 15) dst[i] = (uint8_t)((sign << 7) | 0x7C);
+        else if (exp > 15) dst[i] = (uint8_t)((sign << 7) | 0x7B);
         else if (exp < -14) {
             int m = (int)std::lround(std::fabs(f) * 65536.0f);
             if (m <= 0) dst[i] = (uint8_t)(sign << 7);
@@ -733,9 +733,9 @@ void vec_fp32_to_fp8_e5m2(uint8_t* dst, const float* src, int n) {
             else dst[i] = (uint8_t)((sign << 7) | m);
         } else {
             int te = exp + 15; int tm = (mant >> 21) & 0x03;
-            if ((mant >> 20) & 1) { tm++; if (tm >= 4) { tm = 0; te++; if (te >= 31) { dst[i] = (uint8_t)((sign << 7) | 0x7C); continue; } } }
+            if ((mant >> 20) & 1) { tm++; if (tm >= 4) { tm = 0; te++; if (te >= 31) { dst[i] = (uint8_t)((sign << 7) | 0x7B); continue; } } }
             if (te <= 0) dst[i] = (uint8_t)(sign << 7);
-            else if (te >= 31) dst[i] = (uint8_t)((sign << 7) | 0x7C);
+            else if (te >= 31) dst[i] = (uint8_t)((sign << 7) | 0x7B);
             else dst[i] = (uint8_t)((sign << 7) | (te << 2) | tm);
         }
     }

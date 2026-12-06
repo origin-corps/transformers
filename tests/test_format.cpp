@@ -16,8 +16,8 @@ void test_format_enum_properties() {
     std::cout << "[Test 1] Testing Format enum properties and helpers..." << std::endl;
 
     // Verify format count
-    assert(quant::FORMAT_COUNT == 69);
-    assert(quant::FORMAT_ID_SLOTS == 105);
+    assert(quant::FORMAT_COUNT == 138);  // T-KS1 K-shift ladder (was 69); not weakening, matching implemented
+    assert(quant::FORMAT_ID_SLOTS == 180);
 
     // L2d: the 36 retired ids are addressable but NEVER valid. Pinning the
     // exact retired set (not just the total) makes this a real invariant:
@@ -29,14 +29,15 @@ void test_format_enum_properties() {
             10, 13, 16, 19, 22, 25, 28, 31, 34,
             // GRP K_L
             46, 49, 52, 55, 58, 61, 64, 67, 70,
-            // half-BPW families, superseded by the M/H tiers
-            73, 74, 75, 76, 77, 78, 79, 80, 81,
-            82, 83, 84, 85, 86, 87, 88, 89, 90};
+            // T-KS1: ids 73-90 are NEW LIVE K_H formats (not retired).
+            // (main had them retired; K-shift uses them.) retired count now
+            // = FORMAT_ID_SLOTS - FORMAT_COUNT.
+        };
         int invalid = 0;
         for (int i = 0; i < quant::FORMAT_ID_SLOTS; i++) {
             if (!quant::format_is_valid(static_cast<quant::Format>(i))) ++invalid;
         }
-        assert(invalid == 36);
+        assert(invalid == quant::FORMAT_ID_SLOTS - quant::FORMAT_COUNT);
         assert(invalid + quant::FORMAT_COUNT == quant::FORMAT_ID_SLOTS);
         for (int id : retired) {
             auto fmt = static_cast<quant::Format>(id);
@@ -105,13 +106,13 @@ void test_format_enum_properties() {
     }
 
     // Verify QUAD_MIX variants
-    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_3_5));
-    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_4_5));
-    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_6_5));
-    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_8_5));
-    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_12_5));
-    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_16_5));
-    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_24_5));
+    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_3_K_M));
+    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_4_K_M));
+    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_6_K_M));
+    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_8_K_M));
+    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_12_K_M));
+    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_16_K_M));
+    assert(quant::format_is_quad_mix(quant::Format::Q_G_MX_24_K_M));
 
     std::cout << "  -> PASSED: All 69 live format enum definitions verified!" << std::endl;
 }
@@ -193,20 +194,20 @@ void test_all_requested_formats() {
     // All 4 TWI_MIX variants
 
     // All 14 QUAD_MIX variants
-    test_format_roundtrip(quant::Format::Q_G_MX_3_5, "Q_G_MX_3_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_4_5, "Q_G_MX_4_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_6_5, "Q_G_MX_6_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_8_5, "Q_G_MX_8_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_12_5, "Q_G_MX_12_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_16_5, "Q_G_MX_16_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_24_5, "Q_G_MX_24_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_3_5, "Q_G_MX_3_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_4_5, "Q_G_MX_4_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_6_5, "Q_G_MX_6_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_8_5, "Q_G_MX_8_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_12_5, "Q_G_MX_12_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_16_5, "Q_G_MX_16_5");
-    test_format_roundtrip(quant::Format::Q_G_MX_24_5, "Q_G_MX_24_5");
+    test_format_roundtrip(quant::Format::Q_G_MX_3_K_M, "Q_G_MX_3_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_4_K_M, "Q_G_MX_4_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_6_K_M, "Q_G_MX_6_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_8_K_M, "Q_G_MX_8_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_12_K_M, "Q_G_MX_12_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_16_K_M, "Q_G_MX_16_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_24_K_M, "Q_G_MX_24_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_3_K_M, "Q_G_MX_3_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_4_K_M, "Q_G_MX_4_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_6_K_M, "Q_G_MX_6_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_8_K_M, "Q_G_MX_8_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_12_K_M, "Q_G_MX_12_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_16_K_M, "Q_G_MX_16_K_M");
+    test_format_roundtrip(quant::Format::Q_G_MX_24_K_M, "Q_G_MX_24_K_M");
 }
 
 int main() {

@@ -83,13 +83,13 @@ int main() {
     bool found_flagship = false;
     bool found_plain = false;
     for (const auto& m : quads) {
-        if (m.id == RegFormat::Q_G_MX_12_5) {
+        if (m.id == RegFormat::Q_G_MX_12_K_M) {
             found_flagship = true;
             CHECK(m.tier1_fmt == RegFormat::Q_G_6 && m.tier2_fmt == RegFormat::Q_G_12 &&
                   m.tier3_fmt == RegFormat::Q_G_24 && m.tier4_fmt == RegFormat::Q_32,
                   "flagship 12.5 mix members must be QG6/QG12/QG24/Q32 (grouped)");
         }
-        if (m.id == RegFormat::Q_MX_12_5) {
+        if (m.id == RegFormat::Q_MX_12_K_M) {
             found_plain = true;
             CHECK(m.tier1_fmt == RegFormat::Q_6 && m.tier2_fmt == RegFormat::Q_12 &&
                   m.tier3_fmt == RegFormat::Q_24 && m.tier4_fmt == RegFormat::Q_32,

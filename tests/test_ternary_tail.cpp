@@ -1,9 +1,9 @@
-// test_ternary_tail.cpp — L2c: the Q_1_K_H pure-ternary tail contract (D-02).
+// test_ternary_tail.cpp — L2c: the Q_1_K_M pure-ternary tail contract (D-02).
 //
-// Q_1_K_H is the only home of ternary in the codec: EXACT 1.50 BPW, no
+// Q_1_K_M is the only home of ternary in the codec: EXACT 1.50 BPW, no
 // inflation, at every block size n — not just the n=256 bench block.
 //
-// Wire (see block_codec.cpp, "Q_1_K_H — pure ternary codec at EXACT 1.50 BPW"):
+// Wire (see block_codec.cpp, "Q_1_K_M — pure ternary codec at EXACT 1.50 BPW"):
 //
 //   [ FP16 scale (16 bits) ][ base-3 trit stream ][ zero padding ]
 //
@@ -124,11 +124,11 @@ void require_finite(const std::vector<float>& v, const std::string& tag) {
 
 int main() {
     std::printf("=========================================\n");
-    std::printf("  TERNARY TAIL (L2c) - Q_1_K_H at 1.50 BPW\n");
+    std::printf("  TERNARY TAIL (L2c) - Q_1_K_M at 1.50 BPW\n");
     std::printf("=========================================\n");
 
-    require(quant::format_bpw(quant::Format::Q_1_K_H) == 1.5f,
-            "Q_1_K_H BPW claim is not exactly 1.5");
+    require(quant::format_bpw(quant::Format::Q_1_K_M) == 1.5f,
+            "Q_1_K_M BPW claim is not exactly 1.5");
 
     // ---- 1. byte exactness for every tail size n = 1..512 -------------------
     {
@@ -137,14 +137,14 @@ int main() {
         for (int n = 1; n <= 512; ++n) {
             std::vector<float> w((size_t)n);
             for (auto& v : w) v = u(rng);
-            const Wire r = roundtrip(quant::Format::Q_1_K_H, w.data(), n);
+            const Wire r = roundtrip(quant::Format::Q_1_K_M, w.data(), n);
             const size_t want = ternary_bytes(n);
             if (r.idx.size() != want) {
                 die("n=" + std::to_string(n) + ": stored " +
                     std::to_string(r.idx.size()) + " bytes, claimed 1.5 BPW needs " +
                     std::to_string(want));
             }
-            require(r.cb.empty(), "Q_1_K_H must not use a codebook (n=" +
+            require(r.cb.empty(), "Q_1_K_M must not use a codebook (n=" +
                                   std::to_string(n) + ")");
             require_finite(r.out, "n=" + std::to_string(n));
         }
@@ -163,7 +163,7 @@ int main() {
             require(quant::quantize_block_all(quant::Format::Q_1, w.data(), n,
                                               q1_idx, q1_cb),
                     "Q_1 quantize failed");
-            const Wire r = roundtrip(quant::Format::Q_1_K_H, w.data(), n);
+            const Wire r = roundtrip(quant::Format::Q_1_K_M, w.data(), n);
 
             require(r.idx.size() == ternary_bytes(n),
                     "n=" + std::to_string(n) + ": fallback must still hit the 1.5 BPW wire");
@@ -203,7 +203,7 @@ int main() {
         // wrong sign; slots are the only zeros.
         std::vector<float> w((size_t)n);
         for (int i = 0; i < n; ++i) w[(size_t)i] = (i % 2 == 0) ? 1.0f : -1.0f;
-        const Wire r = roundtrip(quant::Format::Q_1_K_H, w.data(), n);
+        const Wire r = roundtrip(quant::Format::Q_1_K_M, w.data(), n);
         require(r.idx.size() == 48,
                 "n=256 must store exactly 48 bytes, got " + std::to_string(r.idx.size()));
         int slots = 0, nonzeros = 0;
@@ -238,7 +238,7 @@ int main() {
 
         // The FP16 scale is transmitted, not fixed: amplitude 0.5 must survive.
         for (int i = 0; i < n; ++i) w[(size_t)i] = (i % 2 == 0) ? 0.5f : -0.5f;
-        const Wire r2 = roundtrip(quant::Format::Q_1_K_H, w.data(), n);
+        const Wire r2 = roundtrip(quant::Format::Q_1_K_M, w.data(), n);
         for (int i = 0; i < n; ++i) {
             const float want = ref_is_slot(i, n, z) ? 0.0f : w[(size_t)i];
             if (r2.out[(size_t)i] != want) {
@@ -248,7 +248,7 @@ int main() {
         }
 
         // Deterministic wire: same input, same bytes (the tier tests depend on it).
-        const Wire r3 = roundtrip(quant::Format::Q_1_K_H, w.data(), n);
+        const Wire r3 = roundtrip(quant::Format::Q_1_K_M, w.data(), n);
         require(r3.idx == r2.idx, "encoder is not deterministic at n=256");
 
         std::printf("n=256: 48 B, 16 b scale + 368 b base-3 trits + 24 slots; "
@@ -262,7 +262,7 @@ int main() {
         std::vector<uint8_t> q1_idx, q1_cb;
         require(quant::quantize_block_all(quant::Format::Q_1, w.data(), n, q1_idx, q1_cb),
                 "Q_1 quantize failed");
-        const Wire r = roundtrip(quant::Format::Q_1_K_H, w.data(), n);
+        const Wire r = roundtrip(quant::Format::Q_1_K_M, w.data(), n);
         const size_t q1_take = std::min(q1_idx.size(), r.idx.size());
         require(std::memcmp(r.idx.data(), q1_idx.data(), q1_take) != 0 ||
                     r.out[0] != 1.0f,
@@ -293,7 +293,7 @@ int main() {
             // nonzero, so the decoded zero count must be exactly z.
             std::vector<float> w((size_t)n);
             for (int i = 0; i < n; ++i) w[(size_t)i] = 1.0f + 0.125f * (float)(i % 4);
-            const Wire r = roundtrip(quant::Format::Q_1_K_H, w.data(), n);
+            const Wire r = roundtrip(quant::Format::Q_1_K_M, w.data(), n);
             int zeros = 0, bad = 0;
             for (int i = 0; i < n; ++i) {
                 const bool slot = ref_is_slot(i, n, z);
@@ -320,18 +320,18 @@ int main() {
         for (int n : {12, 48, 100, 256}) {
             std::vector<float> w((size_t)n);
             for (auto& v : w) v = u(rng);
-            const Wire full = roundtrip(quant::Format::Q_1_K_H, w.data(), n);
+            const Wire full = roundtrip(quant::Format::Q_1_K_M, w.data(), n);
             const size_t have = full.idx.size();
             for (size_t cut = 0; cut < have; ++cut) {
                 std::vector<float> out((size_t)n, 123.0f);
-                quant::dequantize_block_all(quant::Format::Q_1_K_H, full.idx.data(), cut,
+                quant::dequantize_block_all(quant::Format::Q_1_K_M, full.idx.data(), cut,
                                             nullptr, 0, (uint32_t)n, out.data());
                 require_finite(out, "n=" + std::to_string(n) + " cut=" +
                                     std::to_string(cut));
             }
             // Zero bytes is the strongest truncation: all-zero output, not UB.
             std::vector<float> out((size_t)n, 123.0f);
-            quant::dequantize_block_all(quant::Format::Q_1_K_H, full.idx.data(), 0,
+            quant::dequantize_block_all(quant::Format::Q_1_K_M, full.idx.data(), 0,
                                         nullptr, 0, (uint32_t)n, out.data());
             for (int i = 0; i < n; ++i) {
                 require(out[(size_t)i] == 0.0f,
