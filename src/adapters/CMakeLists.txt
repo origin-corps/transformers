@@ -71,6 +71,9 @@ endif()
 # ── CLI tools ──────────────────────────────────────────────────────────────
 if(QUANT_ADAPTER_BUILD_TOOLS)
     function(add_adapter_tool name src)
+        if(TARGET ${name})
+            return()
+        endif()
         add_executable(${name} ${src} ${ARGN})
         target_include_directories(${name} PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/include"
