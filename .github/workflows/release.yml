@@ -502,10 +502,16 @@ jobs:
           mkdir -p "transformers-$TAG/rocm-runtime" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
           cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
-          cp /opt/rocm/lib/*.so* "transformers-$TAG/rocm-runtime/" 2>/dev/null || true
+          for lib in libamdhip64.so* libhiprtc.so* libhsa-runtime64.so*; do
+            cp /opt/rocm/lib/$lib "transformers-$TAG/rocm-runtime/" 2>/dev/null || true
+          done
+          strip --strip-unneeded "transformers-$TAG"/rocm-runtime/*.so* 2>/dev/null || true
+          ls -lh "transformers-$TAG/rocm-runtime/" | head -30
           ls "transformers-$TAG/rocm-runtime" | grep -q . || { echo "FAIL: no ROCm runtime libs staged"; exit 1; }
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-rocm-10.0-x64.tar.gz" -C . "transformers-$TAG"
+          asset_size=$(stat -c%s "dist/transformers-$TAG-bin-ubuntu-rocm-10.0-x64.tar.gz")
+          [ "$asset_size" -lt 2000000000 ] || { echo "FAIL: asset exceeds GitHub 2GB limit: $asset_size bytes"; exit 1; }
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
