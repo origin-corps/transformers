@@ -1,0 +1,159 @@
+# L8 triage — converters / examples / pocs / scripts / data field
+
+Pinned upstream: `4f96610ea3b7f35e27e16664dd5f3ece21cde843` (read-only).
+Fusion placement justification: the wire-format library and HF converter
+core live under `src/adapters/` beside the pre-existing bridge loaders
+(`gguf_bridge`, `safetensors_bridge`). `src/tokenizer/` holds BPE
+tokenization only, so a file-format concern does not belong there.
+Adapted files carry translation notices naming the pinned source; wire
+strings (magic, metadata keys, tensor names, architecture names) are kept
+byte-identical because the on-disk format requires them, while all
+identifiers are Fusion-native.
+
+## 1. Wire-format library + HF converter (delivered)
+
+| Deliverable | Path | Provenance |
+|---|---|---|
+| Wire reader/writer (v2/v3 read, v2/v3 stamp write, all metadata kinds, exact-length tensors for verified types) | `src/adapters/include/adapters/model_wire.h`, `src/adapters/src/model_wire.cpp` | Translated from pinned `gguf-py` reader/writer logic + pinned `ggml/include/gguf.h` layout |
+| HF converter core (llama, qwen2) | `src/adapters/include/adapters/hf_model_converter.h`, `src/adapters/src/hf_model_converter.cpp` | Translated from pinned `conversion/llama.py`, `conversion/qwen.py`, shared tensor mapping, `tokenizer.json` vocab export |
+| Converter CLI | `src/adapters/tools/hf_to_model_wire.cpp` (`hf_to_model_wire`) | Fusion-native front-end |
+| Hash/dump example (translated) | `examples/model_wire_dump/model_wire_dump.cpp` (`model_wire_dump`) | Translated from pinned `examples/gguf/gguf.cpp` |
+| Tests | `tests/test_model_wire.cpp`, `tests/test_hf_converter.cpp` | Synthetic fixtures written by the tests themselves (no downloaded weights) |
+
+Converter scope limits, stated honestly (tracked follow-ups, not silent gaps):
+
+- Architectures: **llama and qwen2 only**, whole-file. Every other
+  architecture in pinned `conversion/` is a follow-up slice per arch
+  (file list in section 4).
+- Input: single-file `model.safetensors` + `config.json` +
+  `tokenizer.json`, dtypes F32/F16/BF16. Sharded safetensors
+  (`model.safetensors.index.json`), sentencepiece `tokenizer.model`
+  binary, PyTorch `.bin`, LoRA (`convert_lora_to_gguf.py`), merged/
+  split output shards, and big-endian wire output are follow-ups; the
+  converter errors loudly instead of approximating them.
+- Unmapped tensors fail the conversion and are named in the report
+  unless the caller explicitly passes allow-unmapped.
+
+## 2. Examples inventory (pinned `examples/`, 29 directories + 2 files)
+
+### Translated and buildable here
+
+| Upstream | Fusion result | Status |
+|---|---|---|
+| `examples/gguf/` | `examples/model_wire_dump/` (target `model_wire_dump`) | TRANSLATED, builds and runs against `quant_model_wire` |
+
+### Buildable upstream, blocked on other fields (listed, not dropped)
+
+These are C++ programs against the upstream runtime API (`llama.h` /
+`ggml`). Fusion's equivalent runtime is built by sibling slices; until
+that API exists here they cannot be translated whole-file without
+inventing a fake runtime. Each is a tracked follow-up keyed to the
+runtime field, in expected order of dependency:
+
+- `examples/gguf-hash/` — needs only the wire reader, but also the
+  vendored hash ports (xxh64/sha256/sha1) from the vendor field
+  (`vendor/hash/**`, see the vendor register). Blocked on vendor-hash
+  whole-file ports, then a whole-file translation.
+- `examples/simple/`, `examples/simple-chat/`, `examples/batched/`,
+  `examples/embedding/`, `examples/eval-callback/`, `examples/idle/`,
+  `examples/lookahead/`, `examples/lookup/`, `examples/parallel/`,
+  `examples/passkey/`, `examples/retrieval/`,
+  `examples/speculative/`, `examples/speculative-simple/`,
+  `examples/debug/`, `examples/llama-eval/`, `examples/diffusion/`,
+  `examples/training/` — blocked on the Fusion inference runtime API.
+- `examples/model-conversion/` — model-conversion harness; blocked on
+  the converter field completing remaining architectures (section 4).
+
+### Platform / packaging harnesses (convert-or-harness: harness)
+
+| Upstream | Classification | Reason |
+|---|---|---|
+| `examples/batched.swift`, `examples/llama.swiftui/`, `examples/llama.android/` | HARNESS | Swift/Android platform shells; no C++ translation target in this slice |
+| `examples/sycl/` | HARNESS | SYCL backend shell; backend field owns it |
+| `examples/simple-cmake-pkg/`, `examples/test-cmake/` | HARNESS | CMake packaging tests for downstream consumers |
+| `examples/deprecation-warning/` | HARNESS | API-retirement probe against upstream headers |
+| `examples/gen-docs/` | HARNESS | Docs generator tied to upstream source layout |
+| `examples/convert-llama2c-to-ggml/` | CONVERT (follow-up) | Legacy checkpoint converter; belongs with the converter field after llama/qwen2, needs llama2c input fixtures |
+| `examples/convert_legacy_llama.py` | CONVERT (follow-up) | Legacy llama checkpoint converter, same queue |
+| `examples/CMakeLists.txt` | HARNESS | Upstream build wiring, replaced by Fusion `CMakeLists.txt` targets |
+
+## 3. pocs/ and scripts/
+
+### `pocs/` (pinned: `vdot/` only)
+
+| Upstream | Classification | Reason |
+|---|---|---|
+| `pocs/vdot/vdot.cpp`, `pocs/vdot/q8dot.cpp` | RUNTIME-BLOCKED follow-up | ggml dot-product kernel PoCs; translation keyed to the kernel field, not the converter field |
+
+### `scripts/` — Python (15 files)
+
+| File | Class | Reason |
+|---|---|---|
+| `gen-unicode-data.py` | CONVERT | Generates unicode tables consumed by tokenizer code; port when tokenizer field lands |
+| `get_chat_template.py` | CONVERT | Extracts chat templates from HF repos; belongs with tokenizer/template field |
+| `create_ops_docs.py` | CONVERT | Docs generation from op registry; kernel/docs field |
+| `sync_vendor.py` | HARNESS | Synchronizes vendored copies from upstream; process tool, provenance stays recorded in the vendor register |
+| `verify-checksum-models.py` | HARNESS | Verifies downloaded model checksums; external-data harness |
+| `compare-llama-bench.py`, `compare-logprobs.py`, `server-bench.py`, `tool_bench.py`, `moe-cache-tune.py` | HARNESS | Benchmark/comparison harnesses against a built runtime |
+| `server-test-function-call.py`, `server-test-model.py`, `server-test-parallel-tc.py`, `server-test-structured.py` | HARNESS | Server integration tests; server field owns equivalents |
+| `chat_tts_norm.py` | HARNESS | TTS text normalization niche script |
+
+### `scripts/` — shell/other (38 files)
+
+All classified **HARNESS**: CI/release plumbing (`release.sh`,
+`ci-status.sh`, `make-release-*.sh`, `git-bisect*.sh`, `pr2wt.sh`,
+`wc2wt.sh`), build helpers (`build-*.sh`, `get-flags.mk`,
+`ccache-clear.sh`, `install-oneapi.bat`), dataset fetchers
+(`get-hellaswag.sh`, `get-pg.sh`, `get-wikitext-2.sh`,
+`get-winogrande.sh`, `hf.sh`), and one-off utilities
+(`check-*.sh`, `compare-commits.sh`, `debug-test.sh`, `gen-authors.sh`,
+`get-pg.sh`, `serve-static.js`, `sync-ggml*.sh/.last`, `tool_bench.sh`,
+`ui-assets.cmake`, `connect-download.cmake`). Reasons: they operate on
+the upstream repo/CI environment, not on Fusion artifacts; translating
+them without their environment would produce dead scripts. Dataset
+fetchers additionally download external data, which needs its own
+provenance review before any Fusion harness adopts them.
+
+## 4. Converter follow-ups per architecture (pinned `conversion/`, 135 files)
+
+Delivered whole-file in this slice: the shared base logic exercised by
+`conversion/llama.py` and `conversion/qwen.py` (the Qwen2 class) —
+name mapping, dimension reversal, llama q/k permutation, vocab export.
+
+Every remaining pinned converter file is a tracked follow-up, one
+architecture (or one file group) per future slice, never partially
+merged. Exact enumeration (132 files under pinned conversion/,
+excluding the delivered llama.py, qwen.py and __init__.py):
+`afmoe.py`, `apertus.py`, `arctic.py`, `baichuan.py`, `bailingmoe.py`, `bailingmoe3.py`, `base.py`, `beam.py`, `bert.py`, `bitnet.py`, `bloom.py`, `chameleon.py`, `chatglm.py`, `chatterbox.py`, `clef.py`, `clover.py`, `codeshell.py`, `cogvlm.py`, `command_r.py`, `dbrx.py`, `deci.py`, `deepseek.py`, `deepseek41.py`, `domynedge.py`, `dots1.py`, `dots3.py`, `dotsocr.py`, `drama3.py`, `dream.py`, `ergo.py`, `ernie.py`, `exaone.py`, `falcon.py`, `falcon_h1.py`, `fish_s2.py`, `flint.py`, `gemma.py`, `glm.py`, `gpt2.py`, `gpt_oss.py`, `gptneox.py`, `granite.py`, `grok.py`, `grovemoe.py`, `h2o_lightning.py`, `higgs_audio.py`, `hrm_text.py`, `hunyuan.py`, `hy_v4.py`, `hy_v4_flash.py`, `inkling2.py`, `internlm.py`, `internvl.py`, `jais.py`, `jamba.py`, `januspro.py`, `k2_horizon.py`, `kimi_k3.py`, `kimi_linear.py`, `kimivl.py`, `kokoro.py`, `kolibri1.py`, `laguna.py`, `lev.py`, `lfm2.py`, `lfm3.py`, `lighton_ocr.py`, `limite.py`, `llada.py`, `llama4.py`, `llava.py`, `magevl.py`, `maincoder.py`, `mamba.py`, `maple.py`, `mellum.py`, `metis.py`, `mimo.py`, `minicpm.py`, `minimax.py`, `minimax_music3.py`, `mistral.py`, `mistral3.py`, `mistral4.py`, `moshi.py`, `mpt.py`, `muse_glimmer.py`, `muse_spark.py`, `nanbeige.py`, `nemotron.py`, `olmo.py`, `openelm.py`, `orion.py`, `pangu.py`, `phi.py`, `pixtral.py`, `plamo.py`, `plm.py`, `pockettts.py`, `pplx_decider.py`, `qwen3tts.py`, `qwen3vl.py`, `qwen4exp.py`, `qwenvl.py`, `raon1_mini.py`, `refact.py`, `ricursive.py`, `rwkv.py`, `sarashina2.py`, `sensenova_u1.py`, `smallthinker.py`, `smolvlm.py`, `soprano.py`, `spark2_5.py`, `stablelm.py`, `starcoder.py`, `step3.py`, `t5.py`, `talkie.py`, `tiny_voca.py`, `ultravox.py`, `vibevoice_asr.py`, `vllm_d3.py`, `vllm_decision2.py`, `voxcpm.py`, `wavtokenizer.py`, `xing.py`, `xverse.py`, `youtuvl.py`, `yue2.py`, `zaya1.py`, `zonos3.py`.
+Root-level follow-ups: convert_hf_to_gguf.py (CLI harness),
+convert_hf_to_gguf_update.py, convert_lora_to_gguf.py,
+convert_llama_ggml_to_gguf.py. No half-translated arch files are
+present in this slice.
+
+## 5. Data field — provenance rows (nothing copied blind)
+
+No binary or media data was copied into this slice. Rows below record
+provenance for future, deliberate adoption; copying requires a
+per-artifact provenance/license decision in the adopting slice.
+
+| Population (pinned path) | Count | Provenance | Fusion disposition |
+|---|---|---|---|
+| `models/ggml-vocab-*.gguf` | 19 | Pinned commit `4f96610...` vocab-only wire files | NOT COPIED — tokenizer test fixtures; adopt per-file with license check |
+| `models/*.inp` / `*.out` | 15 + 15 files | Pinned commit; tokenizer encode/decode expectations paired with the vocab files | NOT COPIED — same queue |
+| `media/matmul.png`, `media/matmul.svg` | 2 | Pinned commit; documentation images | NOT COPIED — docs only |
+| `grammars/*.gbnf` (+ README) | 9 | Pinned commit; grammar test data | NOT COPIED — grammar field owns adoption |
+| `vendor/**` | 28 files / 50 marker rows | Pinned commit; third-party vendored sources | NOT COPIED here — tracked in `docs/llama-vendor-register.jsonl`; adoption per-library with its LICENSE file |
+| `models/.editorconfig` | 1 | Pinned commit | NOT COPIED — no Fusion need |
+
+## 6. Ledger office (delivered)
+
+- `docs/llama-todo-ledger.jsonl` — 992 rows seeded by
+  `scripts/llama_todo_ledger.py` from the pinned tree, reconciled
+  against the census (`total=992`, TODO 898 / FIXME 86 / XXX 6 /
+  HACK 2). TODO rows are `UNTRIAGED`; the 94 non-TODO rows are
+  `CONTEXT_READ` with the marker line stored as evidence; exact-text
+  pattern-collapse candidates are marked, no semantic classes invented,
+  no row claims closure.
+- `docs/llama-todo-ledger-summary.md` — generated counts.
+- `docs/llama-vendor-register.jsonl` — separate 50-row register for
+  the vendor tree (excluded from the census population).
