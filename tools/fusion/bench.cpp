@@ -88,10 +88,12 @@ std::pair<double, double> measure_once(quant::DenseModel& model,
     };
     int next = argmax(logits.data<float>() + (npp - 1) * vocab);
     const double t_tg0 = fusion_tools::now_seconds();
+    // Perf pass: single-token buffers allocated once, outside the timed
+    // loop, so allocator behavior cannot leak into TG measurements.
+    quant::Tensor one({1, 1});
+    quant::Tensor pos({1, 1});
     for (int t = 1; t < tg; t++) {
         if (next == eos_id) break;
-        quant::Tensor one({1, 1});
-        quant::Tensor pos({1, 1});
         one.data<float>()[0] = (float)next;
         pos.data<float>()[0] = (float)(npp + t - 1);
         logits = model.forward(one, pos, &cache);
