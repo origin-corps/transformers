@@ -1,0 +1,300 @@
+#pragma once
+
+// arch_graph.h - Fusion graph-builder IR for architecture translation.
+//
+// Change notice: new Fusion-native IR written for the pinned upstream
+// architecture wave (upstream src/llama-graph.h and src/llama-model.h
+// interfaces, pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843). Changed:
+// upstream tensor/context types are replaced by FusionTensor /
+// FusionArchGraphContext which record a shape-checked node graph instead
+// of allocating executor tensors; op names follow Fusion naming; C++20.
+//
+// The graph context only *records* the builder program (nodes, shape
+// propagation, side-effect stores). Numeric evaluation belongs to the
+// kernel/executor slices; builders ported here are verified by mock-file
+// graph construction tests, not by logits.
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace quant {
+
+enum class ArchElemType : int32_t {
+    F32 = 0,
+    F16,
+    BF16,
+    I32,
+    Q8_0,
+    Q4_0,
+    Q4_K,
+    Q5_K,
+    Q6_K,
+    Q8_K,
+};
+
+int64_t arch_elem_size(ArchElemType type);
+// Bytes of one row of ne0 elements (block-quantized types round up).
+int64_t arch_row_size(ArchElemType type, int64_t ne0);
+
+enum class FusionOp : int32_t {
+    kNone = 0,
+    kInput,
+    kWeight,
+    kNewTensor,
+    kMulMat,
+    kMulMatId,
+    kAdd,
+    kSub,
+    kMul,
+    kNeg,
+    kSqr,
+    kSigmoid,
+    kSilu,
+    kTanh,
+    kRelu,
+    kExp,
+    kScale,
+    kRmsNorm,
+    kNorm,
+    kL2Norm,
+    kSumRows,
+    kClamp,
+    kGetRows,
+    kReshape,
+    kView,
+    kTranspose,
+    kPermute,
+    kCont,
+    kConcat,
+    kRepeat,
+    kPadExt,
+    kRope,
+    kSoftmax,
+    kAttn,
+    kAttnNoCache,
+    kSsmConv,
+    kSsmScan,
+    kGatedDeltaNet,
+    kGatedLinearAttn,
+    kRwkvWkv6,
+    kRwkvWkv7,
+    kSwigluSplit,
+    kRecurrentRead,
+    kStateStore,
+    kCpy,
+};
+
+const char* fusion_op_name(FusionOp op);
+
+// One tensor value in the recording graph. Weight/input tensors are
+// interned as nodes on first use (id >= 0 then); absent optional tensors
+// have present == false and id == -1.
+struct FusionTensor {
+    int32_t id = -1;
+    bool present = false;
+    ArchElemType type = ArchElemType::F32;
+    std::array<int64_t, 4> ne{1, 1, 1, 1};
+    std::array<int64_t, 4> nb{0, 0, 0, 0}; // byte strides, valid when id >= 0 or set by creator
+    std::string name;
+
+    int64_t ne_dim(int d) const { return ne.at(static_cast<size_t>(d)); }
+    int64_t nb_dim(int d) const { return nb.at(static_cast<size_t>(d)); }
+    int64_t n_elements() const { return ne[0] * ne[1] * ne[2] * ne[3]; }
+    int64_t element_size() const { return arch_elem_size(type); }
+    int64_t row_size() const { return arch_row_size(type, ne[0]); }
+
+    static FusionTensor absent() { return FusionTensor{}; }
+};
+
+struct FusionArchNode {
+    FusionOp op = FusionOp::kNone;
+    std::vector<int32_t> inputs;
+    FusionTensor output;
+    std::array<int64_t, 4> iparams{0, 0, 0, 0};
+    std::array<float, 2> fparams{0.0f, 0.0f};
+    std::string label;
+};
+
+struct FusionUbatch {
+    int64_t n_tokens = 1;
+    int64_t n_seq_tokens = 1;
+    int64_t n_seqs = 1;
+    bool equal_seqs() const { return n_tokens == n_seq_tokens * n_seqs; }
+};
+
+struct FusionArchCparams {
+    int64_t n_rs_seq = 0;
+    bool rs_replay = false;
+};
+
+enum class FusionNormType : int32_t { kRms = 0, kLayer, kGroup };
+enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone };
+enum class FusionGatingFunc : int32_t { kSoftmax = 0, kSigmoid, kNone };
+
+// Recurrent (state-space / linear-attention) state storage handed to the
+// recurrent graph inputs. Tensors are shape-only values; slot selection
+// (head) is recorded, not executed, matching the builder-level port.
+struct FusionRecurrentState {
+    int64_t head = 0;
+    int64_t size = 0;
+    std::vector<FusionTensor> r_layers;
+    std::vector<FusionTensor> s_layers;
+    std::vector<FusionTensor> spk_layers;
+    std::vector<FusionTensor> spv_layers;
+    std::vector<FusionTensor> spgb_layers;
+
+    int64_t get_head() const { return head; }
+    int64_t get_size() const { return size; }
+    const FusionTensor& get_r_l(int il) const { return r_layers.at(static_cast<size_t>(il)); }
+    const FusionTensor& get_s_l(int il) const { return s_layers.at(static_cast<size_t>(il)); }
+    const FusionTensor& get_spk_l(int il) const { return spk_layers.at(static_cast<size_t>(il)); }
+    const FusionTensor& get_spv_l(int il) const { return spv_layers.at(static_cast<size_t>(il)); }
+    const FusionTensor& get_spgb_l(int il) const { return spgb_layers.at(static_cast<size_t>(il)); }
+};
+
+struct FusionGraphInputRs {
+    const FusionRecurrentState* mctx = nullptr;
+    FusionTensor rep_cols_r;
+    FusionTensor rep_cols_p;
+    FusionTensor rep_n;
+    int64_t n_conv = 0;
+};
+
+class FusionArchModelBase;
+struct FusionArchLayer;
+
+class FusionArchGraphContext {
+public:
+    explicit FusionArchGraphContext(const FusionArchModelBase& model,
+                                    FusionUbatch ubatch = {},
+                                    FusionArchCparams cparams = {});
+    virtual ~FusionArchGraphContext() = default;
+
+    FusionArchGraphContext(const FusionArchGraphContext&) = delete;
+    FusionArchGraphContext& operator=(const FusionArchGraphContext&) = delete;
+
+    const FusionArchModelBase& model() const { return model_; }
+    const FusionUbatch& ubatch() const { return ubatch_; }
+    const FusionArchCparams& cparams() const { return cparams_; }
+    int64_t n_tokens() const { return ubatch_.n_tokens; }
+
+    const std::vector<FusionArchNode>& nodes() const { return nodes_; }
+    size_t node_count(FusionOp op) const;
+
+    // graph results (filled by arch builders)
+    FusionTensor t_embd;
+    FusionTensor t_logits;
+    std::vector<FusionTensor> t_layer_inp;
+
+    // ---- tensor construction ----
+    FusionTensor new_tensor(ArchElemType type, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1);
+    FusionTensor input_tensor(const std::string& name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1);
+
+    // ---- core recording ops (shape-checked, throw on mismatch) ----
+    FusionTensor add(FusionTensor a, FusionTensor b);
+    FusionTensor sub(FusionTensor a, FusionTensor b);
+    FusionTensor mul(FusionTensor a, FusionTensor b);
+    FusionTensor neg(FusionTensor a);
+    FusionTensor sqr(FusionTensor a);
+    FusionTensor sigmoid(FusionTensor a);
+    FusionTensor silu(FusionTensor a);
+    FusionTensor tanh(FusionTensor a);
+    FusionTensor relu(FusionTensor a);
+    FusionTensor exp(FusionTensor a);
+    FusionTensor scale(FusionTensor a, float f);
+    FusionTensor clamp(FusionTensor a, float lo, float hi);
+    FusionTensor rms_norm(FusionTensor a, float eps);
+    FusionTensor norm(FusionTensor a, float eps);
+    FusionTensor l2_norm(FusionTensor a, float eps);
+    FusionTensor sum_rows(FusionTensor a);
+    FusionTensor softmax(FusionTensor a);
+    FusionTensor get_rows(FusionTensor a, FusionTensor ids);
+    FusionTensor mul_mat(FusionTensor w, FusionTensor x);
+    FusionTensor reshape_2d(FusionTensor a, int64_t ne0, int64_t ne1);
+    FusionTensor reshape_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2);
+    FusionTensor reshape_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3);
+    FusionTensor view_1d(FusionTensor a, int64_t ne0, int64_t offset);
+    FusionTensor view_2d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t nb1, int64_t offset);
+    FusionTensor view_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2,
+                         int64_t nb1, int64_t nb2, int64_t offset);
+    FusionTensor view_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3,
+                         int64_t nb1, int64_t nb2, int64_t nb3, int64_t offset);
+    FusionTensor transpose(FusionTensor a);
+    FusionTensor permute(FusionTensor a, int ax0, int ax1, int ax2, int ax3);
+    FusionTensor cont(FusionTensor a);
+    FusionTensor concat(FusionTensor a, FusionTensor b, int dim);
+    FusionTensor repeat(FusionTensor a, FusionTensor target);
+    FusionTensor pad_ext(FusionTensor a, int64_t p0, int64_t p1, int64_t p2, int64_t p3,
+                         int64_t p4, int64_t p5, int64_t p6, int64_t p7);
+    FusionTensor ssm_conv(FusionTensor x, FusionTensor w);
+    FusionTensor ssm_scan(FusionTensor ssm, FusionTensor x, FusionTensor dt, FusionTensor A,
+                          FusionTensor B, FusionTensor C, FusionTensor ids, int64_t K);
+    FusionTensor gated_delta_net(FusionTensor q, FusionTensor k, FusionTensor v, FusionTensor g,
+                                 FusionTensor b, FusionTensor s, FusionTensor pk, FusionTensor pv,
+                                 FusionTensor pgb, FusionTensor rep_n, bool keep);
+    FusionTensor gated_linear_attn(FusionTensor k, FusionTensor v, FusionTensor r, FusionTensor w,
+                                   FusionTensor s, float scale);
+    FusionTensor rwkv_wkv6(FusionTensor k, FusionTensor v, FusionTensor r, FusionTensor first,
+                           FusionTensor w, FusionTensor s);
+    FusionTensor rwkv_wkv7(FusionTensor r, FusionTensor w, FusionTensor k, FusionTensor v,
+                           FusionTensor kk, FusionTensor ka, FusionTensor s);
+    FusionTensor swiglu_split(FusionTensor gate, FusionTensor value);
+
+    // record a side-effect copy (state write-back) in the forward program
+    void build_forward_expand(FusionTensor t);
+    FusionTensor cpy(FusionTensor src, FusionTensor dst);
+
+    // annotate node with a builder label ("attn_norm" etc.), returns t
+    FusionTensor cb(FusionTensor t, const std::string& label, int il);
+
+    // ---- shared builder helpers (ported from the upstream graph context) ----
+    FusionTensor build_lora_mm(FusionTensor w, FusionTensor x) const;
+    FusionTensor build_norm(FusionTensor x, FusionTensor w, FusionTensor b, FusionNormType type, int il) const;
+    FusionTensor build_ffn(FusionTensor x, FusionTensor up, FusionTensor up_b,
+                           FusionTensor gate, FusionTensor gate_b, FusionTensor down, FusionTensor down_b,
+                           FusionFfnAct act, int il) const;
+    FusionTensor build_moe_ffn(FusionTensor x, FusionTensor gate_inp, FusionTensor up_exps,
+                               FusionTensor gate_exps, FusionTensor down_exps, FusionTensor exp_probs_b,
+                               int64_t n_expert, int64_t n_expert_used, FusionFfnAct act,
+                               bool norm_w, float w_scale, FusionGatingFunc gating, int il) const;
+    struct Qkv {
+        FusionTensor q;
+        FusionTensor k;
+        FusionTensor v;
+    };
+    Qkv build_qkv(const FusionArchLayer& layer, FusionTensor x,
+                  int64_t n_embd_head, int64_t n_head, int64_t n_head_kv, int il) const;
+    FusionTensor build_rope(FusionTensor x, FusionTensor pos, int il) const;
+    FusionTensor build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k, FusionTensor v,
+                            float kq_scale, int il, bool use_cache) const;
+    FusionTensor build_inp_embd(FusionTensor tok_embd) const;
+    FusionTensor build_inp_pos() const;
+    FusionTensor build_inp_out_ids() const;
+    FusionTensor build_cvec(FusionTensor x, int il) const;
+
+    using GetStateRows = std::function<FusionTensor(FusionArchGraphContext*, FusionTensor, FusionTensor)>;
+    FusionTensor build_rs(const FusionGraphInputRs* inp, FusionTensor state_all,
+                          int64_t state_size, int64_t n_seqs,
+                          const GetStateRows& get_rows_fn = nullptr, bool in_place = false) const;
+    void build_conv_state_store(const FusionGraphInputRs* inp, FusionTensor state_all,
+                                FusionTensor conv_x, int64_t n_cols, int64_t offs) const;
+
+    // intern a weight/input tensor as a graph node (idempotent per call copy)
+    FusionTensor ensure_node(FusionTensor t) const;
+
+    // append a node; public so builder-local helpers can record raw ops
+    int32_t push_node(FusionOp op, std::vector<int32_t> inputs, FusionTensor output,
+                      std::array<int64_t, 4> iparams = {}, std::array<float, 2> fparams = {}) const;
+
+protected:
+
+    const FusionArchModelBase& model_;
+    FusionUbatch ubatch_;
+    FusionArchCparams cparams_;
+    mutable std::vector<FusionArchNode> nodes_;
+};
+
+} // namespace quant
