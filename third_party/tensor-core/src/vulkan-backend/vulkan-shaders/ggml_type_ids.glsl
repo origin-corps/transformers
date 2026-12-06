@@ -1,0 +1,34 @@
+#if !defined(QUANT_TENSOR_TYPE_IDS_COMP)
+#define QUANT_TENSOR_TYPE_IDS_COMP
+
+// quant_tensor_type enum values — must match quant_tensor.h
+#define QUANT_TENSOR_TYPE_F32      0u
+#define QUANT_TENSOR_TYPE_F16      1u
+#define QUANT_TENSOR_TYPE_Q4_0     2u
+#define QUANT_TENSOR_TYPE_Q4_1     3u
+#define QUANT_TENSOR_TYPE_Q5_0     6u
+#define QUANT_TENSOR_TYPE_Q5_1     7u
+#define QUANT_TENSOR_TYPE_Q8_0     8u
+#define QUANT_TENSOR_TYPE_Q2_K    10u
+#define QUANT_TENSOR_TYPE_Q3_K    11u
+#define QUANT_TENSOR_TYPE_Q4_K    12u
+#define QUANT_TENSOR_TYPE_Q5_K    13u
+#define QUANT_TENSOR_TYPE_Q6_K    14u
+#define QUANT_TENSOR_TYPE_IQ2_XXS 16u
+#define QUANT_TENSOR_TYPE_IQ2_XS  17u
+#define QUANT_TENSOR_TYPE_IQ3_XXS 18u
+#define QUANT_TENSOR_TYPE_IQ1_S   19u
+#define QUANT_TENSOR_TYPE_IQ4_NL  20u
+#define QUANT_TENSOR_TYPE_IQ3_S   21u
+#define QUANT_TENSOR_TYPE_IQ2_S   22u
+#define QUANT_TENSOR_TYPE_IQ4_XS  23u
+#define QUANT_TENSOR_TYPE_IQ1_M   29u
+#define QUANT_TENSOR_TYPE_BF16    30u
+#define QUANT_TENSOR_TYPE_TQ1_0   34u
+#define QUANT_TENSOR_TYPE_TQ2_0   35u
+#define QUANT_TENSOR_TYPE_MXFP4   39u
+#define QUANT_TENSOR_TYPE_NVFP4   40u
+#define QUANT_TENSOR_TYPE_Q1_0    41u
+#define QUANT_TENSOR_TYPE_Q2_0    42u
+
+#endif // !defined(QUANT_TENSOR_TYPE_IDS_COMP)

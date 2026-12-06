@@ -1,4 +1,4 @@
-# Third-Party Notices — llama.cpp / ggml migration foundation
+# Third-Party Notices — llama.cpp / quant-tensor migration foundation
 
 This file is the attribution machinery required before any upstream code is
 imported into Transformers-Fusion (see slice-8 licence audit, Fusion
@@ -12,13 +12,13 @@ change notices; copyright/attribution notices retained in source form).
 
 | Source | Pinned commit | Reference checkout |
 |---|---|---|
-| ggml-org/llama.cpp (master) | `4f96610ea3b7f35e27e16664dd5f3ece21cde843` | `_ref/llama.cpp` (Fusion superproject) |
-| ggml-org/ggml (master) | `4b326040f9303c302abf1ab9703261be2286b167` | `_ref/ggml` (Fusion superproject) |
+| quant-tensor-org/llama.cpp (master) | `4f96610ea3b7f35e27e16664dd5f3ece21cde843` | `_ref/llama.cpp` (Fusion superproject) |
+| quant-tensor-org/quant-tensor (master) | `4b326040f9303c302abf1ab9703261be2286b167` | `_ref/quant-tensor` (Fusion superproject) |
 
-The llama.cpp pin's `scripts/sync-ggml.last` contains exactly the ggml pin
-above: llama.cpp's `ggml/` subtree is synced from the standalone ggml repo.
+The llama.cpp pin's `scripts/sync-quant-tensor.last` contains exactly the quant-tensor pin
+above: llama.cpp's `quant-tensor/` subtree is synced from the standalone quant-tensor repo.
 
-## ggml / llama.cpp — MIT License
+## quant-tensor / llama.cpp — MIT License
 
 ```
 MIT License
@@ -44,7 +44,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-Import rules for ggml/llama.cpp-origin code:
+Import rules for quant-tensor/llama.cpp-origin code:
 
 - Keep the upstream notice above in this file for every imported portion;
   do not re-head MIT files with a plain Apache header as if original work.
