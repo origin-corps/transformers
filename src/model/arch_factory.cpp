@@ -1,0 +1,217 @@
+// arch_factory.cpp - QuantArch registry + model factory (W0 completion).
+//
+// Change notice: new Fusion registry/factory for the pinned upstream
+// architecture wave (pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843).
+// Changed: implemented archs resolve to concrete Fusion models;
+// all other catalog entries resolve to explicit Unsupported results
+// carrying target wave + test tag (upstream-test-excluded set ported
+// from the pinned arch test skip list); GGUF wire strings unchanged.
+
+#include <quant/arch_models.h>
+#include <quant/mock_gguf.h>
+#include <quant/arch_registry.h>
+
+#include <array>
+#include <stdexcept>
+
+namespace quant {
+namespace {
+
+constexpr std::array<const char*, 186> kWireNames = {
+#include "arch_wire_names.inc"
+};
+
+bool is_implemented_arch(QuantArch arch) {
+    switch (arch) {
+        case QuantArch::Llama:
+        case QuantArch::Qwen:
+        case QuantArch::Qwen2:
+        case QuantArch::Qwen3:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Upstream arch-test skip set at the pin (unconditional branch of the
+// test's arch_supported predicate), kept as data with reasons.
+const char* excluded_reason(QuantArch arch) {
+    switch (arch) {
+        case QuantArch::Clip: return "no usable implementation upstream";
+        case QuantArch::Chameleon: return "half-implemented upstream, slated for removal";
+        case QuantArch::WavtokenizerDec: return "upstream backend crash";
+        case QuantArch::GraniteSwitch: return "upstream adapter fixture";
+        case QuantArch::LlamaEmbed:
+        case QuantArch::GemmaEmbedding:
+        case QuantArch::GemmaEmbedding2:
+        case QuantArch::T5encoder:
+            return "embedding models inconsistent in upstream test";
+        case QuantArch::Rwkv6:
+        case QuantArch::Rwkv6qwen2:
+        case QuantArch::Rwkv7:
+        case QuantArch::Arwkv7:
+            return "upstream rwkv tests hang";
+        case QuantArch::Bert:
+        case QuantArch::ModernBert:
+        case QuantArch::NomicBert:
+        case QuantArch::NomicBertMoe:
+        case QuantArch::NeoBert:
+        case QuantArch::JinaBertV2:
+        case QuantArch::JinaBertV3:
+        case QuantArch::Eurobert:
+            return "upstream test lacks vocab for encoder archs";
+        case QuantArch::Kokoro:
+        case QuantArch::TinyVoca:
+            return "encoder without memory in upstream test";
+        case QuantArch::Plm: return "upstream tensor shapes";
+        case QuantArch::Clef:
+        case QuantArch::ClefOmni:
+        case QuantArch::VllmDecision2:
+            return "decision-head tensors missing upstream";
+        case QuantArch::Deepseek2ocr: return "excluded in upstream test";
+        default: return nullptr;
+    }
+}
+
+ArchRegistryEntry make_entry(QuantArch arch) {
+    ArchRegistryEntry e;
+    e.arch = arch;
+    const int idx = static_cast<int>(arch);
+    e.wire_name = (idx >= 0 && idx < static_cast<int>(kWireNames.size())) ? kWireNames[static_cast<size_t>(idx)] : "unknown";
+    if (arch == QuantArch::Unknown) {
+        e.status = ArchStatus::kUnknownSentinel;
+        e.wave = 0;
+        e.test_tag = "sentinel";
+        e.note = "catalog sentinel, never a real arch";
+        return e;
+    }
+    if (arch == QuantArch::Gptj) {
+        e.status = ArchStatus::kNoImplementation;
+        e.wave = 2;
+        e.test_tag = "upstream-test-excluded";
+        e.note = "enum-only slot upstream (no builder exists)";
+        return e;
+    }
+    if (is_implemented_arch(arch)) {
+        e.status = ArchStatus::kImplemented;
+        e.wave = 2;
+        e.test_tag = "mock-verified";
+        e.note = "concrete model + builder, mock-file graph test";
+        return e;
+    }
+    if (const char* reason = excluded_reason(arch)) {
+        e.status = ArchStatus::kExcludedUpstreamTest;
+        e.wave = 3;
+        e.test_tag = "upstream-test-excluded";
+        e.note = reason;
+        return e;
+    }
+    e.status = ArchStatus::kPending;
+    e.wave = 3;
+    e.test_tag = "pending-mock";
+    e.note = "catalogued; builder lands in a later wave";
+    return e;
+}
+
+const std::array<ArchRegistryEntry, 186>& registry_table() {
+    static const std::array<ArchRegistryEntry, 186> table = [] {
+        std::array<ArchRegistryEntry, 186> t{};
+        for (int i = 0; i < 186; ++i) {
+            t[static_cast<size_t>(i)] = make_entry(static_cast<QuantArch>(i));
+        }
+        return t;
+    }();
+    return table;
+}
+
+std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
+    switch (arch) {
+        case QuantArch::Llama: return std::make_unique<FusionDenseLlamaModel>();
+        case QuantArch::Qwen: return std::make_unique<FusionQwenModel>();
+        case QuantArch::Qwen2: return std::make_unique<FusionQwen2Model>();
+        case QuantArch::Qwen3: return std::make_unique<FusionQwen3Model>();
+        default: return nullptr;
+    }
+}
+
+} // namespace
+
+const ArchRegistryEntry& arch_registry_entry(QuantArch arch) {
+    const int idx = static_cast<int>(arch);
+    if (idx < 0 || idx >= 186) {
+        return registry_table().back();
+    }
+    return registry_table().at(static_cast<size_t>(idx));
+}
+
+bool arch_is_implemented(QuantArch arch) {
+    return arch_registry_entry(arch).status == ArchStatus::kImplemented;
+}
+
+const char* arch_wire_name(QuantArch arch) {
+    return arch_registry_entry(arch).wire_name;
+}
+
+std::optional<QuantArch> arch_from_wire_name(const std::string& wire) {
+    for (int i = 0; i < 185; ++i) { // sentinel excluded
+        if (wire == kWireNames[static_cast<size_t>(i)]) {
+            return static_cast<QuantArch>(i);
+        }
+    }
+    return std::nullopt;
+}
+
+int arch_status_count(ArchStatus status) {
+    int n = 0;
+    for (const auto& e : registry_table()) {
+        if (e.status == status) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+ArchFactoryResult make_arch_model(QuantArch arch, const FusionFileManifest& manifest) {
+    ArchFactoryResult result;
+    result.entry = &arch_registry_entry(arch);
+    if (!arch_is_implemented(arch)) {
+        result.error = std::string("unsupported arch '") + result.entry->wire_name +
+                       "' (status=" + std::to_string(static_cast<int>(result.entry->status)) +
+                       ", wave=" + std::to_string(result.entry->wave) +
+                       ", test_tag=" + result.entry->test_tag + ")";
+        return result;
+    }
+    try {
+        auto model = make_concrete(arch);
+        model->hparams().arch_wire = result.entry->wire_name;
+        model->load(manifest);
+        result.model = std::move(model);
+    } catch (const std::exception& ex) {
+        result.error = ex.what();
+    }
+    return result;
+}
+
+ArchFactoryResult make_arch_model_from_bytes(const std::vector<uint8_t>& bytes) {
+    ArchFactoryResult result;
+    FusionFileManifest manifest;
+    try {
+        manifest = parse_mock_gguf(bytes);
+    } catch (const std::exception& ex) {
+        result.error = ex.what();
+        return result;
+    }
+    const FusionKvValue* wire = manifest.find_kv("general.architecture");
+    if (wire == nullptr || wire->kind != FusionKvValue::Kind::kStr) {
+        result.error = "missing general.architecture metadata";
+        return result;
+    }
+    auto arch = arch_from_wire_name(wire->str);
+    if (!arch.has_value()) {
+        result.error = "unknown architecture wire name: " + wire->str;
+        return result;
+    }
+    return make_arch_model(*arch, manifest);
+}
+
+} // namespace quant

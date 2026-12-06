@@ -8,6 +8,9 @@
 #include <quant/arch_models.h>
 #include <quant/mock_gguf.h>
 
+#include <quant/arch_registry.h>
+
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -393,6 +396,127 @@ int main() {
         }
     } catch (const std::exception& ex) {
         std::printf("FAIL: W1 bases threw: %s\n", ex.what());
+        ++failures;
+    }
+
+    // ---- W0 registry + W2 archs (mock-file graph evidence) ----
+    try {
+        check(arch_status_count(ArchStatus::kImplemented) == 4, "registry implemented count");
+        check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
+        check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
+        check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
+        check(arch_status_count(ArchStatus::kPending) == 153, "registry pending count");
+        check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
+        check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
+        check(std::string(arch_wire_name(QuantArch::Unknown)) == "(unknown)", "wire name unknown sentinel");
+        check(arch_from_wire_name("qwen3") == std::optional<QuantArch>(QuantArch::Qwen3), "wire->arch qwen3");
+        check(!arch_from_wire_name("bogus-arch").has_value(), "wire->arch bogus rejected");
+
+        FusionUbatch ub{3, 3, 1};
+
+        // llama (dense, tok_embd output fallback)
+        {
+            MockArchSpec spec;
+            spec.wire = "llama";
+            auto res = make_arch_model_from_bytes(build_mock_llama_bytes(spec));
+            if (!res.model) std::printf("llama factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "llama factory creates model");
+            if (res.model) {
+                check(res.model->hparams().n_layer() == 2, "llama mock n_layer");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "llama logits dims");
+                check(graph->node_count(FusionOp::kMulMat) >= 15, "llama mul_mat nodes");
+                check(graph->node_count(FusionOp::kRope) == 4, "llama rope nodes");
+                check(graph->node_count(FusionOp::kAttn) == 2, "llama attn nodes");
+            }
+        }
+        // llama MoE branch (+ shared expert)
+        {
+            MockArchSpec spec;
+            spec.wire = "llama";
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.n_ff_shexp = 16;
+            auto res = make_arch_model_from_bytes(build_mock_llama_bytes(spec));
+            check(res.model != nullptr, "llama moe factory creates model");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "llama moe expert nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "llama moe logits");
+            }
+        }
+        // qwen (fused qkv, neox rope mode)
+        {
+            MockArchSpec spec;
+            spec.wire = "qwen";
+            auto res = make_arch_model_from_bytes(build_mock_qwen_bytes(spec));
+            check(res.model != nullptr, "qwen factory creates model");
+            if (res.model) {
+                check(res.model->hparams().rope_mode == 2, "qwen rope mode neox");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "qwen logits dims");
+                check(graph->node_count(FusionOp::kView) >= 6, "qwen fused qkv views");
+            }
+        }
+        // qwen2 (output fallback, GQA)
+        {
+            MockArchSpec spec;
+            spec.wire = "qwen2";
+            auto res = make_arch_model_from_bytes(build_mock_qwen2_bytes(spec));
+            check(res.model != nullptr, "qwen2 factory creates model");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "qwen2 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "qwen2 attn nodes");
+            }
+        }
+        // qwen3 (per-head Q/K norms)
+        {
+            MockArchSpec spec;
+            spec.wire = "qwen3";
+            auto res = make_arch_model_from_bytes(build_mock_qwen3_bytes(spec));
+            check(res.model != nullptr, "qwen3 factory creates model");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "qwen3 logits dims");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 9, "qwen3 rms norm nodes (incl q/k norms)");
+            }
+        }
+        // unsupported archs resolve honestly (no fake model)
+        {
+            MockArchSpec spec;
+            spec.wire = "llama";
+            const auto manifest = parse_mock_gguf(build_mock_llama_bytes(spec));
+            auto res = make_arch_model(QuantArch::Gemma, manifest);
+            check(res.model == nullptr, "unsupported gemma has no model");
+            check(res.error.find("wave=3") != std::string::npos, "unsupported error carries wave");
+            check(res.entry != nullptr && res.entry->status == ArchStatus::kPending, "unsupported entry pending");
+            auto excl = make_arch_model(QuantArch::Deepseek2ocr, manifest);
+            check(excl.model == nullptr && excl.entry->status == ArchStatus::kExcludedUpstreamTest,
+                  "excluded arch entry tagged");
+        }
+        // graph-build timing (perf-pass baseline printed for the record)
+        {
+            MockArchSpec spec;
+            spec.wire = "llama";
+            spec.n_layer = 8;
+            auto res = make_arch_model_from_bytes(build_mock_llama_bytes(spec));
+            check(res.model != nullptr, "perf-baseline llama model");
+            if (res.model) {
+                const auto t0 = std::chrono::steady_clock::now();
+                size_t total_nodes = 0;
+                for (int i = 0; i < 200; ++i) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    total_nodes += graph->nodes().size();
+                }
+                const auto t1 = std::chrono::steady_clock::now();
+                const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                std::printf("perf: 200 llama graph builds (8 layers) = %.3f ms, avg %.1f nodes/build\n",
+                            ms, static_cast<double>(total_nodes) / 200.0);
+            }
+        }
+    } catch (const std::exception& ex) {
+        std::printf("FAIL: W2/registry threw: %s\n", ex.what());
         ++failures;
     }
 
