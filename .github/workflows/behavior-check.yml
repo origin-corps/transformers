@@ -1,0 +1,94 @@
+name: Behavior Check
+
+# Adapted from the reference behavior-check workflow (W0-W2 set):
+# runs the `behavior` CTest label (portable tests: unicode / sampling /
+# grammar subsets) on Ubuntu and Windows. Reference exclusions
+# `-LE 'model|backend'` are preserved in spirit by the behavior profile
+# in ci/ctest-exclusions.tsv (no model downloads, no backend fixtures).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/behavior-check.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/behavior-check.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Build
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQUANT_BUILD_TESTS=ON \
+            -DQUANT_BUILD_BENCHMARKS=OFF \
+            -DQUANT_BUILD_TOOLS=OFF \
+            -DQUANT_CUDA=OFF \
+            -DQUANT_VULKAN=OFF
+          cmake --build build --config Release -j
+
+      - name: Test
+        run: |
+          ctest --test-dir build -L behavior -E "test_download-model" --output-on-failure --timeout 900 --no-tests=error
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Install Ninja
+        run: choco install ninja -y || true
+        shell: pwsh
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DQUANT_BUILD_TESTS=ON `
+            -DQUANT_BUILD_BENCHMARKS=OFF `
+            -DQUANT_BUILD_TOOLS=OFF `
+            -DQUANT_CUDA=OFF `
+            -DQUANT_VULKAN=OFF
+          cmake --build build --config Release -j
+
+      - name: Test
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release -L behavior -E "test_download-model" --output-on-failure --timeout 900 --no-tests=error

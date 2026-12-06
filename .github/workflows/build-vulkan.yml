@@ -1,0 +1,116 @@
+name: CI (vulkan)
+
+# Adapted from the reference build-vulkan workflow (W0-W2 set).
+# This tree's Vulkan backend is dynamically loaded (CMake option
+# QUANT_VULKAN, default ON); the Ubuntu leg installs the loader + Mesa
+# ICD so the backend probe has a real (software) device, the Windows leg
+# verifies build + loader presence and reports probe results honestly.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-vulkan.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+      - 'src/backend/**vulkan**'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/build-vulkan.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+      - 'src/backend/**vulkan**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Dependencies (Vulkan loader + Mesa software ICD)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers vulkan-tools
+
+      - name: Resolve CTest profile (vulkan-main)
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import pathlib
+          snap = pathlib.Path("ci/snapshots/vulkan-main.txt").read_text(encoding="utf-8").splitlines()
+          regex = next(l.split(": ", 1)[1] for l in snap if l.startswith("exclude-regex: "))
+          print(f"CTEST_EXCLUDE={regex}")
+          PY
+
+      - name: Build
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQUANT_BUILD_TESTS=ON \
+            -DQUANT_BUILD_BENCHMARKS=OFF \
+            -DQUANT_BUILD_TOOLS=ON \
+            -DQUANT_VULKAN=ON
+          cmake --build build --config Release -j
+
+      - name: Test
+        run: |
+          vulkaninfo --summary || true
+          ctest --test-dir build -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Install Ninja
+        run: choco install ninja -y || true
+        shell: pwsh
+
+      - name: Resolve CTest profile (vulkan-main)
+        shell: pwsh
+        run: |
+          $snap = Get-Content ci/snapshots/vulkan-main.txt
+          $regex = ($snap | Where-Object { $_ -like 'exclude-regex:*' }) -replace '^exclude-regex: ', ''
+          Add-Content $env:GITHUB_ENV "CTEST_EXCLUDE=$regex"
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DQUANT_BUILD_TESTS=ON `
+            -DQUANT_BUILD_BENCHMARKS=OFF `
+            -DQUANT_BUILD_TOOLS=ON `
+            -DQUANT_VULKAN=ON
+          cmake --build build --config Release -j
+
+      - name: Test
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release -E "$env:CTEST_EXCLUDE" --output-on-failure --timeout 900
