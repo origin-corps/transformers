@@ -122,6 +122,16 @@ add_library(quant_model
 target_include_directories(quant_model PUBLIC include)
 target_link_libraries(quant_model PUBLIC quant_kernel)
 
+# Architecture models (W0-W2): catalog registry/factory, graph-builder IR,
+# mock container files, W1 recurrent bases, W2 direct-graph archs.
+add_library(quant_arch_models STATIC
+  src/model/arch_graph.cpp
+  src/model/arch_model.cpp
+  src/model/mock_gguf.cpp
+)
+target_include_directories(quant_arch_models PUBLIC include)
+set_target_properties(quant_arch_models PROPERTIES CXX_STANDARD 20)
+
 add_library(quant_inference
   src/inference/sampler.cpp
   src/inference/generator.cpp
