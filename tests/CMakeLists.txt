@@ -341,3 +341,14 @@ add_test(NAME test_trainer_core COMMAND $<TARGET_FILE:test_trainer_core>)
 set_tests_properties(test_trainer_core PROPERTIES
   WORKING_DIRECTORY $<TARGET_FILE_DIR:test_trainer_core>
   LABELS "engine;training" TIMEOUT 60)
+
+if(QUANT_BUILD_TOOLS)
+  foreach(tool infer convert quantize)
+    add_test(NAME test_cli_${tool}
+      COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:quant_${tool}>
+        -DKIND=${tool} -DCONVERTER=$<TARGET_FILE:quant_convert>
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli-${tool}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_usage.cmake)
+    set_tests_properties(test_cli_${tool} PROPERTIES LABELS "cli" TIMEOUT 30)
+  endforeach()
+endif()

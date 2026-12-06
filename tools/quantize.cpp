@@ -62,22 +62,23 @@ struct QuantArgs {
 static QuantArgs parse_args(int argc, char** argv) {
     QuantArgs args;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--input") == 0 && i + 1 < argc)
-            args.input_path = argv[++i];
-        else if (strcmp(argv[i], "--output") == 0 && i + 1 < argc)
-            args.output_path = argv[++i];
-        else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
-            args.format = argv[++i];
+        if (strcmp(argv[i], "--input") == 0)
+            args.input_path = quant::cli_parse::next_value(argc, argv, i);
+        else if (strcmp(argv[i], "--output") == 0)
+            args.output_path = quant::cli_parse::next_value(argc, argv, i);
+        else if (strcmp(argv[i], "--format") == 0) {
+            args.format = quant::cli_parse::next_value(argc, argv, i);
             try {
                 s_default_format = parse_format(args.format);
             } catch (const std::exception& e) {
                 std::cerr << "Error: " << e.what() << "\n";
                 exit(2);
             }
-        } else if (strcmp(argv[i], "--per-layer") == 0 && i + 1 < argc)
-            args.per_layer_format = argv[++i];
-        else if (strcmp(argv[i], "--num-bits") == 0 && i + 1 < argc) {
-            args.num_bits = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+        } else if (strcmp(argv[i], "--per-layer") == 0)
+            args.per_layer_format = quant::cli_parse::next_value(argc, argv, i);
+        else if (strcmp(argv[i], "--num-bits") == 0) {
+            args.num_bits = quant::cli_parse::parse_int(
+                "--num-bits", quant::cli_parse::next_value(argc, argv, i));
             if (args.num_bits <= 0 || args.num_bits > 32) {
                 std::cerr << "Error: --num-bits needs 1..32\n";
                 exit(2);
@@ -92,6 +93,8 @@ static QuantArgs parse_args(int argc, char** argv) {
             std::cout << "  --per-layer <csv>  Per-layer formats (name=fmt,name=fmt,...)\n";
             std::cout << "  --num-bits N       Bits hint 1..32 (default: 8; informational)\n";
             exit(0);
+        } else {
+            quant::cli_parse::unknown_argument(argv[i]);
         }
     }
     return args;
