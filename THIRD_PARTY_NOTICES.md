@@ -58,9 +58,13 @@ Evidenced present in the pinned upstream tree (not present in this repo yet):
 
 | Component | Licence (evidence) | Import cleared? |
 |---|---|---|
-| nlohmann/json.hpp (`vendor/nlohmann`) | MIT (`licenses/LICENSE-jsonhpp` in pinned tree) | Pending per-file import slice |
+| nlohmann/json.hpp (`vendor/nlohmann`) | MIT (repo-root `licenses/LICENSE-jsonhpp`; header SPDX MIT). Note: `json-deep-nesting.patch` is an upstream-local patch on the vendored copy | Pending per-file import slice |
 | cpp-httplib (`vendor/cpp-httplib`) | MIT, yhirose (`vendor/cpp-httplib/LICENSE`) | Pending per-file import slice |
 | xxhash (`vendor/hash/xxhash`) | BSD-2-Clause (`vendor/hash/xxhash/LICENSE`) | Pending per-file import slice |
+| sha1 (`vendor/hash/sha1`) | Public domain (header notice; no licence file) | Pending per-file import slice |
+| miniaudio (`vendor/miniaudio`) | Public domain or MIT-0 at your option (header) | Pending per-file import slice |
+| sheredom subprocess (`vendor/sheredom`) | Public-domain dedication (header) | Pending per-file import slice |
+| stb_image (`vendor/stb`) | Public domain (header) | Pending per-file import slice |
 
 NOT yet cleared — contents not yet read licence-by-licence; no code from
 these sources may be imported until each licence text is read and added
