@@ -6,11 +6,32 @@
 // terminate). These helpers print `flag: bad value 'X'` + usage hint and
 // exit(2) instead. Header-only so tools/ (no lib) can use it.
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 
 namespace quant {
 namespace cli_parse {
+
+[[noreturn]] inline void unknown_argument(const char* argument) {
+    std::cerr << "Error: Unknown argument '" << argument
+              << "'. Run with --help for usage.\n";
+    std::exit(2);
+}
+
+// A following option is treated as a missing value, so `--output --verbose`
+// cannot write a file named "--verbose". Empty values pass through unchanged.
+inline const char* next_value(int argc, char** argv, int& index) {
+    const char* flag = argv[index];
+    if (index + 1 >= argc ||
+        std::strncmp(argv[index + 1], "--", 2) == 0 ||
+        std::strcmp(argv[index + 1], "-h") == 0) {
+        std::cerr << "Error: " << flag
+                  << " requires a value. Run with --help for usage.\n";
+        std::exit(2);
+    }
+    return argv[++index];
+}
 
 inline void bad_value(const char* flag, const char* val) {
     std::cerr << "Error: " << flag << " has invalid numeric value '" << val << "'\n";
