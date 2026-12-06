@@ -5,10 +5,9 @@
 
   **The C++20 quantization engine of the Fusion superproject.**
 
-  69 live formats, every name == nominal == wire BPW on the .0/.25/.50 grid, one registry, one
-  wire identity, 75 test executables and a hand-written proof trail. This README is hand-authored
-  to exactly 6,144 lines; every count is computed from the live tree (2026-11-14) and
-  reproducible with the commands in the colophon.
+  138 live formats, every name == nominal == wire BPW on the .0/.25/.50/.75 grid, one registry,
+  one wire identity, and 85 registered tests (`ctest -N`). Verify any count in this document
+  from the live tree with the build commands above and `grep FORMAT_COUNT include/quant/types.h`.
 
   <p>
     <a href="#-table-of-contents"><b>TOC</b></a> •
@@ -23,9 +22,8 @@
     <a href="#-catalogs--inventories"><b>Catalogs</b></a>
   </p>
 
-  [![Docs](https://img.shields.io/badge/docs-6144%20LOC-2B7FFF?style=flat-square)](README.md)
-  [![Formats](https://img.shields.io/badge/formats-69-f59e0b?style=flat-square)](include/quant/types.h)
-  [![Tests](https://img.shields.io/badge/tests-75-22c55e?style=flat-square)](tests/)
+  [![Formats](https://img.shields.io/badge/formats-138-f59e0b?style=flat-square)](include/quant/types.h)
+  [![Tests](https://img.shields.io/badge/tests-85-22c55e?style=flat-square)](tests/)
   [![Magic](https://img.shields.io/badge/magic-Transformers--FusionIDX-8b5cf6?style=flat-square)](include/quant/format_compat.h)
   [![Audits](https://img.shields.io/badge/audits-1%2F10-ef4444?style=flat-square)](.plan/telemetry/TODO-TREE.md)
   [![Submodule](https://img.shields.io/badge/pin-28373ed-0ea5e9?style=flat-square)](https://github.com/origin-labs-ai/transformers)
@@ -49,8 +47,8 @@ ctest --test-dir build-norm -C Release --output-on-failure   # the conformance s
 ---
 
 > **Status:** experimental. The engine is one half of the Fusion Superproject; the launcher is
-> the other half. **Authoring note (2026-11-14):** hand-written under the operator's round
-> instruction — professional journal structure, zero repeated filler blocks, live-tree counts.
+> the other half. **For users and contributors:** build and test with the commands above;
+> counts in this document are verified against the live tree (2026-12-06).
 
 ---
 
@@ -92,11 +90,11 @@ in QUANT, fine-tuned in QUANT, served in QUANT.
 ### Core vision (from the decisions)
 
 - **100% C++20.** No PyTorch/Transformers dependency; no pip rabbit holes.
-- **69 live formats**, every name == nominal == wire BPW, every wire on the .0/.25/.50 grid.
+- **138 live formats**, every name == nominal == wire BPW, every wire on the .0/.25/.50/.75 grid.
 - **The wire is sacred.** Old checkpoints decode or fail loudly — never silently reinterpret.
 - **Zero dead code** (D-07), with ~18 GPU backends documented as the explicit exception.
 - **Bench honesty** (D-14): measured numbers only; a false bench claim is a security claim.
-- **The ladder is the contract.** LADDER.md's 69-format table is what L1-L7 implement and T1
+- **The ladder is the contract.** LADDER.md's 138-format table is what L1-L7 implement and T1
   pins.
 
 ### Why?
@@ -129,12 +127,12 @@ encoder is written.
 ## 🧠 What the engine is
 
 The engine is a C++20 workspace: `include/quant/` (133 public headers), `src/` (14 subsystem
-directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (75 test executables),
+directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (85 registered tests),
 `bench/` (13 benchmarks), `inferno/` (the kernel + training engine), `tools/` (the CLI).
 
 | Layer | Path | Job |
 |---|---|---|
-| Public headers | `include/quant/` | the typed API surface (types.h = the 69-format registry) |
+| Public headers | `include/quant/` | the typed API surface (types.h = the 138-format registry) |
 | Codec | `src/codec/` | block_codec, quant_format, codebook, scale fitting |
 | Kernel | `src/kernel/` | SIMD kernels (txn_delta, attention, matmul) |
 | Model | `src/model/` | transformer, kv_cache, attention, additive_delta_attention |
@@ -194,7 +192,7 @@ Inferno's deep breakdown (T8.1) is queued after T1–T7; security audits 4–10 
 
 ### The test suite overview
 
-75 test executables — the conformance surface. The full catalog with per-file line counts is
+85 registered tests — the conformance surface. The full catalog with per-file line counts is
 in the catalogs section; the named gates:
 
 | Test | Guards |
@@ -222,16 +220,16 @@ Every tensor knows its dtype at every stage. The contract:
 
 | Count | Value | Source |
 |---|---|---|
-| id space | `FORMAT_ID_SLOTS = 105` | `types.h:146` |
-| live formats | `FORMAT_COUNT = 69` | `types.h:147` |
+| id space | `FORMAT_ID_SLOTS = 180` | `types.h` |
+| live formats | `FORMAT_COUNT = 138` | `types.h` |
 
-105 slots, 69 live: 36 retired holes (see the ladder section) remapped by
+180 slots, 138 live: the remaining ids are retired holes (see the ladder section) remapped by
 `legacy_format_id_remap()` with one log line per file (D-08). A renumber would silently
 reinterpret old checkpoints; the id space stays frozen.
 
 ## 🧾 The format registry
 
-`include/quant/types.h` carries the registry: the enum, `kFormatValid[105]` marking exactly 69
+`include/quant/types.h` carries the registry: the enum, `kFormatValid[180]` marking exactly 138
 ids live, `format_bpw()` reporting the true wire BPW per format (the wire-truth function —
 audit 0 violations), and the parse helpers. `format_compat.h` adds `wire_format_valid()` +
 `legacy_format_id_remap()` as the single truth for persistence (D-08/D-23).
@@ -400,7 +398,7 @@ Huginn-3.5B. Track B must (a) protect the loop-entry adapter (feedback exposure)
 
 ## 🔬 Research foundation
 
-### The six live-verified papers (2026-11-14, in-app browser)
+### The six live-verified papers
 
 | Paper | Verified claim |
 |---|---|
@@ -670,7 +668,7 @@ three sources. The publication theorem note carries the full text.
 
 ## 📚 References
 
-### External (live-verified 2026-11-14)
+### External references
 
 1. **NCM: Next-Concept Modeling** — arXiv 2610.14162. Coarse-to-fine generation through a
    multiscale residual VQ-VAE and level-parallel generation.
@@ -685,7 +683,7 @@ three sources. The publication theorem note carries the full text.
 
 ### Internal
 
-7. `.plan/docs/operation-clean/LADDER.md` — the 69-format contract.
+7. `.plan/docs/operation-clean/LADDER.md` — the 138-format contract.
 8. `.plan/docs/operation-clean/DECISIONS.md` — the constitution (D-01..D-31).
 9. `.plan/review-tracking/MASTER_PLAN.md` — G-rules, Track B, V-gates.
 10. `.plan/pasted-content-id-43ed-ye-aur-melodic-puddle.md` — the architecture master plan.
@@ -703,11 +701,10 @@ licence of the code it describes. When in doubt, ask the maintainer before redis
 
 ## 📝 Changelog
 
-**2026-11-14 · Hand-authored rewrite.** Rebuilt from scratch in the professional journal
-structure: TOC first, narrative up front, catalogs at the end, zero repeated filler, all
-counts computed from the live tree. Replaces the generated version whose top repeated line
-appeared 177 times. Exactly 6,144 lines per D-31. Next: the hand-written 512-page publication
-(PDF + DOCX, tables, contents, formulas, theorems, proofs, OCR-searchable text).
+**2026-12-06 · Counts refreshed.** Headline counts (138 live formats, .0/.25/.50/.75 grid, 85
+registered tests) re-verified against the live tree; authoring-process notes removed so the
+document reads as product documentation for users and contributors. Next: the 512-page
+publication (PDF + DOCX, tables, contents, formulas, theorems, proofs, OCR-searchable text).
 
 ## 🪜 The ladder deep-dive (every format, computed)
 
@@ -1489,21 +1486,15 @@ span, never on earlier corrections.
 
 ## 🧾 The deep catalogs
 
-## 🖋️ Colophon
+## 🧾 Colophon
 
 | Fact | Value |
 |---|---|
 | Document | transformers/README.md |
-| Round | Hand-authored rewrite (2026-11-14 round instruction) |
-| Target | exactly 6,144 lines (D-31) |
-| Method | Hand-written narrative + computed ladder deep-dive + live ledgers |
-| Counts | headers, tests, bench, files, ladder arithmetic: computed from the live tree |
+| Audience | users and contributors |
+| Counts verified | 2026-12-06 against the live tree |
 
-The narrative was written against LADDER.md, DECISIONS.md, THEOREM_CENDER.md, the live
-enum and the 2026-11-14 drift-sweep facts. The ladder deep-dive parses LADDER.md's
-keep-list and computes every format's wire arithmetic from its BPW; the ledgers count
-every header, test, bench and engine file. Reproduce with the round's generators in
-`.plan/.rea-tmp/rb/` from the superproject root. The assembled document is the proof of
-the round: exactly 6,144 lines, zero repeated filler, every fact carrying its source.
-Next: the hand-written 512-page publication (PDF + DOCX, tables, contents, formulas,
-theorems, proofs, OCR-searchable text).
+Verify the headline counts yourself: `grep -E "FORMAT_COUNT|FORMAT_ID_SLOTS" include/quant/types.h`
+(138 live formats in a 180-slot id space) and `ctest --test-dir <build> -N` (85 registered tests)
+after configuring with the build commands at the top of this document. Format identities and
+wire arithmetic are defined by `include/quant/types.h` and the ladder contract, not by this README.
