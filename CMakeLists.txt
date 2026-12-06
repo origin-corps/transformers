@@ -614,7 +614,10 @@ if(QUANT_BUILD_MODEL_SERVER)
     target_link_libraries(quant_cpp_httplib PUBLIC ws2_32)
   endif()
 
-  set_source_files_properties(third_party/hash/sha256/sha256.c PROPERTIES LANGUAGE CXX)
+  enable_language(C)
+  if(NOT TARGET fusion_mtmd_hash)
+    add_subdirectory(third_party/fusion_mtmd_hash ${CMAKE_BINARY_DIR}/third_party/fusion_mtmd_hash)
+  endif()
 
   add_library(quant_model_server STATIC
     src/model_server/model_chat.cpp
