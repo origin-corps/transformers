@@ -218,15 +218,16 @@ private:
         DepthGuard g(this);
         if (!g.ok) { set_error("max nesting depth exceeded"); throw std::runtime_error("json parse error"); }
         expect('{');
-        std::unordered_map<std::string, JsonValue> result;
+        // Ordered members (extension): preserve source order.
+        std::vector<std::pair<std::string, JsonValue>> result;
         skip_ws();
-        if (peek() == '}') { advance(); return JsonValue(std::move(result)); }
+        if (peek() == '}') { advance(); JsonValue v; v.type = JsonValue::OBJECT; return v; }
         while (true) {
             skip_ws();
             std::string key = parse_string();
             expect(':');
             JsonValue val = parse_value();
-            result[std::move(key)] = std::move(val);
+            result.emplace_back(std::move(key), std::move(val));
             skip_ws();
             char c = peek();
             if (c == '}') { advance(); break; }
@@ -294,10 +295,18 @@ std::string JsonValue::to_string() const {
         case OBJECT: {
             std::string s = "{";
             bool first = true;
-            for (auto& [k, v] : obj) {
-                if (!first) s += ",";
-                s += "\"" + json_escape_string(k) + "\":" + v.to_string();
-                first = false;
+            if (!obj_ordered.empty()) {
+                for (auto& [k, v] : obj_ordered) {
+                    if (!first) s += ",";
+                    s += "\"" + json_escape_string(k) + "\":" + v.to_string();
+                    first = false;
+                }
+            } else {
+                for (auto& [k, v] : obj) {
+                    if (!first) s += ",";
+                    s += "\"" + json_escape_string(k) + "\":" + v.to_string();
+                    first = false;
+                }
             }
             s += "}";
             return s;
