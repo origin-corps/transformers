@@ -39,7 +39,13 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
   endif()
 
   if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    add_compile_options(-O3 -DNDEBUG -march=native -D_FORTIFY_SOURCE=2)
+    if(CMAKE_CROSSCOMPILING OR CMAKE_SYSTEM_PROCESSOR MATCHES "s390x")
+      # -march=native is invalid for s390x GCC (valid args are archNN/zNN) and
+      # meaningless when cross-compiling (it would bake in the HOST arch).
+      add_compile_options(-O3 -DNDEBUG -D_FORTIFY_SOURCE=2)
+    else()
+      add_compile_options(-O3 -DNDEBUG -march=native -D_FORTIFY_SOURCE=2)
+    endif()
   elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_compile_options(-O0 -g -DQUANT_DEBUG)
   endif()
