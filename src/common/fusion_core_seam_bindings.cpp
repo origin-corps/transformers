@@ -41,6 +41,63 @@ double fusion_time_ms_default() {
     return static_cast<double>(fusion_time_us_default()) / 1000.0;
 }
 
+// ---------------------------------------------------------------- context
+// Real (if minimal) FusionContext: candidate storage fed by an executor
+// through fusion_context_set_logits. get_candidates serves this storage;
+// sampled-token reads return what the executor recorded. There is no
+// FusionContext executor producing logits yet (L1 IR execution lives in
+// quant/arch_executor.h); this object is the seam-side half of it.
+
+struct fusion_context {
+    std::vector<fusion_token_data> store;
+    fusion_token_data_array view{};
+    fusion_token sampled = FUSION_TOKEN_NULL;
+    bool has_logits = false;
+};
+
+fusion_context * fusion_context_create() {
+    return new fusion_context();
+}
+
+void fusion_context_destroy(fusion_context * ctx) {
+    delete ctx;
+}
+
+bool fusion_context_set_logits(fusion_context * ctx, const float * logits, int32_t n) {
+    if (!ctx || !logits || n <= 0) {
+        return false;
+    }
+    ctx->store.resize(static_cast<size_t>(n));
+    for (int32_t i = 0; i < n; ++i) {
+        ctx->store[static_cast<size_t>(i)] = fusion_token_data{i, logits[i], 0.0f};
+    }
+    ctx->view = fusion_token_data_array{ctx->store.data(), ctx->store.size(), -1, false};
+    ctx->sampled = FUSION_TOKEN_NULL;
+    ctx->has_logits = true;
+    return true;
+}
+
+void fusion_context_set_sampled_token(fusion_context * ctx, fusion_token token) {
+    if (ctx) {
+        ctx->sampled = token;
+    }
+}
+
+static fusion_token_data_array * seam_get_candidates(const fusion_context * ctx, int) {
+    if (!ctx || !ctx->has_logits) {
+        return nullptr;
+    }
+    return const_cast<fusion_token_data_array *>(&ctx->view);
+}
+
+static fusion_token seam_get_sampled_token(const fusion_context * ctx, int) {
+    return ctx ? ctx->sampled : FUSION_TOKEN_NULL;
+}
+
+static void seam_synchronize(fusion_context *) {
+    // CPU execution is synchronous by construction.
+}
+
 // ---------------------------------------------------------------- vocab ops
 
 const quant::Vocab * fusion_core_seam_unwrap_vocab(const fusion_vocab * vocab) {
@@ -974,10 +1031,10 @@ static const fusion_core_sampler_ops kSamplerOps = {
     .sampler_copy          = seam_sampler_copy,
     .sampler_get_seed      = seam_sampler_get_seed,
     .sampler_name          = seam_sampler_name,
-    .get_candidates        = nullptr,
+    .get_candidates        = seam_get_candidates,
     .vocab_n_tokens        = seam_vocab_n_tokens2,
-    .get_sampled_token     = nullptr,
-    .synchronize           = nullptr,
+    .get_sampled_token     = seam_get_sampled_token,
+    .synchronize           = seam_synchronize,
     .perf_print            = seam_perf_noop,
     .perf_reset            = seam_perf_reset_noop,
     .time_ms               = fusion_time_ms_default,
