@@ -62,15 +62,37 @@ Evidenced present in the pinned upstream tree (not present in this repo yet):
 | cpp-httplib (`vendor/cpp-httplib`) | MIT, yhirose (`vendor/cpp-httplib/LICENSE`) | Pending per-file import slice |
 | xxhash (`vendor/hash/xxhash`) | BSD-2-Clause (`vendor/hash/xxhash/LICENSE`) | Pending per-file import slice |
 | sha1 (`vendor/hash/sha1`) | Public domain (header notice; no licence file) | Pending per-file import slice |
-| miniaudio (`vendor/miniaudio`) | Public domain or MIT-0 at your option (header) | Pending per-file import slice |
-| sheredom subprocess (`vendor/sheredom`) | Public-domain dedication (header) | Pending per-file import slice |
-| stb_image (`vendor/stb`) | Public domain (header) | Pending per-file import slice |
+| miniaudio (`vendor/miniaudio`) | Public domain or MIT-0 at your option (header) | Imported (L4): `third_party/miniaudio/miniaudio.h`, header retained verbatim |
+| sheredom subprocess (`vendor/sheredom`) | Public-domain dedication (header) | Imported (L4): `third_party/subprocess/subprocess.h`, header retained verbatim |
+| stb_image (`vendor/stb`) | Public domain (header) | Imported (L4): `third_party/stb_image/stb_image.h`, header retained verbatim |
+| sha256 (`vendor/hash/sha256`) | Public domain (2010-06-11 Igor Pavlov; `LICENSE` file) | Imported (L4): `third_party/fusion_mtmd_hash/sha256.{c,h}` + `LICENSE`, verbatim |
+| rotate-bits (`vendor/hash/rotate-bits`) | MIT (Copyright (c) 2021 William Casarin; `LICENSE.md`) | Imported (L4): `third_party/fusion_mtmd_hash/rotate-bits/`, verbatim incl. licence |
 
 NOT yet cleared — contents not yet read licence-by-licence; no code from
 these sources may be imported until each licence text is read and added
-here: `gguf-py` licence files, `vendor/hash/sha256`, `vendor/hash/rotate-bits`,
+here: `gguf-py` licence files,
 all `ui/**` licence files, ExLlamaV3-vendored components (fla/Marlin/
 FlashAttention — noted as vendored debts upstream, licences UNKNOWN).
+
+## L4 imports (2026-12-06, branch `slice/l4-mtmd`)
+
+Multimodal field ported from `tools/mtmd/**` @
+`4f96610ea3b7f35e27e16664dd5f3ece21cde843` (MIT, notice above retained in
+this file and per-file change notices in source). Vendored single-header /
+small deps for it, licence headers retained in-tree:
+
+- `third_party/stb_image/stb_image.h` — stb_image v2.34, public domain
+  (header notice at top of file; "no warranty" terms in header).
+- `third_party/miniaudio/miniaudio.h` — miniaudio v0.11.26, public domain
+  or MIT-0 at your option (licence statements at end of header).
+- `third_party/subprocess/subprocess.h` — sheredom subprocess,
+  public-domain dedication in header.
+- `third_party/fusion_mtmd_hash/` — public-domain SHA-256 (Igor Pavlov,
+  `LICENSE` in dir) + MIT rotate-bits (William Casarin, `LICENSE.md` in
+  subdir) + renamed C++ hex wrapper (`fusion_mtmd_hash_*`).
+
+Dropped in this slice (recorded in `docs/fusion-mtmd-port.md`):
+deprecation-warning stub exes, `legacy-models/*.py`, debug tool exe.
 
 ## Alternatives baselines (reference only — no code imported)
 
@@ -83,6 +105,7 @@ GPL-2.0-with-syscall-note header carve-out excluded). AGPL-3.0 systems
 (TextGen, KoboldCpp own code), proprietary systems (LM Studio), and
 MAX-Licence portions (Modular MAX) must never be code-imported here.
 
-Last updated: 2026-12-06 (Slice A foundation, branch
-`feat/llama-provenance-foundation`). No upstream code is present in this
-repo yet at the time of writing; this file precedes the first import.
+Last updated: 2026-12-06 (L4 mtmd slice, branch `slice/l4-mtmd`, on top of
+Slice A/B foundation). Upstream code present: tensor-core (Slice B) and
+the L4 multimodal field + vendored deps above, all under the MIT/public-
+domain/MIT-0 notices retained here and in-source.
