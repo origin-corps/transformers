@@ -1,0 +1,8 @@
+profile: model
+labels: model
+exclude-regex: test_fuzz_codec|test_gpu|test_training
+command: ctest -L "model" -E "test_fuzz_codec|test_gpu|test_training" --output-on-failure
+exclusions:
+  - test_fuzz_codec :: model profile runs label-filtered model tests only; fuzz corpus stays in nightly
+  - test_gpu :: model profile does not probe GPU devices
+  - test_training :: model profile excludes training heavies (label scope is model, not training)

@@ -1,0 +1,9 @@
+profile: hrx
+labels: backend
+exclude-regex: test_cuda_backend|test_fuzz_codec|test_gpu|test_training
+command: ctest -L "backend" -E "test_cuda_backend|test_fuzz_codec|test_gpu|test_training" --output-on-failure
+exclusions:
+  - test_cuda_backend :: hrx profile targets the HRX self-hosted backend, not CUDA devices
+  - test_fuzz_codec :: hrx profile keeps the backend run short; fuzz corpus stays in nightly
+  - test_gpu :: hrx profile does not run the standalone CUDA GPU probe
+  - test_training :: hrx backend profile excludes training heavies
