@@ -1,7 +1,8 @@
 # llama.cpp / quant-tensor Migration — Baseline (Slice A foundation)
 
-Status: foundation slice on branch `feat/llama-provenance-foundation`
-(base: `origin/main` @ `6c00b58`). No upstream code imported yet.
+Status: execution started on operator "Go." (2026-12-06); discussion closed.
+Branch `feat/llama-provenance-foundation` (base `origin/main` @ `6c00b58`;
+foundation + vendor commits landed locally, unpushed).
 Operator decisions and full discussion record:
 `report/llama-migration-discussion-2026-12-06.md` in the Fusion
 superproject (Decisions D-a…D-j, ND resolutions, Turns 12-23).
@@ -11,12 +12,13 @@ superproject (Decisions D-a…D-j, ND resolutions, Turns 12-23).
 | Component | Pin |
 |---|---|
 | llama.cpp | `4f96610ea3b7f35e27e16664dd5f3ece21cde843` (2026-12-06, reference `_ref/llama.cpp`) |
-| quant-tensor (standalone, synced into llama.cpp pin) | `4b326040f9303c302abf1ab9703261be2286b167` (reference `_ref/quant-tensor`) |
+| upstream tensor library (standalone, synced into llama.cpp pin) | `4b326040f9303c302abf1ab9703261be2286b167` (reference clone in superproject `_ref/`) |
 | Transformers-Fusion base for this slice | `origin/main` @ `6c00b58b5302935aff414f900fe912c048f3000f` |
 
-Standalone quant-tensor @ pin builds on this host (Ninja+clang, Release, target
-`quant-tensor`: `quant-tensor-base`/`quant-tensor-cpu`/`quant-tensor` shared libs linked) — smoke evidence
-from the foundation session; Fusion-tree integration has not started.
+Standalone tensor library @ pin builds on this host (Ninja+clang, Release) —
+smoke evidence from the foundation session. Fusion-tree wiring
+(`QUANT_TENSOR_CORE` option) added and parent build verified 2026-12-06
+(see Slice B status below).
 
 ## TODO ledger recount at pin (2026-12-06)
 
@@ -48,8 +50,30 @@ resolve-or-wontfix-with-reason; none is "complete" by copying.
   BackendType entries; 14 x86 ISA variants + ARM/Android/Apple/PowerPC/
   s390x/RISC-V ladders + our scalar/AVX2/AVX512/NEON buckets).
   Verification = host or CI run evidence, else `unverified` tag.
-- Models/vocab/grammar/server/mtmd (audio+video), tests (111 in `tests/` tree
-  at `2ed8d09`, recount pending at new pin), benches, `ci/`, `examples/`,
+- Upstream tensor optimizer module (`quant_tensor_opt_*` surface):
+  necessity-filtered uptake (families actually used by taken training
+  paths) + optimized; core ops taken in full.
+- Fusion-native backends DirectX/IGPU_SHARED kept. Upstream-only BLAS/ET/HRX
+  taken too: BLAS/ET `unverified` until host/CI evidence, HRX
+  `experimental` + `unverified`.
+- CPU decision: keep separate `BackendType` CPU entries (no enum/dir merge
+  during import; consolidation only as a later dedicated refactor).
+  Variant mechanism = hybrid (upstream dynamic variant loading under the
+  retained facade); compiler baseline = clang-class (MSVC ships the
+  labelled 9/14 x86 subset, never claimed as full).
+- Inferno note: Inferno is the backend-routing kernel layer (best-backend
+  routing + FLOPS-derived metric + scheduler/bench) plus a training
+  simulation tool — not a standalone trainer. Training optimizations follow
+  hardware/backend presence per the inference/training rule above.
+- Python surface (all converts to C++20 Day 1): per-arch converters,
+  gguf-py, server Python tests, mtmd legacy surgery scripts, bench and
+  snapdragon scripts.
+- Open by design: the measurable performance baseline (named model +
+  hardware + protocol) is the LAST discussion item, still undecided;
+  optimization claims meanwhile require same-commit A/B evidence only.
+- Models/vocab/grammar/server/mtmd (audio+video), tests (112 files in
+  `tests/` tree at pin `4f96610` — 111 excluding `.gitignore`; same 112
+  at the previous pin), benches, `ci/`, `examples/`,
   `common/`, `media`, `pocs`, tools incl. perplexity/llama-bench/imatrix:
   maximum uptake, stabilized slice by slice.
 - Triage/label complex: issue/PR label templates + `labeler.yml` +
@@ -95,3 +119,17 @@ resolve-or-wontfix-with-reason; none is "complete" by copying.
   backend wave; backend-internal filenames beyond depth-1 keep upstream
   stems where generic (ops/vec/repack); symbol rename is complete but a
   C++ facade over the C API is a later slice.
+
+## Naming mapping artefact (G6)
+
+Per-area upstream -> Fusion naming tables are recorded at import time in
+the superproject session-report designs (models/vocab/server/mtmd/tests
+slices, 2026-12-06) and land per wave as follows: tensor-core DONE
+(`third_party/tensor-core/`, `quant_tensor_*`); models
+(`include/quant/arch_catalog.h`, `src/model/arch/<stem>.cpp`, factory in
+`src/model/arch_factory.cpp`); vocab/grammar
+(`include/quant/{vocab,grammar,text_unicode,schema_grammar}.h`,
+`src/tokenizer/`, `src/inference/grammar.cpp`); server
+(`src/model_server/model_*.cpp`, exe `fusion-model-server`); mtmd
+(`include/quant/fusion_mtmd*.h`, `src/fusion_mtmd/`); tests/CI/triage
+per the tests-wave design (CTest label tokens preserved verbatim).
