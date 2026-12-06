@@ -16,6 +16,7 @@
 #include <type_traits>
 #include <new>
 #include <shared_mutex>
+#include <thread>
 #include <cstring>
 
 namespace quant {
@@ -213,12 +214,14 @@ public:
                 return;
             }
             while (flag_.load(std::memory_order_relaxed)) {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
                 _mm_pause();
 #elif defined(__x86_64__) || defined(__i386__)
                 __asm__ __volatile__("pause");
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) && !defined(_MSC_VER)
                 __asm__ __volatile__("yield");
+#elif defined(_M_ARM64)
+                std::this_thread::yield();
 #endif
             }
         }
