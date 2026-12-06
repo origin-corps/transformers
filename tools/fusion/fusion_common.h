@@ -221,10 +221,12 @@ inline std::vector<int> greedy_generate(quant::DenseModel& model,
 
     int next = argmax(logits.data<float>() + (seq_len - 1) * vocab);
     out.push_back(next);
+    // Perf pass: allocate the single-token buffers once and refill them;
+    // per-token Tensor allocation would pollute any timing that uses this.
+    quant::Tensor one({1, 1});
+    quant::Tensor pos({1, 1});
     for (int t = 1; t < max_new; t++) {
         if (next == eos_id) break;
-        quant::Tensor one({1, 1});
-        quant::Tensor pos({1, 1});
         one.data<float>()[0] = (float)next;
         pos.data<float>()[0] = (float)(seq_len + t - 1);
         logits = model.forward(one, pos, &cache);
@@ -343,13 +345,19 @@ inline quant::Tensor forward_with_capture(quant::DenseModel& model,
             // GPT-NeoX form: output = x + attn(norm1(x)) + ffn(norm2(x))
             quant::Tensor n_attn = blk.attention_norm.forward(h);
             quant::Tensor n_ffn = blk.ffn_norm.forward(h);
+            quant::Tensor hidden;
             if (capture) {
                 capture->add(prefix + "attention.qkv_in", n_attn);
                 capture->add(prefix + "ffn.gateup_in", n_ffn);
-                capture->add(prefix + "ffn.down_in", ffn_hidden_input(blk.ffn, n_ffn));
+                hidden = ffn_hidden_input(blk.ffn, n_ffn);
+                capture->add(prefix + "ffn.down_in", hidden);
             }
             quant::Tensor a_out = blk.attention.forward(n_attn, positions, mask, cache, (int)li);
-            quant::Tensor f_out = blk.ffn.forward(n_ffn);
+            // Perf pass: when capturing, the hidden state above already ran
+            // gate/up; feed it straight into down_proj instead of paying a
+            // second FFN forward with identical math.
+            quant::Tensor f_out =
+                capture ? blk.ffn.down_proj.forward(hidden) : blk.ffn.forward(n_ffn);
             h = add_tensors(add_tensors(a_out, f_out), h);
         } else {
             quant::Tensor attn_in = blk.attention_norm.forward(h);
@@ -357,11 +365,16 @@ inline quant::Tensor forward_with_capture(quant::DenseModel& model,
             quant::Tensor attn_out = blk.attention.forward(attn_in, positions, mask, cache, (int)li);
             quant::Tensor residual = add_tensors(attn_out, h);
             quant::Tensor ffn_in = blk.ffn_norm.forward(residual);
+            quant::Tensor ffn_out;
             if (capture) {
                 capture->add(prefix + "ffn.gateup_in", ffn_in);
-                capture->add(prefix + "ffn.down_in", ffn_hidden_input(blk.ffn, ffn_in));
+                quant::Tensor hidden = ffn_hidden_input(blk.ffn, ffn_in);
+                capture->add(prefix + "ffn.down_in", hidden);
+                // Perf pass: reuse the captured hidden (see parallel path).
+                ffn_out = blk.ffn.down_proj.forward(hidden);
+            } else {
+                ffn_out = blk.ffn.forward(ffn_in);
             }
-            quant::Tensor ffn_out = blk.ffn.forward(ffn_in);
             h = add_tensors(ffn_out, residual);
         }
     }
