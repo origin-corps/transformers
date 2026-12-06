@@ -1,0 +1,95 @@
+name: CI (sanitize)
+
+# Sanitize-merge adaptation: the reference build-sanitize workflow's
+# ADDRESS/THREAD/UNDEFINED matrix, merged here against this tree's
+# options. QUANT_SANITIZE=ON is this tree's ASan switch; UBSan/TSan are
+# passed through CXX flags (no dedicated CMake options exist yet -
+# tracked in ci/workflow-disposition.md, not silently dropped).
+# This complements (does not replace) the existing ci_full.yml nightly
+# ASAN shards, which remain the full-corpus sanitizer evidence.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-sanitize.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/build-sanitize.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  ctest:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sanitizer: ADDRESS
+            cxxflags: ""
+            quant_sanitize: "ON"
+          - sanitizer: UNDEFINED
+            cxxflags: "-fsanitize=undefined -fno-sanitize-recover=all"
+            quant_sanitize: "OFF"
+          - sanitizer: THREAD
+            cxxflags: "-fsanitize=thread"
+            quant_sanitize: "OFF"
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Resolve CTest profile (sanitize)
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import pathlib
+          snap = pathlib.Path("ci/snapshots/sanitize.txt").read_text(encoding="utf-8").splitlines()
+          regex = next(l.split(": ", 1)[1] for l in snap if l.startswith("exclude-regex: "))
+          print(f"CTEST_EXCLUDE={regex}")
+          PY
+
+      - name: Build (${{ matrix.sanitizer }})
+        env:
+          CXXFLAGS: ${{ matrix.cxxflags }}
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DQUANT_BUILD_TESTS=ON \
+            -DQUANT_BUILD_BENCHMARKS=OFF \
+            -DQUANT_BUILD_TOOLS=OFF \
+            -DQUANT_CUDA=OFF \
+            -DQUANT_VULKAN=OFF \
+            -DQUANT_SANITIZE=${{ matrix.quant_sanitize }} \
+            ${{ matrix.cxxflags && format('-DCMAKE_CXX_FLAGS="{0}" -DCMAKE_C_FLAGS="{0}"', matrix.cxxflags) || '' }}
+          cmake --build build --config RelWithDebInfo -j
+
+      - name: Test (${{ matrix.sanitizer }})
+        run: |
+          ctest --test-dir build -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900

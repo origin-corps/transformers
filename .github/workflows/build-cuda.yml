@@ -1,0 +1,112 @@
+name: CI (cuda)
+
+# Adapted from the reference build-cuda-ubuntu / build-cuda-windows pair,
+# merged into one workflow (W0-W2 set). This tree's CUDA backend is
+# dynamically loaded at runtime (CMake option QUANT_CUDA, default ON), so
+# no CUDA toolkit install is needed to build; a GPU device is only needed
+# for the gpu-probe tests, which the vulkan-main-style exclusions below
+# keep out of the CPU-only legs. The Windows leg therefore verifies the
+# loader + build, and says so in the job name.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-cuda.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+      - 'src/backend/**cuda**'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/build-cuda.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+      - 'src/backend/**cuda**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Resolve CTest profile (release-main)
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import pathlib
+          snap = pathlib.Path("ci/snapshots/release-main.txt").read_text(encoding="utf-8").splitlines()
+          regex = next(l.split(": ", 1)[1] for l in snap if l.startswith("exclude-regex: "))
+          print(f"CTEST_EXCLUDE={regex}")
+          PY
+
+      - name: Build (CUDA backend, dynamically loaded)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQUANT_BUILD_TESTS=ON \
+            -DQUANT_BUILD_BENCHMARKS=OFF \
+            -DQUANT_BUILD_TOOLS=ON \
+            -DQUANT_CUDA=ON
+          cmake --build build --config Release -j
+
+      - name: Test
+        run: |
+          ctest --test-dir build -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Install Ninja
+        run: choco install ninja -y || true
+        shell: pwsh
+
+      - name: Resolve CTest profile (release-main)
+        shell: pwsh
+        run: |
+          $snap = Get-Content ci/snapshots/release-main.txt
+          $regex = ($snap | Where-Object { $_ -like 'exclude-regex:*' }) -replace '^exclude-regex: ', ''
+          Add-Content $env:GITHUB_ENV "CTEST_EXCLUDE=$regex"
+
+      - name: Build (CUDA backend, dynamically loaded)
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DQUANT_BUILD_TESTS=ON `
+            -DQUANT_BUILD_BENCHMARKS=OFF `
+            -DQUANT_BUILD_TOOLS=ON `
+            -DQUANT_CUDA=ON
+          cmake --build build --config Release -j
+
+      - name: Test
+        shell: pwsh
+        run: |
+          ctest --test-dir build -E "$env:CTEST_EXCLUDE" --output-on-failure --timeout 900
