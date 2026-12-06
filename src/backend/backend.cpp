@@ -2443,9 +2443,9 @@ ComputeBackend* ComputeBackend::create(const BackendConfig& cfg) {
 // ========================================================================
 
 static inline void quant_cpuid(int info[4], int leaf) {
-#if defined(_WIN32)
+#if defined(_WIN32) && (defined(_M_X64) || defined(_M_IX86))
     __cpuid(info, leaf);
-#elif defined(__aarch64__) || defined(__arm__)
+#elif defined(__aarch64__) || defined(__arm__) || defined(_M_ARM64) || defined(__arm64__)
     // ARM has no CPUID leaf: callers must not read info[] (availability
     // helpers return false up-front on ARM). Zero it to fail closed.
     // NOTE (bug census): was bare (void)info/(void)leaf (stale stack values).
@@ -2457,9 +2457,9 @@ static inline void quant_cpuid(int info[4], int leaf) {
 }
 
 static inline void quant_cpuidex(int info[4], int leaf, int sub) {
-#if defined(_WIN32)
+#if defined(_WIN32) && (defined(_M_X64) || defined(_M_IX86))
     __cpuidex(info, leaf, sub);
-#elif defined(__aarch64__) || defined(__arm__)
+#elif defined(__aarch64__) || defined(__arm__) || defined(_M_ARM64) || defined(__arm64__)
     info[0] = info[1] = info[2] = info[3] = 0;
     (void)leaf; (void)sub; // documented-unused: no CPUID instruction on ARM
 #else
