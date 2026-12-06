@@ -17,12 +17,11 @@ namespace {
 
 const char* kUsage =
     "Usage: fusion-completion -m <model.quant> [-p <prompt>] [-n <tokens>]\n"
-    "                         [--model-dir DIR] [--temp-note]\n"
+    "                         [--model-dir DIR]\n"
     "  -m, --model <path>    Native .quant model (required)\n"
     "  --model-dir <dir>     Tokenizer dir (default: model's directory)\n"
     "  -p, --prompt <text>   One-shot prompt (default: read lines from stdin)\n"
     "  -n, --predict <n>     Max new tokens per prompt (default: 128)\n"
-    "  --temp-note           Print a note that decoding is greedy (default: on)\n"
     "  --version             Print version and exit\n"
     "Decoding is greedy argmax for reproducibility (no sampling).";
 
@@ -55,7 +54,6 @@ int main(int argc, char** argv) {
             have_prompt = true;
         } else if (std::strcmp(a, "-n") == 0 || std::strcmp(a, "--predict") == 0)
             predict = parse_int(a, next_value(argc, argv, i));
-        else if (std::strcmp(a, "--temp-note") == 0) { /* accepted, note is always printed to stderr */ }
         else
             unknown_argument(a);
     }
