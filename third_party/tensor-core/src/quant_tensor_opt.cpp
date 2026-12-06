@@ -1,3 +1,4 @@
+// Fusion change (upstream src/quant_tensor_opt.cpp @ 4b326040f9303c302abf1ab9703261be2286b167): coalesce contiguous shard runs in dataset_get_batch/_host into single copies (see below).
 #include "quant_tensor_opt.h"
 
 #include "quant_tensor.h"
@@ -178,18 +179,24 @@ void quant_tensor_opt_dataset_get_batch(quant_tensor_opt_dataset_t dataset, stru
 
     QUANT_TENSOR_ASSERT((ibatch + 1)*shards_per_batch <= int64_t(dataset->permutation.size()));
 
-    for (int64_t ishard_batch = 0; ishard_batch < shards_per_batch; ++ishard_batch) {
+    for (int64_t ishard_batch = 0; ishard_batch < shards_per_batch; ) {
         const int64_t ishard = dataset->permutation[ibatch*shards_per_batch + ishard_batch];
 
-        const char * ptr_data = (const char *) dataset->data->data + ishard*dataset->nbs_data;
-        quant_tensor_backend_tensor_set(data_batch, ptr_data, ishard_batch*dataset->nbs_data, dataset->nbs_data);
-
-        if (!labels_batch) {
-            continue;
+        // coalesce a contiguous run of shards (identity/unshuffled permutation) into one copy
+        int64_t run = 1;
+        while (ishard_batch + run < shards_per_batch &&
+               dataset->permutation[ibatch*shards_per_batch + ishard_batch + run] == ishard + run) {
+            ++run;
         }
 
-        const char * ptr_labels = (const char *) dataset->labels->data + ishard*dataset->nbs_labels;
-        quant_tensor_backend_tensor_set(labels_batch, ptr_labels, ishard_batch*dataset->nbs_labels, dataset->nbs_labels);
+        const char * ptr_data = (const char *) dataset->data->data + ishard*dataset->nbs_data;
+        quant_tensor_backend_tensor_set(data_batch, ptr_data, ishard_batch*dataset->nbs_data, run*dataset->nbs_data);
+
+        if (labels_batch) {
+            const char * ptr_labels = (const char *) dataset->labels->data + ishard*dataset->nbs_labels;
+            quant_tensor_backend_tensor_set(labels_batch, ptr_labels, ishard_batch*dataset->nbs_labels, run*dataset->nbs_labels);
+        }
+        ishard_batch += run;
     }
 }
 
@@ -201,20 +208,26 @@ void quant_tensor_opt_dataset_get_batch_host(quant_tensor_opt_dataset_t dataset,
 
     QUANT_TENSOR_ASSERT((ibatch + 1)*shards_per_batch <= int64_t(dataset->permutation.size()));
 
-    for (int64_t ishard_batch = 0; ishard_batch < shards_per_batch; ++ishard_batch) {
+    for (int64_t ishard_batch = 0; ishard_batch < shards_per_batch; ) {
         const int64_t ishard = dataset->permutation[ibatch*shards_per_batch + ishard_batch];
+
+        // coalesce a contiguous run of shards (identity/unshuffled permutation) into one memcpy
+        int64_t run = 1;
+        while (ishard_batch + run < shards_per_batch &&
+               dataset->permutation[ibatch*shards_per_batch + ishard_batch + run] == ishard + run) {
+            ++run;
+        }
 
         const char * ptr_data       = (const char *) dataset->data->data + ishard      *dataset->nbs_data;
         char       * ptr_data_batch = (char       *) data_batch          + ishard_batch*dataset->nbs_data;
-        memcpy(ptr_data_batch, ptr_data, dataset->nbs_data);
+        memcpy(ptr_data_batch, ptr_data, run*dataset->nbs_data);
 
-        if (!labels_batch) {
-            continue;
+        if (labels_batch) {
+            const char * ptr_labels       = (const char *) dataset->labels->data + ishard      *dataset->nbs_labels;
+            char       * ptr_labels_batch = (char       *) labels_batch          + ishard_batch*dataset->nbs_labels;
+            memcpy(ptr_labels_batch, ptr_labels, run*dataset->nbs_labels);
         }
-
-        const char * ptr_labels       = (const char *) dataset->labels->data + ishard      *dataset->nbs_labels;
-        char       * ptr_labels_batch = (char       *) labels_batch          + ishard_batch*dataset->nbs_labels;
-        memcpy(ptr_labels_batch, ptr_labels, dataset->nbs_labels);
+        ishard_batch += run;
     }
 }
 
