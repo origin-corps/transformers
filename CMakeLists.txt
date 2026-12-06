@@ -758,6 +758,12 @@ if(QUANT_FUSION_MTMD)
   add_subdirectory(src/fusion_mtmd)
 endif()
 
+# L7 slice: Fusion tool suite (tools/fusion). Tensor-core-dependent tools
+# inside are gated on QUANT_TENSOR_CORE there; see tools/fusion/README-L7.md.
+if(QUANT_BUILD_TOOLS)
+  add_subdirectory(tools/fusion)
+endif()
+
 # ===========================================================================
 # P2: install + packaging - `cmake --install` / CPack shipped nothing before
 # (zero install() rules). Tools + public headers + static libs install so a
