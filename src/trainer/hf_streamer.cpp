@@ -11,6 +11,9 @@
 #include <chrono>
 #include <random>
 #include <sstream>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #if defined(_WIN32)
 #pragma comment(lib, "winhttp.lib")
@@ -187,6 +190,10 @@ std::string HTTPClient::get(const std::string& host, const std::string& path, bo
 
 // Range request — downloads only byte range [start, end] (inclusive if end >= 0, suffix if start < 0)
 std::vector<uint8_t> HTTPClient::range_request(const std::string& host, const std::string& path, int64_t start, int64_t end) {
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    (void)host; (void)path; (void)start; (void)end;
+    return {}; // popen() is unavailable on iOS: curl subprocess cannot run here
+#endif
     std::string url = (host.find("://") != std::string::npos) ? host : "https://" + host + path;
     std::string range_str;
     if (start < 0) {
@@ -227,6 +234,10 @@ std::vector<uint8_t> HTTPClient::range_request(const std::string& host, const st
 }
 
 int64_t HTTPClient::get_content_length(const std::string& host, const std::string& path) {
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    (void)host; (void)path;
+    return -1; // popen() is unavailable on iOS
+#endif
     std::string url = "https://" + host + path;
 #if defined(_WIN32)
     std::string cmd = "curl.exe -s -I -L";
@@ -269,6 +280,10 @@ int64_t HTTPClient::get_content_length(const std::string& host, const std::strin
 }
 
 std::vector<uint8_t> HTTPClient::get_binary(const std::string& host, const std::string& path, bool https) {
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    (void)host; (void)path; (void)https;
+    return {}; // popen() is unavailable on iOS
+#endif
     // Use curl for downloads (Windows built-in curl.exe; system curl on POSIX).
     std::string url = (https ? "https://" : "http://") + host + path;
 #if defined(_WIN32)

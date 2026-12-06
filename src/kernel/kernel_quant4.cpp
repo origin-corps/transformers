@@ -29,7 +29,9 @@ using detail::fp16_to_float;
             const float* a_row = activations + (int64_t)n * K;
             // Prefetch next weight row into L1 cache
 #if defined(_MSC_VER)
+            #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
             _mm_prefetch(reinterpret_cast<const char*>(w_row + K / 2), _MM_HINT_T0);
+            #endif // x86 prefetch
 #else
             __builtin_prefetch(w_row + K / 2, 0, 3);
 #endif
@@ -63,8 +65,12 @@ static void quant4_gemm_avx2(const uint8_t* packed_indices, const uint16_t* code
                 const float* a = activations + (int64_t)n * K + k;
                 // Prefetch next iteration's data into L1
 #if defined(_MSC_VER)
+                #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                 _mm_prefetch(reinterpret_cast<const char*>(w + 8), _MM_HINT_T0);
+                #endif // x86 prefetch
+                #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                 _mm_prefetch(reinterpret_cast<const char*>(a + 16), _MM_HINT_T0);
+                #endif // x86 prefetch
 #else
                 __builtin_prefetch(w + 8, 0, 3);
                 __builtin_prefetch(a + 16, 0, 3);
