@@ -13,6 +13,9 @@
 #include <stdexcept>
 #include <thread>
 #include <chrono>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace quant {
 namespace code_gen {
@@ -967,6 +970,11 @@ CodeValidationResult CodeGenerator::validate(const std::string& code) {
         ofs << code;
     }
 
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    // std::system() is unavailable on iOS: the compile probe cannot run here.
+    result.compiles = false;
+    result.error_message = "Compilation probe unavailable on iOS";
+#else
 #ifdef _WIN32
     std::string cmd = "cl.exe /nologo /EHsc /c \"" + src_path.string() + "\" 2>nul";
 #else
@@ -975,6 +983,7 @@ CodeValidationResult CodeGenerator::validate(const std::string& code) {
     int ret = std::system(cmd.c_str());
     result.compiles = (ret == 0);
     if (!result.compiles) result.error_message = "Compilation failed";
+#endif
 
     fs::remove(src_path, ec);
     fs::remove(sandbox / "kernel_test.obj", ec);
