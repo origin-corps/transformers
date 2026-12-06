@@ -344,7 +344,7 @@ void add_dense_tail(MockGgufWriter& w, const MockArchSpec& spec, bool include_ou
 
 } // namespace
 
-std::vector<uint8_t> build_mock_llama_bytes(const MockArchSpec& spec) {
+std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec) {
     MockGgufWriter w;
     add_common_kv(w, spec, 1e-5f);
     const int64_t head = static_cast<int64_t>(spec.n_embd / spec.n_head);
