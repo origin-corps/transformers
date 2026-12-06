@@ -224,8 +224,12 @@ void gemm_tiled(float alpha,
                 if (k0 + TILE_K < K) {
                     const float* next_A = A_use + i0 * lda_use + (k0 + TILE_K);
                     const float* next_B = B_use + (k0 + TILE_K) * ldb_use + j0;
+                    #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                     _mm_prefetch((const char*)next_A, _MM_HINT_T0);
+                    #endif // x86 prefetch
+                    #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                     _mm_prefetch((const char*)next_B, _MM_HINT_T0);
+                    #endif // x86 prefetch
                 }
             }
         }

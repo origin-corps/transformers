@@ -54,7 +54,9 @@ static inline void float_to_fp24(float val, uint8_t* dst) {
             const float* a_row = activations + (int64_t)n * K;
 
 #if defined(_MSC_VER)
+            #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
             _mm_prefetch(reinterpret_cast<const char*>(w_row + K * 3), _MM_HINT_T0);
+            #endif // x86 prefetch
 #else
             __builtin_prefetch(w_row + K * 3, 0, 3);
 #endif
@@ -108,8 +110,12 @@ static void q24_gemm_avx2(const uint8_t* packed_weights,
                 __m256 w = _mm256_castsi256_ps(v);
 
 #if defined(_MSC_VER)
+                #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                 _mm_prefetch(reinterpret_cast<const char*>(w_row + (k + 8) * 3), _MM_HINT_T0);
+                #endif // x86 prefetch
+                #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                 _mm_prefetch(reinterpret_cast<const char*>(a_row + k + 8), _MM_HINT_T0);
+                #endif // x86 prefetch
 #else
                 __builtin_prefetch(w_row + (k + 8) * 3, 0, 3);
                 __builtin_prefetch(a_row + k + 8, 0, 3);
