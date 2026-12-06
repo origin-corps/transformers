@@ -39,7 +39,7 @@ using namespace quant::adapters;
 // ============================================================================
 // GGUF Q4_K_M Quantization — Pure C++ Implementation
 // ============================================================================
-// Based on llama.cpp ggml-quants.c quantization algorithm
+// Based on llama.cpp quant-tensor-quants.c quantization algorithm
 // Block structure: 256 weights per super-block, 8 sub-blocks of 32 each
 
 namespace gguf_q4 {

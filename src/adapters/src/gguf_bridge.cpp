@@ -1,7 +1,7 @@
 // ============================================================================
 // gguf_bridge.cpp - GGUF parser + dequantizer -> AdapterTensors -> Quant mixed
 // ----------------------------------------------------------------------------
-// Supports GGUF v2 + v3. GGML tensor types: F32, F16, Q4_0, Q4_1, Q5_0, Q5_1,
+// Supports GGUF v2 + v3. QUANT_TENSOR types: F32, F16, Q4_0, Q4_1, Q5_0, Q5_1,
 // Q8_0, Q8_1, Q2_K, Q6_K, and Q2_0 (type id 42, PrismML stock 2-bit "q2_0";
 // NOT "PQ2_0" - no such type exists in this repo).
 //
@@ -45,33 +45,33 @@
 namespace quant {
 namespace adapters {
 
-// GGUF type constants (ggml_type enum values; see ggml.h / docs/gguf.md and
+// GGUF type constants (quant_tensor_type enum values; see ggml.h / docs/gguf.md and
 // the reference PrismML llama.cpp fork). Stock ids 0..14 plus Q2_0=42.
-static const uint32_t GGML_TYPE_F32  = 0;
-static const uint32_t GGML_TYPE_F16  = 1;
-static const uint32_t GGML_TYPE_Q4_0 = 2;
-static const uint32_t GGML_TYPE_Q4_1 = 3;
-static const uint32_t GGML_TYPE_Q5_0 = 6;
-static const uint32_t GGML_TYPE_Q5_1 = 7;
-static const uint32_t GGML_TYPE_Q8_0 = 8;
-static const uint32_t GGML_TYPE_Q8_1 = 9;
-static const uint32_t GGML_TYPE_Q2_K = 10;
-static const uint32_t GGML_TYPE_Q6_K = 14;
-static const uint32_t GGML_TYPE_Q2_0 = 42;   // PrismML stock 2-bit "q2_0". NOT "PQ2_0".
+static const uint32_t QUANT_TENSOR_TYPE_F32  = 0;
+static const uint32_t QUANT_TENSOR_TYPE_F16  = 1;
+static const uint32_t QUANT_TENSOR_TYPE_Q4_0 = 2;
+static const uint32_t QUANT_TENSOR_TYPE_Q4_1 = 3;
+static const uint32_t QUANT_TENSOR_TYPE_Q5_0 = 6;
+static const uint32_t QUANT_TENSOR_TYPE_Q5_1 = 7;
+static const uint32_t QUANT_TENSOR_TYPE_Q8_0 = 8;
+static const uint32_t QUANT_TENSOR_TYPE_Q8_1 = 9;
+static const uint32_t QUANT_TENSOR_TYPE_Q2_K = 10;
+static const uint32_t QUANT_TENSOR_TYPE_Q6_K = 14;
+static const uint32_t QUANT_TENSOR_TYPE_Q2_0 = 42;   // PrismML stock 2-bit "q2_0". NOT "PQ2_0".
 
 // Per-type quantization block layout: {elements per block, bytes per block}.
 struct TypeLayout { uint32_t elems; uint32_t bytes; };
 static TypeLayout type_layout(uint32_t t) {
     switch (t) {
-        case GGML_TYPE_Q4_0: return {32, 18};
-        case GGML_TYPE_Q4_1: return {32, 20};
-        case GGML_TYPE_Q5_0: return {32, 22};
-        case GGML_TYPE_Q5_1: return {32, 24};
-        case GGML_TYPE_Q8_0: return {32, 34};
-        case GGML_TYPE_Q8_1: return {32, 36};
-        case GGML_TYPE_Q2_K: return {256, 84};
-        case GGML_TYPE_Q6_K: return {256, 210};
-        case GGML_TYPE_Q2_0: return {64, 18};   // block_q2_0: fp16 d + 16 packed bytes
+        case QUANT_TENSOR_TYPE_Q4_0: return {32, 18};
+        case QUANT_TENSOR_TYPE_Q4_1: return {32, 20};
+        case QUANT_TENSOR_TYPE_Q5_0: return {32, 22};
+        case QUANT_TENSOR_TYPE_Q5_1: return {32, 24};
+        case QUANT_TENSOR_TYPE_Q8_0: return {32, 34};
+        case QUANT_TENSOR_TYPE_Q8_1: return {32, 36};
+        case QUANT_TENSOR_TYPE_Q2_K: return {256, 84};
+        case QUANT_TENSOR_TYPE_Q6_K: return {256, 210};
+        case QUANT_TENSOR_TYPE_Q2_0: return {64, 18};   // block_q2_0: fp16 d + 16 packed bytes
         default:             return {0, 0};
     }
 }
@@ -97,7 +97,7 @@ static float gguf_fp16_to_f32(uint16_t h) {
     return sign ? -v : v;
 }
 
-// GGML dequantizers (bit layouts from llama.cpp ggml-quants.c)
+// QUANT_TENSOR dequantizers (bit layouts from reference quant-tensor-quants.c)
 static void dequant_q4_0(const uint8_t* block, float* out, int64_t offset) {
     float d = gguf_fp16_to_f32(*(const uint16_t*)block);
     for (int j = 0; j < 16; j++) { int x0 = (block[2 + j] & 0x0F) - 8; int x1 = (block[2 + j] >> 4) - 8;
@@ -396,7 +396,7 @@ std::vector<AdapterTensor> load_gguf(const std::string& path, bool verbose,
     hi.present = (hi.version != 0 || !hi.weight_names.empty() || !hi.inverse_weight_names.empty() || !hi.transform.empty());
     if (hadamard_out) *hadamard_out = hi;
 
-    struct TensorInfo { std::string name; uint32_t ggml_type; uint64_t offset; int64_t ne; int64_t in_dim; };
+    struct TensorInfo { std::string name; uint32_t quant_tensor_type; uint64_t offset; int64_t ne; int64_t in_dim; };
     std::vector<TensorInfo> infos; infos.reserve((size_t)n_tensors);
     for (uint64_t i = 0; i < n_tensors; i++) {
         TensorInfo ti; ti.name = read_gguf_string(is);
@@ -408,7 +408,7 @@ std::vector<AdapterTensor> load_gguf(const std::string& path, bool verbose,
             if (dim != 0 && ti.ne > INT64_MAX / (int64_t)dim) return {};
             ti.ne *= (int64_t)dim; if (d == 0) first_dim = (int64_t)dim; }
         ti.in_dim = first_dim;
-        ti.ggml_type = read_le_u32(is); ti.offset = read_le_u64(is);
+        ti.quant_tensor_type = read_le_u32(is); ti.offset = read_le_u64(is);
         if (!is.good()) return {};
         infos.push_back(ti);
     }
@@ -442,16 +442,16 @@ std::vector<AdapterTensor> load_gguf(const std::string& path, bool verbose,
 
     std::vector<AdapterTensor> result; result.reserve(infos.size());
     for (const auto& ti : infos) {
-        const TypeLayout lay = type_layout(ti.ggml_type);
+        const TypeLayout lay = type_layout(ti.quant_tensor_type);
         AdapterTensor at; at.name = ti.name; at.shape = { ti.ne }; at.data.resize((size_t)ti.ne);
 
-        if (ti.ggml_type != GGML_TYPE_F32 && ti.ggml_type != GGML_TYPE_F16 && lay.elems == 0) {
-            if (verbose) std::fprintf(stderr, "  unsupported GGML type %u for %s (returning ZEROED tensor; NOT silently decoded)\n", ti.ggml_type, ti.name.c_str());
+        if (ti.quant_tensor_type != QUANT_TENSOR_TYPE_F32 && ti.quant_tensor_type != QUANT_TENSOR_TYPE_F16 && lay.elems == 0) {
+            if (verbose) std::fprintf(stderr, "  unsupported QUANT_TENSOR type %u for %s (returning ZEROED tensor; NOT silently decoded)\n", ti.quant_tensor_type, ti.name.c_str());
             result.push_back(std::move(at)); continue;
         }
         uint64_t abs_off = data_start + ti.offset; uint64_t nbytes;
-        if (ti.ggml_type == GGML_TYPE_F32) nbytes = (uint64_t)ti.ne * 4;
-        else if (ti.ggml_type == GGML_TYPE_F16) nbytes = (uint64_t)ti.ne * 2;
+        if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F32) nbytes = (uint64_t)ti.ne * 4;
+        else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F16) nbytes = (uint64_t)ti.ne * 2;
         else { if (ti.ne % lay.elems != 0) { if (verbose) std::fprintf(stderr, "  tensor %s ne=%lld not divisible by block size %u\n", ti.name.c_str(), (long long)ti.ne, lay.elems); result.push_back(std::move(at)); continue; }
             nbytes = ((uint64_t)ti.ne / lay.elems) * lay.bytes; }
         if (abs_off > (uint64_t)file_size || nbytes > (uint64_t)file_size - abs_off) {
@@ -461,21 +461,21 @@ std::vector<AdapterTensor> load_gguf(const std::string& path, bool verbose,
         is.clear(); is.seekg((std::streamoff)abs_off, std::ios::beg);
         if (!is.good()) { result.push_back(std::move(at)); continue; }
 
-        if (ti.ggml_type == GGML_TYPE_F32) { is.read(reinterpret_cast<char*>(at.data.data()), (std::streamsize)(ti.ne * 4)); }
-        else if (ti.ggml_type == GGML_TYPE_F16) { for (int64_t j = 0; j < ti.ne; j++) { uint16_t h; is.read(reinterpret_cast<char*>(&h), 2); if (is.fail()) break; at.data[(size_t)j] = gguf_fp16_to_f32(h); } }
+        if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F32) { is.read(reinterpret_cast<char*>(at.data.data()), (std::streamsize)(ti.ne * 4)); }
+        else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F16) { for (int64_t j = 0; j < ti.ne; j++) { uint16_t h; is.read(reinterpret_cast<char*>(&h), 2); if (is.fail()) break; at.data[(size_t)j] = gguf_fp16_to_f32(h); } }
         else {
             std::vector<uint8_t> block(lay.bytes); int64_t n_blocks = ti.ne / lay.elems;
             for (int64_t b = 0; b < n_blocks; b++) { is.read(reinterpret_cast<char*>(block.data()), (std::streamsize)lay.bytes); if (is.fail()) break; const int64_t base = b * lay.elems;
-                switch (ti.ggml_type) {
-                    case GGML_TYPE_Q4_0: dequant_q4_0(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q4_1: dequant_q4_1(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q5_0: dequant_q5_0(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q5_1: dequant_q5_1(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q8_0: dequant_q8_0(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q8_1: dequant_q8_1(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q2_K: dequant_q2_k(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q6_K: dequant_q6_k(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q2_0: dequant_q2_0(block.data(), at.data.data(), base); break;
+                switch (ti.quant_tensor_type) {
+                    case QUANT_TENSOR_TYPE_Q4_0: dequant_q4_0(block.data(), at.data.data(), base); break;
+                    case QUANT_TENSOR_TYPE_Q4_1: dequant_q4_1(block.data(), at.data.data(), base); break;
+                    case QUANT_TENSOR_TYPE_Q5_0: dequant_q5_0(block.data(), at.data.data(), base); break;
+                    case QUANT_TENSOR_TYPE_Q5_1: dequant_q5_1(block.data(), at.data.data(), base); break;
+                    case QUANT_TENSOR_TYPE_Q8_0: dequant_q8_0(block.data(), at.data.data(), base); break;
+                    case QUANT_TENSOR_TYPE_Q8_1: dequant_q8_1(block.data(), at.data.data(), base); break;
+                    case QUANT_TENSOR_TYPE_Q2_K: dequant_q2_k(block.data(), at.data.data(), base); break;
+                    case QUANT_TENSOR_TYPE_Q6_K: dequant_q6_k(block.data(), at.data.data(), base); break;
+                    case QUANT_TENSOR_TYPE_Q2_0: dequant_q2_0(block.data(), at.data.data(), base); break;
                     default: break; } } }
 
         // Hadamard-unrotate (honest no-op when not matching contract).
@@ -486,7 +486,7 @@ std::vector<AdapterTensor> load_gguf(const std::string& path, bool verbose,
         }
 
         result.push_back(std::move(at));
-        if (verbose) std::fprintf(stderr, "  tensor %s type=%u ne=%lld\n", ti.name.c_str(), ti.ggml_type, (long long)ti.ne);
+        if (verbose) std::fprintf(stderr, "  tensor %s type=%u ne=%lld\n", ti.name.c_str(), ti.quant_tensor_type, (long long)ti.ne);
     }
     return result;
 }
@@ -546,14 +546,14 @@ bool gguf_to_quant_streaming(const std::string& input_path, const BridgeConfig& 
     hi.ssm_time_step_rank = ssm_rank; hi.ssm_group_count = ssm_groups;
     hi.present = (hi.version != 0 || !hi.weight_names.empty() || !hi.inverse_weight_names.empty() || !hi.transform.empty());
 
-    struct TensorInfo { std::string name; uint32_t ggml_type; uint64_t offset; int64_t ne; int64_t in_dim; };
+    struct TensorInfo { std::string name; uint32_t quant_tensor_type; uint64_t offset; int64_t ne; int64_t in_dim; };
     std::vector<TensorInfo> infos; infos.reserve((size_t)n_tensors);
     for (uint64_t i = 0; i < n_tensors; i++) {
         TensorInfo ti; ti.name = read_gguf_string(is); if (!is.good() || ti.name.empty()) return false;
         uint32_t n_dims = read_le_u32(is); if (n_dims > 4) return false; ti.ne = 1; ti.in_dim = 1; int64_t first_dim = 1;
         for (uint32_t d = 0; d < n_dims; d++) { uint64_t dim = read_le_u64(is);
             if (dim != 0 && ti.ne > INT64_MAX / (int64_t)dim) return false; ti.ne *= (int64_t)dim; if (d == 0) first_dim = (int64_t)dim; }
-        ti.in_dim = first_dim; ti.ggml_type = read_le_u32(is); ti.offset = read_le_u64(is); if (!is.good()) return false; infos.push_back(ti);
+        ti.in_dim = first_dim; ti.quant_tensor_type = read_le_u32(is); ti.offset = read_le_u64(is); if (!is.good()) return false; infos.push_back(ti);
     }
     std::streamoff after_info = is.tellg(); if (after_info < 0) return false;
     uint64_t data_start = (uint64_t)after_info; uint64_t rem = data_start % alignment;
@@ -597,35 +597,35 @@ bool gguf_to_quant_streaming(const std::string& input_path, const BridgeConfig& 
     uint32_t block_id = 0;
 
     for (const auto& ti : infos) {
-        const TypeLayout lay = type_layout(ti.ggml_type);
+        const TypeLayout lay = type_layout(ti.quant_tensor_type);
         names.push_back(ti.name);
         int64_t numel = ti.ne;
         if (numel == 0) { quant::TensorEntry te; te.name_len = 0; te.block_start = block_id; te.num_blocks = 0; tensor_entries.push_back(te); continue; }
 
-        bool supported = (ti.ggml_type == GGML_TYPE_F32) || (ti.ggml_type == GGML_TYPE_F16) || (lay.elems != 0);
+        bool supported = (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F32) || (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F16) || (lay.elems != 0);
         AdapterTensor at; at.name = ti.name; at.shape = { numel }; at.data.assign((size_t)numel, 0.0f);
 
         uint64_t nbytes = 0; bool okread = supported;
         if (supported) {
             uint64_t abs_off = data_start + ti.offset;
-            if (ti.ggml_type == GGML_TYPE_F32) nbytes = (uint64_t)numel * 4;
-            else if (ti.ggml_type == GGML_TYPE_F16) nbytes = (uint64_t)numel * 2;
+            if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F32) nbytes = (uint64_t)numel * 4;
+            else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F16) nbytes = (uint64_t)numel * 2;
             else { if (numel % lay.elems != 0) okread = false; else nbytes = ((uint64_t)numel / lay.elems) * lay.bytes; }
             if (okread && (abs_off > (uint64_t)file_size || nbytes > (uint64_t)file_size - abs_off)) okread = false;
             if (okread) {
                 is.clear(); is.seekg((std::streamoff)abs_off, std::ios::beg); if (!is.good()) okread = false;
-                if (okread && ti.ggml_type == GGML_TYPE_F32) { is.read(reinterpret_cast<char*>(at.data.data()), (std::streamsize)(numel * 4)); }
-                else if (okread && ti.ggml_type == GGML_TYPE_F16) { for (int64_t j = 0; j < numel; j++) { uint16_t h; is.read(reinterpret_cast<char*>(&h), 2); if (is.fail()) break; at.data[(size_t)j] = gguf_fp16_to_f32(h); } }
+                if (okread && ti.quant_tensor_type == QUANT_TENSOR_TYPE_F32) { is.read(reinterpret_cast<char*>(at.data.data()), (std::streamsize)(numel * 4)); }
+                else if (okread && ti.quant_tensor_type == QUANT_TENSOR_TYPE_F16) { for (int64_t j = 0; j < numel; j++) { uint16_t h; is.read(reinterpret_cast<char*>(&h), 2); if (is.fail()) break; at.data[(size_t)j] = gguf_fp16_to_f32(h); } }
                 else if (okread) { std::vector<uint8_t> block(lay.bytes); int64_t n_blocks = numel / lay.elems;
                     for (int64_t b = 0; b < n_blocks; b++) { is.read(reinterpret_cast<char*>(block.data()), (std::streamsize)lay.bytes); if (is.fail()) break; const int64_t base = b * lay.elems;
-                        switch (ti.ggml_type) { case GGML_TYPE_Q4_0: dequant_q4_0(block.data(), at.data.data(), base); break; case GGML_TYPE_Q4_1: dequant_q4_1(block.data(), at.data.data(), base); break;
-                            case GGML_TYPE_Q5_0: dequant_q5_0(block.data(), at.data.data(), base); break; case GGML_TYPE_Q5_1: dequant_q5_1(block.data(), at.data.data(), base); break;
-                            case GGML_TYPE_Q8_0: dequant_q8_0(block.data(), at.data.data(), base); break; case GGML_TYPE_Q8_1: dequant_q8_1(block.data(), at.data.data(), base); break;
-                            case GGML_TYPE_Q2_K: dequant_q2_k(block.data(), at.data.data(), base); break; case GGML_TYPE_Q6_K: dequant_q6_k(block.data(), at.data.data(), base); break;
-                            case GGML_TYPE_Q2_0: dequant_q2_0(block.data(), at.data.data(), base); break; default: break; } } }
+                        switch (ti.quant_tensor_type) { case QUANT_TENSOR_TYPE_Q4_0: dequant_q4_0(block.data(), at.data.data(), base); break; case QUANT_TENSOR_TYPE_Q4_1: dequant_q4_1(block.data(), at.data.data(), base); break;
+                            case QUANT_TENSOR_TYPE_Q5_0: dequant_q5_0(block.data(), at.data.data(), base); break; case QUANT_TENSOR_TYPE_Q5_1: dequant_q5_1(block.data(), at.data.data(), base); break;
+                            case QUANT_TENSOR_TYPE_Q8_0: dequant_q8_0(block.data(), at.data.data(), base); break; case QUANT_TENSOR_TYPE_Q8_1: dequant_q8_1(block.data(), at.data.data(), base); break;
+                            case QUANT_TENSOR_TYPE_Q2_K: dequant_q2_k(block.data(), at.data.data(), base); break; case QUANT_TENSOR_TYPE_Q6_K: dequant_q6_k(block.data(), at.data.data(), base); break;
+                            case QUANT_TENSOR_TYPE_Q2_0: dequant_q2_0(block.data(), at.data.data(), base); break; default: break; } } }
             }
         }
-        if (!supported || !okread) { if (cfg.verbose) std::fprintf(stderr, "  tensor %s type %u unsupported/out-of-range; emitting ZEROED honestly\n", ti.name.c_str(), ti.ggml_type);
+        if (!supported || !okread) { if (cfg.verbose) std::fprintf(stderr, "  tensor %s type %u unsupported/out-of-range; emitting ZEROED honestly\n", ti.name.c_str(), ti.quant_tensor_type);
             std::fill(at.data.begin(), at.data.end(), 0.0f); }
 
         // Hadamard-unrotate
