@@ -502,8 +502,9 @@ jobs:
           mkdir -p "transformers-$TAG/rocm-runtime" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
           cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
-          for lib in libamdhip64.so* libhiprtc.so* libhsa-runtime64.so*; do
-            cp /opt/rocm/lib/$lib "transformers-$TAG/rocm-runtime/" 2>/dev/null || true
+          find /opt/rocm -name 'libamdhip64*' 2>/dev/null | head -20
+          find /opt/rocm -maxdepth 4 \( -name 'libamdhip64.so*' -o -name 'libhiprtc.so*' -o -name 'libhsa-runtime64.so*' \) 2>/dev/null | while read -r libpath; do
+            cp -L "$libpath" "transformers-$TAG/rocm-runtime/" 2>/dev/null || true
           done
           strip --strip-unneeded "transformers-$TAG"/rocm-runtime/*.so* 2>/dev/null || true
           ls -lh "transformers-$TAG/rocm-runtime/" | head -30
