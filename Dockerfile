@@ -73,3 +73,10 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
   CMD ./quant_infer 2>&1 | grep -q Usage
 
 ENTRYPOINT ["./quant_infer"]
+
+# fusion-server package image: same runtime, server binary as entrypoint.
+# Published by .github/workflows/publish-release.yml to
+# ghcr.io/origin-corps/fusion-server:<tag> (Packages tab).
+FROM runtime AS server
+COPY --chown=appuser:appuser --from=builder /app/build/quant_server .
+ENTRYPOINT ["./quant_server"]

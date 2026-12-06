@@ -1,0 +1,31 @@
+name: Determine tag name
+description: >-
+  Preview tags are b<next-number> (next after the highest existing b<NNN> tag, or the tag
+  already pointing at HEAD on re-runs). An explicit version input overrides the preview
+  numbering (used for stable v* tags and manual preview tags).
+inputs:
+  version:
+    description: 'Explicit tag override; empty means next preview b<NNN>'
+    required: false
+    default: ''
+outputs:
+  name:
+    description: 'Tag name'
+    value: ${{ steps.tag.outputs.name }}
+runs:
+  using: composite
+  steps:
+    - id: tag
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.version }}" ]; then
+          echo "name=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        existing=$(git tag --points-at HEAD | grep -E '^b[0-9]+$' | head -n 1 || true)
+        if [ -n "$existing" ]; then
+          echo "name=$existing" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        max=$(git tag -l 'b[0-9]*' | sed 's/^b//' | grep -E '^[0-9]+$' | sort -n | tail -n 1)
+        echo "name=b$(( ${max:-0} + 1 ))" >> "$GITHUB_OUTPUT"
