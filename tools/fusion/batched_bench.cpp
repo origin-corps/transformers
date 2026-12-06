@@ -66,9 +66,10 @@ std::pair<double, double> measure_once(quant::DenseModel& model,
     std::vector<int> cur((size_t)pl);
     for (int b = 0; b < pl; b++) cur[(size_t)b] = d(rng);
     const double t2 = fusion_tools::now_seconds();
+    // Perf pass: buffers hoisted out of the timed loop (see fusion-bench).
+    quant::Tensor one({pl, 1});
+    quant::Tensor pos({pl, 1});
     for (int t = 0; t < tg; t++) {
-        quant::Tensor one({pl, 1});
-        quant::Tensor pos({pl, 1});
         for (int b = 0; b < pl; b++) {
             one.data<float>()[b] = (float)cur[(size_t)b];
             pos.data<float>()[b] = (float)(pp + t);
