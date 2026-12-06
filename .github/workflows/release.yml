@@ -742,8 +742,7 @@ jobs:
           $TAG = "${{ needs.check-release.outputs.tag_name }}"
           New-Item -ItemType Directory -Force -Path "cudart-transformers-$TAG", dist | Out-Null
           python -m pip install "nvidia-cuda-runtime-${{ matrix.pipcuda }}" "nvidia-cublas-${{ matrix.pipcuda }}"
-          $sp = python -c "import site; print(site.getsitepackages()[0])"
-          Get-ChildItem -Recurse $sp\nvidia -Include cudart*.dll,cublas*.dll,cublasLt*.dll | Copy-Item -Destination "cudart-transformers-$TAG\"
+          python -c "import glob,os,shutil,site; dlls=[]; [dlls.extend(glob.glob(os.path.join(p,'nvidia','**','*.dll'),recursive=True)) for p in site.getsitepackages()]; keep=[d for d in dlls if any(k in os.path.basename(d) for k in ('cudart','cublas'))]; print('cudart staged:',keep); [shutil.copy(d,'cudart-transformers-$TAG') for d in keep]"
           if (-not (Get-ChildItem "cudart-transformers-$TAG" -File)) { Write-Error "FAIL: no CUDA runtime dlls staged"; exit 1 }
           Compress-Archive -Path "cudart-transformers-$TAG" -DestinationPath "dist\cudart-transformers-$TAG-bin-win-cuda-${{ matrix.label }}-${{ matrix.build }}.zip"
       - name: Upload CUDA runtime
@@ -815,8 +814,7 @@ jobs:
           Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
           Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
           python -m pip install rocm
-          $sp = python -c "import site; print(site.getsitepackages()[0])"
-          Get-ChildItem -Recurse $sp\rocm* -Include *.dll -ErrorAction SilentlyContinue | Copy-Item -Destination "transformers-$TAG\rocm-runtime\"
+          python -c "import glob,os,shutil,site; dlls=[]; [dlls.extend(glob.glob(os.path.join(p,'rocm*','**','*.dll'),recursive=True)) for p in site.getsitepackages()]; print('rocm dlls:',dlls[:20]); [shutil.copy(d,'transformers-$TAG/rocm-runtime') for d in dlls]"
           if (-not (Get-ChildItem "transformers-$TAG\rocm-runtime" -File)) { Write-Error "FAIL: no ROCm runtime libs staged"; exit 1 }
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
           Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-rocm-10.0-x64.zip"
@@ -837,11 +835,11 @@ jobs:
           fetch-depth: 0
       - name: Install oneAPI SYCL
         shell: pwsh
-        run: choco install intel-oneapi-basekit -y
+        run: choco install intel.oneapi.win.cpp-dpcpp-common intel.oneapi.win.mkl.devel intel.oneapi.win.tbb.devel intel.oneapi.win.dnnl -y
       - name: Build
         shell: cmd
         run: |
-          call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat" >nul
+          call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat" intel64 --force >nul
           where ninja >nul 2>&1 || choco install ninja -y
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx
           cmake --build build --parallel
@@ -853,7 +851,8 @@ jobs:
           Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
           Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
           Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
-          Get-ChildItem "C:\Program Files (x86)\Intel\oneAPI\compiler\latest\lib\*.dll" | Copy-Item -Destination "transformers-$TAG\sycl-runtime\"
+          Get-ChildItem "C:\Program Files (x86)\Intel\oneAPI\compiler\latest\lib\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "transformers-$TAG\sycl-runtime\"
+          Get-ChildItem "C:\Program Files (x86)\Intel\oneAPI\mkl\latest\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "transformers-$TAG\sycl-runtime\"
           if (-not (Get-ChildItem "transformers-$TAG\sycl-runtime" -File)) { Write-Error "FAIL: no SYCL runtime libs staged"; exit 1 }
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
           Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-sycl-x64.zip"
