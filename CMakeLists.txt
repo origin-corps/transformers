@@ -812,6 +812,13 @@ if(QUANT_BUILD_TOOLS)
   add_subdirectory(tools/fusion)
 endif()
 
+# fusion-common: shared/common layer (slice L5). Default ON so the library
+# and its smoke test build with the standard build; set OFF to skip.
+option(QUANT_BUILD_FUSION_COMMON "Build fusion-common shared layer (src/common)" ON)
+if(QUANT_BUILD_FUSION_COMMON)
+  add_subdirectory(src/common)
+endif()
+
 # ===========================================================================
 # P2: install + packaging - `cmake --install` / CPack shipped nothing before
 # (zero install() rules). Tools + public headers + static libs install so a
