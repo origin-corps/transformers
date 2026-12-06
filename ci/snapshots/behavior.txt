@@ -1,0 +1,6 @@
+profile: behavior
+labels: behavior
+exclude-regex: test_download-model
+command: ctest -L "behavior" -E "test_download-model" --output-on-failure
+exclusions:
+  - test_download-model :: behavior profile never downloads models; no-download portable tests only (upstream fixture-download analogue)
