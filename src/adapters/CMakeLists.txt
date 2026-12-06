@@ -46,6 +46,8 @@ set(ADAPTER_SOURCES
     "src/continual_trainer.cpp"
     "src/delta_adapter.cpp"
     "src/mtp_head_trainer.cpp"
+    "src/model_wire.cpp"
+    "src/hf_model_converter.cpp"
 )
 
 add_library(quant_adapter STATIC ${ADAPTER_SOURCES})
@@ -84,6 +86,7 @@ if(QUANT_ADAPTER_BUILD_TOOLS)
         endif()
     endfunction()
 
+    add_adapter_tool(hf_to_model_wire "tools/hf_to_model_wire.cpp")
     add_adapter_tool(quant_ptq    "tools/quant_ptq.cpp")
     add_adapter_tool(quant_adapt  "tools/quant_adapt.cpp")
     add_adapter_tool(quant_import "tools/quant_import.cpp")
