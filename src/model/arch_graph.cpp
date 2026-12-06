@@ -163,7 +163,7 @@ FusionTensor FusionArchGraphContext::ensure_node(FusionTensor t) const {
     return t;
 }
 
-FusionTensor FusionArchGraphContext::new_tensor(ArchElemType type, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) {
+FusionTensor FusionArchGraphContext::new_tensor(ArchElemType type, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) const {
     FusionTensor t;
     t.present = true;
     t.type = type;
@@ -174,7 +174,7 @@ FusionTensor FusionArchGraphContext::new_tensor(ArchElemType type, int64_t ne0, 
     return t;
 }
 
-FusionTensor FusionArchGraphContext::input_tensor(const std::string& name, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) {
+FusionTensor FusionArchGraphContext::input_tensor(const std::string& name, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) const {
     FusionTensor t;
     t.present = true;
     t.name = name;
@@ -211,7 +211,7 @@ FusionTensor binary_shape(const FusionArchGraphContext& ctx, FusionOp op, Fusion
 
 } // namespace
 
-FusionTensor FusionArchGraphContext::add(FusionTensor a, FusionTensor b) {
+FusionTensor FusionArchGraphContext::add(FusionTensor a, FusionTensor b) const {
     FusionTensor out = binary_shape(*this, FusionOp::kAdd, a, b, "add");
     const int32_t ia = ensure_node(a).id;
     const int32_t ib = ensure_node(b).id;
@@ -219,7 +219,7 @@ FusionTensor FusionArchGraphContext::add(FusionTensor a, FusionTensor b) {
     return out;
 }
 
-FusionTensor FusionArchGraphContext::sub(FusionTensor a, FusionTensor b) {
+FusionTensor FusionArchGraphContext::sub(FusionTensor a, FusionTensor b) const {
     FusionTensor out = binary_shape(*this, FusionOp::kSub, a, b, "sub");
     const int32_t ia = ensure_node(a).id;
     const int32_t ib = ensure_node(b).id;
@@ -227,7 +227,7 @@ FusionTensor FusionArchGraphContext::sub(FusionTensor a, FusionTensor b) {
     return out;
 }
 
-FusionTensor FusionArchGraphContext::mul(FusionTensor a, FusionTensor b) {
+FusionTensor FusionArchGraphContext::mul(FusionTensor a, FusionTensor b) const {
     FusionTensor out = binary_shape(*this, FusionOp::kMul, a, b, "mul");
     const int32_t ia = ensure_node(a).id;
     const int32_t ib = ensure_node(b).id;
@@ -237,7 +237,7 @@ FusionTensor FusionArchGraphContext::mul(FusionTensor a, FusionTensor b) {
 
 namespace {
 
-FusionTensor unary(FusionArchGraphContext& ctx, FusionOp op, FusionTensor a, float p0 = 0.0f, float p1 = 0.0f) {
+FusionTensor unary(const FusionArchGraphContext& ctx, FusionOp op, FusionTensor a, float p0 = 0.0f, float p1 = 0.0f) {
     a = ctx.ensure_node(std::move(a));
     FusionTensor out = a;
     out.id = -1;
@@ -249,21 +249,21 @@ FusionTensor unary(FusionArchGraphContext& ctx, FusionOp op, FusionTensor a, flo
 
 } // namespace
 
-FusionTensor FusionArchGraphContext::neg(FusionTensor a) { return unary(*this, FusionOp::kNeg, std::move(a)); }
-FusionTensor FusionArchGraphContext::sqr(FusionTensor a) { return unary(*this, FusionOp::kSqr, std::move(a)); }
-FusionTensor FusionArchGraphContext::sigmoid(FusionTensor a) { return unary(*this, FusionOp::kSigmoid, std::move(a)); }
-FusionTensor FusionArchGraphContext::silu(FusionTensor a) { return unary(*this, FusionOp::kSilu, std::move(a)); }
-FusionTensor FusionArchGraphContext::tanh(FusionTensor a) { return unary(*this, FusionOp::kTanh, std::move(a)); }
-FusionTensor FusionArchGraphContext::relu(FusionTensor a) { return unary(*this, FusionOp::kRelu, std::move(a)); }
-FusionTensor FusionArchGraphContext::exp(FusionTensor a) { return unary(*this, FusionOp::kExp, std::move(a)); }
-FusionTensor FusionArchGraphContext::scale(FusionTensor a, float f) { return unary(*this, FusionOp::kScale, std::move(a), f); }
-FusionTensor FusionArchGraphContext::clamp(FusionTensor a, float lo, float hi) { return unary(*this, FusionOp::kClamp, std::move(a), lo, hi); }
-FusionTensor FusionArchGraphContext::rms_norm(FusionTensor a, float eps) { return unary(*this, FusionOp::kRmsNorm, std::move(a), eps); }
-FusionTensor FusionArchGraphContext::norm(FusionTensor a, float eps) { return unary(*this, FusionOp::kNorm, std::move(a), eps); }
-FusionTensor FusionArchGraphContext::l2_norm(FusionTensor a, float eps) { return unary(*this, FusionOp::kL2Norm, std::move(a), eps); }
-FusionTensor FusionArchGraphContext::softmax(FusionTensor a) { return unary(*this, FusionOp::kSoftmax, std::move(a)); }
+FusionTensor FusionArchGraphContext::neg(FusionTensor a) const { return unary(*this, FusionOp::kNeg, std::move(a)); }
+FusionTensor FusionArchGraphContext::sqr(FusionTensor a) const { return unary(*this, FusionOp::kSqr, std::move(a)); }
+FusionTensor FusionArchGraphContext::sigmoid(FusionTensor a) const { return unary(*this, FusionOp::kSigmoid, std::move(a)); }
+FusionTensor FusionArchGraphContext::silu(FusionTensor a) const { return unary(*this, FusionOp::kSilu, std::move(a)); }
+FusionTensor FusionArchGraphContext::tanh(FusionTensor a) const { return unary(*this, FusionOp::kTanh, std::move(a)); }
+FusionTensor FusionArchGraphContext::relu(FusionTensor a) const { return unary(*this, FusionOp::kRelu, std::move(a)); }
+FusionTensor FusionArchGraphContext::exp(FusionTensor a) const { return unary(*this, FusionOp::kExp, std::move(a)); }
+FusionTensor FusionArchGraphContext::scale(FusionTensor a, float f) const { return unary(*this, FusionOp::kScale, std::move(a), f); }
+FusionTensor FusionArchGraphContext::clamp(FusionTensor a, float lo, float hi) const { return unary(*this, FusionOp::kClamp, std::move(a), lo, hi); }
+FusionTensor FusionArchGraphContext::rms_norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kRmsNorm, std::move(a), eps); }
+FusionTensor FusionArchGraphContext::norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kNorm, std::move(a), eps); }
+FusionTensor FusionArchGraphContext::l2_norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kL2Norm, std::move(a), eps); }
+FusionTensor FusionArchGraphContext::softmax(FusionTensor a) const { return unary(*this, FusionOp::kSoftmax, std::move(a)); }
 
-FusionTensor FusionArchGraphContext::sum_rows(FusionTensor a) {
+FusionTensor FusionArchGraphContext::sum_rows(FusionTensor a) const {
     const int32_t ia = ensure_node(a).id;
     FusionTensor out = a;
     out.ne[0] = 1;
@@ -272,7 +272,7 @@ FusionTensor FusionArchGraphContext::sum_rows(FusionTensor a) {
     return out;
 }
 
-FusionTensor FusionArchGraphContext::get_rows(FusionTensor a, FusionTensor ids) {
+FusionTensor FusionArchGraphContext::get_rows(FusionTensor a, FusionTensor ids) const {
     const int32_t ia = ensure_node(a).id;
     const int32_t ib = ensure_node(ids).id;
     FusionTensor out;
@@ -284,7 +284,7 @@ FusionTensor FusionArchGraphContext::get_rows(FusionTensor a, FusionTensor ids) 
     return out;
 }
 
-FusionTensor FusionArchGraphContext::mul_mat(FusionTensor w, FusionTensor x) {
+FusionTensor FusionArchGraphContext::mul_mat(FusionTensor w, FusionTensor x) const {
     w = ensure_node(std::move(w));
     x = ensure_node(std::move(x));
     if (w.ne_dim(0) != x.ne_dim(0)) {
@@ -302,7 +302,7 @@ FusionTensor FusionArchGraphContext::mul_mat(FusionTensor w, FusionTensor x) {
 
 namespace {
 
-FusionTensor reshaped(FusionArchGraphContext& ctx, FusionTensor a, std::array<int64_t, 4> ne) {
+FusionTensor reshaped(const FusionArchGraphContext& ctx, FusionTensor a, std::array<int64_t, 4> ne) {
     const int32_t ia = ctx.ensure_node(a).id;
     if (a.n_elements() != ne[0] * ne[1] * ne[2] * ne[3]) {
         fail("reshape: element count mismatch");
@@ -316,7 +316,7 @@ FusionTensor reshaped(FusionArchGraphContext& ctx, FusionTensor a, std::array<in
     return out;
 }
 
-FusionTensor viewed(FusionArchGraphContext& ctx, FusionTensor a, std::array<int64_t, 4> ne,
+FusionTensor viewed(const FusionArchGraphContext& ctx, FusionTensor a, std::array<int64_t, 4> ne,
                     std::array<int64_t, 4> nb, int64_t offset) {
     const int32_t ia = ctx.ensure_node(a).id;
     FusionTensor out;
@@ -330,32 +330,32 @@ FusionTensor viewed(FusionArchGraphContext& ctx, FusionTensor a, std::array<int6
 
 } // namespace
 
-FusionTensor FusionArchGraphContext::reshape_2d(FusionTensor a, int64_t ne0, int64_t ne1) {
+FusionTensor FusionArchGraphContext::reshape_2d(FusionTensor a, int64_t ne0, int64_t ne1) const {
     return reshaped(*this, std::move(a), {ne0, ne1, 1, 1});
 }
-FusionTensor FusionArchGraphContext::reshape_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2) {
+FusionTensor FusionArchGraphContext::reshape_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2) const {
     return reshaped(*this, std::move(a), {ne0, ne1, ne2, 1});
 }
-FusionTensor FusionArchGraphContext::reshape_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) {
+FusionTensor FusionArchGraphContext::reshape_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) const {
     return reshaped(*this, std::move(a), {ne0, ne1, ne2, ne3});
 }
 
-FusionTensor FusionArchGraphContext::view_1d(FusionTensor a, int64_t ne0, int64_t offset) {
+FusionTensor FusionArchGraphContext::view_1d(FusionTensor a, int64_t ne0, int64_t offset) const {
     return viewed(*this, a, {ne0, 1, 1, 1}, {a.element_size(), 0, 0, 0}, offset);
 }
-FusionTensor FusionArchGraphContext::view_2d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t nb1, int64_t offset) {
+FusionTensor FusionArchGraphContext::view_2d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t nb1, int64_t offset) const {
     return viewed(*this, a, {ne0, ne1, 1, 1}, {a.element_size(), nb1, 0, 0}, offset);
 }
 FusionTensor FusionArchGraphContext::view_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2,
-                                             int64_t nb1, int64_t nb2, int64_t offset) {
+                                             int64_t nb1, int64_t nb2, int64_t offset) const {
     return viewed(*this, a, {ne0, ne1, ne2, 1}, {a.element_size(), nb1, nb2, 0}, offset);
 }
 FusionTensor FusionArchGraphContext::view_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3,
-                                             int64_t nb1, int64_t nb2, int64_t nb3, int64_t offset) {
+                                             int64_t nb1, int64_t nb2, int64_t nb3, int64_t offset) const {
     return viewed(*this, a, {ne0, ne1, ne2, ne3}, {a.element_size(), nb1, nb2, nb3}, offset);
 }
 
-FusionTensor FusionArchGraphContext::transpose(FusionTensor a) {
+FusionTensor FusionArchGraphContext::transpose(FusionTensor a) const {
     const int32_t ia = ensure_node(a).id;
     FusionTensor out = a;
     std::swap(out.ne[0], out.ne[1]);
@@ -364,7 +364,7 @@ FusionTensor FusionArchGraphContext::transpose(FusionTensor a) {
     return out;
 }
 
-FusionTensor FusionArchGraphContext::permute(FusionTensor a, int ax0, int ax1, int ax2, int ax3) {
+FusionTensor FusionArchGraphContext::permute(FusionTensor a, int ax0, int ax1, int ax2, int ax3) const {
     const int32_t ia = ensure_node(a).id;
     const std::array<int, 4> axes{ax0, ax1, ax2, ax3};
     FusionTensor out = a;
@@ -380,7 +380,7 @@ FusionTensor FusionArchGraphContext::permute(FusionTensor a, int ax0, int ax1, i
     return out;
 }
 
-FusionTensor FusionArchGraphContext::cont(FusionTensor a) {
+FusionTensor FusionArchGraphContext::cont(FusionTensor a) const {
     const int32_t ia = ensure_node(a).id;
     FusionTensor out = a;
     out.nb = contiguous_strides(out.type, out.ne);
@@ -388,7 +388,7 @@ FusionTensor FusionArchGraphContext::cont(FusionTensor a) {
     return out;
 }
 
-FusionTensor FusionArchGraphContext::concat(FusionTensor a, FusionTensor b, int dim) {
+FusionTensor FusionArchGraphContext::concat(FusionTensor a, FusionTensor b, int dim) const {
     const int32_t ia = ensure_node(a).id;
     const int32_t ib = ensure_node(b).id;
     if (dim < 0 || dim > 3) {
@@ -407,7 +407,7 @@ FusionTensor FusionArchGraphContext::concat(FusionTensor a, FusionTensor b, int 
     return out;
 }
 
-FusionTensor FusionArchGraphContext::repeat(FusionTensor a, FusionTensor target) {
+FusionTensor FusionArchGraphContext::repeat(FusionTensor a, FusionTensor target) const {
     const int32_t ia = ensure_node(a).id;
     const int32_t ib = ensure_node(target).id;
     for (int d = 0; d < 4; ++d) {
@@ -421,7 +421,7 @@ FusionTensor FusionArchGraphContext::repeat(FusionTensor a, FusionTensor target)
 }
 
 FusionTensor FusionArchGraphContext::pad_ext(FusionTensor a, int64_t p0, int64_t p1, int64_t p2, int64_t p3,
-                                             int64_t p4, int64_t p5, int64_t p6, int64_t p7) {
+                                             int64_t p4, int64_t p5, int64_t p6, int64_t p7) const {
     const int32_t ia = ensure_node(a).id;
     FusionTensor out = a;
     const std::array<int64_t, 8> pads{p0, p1, p2, p3, p4, p5, p6, p7};
@@ -433,7 +433,7 @@ FusionTensor FusionArchGraphContext::pad_ext(FusionTensor a, int64_t p0, int64_t
     return out;
 }
 
-FusionTensor FusionArchGraphContext::ssm_conv(FusionTensor x, FusionTensor w) {
+FusionTensor FusionArchGraphContext::ssm_conv(FusionTensor x, FusionTensor w) const {
     const int32_t ix = ensure_node(x).id;
     const int32_t iw = ensure_node(w).id;
     if (w.ne_dim(1) != x.ne_dim(1)) {
@@ -453,7 +453,7 @@ FusionTensor FusionArchGraphContext::ssm_conv(FusionTensor x, FusionTensor w) {
 }
 
 FusionTensor FusionArchGraphContext::ssm_scan(FusionTensor ssm, FusionTensor x, FusionTensor dt, FusionTensor A,
-                                              FusionTensor B, FusionTensor C, FusionTensor ids, int64_t K) {
+                                              FusionTensor B, FusionTensor C, FusionTensor ids, int64_t K) const {
     const int32_t i0 = ensure_node(ssm).id;
     const int32_t i1 = ensure_node(x).id;
     const int32_t i2 = ensure_node(dt).id;
@@ -476,7 +476,7 @@ FusionTensor FusionArchGraphContext::ssm_scan(FusionTensor ssm, FusionTensor x, 
 
 namespace {
 
-FusionTensor packed_recurrence_output(FusionArchGraphContext& ctx, FusionOp op,
+FusionTensor packed_recurrence_output(const FusionArchGraphContext& ctx, FusionOp op,
                                       std::vector<FusionTensor> inputs, int64_t out_elems, int64_t state_elems) {
     std::vector<int32_t> ids;
     ids.reserve(inputs.size());
@@ -498,7 +498,7 @@ FusionTensor packed_recurrence_output(FusionArchGraphContext& ctx, FusionOp op,
 
 FusionTensor FusionArchGraphContext::gated_delta_net(FusionTensor q, FusionTensor k, FusionTensor v, FusionTensor g,
                                                      FusionTensor b, FusionTensor s, FusionTensor pk, FusionTensor pv,
-                                                     FusionTensor pgb, FusionTensor rep_n, bool keep) {
+                                                     FusionTensor pgb, FusionTensor rep_n, bool keep) const {
     FusionTensor out = packed_recurrence_output(*this, FusionOp::kGatedDeltaNet,
                                                 {q, k, v, g, b, s, pk, pv, pgb, rep_n},
                                                 v.ne_dim(0) * v.ne_dim(1) * v.ne_dim(2) * v.ne_dim(3),
@@ -508,7 +508,7 @@ FusionTensor FusionArchGraphContext::gated_delta_net(FusionTensor q, FusionTenso
 }
 
 FusionTensor FusionArchGraphContext::gated_linear_attn(FusionTensor k, FusionTensor v, FusionTensor r, FusionTensor w,
-                                                       FusionTensor s, float attn_scale) {
+                                                       FusionTensor s, float attn_scale) const {
     FusionTensor out = packed_recurrence_output(*this, FusionOp::kGatedLinearAttn, {k, v, r, w, s},
                                                 v.n_elements(), s.n_elements());
     nodes_.back().fparams[0] = attn_scale;
@@ -516,18 +516,18 @@ FusionTensor FusionArchGraphContext::gated_linear_attn(FusionTensor k, FusionTen
 }
 
 FusionTensor FusionArchGraphContext::rwkv_wkv6(FusionTensor k, FusionTensor v, FusionTensor r, FusionTensor first,
-                                               FusionTensor w, FusionTensor s) {
+                                               FusionTensor w, FusionTensor s) const {
     return packed_recurrence_output(*this, FusionOp::kRwkvWkv6, {k, v, r, first, w, s},
                                     v.n_elements(), s.n_elements());
 }
 
 FusionTensor FusionArchGraphContext::rwkv_wkv7(FusionTensor r, FusionTensor w, FusionTensor k, FusionTensor v,
-                                               FusionTensor kk, FusionTensor ka, FusionTensor s) {
+                                               FusionTensor kk, FusionTensor ka, FusionTensor s) const {
     return packed_recurrence_output(*this, FusionOp::kRwkvWkv7, {r, w, k, v, kk, ka, s},
                                     v.n_elements(), s.n_elements());
 }
 
-FusionTensor FusionArchGraphContext::swiglu_split(FusionTensor gate, FusionTensor value) {
+FusionTensor FusionArchGraphContext::swiglu_split(FusionTensor gate, FusionTensor value) const {
     const int32_t ig = ensure_node(gate).id;
     const int32_t iv = ensure_node(value).id;
     FusionTensor out = value;
@@ -536,13 +536,13 @@ FusionTensor FusionArchGraphContext::swiglu_split(FusionTensor gate, FusionTenso
     return out;
 }
 
-void FusionArchGraphContext::build_forward_expand(FusionTensor t) {
+void FusionArchGraphContext::build_forward_expand(FusionTensor t) const {
     const int32_t it = ensure_node(std::move(t)).id;
     FusionTensor out = nodes_.at(static_cast<size_t>(it)).output;
     push_node(FusionOp::kStateStore, {it}, out);
 }
 
-FusionTensor FusionArchGraphContext::cpy(FusionTensor src, FusionTensor dst) {
+FusionTensor FusionArchGraphContext::cpy(FusionTensor src, FusionTensor dst) const {
     const int32_t is = ensure_node(src).id;
     const int32_t id = ensure_node(dst).id;
     FusionTensor out = dst;
@@ -550,7 +550,7 @@ FusionTensor FusionArchGraphContext::cpy(FusionTensor src, FusionTensor dst) {
     return out;
 }
 
-FusionTensor FusionArchGraphContext::cb(FusionTensor t, const std::string& label, int il) {
+FusionTensor FusionArchGraphContext::cb(FusionTensor t, const std::string& label, int il) const {
     if (t.id >= 0 && static_cast<size_t>(t.id) < nodes_.size()) {
         nodes_[static_cast<size_t>(t.id)].label = label + "@" + std::to_string(il);
     }
