@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
             "  --verbose            Print conversion details\n"
             "  -h, --help           Show this help\n\n"
             "Supported input formats:\n"
-            "  GGUF (.gguf)         llama.cpp / GGML format\n"
+            "  GGUF (.gguf)         llama.cpp / QUANT_TENSOR format\n"
             "  Safetensors (.safetensors)  HuggingFace format\n"
             "  FP32/FP16/FP8 raw    Raw weight dumps\n\n"
             "Examples:\n"

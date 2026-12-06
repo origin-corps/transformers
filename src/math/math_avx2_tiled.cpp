@@ -40,8 +40,8 @@ using detail::exp_ps;
 //      into one accumulator lane set — algebraically wrong for TransB.
 //   3. gemm_tiled_act applied the activation over M*ldc elements, i.e. over
 //      row-stride padding, reading/writing past each row's N columns.
-// The fix restructures on the proven ggml/llama.cpp pattern (see
-// _ref/llama.cpp/ggml/src/ggml-cpu/): transpose is handled ONCE at panel
+// The fix restructures on the proven quant-tensor/llama.cpp pattern (see
+// _ref/llama.cpp/quant-tensor/src/quant-tensor-cpu/): transpose is handled ONCE at panel
 // pack time, the micro-kernel always runs on canonical packed panels, and
 // the register tile is bounded by the actual tile extents.
 static void micro_packed_4x8(const float* A, const float* B, float* C,

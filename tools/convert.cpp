@@ -59,20 +59,20 @@ static ConvertArgs parse_args(int argc, char** argv) {
 }
 
 // GGUF v1/v2/v3 header parsing and Q4_0/Q4_1/Q8_0/F16 dequantization
-struct GGUFTensorInfo {
+struct QuantTensorInfo {
     std::string name;
     uint32_t n_dims;
     uint64_t ne[4];
-    uint32_t ggml_type;
+    uint32_t quant_tensor_type;
     uint64_t offset;
 };
 
-static const uint32_t GGML_TYPE_Q4_0 = 2;
-static const uint32_t GGML_TYPE_Q4_1 = 3;
-static const uint32_t GGML_TYPE_Q8_0 = 8;
-static const uint32_t GGML_TYPE_Q2_0 = 42;   // PrismML stock 2-bit "q2_0"; NOT "PQ2_0"
-static const uint32_t GGML_TYPE_F16  = 1;
-static const uint32_t GGML_TYPE_F32  = 0;
+static const uint32_t QUANT_TENSOR_TYPE_Q4_0 = 2;
+static const uint32_t QUANT_TENSOR_TYPE_Q4_1 = 3;
+static const uint32_t QUANT_TENSOR_TYPE_Q8_0 = 8;
+static const uint32_t QUANT_TENSOR_TYPE_Q2_0 = 42;   // PrismML stock 2-bit "q2_0"; NOT "PQ2_0"
+static const uint32_t QUANT_TENSOR_TYPE_F16  = 1;
+static const uint32_t QUANT_TENSOR_TYPE_F32  = 0;
 
 static uint64_t read_le_u64(std::istream& is, bool& ok) {
     uint64_t v = 0;
@@ -261,8 +261,8 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
     }
 
     // Read tensor info
-    struct GGUFTensorInfo info;
-    std::vector<GGUFTensorInfo> tensor_infos;
+    struct QuantTensorInfo info;
+    std::vector<QuantTensorInfo> tensor_infos;
     tensor_infos.reserve(n_tensors);
     for (uint64_t i = 0; i < n_tensors; i++) {
         info.name = read_string(is);
@@ -270,13 +270,13 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
         info.n_dims = read_le_u32(is);
         // BUGFIX (bug census): attacker n_dims wrote past ne[4] stack array.
         if (!is || info.n_dims > 4) { std::cerr << "Bad n_dims\n"; return false; }
-        // GGUF tensor info order (spec): name | n_dims | dims[] | ggml_type | offset.
+        // GGUF tensor info order (spec): name | n_dims | dims[] | quant_tensor_type | offset.
         // dims FIRST, then type, then offset. (Was reversed -> garbage on real GGUF.)
         // No version-dependent fields: GGUF v3 has NO extra offset field. (Was bogus.)
         for (uint32_t d = 0; d < info.n_dims; d++)
             info.ne[d] = read_le_u64(is);
         if (!is) { std::cerr << "Truncated tensor dims\n"; return false; }
-        info.ggml_type = read_le_u32(is);
+        info.quant_tensor_type = read_le_u32(is);
         info.offset = read_le_u64(is);
         if (!is) { std::cerr << "Truncated tensor header\n"; return false; }
         for (uint32_t d = info.n_dims; d < 4; d++)
@@ -302,12 +302,12 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
 
         is.seekg((std::streamoff)(data_start + ti.offset), std::ios::beg);
         if (verbose)
-            std::cout << "  tensor " << ti.name << " type=" << ti.ggml_type << " n_el=" << num_el << " offset=" << ti.offset << "\n";
+            std::cout << "  tensor " << ti.name << " type=" << ti.quant_tensor_type << " n_el=" << num_el << " offset=" << ti.offset << "\n";
 
-        if (ti.ggml_type == GGML_TYPE_F32) {
+        if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F32) {
             // Direct FP32 read
             is.read(reinterpret_cast<char*>(&all_weights[start]), (std::streamsize)(num_el * 4));
-        } else if (ti.ggml_type == GGML_TYPE_F16) {
+        } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F16) {
             for (int64_t j = 0; j < num_el; j++) {
                 int16_t h = 0;
                 is.read(reinterpret_cast<char*>(&h), 2);
@@ -323,7 +323,7 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
                     f = (float)((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
                 all_weights[start + j] = sign ? -f : f;
             }
-        } else if (ti.ggml_type == GGML_TYPE_Q4_0) {
+        } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_Q4_0) {
             int64_t n_blocks = (num_el + 31) / 32;
             for (int64_t b = 0; b < n_blocks; b++) {
                 uint8_t block[18];
@@ -332,7 +332,7 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
                 int64_t done = std::min<int64_t>(32, num_el - b * 32);
                 dequantize_q4_0(block, all_weights.data(), start + b * 32, (int)done);
             }
-        } else if (ti.ggml_type == GGML_TYPE_Q4_1) {
+        } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_Q4_1) {
             int64_t n_blocks = (num_el + 31) / 32;
             for (int64_t b = 0; b < n_blocks; b++) {
                 uint8_t block[20];
@@ -341,7 +341,7 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
                 int64_t done = std::min<int64_t>(32, num_el - b * 32);
                 dequantize_q4_1(block, all_weights.data(), start + b * 32, (int)done);
             }
-        } else if (ti.ggml_type == GGML_TYPE_Q8_0) {
+        } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_Q8_0) {
             int64_t n_blocks = (num_el + 31) / 32;
             for (int64_t b = 0; b < n_blocks; b++) {
                 uint8_t block[34];
@@ -350,7 +350,7 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
                 int64_t done = std::min<int64_t>(32, num_el - b * 32);
                 dequantize_q8_0(block, all_weights.data(), start + b * 32, (int)done);
             }
-        } else if (ti.ggml_type == GGML_TYPE_Q2_0) {
+        } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_Q2_0) {
             // Q2_0 block 64 / 18 bytes: fp16 d + 16 packed 2-bit bytes; y=(code-1)*d.
             // codes 0,1,2,3 -> -d,0,+d,+2d. Pure-ternary models use {0,1,2}.
             int64_t n_blocks = (num_el + 63) / 64;
@@ -365,7 +365,7 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
                 for (int64_t i = 0; i < done; i++) { int q = (block[2 + i / 4] >> ((i % 4) * 2)) & 0x03; all_weights[start + b * 64 + i] = ((float)q - 1.0f) * d; }
             }
         } else {
-            std::cerr << "Unsupported GGML type " << ti.ggml_type << " for tensor " << ti.name << "\n";
+            std::cerr << "Unsupported GGML type " << ti.quant_tensor_type << " for tensor " << ti.name << "\n";
             return false;
         }
     }
