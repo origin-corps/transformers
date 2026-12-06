@@ -144,6 +144,17 @@ add_library(quant_tokenizer
 target_include_directories(quant_tokenizer PUBLIC include)
 target_link_libraries(quant_tokenizer PUBLIC quant_core)
 
+# Model wire file library (L8): reader/writer + HF converter core.
+# Placement under src/adapters is justified beside the existing bridge
+# loaders; the library is dependency-free so it wires into the main build
+# directly instead of waiting on the adapters tree migration.
+add_library(quant_model_wire
+  src/adapters/src/model_wire.cpp
+  src/adapters/src/hf_model_converter.cpp
+)
+target_include_directories(quant_model_wire PUBLIC src/adapters/include)
+target_link_libraries(quant_model_wire PUBLIC quant_core)
+
 add_library(quant_trainer
   src/trainer/optimizer.cpp
   src/trainer/scheduler.cpp
@@ -542,6 +553,15 @@ if(QUANT_BUILD_TOOLS)
 
   add_executable(generate_comparison_visuals tools/generate_comparison_visuals.cpp)
   target_link_libraries(generate_comparison_visuals PRIVATE quant_format quant_core quant_math)
+
+  # L8: HF (llama/qwen2) -> model wire converter CLI + translated example.
+  add_executable(hf_to_model_wire src/adapters/tools/hf_to_model_wire.cpp)
+  target_link_libraries(hf_to_model_wire PRIVATE quant_model_wire)
+  set_target_properties(hf_to_model_wire PROPERTIES CXX_STANDARD 20)
+
+  add_executable(model_wire_dump examples/model_wire_dump/model_wire_dump.cpp)
+  target_link_libraries(model_wire_dump PRIVATE quant_model_wire)
+  set_target_properties(model_wire_dump PROPERTIES CXX_STANDARD 20)
 endif()
 
 if(QUANT_BUILD_TESTS)
