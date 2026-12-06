@@ -833,7 +833,7 @@ jobs:
         run: |
           call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat" intel64 --force >nul
           where ninja >nul 2>&1 || choco install ninja -y
-          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=icx
           cmake --build build --parallel
       - name: Package
         shell: pwsh
@@ -843,8 +843,28 @@ jobs:
           Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
           Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
           Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
-          Get-ChildItem "C:\Program Files (x86)\Intel\oneAPI\compiler\latest\lib\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "transformers-$TAG\sycl-runtime\"
-          Get-ChildItem "C:\Program Files (x86)\Intel\oneAPI\mkl\latest\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "transformers-$TAG\sycl-runtime\"
+          $oneapi = "C:\Program Files (x86)\Intel\oneAPI"
+          $runtimeDlls = @(
+            "mkl\latest\bin\mkl_sycl_blas.6.dll", "mkl\latest\bin\mkl_core.3.dll", "mkl\latest\bin\mkl_def.3.dll",
+            "mkl\latest\bin\mkl_avx2.3.dll", "mkl\latest\bin\mkl_tbb_thread.3.dll", "mkl\latest\bin\mkl_intel_thread.3.dll",
+            "mkl\latest\bin\libimalloc.dll",
+            "compiler\latest\bin\ur_adapter_level_zero.dll", "compiler\latest\bin\ur_adapter_level_zero_v2.dll",
+            "compiler\latest\bin\ur_loader_shared.dll", "compiler\latest\bin\ur_win_proxy_loader.dll",
+            "compiler\latest\bin\sycl9.dll", "compiler\latest\bin\svml_dispmd.dll",
+            "compiler\latest\bin\libmmd.dll", "compiler\latest\bin\libiomp5md.dll",
+            "dnnl\latest\bin\dnnl.dll", "tbb\latest\bin\tbb12.dll",
+            "tcm\latest\bin\tcm.dll", "tcm\latest\bin\libhwloc-15.dll",
+            "umf\latest\bin\umf.dll"
+          )
+          foreach ($rel in $runtimeDlls) {
+            $src = Join-Path $oneapi $rel
+            if (Test-Path $src) { Copy-Item $src -Destination "transformers-$TAG\sycl-runtime\" }
+          }
+          $syclLs = Join-Path $oneapi "compiler\latest\bin\sycl-ls.exe"
+          if (Test-Path $syclLs) { Copy-Item $syclLs -Destination "transformers-$TAG\sycl-runtime\" }
+          if (-not (Get-ChildItem "transformers-$TAG\sycl-runtime" -File)) {
+            Get-ChildItem "$oneapi\compiler\latest\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "transformers-$TAG\sycl-runtime\"
+          }
           if (-not (Get-ChildItem "transformers-$TAG\sycl-runtime" -File)) { Write-Error "FAIL: no SYCL runtime libs staged"; exit 1 }
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
           Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-sycl-x64.zip"
