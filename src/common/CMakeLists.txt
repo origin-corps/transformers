@@ -14,7 +14,9 @@ find_package(Threads REQUIRED)
 
 add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/fusion-json ${CMAKE_BINARY_DIR}/third_party/fusion-json)
 add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/cpp-httplib ${CMAKE_BINARY_DIR}/third_party/cpp-httplib)
-add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/subprocess ${CMAKE_BINARY_DIR}/third_party/subprocess)
+if(NOT TARGET fusion_subprocess)
+  add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/subprocess ${CMAKE_BINARY_DIR}/third_party/subprocess)
+endif()
 
 # Generated build-info header/cpp: Fusion project version only, no git scraping.
 set(FUSION_BUILD_NUMBER 110)
