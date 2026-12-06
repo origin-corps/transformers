@@ -36,14 +36,14 @@ namespace quant {
 // 7-bit scales + FP16 d (14 + 2 = 16 B per 256-block = 0.5 BPW). The overhead
 // is included in the honest claimed BPW. This is our
 // own native layout with a Lloyd-refined plain least-squares fitter (not
-// GGML's weighted heuristic). A tail that cannot afford the group header
+// QUANT_TENSOR's weighted heuristic). A tail that cannot afford the group header
 // inside ceil(bpw*n/8) degrades deterministically to the plain grouped
 // codec (quant_grp16/dequant_grp16), which encoder and decoder compute the
 // same way.
 // FP16 d. QG1 and QG_1_5 store a single block-level FP16 scale
 // (funded by slots / refinement bits), QG1sparse a 4-byte per-half-block
 // FP16 header, and QG16 is plain FP16 with no group state at all.
-// QG_6_K_L mirrors the GGML Q6_K scheme: per-16-element int8 scales + one
+// QG_6_K_L mirrors the QUANT_TENSOR Q6_K scheme: per-16-element int8 scales + one
 // FP16 global scale d (16 groups cover a full 256-weight block). Payload size
 // obeys the budget contract below (full blocks exact, tail blocks +1 byte of
 // container alignment), so a stored block never exceeds format_bpw() except

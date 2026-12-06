@@ -2,7 +2,7 @@
 //
 // The AVX2 tiled-GEMM subsystem in src/math/math_avx2_tiled.cpp had never been
 // compiled before (it lived behind #if defined(QUANT_AVX2) while no build
-// defined that macro). The D-6 rewrite restructured it onto the ggml/llama.cpp
+// defined that macro). The D-6 rewrite restructured it onto the quant-tensor/llama.cpp
 // pattern — the transpose is applied ONCE at panel pack time and the
 // micro-kernel always runs on canonical packed panels.
 //
