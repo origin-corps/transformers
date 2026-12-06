@@ -500,7 +500,7 @@ void Trainer::fit(DataLoader& dl, const TrainConfig& cfg,
             tokens_processed += cfg.batch_size * cfg.seq_length * actual_steps;
             auto now = std::chrono::steady_clock::now();
             auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - epoch_start).count();
-            int tokens_per_sec = elapsed_ms > 0 ? (int)(tokens_processed * 1000 / (std::max)(elapsed_ms, (int64_t)1)) : 0;
+            int tokens_per_sec = elapsed_ms > 0 ? (int)(tokens_processed * 1000 / (std::max)(static_cast<int64_t>(elapsed_ms), static_cast<int64_t>(1))) : 0;
 
             metrics_.loss = loss;
             metrics_.perplexity = std::exp(loss);
