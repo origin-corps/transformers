@@ -145,6 +145,7 @@ set_target_properties(quant_arch_models PROPERTIES CXX_STANDARD 20)
 add_library(quant_inference
   src/inference/sampler.cpp
   src/inference/generator.cpp
+  src/common/fusion_core_seam_bindings.cpp
 )
 target_include_directories(quant_inference PUBLIC include)
 # generator.cpp includes quant/tokenizer.h (Tokenizer* members + calls):
