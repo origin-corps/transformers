@@ -1,3 +1,4 @@
+// Fusion change (upstream src/cpu-backend/cpu-backend.cpp @ 4b326040f9303c302abf1ab9703261be2286b167): SGEMM feature probe/name follow Fusion rename (quant_tensor_cpu_has_sgemm).
 #include "quant_tensor_backend.h"
 #include "quant_tensor_backend_impl.h"
 #include "quant_tensor_cpu.h"
@@ -717,8 +718,8 @@ static quant_tensor_backend_feature * quant_tensor_backend_cpu_get_features(quan
         if (quant_tensor_cpu_has_wasm_simd()) {
             features.push_back({ "WASM_SIMD", "1" });
         }
-        if (quant_tensor_cpu_has_llamafile()) {
-            features.push_back({ "LLAMAFILE", "1" });
+        if (quant_tensor_cpu_has_sgemm()) {
+            features.push_back({ "SGEMM", "1" });
         }
     #ifdef QUANT_TENSOR_USE_ACCELERATE
         features.push_back({ "ACCELERATE", "1" });

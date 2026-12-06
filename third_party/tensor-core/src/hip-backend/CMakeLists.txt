@@ -1,3 +1,4 @@
+# Fusion change (upstream src/hip-backend/CMakeLists.txt @ 4b326040f9303c302abf1ab9703261be2286b167): point shared CUDA/HIP source globs at the Fusion cuda-backend dir.
 if (NOT EXISTS $ENV{ROCM_PATH})
     if (NOT EXISTS /opt/rocm)
         set(ROCM_PATH /usr)
@@ -57,16 +58,16 @@ endif()
 
 message(STATUS "HIP and hipBLAS found")
 
-file(GLOB   QUANT_TENSOR_HEADERS_ROCM "../quant-tensor-cuda/*.cuh")
+file(GLOB   QUANT_TENSOR_HEADERS_ROCM "../cuda-backend/*.cuh")
 list(APPEND QUANT_TENSOR_HEADERS_ROCM "../../include/quant_tensor_cuda.h")
 
-file(GLOB   QUANT_TENSOR_SOURCES_ROCM "../quant-tensor-cuda/*.cu")
-file(GLOB   SRCS "../quant-tensor-cuda/template-instances/mmq*.cu")
+file(GLOB   QUANT_TENSOR_SOURCES_ROCM "../cuda-backend/*.cu")
+file(GLOB   SRCS "../cuda-backend/template-instances/mmq*.cu")
 list(APPEND QUANT_TENSOR_SOURCES_ROCM ${SRCS})
-file(GLOB   SRCS "../quant-tensor-cuda/template-instances/mmf*.cu")
+file(GLOB   SRCS "../cuda-backend/template-instances/mmf*.cu")
 list(APPEND QUANT_TENSOR_SOURCES_ROCM ${SRCS})
 
-quant_tensor_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR}/../quant-tensor-cuda SRCS)
+quant_tensor_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR}/../cuda-backend SRCS)
 list(APPEND QUANT_TENSOR_SOURCES_ROCM ${SRCS})
 
 quant_tensor_add_backend_library(quant-tensor-hip

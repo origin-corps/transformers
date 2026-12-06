@@ -1,3 +1,4 @@
+# Fusion change (upstream CMakeLists.txt @ 4b326040f9303c302abf1ab9703261be2286b167): CPU SGEMM option renamed QUANT_TENSOR_SGEMM (Fusion naming).
 cmake_minimum_required(VERSION 3.14...3.28) # for add_link_options and implicit target directories.
 
 project("quant-tensor" C CXX ASM)
@@ -110,8 +111,8 @@ else()
 endif()
 
 # defaults
-if (NOT QUANT_TENSOR_LLAMAFILE_DEFAULT)
-    set(QUANT_TENSOR_LLAMAFILE_DEFAULT OFF)
+if (NOT QUANT_TENSOR_SGEMM_DEFAULT)
+    set(QUANT_TENSOR_SGEMM_DEFAULT OFF)
 endif()
 
 if (NOT QUANT_TENSOR_CUDA_GRAPHS_DEFAULT)
@@ -194,10 +195,12 @@ option(QUANT_TENSOR_ACCELERATE                      "quant-tensor: enable Accele
 option(QUANT_TENSOR_BLAS                            "quant-tensor: use BLAS"                                  ${QUANT_TENSOR_BLAS_DEFAULT})
 set(QUANT_TENSOR_BLAS_VENDOR ${QUANT_TENSOR_BLAS_VENDOR_DEFAULT} CACHE STRING
                                             "quant-tensor: BLAS library vendor")
-option(QUANT_TENSOR_LLAMAFILE                       "quant-tensor: use LLAMAFILE"                             ${QUANT_TENSOR_LLAMAFILE_DEFAULT})
+option(QUANT_TENSOR_SGEMM                       "quant-tensor: use SGEMM (cpu-backend templated SGEMM kernels)"                             ${QUANT_TENSOR_SGEMM_DEFAULT})
 
 option(QUANT_TENSOR_CUDA                            "quant-tensor: use CUDA"                                  OFF)
 set   (QUANT_TENSOR_CUDA_CCCL_VERSION "" CACHE STRING "quant-tensor: CCCL git tag to fetch, empty to use the version bundled with the installed CUDA Toolkit")
+# Fusion change (upstream CMakeLists.txt @ 4b326040f9303c302abf1ab9703261be2286b167): QUANT_TENSOR_CANN was never declared (dynamic backend registration in src/CMakeLists.txt checks it); declare OFF so the CANN backend is discoverable/gated like every other backend.
+option(QUANT_TENSOR_CANN                            "quant-tensor: use CANN"                                  OFF)
 option(QUANT_TENSOR_MUSA                            "quant-tensor: use MUSA"                                  OFF)
 option(QUANT_TENSOR_CUDA_FORCE_MMQ                  "quant-tensor: use mmq kernels instead of cuBLAS"         OFF)
 option(QUANT_TENSOR_CUDA_FORCE_CUBLAS               "quant-tensor: always use cuBLAS instead of mmq kernels"  OFF)
@@ -313,13 +316,22 @@ add_subdirectory(src)
 # tests and examples
 #
 
+# Fusion change (upstream CMakeLists.txt @ 4b326040f9303c302abf1ab9703261be2286b167): vendored tree ships no tests/ or examples/ dirs; guard so standalone configure succeeds instead of erroring on missing subdirs.
 if (QUANT_TENSOR_BUILD_TESTS)
-    enable_testing()
-    add_subdirectory(tests)
+    if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt)
+        enable_testing()
+        add_subdirectory(tests)
+    else()
+        message(STATUS "QUANT_TENSOR_BUILD_TESTS=ON but no tests/ in vendored tree; skipping")
+    endif()
 endif ()
 
 if (QUANT_TENSOR_BUILD_EXAMPLES)
-    add_subdirectory(examples)
+    if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/examples/CMakeLists.txt)
+        add_subdirectory(examples)
+    else()
+        message(STATUS "QUANT_TENSOR_BUILD_EXAMPLES=ON but no examples/ in vendored tree; skipping")
+    endif()
 endif ()
 
 #
