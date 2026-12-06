@@ -3,6 +3,7 @@
 #include "quant/generator.h"
 #include "quant/random.h"
 #include "inference.h"
+#include "quant/detail/cli_parse.h"
 
 #include <iostream>
 #include <string>
@@ -13,34 +14,63 @@
 #include <cstdint>
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::cerr << "Usage: quant_infer <model.quant> [prompt] [--model-dir DIR]" << std::endl;
-        return 1;
-    }
-    std::string model_path = argv[1];
+    auto usage = [](std::ostream& out) {
+        out << "Usage: quant_infer <model.quant> [prompt] [options]\n"
+            << "  --prompt TEXT    Prompt, same as the positional one (default: \"Hello, \")\n"
+            << "  --model-dir DIR  Tokenizer directory (default: model's directory)\n"
+            << "  --seed N         Non-negative seed (0=QUANT_SEED or default 42)\n"
+            << "  -h, --help       Show this help\n";
+    };
+    std::string model_path;
     std::string prompt = "Hello, ";
-    if (argc > 2 && argv[2][0] != '-') prompt = argv[2];
-
-    // Parse optional --model-dir (defaults to parent of model.quant)
+    bool has_model = false;
+    bool has_prompt = false;
     std::string model_dir;
     uint64_t cli_seed = 0;
-    for (int i = 2; i < argc; i++) {
-        if (std::strcmp(argv[i], "--model-dir") == 0 && i + 1 < argc) {
-            model_dir = argv[++i];
-        } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
-            // BUGFIX (bug census): bare strtoull (garbage → seed) + unchecked
-            // _putenv_s/setenv (seed env silently not applied). Validate both.
-            const char* sval = argv[++i];
+    for (int i = 1; i < argc; i++) {
+        if (std::strcmp(argv[i], "--model-dir") == 0) {
+            model_dir = quant::cli_parse::next_value(argc, argv, i);
+        } else if (std::strcmp(argv[i], "--prompt") == 0) {
+            const char* text = quant::cli_parse::next_value(argc, argv, i);
+            if (has_prompt) {
+                std::cerr << "Error: prompt given more than once; use either the "
+                             "positional prompt or --prompt.\n";
+                return 2;
+            }
+            prompt = text;
+            has_prompt = true;
+        } else if (std::strcmp(argv[i], "--seed") == 0) {
+            const char* sval = quant::cli_parse::next_value(argc, argv, i);
             char* end = nullptr;
             errno = 0;
             unsigned long long v = std::strtoull(sval, &end, 10);
-            if (errno != 0 || !end || *end != '\0') {
+            // strtoull skips whitespace and wraps "-1" to 2^64-1: digits only.
+            if (errno != 0 || end == sval || *end != '\0' ||
+                std::strspn(sval, "0123456789") != std::strlen(sval)) {
                 std::cerr << "Error: --seed needs a non-negative integer, got '"
                           << sval << "'\n";
                 return 2;
             }
             cli_seed = (uint64_t)v;
+        } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
+            usage(std::cout);
+            return 0;
+        } else if (argv[i][0] == '-') {
+            quant::cli_parse::unknown_argument(argv[i]);
+        } else if (!has_model) {
+            model_path = argv[i];
+            has_model = true;
+        } else if (!has_prompt) {
+            prompt = argv[i];
+            has_prompt = true;
+        } else {
+            quant::cli_parse::unknown_argument(argv[i]);
         }
+    }
+    if (!has_model) {
+        if (argc > 1) std::cerr << "Error: a model path is required.\n";
+        usage(std::cerr);
+        return 1;
     }
     if (cli_seed != 0) {
         std::string s = std::to_string(cli_seed);
