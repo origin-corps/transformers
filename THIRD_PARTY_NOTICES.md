@@ -60,6 +60,8 @@ Evidenced present in the pinned upstream tree (not present in this repo yet):
 |---|---|---|
 | nlohmann/json.hpp (`vendor/nlohmann`) | MIT (repo-root `licenses/LICENSE-jsonhpp`; header SPDX MIT). Note: `json-deep-nesting.patch` is an upstream-local patch on the vendored copy | **Imported (slice L5)**: `third_party/fusion-json/` (header copied as-is at pin `4f96610…`, MIT text in its `LICENSE`). Decision: the public API is the Fusion `fusion_json` PIMPL wrapper (`include/fusion/common/fusion_json.h`); the vendored header is included only in `src/common/fusion_json.cpp` and linked **PRIVATE** (`fusion_json_vendor` INTERFACE target, no include-dir propagation) |
 | cpp-httplib (`vendor/cpp-httplib`) | MIT, yhirose (`vendor/cpp-httplib/LICENSE`) | **Imported (slice L5)**: `third_party/cpp-httplib/` (`httplib.h`/`httplib.cpp` as-is at pin, MIT text in its `LICENSE`; CMake target `httplib`). Linked **PRIVATE** to `fusion-common`. The wrapper header `fusion_http.h` is internal: its pure URL helpers are the documented public surface, and any TU including the client factory must link the `httplib` target itself |
+| nlohmann/json.hpp (`vendor/nlohmann`) | MIT (repo-root `licenses/LICENSE-jsonhpp`; header SPDX MIT). Note: `json-deep-nesting.patch` is an upstream-local patch on the vendored copy | **Imported (L3 model-server slice)** — `third_party/nlohmann/json.hpp` + `LICENSE`; backs the fusion_common JSON shim surface (`src/model_server/model_shim_json.h`), replaceable by the common slice (L5) |
+| cpp-httplib (`vendor/cpp-httplib`) | MIT, yhirose (`vendor/cpp-httplib/LICENSE`) | **Imported (L3 model-server slice)** — `third_party/cpp-httplib/{httplib.h,httplib.cpp,LICENSE}` |
 | xxhash (`vendor/hash/xxhash`) | BSD-2-Clause (`vendor/hash/xxhash/LICENSE`) | Pending per-file import slice |
 | sha1 (`vendor/hash/sha1`) | Public domain (header notice; no licence file) | Pending per-file import slice |
 | miniaudio (`vendor/miniaudio`) | Public domain or MIT-0 at your option (header) | Imported (L4): `third_party/miniaudio/miniaudio.h`, header retained verbatim |
@@ -69,13 +71,19 @@ Evidenced present in the pinned upstream tree (not present in this repo yet):
 | rotate-bits (`vendor/hash/rotate-bits`) | MIT (Copyright (c) 2021 William Casarin; `LICENSE.md`) | Imported (L4): `third_party/fusion_mtmd_hash/rotate-bits/`, verbatim incl. licence |
 | miniaudio (`vendor/miniaudio`) | Public domain or MIT-0 at your option (header) | Pending per-file import slice |
 | sheredom subprocess (`vendor/sheredom`) | Public-domain dedication (header) | **Imported (slice L5)**: `third_party/subprocess/include/sheredom/subprocess.h` as-is at pin (header-only INTERFACE target `fusion_subprocess`; the public-domain dedication in the header is retained) |
+| sheredom subprocess (`vendor/sheredom`) | Public-domain dedication (header, Unlicense text in file) | **Imported (L3 model-server slice)** — `third_party/sheredom/subprocess.h`; backs `fusion_common_subproc` in `src/model_server/model_shim_misc.{h,cpp}` |
 | stb_image (`vendor/stb`) | Public domain (header) | Pending per-file import slice |
+| sha256 (`vendor/hash/sha256`) | Public domain — `vendor/hash/sha256/LICENSE`: "2010-06-11 : Igor Pavlov : Public domain" (licence text read for this slice) | **Imported (L3 model-server slice)** — `third_party/hash/sha256/{sha256.h,sha256.c,LICENSE}` |
+| rotate-bits (`vendor/hash/rotate-bits`) | MIT, William Casarin (`vendor/hash/rotate-bits/LICENSE.md`, retained verbatim in `third_party/hash/rotate-bits/LICENSE.md`) | **Imported (L3 model-server slice)** — `third_party/hash/rotate-bits/rotate-bits.h` (sha256 dependency) |
 
 NOT yet cleared — contents not yet read licence-by-licence; no code from
 these sources may be imported until each licence text is read and added
 here: `gguf-py` licence files,
 all `ui/**` licence files, ExLlamaV3-vendored components (fla/Marlin/
 FlashAttention — noted as vendored debts upstream, licences UNKNOWN).
+here: `gguf-py` licence files, all `ui/**` licence files,
+ExLlamaV3-vendored components (fla/Marlin/FlashAttention — noted as
+vendored debts upstream, licences UNKNOWN).
 
 ## L4 imports (2026-12-06, branch `slice/l4-mtmd`)
 
@@ -118,3 +126,27 @@ plus the MIT-licensed common-layer translations under `src/common/` and
 `include/fusion/common/` (each file carries its Apache-2.0 s.4(b) change
 notice with the pinned upstream path; the upstream MIT notice above covers
 them).
+Last updated: 2026-12-06 (Slice A foundation, branch
+`feat/llama-provenance-foundation`). No upstream code is present in this
+repo yet at the time of writing; this file precedes the first import.
+
+## L3 model-server slice imports (2026-12-06, branch `slice/l3-server`)
+
+Vendored under `third_party/` from the pinned upstream tree @ `4f96610`
+(reference `_ref/llama.cpp`), each with its licence text retained in-tree:
+
+- `third_party/cpp-httplib/` — cpp-httplib (httplib.h/.cpp), MIT, Copyright
+  (c) 2017 yhirose; full text in its `LICENSE`.
+- `third_party/nlohmann/` — json.hpp (single header), MIT, Copyright (c)
+  2013-2025 Niels Lohmann; full text in its `LICENSE`. The upstream-local
+  `json-deep-nesting.patch` was NOT carried.
+- `third_party/hash/sha256/` — SHA-256, public domain (Igor Pavlov, 2010);
+  notice in its `LICENSE`.
+- `third_party/hash/rotate-bits/` — rotate-bits.h, MIT, Copyright (c) 2021
+  William Casarin; full text in its `LICENSE.md`.
+- `third_party/sheredom/` — subprocess.h, free and unencumbered software
+  released into the public domain (Unlicense dedication in the file header).
+
+The translated server sources in `src/model_server/model_*.cpp` carry a
+per-file change notice (pinned upstream path + commit + Fusion changes),
+per Apache-2.0 section 4(b) above.
