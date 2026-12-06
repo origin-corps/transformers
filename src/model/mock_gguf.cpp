@@ -18,25 +18,8 @@ namespace {
 }
 
 // GGUF wire type codes (unchanged)
-constexpr uint32_t kWireU8 = 0, kWireI8 = 1, kWireU16 = 2, kWireI16 = 3;
 constexpr uint32_t kWireU32 = 4, kWireI32 = 5, kWireF32 = 6, kWireBool = 7;
 constexpr uint32_t kWireStr = 8, kWireArray = 9, kWireU64 = 10, kWireI64 = 11, kWireF64 = 12;
-
-uint32_t wire_type_of(ArchElemType type) {
-    switch (type) {
-        case ArchElemType::F32: return kWireF32;
-        case ArchElemType::F16: return 0; // not used by mock specs; placeholder mapped below on read
-        case ArchElemType::BF16: return 0;
-        case ArchElemType::I32: return kWireI32;
-        case ArchElemType::Q8_0: return 1;
-        case ArchElemType::Q4_0: return 2;
-        case ArchElemType::Q4_K: return 12;
-        case ArchElemType::Q5_K: return 13;
-        case ArchElemType::Q6_K: return 14;
-        case ArchElemType::Q8_K: return 15;
-    }
-    return kWireF32;
-}
 
 // GGUF tensor type codes (subset written/read by the mock; F32 is the
 // only payload-free type the specs emit).
