@@ -294,7 +294,8 @@ static bool quant_tensor_metal_library_flatten_file(NSMutableString * dst, NSStr
 
 static NSString * quant_tensor_metal_library_flatten_source(NSString * path_source, NSError ** error) {
     // Search paths cover both runtime layout (build/bin/kernels + build/bin)
-    // and source-tree layout (quant-tensor/src/quant-tensor-metal/kernels + quant-tensor/src/quant-tensor-metal + quant-tensor/src).
+    // and source-tree layout (third_party/tensor-core/src/metal-backend/kernels + third_party/tensor-core/src/metal-backend + third_party/tensor-core/src).
+    // Fusion change (upstream src/metal-backend/metal-backend-device.m @ 4b326040f9303c302abf1ab9703261be2286b167): comment updated to the Fusion source-tree layout.
     NSString * path_kernels = [path_source stringByDeletingLastPathComponent];
     NSString * path_base    = [path_kernels stringByDeletingLastPathComponent];
     NSArray<NSString *> * search_paths = @[
