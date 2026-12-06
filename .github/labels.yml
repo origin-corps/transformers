@@ -1,0 +1,210 @@
+# GitHub label definitions for Transformers-Fusion.
+# Explicit non-default hex colors. No empty colors. No BFD4F2.
+# No silent resolve/dismiss; verdicts require comments. No invented provenance.
+# Base registry: the 52-label dirty-tree set. L6 appends area:backend-* /
+# area:tests / area:tools so every labeler.yml key (27 upstream keys mapped
+# to area:*) names a defined label. Exemptions: source:llama.cpp-template
+# and merged-from-llama.cpp are provenance-taxonomy names kept verbatim from
+# the base registry; they are label identifiers, not code references.
+- name: triage
+  color: "3F6EAD"
+  description: Needs triage; not accepted, not silently resolved
+- name: bug
+  color: "B65C00"
+  description: Something is broken or incorrect
+- name: enhancement
+  color: "2E7D32"
+  description: New capability or improvement
+- name: kind:bug
+  color: "B65C00"
+  description: Bug
+- name: kind:enhancement
+  color: "2E7D32"
+  description: Enhancement
+- name: kind:refactor
+  color: "00796B"
+  description: Refactor
+- name: kind:research
+  color: "8A5A00"
+  description: Research
+- name: kind:docs
+  color: "424242"
+  description: Documentation
+- name: kind:triage
+  color: "3F6EAD"
+  description: Triage
+- name: bug-unconfirmed
+  color: "6F4E37"
+  description: Bug not yet confirmed; needs triage
+- name: compilation
+  color: "5A5A5A"
+  description: Compilation / build failure
+- name: model evaluation
+  color: "7A4FCF"
+  description: Model evaluation / inference result issue
+- name: research 🔬
+  color: "8A5A00"
+  description: Research track
+- name: refactor
+  color: "00796B"
+  description: Refactoring opportunity
+- name: severity:critical
+  color: "A11232"
+  description: Critical severity
+- name: severity:high
+  color: "C24512"
+  description: High severity
+- name: severity:medium
+  color: "B65C00"
+  description: Medium severity
+- name: severity:low
+  color: "2A5FA0"
+  description: Low severity
+- name: area:build
+  color: "2A5FA0"
+  description: Build system / CI
+- name: area:codec
+  color: "7A4FCF"
+  description: Quantization codec
+- name: area:inference
+  color: "00796B"
+  description: Inference engine
+- name: area:training
+  color: "8A5A00"
+  description: Training engine
+- name: area:tokenizer
+  color: "3F6EAD"
+  description: Tokenizer
+- name: area:server
+  color: "A11232"
+  description: Server / HTTP API
+- name: area:backend
+  color: "00796B"
+  description: Backend
+- name: area:docs
+  color: "424242"
+  description: Documentation
+- name: area:governance
+  color: "3F6EAD"
+  description: Governance / D-33
+- name: source:community
+  color: "2A5FA0"
+  description: Community source
+- name: source:maintainer
+  color: "00796B"
+  description: Maintainer source
+- name: source:llama.cpp-template
+  color: "8A5A00"
+  description: Source is llama.cpp template reference; not claimed merged
+- name: source:todo-tree
+  color: "424242"
+  description: Source is Fusion TODO tree
+- name: verdict:open
+  color: "3F6EAD"
+  description: Open
+- name: verdict:accepted
+  color: "2E7D32"
+  description: Accepted
+- name: verdict:deferred
+  color: "B65C00"
+  description: Deferred; linked issue required
+- name: verdict:duplicate
+  color: "424242"
+  description: Duplicate; comment with linked issue
+- name: verdict:stale
+  color: "8A5A00"
+  description: Stale; comment with evidence
+- name: verdict:already-fixed
+  color: "00796B"
+  description: Already fixed; comment with evidence
+- name: verdict:not-applicable
+  color: "424242"
+  description: Not applicable; comment with reason
+- name: verdict:rejected
+  color: "A11232"
+  description: Rejected; comment with reason
+- name: repo:transformers
+  color: "2A5FA0"
+  description: Transformers-Fusion repository
+- name: repo:fusion
+  color: "3F6EAD"
+  description: Fusion superproject
+- name: repo:codefusion
+  color: "00796B"
+  description: CodeFusion repository
+- name: collaboration:none
+  color: "424242"
+  description: No collaboration
+- name: collaboration:pandacode
+  color: "8A5A00"
+  description: pandacode; unverified
+- name: collaboration:origin-site
+  color: "2A5FA0"
+  description: origin-site; canonical repo not verified here
+- name: collaboration:origin-router
+  color: "B65C00"
+  description: origin-router; external reference stale
+- name: collaboration:PandaCode
+  color: "8A5A00"
+  description: PandaCode alias; unverified
+- name: collaboration:OriginRouter
+  color: "B65C00"
+  description: OriginRouter alias; unverified
+- name: collaboration:_colab
+  color: "424242"
+  description: _colab; not found
+- name: merged-from-llama.cpp
+  color: "8A5A00"
+  description: Merged from llama.cpp template; not provenance for code origin
+- name: merged-from-fusion
+  color: "3F6EAD"
+  description: Merged from Fusion
+- name: merged-from-transformers
+  color: "2A5FA0"
+  description: Merged from Transformers-Fusion
+# --- L6 additions: labeler backend/platform/test/tool areas ---
+- name: area:backend-apple
+  color: "8E4585"
+  description: Apple Metal backend
+- name: area:backend-cuda
+  color: "476B2A"
+  description: CUDA backend
+- name: area:backend-vulkan
+  color: "9E2B25"
+  description: Vulkan backend
+- name: area:backend-openvino
+  color: "16697A"
+  description: OpenVINO backend
+- name: area:backend-hrx
+  color: "8A6D1B"
+  description: HRX self-hosted backend
+- name: area:backend-sycl
+  color: "2E5987"
+  description: SYCL backend
+- name: area:backend-opencl
+  color: "6B4E9E"
+  description: OpenCL backend
+- name: area:backend-webgpu
+  color: "1B7A6E"
+  description: WebGPU backend
+- name: area:backend-hexagon
+  color: "B07D2B"
+  description: Hexagon backend
+- name: area:backend-cann
+  color: "935116"
+  description: Ascend NPU (CANN) backend
+- name: area:backend-zdnn
+  color: "5D4E37"
+  description: IBM zDNN backend
+- name: area:backend-zendnn
+  color: "37474F"
+  description: AMD ZenDNN backend
+- name: area:backend-android
+  color: "3F7A3A"
+  description: Android platform backend
+- name: area:tests
+  color: "22577A"
+  description: Tests and test infrastructure
+- name: area:tools
+  color: "7A3B2E"
+  description: Tools, examples, and conversion utilities
