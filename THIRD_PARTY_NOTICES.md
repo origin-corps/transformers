@@ -58,8 +58,8 @@ Evidenced present in the pinned upstream tree (not present in this repo yet):
 
 | Component | Licence (evidence) | Import cleared? |
 |---|---|---|
-| nlohmann/json.hpp (`vendor/nlohmann`) | MIT (repo-root `licenses/LICENSE-jsonhpp`; header SPDX MIT). Note: `json-deep-nesting.patch` is an upstream-local patch on the vendored copy | Pending per-file import slice |
-| cpp-httplib (`vendor/cpp-httplib`) | MIT, yhirose (`vendor/cpp-httplib/LICENSE`) | Pending per-file import slice |
+| nlohmann/json.hpp (`vendor/nlohmann`) | MIT (repo-root `licenses/LICENSE-jsonhpp`; header SPDX MIT). Note: `json-deep-nesting.patch` is an upstream-local patch on the vendored copy | **Imported (slice L5)**: `third_party/fusion-json/` (header copied as-is at pin `4f96610…`, MIT text in its `LICENSE`). Decision: the public API is the Fusion `fusion_json` PIMPL wrapper (`include/fusion/common/fusion_json.h`); the vendored header is included only in `src/common/fusion_json.cpp` and linked **PRIVATE** (`fusion_json_vendor` INTERFACE target, no include-dir propagation) |
+| cpp-httplib (`vendor/cpp-httplib`) | MIT, yhirose (`vendor/cpp-httplib/LICENSE`) | **Imported (slice L5)**: `third_party/cpp-httplib/` (`httplib.h`/`httplib.cpp` as-is at pin, MIT text in its `LICENSE`; CMake target `httplib`). Linked **PRIVATE** to `fusion-common`. The wrapper header `fusion_http.h` is internal: its pure URL helpers are the documented public surface, and any TU including the client factory must link the `httplib` target itself |
 | xxhash (`vendor/hash/xxhash`) | BSD-2-Clause (`vendor/hash/xxhash/LICENSE`) | Pending per-file import slice |
 | sha1 (`vendor/hash/sha1`) | Public domain (header notice; no licence file) | Pending per-file import slice |
 | miniaudio (`vendor/miniaudio`) | Public domain or MIT-0 at your option (header) | Imported (L4): `third_party/miniaudio/miniaudio.h`, header retained verbatim |
@@ -67,6 +67,9 @@ Evidenced present in the pinned upstream tree (not present in this repo yet):
 | stb_image (`vendor/stb`) | Public domain (header) | Imported (L4): `third_party/stb_image/stb_image.h`, header retained verbatim |
 | sha256 (`vendor/hash/sha256`) | Public domain (2010-06-11 Igor Pavlov; `LICENSE` file) | Imported (L4): `third_party/fusion_mtmd_hash/sha256.{c,h}` + `LICENSE`, verbatim |
 | rotate-bits (`vendor/hash/rotate-bits`) | MIT (Copyright (c) 2021 William Casarin; `LICENSE.md`) | Imported (L4): `third_party/fusion_mtmd_hash/rotate-bits/`, verbatim incl. licence |
+| miniaudio (`vendor/miniaudio`) | Public domain or MIT-0 at your option (header) | Pending per-file import slice |
+| sheredom subprocess (`vendor/sheredom`) | Public-domain dedication (header) | **Imported (slice L5)**: `third_party/subprocess/include/sheredom/subprocess.h` as-is at pin (header-only INTERFACE target `fusion_subprocess`; the public-domain dedication in the header is retained) |
+| stb_image (`vendor/stb`) | Public domain (header) | Pending per-file import slice |
 
 NOT yet cleared — contents not yet read licence-by-licence; no code from
 these sources may be imported until each licence text is read and added
@@ -109,3 +112,9 @@ Last updated: 2026-12-06 (L4 mtmd slice, branch `slice/l4-mtmd`, on top of
 Slice A/B foundation). Upstream code present: tensor-core (Slice B) and
 the L4 multimodal field + vendored deps above, all under the MIT/public-
 domain/MIT-0 notices retained here and in-source.
+Last updated: 2026-12-06 (slice L5 common layer, branch `slice/l5-common`,
+base `003c624`). Slice L5 additions: the three rows marked Imported above,
+plus the MIT-licensed common-layer translations under `src/common/` and
+`include/fusion/common/` (each file carries its Apache-2.0 s.4(b) change
+notice with the pinned upstream path; the upstream MIT notice above covers
+them).
