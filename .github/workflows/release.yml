@@ -352,12 +352,12 @@ jobs:
       - name: Dependencies (s390x cross compiler)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-s390x-linux-gnu g++-s390x-linux-gnu gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu
       - name: Build (cross)
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} \
             -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
-            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++ \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
             -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
           cmake --build build --parallel
       - name: Package
@@ -389,21 +389,22 @@ jobs:
       - name: Dependencies (s390x cross compiler)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu curl jq
-      - name: Fetch ZDNN SDK
-        env:
-          GH_TOKEN: ${{ github.token }}
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-s390x-linux-gnu g++-s390x-linux-gnu gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu curl jq autoconf automake libtool
+      - name: Build ZDNN SDK (cross from source)
         run: |
           set -euo pipefail
-          mkdir -p zdnn-sdk
-          gh release download --repo IBM/zDNN --pattern '*s390x*tar.gz' --dir zdnn-sdk || \
-            gh release download --repo IBM/zDNN --pattern '*.tar.gz' --dir zdnn-sdk
-          find zdnn-sdk -name '*.so*' | head -20
+          git clone --depth 1 --branch v1.1.2 https://github.com/IBM/zDNN.git zdnn-src
+          cd zdnn-src
+          autoreconf -fiv
+          ./configure --host=s390x-linux-gnu --prefix="$GITHUB_WORKSPACE/zdnn-sdk" CC=s390x-linux-gnu-gcc-13 CXX=s390x-linux-gnu-g++-13
+          make -j"$(nproc)" build
+          make install
+          find "$GITHUB_WORKSPACE/zdnn-sdk" -name '*.so*' | head -20
       - name: Build (cross)
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ZENDNN=ON \
             -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
-            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++ \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
             -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
           cmake --build build --parallel
       - name: Package
@@ -807,13 +808,17 @@ jobs:
             @("https://registrationcenter-download.intel.com/akdlm/IRC_NAS/8f905666-c85c-43fb-9bd0-2618c7ecd33b/intel-onednn-2026.1.0.622_offline.exe", "intel.oneapi.win.dnnl")
           )
           foreach ($pair in $installers) {
-            curl.exe --output "$env:TEMP\webimage.exe" --url $pair[0] --retry 5 --retry-delay 5
+            curl.exe -fSL --output "$env:TEMP\webimage.exe" --url $pair[0] --retry 5 --retry-delay 5
+            if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI installer download failed"; exit 1 }
             & "$env:TEMP\webimage.exe" -s -x -f webimage_extracted --log extract.log
             if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI extract failed"; exit 1 }
-            & ".\webimage_extracted\bootstrapper.exe" -s --action install "--components=$($pair[1])" --eula=accept -p=NEED_VS2017_INTEGRATION=0 -p=NEED_VS2019_INTEGRATION=0 -p=NEED_VS2022_INTEGRATION=0 --log-dir=.
+            $boot = Get-ChildItem -Path .,$env:TEMP -Recurse -Depth 3 -Filter bootstrapper.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $boot) { Write-Error "oneAPI bootstrapper.exe not found after extract"; exit 1 }
+            & $boot.FullName -s --action install "--components=$($pair[1])" --eula=accept -p=NEED_VS2017_INTEGRATION=0 -p=NEED_VS2019_INTEGRATION=0 -p=NEED_VS2022_INTEGRATION=0 --log-dir=.
             if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI install failed"; exit 1 }
-            Remove-Item -Recurse -Force webimage_extracted -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force $boot.DirectoryName -ErrorAction SilentlyContinue
           }
+          if (-not (Test-Path "C:\Program Files (x86)\Intel\oneAPI\setvars.bat")) { Write-Error "FAIL: oneAPI setvars.bat missing after install"; exit 1 }
       - name: Build
         shell: cmd
         run: |
