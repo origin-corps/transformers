@@ -1,0 +1,51 @@
+name: Update README + docs
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'README.md'
+      - 'docs/**'
+      - 'include/quant/types.h'
+      - 'scripts/update_readme_counts.py'
+      - 'tests/CMakeLists.txt'
+      - '.github/workflows/update-readme-docs.yml'
+  pull_request:
+    paths:
+      - 'README.md'
+      - 'docs/**'
+      - 'include/quant/types.h'
+      - 'scripts/update_readme_counts.py'
+      - 'tests/CMakeLists.txt'
+      - '.github/workflows/update-readme-docs.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update-readme-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Configure (for the authoritative test count)
+        run: cmake -B build-readme -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Refresh README counts (fail loudly if stale)
+        # No-skip: counts are recomputed from types.h + tests/CMakeLists.txt; the diff check below fails if README.md is stale.
+        run: python scripts/update_readme_counts.py
+      - name: Check README + docs + generated output are not stale
+        run: |
+          git diff --check
+          git diff --exit-code -- README.md docs FORMAT_MASTER_TABLE.md
+      - name: Reject stale provenance links
+        run: |
+          if grep -R "origin-labs-ai/transformers-fusion\|origin-labs-ai/code-fusion\|BFD4F2" README.md docs .github 2>/dev/null; then
+            echo "Stale provenance or forbidden label color found"
+            exit 1
+          fi

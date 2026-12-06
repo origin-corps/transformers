@@ -91,6 +91,9 @@ grp_*.txt
 # Regression tracker is versioned despite global ps1 ignore
 !scripts/check_regression.ps1
 
+# README counts updater is versioned despite global py ignore
+!scripts/update_readme_counts.py
+
 # Bench outputs (generated) + editor backups
 *.bak
 bench/*.csv
