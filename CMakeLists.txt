@@ -142,6 +142,11 @@ add_library(quant_arch_models STATIC
 )
 target_include_directories(quant_arch_models PUBLIC include)
 set_target_properties(quant_arch_models PROPERTIES CXX_STANDARD 20)
+if(QUANT_TENSOR_CORE)
+  target_sources(quant_arch_models PRIVATE src/model/arch_executor.cpp)
+  target_include_directories(quant_arch_models PRIVATE third_party/tensor-core/include third_party/tensor-core/src)
+  target_link_libraries(quant_arch_models PRIVATE quant-tensor quant-tensor-base quant-tensor-cpu)
+endif()
 
 add_library(quant_inference
   src/inference/sampler.cpp
