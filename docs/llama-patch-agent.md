@@ -14,9 +14,10 @@ llama.cpp-based latest state, what changed, how it was verified.
    `4b326040f9303c302abf1ab9703261be2286b167` (see
    `docs/llama-migration-baseline.md`). Never patch against a floating
    "latest" — fetch, pin by full SHA, record it.
-2. **Sync direction:** quant-tensor standalone (`quant-tensor-org/quant-tensor`) is the source for
-   the `quant-tensor/` subtree; llama.cpp's `scripts/sync-quant-tensor.last` names the
-   synced quant-tensor SHA inside each llama.cpp pin. Check it before every sync.
+2. **Sync direction:** the standalone upstream tensor library repo is the
+   source for the vendored subtree; each upstream pin carries a sync-marker
+   file under `scripts/` (`sync-*.last`) naming the synced SHA. Check it
+   before every sync and record the observed value in the ledger row.
 3. **Fusion naming, native C++20.** Patched-in code is renamed to Fusion
    filenames/layout on import; Python upstream pieces convert to C++20.
    Upstream file names/paths are recorded in the ledger, never kept.
@@ -37,6 +38,17 @@ llama.cpp-based latest state, what changed, how it was verified.
    marker without resolving it is forbidden; resolve-or-record only.
 8. **One patch = one ledger row.** No batching several upstream changes
    into one row; revert = new row, never history rewrite of pushed work.
+
+## Ledger row schema (required fields per row)
+
+Beyond the table columns below, every row must carry in its summary or
+verification text: `row_id` (sequential, never reused), `upstream_merge`
+(upstream commit/PR being merged), `fusion_result` (branch + commit, PR
+when opened), `dual_paths` (upstream path -> Fusion path per file group),
+`reverts_row` (row id or `none`), `sync_evidence` (observed sync-marker
+SHA), `verification` structured as command + host/CI link or the literal
+tag `unverified`, and `todo_refs` (ledger marker ids touched). Rows
+missing any field are incomplete and cannot close a TODO row.
 
 ## Merge ledger
 
