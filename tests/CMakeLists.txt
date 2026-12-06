@@ -201,6 +201,21 @@ add_quant_test_full(test_model_wire test_model_wire.cpp quant_model_wire ${_defa
 set_tests_properties(test_model_wire PROPERTIES LABELS "core;wire")
 add_quant_test_full(test_hf_converter test_hf_converter.cpp quant_model_wire ${_default_timeout})
 set_tests_properties(test_hf_converter PROPERTIES LABELS "core;wire")
+# L2 vocab+grammar field (ported upstream tests + new synthetic tests).
+add_quant_test_full(test_text_utf8 test_text_utf8.cpp quant_tokenizer ${_default_timeout})
+set_tests_properties(test_text_utf8 PROPERTIES LABELS "core")
+add_quant_test_full(test_text_unicode test_text_unicode.cpp quant_tokenizer ${_default_timeout})
+set_tests_properties(test_text_unicode PROPERTIES LABELS "core")
+add_quant_test_full(test_vocab_synthetic test_vocab_synthetic.cpp quant_tokenizer ${_default_timeout})
+set_tests_properties(test_vocab_synthetic PROPERTIES LABELS "core")
+add_quant_test_full(test_grammar_parser test_grammar_parser.cpp quant_tokenizer ${_default_timeout})
+set_tests_properties(test_grammar_parser PROPERTIES LABELS "core")
+add_quant_test_full(test_grammar_integration test_grammar_integration.cpp quant_tokenizer ${_long_timeout})
+set_tests_properties(test_grammar_integration PROPERTIES LABELS "core")
+add_quant_test_full(test_json_schema test_json_schema.cpp quant_tokenizer ${_default_timeout})
+set_tests_properties(test_json_schema PROPERTIES LABELS "core")
+add_quant_test_full(test_json_schema_to_grammar test_json_schema_to_grammar.cpp quant_tokenizer ${_default_timeout})
+set_tests_properties(test_json_schema_to_grammar PROPERTIES LABELS "core")
 
 add_quant_test_full(test_debug      test_debug.cpp      quant_model quant_production                   ${_default_timeout})
 
