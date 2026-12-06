@@ -22,7 +22,7 @@ namespace simd {
 
 CpuFeatures detect_cpu_features() {
     CpuFeatures feat{};
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
     int cpuInfo[4];
     __cpuid(cpuInfo, 7);
     feat.has_avx2 = (cpuInfo[1] & (1 << 5)) != 0;
