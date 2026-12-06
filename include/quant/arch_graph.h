@@ -190,65 +190,65 @@ public:
     std::vector<FusionTensor> t_layer_inp;
 
     // ---- tensor construction ----
-    FusionTensor new_tensor(ArchElemType type, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1);
-    FusionTensor input_tensor(const std::string& name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1);
+    FusionTensor new_tensor(ArchElemType type, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) const;
+    FusionTensor input_tensor(const std::string& name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) const;
 
     // ---- core recording ops (shape-checked, throw on mismatch) ----
-    FusionTensor add(FusionTensor a, FusionTensor b);
-    FusionTensor sub(FusionTensor a, FusionTensor b);
-    FusionTensor mul(FusionTensor a, FusionTensor b);
-    FusionTensor neg(FusionTensor a);
-    FusionTensor sqr(FusionTensor a);
-    FusionTensor sigmoid(FusionTensor a);
-    FusionTensor silu(FusionTensor a);
-    FusionTensor tanh(FusionTensor a);
-    FusionTensor relu(FusionTensor a);
-    FusionTensor exp(FusionTensor a);
-    FusionTensor scale(FusionTensor a, float f);
-    FusionTensor clamp(FusionTensor a, float lo, float hi);
-    FusionTensor rms_norm(FusionTensor a, float eps);
-    FusionTensor norm(FusionTensor a, float eps);
-    FusionTensor l2_norm(FusionTensor a, float eps);
-    FusionTensor sum_rows(FusionTensor a);
-    FusionTensor softmax(FusionTensor a);
-    FusionTensor get_rows(FusionTensor a, FusionTensor ids);
-    FusionTensor mul_mat(FusionTensor w, FusionTensor x);
-    FusionTensor reshape_2d(FusionTensor a, int64_t ne0, int64_t ne1);
-    FusionTensor reshape_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2);
-    FusionTensor reshape_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3);
-    FusionTensor view_1d(FusionTensor a, int64_t ne0, int64_t offset);
-    FusionTensor view_2d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t nb1, int64_t offset);
+    FusionTensor add(FusionTensor a, FusionTensor b) const;
+    FusionTensor sub(FusionTensor a, FusionTensor b) const;
+    FusionTensor mul(FusionTensor a, FusionTensor b) const;
+    FusionTensor neg(FusionTensor a) const;
+    FusionTensor sqr(FusionTensor a) const;
+    FusionTensor sigmoid(FusionTensor a) const;
+    FusionTensor silu(FusionTensor a) const;
+    FusionTensor tanh(FusionTensor a) const;
+    FusionTensor relu(FusionTensor a) const;
+    FusionTensor exp(FusionTensor a) const;
+    FusionTensor scale(FusionTensor a, float f) const;
+    FusionTensor clamp(FusionTensor a, float lo, float hi) const;
+    FusionTensor rms_norm(FusionTensor a, float eps) const;
+    FusionTensor norm(FusionTensor a, float eps) const;
+    FusionTensor l2_norm(FusionTensor a, float eps) const;
+    FusionTensor sum_rows(FusionTensor a) const;
+    FusionTensor softmax(FusionTensor a) const;
+    FusionTensor get_rows(FusionTensor a, FusionTensor ids) const;
+    FusionTensor mul_mat(FusionTensor w, FusionTensor x) const;
+    FusionTensor reshape_2d(FusionTensor a, int64_t ne0, int64_t ne1) const;
+    FusionTensor reshape_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2) const;
+    FusionTensor reshape_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) const;
+    FusionTensor view_1d(FusionTensor a, int64_t ne0, int64_t offset) const;
+    FusionTensor view_2d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t nb1, int64_t offset) const;
     FusionTensor view_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2,
-                         int64_t nb1, int64_t nb2, int64_t offset);
+                         int64_t nb1, int64_t nb2, int64_t offset) const;
     FusionTensor view_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3,
-                         int64_t nb1, int64_t nb2, int64_t nb3, int64_t offset);
-    FusionTensor transpose(FusionTensor a);
-    FusionTensor permute(FusionTensor a, int ax0, int ax1, int ax2, int ax3);
-    FusionTensor cont(FusionTensor a);
-    FusionTensor concat(FusionTensor a, FusionTensor b, int dim);
-    FusionTensor repeat(FusionTensor a, FusionTensor target);
+                         int64_t nb1, int64_t nb2, int64_t nb3, int64_t offset) const;
+    FusionTensor transpose(FusionTensor a) const;
+    FusionTensor permute(FusionTensor a, int ax0, int ax1, int ax2, int ax3) const;
+    FusionTensor cont(FusionTensor a) const;
+    FusionTensor concat(FusionTensor a, FusionTensor b, int dim) const;
+    FusionTensor repeat(FusionTensor a, FusionTensor target) const;
     FusionTensor pad_ext(FusionTensor a, int64_t p0, int64_t p1, int64_t p2, int64_t p3,
-                         int64_t p4, int64_t p5, int64_t p6, int64_t p7);
-    FusionTensor ssm_conv(FusionTensor x, FusionTensor w);
+                         int64_t p4, int64_t p5, int64_t p6, int64_t p7) const;
+    FusionTensor ssm_conv(FusionTensor x, FusionTensor w) const;
     FusionTensor ssm_scan(FusionTensor ssm, FusionTensor x, FusionTensor dt, FusionTensor A,
-                          FusionTensor B, FusionTensor C, FusionTensor ids, int64_t K);
+                          FusionTensor B, FusionTensor C, FusionTensor ids, int64_t K) const;
     FusionTensor gated_delta_net(FusionTensor q, FusionTensor k, FusionTensor v, FusionTensor g,
                                  FusionTensor b, FusionTensor s, FusionTensor pk, FusionTensor pv,
-                                 FusionTensor pgb, FusionTensor rep_n, bool keep);
+                                 FusionTensor pgb, FusionTensor rep_n, bool keep) const;
     FusionTensor gated_linear_attn(FusionTensor k, FusionTensor v, FusionTensor r, FusionTensor w,
-                                   FusionTensor s, float scale);
+                                   FusionTensor s, float scale) const;
     FusionTensor rwkv_wkv6(FusionTensor k, FusionTensor v, FusionTensor r, FusionTensor first,
-                           FusionTensor w, FusionTensor s);
+                           FusionTensor w, FusionTensor s) const;
     FusionTensor rwkv_wkv7(FusionTensor r, FusionTensor w, FusionTensor k, FusionTensor v,
-                           FusionTensor kk, FusionTensor ka, FusionTensor s);
-    FusionTensor swiglu_split(FusionTensor gate, FusionTensor value);
+                           FusionTensor kk, FusionTensor ka, FusionTensor s) const;
+    FusionTensor swiglu_split(FusionTensor gate, FusionTensor value) const;
 
     // record a side-effect copy (state write-back) in the forward program
-    void build_forward_expand(FusionTensor t);
-    FusionTensor cpy(FusionTensor src, FusionTensor dst);
+    void build_forward_expand(FusionTensor t) const;
+    FusionTensor cpy(FusionTensor src, FusionTensor dst) const;
 
     // annotate node with a builder label ("attn_norm" etc.), returns t
-    FusionTensor cb(FusionTensor t, const std::string& label, int il);
+    FusionTensor cb(FusionTensor t, const std::string& label, int il) const;
 
     // ---- shared builder helpers (ported from the upstream graph context) ----
     FusionTensor build_lora_mm(FusionTensor w, FusionTensor x) const;
