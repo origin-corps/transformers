@@ -251,8 +251,10 @@ set_tests_properties(
 # CI evidence: the nightly ASAN shard completed this test in 750s, but
 # the GCC-15 ASAN matrix leg exceeded the prior 1200s per-test limit under
 # runner load. Keep the full fuzz corpus enabled and allow a 30-minute budget.
+# 138-format corpus update (2026-12-05): nightly ASAN shard hit the 1800s cap
+# (run 47525319624 shard 3 timeout); budget raised to 60 minutes, corpus unchanged.
 add_quant_test_full(test_fuzz_codec test_fuzz_codec.cpp quant_kernel quant_format quant_core ${_long_timeout})
-set_tests_properties(test_fuzz_codec PROPERTIES LABELS "codec;core" TIMEOUT 1800)
+set_tests_properties(test_fuzz_codec PROPERTIES LABELS "codec;core" TIMEOUT 3600)
 
 # ── BPW ironclad probe (audit 2026-08-26): claims vs actual bytes ──
 add_quant_test_full(test_format_audit test_format_audit.cpp quant_kernel quant_format quant_core ${_default_timeout})
