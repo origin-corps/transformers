@@ -49,7 +49,9 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <errno.h>
+#if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
+#endif
 #include <dlfcn.h>
 #elif defined(__APPLE__)
 #include <unistd.h>
