@@ -2,7 +2,7 @@
 // fusion-bench - prompt-processing / generation throughput sweep.
 //
 // Ported from the reference bench tool in the pinned upstream tree
-// (tools/llama-bench/llama-bench.cpp @4f96610), sweep structure and output
+// (tools/<bench>/ @4f96610), sweep structure and output
 // formats (table/csv/json) preserved. Fusion changes:
 //   * Measures the native .quant DenseModel: PP = one full forward over
 //     n_prompt random tokens; TG = greedy KV-cache decode (same loop shape

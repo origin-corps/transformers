@@ -88,7 +88,6 @@ int main(int argc, char** argv) {
 
     std::mt19937 rng(args.seed);
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
-    bool any_json_line = false;
 
     for (int n : args.sizes) {
         if (n < 1 || n > 4096) {
@@ -129,7 +128,6 @@ int main(int argc, char** argv) {
                     "{\"size\":%d,\"kernel\":\"%s\",\"correct\":true,\"max_err\":%.6g,"
                     "\"seconds_per_run\":%.6g}\n",
                     n, k.name, max_err, secs);
-                any_json_line = true;
             }
         }
         if (!args.json) {
@@ -142,6 +140,5 @@ int main(int argc, char** argv) {
             }
         }
     }
-    (void)any_json_line;
     return 0;
 }
