@@ -1,4 +1,4 @@
-// llama.cpp - dense decoder arch (W2, first direct-graph arch).
+// dense decoder arch (W2, first direct-graph arch).
 //
 // Change notice: ported from pinned upstream src/models/llama.cpp
 // (pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843). Changed: Fusion naming
