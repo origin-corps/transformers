@@ -20,7 +20,9 @@ namespace kernel {
             const uint8_t* w_col = indices + (int64_t)n * K;
             const float* a_row = activations + (int64_t)m * K;
 #if defined(_MSC_VER)
+            #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
             _mm_prefetch(reinterpret_cast<const char*>(w_col + K), _MM_HINT_T0);
+            #endif // x86 prefetch
 #else
             __builtin_prefetch(w_col + K, 0, 3);
 #endif
@@ -43,8 +45,12 @@ static void quant8_gemm_avx2(const uint8_t* indices, const float* codebook,
             for (; k + 8 <= K; k += 8) {
                 const uint8_t* w = indices + (int64_t)n * K + k;
                 const float* a = a_row + k;
+                #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                 _mm_prefetch(reinterpret_cast<const char*>(w + 8), _MM_HINT_T0);
+                #endif // x86 prefetch
+                #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                 _mm_prefetch(reinterpret_cast<const char*>(a + 8), _MM_HINT_T0);
+                #endif // x86 prefetch
                 __m128i idx8 = _mm_loadl_epi64((const __m128i*)w);
                 __m256i idx32 = _mm256_cvtepu8_epi32(idx8);
                 __m256 wf32 = _mm256_i32gather_ps(codebook, idx32, 4);

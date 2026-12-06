@@ -45,7 +45,9 @@ static inline void unpack_q12_2(const uint8_t* src, uint16_t* dst) {
             const float* a_row = activations + (int64_t)n * K;
 
 #if defined(_MSC_VER)
+            #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
             _mm_prefetch(reinterpret_cast<const char*>(w_row + packed_row_bytes), _MM_HINT_T0);
+            #endif // x86 prefetch
 #else
             __builtin_prefetch(w_row + packed_row_bytes, 0, 3);
 #endif
@@ -105,8 +107,12 @@ static void q12_gemm_avx2(const uint8_t* packed_indices, const uint16_t* codeboo
                 unpack_q12_2(w_row + byte_offset + 9, idx_buf + 6);
 
 #if defined(_MSC_VER)
+                #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                 _mm_prefetch(reinterpret_cast<const char*>(w_row + byte_offset + 12), _MM_HINT_T0);
+                #endif // x86 prefetch
+                #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
                 _mm_prefetch(reinterpret_cast<const char*>(a_row + k + 8), _MM_HINT_T0);
+                #endif // x86 prefetch
 #else
                 __builtin_prefetch(w_row + byte_offset + 12, 0, 3);
                 __builtin_prefetch(a_row + k + 8, 0, 3);
