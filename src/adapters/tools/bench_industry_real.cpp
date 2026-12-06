@@ -772,8 +772,11 @@ int main(int argc, char** argv) {
         // Operation Clean L3: canonical ladder names (Q_1_5/Q_G_1_5 are
         // retired ids); parse_format_name throws on an unknown name now,
         // so the old silent-default skip check is gone.
-        "Q_1_K_H", "Q_G_1_K_H", "Q_2", "Q_G_2",
-        "Q_4", "Q_G_4", "Q_6_K_M", "Q_8", "Q_G_8", "Q_16"
+        // Q_1_K_M/Q_G_1_K_M/Q_6_K_L are live formats but NOT registered
+        // singles; parse_format_name throws on unregistered names, so use
+        // registered canonical singles here (CodeRabbit review, PR #43).
+        "Q_1", "Q_G_1", "Q_2", "Q_G_2",
+        "Q_4", "Q_G_4", "Q_6", "Q_8", "Q_G_8", "Q_16"
     };
     for (const char* nm : quant_singles) {
         FormatDescriptor fd = FormatRegistry::parse_format_name(nm);
@@ -782,10 +785,10 @@ int main(int argc, char** argv) {
         rs.push_back(r);
     }
     RegFormat mix_ids[] = {
-        RegFormat::Q_G_MX_3_5, RegFormat::Q_G_MX_4_5,
-        RegFormat::Q_G_MX_6_5, RegFormat::Q_G_MX_8_5,
-        RegFormat::Q_G_MX_12_5, RegFormat::Q_G_MX_16_5,
-        RegFormat::Q_G_MX_24_5
+        RegFormat::Q_G_MX_3_K_M, RegFormat::Q_G_MX_4_K_M,
+        RegFormat::Q_G_MX_6_K_M, RegFormat::Q_G_MX_8_K_M,
+        RegFormat::Q_G_MX_12_K_M, RegFormat::Q_G_MX_16_K_M,
+        RegFormat::Q_G_MX_24_K_M
     };
     for (RegFormat rf : mix_ids) {
         const MixDescriptor* md = find_mix_descriptor(rf);
@@ -897,9 +900,9 @@ int main(int argc, char** argv) {
 
     { // 1.9-2.7 BPW
         const int q_ids[] = { (int)RegFormat::Q_1,   // Q_1_5 + Q_G_1_5 both map here
-                              (int)RegFormat::Q_G_MX_3_5, (int)RegFormat::Q_G_MX_4_5,
+                              (int)RegFormat::Q_G_MX_3_K_M, (int)RegFormat::Q_G_MX_4_K_M,
                               (int)RegFormat::Q_2,
-                              (int)RegFormat::Q_G_MX_6_5, (int)RegFormat::Q_G_2 };
+                              (int)RegFormat::Q_G_MX_6_K_M, (int)RegFormat::Q_G_2 };
         const char* ind[] = { "Q2_K" };
         printf("\n[1.5-2.7 BPW band]\n");
         double qb = 0, ib = 0;
@@ -910,8 +913,8 @@ int main(int argc, char** argv) {
     }
     { // 4-4.5 BPW
         const int q_ids[] = { (int)RegFormat::Q_4, (int)RegFormat::Q_G_4,
-                              (int)RegFormat::Q_G_MX_8_5,
-                              (int)RegFormat::Q_G_MX_12_5 };
+                              (int)RegFormat::Q_G_MX_8_K_M,
+                              (int)RegFormat::Q_G_MX_12_K_M };
         const char* ind[] = { "Q4_0", "Q4_K" };
         printf("\n[4.0-4.5 BPW band]\n");
         double qb = 0, ib = 0;
@@ -921,8 +924,8 @@ int main(int argc, char** argv) {
                                      qb, ib, (1.0 - qb/ib) * 100.0);
     }
     { // 5-6.6 BPW
-        const int q_ids[] = { (int)RegFormat::Q_6,   // Q_6_K_M maps here
-                              (int)RegFormat::Q_G_MX_24_5 };
+        const int q_ids[] = { (int)RegFormat::Q_6,   // Q_6_K_L maps here
+                              (int)RegFormat::Q_G_MX_24_K_M };
         const char* ind[] = { "Q5_0", "Q5_1", "Q6_K" };
         printf("\n[5.5-6.6 BPW band]\n");
         double qb = 0, ib = 0;
@@ -933,7 +936,7 @@ int main(int argc, char** argv) {
     }
     { // 8-9.1 BPW
         const int q_ids[] = { (int)RegFormat::Q_8, (int)RegFormat::Q_G_8,
-                              (int)RegFormat::Q_G_MX_16_5 };
+                              (int)RegFormat::Q_G_MX_16_K_M };
         const char* ind[] = { "Q8_0", "Q8_K" };
         printf("\n[8.0-9.1 BPW band]\n");
         double qb = 0, ib = 0;

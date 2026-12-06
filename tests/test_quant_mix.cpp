@@ -122,8 +122,8 @@ int main() {
 
     // ---- Test 1: registry claims (MXQ pair) -------------------------------
     printf("--- Test 1: registry claims (MXQ pair) ---\n");
-    const MixDescriptor* p0 = find_mix(RegFormat::Q_MX_3_5);
-    const MixDescriptor* p1 = find_mix(RegFormat::Q_G_MX_3_5);
+    const MixDescriptor* p0 = find_mix(RegFormat::Q_MX_3_K_M);
+    const MixDescriptor* p1 = find_mix(RegFormat::Q_G_MX_3_K_M);
     TEST_CHECK(p0 != nullptr, "Q_MX_3.5 registered");
     TEST_CHECK(p1 != nullptr, "QG_MX_3.5 registered (q1 anchor)");
     const MixDescriptor q0 = p0 ? *p0 : MixDescriptor{};
@@ -153,7 +153,7 @@ int main() {
         MixDescriptor best = FormatRegistry::select_best_mix(3.50f, nullptr, 0);
         TEST_CHECK(best.num_tiers == 4 && std::fabs(best.effective_bpw - 3.50f) < 1e-4f,
                    "select_best_mix(3.50) returns a 3.5 MXQ");
-        TEST_CHECK(best.id == RegFormat::Q_MX_3_5 || best.id == RegFormat::Q_G_MX_3_5,
+        TEST_CHECK(best.id == RegFormat::Q_MX_3_K_M || best.id == RegFormat::Q_G_MX_3_K_M,
                    "select_best_mix(3.50) in {Q_MX_3.5, QG_MX_3.5}");
     }
 
@@ -537,7 +537,7 @@ int main() {
     for (int pass = 0; pass < 2; pass++) {
         const MixDescriptor& mix = (pass == 0) ? q0 : q1;
         TEST_CHECK(is_valid_mxq(mix), "training mix is a valid 4-tier MXQ");
-        TEST_CHECK(mix.id == RegFormat::Q_MX_3_5 || mix.id == RegFormat::Q_G_MX_3_5,
+        TEST_CHECK(mix.id == RegFormat::Q_MX_3_K_M || mix.id == RegFormat::Q_G_MX_3_K_M,
                    "training mix id is a valid MXQ (Q_MX_3.5 / QG_MX_3.5)");
         printf("  [%s] initializing model at MXQ quality (wire %.5f)\n",
                mix.name.c_str(), (double)mix_wire_bpw(mix));
