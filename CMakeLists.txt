@@ -721,8 +721,13 @@ if(QUANT_BUILD_ADAPTERS)
   endif()
 endif()
 
+option(QUANT_TENSOR_CORE "Build vendored tensor-core (third_party/tensor-core)" OFF)
+if(QUANT_TENSOR_CORE)
+  add_subdirectory(third_party/tensor-core)
+endif()
+
 # ===========================================================================
-# P2: install + packaging — `cmake --install` / CPack shipped nothing before
+# P2: install + packaging - `cmake --install` / CPack shipped nothing before
 # (zero install() rules). Tools + public headers + static libs install so a
 # user can `cmake --install build --prefix <dir>` and get a working tree.
 # ===========================================================================
