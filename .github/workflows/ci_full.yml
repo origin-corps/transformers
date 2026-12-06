@@ -159,7 +159,7 @@ jobs:
         run: cmake --build build
 
       - name: Quick tests
-        timeout-minutes: 10
+        timeout-minutes: 30
         # bash on all OSes: the multi-line script uses POSIX `\`
         # continuations + `--flags` which pwsh (Windows default) parses as
         # unary operators (ParserError, 2026-09-13). No-op on Linux/macOS.

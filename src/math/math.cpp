@@ -613,10 +613,10 @@ static uint8_t f32_to_fp8_e4m3_bits(float f) {
     int target_mant = (mant >> 20) & 0x07;
     if ((mant >> 19) & 1) {
         target_mant++;
-        if (target_mant >= 8) { target_mant = 0; target_exp++; if (target_exp >= 15) return (uint8_t)((sign << 7) | 0x7E); }
+        if (target_mant >= 8) { target_mant = 0; target_exp++; if (target_exp > 15) return (uint8_t)((sign << 7) | 0x7E); }
     }
     if (target_exp <= 0) return (uint8_t)(sign << 7);  // unreachable given exp >= -6, kept as guard
-    if (target_exp >= 15) return (uint8_t)((sign << 7) | 0x7E);
+    if (target_exp > 15 || (target_exp == 15 && target_mant > 6)) return (uint8_t)((sign << 7) | 0x7E);  // exp15 mant 0..6 finite (256..448); 7 is NaN
     return (uint8_t)((sign << 7) | (target_exp << 3) | target_mant);
 }
 
@@ -629,7 +629,7 @@ static uint8_t f32_to_fp8_e5m2_bits(float f) {
     int sign = (int)((bits >> 31) & 1);
     int exp = ((int)((bits >> 23) & 0xFF)) - 127;
     int mant = (int)(bits & 0x7FFFFF);
-    if (exp > 15) return (uint8_t)((sign << 7) | 0x7C);
+    if (exp > 15) return (uint8_t)((sign << 7) | 0x7B);  // saturate finite overflow to max finite E5M2 (57344), not Inf
     if (exp < -14) {
         // Subnormal region (|f| < 2^-14): value = 2^-14 * (m/4).
         // Same negative-shift hazard as E4M3 (exp=-16 gave te=-1 garbage
@@ -644,10 +644,10 @@ static uint8_t f32_to_fp8_e5m2_bits(float f) {
     int target_mant = (mant >> 21) & 0x03;
     if ((mant >> 20) & 1) {
         target_mant++;
-        if (target_mant >= 4) { target_mant = 0; target_exp++; if (target_exp >= 31) return (uint8_t)((sign << 7) | 0x7C); }
+        if (target_mant >= 4) { target_mant = 0; target_exp++; if (target_exp >= 31) return (uint8_t)((sign << 7) | 0x7B); }
     }
     if (target_exp <= 0) return (uint8_t)(sign << 7);  // unreachable given exp >= -14, kept as guard
-    if (target_exp >= 31) return (uint8_t)((sign << 7) | 0x7C);
+    if (target_exp >= 31) return (uint8_t)((sign << 7) | 0x7B);
     return (uint8_t)((sign << 7) | (target_exp << 2) | target_mant);
 }
 
