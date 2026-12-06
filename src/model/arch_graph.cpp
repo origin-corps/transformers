@@ -156,10 +156,24 @@ FusionTensor FusionArchGraphContext::ensure_node(FusionTensor t) const {
     if (t.id >= 0) {
         return t;
     }
+    if (!t.name.empty()) {
+        auto it = interned_weights_.find(t.name);
+        if (it != interned_weights_.end()) {
+            FusionTensor out = nodes_.at(static_cast<size_t>(it->second)).output;
+            if (out.ne != t.ne || out.type != t.type) {
+                fail("interned tensor mismatch for '" + t.name + "'");
+            }
+            out.id = it->second;
+            return out;
+        }
+    }
     if (t.nb == std::array<int64_t, 4>{0, 0, 0, 0}) {
         t.nb = contiguous_strides(t.type, t.ne);
     }
-    t.id = push_node(t.name.empty() ? FusionOp::kWeight : FusionOp::kWeight, {}, t);
+    t.id = push_node(FusionOp::kWeight, {}, t);
+    if (!t.name.empty()) {
+        interned_weights_[t.name] = t.id;
+    }
     return t;
 }
 
