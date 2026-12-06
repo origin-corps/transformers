@@ -9,6 +9,9 @@
 #include <new>
 #include <algorithm>
 #include <chrono>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #ifdef ERROR
 #undef ERROR
@@ -497,7 +500,10 @@ bool MobileDeploy::deploy_ios(const std::string& xcarchive_path) {
     log.log(Logger::INFO, "iOS deploy requested for: " + xcarchive_path);
 
     // Check for Xcode toolchain
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    log.log(Logger::WARN, "xcodebuild unavailable on iOS — deploy not performed");
+    return false;
+#elif defined(__APPLE__)
     int ret = std::system("xcodebuild -version > /dev/null 2>&1");
     if (ret == 0) {
         log.log(Logger::INFO, "Xcode toolchain detected — deploy via xcodebuild/xcrun");
