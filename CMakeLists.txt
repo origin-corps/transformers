@@ -748,7 +748,31 @@ endif()
 
 option(QUANT_TENSOR_CORE "Build vendored tensor-core (third_party/tensor-core)" OFF)
 if(QUANT_TENSOR_CORE)
+  # tensor-core's CMake declares option(BUILD_SHARED_LIBS ...) with a shared
+  # default; left in the cache it turns every Fusion library on the NEXT
+  # configure into a DLL (and quant_core.dll then fails to link quant_math:
+  # Tensor symbols are not dllexported). Scope it to static for the vendored
+  # subtree and restore the previous value afterwards.
+  set(_fusion_saved_bsl "${BUILD_SHARED_LIBS}")
+  set(_fusion_saved_rpc "${QUANT_TENSOR_RPC}")
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "Embedded tensor-core build" FORCE)
+  # RPC server sources (quant_tensor_backend_rpc_start_server, used by
+  # fusion-rpc) are behind tensor-core's QUANT_TENSOR_RPC option (OFF by
+  # default); enable them for the vendored subtree only.
+  set(QUANT_TENSOR_RPC ON CACHE BOOL "Embedded tensor-core build" FORCE)
   add_subdirectory(third_party/tensor-core)
+  if(_fusion_saved_bsl STREQUAL "")
+    unset(BUILD_SHARED_LIBS CACHE)
+  else()
+    set(BUILD_SHARED_LIBS "${_fusion_saved_bsl}" CACHE BOOL "" FORCE)
+  endif()
+  if(_fusion_saved_rpc STREQUAL "")
+    unset(QUANT_TENSOR_RPC CACHE)
+  else()
+    set(QUANT_TENSOR_RPC "${_fusion_saved_rpc}" CACHE BOOL "" FORCE)
+  endif()
+  unset(_fusion_saved_bsl)
+  unset(_fusion_saved_rpc)
 endif()
 
 # L4 multimodal library (src/fusion_mtmd): projector graphs + media
