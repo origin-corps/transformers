@@ -520,6 +520,11 @@ bool WASMDeploy::compile_to_wasm(const std::string& source_path) {
     auto& log = Logger::instance();
     log.log(Logger::INFO, "WASM compile requested for: " + source_path);
 
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    // std::system() is unavailable on iOS: emcc cannot be probed or run here.
+    log.log(Logger::WARN, "WASM compile unavailable on iOS — not performed");
+    return false;
+#endif
     // Check for emscripten (emcc) toolchain
 #ifdef _WIN32
     int ret = std::system("where emcc > nul 2>&1");
