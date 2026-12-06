@@ -27,6 +27,12 @@ extern "C" {
 
 namespace fusion_tools {
 
+// gguf_add_tensor keys tensors by tensor->name, so every tensor created
+// through this builder gets its name stamped before registration.
+inline void stamp_tensor_name(quant_tensor_tensor* t, const std::string& name) {
+    std::snprintf(t->name, sizeof(t->name), "%s", name.c_str());
+}
+
 // RAII builder for a GGUF file backed by a tensor-core context.
 class GgufBuilder {
   public:
@@ -65,6 +71,7 @@ class GgufBuilder {
             quant_tensor_new_tensor_1d(tctx_, QUANT_TENSOR_TYPE_F32, n);
         if (!t) throw std::runtime_error("tensor alloc failed: " + name);
         std::memcpy(t->data, data, (size_t)n * sizeof(float));
+        stamp_tensor_name(t, name);
         gguf_add_tensor(gctx_, t);
     }
 
@@ -76,6 +83,7 @@ class GgufBuilder {
             quant_tensor_new_tensor_2d(tctx_, type, ne0, ne1);
         if (!t) throw std::runtime_error("tensor alloc failed: " + name);
         std::memcpy(t->data, data, bytes);
+        stamp_tensor_name(t, name);
         gguf_add_tensor(gctx_, t);
     }
 
@@ -85,6 +93,18 @@ class GgufBuilder {
                 (size_t)(ne0 * ne1) * sizeof(float));
     }
 
+    // Add a tensor of any rank (1-4 dims) from raw payload bytes.
+    void add_raw_nd(const std::string& name, quant_tensor_type type,
+                    const int64_t* ne, const void* data, size_t bytes) {
+        int ndims = 1;
+        while (ndims < QUANT_TENSOR_MAX_DIMS && ne[ndims] > 1) ndims++;
+        quant_tensor_tensor* t = quant_tensor_new_tensor(tctx_, type, ndims, ne);
+        if (!t) throw std::runtime_error("tensor alloc failed: " + name);
+        std::memcpy(t->data, data, bytes);
+        stamp_tensor_name(t, name);
+        gguf_add_tensor(gctx_, t);
+    }
+
     // Add a 1-D tensor of arbitrary type from raw payload bytes.
     void add_raw_1d(const std::string& name, quant_tensor_type type, int64_t ne0,
                     const void* data, size_t bytes) {
@@ -92,6 +112,7 @@ class GgufBuilder {
             quant_tensor_new_tensor_1d(tctx_, type, ne0);
         if (!t) throw std::runtime_error("tensor alloc failed: " + name);
         std::memcpy(t->data, data, bytes);
+        stamp_tensor_name(t, name);
         gguf_add_tensor(gctx_, t);
     }
 
@@ -160,7 +181,9 @@ inline bool gguf_tensor_as_f32(gguf_context* ctx, const std::string& path,
     ne0 = ne[0];
     ne1 = ne[1];
     const quant_tensor_type_traits* traits = quant_tensor_get_type_traits(type);
-    if (!traits || !traits->to_float || traits->blck_size <= 0) return false;
+    if (!traits || traits->blck_size <= 0) return false;
+    // F32 traits carry no to_float (identity conversion by definition).
+    if (type != QUANT_TENSOR_TYPE_F32 && !traits->to_float) return false;
     const size_t bytes = gguf_get_tensor_size(ctx, tid);
     std::vector<uint8_t> raw(bytes);
     FILE* f = std::fopen(path.c_str(), "rb");
@@ -172,6 +195,10 @@ inline bool gguf_tensor_as_f32(gguf_context* ctx, const std::string& path,
     if (!ok) return false;
     const int64_t row_bytes = (int64_t)quant_tensor_row_size(type, ne0);
     out.assign((size_t)(ne0 * ne1), 0.0f);
+    if (type == QUANT_TENSOR_TYPE_F32) {
+        std::memcpy(out.data(), raw.data(), (size_t)(ne0 * ne1) * sizeof(float));
+        return true;
+    }
     for (int64_t r = 0; r < ne1; r++)
         traits->to_float(raw.data() + r * row_bytes, out.data() + r * ne0, ne0);
     return true;

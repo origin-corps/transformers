@@ -31,9 +31,46 @@ target_link_libraries(fusion-fit-params PRIVATE quant_model quant_tokenizer)
 fusion_tool(fusion-tuning tuning.cpp)
 target_link_libraries(fusion-tuning PRIVATE quant_kernel quant_core)
 
+# --- Interactive / token tools (no tensor-core needed) ----------------------
+set(FUSION_JSON_PARSER ${CMAKE_SOURCE_DIR}/src/server/json_parser.cpp)
+
+fusion_tool(fusion-tokenize tokenize.cpp ${FUSION_JSON_PARSER})
+target_link_libraries(fusion-tokenize PRIVATE quant_model quant_tokenizer)
+
+fusion_tool(fusion-completion completion.cpp ${FUSION_JSON_PARSER})
+target_link_libraries(fusion-completion PRIVATE quant_model quant_tokenizer)
+
+fusion_tool(fusion-cli cli.cpp ${FUSION_JSON_PARSER})
+target_link_libraries(fusion-cli PRIVATE quant_model quant_tokenizer)
+
+# --- Tensor-core tools (GGUF container via vendored quant-tensor) ----------
 if(QUANT_TENSOR_CORE AND TARGET quant-tensor)
-  fusion_tool(fusion-imatrix imatrix.cpp)
+  fusion_tool(fusion-imatrix imatrix.cpp ${FUSION_JSON_PARSER})
   target_link_libraries(fusion-imatrix PRIVATE quant_model quant_tokenizer quant-tensor)
+
+  fusion_tool(fusion-quantize quantize.cpp)
+  target_include_directories(fusion-quantize PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
+  target_link_libraries(fusion-quantize PRIVATE quant_model quant_tokenizer quant-tensor)
+
+  fusion_tool(fusion-gguf-split gguf_split.cpp)
+  target_include_directories(fusion-gguf-split PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
+  target_link_libraries(fusion-gguf-split PRIVATE quant_model quant_tokenizer quant-tensor)
+
+  fusion_tool(fusion-export-lora export_lora.cpp)
+  target_include_directories(fusion-export-lora PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
+  target_link_libraries(fusion-export-lora PRIVATE quant_model quant_tokenizer quant_format quant-tensor)
+
+  fusion_tool(fusion-cvector-generator cvector_generator.cpp ${FUSION_JSON_PARSER})
+  target_include_directories(fusion-cvector-generator PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
+  target_link_libraries(fusion-cvector-generator PRIVATE quant_model quant_tokenizer quant-tensor)
+
+  fusion_tool(fusion-results results.cpp ${FUSION_JSON_PARSER})
+  target_include_directories(fusion-results PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
+  target_link_libraries(fusion-results PRIVATE quant_model quant_tokenizer quant-tensor)
+
+  fusion_tool(fusion-rpc rpc.cpp)
+  target_include_directories(fusion-rpc PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
+  target_link_libraries(fusion-rpc PRIVATE quant_model quant_tokenizer quant-tensor)
 else()
-  message(STATUS "fusion-imatrix: skipped (needs QUANT_TENSOR_CORE=ON)")
+  message(STATUS "fusion-imatrix/quantize/gguf-split/export-lora/cvector-generator/results/rpc: skipped (need QUANT_TENSOR_CORE=ON)")
 endif()
