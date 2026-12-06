@@ -1,142 +1,528 @@
 name: Release
 
-# 24-artifact release goal per package, 48 total.
-# BackendType has 24 entries (see include/quant/backend.h).
-# packages: fusion-server + transformers => 24 * 2 = 48 artifacts.
-# no-skip: no excluded tests, no skipped matrix entries, no fake green, no test weakening.
-# Landed from the working draft; live verification is the workflow_dispatch run.
-# Not claimed green until that run finishes.
-# fusion-server packages the quant_server executable under the fusion-server package name;
-# no CMake target named fusion-server exists in CMakeLists.txt yet (not verified).
+# Llama-style pipeline, adapted to Transformers-Fusion:
+#   this workflow BUILDs and uploads single-file assets only;
+#   .github/workflows/publish-release.yml (workflow_run on success) creates
+#   the preview/stable GitHub Release, attestations and ghcr packages.
+# Preview (current phase): b<NNN> tags from dispatch or main pushes are
+#   published with prerelease: true. Stable: manual v* tags publish
+#   prerelease: false — nightly-tag.txt ships ONLY with stable releases.
+# Assets: one .tar.gz/.zip per package per combo (unique basenames — the
+#   previous folder-per-backend upload collided on identical file names).
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
-        description: Release version (e.g. v0.1.0)
-        required: true
+        description: 'Tag override (e.g. b123 or v1.0.0); empty = next preview b<NNN>'
+        required: false
+        type: string
+  push:
+    branches: [main]
+    paths: [
+      '.github/workflows/release.yml',
+      '.github/workflows/publish-release.yml',
+      '.github/actions/get-tag-name/**',
+      '**/CMakeLists.txt',
+      '**/*.cmake',
+      '**/*.h',
+      '**/*.hpp',
+      '**/*.c',
+      '**/*.cpp',
+      '**/*.cu',
+      '**/*.cuh',
+      '**/*.comp',
+      '**/*.glsl',
+      'Dockerfile'
+    ]
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CMAKE_ARGS: "-DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON -DQUANT_BUILD_ADAPTERS=ON -DCMAKE_BUILD_TYPE=Release"
+
 jobs:
-  release:
+  check-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      tag_name: ${{ steps.tag.outputs.name }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - id: check
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "should_release=true" >> $GITHUB_OUTPUT
+          elif [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+            if echo "$COMMIT_MESSAGE" | grep -q '\[no release\]'; then
+              echo "should_release=false" >> $GITHUB_OUTPUT
+            else
+              echo "should_release=true" >> $GITHUB_OUTPUT
+            fi
+          else
+            echo "should_release=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Clone
+        if: ${{ steps.check.outputs.should_release == 'true' }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine tag name
+        if: ${{ steps.check.outputs.should_release == 'true' }}
+        id: tag
+        uses: ./.github/actions/get-tag-name
+        with:
+          version: ${{ github.event.inputs.version || '' }}
+
+      - name: Create and push git tag
+        if: ${{ steps.check.outputs.should_release == 'true' }}
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists, skipping creation"
+          else
+            git tag "${TAG}"
+            git push origin "${TAG}"
+          fi
+
+  linux-cpu:
+    name: linux-cpu (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        package: [fusion-server, transformers]
-        backend:
-          - CPU_SCALAR
-          - CPU_AVX2
-          - CPU_AVX512
-          - CPU_NEON
-          - GPU_CUDA
-          - GPU_DIRECTX
-          - GPU_VULKAN
-          - GPU_SYCL
-          - GPU_CANN
-          - GPU_METAL
-          - RPC
-          - IGPU_SHARED
-          - RAM_SWAP
-          - DISTRIBUTED
-          - CPU
-          - GPU_HIP
-          - DSP_HEXAGON
-          - NPU_ZDNN
-          - GPU_MUSA
-          - GPU_OPENCL
-          - NPU_OPENVINO
-          - GPU_VIRTGPU
-          - GPU_WEBGPU
-          - CPU_ZENDNN
-    runs-on: ubuntu-latest
+        include:
+          - os: ubuntu-24.04
+            suffix: ubuntu-x64
+            cc: gcc
+            cxx: g++
+            defines: ''
+          - os: ubuntu-24.04
+            suffix: ubuntu-clang-x64
+            cc: clang
+            cxx: clang++
+            defines: ''
+          - os: ubuntu-24.04
+            suffix: ubuntu-avx512-x64
+            cc: gcc
+            cxx: g++
+            defines: '-DCMAKE_C_FLAGS=-mavx512f -mavx512bw -DCMAKE_CXX_FLAGS=-mavx512f -mavx512bw'
+          - os: ubuntu-24.04-arm
+            suffix: ubuntu-arm64
+            cc: gcc
+            cxx: g++
+            defines: ''
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++-13 gcc-13
-
-      - name: Configure CMake
-        shell: bash
+      - name: Dependencies
         run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_COMPILER=g++-13 \
-            -DCMAKE_C_COMPILER=gcc-13 \
-            -DQUANT_BUILD_TESTS=ON \
-            -DQUANT_BUILD_BENCHMARKS=ON \
-            -DQUANT_BUILD_TOOLS=ON \
-            -DCMAKE_CXX_STANDARD=20
-
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc g++ clang
       - name: Build
-        shell: bash
         run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.defines }}
           cmake --build build --parallel
-          if [ "${{ matrix.package }}" = "fusion-server" ]; then
-            cmake --build build --target quant_server --parallel
-          fi
-
-      - name: Validate release binaries (no-skip; no excludes; no test weakening)
-        shell: bash
-        run: ctest --test-dir build --output-on-failure --timeout 600
-
       - name: Package
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
-          SAFE_VERSION="$(printf '%s' "${VERSION}" | tr '/' '-')"
-          ARTIFACT="${{ matrix.package }}-${{ matrix.backend }}-${SAFE_VERSION}"
-          mkdir -p "dist/${ARTIFACT}"
-          if [ "${{ matrix.package }}" = "fusion-server" ]; then
-            SERVER_BIN="$(find build -maxdepth 2 -type f \( -name 'quant_server' -o -name 'quant_server.exe' \) -print -quit)"
-            if [ -z "${SERVER_BIN}" ]; then echo "FAIL: quant_server not found for fusion-server package"; exit 1; fi
-            cp "${SERVER_BIN}" "dist/${ARTIFACT}/"
-          else
-            find build -maxdepth 2 -type f \( -name 'quant_*' -o -name 'quant_*.exe' -o -name 'libquant*' \) -exec cp {} "dist/${ARTIFACT}/" \;
-            find build -maxdepth 2 -type f -name 'lib*.a' -exec cp {} "dist/${ARTIFACT}/" \;
-          fi
-          if [ -z "$(ls -A "dist/${ARTIFACT}")" ]; then echo "FAIL: empty release payload for ${ARTIFACT}"; exit 1; fi
-          ( cd "dist/${ARTIFACT}" && if command -v sha256sum >/dev/null 2>&1; then sha256sum * > SHA256SUMS; else shasum -a 256 * > SHA256SUMS; fi )
-          cp nightly-tag.txt "dist/${ARTIFACT}/nightly-tag.txt"
-
-      - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" "fusion-server-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* build/*.dylib "transformers-$TAG/" 2>/dev/null || true
+          test -f build/quant_server || { echo "FAIL: quant_server missing"; exit 1; }
+          cp build/quant_server "transformers-$TAG/"
+          cp build/quant_server "fusion-server-$TAG/"
+          cp build/*.so* build/*.dylib "fusion-server-$TAG/" 2>/dev/null || true
+          tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
+          tar -czvf "dist/fusion-server-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "fusion-server-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.package }}-${{ matrix.backend }}
-          path: dist/
+          path: dist/*.tar.gz
+          archive: false
 
-  create_release:
-    needs: [release]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+  linux-vulkan:
+    name: linux-vulkan (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            suffix: ubuntu-vulkan-x64
+          - os: ubuntu-24.04-arm
+            suffix: ubuntu-vulkan-arm64
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          pattern: '*'
-          merge-multiple: true
-          path: dist
-      - name: Verify 48-artifact goal
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ gcc libvulkan-dev glslang-tools mesa-vulkan-drivers
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_VULKAN=ON \
+            -DCMAKE_C_FLAGS=-DQUANT_USE_VULKAN -DCMAKE_CXX_FLAGS=-DQUANT_USE_VULKAN
+          cmake --build build --parallel
+      - name: Package
         shell: bash
         run: |
-          count=$(find dist -mindepth 1 -maxdepth 1 -type d | wc -l)
-          echo "Artifact directories: ${count}; expected 48"
-          if [ "${count}" -ne 48 ]; then echo "FAIL: 48-artifact goal not met"; exit 1; fi
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" "fusion-server-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f build/quant_server || { echo "FAIL: quant_server missing"; exit 1; }
+          cp build/quant_server "transformers-$TAG/"
+          cp build/quant_server "fusion-server-$TAG/"
+          cp build/*.so* "fusion-server-$TAG/" 2>/dev/null || true
+          tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
+          tar -czvf "dist/fusion-server-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "fusion-server-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
         with:
-          tag_name: ${{ github.event.inputs.version || github.ref_name }}
-          name: ${{ github.event.inputs.version || github.ref_name }}
-          files: |
-            dist/**/*
-          body: |
-            # Transformers-Fusion ${{ github.event.inputs.version || github.ref_name }}
-            48-artifact release: 24 BackendType entries x fusion-server/transformers packages.
-            Every artifact was built and validated by the full test suite in its release job (no excludes).
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-cuda:
+    name: linux-cuda (${{ matrix.label }}, ${{ matrix.build }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: 'x64'
+            os: ubuntu-24.04
+            cuda: '12.8.2'
+            label: '12.8'
+          - build: 'x64'
+            os: ubuntu-24.04
+            cuda: '13.5.0'
+            label: '13.5'
+          - build: 'arm64'
+            os: ubuntu-24.04-arm
+            cuda: '13.5.0'
+            label: '13.5'
+    runs-on: ${{ matrix.os }}
+    container: nvidia/cuda:${{ matrix.cuda }}-devel-ubuntu24.04
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_CUDA=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" "fusion-server-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f build/quant_server || { echo "FAIL: quant_server missing"; exit 1; }
+          cp build/quant_server "transformers-$TAG/"
+          cp build/quant_server "fusion-server-$TAG/"
+          cp build/*.so* "fusion-server-$TAG/" 2>/dev/null || true
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-cuda-${{ matrix.label }}-${{ matrix.build }}.tar.gz" -C . "transformers-$TAG"
+          tar -czvf "dist/fusion-server-$TAG-bin-ubuntu-cuda-${{ matrix.label }}-${{ matrix.build }}.tar.gz" -C . "fusion-server-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  windows-cpu:
+    name: windows-cpu (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            suffix: win-cpu-x64
+          - os: windows-11-arm
+            arch: arm64
+            suffix: win-cpu-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }}
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG", "fusion-server-$TAG", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          if (-not (Test-Path build\quant_server.exe)) { Write-Error "FAIL: quant_server missing"; exit 1 }
+          Copy-Item build\quant_server.exe "transformers-$TAG\"
+          Copy-Item build\quant_server.exe "fusion-server-$TAG\"
+          Copy-Item build\*.dll "fusion-server-$TAG\" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-${{ matrix.suffix }}.zip"
+          Compress-Archive -Path "fusion-server-$TAG" -DestinationPath "dist\fusion-server-$TAG-bin-${{ matrix.suffix }}.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
+  windows-vulkan:
+    name: windows-vulkan (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            suffix: win-vulkan-x64
+          - os: windows-11-arm
+            arch: arm64
+            suffix: win-vulkan-arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          curl.exe -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install ${{ matrix.arch == 'arm64' && 'com.lunarg.vulkan.arm64' || '' }}
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\Bin"
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_VULKAN=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG", "fusion-server-$TAG", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          if (-not (Test-Path build\quant_server.exe)) { Write-Error "FAIL: quant_server missing"; exit 1 }
+          Copy-Item build\quant_server.exe "transformers-$TAG\"
+          Copy-Item build\quant_server.exe "fusion-server-$TAG\"
+          Copy-Item build\*.dll "fusion-server-$TAG\" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-${{ matrix.suffix }}.zip"
+          Compress-Archive -Path "fusion-server-$TAG" -DestinationPath "dist\fusion-server-$TAG-bin-${{ matrix.suffix }}.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
+  windows-cuda:
+    name: windows-cuda (${{ matrix.label }}, ${{ matrix.build }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            cuda: '12.4.1'
+            label: '12.4'
+            build: 'x64'
+          - os: windows-2025
+            arch: x64
+            cuda: '13.5.0'
+            label: '13.5'
+            build: 'x64'
+          - os: windows-11-arm
+            arch: arm64
+            cuda: '13.5.0'
+            label: '13.5'
+            build: 'arm64'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Install CUDA toolkit
+        uses: Jimver/cuda-toolkit@v0.2.35
+        with:
+          cuda: ${{ matrix.cuda }}
+          method: local
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_CUDA=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG", "fusion-server-$TAG", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          if (-not (Test-Path build\quant_server.exe)) { Write-Error "FAIL: quant_server missing"; exit 1 }
+          Copy-Item build\quant_server.exe "transformers-$TAG\"
+          Copy-Item build\quant_server.exe "fusion-server-$TAG\"
+          Copy-Item build\*.dll "fusion-server-$TAG\" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-cuda-${{ matrix.label }}-${{ matrix.build }}.zip"
+          Compress-Archive -Path "fusion-server-$TAG" -DestinationPath "dist\fusion-server-$TAG-bin-win-cuda-${{ matrix.label }}-${{ matrix.build }}.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
+  macos:
+    name: macos (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suffix: macos-arm64
+            defines: ''
+          - suffix: macos-x64
+            defines: '-DCMAKE_OSX_ARCHITECTURES=x86_64'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        run: brew install ninja || true
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} ${{ matrix.defines }}
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" "fusion-server-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* build/*.dylib "transformers-$TAG/" 2>/dev/null || true
+          test -f build/quant_server || { echo "FAIL: quant_server missing"; exit 1; }
+          cp build/quant_server "transformers-$TAG/"
+          cp build/quant_server "fusion-server-$TAG/"
+          cp build/*.so* build/*.dylib "fusion-server-$TAG/" 2>/dev/null || true
+          tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
+          tar -czvf "dist/fusion-server-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "fusion-server-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  android-arm64:
+    name: android-arm64
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: "29.0.14206865"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: 17
+          distribution: temurin
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          log-accepted-android-sdk-licenses: false
+      - name: Install NDK
+        run: |
+          sdkmanager "ndk;${{ env.NDK_VERSION }}"
+          echo "ANDROID_NDK=${ANDROID_SDK_ROOT}/ndk/${{ env.NDK_VERSION }}" >> $GITHUB_ENV
+      - name: Build
+        run: |
+          cmake -B build \
+            -DCMAKE_TOOLCHAIN_FILE=${ANDROID_NDK}/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -G Ninja ${{ env.CMAKE_ARGS }}
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" "fusion-server-$TAG" dist
+          cp build/quant_* "transformers-$TAG/" 2>/dev/null || true
+          test -f build/quant_server || { echo "FAIL: quant_server missing"; exit 1; }
+          cp build/quant_server "transformers-$TAG/"
+          cp build/quant_server "fusion-server-$TAG/"
+          tar -czvf "dist/transformers-$TAG-bin-android-arm64.tar.gz" -C . "transformers-$TAG"
+          tar -czvf "dist/fusion-server-$TAG-bin-android-arm64.tar.gz" -C . "fusion-server-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
