@@ -205,22 +205,21 @@ FusionTensor FusionArchModelBase::create_tensor(const std::string& wire_name, st
 }
 
 void FusionArchModelBase::create_qkv_tensors(FusionArchLayer& layer, int bid,
-                                             int64_t n_embd_v, int64_t n_embd_q, int64_t n_embd_k, int64_t n_embd_vv,
+                                             int64_t n_embd_in, int64_t n_embd_q, int64_t n_embd_k, int64_t n_embd_v,
                                              int32_t flags) {
-    (void) n_embd_vv;
     // fused first (legacy/custom files), fall back to separate q/k/v
     const std::string fused = tn("attn_qkv", "weight", bid);
     if (manifest_ != nullptr && manifest_->tensors.count(fused) != 0) {
-        layer.set("wqkv", create_tensor(fused, {n_embd_v, n_embd_q + n_embd_k + n_embd_k}, flags));
-        layer.set("wqkv_b", create_tensor(tn("attn_qkv", "bias", bid), {n_embd_q + 2 * n_embd_k}, kTensorNotRequired));
+        layer.set("wqkv", create_tensor(fused, {n_embd_in, n_embd_q + n_embd_k + n_embd_v}, flags));
+        layer.set("wqkv_b", create_tensor(tn("attn_qkv", "bias", bid), {n_embd_q + n_embd_k + n_embd_v}, kTensorNotRequired));
         return;
     }
-    layer.set("wq", create_tensor(tn("attn_q", "weight", bid), {n_embd_v, n_embd_q}, flags));
-    layer.set("wk", create_tensor(tn("attn_k", "weight", bid), {n_embd_v, n_embd_k}, flags));
-    layer.set("wv", create_tensor(tn("attn_v", "weight", bid), {n_embd_v, n_embd_k}, flags));
+    layer.set("wq", create_tensor(tn("attn_q", "weight", bid), {n_embd_in, n_embd_q}, flags));
+    layer.set("wk", create_tensor(tn("attn_k", "weight", bid), {n_embd_in, n_embd_k}, flags));
+    layer.set("wv", create_tensor(tn("attn_v", "weight", bid), {n_embd_in, n_embd_v}, flags));
     layer.set("wq_b", create_tensor(tn("attn_q", "bias", bid), {n_embd_q}, kTensorNotRequired));
     layer.set("wk_b", create_tensor(tn("attn_k", "bias", bid), {n_embd_k}, kTensorNotRequired));
-    layer.set("wv_b", create_tensor(tn("attn_v", "bias", bid), {n_embd_k}, kTensorNotRequired));
+    layer.set("wv_b", create_tensor(tn("attn_v", "bias", bid), {n_embd_v}, kTensorNotRequired));
 }
 
 void FusionArchModelBase::load(const FusionFileManifest& manifest) {
