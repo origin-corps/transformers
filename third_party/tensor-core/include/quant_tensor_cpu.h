@@ -1,3 +1,4 @@
+// Fusion change (upstream include/quant_tensor_cpu.h @ 4b326040f9303c302abf1ab9703261be2286b167): public probe renamed quant_tensor_cpu_has_sgemm (Fusion naming).
 #pragma once
 
 #include "quant_tensor.h"
@@ -107,7 +108,7 @@ extern "C" {
     QUANT_TENSOR_BACKEND_API int quant_tensor_cpu_has_vsx        (void);
     QUANT_TENSOR_BACKEND_API int quant_tensor_cpu_has_vxe        (void);
     QUANT_TENSOR_BACKEND_API int quant_tensor_cpu_has_wasm_simd  (void);
-    QUANT_TENSOR_BACKEND_API int quant_tensor_cpu_has_llamafile  (void);
+    QUANT_TENSOR_BACKEND_API int quant_tensor_cpu_has_sgemm  (void);
 
     // Internal types and functions exposed for tests and benchmarks
 

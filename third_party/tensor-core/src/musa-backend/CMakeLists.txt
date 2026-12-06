@@ -1,3 +1,4 @@
+# Fusion change (upstream src/musa-backend/CMakeLists.txt @ 4b326040f9303c302abf1ab9703261be2286b167): point shared CUDA/MUSA source globs at the Fusion cuda-backend / musa-backend dirs.
 if (NOT EXISTS $ENV{MUSA_PATH})
     if (NOT EXISTS /opt/musa)
         set(MUSA_PATH /usr/local/musa)
@@ -28,21 +29,21 @@ if (MUSAToolkit_FOUND)
     endif()
     message(STATUS "Using MUSA architectures: ${MUSA_ARCHITECTURES}")
 
-    file(GLOB   QUANT_TENSOR_HEADERS_MUSA "../quant-tensor-cuda/*.cuh")
+    file(GLOB   QUANT_TENSOR_HEADERS_MUSA "../cuda-backend/*.cuh")
     list(APPEND QUANT_TENSOR_HEADERS_MUSA "../../include/quant_tensor_cuda.h")
-    list(APPEND QUANT_TENSOR_HEADERS_MUSA "../quant-tensor-musa/mudnn.cuh")
+    list(APPEND QUANT_TENSOR_HEADERS_MUSA "../musa-backend/mudnn.cuh")
 
-    file(GLOB   QUANT_TENSOR_SOURCES_MUSA "../quant-tensor-cuda/*.cu")
-    file(GLOB   SRCS "../quant-tensor-cuda/template-instances/mmq*.cu")
+    file(GLOB   QUANT_TENSOR_SOURCES_MUSA "../cuda-backend/*.cu")
+    file(GLOB   SRCS "../cuda-backend/template-instances/mmq*.cu")
     list(APPEND QUANT_TENSOR_SOURCES_MUSA ${SRCS})
 
     if (QUANT_TENSOR_MUSA_MUDNN_COPY)
-        file(GLOB   SRCS "../quant-tensor-musa/*.cu")
+        file(GLOB   SRCS "../musa-backend/*.cu")
         list(APPEND QUANT_TENSOR_SOURCES_MUSA ${SRCS})
         add_compile_definitions(QUANT_TENSOR_MUSA_MUDNN_COPY)
     endif()
 
-    quant_tensor_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR}/../quant-tensor-cuda SRCS)
+    quant_tensor_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR}/../cuda-backend SRCS)
     list(APPEND QUANT_TENSOR_SOURCES_MUSA ${SRCS})
 
     set_source_files_properties(${QUANT_TENSOR_SOURCES_MUSA} PROPERTIES LANGUAGE CXX)

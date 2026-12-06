@@ -1,3 +1,4 @@
+// Fusion change (upstream src/cpu-backend/sgemm/sgemm.cpp @ 4b326040f9303c302abf1ab9703261be2286b167): internal SGEMM helper renamed to Fusion quant_tensor_* naming; dir renamed from depth-2 upstream stem.
 // Copyright 2024 Mozilla Foundation
 //
 // Permission is hereby granted, free of charge, to any person obtaining
@@ -4319,7 +4320,7 @@ class tinyBLAS_PPC {
  *
  * For example, for single-threaded single-precision GEMM you can say
  *
- *     llamafile_sgemm(m, n, k, A, lda, B, ldb, C, ldc,
+ *     quant_tensor_sgemm(m, n, k, A, lda, B, ldb, C, ldc,
  *                     0, 1,
  *                     QUANT_TENSOR_TYPE_F32, QUANT_TENSOR_TYPE_F32, QUANT_TENSOR_TYPE_F32);
  *
@@ -4339,7 +4340,7 @@ class tinyBLAS_PPC {
  * @param Ctype is QUANT_TENSOR data type of `C`
  * @return true if this function was able to service the matmul request
  */
-bool llamafile_sgemm(const struct quant_tensor_compute_params * params, int64_t m, int64_t n, int64_t k,
+bool quant_tensor_sgemm(const struct quant_tensor_compute_params * params, int64_t m, int64_t n, int64_t k,
                      const void *A, int64_t lda, const void *B, int64_t ldb, void *C,
                      int64_t ldc, int Atype, int Btype, int Ctype) {
 
