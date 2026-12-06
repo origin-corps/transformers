@@ -400,7 +400,7 @@ jobs:
           git clone --depth 1 --branch v1.1.2 https://github.com/IBM/zDNN.git zdnn-src
           cd zdnn-src
           autoreconf -fiv
-          ./configure --host=s390x-linux-gnu --prefix="$GITHUB_WORKSPACE/zdnn-sdk" CC=s390x-linux-gnu-gcc-13 CXX=s390x-linux-gnu-g++-13
+          ./configure --host=s390x-linux-gnu --prefix="$GITHUB_WORKSPACE/zdnn-sdk" CC=s390x-linux-gnu-gcc-13 CXX=s390x-linux-gnu-g++-13 LD=s390x-linux-gnu-g++-13 AR=s390x-linux-gnu-ar READELF=s390x-linux-gnu-readelf
           make -j"$(nproc)" build
           make install
           find "$GITHUB_WORKSPACE/zdnn-sdk" -name '*.so*' | head -20
@@ -811,19 +811,20 @@ jobs:
             @("https://registrationcenter-download.intel.com/akdlm/IRC_NAS/b177a006-5cd9-4cb2-807f-8199cc73d53c/intel-deep-learning-essentials-2026.2.0.638_offline.exe", "intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel:intel.oneapi.win.tbb.devel"),
             @("https://registrationcenter-download.intel.com/akdlm/IRC_NAS/8f905666-c85c-43fb-9bd0-2618c7ecd33b/intel-onednn-2026.1.0.622_offline.exe", "intel.oneapi.win.dnnl")
           )
+          $idx = 0
           foreach ($pair in $installers) {
+            $idx++
             curl.exe -fSL --output "$env:TEMP\webimage.exe" --url $pair[0] --retry 5 --retry-delay 5
             if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI installer download failed"; exit 1 }
-            & "$env:TEMP\webimage.exe" -s -x -f webimage_extracted --log extract.log
-            if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI extract failed"; exit 1 }
-            $boot = $null
-            for ($i = 0; $i -lt 24 -and -not $boot; $i++) {
-              $boot = Get-ChildItem -Path .,$env:TEMP -Recurse -Depth 4 -Filter bootstrapper.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-              if (-not $boot) { Start-Sleep -Seconds 5 }
-            }
-            if (-not $boot) { Write-Error "oneAPI bootstrapper.exe not found after extract (waited 120s)"; exit 1 }
-            & $boot.FullName -s --action install "--components=$($pair[1])" --eula=accept -p=NEED_VS2017_INTEGRATION=0 -p=NEED_VS2019_INTEGRATION=0 -p=NEED_VS2022_INTEGRATION=0 --log-dir=.
-            if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI install failed"; exit 1 }
+            $extractDir = "webimage_extracted_$idx"
+            Remove-Item -Recurse -Force $extractDir, "$env:TEMP\$extractDir" -ErrorAction SilentlyContinue
+            $p = Start-Process -FilePath "$env:TEMP\webimage.exe" -ArgumentList "-s", "-x", "-f", $extractDir, "--log", "extract_$idx.log" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Write-Error "oneAPI extract failed (exit $($p.ExitCode))"; exit 1 }
+            $boot = Get-ChildItem -Path .,$env:TEMP -Recurse -Depth 4 -Filter bootstrapper.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*$extractDir*" } | Select-Object -First 1
+            if (-not $boot) { $boot = Get-ChildItem -Path .,$env:TEMP -Recurse -Depth 4 -Filter bootstrapper.exe -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if (-not $boot) { Write-Error "oneAPI bootstrapper.exe not found after extract"; exit 1 }
+            $p = Start-Process -FilePath $boot.FullName -ArgumentList "-s", "--action", "install", "--components=$($pair[1])", "--eula=accept", "-p=NEED_VS2017_INTEGRATION=0", "-p=NEED_VS2019_INTEGRATION=0", "-p=NEED_VS2022_INTEGRATION=0", "--log-dir=." -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Write-Error "oneAPI install failed (exit $($p.ExitCode))"; exit 1 }
             Remove-Item -Recurse -Force $boot.DirectoryName -ErrorAction SilentlyContinue
           }
           if (-not (Test-Path "C:\Program Files (x86)\Intel\oneAPI\setvars.bat")) { Write-Error "FAIL: oneAPI setvars.bat missing after install"; exit 1 }
