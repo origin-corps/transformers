@@ -183,7 +183,9 @@ jobs:
 
       - name: ASAN/UBSAN build (Linux GCC)
         if: runner.os == 'Linux' && matrix.asan
-        timeout-minutes: 45
+        # 75 (was 45): 2026-12-06 gcc leg still inside this step at 31m+
+        # (full sanitizer rebuild + ctest suite; run 47657832622).
+        timeout-minutes: 75
         shell: bash
         run: |
           cmake -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -200,7 +202,10 @@ jobs:
 
       - name: Code coverage (Linux Clang)
         if: runner.os == 'Linux' && matrix.coverage
-        timeout-minutes: 15
+        # 45 (was 15): 2026-12-06 run 47657832622 — step killed at 15m while
+        # test_fuzz_codec was still running under Debug+coverage (build-cov
+        # compile + instrumented suite needs ~30-40m end to end).
+        timeout-minutes: 45
         # CC/CXX MUST be clang here: the coverage flags below
         # (-fprofile-instr-generate -fcoverage-mapping) are Clang-only and
         # the runner default cc is gcc (instant configure failure, 2026-09-13).
