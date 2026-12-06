@@ -10,7 +10,7 @@
 | Legacy pre-D-28 magic readable | PASSED |
 | TransCenderIDX alias readable; SolIDX/InNovaIDX rejected | PASSED |
 | Truncated idx file detection | PASSED |
-| QUANT writer SHA256 dedup | PASSED |
+| Quant writer SHA256 dedup | PASSED |
 
 ## Summary
 
