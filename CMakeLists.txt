@@ -15,6 +15,7 @@ include(compiler)
 option(QUANT_BUILD_TESTS "Build unit tests" ON)
 option(QUANT_BUILD_BENCHMARKS "Build benchmarks" ON)
 option(QUANT_BUILD_TOOLS "Build CLI tools" ON)
+option(QUANT_BUILD_MODEL_SERVER "Build the Fusion model server (fusion-model-server)" ON)
 option(QUANT_BUILD_ADAPTERS "Build adapter bridge tree (src/adapters, EXCLUDE_FROM_ALL, default OFF until QUANT_ names migrated)" OFF)
 option(QUANT_SANITIZE "Enable address sanitizer" OFF)
 option(QUANT_COVERAGE "Enable code coverage (GCC/Clang only)" OFF)
@@ -592,6 +593,64 @@ if(QUANT_BUILD_TOOLS)
   add_executable(model_wire_dump examples/model_wire_dump/model_wire_dump.cpp)
   target_link_libraries(model_wire_dump PRIVATE quant_model_wire)
   set_target_properties(model_wire_dump PROPERTIES CXX_STANDARD 20)
+endif()
+
+# ---- Fusion model server (src/model_server, exe fusion-model-server) ----
+# The server implementation is self-contained (vendored cpp-httplib + JSON +
+# SHA-256 under third_party/); it does not link quant_core today because its
+# runtime surface is the declared fusion_common shim set (see
+# src/model_server/model_shim_*.h) that the common/model slices replace.
+if(QUANT_BUILD_MODEL_SERVER)
+  find_package(Threads REQUIRED)
+
+  # OPT-L3-3: compile the vendored cpp-httplib implementation as its own
+  # translation unit (its ~8k-line implementation is not reparsed per server
+  # TU) and keep Windows headers lean (NOMINMAX) for the server targets.
+  add_library(quant_cpp_httplib STATIC third_party/cpp-httplib/httplib.cpp)
+  target_compile_definitions(quant_cpp_httplib PRIVATE NOMINMAX)
+  target_include_directories(quant_cpp_httplib PUBLIC third_party/cpp-httplib third_party)
+  target_link_libraries(quant_cpp_httplib PUBLIC Threads::Threads)
+  if(WIN32)
+    target_link_libraries(quant_cpp_httplib PUBLIC ws2_32)
+  endif()
+
+  set_source_files_properties(third_party/hash/sha256/sha256.c PROPERTIES LANGUAGE CXX)
+
+  add_library(quant_model_server STATIC
+    src/model_server/model_chat.cpp
+    src/model_server/model_common.cpp
+    src/model_server/model_connect.cpp
+    src/model_server/model_context.cpp
+    src/model_server/model_decision.cpp
+    src/model_server/model_http.cpp
+    src/model_server/model_mcp.cpp
+    src/model_server/model_models.cpp
+    src/model_server/model_models_sched.cpp
+    src/model_server/model_queue.cpp
+    src/model_server/model_realtime.cpp
+    src/model_server/model_schema.cpp
+    src/model_server/model_server.cpp
+    src/model_server/model_slot_sched.cpp
+    src/model_server/model_stream.cpp
+    src/model_server/model_task.cpp
+    src/model_server/model_tools.cpp
+    src/model_server/model_ui_stub.cpp
+    src/model_server/model_shim_arg.cpp
+    src/model_server/model_shim_chat.cpp
+    src/model_server/model_shim_common.cpp
+    src/model_server/model_shim_log.cpp
+    src/model_server/model_shim_misc.cpp
+    src/model_server/model_shim_mtmd.cpp
+    src/model_server/model_shim_runtime.cpp
+    src/model_server/model_shim_sampling.cpp
+    third_party/hash/sha256/sha256.c
+  )
+  target_compile_definitions(quant_model_server PRIVATE NOMINMAX)
+  target_include_directories(quant_model_server PUBLIC include PRIVATE src/model_server third_party third_party/hash)
+  target_link_libraries(quant_model_server PUBLIC quant_cpp_httplib Threads::Threads)
+
+  add_executable(fusion-model-server tools/model_server_main.cpp)
+  target_link_libraries(fusion-model-server PRIVATE quant_model_server)
 endif()
 
 if(QUANT_BUILD_TESTS)
