@@ -73,7 +73,7 @@ bool quant_tensor_hrx_op_cpy(quant_tensor_backend_hrx_context * ctx, const quant
     quant_tensor_hrx_kernel_desc desc;
     desc.file   = "copy/cpy_f32.loom";
     desc.symbol = "quant_tensor_cpy_f32";
-    desc.config = { { "quant_tensor.cpy.dst_type", std::to_string(quant_tensor_hrx_cpy_dst_code(dst->type)) } };
+    desc.config = { { "quant-tensor.cpy.dst_type", std::to_string(quant_tensor_hrx_cpy_dst_code(dst->type)) } };
     desc.config.push_back(quant_tensor_hrx_elementwise_wg_config(ctx->device));
     quant_tensor_hrx_kernel * kernel = quant_tensor_hrx_get_kernel(ctx->device, desc);
 

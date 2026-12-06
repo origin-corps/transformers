@@ -571,7 +571,7 @@ void quant_tensor_graph_optimize(quant_tensor_cgraph * gf) {
     // we don't want to make reorders that break fusing, so we first pack all fusable tensors
     //   and perform the reorder over the fused nodes. after the reorder is done, we unfuse
     //
-    // the fusable sequences are declared in the fusion table (quant-tensor-metal-fuse.cpp), so the
+    // the fusable sequences are declared in the fusion table (metal-backend-fuse.cpp), so the
     // packing here is driven by the same patterns that the op encoders will later use
     for (int i = 0; i < n; i++) {
         node_info node = {
