@@ -7,8 +7,117 @@
 #include <cassert>
 #include <string>
 #include <vector>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+
+namespace {
+
+struct TempVocab {
+    std::filesystem::path directory = std::filesystem::temp_directory_path() /
+        ("fusion-tokenizer-" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::path path = directory / "tokenizer.vocab";
+
+    TempVocab() {
+        const bool created = std::filesystem::create_directory(directory);
+        assert(created);
+    }
+    ~TempVocab() {
+        std::error_code ec;
+        std::filesystem::remove_all(directory, ec);
+    }
+
+    void write(const std::string& bytes) const {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        file.close();
+        assert(file.good());
+    }
+};
+
+std::string binary_int(int value) {
+    // The .vocab format stores native ints, not text or fixed-endian fields.
+    return std::string(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+void test_bpe_persistence_roundtrip() {
+    TempVocab file;
+    quant::BPETokenizer original;
+    const std::string text = "aaaaabaaaaab";
+    original.train({text, text}, 260);
+    const auto merged = original.encode(text);
+    assert(original.vocab_size() > 256);
+    assert(merged.size() < text.size());
+
+    std::string all_bytes;
+    for (int i = 0; i < 256; ++i) all_bytes.push_back(static_cast<char>(i));
+    const std::vector<std::string> probes = {"", text, "unseen text", all_bytes};
+    for (const auto& probe : probes) {
+        assert(original.decode(original.encode(probe)) == probe);
+    }
+
+    original.save(file.path.string());
+    assert(std::filesystem::file_size(file.path) > 0);
+    quant::BPETokenizer restored;
+    restored.train({"zzzzzzzz"}, 258);
+    restored.load(file.path.string());
+    assert(restored.vocab_size() == original.vocab_size());
+    assert(restored.bos_id() == original.bos_id());
+    assert(restored.eos_id() == original.eos_id());
+    for (const auto& probe : probes) {
+        const auto ids = restored.encode(probe);
+        assert(ids == original.encode(probe));
+        assert(restored.decode(ids) == probe);
+    }
+
+    // Training on "aaaaab" never merges z; old merges must be replaced, not kept.
+    assert(restored.encode("zzzzzzzz").size() == 8);
+}
+
+void test_bpe_rejected_load_preserves_state() {
+    TempVocab file;
+    quant::BPETokenizer tokenizer;
+    const std::string text = "aaaaabaaaaab";
+    tokenizer.train({text, text}, 260);
+    const int vocab_size = tokenizer.vocab_size();
+    const auto ids = tokenizer.encode(text);
+    assert(ids.size() < text.size());
+
+    auto assert_unchanged = [&] {
+        assert(tokenizer.vocab_size() == vocab_size);
+        assert(tokenizer.encode(text) == ids);
+        assert(tokenizer.decode(ids) == text);
+    };
+    tokenizer.load(file.path.string());
+    assert_unchanged();
+
+    const auto integer = binary_int;
+    const std::string vocab = integer(1) + integer(3) + "abc";
+    const std::string merges = vocab + integer(1);
+    const std::vector<std::string> invalid_files = {
+        "", integer(256).substr(0, sizeof(int) - 1),
+        integer(-1), integer((1 << 20) + 1),
+        integer(1), integer(1) + integer(-1),
+        integer(1) + integer((1 << 16) + 1),
+        integer(1) + integer(3) + "ab",
+        vocab, vocab + integer(-1), vocab + integer((1 << 24) + 1),
+        merges, merges + integer(0), merges + integer(0) + integer(0),
+        merges + integer(0) + integer(0) + integer(0).substr(0, sizeof(int) - 1)
+    };
+    for (size_t i = 0; i < invalid_files.size(); ++i) {
+        std::cout << "  rejected tokenizer fixture " << i << std::endl;
+        file.write(invalid_files[i]);
+        tokenizer.load(file.path.string());
+        assert_unchanged();
+    }
+}
+
+} // namespace
 
 int main() {
+    test_bpe_persistence_roundtrip();
+    test_bpe_rejected_load_preserves_state();
     // Test BPETokenizer training and encode-decode identity
     {
         quant::BPETokenizer tokenizer;
