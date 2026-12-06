@@ -108,7 +108,7 @@ inline constexpr InfernoISA INFERNO_DEFAULT_ISA = InfernoISA::SCALAR;
 // ── Timer ────────────────────────────────────────────────────────────────
 
 inline uint64_t inferno_rdtsc() {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
     return __rdtsc();
 #elif defined(__x86_64__) || defined(__i386__)
     uint32_t lo, hi;
