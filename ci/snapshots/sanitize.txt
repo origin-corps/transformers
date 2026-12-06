@@ -1,0 +1,7 @@
+profile: sanitize
+labels: main
+exclude-regex: test_fuzz_codec|test_gpu
+command: ctest -L "main" -E "test_fuzz_codec|test_gpu" --output-on-failure
+exclusions:
+  - test_fuzz_codec :: sanitizer runs exclude the 3600s fuzz corpus (it has dedicated nightly ASAN shards in ci_full.yml)
+  - test_gpu :: sanitizer profile is CPU-only; GPU probe binary is excluded
