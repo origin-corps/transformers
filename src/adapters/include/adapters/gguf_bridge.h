@@ -47,7 +47,7 @@ struct GgufHadamardInfo {
 
 // HONEST LIMITS (read before trusting output):
 //   * Reader supports GGUF v2 + v3 (magic "GGUF", LE). v1 unsupported.
-//   * GGML tensor types: F32(0), F16(1), Q4_0(2), Q4_1(3), Q5_0(6), Q5_1(7),
+//   * QUANT_TENSOR types: F32(0), F16(1), Q4_0(2), Q4_1(3), Q5_0(6), Q5_1(7),
 //     Q8_0(8), Q8_1(9), Q2_K(10), Q6_K(14), and Q2_0(42).
 //   * Q2_0 (GGML type id 42) is the PrismML stock 2-bit type ("q2_0"):
 //     block 64 elements / 18 bytes = fp16 scale `d` + 16 packed bytes
