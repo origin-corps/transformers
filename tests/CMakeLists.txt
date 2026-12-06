@@ -196,6 +196,12 @@ set_tests_properties(test_hybrid_expert PROPERTIES LABELS "core")
 add_quant_test_full(test_tokenizer  test_tokenizer.cpp  quant_tokenizer                         ${_default_timeout})
 set_tests_properties(test_tokenizer  PROPERTIES LABELS "core")
 
+# L8: model wire file round-trip (v2/v3) + synthetic HF conversion (llama/qwen2).
+add_quant_test_full(test_model_wire test_model_wire.cpp quant_model_wire ${_default_timeout})
+set_tests_properties(test_model_wire PROPERTIES LABELS "core;wire")
+add_quant_test_full(test_hf_converter test_hf_converter.cpp quant_model_wire ${_default_timeout})
+set_tests_properties(test_hf_converter PROPERTIES LABELS "core;wire")
+
 add_quant_test_full(test_debug      test_debug.cpp      quant_model quant_production                   ${_default_timeout})
 
 # ── GLE telemetry ─────────────────────────────────────────────────
