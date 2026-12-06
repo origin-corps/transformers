@@ -1,0 +1,87 @@
+name: CI (cpu)
+
+# Adapted from the reference build-cpu workflow (W0-W2 set).
+# Fixes vs upstream: '**/.cmake' -> '**/*.cmake' + 'cmake/**' (the upstream
+# glob matches a literal file named .cmake); PR paths always include the
+# shared headers, tests, and the ci/ exclusion table. No upstream ccache
+# actions or buckets: this tree has none wired. Label note: this tree's
+# tests predate the main/behavior/model/backend label tokens (historical
+# labels core/training/...); the release-main profile exclusions from
+# ci/ctest-exclusions.tsv are applied, and the -L main filter joins once
+# existing tests gain the new tokens (tracked, not silently dropped).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-cpu.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/build-cpu.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu:
+    strategy:
+      matrix:
+        include:
+          - build: x64
+            os: ubuntu-24.04
+          - build: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Resolve CTest profile (release-main)
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import pathlib
+          snap = pathlib.Path("ci/snapshots/release-main.txt").read_text(encoding="utf-8").splitlines()
+          regex = next(l.split(": ", 1)[1] for l in snap if l.startswith("exclude-regex: "))
+          print(f"CTEST_EXCLUDE={regex}")
+          PY
+
+      - name: Build
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQUANT_BUILD_TESTS=ON \
+            -DQUANT_BUILD_BENCHMARKS=OFF \
+            -DQUANT_BUILD_TOOLS=ON \
+            -DQUANT_CUDA=OFF \
+            -DQUANT_VULKAN=OFF
+          cmake --build build --config Release -j
+
+      - name: Test
+        run: |
+          ctest --test-dir build -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900

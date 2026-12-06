@@ -1,0 +1,100 @@
+name: Server
+
+# Adapted from the reference server workflow (W0-W2 set).
+# This tree's server binary is quant_server (tools/quant_server.cpp);
+# the reference workflow's python-driver server test suites target its
+# UI/server tree, which does not exist here yet - those suites stay
+# disabled-tracked in ci/workflow-disposition.md. What exists in base is
+# exercised for real: quant_server builds, and the server-contract +
+# streaming CTests pass.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/server.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+      - 'tools/quant_server.cpp'
+      - 'tools/serve.cpp'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/server.yml'
+      - 'include/**'
+      - 'tests/**'
+      - 'ci/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - '**/*.cmake'
+      - '**/*.h'
+      - '**/*.hpp'
+      - '**/*.c'
+      - '**/*.cpp'
+      - 'tools/quant_server.cpp'
+      - 'tools/serve.cpp'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Build
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQUANT_BUILD_TESTS=ON \
+            -DQUANT_BUILD_BENCHMARKS=OFF \
+            -DQUANT_BUILD_TOOLS=ON \
+            -DQUANT_CUDA=OFF \
+            -DQUANT_VULKAN=OFF
+          cmake --build build --config Release -j quant_server quant_serve
+
+      - name: Tests (server contract + streaming)
+        run: |
+          ctest --test-dir build -R "test_server_contract|test_streaming_empty_prompt" --output-on-failure --timeout 300 --no-tests=error
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Install Ninja
+        run: choco install ninja -y || true
+        shell: pwsh
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DQUANT_BUILD_TESTS=ON `
+            -DQUANT_BUILD_BENCHMARKS=OFF `
+            -DQUANT_BUILD_TOOLS=ON `
+            -DQUANT_CUDA=OFF `
+            -DQUANT_VULKAN=OFF
+          cmake --build build --config Release -j quant_server quant_serve
+
+      - name: Tests (server contract + streaming)
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release -R "test_server_contract|test_streaming_empty_prompt" --output-on-failure --timeout 300 --no-tests=error
