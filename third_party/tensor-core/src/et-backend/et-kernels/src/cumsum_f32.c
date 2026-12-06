@@ -4,7 +4,8 @@
 // First-pass implementation: scalar and row-contiguous input/output only.
 //******************************************************************************
 
-#include "quant_tensor_tensor.h"
+// Fusion change (upstream src/et-backend/et-kernels/src/cumsum_f32.c @ 4b326040f9303c302abf1ab9703261be2286b167): include et_tensor.h (Fusion-renamed tensor params header).
+#include "et_tensor.h"
 #include "platform.h"
 
 #include <stdint.h>

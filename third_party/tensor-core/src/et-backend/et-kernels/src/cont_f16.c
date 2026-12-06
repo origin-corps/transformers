@@ -5,7 +5,8 @@
 // Note: F16 is represented as uint16_t (IEEE 754 binary16 format)
 //******************************************************************************
 
-#include "quant_tensor_tensor.h"
+// Fusion change (upstream src/et-backend/et-kernels/src/cont_f16.c @ 4b326040f9303c302abf1ab9703261be2286b167): include et_tensor.h (Fusion-renamed tensor params header).
+#include "et_tensor.h"
 #include "platform.h"
 
 #include <assert.h>
