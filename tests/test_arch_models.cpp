@@ -77,7 +77,7 @@ int main() {
     {
         MockArchSpec spec;
         spec.wire = "llama";
-        const auto bytes = build_mock_llama_bytes(spec);
+        const auto bytes = build_mock_dense_bytes(spec);
         const auto manifest = parse_mock_gguf(bytes);
         check(manifest.kv.count("general.architecture") == 1, "mock llama architecture kv");
         check(manifest.kv.count("llama.embedding_length") == 1, "mock llama embd kv");
@@ -418,7 +418,7 @@ int main() {
         {
             MockArchSpec spec;
             spec.wire = "llama";
-            auto res = make_arch_model_from_bytes(build_mock_llama_bytes(spec));
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
             if (!res.model) std::printf("llama factory error: %s\n", res.error.c_str());
             check(res.model != nullptr, "llama factory creates model");
             if (res.model) {
@@ -437,7 +437,7 @@ int main() {
             spec.n_expert = 4;
             spec.n_expert_used = 2;
             spec.n_ff_shexp = 16;
-            auto res = make_arch_model_from_bytes(build_mock_llama_bytes(spec));
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
             check(res.model != nullptr, "llama moe factory creates model");
             if (res.model) {
                 auto graph = res.model->build_arch_graph(ub, {});
@@ -486,7 +486,7 @@ int main() {
         {
             MockArchSpec spec;
             spec.wire = "llama";
-            const auto manifest = parse_mock_gguf(build_mock_llama_bytes(spec));
+            const auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
             auto res = make_arch_model(QuantArch::Gemma, manifest);
             check(res.model == nullptr, "unsupported gemma has no model");
             check(res.error.find("wave=3") != std::string::npos, "unsupported error carries wave");
@@ -500,7 +500,7 @@ int main() {
             MockArchSpec spec;
             spec.wire = "llama";
             spec.n_layer = 8;
-            auto res = make_arch_model_from_bytes(build_mock_llama_bytes(spec));
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
             check(res.model != nullptr, "perf-baseline llama model");
             if (res.model) {
                 const auto t0 = std::chrono::steady_clock::now();
