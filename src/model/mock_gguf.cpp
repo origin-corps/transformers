@@ -240,6 +240,12 @@ void MockGgufWriter::add_u32_array(const std::string& key, const std::vector<uin
     kv_.push_back({key, v});
 }
 void MockGgufWriter::add_tensor(const std::string& name, std::array<int64_t, 4> dims, ArchElemType type) {
+    // brace-init callers pass only the leading dims; 0 means "absent" -> 1
+    for (auto& d : dims) {
+        if (d == 0) {
+            d = 1;
+        }
+    }
     tensors_.push_back({name, dims, type});
 }
 
