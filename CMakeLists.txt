@@ -128,6 +128,11 @@ add_library(quant_arch_models STATIC
   src/model/arch_graph.cpp
   src/model/arch_model.cpp
   src/model/mock_gguf.cpp
+  src/model/arch/mamba_base.cpp
+  src/model/arch/delta_net_base.cpp
+  src/model/arch/lfm_base.cpp
+  src/model/arch/rwkv6_base.cpp
+  src/model/arch/rwkv7_base.cpp
 )
 target_include_directories(quant_arch_models PUBLIC include)
 set_target_properties(quant_arch_models PROPERTIES CXX_STANDARD 20)
