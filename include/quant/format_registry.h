@@ -182,15 +182,15 @@ private:
 
 inline RegFormat format_to_regformat(Format f) {
     switch(f) {
-        case Format::Q_1: case Format::Q_1_K_L: case Format::Q_1_K_M: case Format::Q_G_1: case Format::Q_G_1_K_L: case Format::Q_G_1_K_M: return RegFormat::Q_1;
-        case Format::Q_2: case Format::Q_2_K_L: case Format::Q_2_K_M: case Format::Q_G_2: case Format::Q_G_2_K_L: case Format::Q_G_2_K_M: return RegFormat::Q_2;
-        case Format::Q_3: case Format::Q_3_K_L: case Format::Q_3_K_M: case Format::Q_G_3: case Format::Q_G_3_K_L: case Format::Q_G_3_K_M: return RegFormat::Q_3;
-        case Format::Q_4: case Format::Q_4_K_L: case Format::Q_4_K_M: case Format::Q_G_4: case Format::Q_G_4_K_L: case Format::Q_G_4_K_M: return RegFormat::Q_4;
-        case Format::Q_6: case Format::Q_6_K_L: case Format::Q_6_K_M: case Format::Q_G_6: case Format::Q_G_6_K_L: case Format::Q_G_6_K_M: return RegFormat::Q_6;
-        case Format::Q_8: case Format::Q_8_K_L: case Format::Q_8_K_M: case Format::Q_G_8: case Format::Q_G_8_K_L: case Format::Q_G_8_K_M: return RegFormat::Q_8;
-        case Format::Q_12: case Format::Q_12_K_L: case Format::Q_12_K_M: case Format::Q_G_12: case Format::Q_G_12_K_L: case Format::Q_G_12_K_M: return RegFormat::Q_12;
-        case Format::Q_16: case Format::Q_16_K_L: case Format::Q_16_K_M: case Format::Q_G_16: case Format::Q_G_16_K_L: case Format::Q_G_16_K_M: return RegFormat::Q_16;
-        case Format::Q_24: case Format::Q_24_K_L: case Format::Q_24_K_M: case Format::Q_G_24: case Format::Q_G_24_K_L: case Format::Q_G_24_K_M: return RegFormat::Q_24;
+        case Format::Q_1: case Format::Q_1_K_L: case Format::Q_1_K_M: case Format::Q_1_K_H: case Format::Q_G_1: case Format::Q_G_1_K_L: case Format::Q_G_1_K_M: case Format::Q_G_1_K_H: return RegFormat::Q_1;
+        case Format::Q_2: case Format::Q_2_K_L: case Format::Q_2_K_M: case Format::Q_2_K_H: case Format::Q_G_2: case Format::Q_G_2_K_L: case Format::Q_G_2_K_M: case Format::Q_G_2_K_H: return RegFormat::Q_2;
+        case Format::Q_3: case Format::Q_3_K_L: case Format::Q_3_K_M: case Format::Q_3_K_H: case Format::Q_G_3: case Format::Q_G_3_K_L: case Format::Q_G_3_K_M: case Format::Q_G_3_K_H: return RegFormat::Q_3;
+        case Format::Q_4: case Format::Q_4_K_L: case Format::Q_4_K_M: case Format::Q_4_K_H: case Format::Q_G_4: case Format::Q_G_4_K_L: case Format::Q_G_4_K_M: case Format::Q_G_4_K_H: return RegFormat::Q_4;
+        case Format::Q_6: case Format::Q_6_K_L: case Format::Q_6_K_M: case Format::Q_6_K_H: case Format::Q_G_6: case Format::Q_G_6_K_L: case Format::Q_G_6_K_M: case Format::Q_G_6_K_H: return RegFormat::Q_6;
+        case Format::Q_8: case Format::Q_8_K_L: case Format::Q_8_K_M: case Format::Q_8_K_H: case Format::Q_G_8: case Format::Q_G_8_K_L: case Format::Q_G_8_K_M: case Format::Q_G_8_K_H: return RegFormat::Q_8;
+        case Format::Q_12: case Format::Q_12_K_L: case Format::Q_12_K_M: case Format::Q_12_K_H: case Format::Q_G_12: case Format::Q_G_12_K_L: case Format::Q_G_12_K_M: case Format::Q_G_12_K_H: return RegFormat::Q_12;
+        case Format::Q_16: case Format::Q_16_K_L: case Format::Q_16_K_M: case Format::Q_16_K_H: case Format::Q_G_16: case Format::Q_G_16_K_L: case Format::Q_G_16_K_M: case Format::Q_G_16_K_H: return RegFormat::Q_16;
+        case Format::Q_24: case Format::Q_24_K_L: case Format::Q_24_K_M: case Format::Q_24_K_H: case Format::Q_G_24: case Format::Q_G_24_K_L: case Format::Q_G_24_K_M: case Format::Q_G_24_K_H: return RegFormat::Q_24;
         case Format::Q_32: return RegFormat::Q_32;
         case Format::Q_MX_3_K_M: case Format::Q_G_MX_3_K_M: return RegFormat::Q_G_MX_3_K_M;
         case Format::Q_MX_4_K_M: case Format::Q_G_MX_4_K_M: return RegFormat::Q_G_MX_4_K_M;
