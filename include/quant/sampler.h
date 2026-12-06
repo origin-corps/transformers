@@ -1,10 +1,28 @@
 #pragma once
 
 #include "quant/random.h"
+#include "quant/vocab.h"
 #include <cstdint>
 #include <vector>
 
 namespace quant {
+
+struct Grammar;
+
+// Candidate-array bridge between the sampler and the grammar engine.
+// Grammar application writes rejected candidates' logit to -inf in place;
+// the caller then runs temperature / top-k / top-p over the survivors.
+struct TokenCandidate {
+    TokenId id = kNoToken;
+    float logit = 0.0f;
+    float p = 0.0f;
+};
+
+struct CandidateArray {
+    TokenCandidate * data = nullptr;
+    size_t size = 0;
+    bool sorted = false;
+};
 
 // L058: reasoning-budget tiers (serving flexibility: speed vs thoroughness).
 // The budget caps sampling depth: the effective generation length is
@@ -63,6 +81,15 @@ public:
     int sample_top_p(const float* logits, int vocab_size, float p, float temp);
     int sample(const float* logits, int vocab_size, const SamplerConfig& cfg,
                const std::vector<int>& prev_tokens = {});
+
+    // Grammar-first ordering invariant: grammar constraints are applied
+    // to the candidate array BEFORE repetition penalty, temperature, and
+    // top-k/top-p truncation, so no later stage can resurrect a token the
+    // grammar rejected.
+    void apply_grammar(const Grammar& grammar, CandidateArray& candidates) const;
+
+    int sample_with_grammar(const float* logits, int vocab_size, const SamplerConfig& cfg,
+                            const std::vector<int>& prev_tokens, const Grammar& grammar);
 
     void apply_temperature(float* logits, int n, float temp) const;
     void apply_repetition_penalty(float* logits, int n,

@@ -1,4 +1,5 @@
 #include "quant/sampler.h"
+#include "quant/grammar.h"
 #include <cmath>
 #include <algorithm>
 #include <numeric>
@@ -177,6 +178,29 @@ int Sampler::sample(const float* logits, int vocab_size, const SamplerConfig& cf
         return sample_top_p(adjusted.data(), vocab_size, cfg.top_p, cfg.temperature);
     }
     return sample_top_k(adjusted.data(), vocab_size, cfg.top_k, cfg.temperature);
+}
+
+void Sampler::apply_grammar(const Grammar& grammar, CandidateArray& candidates) const {
+    grammar_apply(grammar, &candidates);
+}
+
+int Sampler::sample_with_grammar(const float* logits, int vocab_size, const SamplerConfig& cfg,
+                                 const std::vector<int>& prev_tokens, const Grammar& grammar) {
+    if (!logits || vocab_size <= 0) return -1;
+    // Grammar FIRST: build the candidate array and let the grammar engine
+    // mask rejected tokens to -inf before any other sampling stage runs.
+    std::vector<TokenCandidate> candidates(static_cast<size_t>(vocab_size));
+    for (int i = 0; i < vocab_size; ++i) {
+        candidates[static_cast<size_t>(i)].id = i;
+        candidates[static_cast<size_t>(i)].logit = logits[i];
+    }
+    CandidateArray arr{ candidates.data(), candidates.size(), false };
+    apply_grammar(grammar, arr);
+    std::vector<float> adjusted(static_cast<size_t>(vocab_size));
+    for (int i = 0; i < vocab_size; ++i) {
+        adjusted[static_cast<size_t>(i)] = candidates[static_cast<size_t>(i)].logit;
+    }
+    return sample(adjusted.data(), vocab_size, cfg, prev_tokens);
 }
 
 } // namespace quant

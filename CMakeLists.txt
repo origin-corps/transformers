@@ -159,6 +159,14 @@ add_library(quant_tokenizer
   src/tokenizer/bpe_tokenizer_bpe.cpp
   src/tokenizer/bpe_tokenizer_unicode.cpp
   src/tokenizer/qwen35_tokenizer.cpp
+  src/tokenizer/text_utf8.cpp
+  src/tokenizer/text_unicode.cpp
+  src/tokenizer/text_unicode_data.cpp
+  src/tokenizer/vocab.cpp
+  src/server/json_parser.cpp
+  src/inference/grammar.cpp
+  src/inference/json_schema.cpp
+  src/inference/json_schema_to_grammar.cpp
   src/core/dataset.cpp
 )
 target_include_directories(quant_tokenizer PUBLIC include)
@@ -389,7 +397,8 @@ add_library(quant_production
   src/server/production_api.cpp
   src/server/production_gen_ops.cpp
   src/server/http_server.cpp
-  src/server/json_parser.cpp
+  # src/server/json_parser.cpp moved to quant_tokenizer (JsonValue is the
+  # schema/grammar surface); quant_production links quant_tokenizer PUBLIC.
 )
 target_include_directories(quant_production PUBLIC include)
 target_link_libraries(quant_production PUBLIC quant_model quant_inference quant_tokenizer)

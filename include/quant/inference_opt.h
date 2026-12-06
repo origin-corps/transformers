@@ -345,17 +345,4 @@ private:
     void compute_slopes();
 };
 
-// D20: Grammar decoding — enforce JSON/regex constraint
-class GrammarDecoder {
-public:
-    GrammarDecoder(const std::string& grammar_file, int vocab_size = 32000);
-    std::vector<int> constrain(const std::vector<float>& logits,
-                                const std::vector<int>& prefix);
-private:
-    std::vector<std::vector<bool>> allowed_tokens_;
-    int vocab_size_ = 32000;
-    bool matches_prefix(const std::vector<int>& prefix) const;
-    void parse_grammar(const std::string& grammar_file, int vocab_size = 32000);
-};
-
 } // namespace quant

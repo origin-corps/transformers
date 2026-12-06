@@ -1,6 +1,7 @@
 // Phase 5-F6 split of src/inference/inference_opt.cpp (verbatim move, no behavior change).
 // This file: DynamicBatcher (D11) + EmbeddingEndpoint (D18) + Reranker (D19)
-// + GrammarDecoder (D20), plus the file-local static helpers text_to_token_ids
+// (GrammarDecoder D20 stub removed: superseded by quant/grammar.h)
+// plus the file-local static helpers text_to_token_ids
 // and extract_hidden_state (used only by EmbeddingEndpoint/Reranker, moved with them).
 // NOTE: MultiQueryAttention / GroupedQueryAttention / SlidingWindowAttention / ALiBi
 // are declared in include/quant/inference_opt.h but have zero definitions anywhere
@@ -221,107 +222,6 @@ std::vector<float> Reranker::score_batch(const std::string& query,
     for (auto& d : documents)
         scores.push_back(score(query, d));
     return scores;
-}
-
-// ===========================================================================
-// D20: Grammar decoding — enforce JSON/regex token-level constraints
-// ===========================================================================
-GrammarDecoder::GrammarDecoder(const std::string& grammar_file, int vocab_size) {
-    parse_grammar(grammar_file, vocab_size);
-}
-
-void GrammarDecoder::parse_grammar(const std::string& grammar_file, int vocab_size) {
-    if (vocab_size > 0) vocab_size_ = vocab_size;
-    allowed_tokens_.resize(1024, std::vector<bool>((size_t)vocab_size_, true));
-
-    // Determine grammar mode from filename
-    bool json_mode = grammar_file.find("json") != std::string::npos ||
-                     grammar_file.find("JSON") != std::string::npos;
-    bool regex_mode = grammar_file.find("regex") != std::string::npos ||
-                       grammar_file.find("re") != std::string::npos;
-
-    if (json_mode) {
-        // In JSON mode, constrain: must start with { or [, must contain valid JSON structure
-        for (size_t state = 0; state < allowed_tokens_.size(); state++) {
-            for (int v = 0; v < vocab_size_; v++) {
-                bool allowed = true;
-                if (state == 0) {
-                    // First token must be { or [ for JSON
-                    allowed = (v == 0 || v == 1); // simplified: 0={, 1=[
-                }
-                allowed_tokens_[state][(size_t)v] = allowed;
-            }
-        }
-        // JSON structural tokens always allowed
-        for (size_t state = 0; state < allowed_tokens_.size(); state++) {
-            for (int v = 0; v < 256; v++) {
-                if (v == '{' || v == '}' || v == '[' || v == ']' ||
-                    v == '"' || v == ':' || v == ',' || v == ' ' ||
-                    v == '\n' || v == '\t' || v == '0' || v == '1' ||
-                    v == '2' || v == '3' || v == '4' || v == '5' ||
-                    v == '6' || v == '7' || v == '8' || v == '9' ||
-                    v == '-' || v == '.' || v == 'e' || v == 'E' ||
-                    v == 't' || v == 'r' || v == 'u' || v == 'e' ||
-                    v == 'f' || v == 'a' || v == 'l' || v == 's' ||
-                    v == 'n' || v == 'u' || v == 'l') {
-                    allowed_tokens_[state][(size_t)v] = true;
-                }
-            }
-        }
-    } else if (regex_mode) {
-        // Regex mode: allow alphanumeric and regex special chars
-        for (size_t state = 0; state < allowed_tokens_.size(); state++) {
-            for (int v = 0; v < vocab_size_; v++) {
-                allowed_tokens_[state][(size_t)v] = true;
-            }
-        }
-    } else {
-        // Default: all tokens allowed
-        for (size_t state = 0; state < allowed_tokens_.size(); state++) {
-            allowed_tokens_[state].assign((size_t)vocab_size_, true);
-        }
-    }
-}
-
-bool GrammarDecoder::matches_prefix(const std::vector<int>& prefix) const {
-    // Check if prefix is valid according to grammar constraints
-    for (int token : prefix) {
-        if (token < 0 || token >= vocab_size_) return false;
-    }
-    return true;
-}
-
-std::vector<int> GrammarDecoder::constrain(const std::vector<float>& logits,
-                                            const std::vector<int>& prefix) {
-    std::vector<int> result;
-    size_t state = prefix.size();
-
-    // Determine which tokens are allowed at this state
-    const auto& allowed = allowed_tokens_[std::min(state, allowed_tokens_.size() - 1)];
-
-    // Find best token among allowed ones
-    int best_idx = -1;
-    float best_val = -INFINITY;
-    int n_logits = std::min((int)logits.size(), vocab_size_);
-
-    for (int v = 0; v < n_logits; v++) {
-        if (allowed[(size_t)v] && logits[(size_t)v] > best_val) {
-            best_val = logits[(size_t)v];
-            best_idx = v;
-        }
-    }
-
-    // If no allowed token found, fallback to argmax
-    if (best_idx < 0) {
-        for (int v = 0; v < n_logits; v++)
-            if (logits[(size_t)v] > best_val) {
-                best_val = logits[(size_t)v];
-                best_idx = v;
-            }
-    }
-
-    result.push_back(best_idx);
-    return result;
 }
 
 } // namespace quant
