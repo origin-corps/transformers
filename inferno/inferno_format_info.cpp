@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 // -- Format data (canonical v3 display names from include/quant/types.h,
