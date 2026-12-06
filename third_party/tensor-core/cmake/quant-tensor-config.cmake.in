@@ -1,0 +1,216 @@
+@PACKAGE_INIT@
+
+@QUANT_TENSOR_VARIABLES_EXPANDED@
+
+# Find all dependencies before creating any target.
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+if (NOT QUANT_TENSOR_SHARED_LIB)
+    set(QUANT_TENSOR_BASE_INTERFACE_LINK_LIBRARIES "")
+    set(QUANT_TENSOR_CPU_INTERFACE_LINK_LIBRARIES "")
+    set(QUANT_TENSOR_CPU_INTERFACE_LINK_OPTIONS   "")
+
+    if (APPLE AND QUANT_TENSOR_ACCELERATE)
+        find_library(ACCELERATE_FRAMEWORK Accelerate)
+        if(NOT ACCELERATE_FRAMEWORK)
+            set(${CMAKE_FIND_PACKAGE_NAME}_FOUND 0)
+            return()
+        endif()
+        list(APPEND QUANT_TENSOR_CPU_INTERFACE_LINK_LIBRARIES ${ACCELERATE_FRAMEWORK})
+    endif()
+
+    if (QUANT_TENSOR_OPENMP_ENABLED)
+        find_dependency(OpenMP)
+        set(QUANT_TENSOR_OPENMP_INTERFACE_LINK_LIBRARIES "")
+        if (TARGET OpenMP::OpenMP_C)
+            list(APPEND QUANT_TENSOR_OPENMP_INTERFACE_LINK_LIBRARIES OpenMP::OpenMP_C)
+        endif()
+        if (TARGET OpenMP::OpenMP_CXX)
+            list(APPEND QUANT_TENSOR_OPENMP_INTERFACE_LINK_LIBRARIES OpenMP::OpenMP_CXX)
+        endif()
+        list(APPEND QUANT_TENSOR_BASE_INTERFACE_LINK_LIBRARIES ${QUANT_TENSOR_OPENMP_INTERFACE_LINK_LIBRARIES})
+        list(APPEND QUANT_TENSOR_CPU_INTERFACE_LINK_LIBRARIES ${QUANT_TENSOR_OPENMP_INTERFACE_LINK_LIBRARIES})
+    endif()
+
+    if (QUANT_TENSOR_CPU_HBM)
+        find_library(memkind memkind)
+        if(NOT memkind)
+            set(${CMAKE_FIND_PACKAGE_NAME}_FOUND 0)
+            return()
+        endif()
+        list(APPEND QUANT_TENSOR_CPU_INTERFACE_LINK_LIBRARIES memkind)
+    endif()
+
+    if (QUANT_TENSOR_BLAS)
+        find_dependency(BLAS)
+        list(APPEND QUANT_TENSOR_BLAS_INTERFACE_LINK_LIBRARIES ${BLAS_LIBRARIES})
+        list(APPEND QUANT_TENSOR_BLAS_INTERFACE_LINK_OPTIONS   ${BLAS_LINKER_FLAGS})
+    endif()
+
+    if (QUANT_TENSOR_CUDA)
+        set(QUANT_TENSOR_CUDA_INTERFACE_LINK_LIBRARIES "")
+        find_dependency(CUDAToolkit)
+        if (QUANT_TENSOR_STATIC)
+            list(APPEND QUANT_TENSOR_CUDA_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:CUDA::cudart_static>)
+            if (WIN32)
+                list(APPEND QUANT_TENSOR_CUDA_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:CUDA::cublas> $<LINK_ONLY:CUDA::cublasLt>)
+            else()
+                list(APPEND QUANT_TENSOR_CUDA_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:CUDA::cublas_static> $<LINK_ONLY:CUDA::cublasLt_static>)
+            endif()
+        endif()
+        if (NOT QUANT_TENSOR_CUDA_NO_VMM)
+            list(APPEND QUANT_TENSOR_CUDA_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:CUDA::cuda_driver>)
+        endif()
+    endif()
+
+    if (QUANT_TENSOR_METAL)
+        find_library(FOUNDATION_LIBRARY Foundation)
+        find_library(METAL_FRAMEWORK    Metal)
+        find_library(METALKIT_FRAMEWORK MetalKit)
+        if(NOT FOUNDATION_LIBRARY OR NOT METAL_FRAMEWORK OR NOT METALKIT_FRAMEWORK)
+            set(${CMAKE_FIND_PACKAGE_NAME}_FOUND 0)
+            return()
+        endif()
+        set(QUANT_TENSOR_METAL_INTERFACE_LINK_LIBRARIES
+            ${FOUNDATION_LIBRARY} ${METAL_FRAMEWORK} ${METALKIT_FRAMEWORK})
+    endif()
+
+    if (QUANT_TENSOR_OPENCL)
+        find_dependency(OpenCL)
+        set(QUANT_TENSOR_OPENCL_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:OpenCL::OpenCL>)
+    endif()
+
+    if (QUANT_TENSOR_VULKAN)
+        find_dependency(Vulkan)
+        set(QUANT_TENSOR_VULKAN_INTERFACE_LINK_LIBRARIES $<LINK_ONLY:Vulkan::Vulkan>)
+    endif()
+
+    if (QUANT_TENSOR_HIP)
+        find_dependency(hip)
+        find_dependency(hipblas)
+        find_dependency(rocblas)
+        set(QUANT_TENSOR_HIP_INTERFACE_LINK_LIBRARIES hip::host roc::rocblas roc::hipblas)
+    endif()
+
+    if (QUANT_TENSOR_SYCL)
+        set(QUANT_TENSOR_SYCL_INTERFACE_LINK_LIBRARIES "")
+        find_package(DNNL)
+        if (${DNNL_FOUND} AND QUANT_TENSOR_SYCL_TARGET STREQUAL "INTEL")
+            list(APPEND QUANT_TENSOR_SYCL_INTERFACE_LINK_LIBRARIES DNNL::dnnl)
+        endif()
+        if (WIN32)
+            find_dependency(IntelSYCL)
+            find_dependency(MKL)
+            list(APPEND QUANT_TENSOR_SYCL_INTERFACE_LINK_LIBRARIES IntelSYCL::SYCL_CXX MKL::MKL MKL::MKL_SYCL)
+        endif()
+    endif()
+endif()
+
+set_and_check(QUANT_TENSOR_INCLUDE_DIR "@PACKAGE_QUANT_TENSOR_INCLUDE_INSTALL_DIR@")
+set_and_check(QUANT_TENSOR_LIB_DIR "@PACKAGE_QUANT_TENSOR_LIB_INSTALL_DIR@")
+#set_and_check(QUANT_TENSOR_BIN_DIR "@PACKAGE_QUANT_TENSOR_BIN_INSTALL_DIR@")
+
+if (NOT QUANT_TENSOR_SHARED_LIB AND QUANT_TENSOR_CPU_KLEIDIAI)
+    unset(KLEIDIAI_LIBRARY CACHE)
+    unset(KLEIDIAI_LIBRARY)
+    find_library(KLEIDIAI_LIBRARY kleidiai
+        REQUIRED
+        HINTS ${QUANT_TENSOR_LIB_DIR}
+        NO_CMAKE_FIND_ROOT_PATH)
+    list(APPEND QUANT_TENSOR_CPU_INTERFACE_LINK_LIBRARIES ${KLEIDIAI_LIBRARY})
+endif()
+
+if(NOT TARGET quant_tensor::quant_tensor)
+    find_package(Threads REQUIRED)
+
+    unset(QUANT_TENSOR_LIBRARY CACHE)
+    find_library(QUANT_TENSOR_LIBRARY quant_tensor
+        REQUIRED
+        HINTS ${QUANT_TENSOR_LIB_DIR}
+        NO_CMAKE_FIND_ROOT_PATH)
+
+    add_library(quant_tensor::quant_tensor UNKNOWN IMPORTED)
+    set_target_properties(quant_tensor::quant_tensor
+        PROPERTIES
+            IMPORTED_LOCATION "${QUANT_TENSOR_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${QUANT_TENSOR_INCLUDE_DIR}")
+
+    unset(QUANT_TENSOR_BASE_LIBRARY CACHE)
+    find_library(QUANT_TENSOR_BASE_LIBRARY quant-tensor-base
+        REQUIRED
+        HINTS ${QUANT_TENSOR_LIB_DIR}
+        NO_CMAKE_FIND_ROOT_PATH)
+
+    add_library(quant_tensor::quant-tensor-base UNKNOWN IMPORTED)
+    set_target_properties(quant_tensor::quant-tensor-base
+        PROPERTIES
+            IMPORTED_LOCATION "${QUANT_TENSOR_BASE_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${QUANT_TENSOR_INCLUDE_DIR}"
+            INTERFACE_LINK_LIBRARIES "${QUANT_TENSOR_BASE_INTERFACE_LINK_LIBRARIES}")
+
+    set(_quant_tensor_all_targets "")
+    if (NOT QUANT_TENSOR_BACKEND_DL)
+        foreach(_quant_tensor_backend ${QUANT_TENSOR_AVAILABLE_BACKENDS})
+            string(REPLACE "-" "_" _quant_tensor_backend_pfx "${_quant_tensor_backend}")
+            string(TOUPPER "${_quant_tensor_backend_pfx}" _quant_tensor_backend_pfx)
+
+            unset(${_quant_tensor_backend_pfx}_LIBRARY CACHE)
+            find_library(${_quant_tensor_backend_pfx}_LIBRARY ${_quant_tensor_backend}
+                REQUIRED
+                HINTS ${QUANT_TENSOR_LIB_DIR}
+                NO_CMAKE_FIND_ROOT_PATH)
+
+            message(STATUS "Found ${${_quant_tensor_backend_pfx}_LIBRARY}")
+
+            add_library(quant_tensor::${_quant_tensor_backend} UNKNOWN IMPORTED)
+            set_target_properties(quant_tensor::${_quant_tensor_backend}
+                PROPERTIES
+                    INTERFACE_INCLUDE_DIRECTORIES "${QUANT_TENSOR_INCLUDE_DIR}"
+                    IMPORTED_LINK_INTERFACE_LANGUAGES "CXX"
+                    IMPORTED_LOCATION "${${_quant_tensor_backend_pfx}_LIBRARY}"
+                    INTERFACE_COMPILE_FEATURES c_std_90
+                    POSITION_INDEPENDENT_CODE ON)
+
+            string(REGEX MATCH "^quant-tensor-cpu" is_cpu_variant "${_quant_tensor_backend}")
+            if(is_cpu_variant)
+                list(APPEND QUANT_TENSOR_CPU_INTERFACE_LINK_LIBRARIES "quant_tensor::quant-tensor-base")
+                set_target_properties(quant_tensor::${_quant_tensor_backend}
+                PROPERTIES
+                    INTERFACE_LINK_LIBRARIES "${QUANT_TENSOR_CPU_INTERFACE_LINK_LIBRARIES}")
+
+                if(QUANT_TENSOR_CPU_INTERFACE_LINK_OPTIONS)
+                    set_target_properties(quant_tensor::${_quant_tensor_backend}
+                        PROPERTIES
+                            INTERFACE_LINK_OPTIONS "${QUANT_TENSOR_CPU_INTERFACE_LINK_OPTIONS}")
+                endif()
+
+            else()
+                list(APPEND ${_quant_tensor_backend_pfx}_INTERFACE_LINK_LIBRARIES "quant_tensor::quant-tensor-base")
+                set_target_properties(quant_tensor::${_quant_tensor_backend}
+                    PROPERTIES
+                        INTERFACE_LINK_LIBRARIES "${${_quant_tensor_backend_pfx}_INTERFACE_LINK_LIBRARIES}")
+
+                if(${_quant_tensor_backend_pfx}_INTERFACE_LINK_OPTIONS)
+                    set_target_properties(quant_tensor::${_quant_tensor_backend}
+                        PROPERTIES
+                            INTERFACE_LINK_OPTIONS "${${_quant_tensor_backend_pfx}_INTERFACE_LINK_OPTIONS}")
+                endif()
+            endif()
+
+            list(APPEND _quant_tensor_all_targets quant_tensor::${_quant_tensor_backend})
+        endforeach()
+    endif()
+
+    list(APPEND QUANT_TENSOR_INTERFACE_LINK_LIBRARIES quant_tensor::quant-tensor-base "${_quant_tensor_all_targets}")
+    set_target_properties(quant_tensor::quant_tensor
+        PROPERTIES
+            INTERFACE_LINK_LIBRARIES "${QUANT_TENSOR_INTERFACE_LINK_LIBRARIES}")
+
+    add_library(quant_tensor::all INTERFACE IMPORTED)
+    set_target_properties(quant_tensor::all
+        PROPERTIES
+            INTERFACE_LINK_LIBRARIES "${_quant_tensor_all_targets}")
+
+endif()
+
+check_required_components(quant_tensor)
