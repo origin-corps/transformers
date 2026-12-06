@@ -193,7 +193,7 @@ std::vector<uint8_t> HTTPClient::range_request(const std::string& host, const st
 #if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     (void)host; (void)path; (void)start; (void)end;
     return {}; // popen() is unavailable on iOS: curl subprocess cannot run here
-#endif
+#else
     std::string url = (host.find("://") != std::string::npos) ? host : "https://" + host + path;
     std::string range_str;
     if (start < 0) {
@@ -231,13 +231,14 @@ std::vector<uint8_t> HTTPClient::range_request(const std::string& host, const st
     pclose(pipe);
 #endif
     return result;
+#endif
 }
 
 int64_t HTTPClient::get_content_length(const std::string& host, const std::string& path) {
 #if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     (void)host; (void)path;
     return -1; // popen() is unavailable on iOS
-#endif
+#else
     std::string url = "https://" + host + path;
 #if defined(_WIN32)
     std::string cmd = "curl.exe -s -I -L";
@@ -277,13 +278,14 @@ int64_t HTTPClient::get_content_length(const std::string& host, const std::strin
     while (end < hdr.size() && hdr[end] >= '0' && hdr[end] <= '9') end++;
     if (end == pos) return -1;
     return std::stoll(hdr.substr(pos, end - pos));
+#endif
 }
 
 std::vector<uint8_t> HTTPClient::get_binary(const std::string& host, const std::string& path, bool https) {
 #if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     (void)host; (void)path; (void)https;
     return {}; // popen() is unavailable on iOS
-#endif
+#else
     // Use curl for downloads (Windows built-in curl.exe; system curl on POSIX).
     std::string url = (https ? "https://" : "http://") + host + path;
 #if defined(_WIN32)
@@ -321,6 +323,7 @@ std::vector<uint8_t> HTTPClient::get_binary(const std::string& host, const std::
         fprintf(stderr, "    [curl] exit %d, got %zu bytes\n", rc, result.size());
     }
     return result;
+#endif
 }
 
 // ════════════════════════════════════════════════════════════════
