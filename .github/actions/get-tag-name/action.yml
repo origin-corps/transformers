@@ -27,5 +27,5 @@ runs:
           echo "name=$existing" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        max=$(git tag -l 'b[0-9]*' | sed 's/^b//' | grep -E '^[0-9]+$' | sort -n | tail -n 1)
+        max=$(git tag -l 'b[0-9]*' | sed 's/^b//' | grep -E '^[0-9]+$' | sort -n | tail -n 1 || true)
         echo "name=b$(( ${max:-0} + 1 ))" >> "$GITHUB_OUTPUT"
