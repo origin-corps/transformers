@@ -1,0 +1,13 @@
+profile: vulkan-main
+labels: main backend
+exclude-regex: test_cuda_backend|test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training
+command: ctest -L "main backend" -E "test_cuda_backend|test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training" --output-on-failure
+exclusions:
+  - test_cuda_backend :: vulkan-main profile has no CUDA device; CUDA backend tests stay in the cuda workflow
+  - test_fuzz_codec :: PR-speed heavies on vulkan-main profile
+  - test_gpu :: vulkan-main uses backend-label tests, not the standalone GPU probe binary test
+  - test_moe_training :: PR-speed heavies on vulkan-main profile
+  - test_native_quant :: PR-speed heavies on vulkan-main profile
+  - test_paged_kv_4m :: PR-speed heavies on vulkan-main profile
+  - test_protected :: PR-speed heavies on vulkan-main profile
+  - test_training :: PR-speed heavies on vulkan-main profile

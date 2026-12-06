@@ -1,0 +1,13 @@
+profile: openvino-main
+labels: main
+exclude-regex: test_cuda_backend|test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training
+command: ctest -L "main" -E "test_cuda_backend|test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training" --output-on-failure
+exclusions:
+  - test_cuda_backend :: openvino-main profile has no CUDA device
+  - test_fuzz_codec :: PR-speed heavies on openvino-main profile
+  - test_gpu :: openvino-main does not run the standalone CUDA GPU probe
+  - test_moe_training :: PR-speed heavies on openvino-main profile
+  - test_native_quant :: PR-speed heavies on openvino-main profile
+  - test_paged_kv_4m :: PR-speed heavies on openvino-main profile
+  - test_protected :: PR-speed heavies on openvino-main profile
+  - test_training :: PR-speed heavies on openvino-main profile

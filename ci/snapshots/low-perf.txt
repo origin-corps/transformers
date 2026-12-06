@@ -1,0 +1,15 @@
+profile: low-perf
+labels: main
+exclude-regex: test_all|test_fuzz_codec|test_gpu|test_moe_crash_repro|test_moe_training|test_native_quant|test_paged_kv_4m|test_production|test_protected|test_training
+command: ctest -L "main" -E "test_all|test_fuzz_codec|test_gpu|test_moe_crash_repro|test_moe_training|test_native_quant|test_paged_kv_4m|test_production|test_protected|test_training" --output-on-failure
+exclusions:
+  - test_all :: low-perf profile drops the long-timeout aggregate suite
+  - test_fuzz_codec :: 3600s fuzz corpus is not low-perf eligible
+  - test_gpu :: CPU-only low-perf runners have no GPU probe target
+  - test_moe_crash_repro :: low-perf profile drops long-timeout distributed repro
+  - test_moe_training :: PR-speed heavies plus low-perf drop of training heavies
+  - test_native_quant :: PR-speed heavies plus low-perf drop of training heavies
+  - test_paged_kv_4m :: PR-speed heavies; 4M-page KV test is not low-perf eligible
+  - test_production :: low-perf profile drops the long-timeout production suite
+  - test_protected :: PR-speed heavies; protection suite is not low-perf eligible
+  - test_training :: PR-speed heavies; training suites are not low-perf eligible

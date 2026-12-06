@@ -20,6 +20,131 @@ function(add_quant_test_full name src)
   )
 endfunction()
 
+# ── Wave-0 helpers (fusion_build / fusion_test / fusion_test_cmd / ──────────
+# fusion_build_and_test) ──────────────────────────────────────────────────────
+# Translated from the pinned reference design, adapted to this tree:
+# - C++20 (cxx_std_20) instead of the reference's cxx_std_17.
+# - Every target also gets ${CMAKE_SOURCE_DIR}/include, matching
+#   add_quant_test_full above, so portable tests include "quant/..." headers.
+# - CTest label tokens are used verbatim: main, behavior, model, backend,
+#   python. Existing tests keep their historical labels (core, training, ...)
+#   unchanged; these helpers are additive, never a relabeling sweep.
+# - Fixture semantics are preserved/passed through: FIXTURES_SETUP and
+#   FIXTURES_REQUIRED (plus TIMEOUT) are accepted and set as test properties,
+#   so generator/consumer test pairs keep the reference fixture contract.
+# - LINK has no library default here (the reference defaults to its common
+#   library); callers name the quant_* library explicitly.
+
+function(fusion_build source)
+  set(_options)
+  set(_one_value)
+  set(_multi_value LINK)
+  cmake_parse_arguments(FUSION_BUILD "${_options}" "${_one_value}" "${_multi_value}" ${ARGN})
+  set(_sources ${source} ${FUSION_BUILD_UNPARSED_ARGUMENTS})
+  if(DEFINED FUSION_TEST_NAME)
+    set(_target ${FUSION_TEST_NAME})
+  else()
+    get_filename_component(_target ${source} NAME_WE)
+  endif()
+  add_executable(${_target} ${_sources})
+  target_compile_features(${_target} PRIVATE cxx_std_20)
+  target_include_directories(${_target} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+  if(FUSION_BUILD_LINK)
+    target_link_libraries(${_target} PRIVATE ${FUSION_BUILD_LINK})
+  endif()
+  if(DEFINED QUANT_TESTS_INSTALL AND QUANT_TESTS_INSTALL)
+    install(TARGETS ${_target} RUNTIME)
+  endif()
+endfunction()
+
+# Shared body for fusion_test / fusion_test_cmd: registers one CTest entry.
+function(_fusion_add_test _command_target)
+  set(_options)
+  set(_one_value NAME LABEL WORKING_DIRECTORY TIMEOUT FIXTURES_SETUP FIXTURES_REQUIRED)
+  set(_multi_value ARGS)
+  cmake_parse_arguments(FUSION_TEST "${_options}" "${_one_value}" "${_multi_value}" ${ARGN})
+  if(NOT DEFINED FUSION_TEST_LABEL)
+    set(FUSION_TEST_LABEL "main")
+  endif()
+  if(NOT DEFINED FUSION_TEST_WORKING_DIRECTORY)
+    set(FUSION_TEST_WORKING_DIRECTORY .)
+  endif()
+  if(DEFINED FUSION_TEST_NAME)
+    set(_test_name ${FUSION_TEST_NAME})
+  else()
+    set(_test_name ${_command_target})
+  endif()
+  add_test(
+    NAME ${_test_name}
+    WORKING_DIRECTORY ${FUSION_TEST_WORKING_DIRECTORY}
+    COMMAND ${_command_target} ${FUSION_TEST_ARGS})
+  set_property(TEST ${_test_name} PROPERTY LABELS ${FUSION_TEST_LABEL})
+  set_property(TEST ${_test_name} PROPERTY WORKING_DIRECTORY ${FUSION_TEST_WORKING_DIRECTORY})
+  if(DEFINED FUSION_TEST_TIMEOUT)
+    set_property(TEST ${_test_name} PROPERTY TIMEOUT ${FUSION_TEST_TIMEOUT})
+  endif()
+  if(DEFINED FUSION_TEST_FIXTURES_SETUP)
+    set_property(TEST ${_test_name} PROPERTY FIXTURES_SETUP ${FUSION_TEST_FIXTURES_SETUP})
+  endif()
+  if(DEFINED FUSION_TEST_FIXTURES_REQUIRED)
+    set_property(TEST ${_test_name} PROPERTY FIXTURES_REQUIRED ${FUSION_TEST_FIXTURES_REQUIRED})
+  endif()
+endfunction()
+
+function(fusion_test target)
+  _fusion_add_test($<TARGET_FILE:${target}> ${ARGN})
+endfunction()
+
+function(fusion_test_cmd target)
+  _fusion_add_test(${target} ${ARGN})
+endfunction()
+
+# Builds and runs a test source file.
+# Optional args: NAME LABEL WORKING_DIRECTORY TIMEOUT FIXTURES_SETUP
+# FIXTURES_REQUIRED ARGS LINK (extra sources may follow the first source).
+function(fusion_build_and_test source)
+  set(_options)
+  set(_one_value NAME LABEL WORKING_DIRECTORY TIMEOUT FIXTURES_SETUP FIXTURES_REQUIRED)
+  set(_multi_value ARGS LINK)
+  cmake_parse_arguments(FUSION_TEST "${_options}" "${_one_value}" "${_multi_value}" ${ARGN})
+  set(_sources ${source} ${FUSION_TEST_UNPARSED_ARGUMENTS})
+  if(NOT DEFINED FUSION_TEST_LABEL)
+    set(FUSION_TEST_LABEL "main")
+  endif()
+  if(NOT DEFINED FUSION_TEST_WORKING_DIRECTORY)
+    set(FUSION_TEST_WORKING_DIRECTORY .)
+  endif()
+  if(DEFINED FUSION_TEST_NAME)
+    set(_target ${FUSION_TEST_NAME})
+  else()
+    get_filename_component(_target ${source} NAME_WE)
+  endif()
+  add_executable(${_target} ${_sources})
+  target_compile_features(${_target} PRIVATE cxx_std_20)
+  target_include_directories(${_target} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+  if(DEFINED QUANT_TESTS_INSTALL AND QUANT_TESTS_INSTALL)
+    install(TARGETS ${_target} RUNTIME)
+  endif()
+  if(FUSION_TEST_LINK)
+    target_link_libraries(${_target} PRIVATE ${FUSION_TEST_LINK})
+  endif()
+  add_test(
+    NAME ${_target}
+    WORKING_DIRECTORY ${FUSION_TEST_WORKING_DIRECTORY}
+    COMMAND $<TARGET_FILE:${_target}> ${FUSION_TEST_ARGS})
+  set_property(TEST ${_target} PROPERTY LABELS ${FUSION_TEST_LABEL})
+  set_property(TEST ${_target} PROPERTY WORKING_DIRECTORY ${FUSION_TEST_WORKING_DIRECTORY})
+  if(DEFINED FUSION_TEST_TIMEOUT)
+    set_property(TEST ${_target} PROPERTY TIMEOUT ${FUSION_TEST_TIMEOUT})
+  endif()
+  if(DEFINED FUSION_TEST_FIXTURES_SETUP)
+    set_property(TEST ${_target} PROPERTY FIXTURES_SETUP ${FUSION_TEST_FIXTURES_SETUP})
+  endif()
+  if(DEFINED FUSION_TEST_FIXTURES_REQUIRED)
+    set_property(TEST ${_target} PROPERTY FIXTURES_REQUIRED ${FUSION_TEST_FIXTURES_REQUIRED})
+  endif()
+endfunction()
+
 set(_default_timeout 60)
 set(_long_timeout    300)
 
@@ -358,6 +483,28 @@ add_test(NAME test_trainer_core COMMAND $<TARGET_FILE:test_trainer_core>)
 set_tests_properties(test_trainer_core PROPERTIES
   WORKING_DIRECTORY $<TARGET_FILE_DIR:test_trainer_core>
   LABELS "engine;training" TIMEOUT 60)
+
+# ── Wave-0 portable tests (L6): fusion_* helpers, behavior label ───────────
+# Translated subsets whose deps exist in base. Disabled-tracked cases are
+# named in each source header (unicode NFC/regex-split, sampling min-p/
+# typical/XTC/DRY/temp-ext/top-n-sigma/queue accounting, GBNF parser and
+# grammar-integration expectations) - never silently dropped.
+fusion_build_and_test(test_unicode_portable.cpp LINK quant_tokenizer LABEL behavior)
+fusion_build_and_test(test_sampling_portable.cpp LINK quant_inference LABEL behavior)
+fusion_build_and_test(test_grammar_portable.cpp LINK quant_inference_opt LABEL behavior)
+
+# ci/ctest-exclusions.tsv is single-sourced; the generator's per-profile
+# snapshots under ci/snapshots/ must match it (--check). Registered only
+# when a Python 3 interpreter is found at configure time.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  fusion_test_cmd(${Python3_EXECUTABLE}
+    NAME test_ctest_exclusions_snapshot
+    LABEL "python behavior"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    ARGS ${CMAKE_SOURCE_DIR}/ci/gen_ctest_exclusions.py --check
+    TIMEOUT 120)
+endif()
 
 if(QUANT_BUILD_TOOLS)
   foreach(tool infer convert quantize)

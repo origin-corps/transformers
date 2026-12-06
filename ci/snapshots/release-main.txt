@@ -1,0 +1,12 @@
+profile: release-main
+labels: main
+exclude-regex: test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training
+command: ctest -L "main" -E "test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training" --output-on-failure
+exclusions:
+  - test_fuzz_codec :: PR-speed heavies: 138-format fuzz corpus has a 3600s budget in tests/CMakeLists.txt; full run belongs to nightly shards
+  - test_gpu :: build.yml PR set excludes GPU-probe tests on CPU runners (test_gpu_capability matches by substring too)
+  - test_moe_training :: build.yml PR-speed set; long-timeout training test runs in nightly
+  - test_native_quant :: build.yml PR-speed set; long-timeout training test runs in nightly
+  - test_paged_kv_4m :: build.yml PR-speed set; long-timeout inference test runs in nightly
+  - test_protected :: build.yml PR-speed set; long-timeout protection suite runs in nightly
+  - test_training :: build.yml PR-speed set; substring also covers test_training_features (documented in ci_full.yml)
