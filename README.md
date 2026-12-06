@@ -39,7 +39,7 @@ ctest --test-dir build-norm -C Release --output-on-failure   # the conformance s
 ```
 
 ```powershell
-# The QUANT pipeline
+# The Quant pipeline
 ./build-norm/tools/quantize.exe model.safetensors out.quant --format Q_4
 ./build-norm/tools/infer.exe out.quant --prompt "hello"
 ```
@@ -84,8 +84,8 @@ ctest --test-dir build-norm -C Release --output-on-failure   # the conformance s
 
 Build the complete C++20 AI engine with zero Python middleware: tensor math to transformer
 training to multimodal inference, every byte hand-crafted, every format decision justified by
-research. The `.quant` format is the single source of truth — models are born in QUANT, trained
-in QUANT, fine-tuned in QUANT, served in QUANT.
+research. The `.quant` format is the single source of truth — models are born in Quant, trained
+in Quant, fine-tuned in Quant, served in Quant.
 
 ### Core vision (from the decisions)
 
@@ -176,11 +176,11 @@ Inferno's deep breakdown (T8.1) is queued after T1–T7; security audits 4–10 
 | Tool | Job |
 |---|---|
 | `quantize.cpp` | quantization entry point |
-| `convert.cpp` | HuggingFace → QUANT conversion |
+| `convert.cpp` | HuggingFace → Quant conversion |
 | `infer.cpp` | inference entry point |
 | `serve.cpp` / `quant_server.cpp` | serving |
 | `train.cpp` / `train_64m.cpp` | training entry points |
-| `finetune.cpp` | native fine-tuning in QUANT format |
+| `finetune.cpp` | native fine-tuning in Quant format |
 | `evaluate.cpp` | evaluation harness |
 | `format_list.cpp` | format registry listing |
 | `info.cpp` | model/quant file inspector |
@@ -210,8 +210,8 @@ in the catalogs section; the named gates:
 
 Every tensor knows its dtype at every stage. The contract:
 
-- Storage dtypes: FP32 (reference), FP16, BF16, INT8, INT4, and the QUANT block formats.
-- Compute dtype: FP32 accumulate everywhere; the QUANT path gathers + FMAs in FP32.
+- Storage dtypes: FP32 (reference), FP16, BF16, INT8, INT4, and the Quant block formats.
+- Compute dtype: FP32 accumulate everywhere; the Quant path gathers + FMAs in FP32.
 - The wire formats are storage-side only; compute never narrows silently.
 - `test_simd_math` asserts SIMD parity with the scalar reference; `test_kernel` guards the
   kernels; `test_gradient_check` guards numerical gradients.
