@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace quant {
@@ -295,6 +296,9 @@ protected:
     FusionUbatch ubatch_;
     FusionArchCparams cparams_;
     mutable std::vector<FusionArchNode> nodes_;
+    // perf: wire-name -> weight node id, so repeated ensure_node() on the
+    // same loaded weight does not mint duplicate nodes per op.
+    mutable std::unordered_map<std::string, int32_t> interned_weights_;
 };
 
 } // namespace quant
