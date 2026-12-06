@@ -83,6 +83,10 @@ void fusion_context_set_sampled_token(fusion_context * ctx, fusion_token token) 
     }
 }
 
+fusion_token fusion_context_last_sampled(const fusion_context * ctx) {
+    return ctx ? ctx->sampled : FUSION_TOKEN_NULL;
+}
+
 static fusion_token_data_array * seam_get_candidates(const fusion_context * ctx, int) {
     if (!ctx || !ctx->has_logits) {
         return nullptr;
