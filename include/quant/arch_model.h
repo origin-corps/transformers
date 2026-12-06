@@ -1,0 +1,238 @@
+#pragma once
+
+// arch_model.h - FusionArchModelBase port surface for architecture files.
+//
+// Change notice: ported from pinned upstream src/llama-model.h and
+// src/llama-hparams.h (pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843).
+// Changed: upstream model/loader types replaced by FusionArchModelBase +
+// FusionArchLoader over a parsed file manifest (GGUF wire format kept);
+// hyperparameter derived getters ported for the fields the W1/W2 builders
+// in this slice consume; Fusion naming; native C++20 (throwing checks
+// instead of abort macros).
+
+#include <quant/arch_catalog.h>
+#include <quant/arch_graph.h>
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace quant {
+
+// ---- parsed container-file manifest (metadata + tensor table) ----
+// Defined in quant/mock_gguf.h; forward-declared here to keep the model
+// header free of fileIO concerns. Loader helpers are declared in
+// mock_gguf.h as FusionArchLoader.
+
+struct FusionKvValue {
+    enum class Kind : int32_t { kU32, kI32, kU64, kI64, kF32, kF64, kBool, kStr, kArrU32, kArrF32, kArrStr };
+    Kind kind = Kind::kU32;
+    uint64_t u64 = 0;
+    int64_t i64 = 0;
+    double f64 = 0.0;
+    bool boolean = false;
+    std::string str;
+    std::vector<uint32_t> arr_u32;
+    std::vector<float> arr_f32;
+    std::vector<std::string> arr_str;
+
+    static FusionKvValue make_u32(uint32_t v) { FusionKvValue r; r.kind = Kind::kU32; r.u64 = v; return r; }
+    static FusionKvValue make_i32(int32_t v) { FusionKvValue r; r.kind = Kind::kI32; r.i64 = v; return r; }
+    static FusionKvValue make_u64(uint64_t v) { FusionKvValue r; r.kind = Kind::kU64; r.u64 = v; return r; }
+    static FusionKvValue make_i64(int64_t v) { FusionKvValue r; r.kind = Kind::kI64; r.i64 = v; return r; }
+    static FusionKvValue make_f32(float v) { FusionKvValue r; r.kind = Kind::kF32; r.f64 = v; return r; }
+    static FusionKvValue make_f64(double v) { FusionKvValue r; r.kind = Kind::kF64; r.f64 = v; return r; }
+    static FusionKvValue make_bool(bool v) { FusionKvValue r; r.kind = Kind::kBool; r.boolean = v; return r; }
+    static FusionKvValue make_str(std::string v) { FusionKvValue r; r.kind = Kind::kStr; r.str = std::move(v); return r; }
+};
+
+struct FusionFileManifest {
+    std::map<std::string, FusionKvValue> kv;
+    // tensor name -> dims in Fusion order {ne0, ne1, ne2, ne3}
+    std::map<std::string, std::array<int64_t, 4>> tensors;
+    std::map<std::string, ArchElemType> tensor_types;
+
+    bool has_kv(const std::string& key) const { return kv.find(key) != kv.end(); }
+    const FusionKvValue* find_kv(const std::string& key) const {
+        auto it = kv.find(key);
+        return it == kv.end() ? nullptr : &it->second;
+    }
+};
+
+// Reads "<arch_wire>.<suffix>" keys (GGUF wire naming unchanged) and the
+// general metadata. Missing required keys throw std::runtime_error.
+struct FusionArchLoader {
+    const FusionFileManifest& file;
+    std::string arch_wire;
+
+    std::string key(const std::string& suffix) const { return arch_wire + "." + suffix; }
+
+    bool get_u32(const std::string& suffix, uint32_t& out, bool required = true) const;
+    bool get_i32(const std::string& suffix, int32_t& out, bool required = true) const;
+    bool get_f32(const std::string& suffix, float& out, bool required = true) const;
+    bool get_bool(const std::string& suffix, bool& out, bool required = true) const;
+    bool get_str(const std::string& suffix, std::string& out, bool required = true) const;
+    // general.* metadata (no arch prefix)
+    bool get_general_u32(const std::string& suffix, uint32_t& out, bool required = true) const;
+    bool get_general_str(const std::string& suffix, std::string& out, bool required = true) const;
+};
+
+// Hyperparameters consumed by the W1 bases and W2 direct-graph archs in
+// this slice. Derived getters mirror the pinned upstream hparams rules
+// for these fields (SWA/MLA variants are not used by these builders and
+// are intentionally absent rather than approximated).
+struct FusionArchHyperparams {
+    uint32_t n_vocab = 0;
+    uint32_t n_ctx_train = 0;
+    uint32_t n_embd = 0;
+    uint32_t n_layer_all = 0;
+    uint32_t n_head_ = 0;
+    uint32_t n_head_kv_ = 0;
+    uint32_t n_ff = 0;
+    uint32_t n_expert = 0;
+    uint32_t n_expert_used = 0;
+    uint32_t n_ff_shexp = 0;
+    uint32_t n_embd_head_k_ = 0;
+    uint32_t n_embd_head_v_ = 0;
+    uint32_t n_rot_ = 0;
+    uint32_t n_shortconv_l_cache = 0;
+    uint32_t n_sconv_channels = 0;
+    uint32_t wkv_head_size = 0;
+    uint32_t token_shift_count = 0;
+    uint32_t n_embd_head_kda = 0;
+    uint32_t ssm_d_conv = 0;
+    uint32_t ssm_d_inner = 0;
+    uint32_t ssm_d_state = 0;
+    uint32_t ssm_dt_rank = 0;
+    uint32_t ssm_n_group = 0;
+    uint32_t n_cls_out = 0;
+    uint32_t n_embd_out_impl = 0;
+    uint32_t expert_gating_func = 0;
+
+    float f_norm_rms_eps = 1e-5f;
+    float f_norm_eps = 1e-5f;
+    float f_attention_scale = 0.0f;
+    float expert_weights_scale = 1.0f;
+    float ssm_norm_eps = 0.0f;
+
+    bool ssm_dt_b_c_rms = false;
+    bool causal_attn = true;
+    bool use_kq_norm = false;
+    // upstream rope scaling: 0 = none, longrope selects rope factor tensors
+    int32_t rope_scaling_type_train = 0;
+    int32_t rope_mode = 0; // 0 = interleaved-normal, 2 = neox-style (qwen v1)
+    static constexpr int32_t kRopeScalingLongrope = 3;
+
+    std::string arch_wire;
+
+    uint32_t n_layer() const { return n_layer_all; }
+    uint32_t n_head() const { return n_head_; }
+    uint32_t n_head_kv(uint32_t il = 0) const;
+    uint32_t n_embd_head_k(uint32_t il = 0) const { (void) il; return n_embd_head_k_; }
+    uint32_t n_embd_head_v(uint32_t il = 0) const { (void) il; return n_embd_head_v_; }
+    uint32_t n_rot(uint32_t il = 0) const { (void) il; return n_rot_; }
+    uint32_t n_embd_k_gqa(uint32_t il = 0) const { return n_embd_head_k(il) * n_head_kv(il); }
+    uint32_t n_embd_v_gqa(uint32_t il = 0) const { return n_embd_head_v(il) * n_head_kv(il); }
+    uint32_t n_embd_gqa(uint32_t il = 0) const { return n_embd_v_gqa(il); }
+    uint32_t n_embd_out() const { return n_embd_out_impl > 0 ? n_embd_out_impl : n_embd; }
+    // recurrent-state sizes (ported rules: RWKV / shortconv / KDA / SSM)
+    uint32_t n_embd_r() const;
+    uint32_t n_embd_s() const;
+};
+
+inline uint32_t FusionArchHyperparams::n_head_kv(uint32_t /*il*/) const {
+    return n_head_kv_ != 0 ? n_head_kv_ : n_head_;
+}
+
+// Per-layer weight table keyed by Fusion role name ("attn_q", "ssm_in", ...).
+struct FusionArchLayer {
+    std::map<std::string, FusionTensor> tensors;
+
+    FusionTensor t(const std::string& role) const {
+        auto it = tensors.find(role);
+        return it == tensors.end() ? FusionTensor::absent() : it->second;
+    }
+    bool has(const std::string& role) const {
+        auto it = tensors.find(role);
+        return it != tensors.end() && it->second.present;
+    }
+    void set(const std::string& role, FusionTensor tensor) {
+        tensor.name = role;
+        tensors[role] = std::move(tensor);
+    }
+};
+
+// Tensor creation flags (Fusion bitmask, wire behaviour unchanged).
+enum : int32_t {
+    kTensorRequired = 0,
+    kTensorNotRequired = 1 << 0,
+    kTensorDuplicated = 1 << 1,
+};
+
+class FusionArchModelBase {
+public:
+    explicit FusionArchModelBase(QuantArch arch) : arch_(arch) {}
+    virtual ~FusionArchModelBase() = default;
+
+    QuantArch arch() const { return arch_; }
+    const FusionArchHyperparams& hparams() const { return hparams_; }
+    FusionArchHyperparams& hparams() { return hparams_; }
+    const std::string& model_size_label() const { return size_label_; }
+
+    const FusionTensor& tok_embd() const { return tok_embd_; }
+    const FusionTensor& output() const { return output_; }
+    const FusionTensor& output_norm() const { return output_norm_; }
+    const FusionTensor& output_b() const { return output_b_; }
+    const FusionTensor& cls_out() const { return cls_out_; }
+    const FusionTensor& dense_2_out() const { return dense_2_out_; }
+    const FusionTensor& dense_2_out_b() const { return dense_2_out_b_; }
+
+    const FusionArchLayer& layer(int il) const { return layers_.at(static_cast<size_t>(il)); }
+    FusionArchLayer& layer(int il) { return layers_.at(static_cast<size_t>(il)); }
+    size_t n_layers() const { return layers_.size(); }
+    const std::vector<FusionArchLayer>& layers() const { return layers_; }
+
+    // Full load: common hyperparams, then arch-specific hooks.
+    void load(const FusionFileManifest& manifest);
+    bool loaded() const { return loaded_; }
+
+    virtual void load_arch_hparams(FusionArchLoader& ml) = 0;
+    virtual void load_arch_tensors(FusionArchLoader& ml) = 0;
+    virtual std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch,
+                                                                     FusionArchCparams cparams) const = 0;
+
+protected:
+    void set_size_label(const char* label) { size_label_ = label; }
+    void set_arch_wire(std::string wire) { hparams_.arch_wire = std::move(wire); }
+
+    // Create (or look up) a tensor by GGUF wire name. Dims are Fusion
+    // order. Throws when a required tensor is missing or dims mismatch.
+    FusionTensor create_tensor(const std::string& wire_name, std::vector<int64_t> dims, int32_t flags);
+    // "blk.<il>.<stem>.<kind>" wire-name builder (GGUF naming unchanged).
+    static std::string tn(const std::string& stem, const std::string& kind, int il = -1);
+
+    // Separate-or-fused QKV creation: tries fused first, falls back to
+    // separate q/k/v, mirroring the upstream loader helper.
+    void create_qkv_tensors(FusionArchLayer& layer, int bid,
+                            int64_t n_embd, int64_t n_embd_q, int64_t n_embd_k, int64_t n_embd_v,
+                            int32_t flags);
+
+    QuantArch arch_;
+    FusionArchHyperparams hparams_;
+    std::vector<FusionArchLayer> layers_;
+    FusionTensor tok_embd_;
+    FusionTensor output_;
+    FusionTensor output_norm_;
+    FusionTensor output_b_;
+    FusionTensor cls_out_;
+    FusionTensor dense_2_out_;
+    FusionTensor dense_2_out_b_;
+    std::string size_label_ = "unknown";
+    const FusionFileManifest* manifest_ = nullptr;
+    std::map<std::string, FusionTensor> created_by_name_;
+    bool loaded_ = false;
+};
+
+} // namespace quant

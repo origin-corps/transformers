@@ -1,0 +1,79 @@
+#pragma once
+
+// mock_gguf.h - in-memory container-file writer/parser for arch tests.
+//
+// Change notice: new Fusion test-support code for the pinned upstream
+// architecture wave (pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843).
+// Changed: minimal GGUF *wire* writer/reader (magic, version, metadata
+// KV entries, tensor infos; tensor payloads are not materialized) so
+// arch builders can be verified headlessly without model files.
+// GGUF wire strings and type codes are unchanged.
+
+#include <quant/arch_model.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace quant {
+
+// In-memory GGUF-shaped bytes: header + KV + tensor infos + padding to
+// the wire alignment. Tensor *data* is addressed by offset but not
+// stored; arch loading only needs metadata + the tensor table.
+class MockGgufWriter {
+public:
+    void add_u32(const std::string& key, uint32_t value);
+    void add_i32(const std::string& key, int32_t value);
+    void add_u64(const std::string& key, uint64_t value);
+    void add_i64(const std::string& key, int64_t value);
+    void add_f32(const std::string& key, float value);
+    void add_f64(const std::string& key, double value);
+    void add_bool(const std::string& key, bool value);
+    void add_str(const std::string& key, const std::string& value);
+    void add_u32_array(const std::string& key, const std::vector<uint32_t>& values);
+    // dims in Fusion order {ne0, ne1, ne2, ne3} (trailing 1s trimmed on wire)
+    void add_tensor(const std::string& name, std::array<int64_t, 4> dims, ArchElemType type = ArchElemType::F32);
+
+    std::vector<uint8_t> build() const;
+
+private:
+    struct KvEntry {
+        std::string key;
+        FusionKvValue value;
+    };
+    struct TensorEntry {
+        std::string name;
+        std::array<int64_t, 4> dims{1, 1, 1, 1};
+        ArchElemType type = ArchElemType::F32;
+    };
+    std::vector<KvEntry> kv_;
+    std::vector<TensorEntry> tensors_;
+};
+
+// Parse MockGgufWriter bytes (also accepts well-formed files produced the
+// same way). Throws std::runtime_error on malformed input.
+FusionFileManifest parse_mock_gguf(const std::vector<uint8_t>& bytes);
+
+// ---- synthetic file specs for the W2 archs (header-only mock files) ----
+// Small dims by default; tensor tables exactly match what each arch's
+// load_arch_tensors requests, so spec/loader drift fails the test.
+struct MockArchSpec {
+    std::string wire; // GGUF general.architecture wire string
+    uint32_t n_vocab = 50;
+    uint32_t n_layer = 2;
+    uint32_t n_embd = 32;
+    uint32_t n_head = 4;
+    uint32_t n_head_kv = 2;
+    uint32_t n_ff = 64;
+    uint32_t n_expert = 0;       // llama MoE branch when > 0
+    uint32_t n_expert_used = 2;
+    uint32_t n_ff_shexp = 0;
+    bool include_output = false; // otherwise the tok_embd fallback is used
+};
+
+std::vector<uint8_t> build_mock_llama_bytes(const MockArchSpec& spec);
+std::vector<uint8_t> build_mock_qwen_bytes(const MockArchSpec& spec);
+std::vector<uint8_t> build_mock_qwen2_bytes(const MockArchSpec& spec);
+std::vector<uint8_t> build_mock_qwen3_bytes(const MockArchSpec& spec);
+
+} // namespace quant

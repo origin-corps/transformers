@@ -1,0 +1,768 @@
+// arch_graph.cpp - FusionArchGraphContext recording implementation.
+//
+// Change notice: new Fusion-native implementation for the pinned upstream
+// architecture wave (upstream src/llama-graph.h interface surface,
+// pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843). Changed: builder helpers
+// record shape-checked IR nodes (see arch_graph.h) instead of executor
+// tensors; checks throw instead of aborting; Fusion naming; C++20.
+
+#include <quant/arch_graph.h>
+#include <quant/arch_model.h>
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace quant {
+namespace {
+
+[[noreturn]] void fail(const std::string& msg) {
+    throw std::runtime_error("arch graph: " + msg);
+}
+
+std::array<int64_t, 4> contiguous_strides(ArchElemType type, const std::array<int64_t, 4>& ne) {
+    const int64_t es = arch_elem_size(type);
+    std::array<int64_t, 4> nb{es, es * ne[0], es * ne[0] * ne[1], es * ne[0] * ne[1] * ne[2]};
+    return nb;
+}
+
+} // namespace
+
+int64_t arch_elem_size(ArchElemType type) {
+    switch (type) {
+        case ArchElemType::F32: return 4;
+        case ArchElemType::F16: return 2;
+        case ArchElemType::BF16: return 2;
+        case ArchElemType::I32: return 4;
+        case ArchElemType::Q8_0: return 34; // 32 weights + f16 scale, per block of 32
+        case ArchElemType::Q4_0: return 18; // 32 weights + f16 scale, per block of 32
+        case ArchElemType::Q4_K: return 144;
+        case ArchElemType::Q5_K: return 176;
+        case ArchElemType::Q6_K: return 210;
+        case ArchElemType::Q8_K: return 292;
+    }
+    return 4;
+}
+
+int64_t arch_row_size(ArchElemType type, int64_t ne0) {
+    switch (type) {
+        case ArchElemType::Q8_0:
+        case ArchElemType::Q4_0: {
+            const int64_t block_elems = (type == ArchElemType::Q8_0) ? 32 : 32;
+            const int64_t blocks = (ne0 + block_elems - 1) / block_elems;
+            return blocks * arch_elem_size(type);
+        }
+        case ArchElemType::Q4_K: return (ne0 / 256) * arch_elem_size(type);
+        case ArchElemType::Q5_K: return (ne0 / 256) * arch_elem_size(type);
+        case ArchElemType::Q6_K: return (ne0 / 256) * arch_elem_size(type);
+        case ArchElemType::Q8_K: return (ne0 / 256) * arch_elem_size(type);
+        default: return ne0 * arch_elem_size(type);
+    }
+}
+
+const char* fusion_op_name(FusionOp op) {
+    switch (op) {
+        case FusionOp::kNone: return "none";
+        case FusionOp::kInput: return "input";
+        case FusionOp::kWeight: return "weight";
+        case FusionOp::kNewTensor: return "new_tensor";
+        case FusionOp::kMulMat: return "mul_mat";
+        case FusionOp::kMulMatId: return "mul_mat_id";
+        case FusionOp::kAdd: return "add";
+        case FusionOp::kSub: return "sub";
+        case FusionOp::kMul: return "mul";
+        case FusionOp::kNeg: return "neg";
+        case FusionOp::kSqr: return "sqr";
+        case FusionOp::kSigmoid: return "sigmoid";
+        case FusionOp::kSilu: return "silu";
+        case FusionOp::kTanh: return "tanh";
+        case FusionOp::kRelu: return "relu";
+        case FusionOp::kExp: return "exp";
+        case FusionOp::kScale: return "scale";
+        case FusionOp::kRmsNorm: return "rms_norm";
+        case FusionOp::kNorm: return "norm";
+        case FusionOp::kL2Norm: return "l2_norm";
+        case FusionOp::kSumRows: return "sum_rows";
+        case FusionOp::kClamp: return "clamp";
+        case FusionOp::kGetRows: return "get_rows";
+        case FusionOp::kReshape: return "reshape";
+        case FusionOp::kView: return "view";
+        case FusionOp::kTranspose: return "transpose";
+        case FusionOp::kPermute: return "permute";
+        case FusionOp::kCont: return "cont";
+        case FusionOp::kConcat: return "concat";
+        case FusionOp::kRepeat: return "repeat";
+        case FusionOp::kPadExt: return "pad_ext";
+        case FusionOp::kRope: return "rope";
+        case FusionOp::kSoftmax: return "softmax";
+        case FusionOp::kAttn: return "attn";
+        case FusionOp::kAttnNoCache: return "attn_no_cache";
+        case FusionOp::kSsmConv: return "ssm_conv";
+        case FusionOp::kSsmScan: return "ssm_scan";
+        case FusionOp::kGatedDeltaNet: return "gated_delta_net";
+        case FusionOp::kGatedLinearAttn: return "gated_linear_attn";
+        case FusionOp::kRwkvWkv6: return "rwkv_wkv6";
+        case FusionOp::kRwkvWkv7: return "rwkv_wkv7";
+        case FusionOp::kSwigluSplit: return "swiglu_split";
+        case FusionOp::kRecurrentRead: return "recurrent_read";
+        case FusionOp::kStateStore: return "state_store";
+        case FusionOp::kCpy: return "cpy";
+    }
+    return "?";
+}
+
+FusionArchGraphContext::FusionArchGraphContext(const FusionArchModelBase& model,
+                                               FusionUbatch ubatch,
+                                               FusionArchCparams cparams)
+    : model_(model), ubatch_(ubatch), cparams_(cparams) {
+    if (ubatch_.n_tokens <= 0 || ubatch_.n_seq_tokens <= 0 || ubatch_.n_seqs <= 0) {
+        fail("ubatch dimensions must be positive");
+    }
+    // Reserve a layer-proportional node pool so deep graphs do not
+    // reallocate repeatedly (measured in the perf pass; see test output).
+    const size_t est = 64 + static_cast<size_t>(model.hparams().n_layer_all) * 48;
+    nodes_.reserve(est);
+    t_layer_inp.assign(model.hparams().n_layer_all, FusionTensor::absent());
+}
+
+size_t FusionArchGraphContext::node_count(FusionOp op) const {
+    size_t n = 0;
+    for (const auto& node : nodes_) {
+        if (node.op == op) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+int32_t FusionArchGraphContext::push_node(FusionOp op, std::vector<int32_t> inputs, FusionTensor output,
+                                          std::array<int64_t, 4> iparams, std::array<float, 2> fparams) const {
+    FusionArchNode node;
+    node.op = op;
+    node.inputs = std::move(inputs);
+    node.output = output;
+    node.iparams = iparams;
+    node.fparams = fparams;
+    const int32_t id = static_cast<int32_t>(nodes_.size());
+    node.output.id = id;
+    nodes_.push_back(std::move(node));
+    return id;
+}
+
+FusionTensor FusionArchGraphContext::ensure_node(FusionTensor t) const {
+    if (!t.present) {
+        fail("absent tensor used in graph: '" + t.name + "'");
+    }
+    if (t.id >= 0) {
+        return t;
+    }
+    if (t.nb == std::array<int64_t, 4>{0, 0, 0, 0}) {
+        t.nb = contiguous_strides(t.type, t.ne);
+    }
+    t.id = push_node(t.name.empty() ? FusionOp::kWeight : FusionOp::kWeight, {}, t);
+    return t;
+}
+
+FusionTensor FusionArchGraphContext::new_tensor(ArchElemType type, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) {
+    FusionTensor t;
+    t.present = true;
+    t.type = type;
+    t.ne = {ne0, ne1, ne2, ne3};
+    t.nb = contiguous_strides(type, t.ne);
+    t.id = push_node(FusionOp::kNewTensor, {}, t);
+    t.id = static_cast<int32_t>(nodes_.size()) - 1;
+    return t;
+}
+
+FusionTensor FusionArchGraphContext::input_tensor(const std::string& name, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) {
+    FusionTensor t;
+    t.present = true;
+    t.name = name;
+    t.ne = {ne0, ne1, ne2, ne3};
+    t.nb = contiguous_strides(t.type, t.ne);
+    t.id = push_node(FusionOp::kInput, {}, t);
+    t.id = static_cast<int32_t>(nodes_.size()) - 1;
+    return t;
+}
+
+namespace {
+
+FusionTensor binary_shape(const FusionArchGraphContext& ctx, FusionOp op, FusionTensor a, FusionTensor b, const char* what) {
+    a = ctx.ensure_node(std::move(a));
+    b = ctx.ensure_node(std::move(b));
+    FusionTensor out;
+    out.present = true;
+    out.type = a.type;
+    for (int d = 0; d < 4; ++d) {
+        const int64_t x = a.ne_dim(d);
+        const int64_t y = b.ne_dim(d);
+        if (x == y || y == 1) {
+            out.ne[static_cast<size_t>(d)] = x;
+        } else if (x == 1) {
+            out.ne[static_cast<size_t>(d)] = y;
+        } else {
+            fail(std::string(what) + ": shape mismatch on dim " + std::to_string(d));
+        }
+    }
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = -1;
+    return out;
+}
+
+} // namespace
+
+FusionTensor FusionArchGraphContext::add(FusionTensor a, FusionTensor b) {
+    FusionTensor out = binary_shape(*this, FusionOp::kAdd, a, b, "add");
+    const int32_t ia = ensure_node(a).id;
+    const int32_t ib = ensure_node(b).id;
+    out.id = push_node(FusionOp::kAdd, {ia, ib}, out);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::sub(FusionTensor a, FusionTensor b) {
+    FusionTensor out = binary_shape(*this, FusionOp::kSub, a, b, "sub");
+    const int32_t ia = ensure_node(a).id;
+    const int32_t ib = ensure_node(b).id;
+    out.id = push_node(FusionOp::kSub, {ia, ib}, out);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::mul(FusionTensor a, FusionTensor b) {
+    FusionTensor out = binary_shape(*this, FusionOp::kMul, a, b, "mul");
+    const int32_t ia = ensure_node(a).id;
+    const int32_t ib = ensure_node(b).id;
+    out.id = push_node(FusionOp::kMul, {ia, ib}, out);
+    return out;
+}
+
+namespace {
+
+FusionTensor unary(FusionArchGraphContext& ctx, FusionOp op, FusionTensor a, float p0 = 0.0f, float p1 = 0.0f) {
+    a = ctx.ensure_node(std::move(a));
+    FusionTensor out = a;
+    out.id = -1;
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.name.clear();
+    out.id = ctx.push_node(op, {a.id}, out, {}, {p0, p1});
+    return out;
+}
+
+} // namespace
+
+FusionTensor FusionArchGraphContext::neg(FusionTensor a) { return unary(*this, FusionOp::kNeg, std::move(a)); }
+FusionTensor FusionArchGraphContext::sqr(FusionTensor a) { return unary(*this, FusionOp::kSqr, std::move(a)); }
+FusionTensor FusionArchGraphContext::sigmoid(FusionTensor a) { return unary(*this, FusionOp::kSigmoid, std::move(a)); }
+FusionTensor FusionArchGraphContext::silu(FusionTensor a) { return unary(*this, FusionOp::kSilu, std::move(a)); }
+FusionTensor FusionArchGraphContext::tanh(FusionTensor a) { return unary(*this, FusionOp::kTanh, std::move(a)); }
+FusionTensor FusionArchGraphContext::relu(FusionTensor a) { return unary(*this, FusionOp::kRelu, std::move(a)); }
+FusionTensor FusionArchGraphContext::exp(FusionTensor a) { return unary(*this, FusionOp::kExp, std::move(a)); }
+FusionTensor FusionArchGraphContext::scale(FusionTensor a, float f) { return unary(*this, FusionOp::kScale, std::move(a), f); }
+FusionTensor FusionArchGraphContext::clamp(FusionTensor a, float lo, float hi) { return unary(*this, FusionOp::kClamp, std::move(a), lo, hi); }
+FusionTensor FusionArchGraphContext::rms_norm(FusionTensor a, float eps) { return unary(*this, FusionOp::kRmsNorm, std::move(a), eps); }
+FusionTensor FusionArchGraphContext::norm(FusionTensor a, float eps) { return unary(*this, FusionOp::kNorm, std::move(a), eps); }
+FusionTensor FusionArchGraphContext::l2_norm(FusionTensor a, float eps) { return unary(*this, FusionOp::kL2Norm, std::move(a), eps); }
+FusionTensor FusionArchGraphContext::softmax(FusionTensor a) { return unary(*this, FusionOp::kSoftmax, std::move(a)); }
+
+FusionTensor FusionArchGraphContext::sum_rows(FusionTensor a) {
+    const int32_t ia = ensure_node(a).id;
+    FusionTensor out = a;
+    out.ne[0] = 1;
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kSumRows, {ia}, out);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::get_rows(FusionTensor a, FusionTensor ids) {
+    const int32_t ia = ensure_node(a).id;
+    const int32_t ib = ensure_node(ids).id;
+    FusionTensor out;
+    out.present = true;
+    out.type = a.type;
+    out.ne = {a.ne_dim(0), ids.n_elements(), 1, 1};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kGetRows, {ia, ib}, out);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::mul_mat(FusionTensor w, FusionTensor x) {
+    w = ensure_node(std::move(w));
+    x = ensure_node(std::move(x));
+    if (w.ne_dim(0) != x.ne_dim(0)) {
+        fail("mul_mat: contract dim mismatch (w.ne0=" + std::to_string(w.ne_dim(0)) +
+             ", x.ne0=" + std::to_string(x.ne_dim(0)) + ")");
+    }
+    FusionTensor out;
+    out.present = true;
+    out.type = x.type;
+    out.ne = {w.ne_dim(1), x.ne_dim(1), x.ne_dim(2), x.ne_dim(3)};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kMulMat, {w.id, x.id}, out);
+    return out;
+}
+
+namespace {
+
+FusionTensor reshaped(FusionArchGraphContext& ctx, FusionTensor a, std::array<int64_t, 4> ne) {
+    const int32_t ia = ctx.ensure_node(a).id;
+    if (a.n_elements() != ne[0] * ne[1] * ne[2] * ne[3]) {
+        fail("reshape: element count mismatch");
+    }
+    FusionTensor out;
+    out.present = true;
+    out.type = a.type;
+    out.ne = ne;
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = ctx.push_node(FusionOp::kReshape, {ia}, out, {ne[0], ne[1], ne[2], ne[3]});
+    return out;
+}
+
+FusionTensor viewed(FusionArchGraphContext& ctx, FusionTensor a, std::array<int64_t, 4> ne,
+                    std::array<int64_t, 4> nb, int64_t offset) {
+    const int32_t ia = ctx.ensure_node(a).id;
+    FusionTensor out;
+    out.present = true;
+    out.type = a.type;
+    out.ne = ne;
+    out.nb = nb;
+    out.id = ctx.push_node(FusionOp::kView, {ia}, out, {offset, 0, 0, 0});
+    return out;
+}
+
+} // namespace
+
+FusionTensor FusionArchGraphContext::reshape_2d(FusionTensor a, int64_t ne0, int64_t ne1) {
+    return reshaped(*this, std::move(a), {ne0, ne1, 1, 1});
+}
+FusionTensor FusionArchGraphContext::reshape_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2) {
+    return reshaped(*this, std::move(a), {ne0, ne1, ne2, 1});
+}
+FusionTensor FusionArchGraphContext::reshape_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) {
+    return reshaped(*this, std::move(a), {ne0, ne1, ne2, ne3});
+}
+
+FusionTensor FusionArchGraphContext::view_1d(FusionTensor a, int64_t ne0, int64_t offset) {
+    return viewed(*this, a, {ne0, 1, 1, 1}, {a.element_size(), 0, 0, 0}, offset);
+}
+FusionTensor FusionArchGraphContext::view_2d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t nb1, int64_t offset) {
+    return viewed(*this, a, {ne0, ne1, 1, 1}, {a.element_size(), nb1, 0, 0}, offset);
+}
+FusionTensor FusionArchGraphContext::view_3d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2,
+                                             int64_t nb1, int64_t nb2, int64_t offset) {
+    return viewed(*this, a, {ne0, ne1, ne2, 1}, {a.element_size(), nb1, nb2, 0}, offset);
+}
+FusionTensor FusionArchGraphContext::view_4d(FusionTensor a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3,
+                                             int64_t nb1, int64_t nb2, int64_t nb3, int64_t offset) {
+    return viewed(*this, a, {ne0, ne1, ne2, ne3}, {a.element_size(), nb1, nb2, nb3}, offset);
+}
+
+FusionTensor FusionArchGraphContext::transpose(FusionTensor a) {
+    const int32_t ia = ensure_node(a).id;
+    FusionTensor out = a;
+    std::swap(out.ne[0], out.ne[1]);
+    std::swap(out.nb[0], out.nb[1]);
+    out.id = push_node(FusionOp::kTranspose, {ia}, out);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::permute(FusionTensor a, int ax0, int ax1, int ax2, int ax3) {
+    const int32_t ia = ensure_node(a).id;
+    const std::array<int, 4> axes{ax0, ax1, ax2, ax3};
+    FusionTensor out = a;
+    for (int d = 0; d < 4; ++d) {
+        const int src = axes[static_cast<size_t>(d)];
+        if (src < 0 || src > 3) {
+            fail("permute: axis out of range");
+        }
+        out.ne[static_cast<size_t>(d)] = a.ne_dim(src);
+        out.nb[static_cast<size_t>(d)] = a.nb_dim(src);
+    }
+    out.id = push_node(FusionOp::kPermute, {ia}, out, {ax0, ax1, ax2, ax3});
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::cont(FusionTensor a) {
+    const int32_t ia = ensure_node(a).id;
+    FusionTensor out = a;
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kCont, {ia}, out);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::concat(FusionTensor a, FusionTensor b, int dim) {
+    const int32_t ia = ensure_node(a).id;
+    const int32_t ib = ensure_node(b).id;
+    if (dim < 0 || dim > 3) {
+        fail("concat: dim out of range");
+    }
+    FusionTensor out = a;
+    for (int d = 0; d < 4; ++d) {
+        if (d == dim) {
+            out.ne[static_cast<size_t>(d)] = a.ne_dim(d) + b.ne_dim(d);
+        } else if (a.ne_dim(d) != b.ne_dim(d)) {
+            fail("concat: shape mismatch on dim " + std::to_string(d));
+        }
+    }
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kConcat, {ia, ib}, out, {dim, 0, 0, 0});
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::repeat(FusionTensor a, FusionTensor target) {
+    const int32_t ia = ensure_node(a).id;
+    const int32_t ib = ensure_node(target).id;
+    for (int d = 0; d < 4; ++d) {
+        if (target.ne_dim(d) % a.ne_dim(d) != 0) {
+            fail("repeat: target dim not a multiple on dim " + std::to_string(d));
+        }
+    }
+    FusionTensor out = target;
+    out.id = push_node(FusionOp::kRepeat, {ia, ib}, out);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::pad_ext(FusionTensor a, int64_t p0, int64_t p1, int64_t p2, int64_t p3,
+                                             int64_t p4, int64_t p5, int64_t p6, int64_t p7) {
+    const int32_t ia = ensure_node(a).id;
+    FusionTensor out = a;
+    const std::array<int64_t, 8> pads{p0, p1, p2, p3, p4, p5, p6, p7};
+    for (int d = 0; d < 4; ++d) {
+        out.ne[static_cast<size_t>(d)] = a.ne_dim(d) + pads[static_cast<size_t>(2 * d)] + pads[static_cast<size_t>(2 * d + 1)];
+    }
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kPadExt, {ia}, out, {p0, p1, p2, p3});
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::ssm_conv(FusionTensor x, FusionTensor w) {
+    const int32_t ix = ensure_node(x).id;
+    const int32_t iw = ensure_node(w).id;
+    if (w.ne_dim(1) != x.ne_dim(1)) {
+        fail("ssm_conv: weight channels mismatch");
+    }
+    const int64_t nt = x.ne_dim(0) - w.ne_dim(0) + 1;
+    if (nt <= 0) {
+        fail("ssm_conv: input shorter than kernel");
+    }
+    FusionTensor out;
+    out.present = true;
+    out.type = x.type;
+    out.ne = {x.ne_dim(1), nt, x.ne_dim(2), x.ne_dim(3)};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kSsmConv, {ix, iw}, out, {w.ne_dim(0), 0, 0, 0});
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::ssm_scan(FusionTensor ssm, FusionTensor x, FusionTensor dt, FusionTensor A,
+                                              FusionTensor B, FusionTensor C, FusionTensor ids, int64_t K) {
+    const int32_t i0 = ensure_node(ssm).id;
+    const int32_t i1 = ensure_node(x).id;
+    const int32_t i2 = ensure_node(dt).id;
+    const int32_t i3 = ensure_node(A).id;
+    const int32_t i4 = ensure_node(B).id;
+    const int32_t i5 = ensure_node(C).id;
+    const int32_t i6 = ensure_node(ids).id;
+    (void) i6;
+    // combined [output | final state] layout, as the builders view it
+    const int64_t state_elems = ssm.n_elements();
+    const int64_t total = x.n_elements() + state_elems;
+    FusionTensor out;
+    out.present = true;
+    out.type = x.type;
+    out.ne = {total, 1, 1, 1};
+    out.nb = {x.element_size(), 0, 0, 0};
+    out.id = push_node(FusionOp::kSsmScan, {i0, i1, i2, i3, i4, i5, i6}, out, {K, 0, 0, 0});
+    return out;
+}
+
+namespace {
+
+FusionTensor packed_recurrence_output(FusionArchGraphContext& ctx, FusionOp op,
+                                      std::vector<FusionTensor> inputs, int64_t out_elems, int64_t state_elems) {
+    std::vector<int32_t> ids;
+    ids.reserve(inputs.size());
+    for (auto& t : inputs) {
+        if (t.present) {
+            ids.push_back(ctx.ensure_node(std::move(t)).id);
+        }
+    }
+    FusionTensor out;
+    out.present = true;
+    out.type = ArchElemType::F32;
+    out.ne = {out_elems + state_elems, 1, 1, 1};
+    out.nb = {4, 0, 0, 0};
+    out.id = ctx.push_node(op, std::move(ids), out, {state_elems, 0, 0, 0});
+    return out;
+}
+
+} // namespace
+
+FusionTensor FusionArchGraphContext::gated_delta_net(FusionTensor q, FusionTensor k, FusionTensor v, FusionTensor g,
+                                                     FusionTensor b, FusionTensor s, FusionTensor pk, FusionTensor pv,
+                                                     FusionTensor pgb, FusionTensor rep_n, bool keep) {
+    FusionTensor out = packed_recurrence_output(*this, FusionOp::kGatedDeltaNet,
+                                                {q, k, v, g, b, s, pk, pv, pgb, rep_n},
+                                                v.ne_dim(0) * v.ne_dim(1) * v.ne_dim(2) * v.ne_dim(3),
+                                                s.n_elements());
+    nodes_.back().iparams[1] = keep ? 1 : 0;
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::gated_linear_attn(FusionTensor k, FusionTensor v, FusionTensor r, FusionTensor w,
+                                                       FusionTensor s, float attn_scale) {
+    FusionTensor out = packed_recurrence_output(*this, FusionOp::kGatedLinearAttn, {k, v, r, w, s},
+                                                v.n_elements(), s.n_elements());
+    nodes_.back().fparams[0] = attn_scale;
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::rwkv_wkv6(FusionTensor k, FusionTensor v, FusionTensor r, FusionTensor first,
+                                               FusionTensor w, FusionTensor s) {
+    return packed_recurrence_output(*this, FusionOp::kRwkvWkv6, {k, v, r, first, w, s},
+                                    v.n_elements(), s.n_elements());
+}
+
+FusionTensor FusionArchGraphContext::rwkv_wkv7(FusionTensor r, FusionTensor w, FusionTensor k, FusionTensor v,
+                                               FusionTensor kk, FusionTensor ka, FusionTensor s) {
+    return packed_recurrence_output(*this, FusionOp::kRwkvWkv7, {r, w, k, v, kk, ka, s},
+                                    v.n_elements(), s.n_elements());
+}
+
+FusionTensor FusionArchGraphContext::swiglu_split(FusionTensor gate, FusionTensor value) {
+    const int32_t ig = ensure_node(gate).id;
+    const int32_t iv = ensure_node(value).id;
+    FusionTensor out = value;
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kSwigluSplit, {ig, iv}, out);
+    return out;
+}
+
+void FusionArchGraphContext::build_forward_expand(FusionTensor t) {
+    const int32_t it = ensure_node(std::move(t)).id;
+    FusionTensor out = nodes_.at(static_cast<size_t>(it)).output;
+    push_node(FusionOp::kStateStore, {it}, out);
+}
+
+FusionTensor FusionArchGraphContext::cpy(FusionTensor src, FusionTensor dst) {
+    const int32_t is = ensure_node(src).id;
+    const int32_t id = ensure_node(dst).id;
+    FusionTensor out = dst;
+    out.id = push_node(FusionOp::kCpy, {is, id}, out);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::cb(FusionTensor t, const std::string& label, int il) {
+    if (t.id >= 0 && static_cast<size_t>(t.id) < nodes_.size()) {
+        nodes_[static_cast<size_t>(t.id)].label = label + "@" + std::to_string(il);
+    }
+    (void) il;
+    return t;
+}
+
+// ---- shared helpers ----
+
+FusionTensor FusionArchGraphContext::build_lora_mm(FusionTensor w, FusionTensor x) const {
+    return const_cast<FusionArchGraphContext*>(this)->mul_mat(std::move(w), std::move(x));
+}
+
+FusionTensor FusionArchGraphContext::build_norm(FusionTensor x, FusionTensor w, FusionTensor b,
+                                                FusionNormType type, int /*il*/) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    FusionTensor cur = (type == FusionNormType::kRms)
+                           ? self->rms_norm(std::move(x), model_.hparams().f_norm_rms_eps)
+                           : self->norm(std::move(x), model_.hparams().f_norm_eps);
+    if (w.present) {
+        cur = self->mul(cur, w);
+        if (b.present) {
+            cur = self->add(cur, b);
+        }
+    }
+    return cur;
+}
+
+FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, FusionTensor up_b,
+                                               FusionTensor gate, FusionTensor gate_b, FusionTensor down, FusionTensor down_b,
+                                               FusionFfnAct act, int /*il*/) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    FusionTensor cur = self->mul_mat(gate, x);
+    if (gate_b.present) {
+        cur = self->add(cur, gate_b);
+    }
+    FusionTensor upcur = self->mul_mat(up, x);
+    if (up_b.present) {
+        upcur = self->add(upcur, up_b);
+    }
+    switch (act) {
+        case FusionFfnAct::kSilu: cur = self->silu(cur); break;
+        case FusionFfnAct::kGelu: fail("build_ffn: gelu activation not used by this slice's archs");
+        case FusionFfnAct::kRelu: cur = self->relu(cur); break;
+        case FusionFfnAct::kSigmoid: cur = self->sigmoid(cur); break;
+        case FusionFfnAct::kNone: break;
+    }
+    cur = self->mul(cur, upcur);
+    cur = self->mul_mat(down, cur);
+    if (down_b.present) {
+        cur = self->add(cur, down_b);
+    }
+    return cur;
+}
+
+FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor gate_inp, FusionTensor up_exps,
+                                                   FusionTensor gate_exps, FusionTensor down_exps, FusionTensor exp_probs_b,
+                                                   int64_t n_expert, int64_t n_expert_used, FusionFfnAct /*act*/,
+                                                   bool /*norm_w*/, float /*w_scale*/, FusionGatingFunc gating, int /*il*/) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    FusionTensor logits = self->mul_mat(gate_inp, x);
+    if (exp_probs_b.present) {
+        logits = self->add(logits, exp_probs_b);
+    }
+    if (gating == FusionGatingFunc::kSoftmax) {
+        logits = self->softmax(logits);
+    } else if (gating == FusionGatingFunc::kSigmoid) {
+        logits = self->sigmoid(logits);
+    }
+    // expert application is one indexed-matmul node; the executor slice
+    // owns per-expert dispatch (builder semantics recorded faithfully).
+    std::vector<int32_t> in;
+    in.push_back(self->ensure_node(up_exps).id);
+    in.push_back(self->ensure_node(gate_exps).id);
+    in.push_back(self->ensure_node(down_exps).id);
+    in.push_back(self->ensure_node(x).id);
+    in.push_back(self->ensure_node(logits).id);
+    FusionTensor out;
+    out.present = true;
+    out.type = x.type;
+    out.ne = {down_exps.ne_dim(1), x.ne_dim(1), x.ne_dim(2), x.ne_dim(3)};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = self->push_node(FusionOp::kMulMatId, in, out, {n_expert, n_expert_used, 0, 0});
+    return out;
+}
+
+FusionArchGraphContext::Qkv FusionArchGraphContext::build_qkv(const FusionArchLayer& layer, FusionTensor x,
+                                                              int64_t n_embd_head, int64_t n_head,
+                                                              int64_t n_head_kv, int il) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    const int64_t n_tokens_v = x.ne_dim(1);
+    Qkv out;
+    if (layer.has("wqkv")) {
+        FusionTensor qkv = self->mul_mat(layer.t("wqkv"), x);
+        const FusionTensor qkv_b = layer.t("wqkv_b");
+        if (qkv_b.present) {
+            qkv = self->add(qkv, qkv_b);
+        }
+        const int64_t n_q = n_embd_head * n_head;
+        const int64_t n_k = n_embd_head * n_head_kv;
+        const int64_t row = self->nodes_.at(static_cast<size_t>(qkv.id)).output.row_size();
+        out.q = self->view_3d(qkv, n_embd_head, n_head, n_tokens_v, row, qkv.nb_dim(1), 0);
+        out.k = self->view_3d(qkv, n_embd_head, n_head_kv, n_tokens_v, row, qkv.nb_dim(1),
+                              arch_row_size(qkv.type, n_q));
+        out.v = self->view_3d(qkv, n_embd_head, n_head_kv, n_tokens_v, row, qkv.nb_dim(1),
+                              arch_row_size(qkv.type, n_q + n_k));
+        self->cb(out.q, "Qcur", il);
+        self->cb(out.k, "Kcur", il);
+        self->cb(out.v, "Vcur", il);
+        return out;
+    }
+    out.q = self->mul_mat(layer.t("wq"), x);
+    if (layer.t("wq_b").present) {
+        out.q = self->add(out.q, layer.t("wq_b"));
+    }
+    out.q = self->reshape_3d(out.q, n_embd_head, n_head, n_tokens_v);
+    self->cb(out.q, "Qcur", il);
+    out.k = self->mul_mat(layer.t("wk"), x);
+    if (layer.t("wk_b").present) {
+        out.k = self->add(out.k, layer.t("wk_b"));
+    }
+    out.k = self->reshape_3d(out.k, n_embd_head, n_head_kv, n_tokens_v);
+    self->cb(out.k, "Kcur", il);
+    out.v = self->mul_mat(layer.t("wv"), x);
+    if (layer.t("wv_b").present) {
+        out.v = self->add(out.v, layer.t("wv_b"));
+    }
+    out.v = self->reshape_3d(out.v, n_embd_head, n_head_kv, n_tokens_v);
+    self->cb(out.v, "Vcur", il);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos, int /*il*/) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    const int32_t ix = self->ensure_node(x).id;
+    const int32_t ip = self->ensure_node(pos).id;
+    FusionTensor out = x;
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = self->push_node(FusionOp::kRope, {ix, ip}, out,
+                             {static_cast<int64_t>(model_.hparams().n_rot()),
+                              static_cast<int64_t>(model_.hparams().rope_mode), 0, 0});
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k,
+                                                FusionTensor v, float kq_scale, int /*il*/, bool use_cache) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    const int32_t iq = self->ensure_node(q).id;
+    const int32_t ik = self->ensure_node(k).id;
+    const int32_t iv = self->ensure_node(v).id;
+    FusionTensor core;
+    core.present = true;
+    core.type = v.type;
+    core.ne = {v.ne_dim(0) * v.ne_dim(1), q.ne_dim(2), 1, 1};
+    core.nb = contiguous_strides(core.type, core.ne);
+    core.id = self->push_node(use_cache ? FusionOp::kAttn : FusionOp::kAttnNoCache, {iq, ik, iv}, core,
+                              {0, 0, 0, 0}, {kq_scale, 0.0f});
+    if (!wo.present) {
+        return core;
+    }
+    FusionTensor cur = self->mul_mat(wo, core);
+    if (wo_b.present) {
+        cur = self->add(cur, wo_b);
+    }
+    return cur;
+}
+
+FusionTensor FusionArchGraphContext::build_inp_embd(FusionTensor tok_embd) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    FusionTensor rows = self->get_rows(tok_embd, self->input_tensor("inp_tokens", n_tokens()));
+    return rows;
+}
+
+FusionTensor FusionArchGraphContext::build_inp_pos() const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    return self->input_tensor("inp_pos", n_tokens());
+}
+
+FusionTensor FusionArchGraphContext::build_inp_out_ids() const {
+    // single-logit decode path has no out-ids tensor; builders guard on it
+    return FusionTensor::absent();
+}
+
+FusionTensor FusionArchGraphContext::build_cvec(FusionTensor x, int /*il*/) const {
+    return x; // no control-vector tensor in this slice; upstream is identity without one
+}
+
+FusionTensor FusionArchGraphContext::build_rs(const FusionGraphInputRs* /*inp*/, FusionTensor state_all,
+                                              int64_t state_size, int64_t n_seqs,
+                                              const GetStateRows& get_rows_fn, bool /*in_place*/) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    if (get_rows_fn) {
+        FusionTensor ids = self->input_tensor("rs_ids", n_seqs);
+        return get_rows_fn(self, state_all, ids);
+    }
+    const int32_t is = self->ensure_node(state_all).id;
+    FusionTensor out;
+    out.present = true;
+    out.type = state_all.type;
+    out.ne = {state_size, n_seqs, 1, 1};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = self->push_node(FusionOp::kRecurrentRead, {is}, out, {state_size, n_seqs, 0, 0});
+    return out;
+}
+
+void FusionArchGraphContext::build_conv_state_store(const FusionGraphInputRs* /*inp*/, FusionTensor state_all,
+                                                    FusionTensor conv_x, int64_t n_cols, int64_t offs) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    const int32_t ix = self->ensure_node(conv_x).id;
+    const int32_t is = self->ensure_node(state_all).id;
+    FusionTensor out = state_all;
+    self->push_node(FusionOp::kStateStore, {ix, is}, out, {n_cols, offs, 0, 0});
+}
+
+} // namespace quant
