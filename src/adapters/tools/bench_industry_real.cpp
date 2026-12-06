@@ -4,7 +4,7 @@
 // Loads a real model (GGUF Q8_0 ~near-lossless ground truth) via gguf_bridge,
 // dequantizes every weight tensor to FP32, then quantizes + dequantizes each
 // tensor with BOTH:
-//   - industry formats, ported byte-exactly from llama.cpp (ggml-quants.c):
+//   - industry formats, ported byte-exactly from llama.cpp (quant-tensor-quants.c):
 //       Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, F16  (32-weight blocks)
 //       Q2_K, Q4_K, Q6_K, Q8_K              (256-weight super-blocks)
 //   - native Quant formats through FormatRegistry (singles + adaptive mixes).

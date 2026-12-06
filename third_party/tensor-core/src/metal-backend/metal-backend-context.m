@@ -1,12 +1,12 @@
-#import "quant-tensor-metal-context.h"
+#import "metal-backend-context.h"
 
-#import "quant-tensor-impl.h"
+#import "quant_tensor_impl.h"
 #import "quant-tensor-backend-impl.h"
 
-#import "quant-tensor-metal-impl.h"
-#import "quant-tensor-metal-common.h"
-#import "quant-tensor-metal-ops.h"
-#import "quant-tensor-metal-fusion.h"
+#import "metal-backend-impl.h"
+#import "metal-backend-common.h"
+#import "metal-backend-ops.h"
+#import "metal-backend-fusion.h"
 
 #import <Foundation/Foundation.h>
 

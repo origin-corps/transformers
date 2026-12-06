@@ -1,10 +1,10 @@
-#import "quant-tensor-metal-device.h"
-#import "quant-tensor-metal-fusion.h"
+#import "metal-backend-device.h"
+#import "metal-backend-fusion.h"
 
-#import "quant-tensor-impl.h"
+#import "quant_tensor_impl.h"
 #import "quant-tensor-backend-impl.h"
-#import "quant-tensor-metal-impl.h"
-#import "quant-tensor-metal-common.h"
+#import "metal-backend-impl.h"
+#import "metal-backend-common.h"
 
 #include <Foundation/Foundation.h>
 
@@ -274,7 +274,7 @@ static bool quant_tensor_metal_library_flatten_file(NSMutableString * dst, NSStr
             if (!resolved) {
                 if (error) {
                     NSString * msg = [NSString stringWithFormat:@"could not resolve include \"%@\" from '%@'", include_name, path];
-                    *error = [NSError errorWithDomain:@"quant-tensor-metal-source-flatten" code:1
+                    *error = [NSError errorWithDomain:@"metal-backend-source-flatten" code:1
                                              userInfo:@{NSLocalizedDescriptionKey: msg}];
                 }
                 return false;
