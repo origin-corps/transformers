@@ -704,7 +704,9 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     FusionTensor core;
     core.present = true;
     core.type = v.type;
-    core.ne = {v.ne_dim(0) * v.ne_dim(1), q.ne_dim(2), 1, 1};
+    // KV heads are repeated to the query head count before the output
+    // projection (GQA), so the core width is head_dim * n_head_q.
+    core.ne = {v.ne_dim(0) * q.ne_dim(1), q.ne_dim(2), 1, 1};
     core.nb = contiguous_strides(core.type, core.ne);
     core.id = self->push_node(use_cache ? FusionOp::kAttn : FusionOp::kAttnNoCache, {iq, ik, iv}, core,
                               {0, 0, 0, 0}, {kq_scale, 0.0f});
