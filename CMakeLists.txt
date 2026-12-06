@@ -766,6 +766,13 @@ if(QUANT_TENSOR_CORE)
   add_subdirectory(third_party/tensor-core)
 endif()
 
+# L4 multimodal library (src/fusion_mtmd): projector graphs + media
+# helpers on top of the vendored tensor core. Requires QUANT_TENSOR_CORE.
+option(QUANT_FUSION_MTMD "Build fusion_mtmd library + fusion_mtmd_cli (requires QUANT_TENSOR_CORE)" OFF)
+if(QUANT_FUSION_MTMD)
+  add_subdirectory(src/fusion_mtmd)
+endif()
+
 # ===========================================================================
 # P2: install + packaging - `cmake --install` / CPack shipped nothing before
 # (zero install() rules). Tools + public headers + static libs install so a
