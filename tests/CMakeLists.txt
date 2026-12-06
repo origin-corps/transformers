@@ -436,6 +436,10 @@ set_tests_properties(test_wave7_missing PROPERTIES LABELS "inference")
 add_quant_test_full(test_unified_trainer test_unified_trainer.cpp quant_trainer quant_model quant_tokenizer ${_default_timeout})
 set_tests_properties(test_unified_trainer PROPERTIES LABELS "training")
 
+# Architecture models (W0-W2 mock verification)
+add_quant_test_full(test_arch_models test_arch_models.cpp quant_arch_models ${_default_timeout})
+set_tests_properties(test_arch_models PROPERTIES LABELS "core")
+
 # ── Phase 15 Wave 6 model-features evidence (L050-L061, Wave-6 owner) ──
 add_quant_test_full(test_wave6_model_feats test_wave6_model_feats.cpp quant_trainer quant_model quant_moe_variants quant_inference quant_format quant_math quant_core ${_long_timeout})
 set_tests_properties(test_wave6_model_feats PROPERTIES LABELS "training")
