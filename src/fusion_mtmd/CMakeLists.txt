@@ -28,7 +28,9 @@ enable_language(C)
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/stb_image ${CMAKE_BINARY_DIR}/third_party/stb_image)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/miniaudio ${CMAKE_BINARY_DIR}/third_party/miniaudio)
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/subprocess ${CMAKE_BINARY_DIR}/third_party/subprocess)
+if(NOT TARGET fusion_mtmd_subprocess)
+  add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/subprocess ${CMAKE_BINARY_DIR}/third_party/subprocess)
+endif()
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/fusion_mtmd_hash ${CMAKE_BINARY_DIR}/third_party/fusion_mtmd_hash)
 
 set(FUSION_MTMD_CORE_SOURCES
