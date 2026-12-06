@@ -170,7 +170,7 @@ std::string fusion_token_to_piece(const fusion_vocab * vocab, const fusion_vocab
     piece.resize(32);
     const int64_t n = ops->token_to_piece(vocab, token, piece.data(), (int32_t) piece.size(), lstrip, special);
     if (n < 0 || (size_t) n > piece.size()) {
-        piece.resize(std::max<int64_t>(n, 32));
+        piece.resize(n < 0 ? std::max<int64_t>(-n, 32) : std::max<int64_t>(n, 32));
         const int64_t n2 = ops->token_to_piece(vocab, token, piece.data(), (int32_t) piece.size(), lstrip, special);
         if (n2 < 0) {
             return "";
