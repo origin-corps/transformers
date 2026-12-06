@@ -116,7 +116,7 @@ jobs:
             suffix: ubuntu-avx512-x64
             cc: gcc
             cxx: g++
-            defines: '-DCMAKE_C_FLAGS=-mavx512f -mavx512bw -DCMAKE_CXX_FLAGS=-mavx512f -mavx512bw'
+            defines: '-DCMAKE_C_FLAGS="-mavx512f -mavx512bw" -DCMAKE_CXX_FLAGS="-mavx512f -mavx512bw"'
           - os: ubuntu-24.04-arm
             suffix: ubuntu-arm64
             cc: gcc
@@ -530,7 +530,8 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          source /opt/intel/oneapi/setvars.sh
+          # oneapi-basekit image already ran setvars.sh via its ENV/PATH;
+          # sourcing it again exits 3 ("already run") on current images.
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx
           cmake --build build --parallel
       - name: Package
