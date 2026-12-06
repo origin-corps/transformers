@@ -393,6 +393,10 @@ jobs:
       - name: Build ZDNN SDK (cross from source)
         run: |
           set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/fakebin"
+          printf '#!/bin/sh\nif [ "$1" = "-m" ]; then echo s390x; else exec /bin/uname "$@"; fi\n' > "$GITHUB_WORKSPACE/fakebin/uname"
+          chmod +x "$GITHUB_WORKSPACE/fakebin/uname"
+          export PATH="$GITHUB_WORKSPACE/fakebin:$PATH"
           git clone --depth 1 --branch v1.1.2 https://github.com/IBM/zDNN.git zdnn-src
           cd zdnn-src
           autoreconf -fiv
@@ -812,8 +816,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI installer download failed"; exit 1 }
             & "$env:TEMP\webimage.exe" -s -x -f webimage_extracted --log extract.log
             if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI extract failed"; exit 1 }
-            $boot = Get-ChildItem -Path .,$env:TEMP -Recurse -Depth 3 -Filter bootstrapper.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $boot) { Write-Error "oneAPI bootstrapper.exe not found after extract"; exit 1 }
+            $boot = $null
+            for ($i = 0; $i -lt 24 -and -not $boot; $i++) {
+              $boot = Get-ChildItem -Path .,$env:TEMP -Recurse -Depth 4 -Filter bootstrapper.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (-not $boot) { Start-Sleep -Seconds 5 }
+            }
+            if (-not $boot) { Write-Error "oneAPI bootstrapper.exe not found after extract (waited 120s)"; exit 1 }
             & $boot.FullName -s --action install "--components=$($pair[1])" --eula=accept -p=NEED_VS2017_INTEGRATION=0 -p=NEED_VS2019_INTEGRATION=0 -p=NEED_VS2022_INTEGRATION=0 --log-dir=.
             if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI install failed"; exit 1 }
             Remove-Item -Recurse -Force $boot.DirectoryName -ErrorAction SilentlyContinue
