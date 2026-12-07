@@ -586,9 +586,11 @@ Tenstorrent = TT-Metal device-kernel model (a kernel-porting project,
 not a registration); IPU = proprietary Poplar graph toolchain;
 Cerebras = whole-wafer compile-to-fabric appliance, not a host-attached
 backend; SambaNova = proprietary SambaFlow dataflow stack. All five TUs
-are `clang++ -fsyntax-only` clean (exit 0). GUIDs: 20 single-line
+are `clang++ -fsyntax-only` clean (exit 0). GUIDs: 21 single-line
 16-byte GUID blocks in the tree, all distinct (each new GUID prefix
-occurs exactly once). Wiring: `QUANT_TENSOR_<NAME>` options (default
+occurs exactly once). (Count corrected by the quality audit: 21
+single-line blocks at `105f98d`, recount method in
+`docs/quality-audit-baseline.md`.) Wiring: `QUANT_TENSOR_<NAME>` options (default
 OFF), `quant_tensor_add_backend(<Name>)`, reg include/register/
 dynamic-load entries — same three spots as TPU/Groq.
 
