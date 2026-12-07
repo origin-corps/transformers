@@ -92,7 +92,8 @@ public:
 // cluster is verified once and reused (W1 base pattern).
 
 struct FusionDenseArchOptions {
-    // All norms in this cluster are RMS norms; Q/K norm placement varies.
+    // Norm kind for every backbone norm (RMS default; the sequential-GELU
+    // cluster norms are mean/variance norms). Q/K norm placement varies.
     enum class QkNorm : int32_t { kNone = 0, kPerHeadBeforeRope, kFullBeforeReshape };
 
     FusionFfnAct ffn_act = FusionFfnAct::kSilu;
@@ -111,6 +112,19 @@ struct FusionDenseArchOptions {
     bool seq_ffn = false;        // dense FFN has no gate branch (act on up)
     bool parallel_ffn = false;   // FFN reads the attn-normed input; outputs sum
     uint32_t no_rope_layer_step = 0; // skip rope when (il+1) % step == 0
+    // Layer-norm cluster extensions (defaults keep the RMS cluster graphs
+    // byte-identical: no bias adds, no extra norm branch, no Q scaling).
+    FusionNormType norm_type = FusionNormType::kRms;
+    bool norm_bias = false;       // pass the *_b norm tensors to build_norm
+    bool second_attn_norm = false; // attn reads attn_norm_2 when the layer has one
+    // Source of the parallel-FFN input (only consulted when parallel_ffn):
+    // the attention input, the first attn norm (for second-norm archs), or
+    // the FFN norm applied to the residual stream.
+    enum class ParallelFfnInput : int32_t { kAttnNormed = 0, kFirstAttnNorm, kFfnNormOnInput };
+    ParallelFfnInput parallel_ffn_input = ParallelFfnInput::kAttnNormed;
+    bool scale_q_before_attn = false; // scale Q by 1/sqrt(head) and use attn scale 1
+    bool tok_embd_norm = false;  // norm the embedding output before layer 0
+    bool output_bias = false;    // add the output bias after the lm_head matmul
 };
 
 class FusionDenseBackboneGraph final : public FusionArchGraphContext {
@@ -278,6 +292,68 @@ public:
 class FusionQwen3Model final : public FusionArchModelBase {
 public:
     FusionQwen3Model() : FusionArchModelBase(QuantArch::Qwen3) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+// ---------------- W4 sequential-GELU / layer-norm cluster ----------------
+//
+// Archs whose graphs use mean/variance norms with bias tensors and a
+// sequential (ungated) GELU FFN, plus the gated layer-norm sibling.
+// All record on the shared backbone with the options above.
+
+class FusionCodeshellModel final : public FusionArchModelBase {
+public:
+    FusionCodeshellModel() : FusionArchModelBase(QuantArch::Codeshell) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionFalconModel final : public FusionArchModelBase {
+public:
+    FusionFalconModel() : FusionArchModelBase(QuantArch::Falcon) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionGptneoxModel final : public FusionArchModelBase {
+public:
+    FusionGptneoxModel() : FusionArchModelBase(QuantArch::Gptneox) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionStarcoder2Model final : public FusionArchModelBase {
+public:
+    FusionStarcoder2Model() : FusionArchModelBase(QuantArch::Starcoder2) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionBloomModel final : public FusionArchModelBase {
+public:
+    FusionBloomModel() : FusionArchModelBase(QuantArch::Bloom) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionPhi2Model final : public FusionArchModelBase {
+public:
+    FusionPhi2Model() : FusionArchModelBase(QuantArch::Phi2) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionOrionModel final : public FusionArchModelBase {
+public:
+    FusionOrionModel() : FusionArchModelBase(QuantArch::Orion) {}
     void load_arch_hparams(FusionArchLoader& ml) override;
     void load_arch_tensors(FusionArchLoader& ml) override;
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
