@@ -8,18 +8,20 @@
 namespace quant {
 
 // ===========================================================================
-// Q4KVCache — Q4-quantized KV cache (4-bit indices + per-block FP16 codebook)
+// Q4KVCache — Q4-quantized KV cache (4-bit indices + FP16 codebook)
 //
-// Memory layout per block:
-//   - indices:  (block_elements + 1) / 2 bytes  (4-bit packed, 2 per byte)
-//   - codebook: 16 × FP16 (32 bytes)
+// Layout (KV completion slice): token-major flat stream
+//   flat = pos * (heads*head_dim) + head * head_dim + i
+// packed 2 indices/byte (low nibble first). One 16-centroid codebook per
+// TOKEN (16 × FP16), so streaming appends never need a partially-filled
+// block's codebook — the previous per-64-elements-block scheme quantized
+// partial chunks with chunk-local codebooks it then failed to store.
+// Input/output tensors are {1,H,S,D} head-major (Tensor convention);
+// append/get_range scatter/gather per (token, head).
 //
-// Total per-block: ceil(block_elements/2) + 32 bytes
-// At block_size=64, head_dim=64: per token = (64+32)/64 ≈ 1.5 bytes
-// Compared to FP32: 64*4 = 256 bytes per token → ~170× compression per head
-//
-// Block sizes: 32, 64, or 128 elements per codebook partition.
-// Larger blocks → better compression, slightly worse quality.
+// Bounds are loud: bad layer/shape/overflow throws and mutates nothing.
+// block_size_ {32,64,128} is retained as the historical config accessor
+// (quantize_block_quant4 helper granularity); storage blocks are tokens.
 // ===========================================================================
 
 class Q4KVCache {
@@ -36,6 +38,7 @@ public:
     std::pair<Tensor, Tensor> get_all(int layer) const;
 
     int context_len() const;
+    int context_len(int layer) const;
     int64_t max_seq_len() const { return max_seq_len_; }
     int64_t block_size() const { return block_size_; }
     int num_layers() const { return num_layers_; }
