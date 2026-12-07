@@ -16,6 +16,9 @@ struct Qwen35Message {
 class Qwen35Tokenizer : public Tokenizer {
 public:
     bool load_from_dir(const std::string& model_dir);
+    // Load tokenizer embedded in a GGUF file (tokenizer.ggml.tokens/merges/
+    // token_type + special ids). Honest fallback when no tokenizer.json exists.
+    bool load_from_gguf(const std::string& gguf_path);
 
     std::vector<int> encode(const std::string& text) override;
     std::string decode(const std::vector<int>& ids, bool skip_special) const;

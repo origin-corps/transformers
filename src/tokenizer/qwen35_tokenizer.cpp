@@ -1,5 +1,6 @@
 #include "quant/qwen35_tokenizer.h"
 #include "quant/json_parser.h"
+#include "quant/gguf_min.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -207,6 +208,57 @@ bool Qwen35Tokenizer::load_from_dir(const std::string& model_dir) {
     std::fprintf(stderr, "[tok] vocab=%zu merges=%zu specials=%zu\n",
                  id_to_token_.size(), merges_.size(), special_ids_.size());
     return !id_to_token_.empty() && !merges_.empty();
+}
+
+// Load tokenizer embedded in a GGUF file. tokenizer.ggml.tokens/merges/
+// token_type + eos/bos/padding ids. Honest fallback when no tokenizer.json.
+bool Qwen35Tokenizer::load_from_gguf(const std::string& gguf_path) {
+    build_byte_map();
+    quant::gguf::File g;
+    if (!quant::gguf::load_file(gguf_path, g)) return false;
+    if (g.tokens.empty()) return false;
+
+    id_to_token_ = g.tokens;
+    token_to_id_.clear();
+    for (size_t i = 0; i < id_to_token_.size(); i++) token_to_id_[id_to_token_[i]] = (int)i;
+
+    // token_type: 1=normal, 2=unknown, 3=control, 4=user-defined, 5=unused, 6=byte.
+    // mark control/user-defined/unknown as special; always honor explicit eos/bos.
+    special_ids_.clear(); special_tokens_.clear(); special_by_id_.clear();
+    for (size_t i = 0; i < id_to_token_.size(); i++) {
+        int tt = (i < g.token_type.size()) ? g.token_type[i] : 1;
+        bool special = (tt != 1);   // not "normal"
+        if (special) {
+            special_ids_.push_back((int)i);
+            special_tokens_.push_back(id_to_token_[i]);
+            special_by_id_[(int)i] = id_to_token_[i];
+        }
+        if (!token_to_id_.count(id_to_token_[i])) token_to_id_[id_to_token_[i]] = (int)i;
+    }
+    auto add_special_id = [&](const std::string& key) {
+        auto it = g.kv_u64.find(key); if (it == g.kv_u64.end()) return;
+        int id = (int)it->second;
+        if (id < 0 || (size_t)id >= id_to_token_.size()) return;
+        if (!special_by_id_.count(id)) { special_ids_.push_back(id); special_tokens_.push_back(id_to_token_[id]); special_by_id_[id]=id_to_token_[id]; }
+    };
+    add_special_id("tokenizer.ggml.eos_token_id");
+    add_special_id("tokenizer.ggml.bos_token_id");
+    add_special_id("tokenizer.ggml.padding_token_id");
+    std::sort(special_tokens_.begin(), special_tokens_.end(), [](const std::string&a,const std::string&b){return a.size()>b.size();});
+    std::sort(special_ids_.begin(), special_ids_.end());
+    special_ids_.erase(std::unique(special_ids_.begin(), special_ids_.end()), special_ids_.end());
+
+    // merges
+    merges_.clear();
+    for (const std::string& m : g.merges) {
+        size_t sp = m.find(' '); if (sp == std::string::npos || sp == 0 || sp + 1 >= m.size()) continue;
+        std::string a = m.substr(0, sp), b = m.substr(sp + 1);
+        auto ia = token_to_id_.find(a); auto ib = token_to_id_.find(b);
+        if (ia == token_to_id_.end() || ib == token_to_id_.end()) continue;
+        merges_.push_back({ ia->second, ib->second });
+    }
+    std::fprintf(stderr, "[tok] GGUF vocab=%zu merges=%zu specials=%zu\n", id_to_token_.size(), merges_.size(), special_ids_.size());
+    return !id_to_token_.empty();
 }
 
 bool Qwen35Tokenizer::is_special(int id) const {
