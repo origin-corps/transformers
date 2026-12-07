@@ -3,6 +3,8 @@
 #include <cmath>
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
+#include <string>
 
 namespace quant {
 
@@ -17,6 +19,9 @@ Q4KVCache::Q4KVCache(int num_layers, int64_t max_seq_len, int64_t num_heads,
 
 void Q4KVCache::init(int num_layers, int64_t max_seq_len, int64_t num_heads,
                          int64_t head_dim, int64_t block_size) {
+    if (num_layers < 0 || max_seq_len <= 0 || num_heads <= 0 || head_dim <= 0)
+        throw std::invalid_argument(
+            "Q4KVCache::init: num_layers>=0, max_seq_len>0, num_heads>0, head_dim>0 required");
     num_layers_ = num_layers;
     max_seq_len_ = max_seq_len;
     num_heads_ = num_heads;
@@ -31,10 +36,10 @@ void Q4KVCache::init(int num_layers, int64_t max_seq_len, int64_t num_heads,
         auto& c = caches_[i];
         int64_t total = total_elements();
         int64_t nblocks = total_blocks();
-        c.k_indices.resize((size_t)((total + 1) / 2), 0);
-        c.v_indices.resize((size_t)((total + 1) / 2), 0);
-        c.k_codebooks.resize((size_t)(nblocks * Q4_CODEBOOK_SIZE), 0);
-        c.v_codebooks.resize((size_t)(nblocks * Q4_CODEBOOK_SIZE), 0);
+        c.k_indices.assign((size_t)((total + 1) / 2), 0);
+        c.v_indices.assign((size_t)((total + 1) / 2), 0);
+        c.k_codebooks.assign((size_t)(nblocks * Q4_CODEBOOK_SIZE), 0);
+        c.v_codebooks.assign((size_t)(nblocks * Q4_CODEBOOK_SIZE), 0);
         c.current_pos = 0;
     }
 }
@@ -52,8 +57,8 @@ int64_t Q4KVCache::total_elements() const {
 }
 
 int64_t Q4KVCache::total_blocks() const {
-    int64_t total = total_elements();
-    return (total + elements_per_block() - 1) / elements_per_block();
+    // One codebook per token (see header): blocks == token slots.
+    return max_seq_len_;
 }
 
 int64_t Q4KVCache::codebook_bytes_per_block() const {
@@ -178,24 +183,25 @@ void Q4KVCache::dequantize_block_quant4(const uint8_t* indices,
 
 namespace {
 
-void pack_indices(const uint8_t* raw, uint8_t* packed, int64_t n) {
-    int64_t bytes = (n + 1) / 2;
-    for (int64_t i = 0; i < bytes; i++) {
-        int64_t idx = i * 2;
-        uint8_t lo = (idx < n) ? (raw[idx] & 0x0F) : 0;
-        uint8_t hi = ((idx | 1) < n) ? (raw[idx + 1] & 0x0F) : 0;
-        packed[i] = lo | (hi << 4);
-    }
+// 4-bit stream access over the token-major flat index space (2 per byte,
+// low nibble first). Streaming appends write whole tokens sequentially,
+// so a token may start at an odd flat offset; nibble-granular access
+// stays correct where byte-aligned chunk packing did not.
+inline void set_nibble(std::vector<uint8_t>& buf, int64_t flat, uint8_t val) {
+    uint8_t& b = buf[(size_t)(flat / 2)];
+    if ((flat & 1) == 0) b = (uint8_t)((b & 0xF0) | (val & 0x0F));
+    else                 b = (uint8_t)((b & 0x0F) | ((val & 0x0F) << 4));
 }
 
-void unpack_indices(const uint8_t* packed, uint8_t* raw, int64_t n) {
-    int64_t bytes = (n + 1) / 2;
-    for (int64_t i = 0; i < bytes; i++) {
-        uint8_t b = packed[i];
-        int64_t idx = i * 2;
-        if (idx < n)     raw[idx]     = b & 0x0F;
-        if (idx + 1 < n) raw[idx + 1] = (b >> 4) & 0x0F;
-    }
+inline uint8_t get_nibble(const std::vector<uint8_t>& buf, int64_t flat) {
+    const uint8_t b = buf[(size_t)(flat / 2)];
+    return (flat & 1) == 0 ? (uint8_t)(b & 0x0F) : (uint8_t)((b >> 4) & 0x0F);
+}
+
+inline void validate_layer(int layer, int num_layers, const char* who) {
+    if (layer < 0 || layer >= num_layers)
+        throw std::out_of_range(std::string(who) + ": layer " + std::to_string(layer) +
+                                " out of range [0," + std::to_string(num_layers) + ")");
 }
 
 } // anonymous namespace
@@ -205,168 +211,113 @@ void unpack_indices(const uint8_t* packed, uint8_t* raw, int64_t n) {
 // ===========================================================================
 
 void Q4KVCache::append(int layer, const Tensor& k, const Tensor& v) {
-    if (layer >= num_layers_) return;
-    auto& c = caches_[layer];
-
-    int64_t seq_len = k.shape().dims[2];
-    int64_t h = num_heads_;
-    int64_t d = head_dim_;
-    int64_t tokens_per_block = elements_per_block();
-    int64_t per_token = h * d;
+    validate_layer(layer, num_layers_, "Q4KVCache::append");
+    if (k.rank() != 4 || v.rank() != 4 || k.dim(0) != 1 || v.dim(0) != 1 ||
+        k.dim(1) != num_heads_ || v.dim(1) != num_heads_ ||
+        k.dim(3) != head_dim_ || v.dim(3) != head_dim_ ||
+        k.dim(2) != v.dim(2) || k.dim(2) < 1 ||
+        k.data<float>() == nullptr || v.data<float>() == nullptr)
+        throw std::invalid_argument(
+            "Q4KVCache::append: k/v must be {1,num_heads,seq>=1,head_dim} matching cache dims");
+    auto& c = caches_[(size_t)layer];
+    const int64_t seq_len = k.dim(2);
+    const int64_t h = num_heads_;
+    const int64_t d = head_dim_;
+    const int64_t per_token = h * d;
+    if ((int64_t)c.current_pos + seq_len > max_seq_len_)
+        throw std::out_of_range("Q4KVCache::append: exceeds max_seq_len (no state mutated)");
 
     const float* ksrc = k.data<float>();
     const float* vsrc = v.data<float>();
+    std::vector<float> token_data((size_t)per_token);
+    std::vector<uint8_t> raw_indices((size_t)per_token);
+    std::vector<uint16_t> cb(Q4_CODEBOOK_SIZE);
 
-    int64_t pos = c.current_pos;
-
-    for (int64_t s = 0; s < seq_len && pos + s < max_seq_len_; s++) {
-        int64_t flat_start = (pos + s) * per_token;
-        int64_t block_idx = flat_start / tokens_per_block;
-        int64_t offset_in_block = flat_start % tokens_per_block;
-
-        // For each token, we process all heads concatenated.
-        // We quantize in chunks that align with block boundaries.
-        int64_t src_offset = s * per_token;
-
-        // Compute how many elements in the current block for this token's data
-        int64_t elems_remaining = per_token;
-        int64_t src_pos = src_offset;
-        int64_t flat_pos = flat_start;
-
-        while (elems_remaining > 0) {
-            int64_t cur_block_idx = flat_pos / tokens_per_block;
-            int64_t cur_offset = flat_pos % tokens_per_block;
-            int64_t chunk = std::min(elems_remaining, tokens_per_block - cur_offset);
-
-            // Temporary buffers for this chunk's quantization
-            std::vector<uint8_t> raw_indices((size_t)chunk);
-            std::vector<float> chunk_data((size_t)chunk);
-            for (int64_t i = 0; i < chunk; i++)
-                chunk_data[i] = ksrc[src_pos + i];
-
-            std::vector<uint16_t> cb(Q4_CODEBOOK_SIZE);
-            lloyd_max_16(chunk_data.data(), chunk, cb.data(), raw_indices.data());
-
-            // Pack indices into 4-bit
-            std::vector<uint8_t> packed((size_t)((chunk + 1) / 2));
-            pack_indices(raw_indices.data(), packed.data(), chunk);
-
-            // Copy packed indices
-            int64_t idx_bytes_offset = cur_block_idx * index_bytes_per_block() + cur_offset / 2;
-            int64_t packed_size = (int64_t)packed.size();
-            if (idx_bytes_offset + packed_size > (int64_t)c.k_indices.size())
-                packed_size = (int64_t)c.k_indices.size() - idx_bytes_offset;
-            if (packed_size > 0)
-                std::memcpy(c.k_indices.data() + idx_bytes_offset, packed.data(), (size_t)packed_size);
-
-            // Store codebook (only for full blocks or if it's a new block)
-            if (cur_offset == 0 || c.current_pos == 0) {
-                int64_t cb_offset = cur_block_idx * Q4_CODEBOOK_SIZE;
-                std::memcpy(c.k_codebooks.data() + cb_offset, cb.data(),
-                            Q4_CODEBOOK_SIZE * sizeof(uint16_t));
-            }
-
-            // V cache: same quantization
-            for (int64_t i = 0; i < chunk; i++)
-                chunk_data[i] = vsrc[src_pos + i];
-            lloyd_max_16(chunk_data.data(), chunk, cb.data(), raw_indices.data());
-            pack_indices(raw_indices.data(), packed.data(), chunk);
-
-            if (idx_bytes_offset + packed_size > (int64_t)c.v_indices.size())
-                packed_size = (int64_t)c.v_indices.size() - idx_bytes_offset;
-            if (packed_size > 0)
-                std::memcpy(c.v_indices.data() + idx_bytes_offset, packed.data(), (size_t)packed_size);
-
-            int64_t cb_offset = cur_block_idx * Q4_CODEBOOK_SIZE;
-            std::memcpy(c.v_codebooks.data() + cb_offset, cb.data(),
-                        Q4_CODEBOOK_SIZE * sizeof(uint16_t));
-
-            elems_remaining -= chunk;
-            src_pos += chunk;
-            flat_pos += chunk;
+    for (int64_t s = 0; s < seq_len; s++) {
+        const int64_t pos = (int64_t)c.current_pos + s;
+        // Gather this token (all heads) from the head-major input.
+        for (int64_t hh = 0; hh < h; hh++) {
+            std::memcpy(&token_data[(size_t)(hh * d)], ksrc + hh * seq_len * d + s * d,
+                        (size_t)d * sizeof(float));
         }
-    }
+        lloyd_max_16(token_data.data(), per_token, cb.data(), raw_indices.data());
+        std::memcpy(&c.k_codebooks[(size_t)(pos * Q4_CODEBOOK_SIZE)], cb.data(),
+                    Q4_CODEBOOK_SIZE * sizeof(uint16_t));
+        for (int64_t i = 0; i < per_token; i++)
+            set_nibble(c.k_indices, pos * per_token + i, raw_indices[(size_t)i]);
 
+        for (int64_t hh = 0; hh < h; hh++) {
+            std::memcpy(&token_data[(size_t)(hh * d)], vsrc + hh * seq_len * d + s * d,
+                        (size_t)d * sizeof(float));
+        }
+        lloyd_max_16(token_data.data(), per_token, cb.data(), raw_indices.data());
+        std::memcpy(&c.v_codebooks[(size_t)(pos * Q4_CODEBOOK_SIZE)], cb.data(),
+                    Q4_CODEBOOK_SIZE * sizeof(uint16_t));
+        for (int64_t i = 0; i < per_token; i++)
+            set_nibble(c.v_indices, pos * per_token + i, raw_indices[(size_t)i]);
+    }
     c.current_pos += (int)seq_len;
 }
 
 std::pair<Tensor, Tensor> Q4KVCache::get_range(int layer, int64_t start,
                                                     int64_t end) const {
-    if (layer >= num_layers_) return {};
-    const auto& c = caches_[layer];
+    auto empty_pair = [this]() {
+        return std::pair<Tensor, Tensor>{Tensor(Shape{1, num_heads_, 0, head_dim_}),
+                                         Tensor(Shape{1, num_heads_, 0, head_dim_})};
+    };
+    if (end <= start) return empty_pair();
+    if (start < 0)
+        throw std::invalid_argument("Q4KVCache::get_range: negative start position");
+    validate_layer(layer, num_layers_, "Q4KVCache::get_range");
+    const auto& c = caches_[(size_t)layer];
+    int64_t len = std::min(end, (int64_t)c.current_pos) - start;
+    if (len <= 0) return empty_pair();
 
-    int64_t len = end - start;
-    if (len <= 0) return {};
-    if (start + len > c.current_pos) len = c.current_pos - start;
-    if (len <= 0) return {};
-
-    int64_t h = num_heads_;
-    int64_t d = head_dim_;
-    int64_t per_token = h * d;
-    int64_t tokens_per_block = elements_per_block();
+    const int64_t h = num_heads_;
+    const int64_t d = head_dim_;
+    const int64_t per_token = h * d;
 
     Tensor k_out(Shape{1, h, len, d});
     Tensor v_out(Shape{1, h, len, d});
     float* kdst = k_out.data<float>();
     float* vdst = v_out.data<float>();
+    if (kdst == nullptr || vdst == nullptr)
+        throw std::runtime_error("Q4KVCache::get_range: output tensor allocation failed");
 
+    std::vector<uint8_t> raw_indices((size_t)per_token);
+    std::vector<float> deq((size_t)per_token);
     for (int64_t s = 0; s < len; s++) {
-        int64_t flat_start = (start + s) * per_token;
-        int64_t dst_offset = s * per_token;
+        const int64_t pos = start + s;
+        for (int64_t i = 0; i < per_token; i++)
+            raw_indices[(size_t)i] = get_nibble(c.k_indices, pos * per_token + i);
+        dequantize_16(raw_indices.data(), &c.k_codebooks[(size_t)(pos * Q4_CODEBOOK_SIZE)],
+                      deq.data(), per_token);
+        for (int64_t hh = 0; hh < h; hh++)
+            std::memcpy(kdst + hh * len * d + s * d, &deq[(size_t)(hh * d)],
+                        (size_t)d * sizeof(float));
 
-        int64_t elems_remaining = per_token;
-        int64_t flat_pos = flat_start;
-        int64_t dst_pos = dst_offset;
-
-        while (elems_remaining > 0) {
-            int64_t cur_block_idx = flat_pos / tokens_per_block;
-            int64_t cur_offset = flat_pos % tokens_per_block;
-            int64_t chunk = std::min(elems_remaining, tokens_per_block - cur_offset);
-
-            // Unpack 4-bit indices
-            std::vector<uint8_t> raw_indices((size_t)chunk);
-            int64_t idx_bytes_offset = cur_block_idx * index_bytes_per_block() + cur_offset / 2;
-            int64_t packed_bytes = (chunk + 1) / 2;
-            std::vector<uint8_t> packed((size_t)packed_bytes);
-            int64_t avail = (int64_t)c.k_indices.size() - idx_bytes_offset;
-            int64_t to_copy = std::min(packed_bytes, avail);
-            if (to_copy > 0)
-                std::memcpy(packed.data(), c.k_indices.data() + idx_bytes_offset, (size_t)to_copy);
-            unpack_indices(packed.data(), raw_indices.data(), chunk);
-
-            // Get codebook
-            int64_t cb_offset = cur_block_idx * Q4_CODEBOOK_SIZE;
-            std::vector<float> deq((size_t)chunk);
-            dequantize_16(raw_indices.data(), c.k_codebooks.data() + cb_offset,
-                          deq.data(), chunk);
-            std::memcpy(kdst + dst_pos, deq.data(), (size_t)chunk * sizeof(float));
-
-            // V
-            std::fill(packed.begin(), packed.end(), 0);
-            avail = (int64_t)c.v_indices.size() - idx_bytes_offset;
-            to_copy = std::min(packed_bytes, avail);
-            if (to_copy > 0)
-                std::memcpy(packed.data(), c.v_indices.data() + idx_bytes_offset, (size_t)to_copy);
-            unpack_indices(packed.data(), raw_indices.data(), chunk);
-            dequantize_16(raw_indices.data(), c.v_codebooks.data() + cb_offset,
-                          deq.data(), chunk);
-            std::memcpy(vdst + dst_pos, deq.data(), (size_t)chunk * sizeof(float));
-
-            elems_remaining -= chunk;
-            flat_pos += chunk;
-            dst_pos += chunk;
-        }
+        for (int64_t i = 0; i < per_token; i++)
+            raw_indices[(size_t)i] = get_nibble(c.v_indices, pos * per_token + i);
+        dequantize_16(raw_indices.data(), &c.v_codebooks[(size_t)(pos * Q4_CODEBOOK_SIZE)],
+                      deq.data(), per_token);
+        for (int64_t hh = 0; hh < h; hh++)
+            std::memcpy(vdst + hh * len * d + s * d, &deq[(size_t)(hh * d)],
+                        (size_t)d * sizeof(float));
     }
-
     return {k_out, v_out};
 }
 
 std::pair<Tensor, Tensor> Q4KVCache::get_all(int layer) const {
-    return get_range(layer, 0, caches_[layer].current_pos);
+    validate_layer(layer, num_layers_, "Q4KVCache::get_all");
+    return get_range(layer, 0, caches_[(size_t)layer].current_pos);
 }
 
 int Q4KVCache::context_len() const {
     return caches_.empty() ? 0 : caches_[0].current_pos;
+}
+
+int Q4KVCache::context_len(int layer) const {
+    return (layer >= 0 && layer < (int)caches_.size()) ? caches_[(size_t)layer].current_pos : 0;
 }
 
 size_t Q4KVCache::size_bytes() const {
@@ -403,15 +354,17 @@ void Q4KVCache::clear() {
 }
 
 void Q4KVCache::resize(int64_t new_max_seq_len) {
+    if (new_max_seq_len <= 0)
+        throw std::invalid_argument("Q4KVCache::resize: new_max_seq_len must be > 0");
     max_seq_len_ = new_max_seq_len;
     for (int i = 0; i < num_layers_; i++) {
         auto& c = caches_[i];
         int64_t total = total_elements();
         int64_t nblocks = total_blocks();
-        c.k_indices.resize((size_t)((total + 1) / 2), 0);
-        c.v_indices.resize((size_t)((total + 1) / 2), 0);
-        c.k_codebooks.resize((size_t)(nblocks * Q4_CODEBOOK_SIZE), 0);
-        c.v_codebooks.resize((size_t)(nblocks * Q4_CODEBOOK_SIZE), 0);
+        c.k_indices.assign((size_t)((total + 1) / 2), 0);
+        c.v_indices.assign((size_t)((total + 1) / 2), 0);
+        c.k_codebooks.assign((size_t)(nblocks * Q4_CODEBOOK_SIZE), 0);
+        c.v_codebooks.assign((size_t)(nblocks * Q4_CODEBOOK_SIZE), 0);
         c.current_pos = 0;
     }
 }
