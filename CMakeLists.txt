@@ -406,6 +406,83 @@ if(QUANT_BUILD_TOOLS)
   target_include_directories(quant_infer PRIVATE engines/inference)
   target_link_libraries(quant_infer PRIVATE quant_engine quant_tokenizer)
 
+  # ============================================================================
+  # transformers-cli — ONE CLI exposing ALL Transformers-Fusion repo
+  # functionality. Styled like llama.cpp `llama-cli`, but MY repo functions.
+  # Product: Transformers-Fusion / TransCender. NOT llama.cpp. NOT Inferno.
+  # CLI name transformers-cli; aliases transformers, transformers-fusion-cli
+  # (formerly Transformers-Fusion CLI). Honest no-fake; converters LOSSY;
+  # NOT claim model-run; NOT claim CUDA; CUDA `.target sm_75`. No commit/push.
+  # Requires QUANT_BUILD_ADAPTERS=ON (wraps `.quant` hub convert + adapters).
+  # ============================================================================
+  if(QUANT_BUILD_ADAPTERS)
+    add_executable(transformers-cli tools/transformers_cli.cpp
+      src/tokenizer/qwen35_tokenizer.cpp
+      src/server/json_parser.cpp
+    )
+    target_include_directories(transformers-cli PRIVATE
+      engines/inference
+      src/adapters/include
+      "${CMAKE_BINARY_DIR}"
+    )
+    target_link_libraries(transformers-cli PRIVATE
+      quant_engine quant_tokenizer quant_format quant_core quant_backend
+      quant_model quant_kernel quant_adapter quant_config
+    )
+    set_target_properties(transformers-cli PROPERTIES OUTPUT_NAME "transformers-cli")
+    # Honest aliases: transformers, transformers-fusion-cli (same binary, no rename trickery)
+    add_custom_command(TARGET transformers-cli POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              $<TARGET_FILE:transformers-cli>
+              $<TARGET_FILE_DIR:transformers-cli>/transformers-fusion-cli$<TARGET_FILE_SUFFIX:transformers-cli>
+      COMMENT "Creating honest alias binary: transformers-fusion-cli"
+    )
+
+    # transformers-launcher — `transformers` / `tf` shim (OpenCode-style combine):
+    # no args -> interactive transformers-tui; with args -> transformers-cli one-shot.
+    add_executable(transformers-launcher tools/transformers_launcher.cpp)
+    set_target_properties(transformers-launcher PROPERTIES OUTPUT_NAME "transformers-launcher")
+    # fusion-imatrix — honest minimal importance + precision allocation for my MX + formats.
+    # NOT claim existing imatrix; NOT guaranteed quality; NOT real-PPL; NOT bit-exact; NOT Inferno.
+    add_executable(fusion-imatrix tools/fusion_imatrix.cpp)
+    target_link_libraries(fusion-imatrix PRIVATE quant_format quant_core quant_config)
+    set_target_properties(fusion-imatrix PROPERTIES OUTPUT_NAME "fusion-imatrix")
+
+    # `transformers` and `tf` are launcher binaries (NOT simple CLI copies).
+    add_custom_command(TARGET transformers-launcher POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              $<TARGET_FILE:transformers-launcher>
+              $<TARGET_FILE_DIR:transformers-launcher>/transformers$<TARGET_FILE_SUFFIX:transformers-launcher>
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              $<TARGET_FILE:transformers-launcher>
+              $<TARGET_FILE_DIR:transformers-launcher>/tf$<TARGET_FILE_SUFFIX:transformers-launcher>
+      COMMENT "Creating launchable aliases: transformers, tf"
+    )
+
+    # ==========================================================================
+    # transformers-tui — INTERACTIVE stays-open TUI (menu + arrow keys).
+    # Distinct from transformers-cli (scriptable ONE-SHOT + exit). Dispatches
+    # to transformers-cli. NOT llama.cpp. NOT Inferno. NOT claim model-run.
+    # ==========================================================================
+    add_executable(transformers-tui tools/transformers_tui.cpp)
+    target_link_libraries(transformers-tui PRIVATE quant_core quant_config)
+    set_target_properties(transformers-tui PROPERTIES OUTPUT_NAME "transformers-tui")
+
+    # Install: add executables to PATH target; aliases transformers + tf.
+    # `cmake --install <build> --prefix <dir>`. System install = choose prefix.
+    install(TARGETS transformers-cli transformers-tui transformers-launcher fusion-imatrix RUNTIME DESTINATION bin)
+    # `transformers` / `tf` = launcher (no args -> TUI; args -> CLI one-shot)
+    install(PROGRAMS
+      $<TARGET_FILE:transformers-launcher> DESTINATION bin RENAME transformers${CMAKE_EXECUTABLE_SUFFIX}
+    )
+    install(PROGRAMS
+      $<TARGET_FILE:transformers-launcher> DESTINATION bin RENAME tf${CMAKE_EXECUTABLE_SUFFIX}
+    )
+    install(PROGRAMS
+      $<TARGET_FILE:transformers-cli> DESTINATION bin RENAME transformers-fusion-cli${CMAKE_EXECUTABLE_SUFFIX}
+    )
+  endif()
+
   add_executable(quant_train tools/train.cpp)
   target_link_libraries(quant_train PRIVATE quant_dense quant_tokenizer)
 
