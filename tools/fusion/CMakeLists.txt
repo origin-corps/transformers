@@ -71,6 +71,37 @@ if(QUANT_TENSOR_CORE AND TARGET quant-tensor)
   fusion_tool(fusion-rpc rpc.cpp)
   target_include_directories(fusion-rpc PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
   target_link_libraries(fusion-rpc PRIVATE quant_model quant_tokenizer quant-tensor)
+
+  # RPC client<->server round-trip test (server thread + shared client probe
+  # in rpc_client.h). Registered with CTest when testing is enabled by the
+  # parent build; the binary is a test, not a shipped tool.
+  add_executable(fusion_rpc_roundtrip_test
+    ${CMAKE_SOURCE_DIR}/tests/test_fusion_rpc_roundtrip.cpp)
+  set_target_properties(fusion_rpc_roundtrip_test PROPERTIES CXX_STANDARD 20
+                                                             CXX_STANDARD_REQUIRED ON)
+  target_include_directories(fusion_rpc_roundtrip_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
+  target_link_libraries(fusion_rpc_roundtrip_test PRIVATE quant-tensor)
+  add_test(NAME fusion-rpc-roundtrip COMMAND fusion_rpc_roundtrip_test)
 else()
   message(STATUS "fusion-imatrix/quantize/gguf-split/export-lora/cvector-generator/results/rpc: skipped (need QUANT_TENSOR_CORE=ON)")
+endif()
+
+# --- Tools-gaps closure (slice/tools-gaps) ---------------------------------
+# fusion-connect: diagnostic only (the pinned upstream tree has no connect
+# sources to port - a single CMakeLists that downloads an external prebuilt
+# binary). No tensor-core/model deps; builds and runs standalone. See the
+# header of connect.cpp and README-L7.md for the file evidence.
+fusion_tool(fusion-connect connect.cpp)
+
+# fusion-tts: needs the fusion_mtmd library (QUANT_FUSION_MTMD=ON). Real
+# speech generation additionally needs the text-model runtime behind
+# fusion_mtmd_text and real TTS weights; until then the real path exits 2
+# cleanly (GAP-L4-TEXT-01) and --synthetic covers the landed audio surface.
+if(QUANT_FUSION_MTMD AND TARGET fusion_mtmd)
+  fusion_tool(fusion-tts tts.cpp)
+  target_include_directories(fusion-tts PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
+  target_link_libraries(fusion-tts PRIVATE fusion_mtmd)
+else()
+  message(STATUS "fusion-tts: skipped (need QUANT_FUSION_MTMD=ON for the fusion_mtmd library)")
 endif()

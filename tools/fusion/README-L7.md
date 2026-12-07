@@ -55,9 +55,9 @@ integrator decision.
 | `fusion-results` | **Landed** | Store prompt tokens+logits in GGUF; `--check` recomputes and reports NMSE (`mse(a,b)/mse(a,0)`) vs `--threshold`; model-path mismatch is a hard error (reference asserts). |
 | `fusion-completion` | **Landed (reduced)** | stdin-line / `-p` greedy completion. Reference TUI, streaming UI and sampler/config surface need L5 — not ported; decoding is greedy argmax (documented in `--help`). |
 | `fusion-cli` | **Landed (reduced)** | Single-process chat REPL (`/exit`, `/reset`); Qwen35 chat template when that tokenizer is loaded. Reference client/server split needs L3/L5 — not ported. |
-| `fusion-rpc` | **Landed (server)** | tensor-core RPC server (`quant_tensor_backend_rpc_start_server`, proto 11.0.0) with enumerated devices. Client interop untested (no client tool in base). |
-| `fusion-connect` | **Not landed** | The reference `connect` tool has **no source in the pinned tree** — it is an externally developed prebuilt binary downloaded at build time (see its CMakeLists). Nothing to translate; adoption is a product decision, not a port. |
-| `fusion-tts` | **Not landed** | Needs mtmd audio models (L4 slice) plus the L1 runtime to load them. Exact missing deps: L4 mtmd audio encoders/decoders, L1 model loading. |
+| `fusion-rpc` | **Landed (server + client probe)** | tensor-core RPC server (`quant_tensor_backend_rpc_start_server`, proto 11.0.0) with enumerated devices, plus `--probe <endpoint>` client mode: remote allocation, data copy to server, remote add-graph compute, result verified locally (shared impl `rpc_client.h`). Round-trip tested two-process and via `fusion_rpc_roundtrip_test` (CTest `fusion-rpc-roundtrip`). See tools-gaps closure below. |
+| `fusion-connect` | **Not landed (diagnostic only)** | Pinned tree `tools/connect/` contains **only** `CMakeLists.txt`: the tool is developed in a separate repo and only a prebuilt binary is downloaded at build time (opt-in, off by default). No source/protocol/tests exist to port; inventing one would fake interop. `fusion-connect` ships as a diagnostic that prints this evidence and refuses connection attempts (exit 2). Full file evidence below. |
+| `fusion-tts` | **Landed (path wired; real voice blocked)** | Full real path wired through the landed `fusion_mtmd` audio/helper-gen APIs (voice/speaker selection, prompt decode, frame loop, WAV out) plus `--synthetic` smoke and `--caps` header probe. Real speech is **blocked by GAP-L4-TEXT-01**: the text-model runtime behind `fusion_mtmd_text` is still a clean-fail stub at this base, so the real path exits 2 and writes no audio. Real-voice verification pending that runtime + TTS weights. See below. |
 
 ## Naming rules obeyed
 
@@ -133,6 +133,124 @@ before commit.
    dead plain-mode history code, unused tuning variable; fixed the one
    upstream-name leak in a comment; added this README.
 
+## Tools-gaps closure (`slice/tools-gaps`, base `3d4b53d`)
+
+Three gaps from the table above, investigated against the pinned upstream
+tree `4f96610ea3b7f35e27e16664dd5f3ece21cde843` (read-only at `.ref/llama.cpp`
+in the integrator checkout; HEAD verified `4f96610e`).
+
+### 1. `fusion-connect` — investigated, not implementable from the pinned tree
+
+File evidence (pinned tree):
+
+- `tools/connect/` contains **exactly one file**: `CMakeLists.txt`
+  (3302 bytes). No `.cpp`/`.h`, no protocol header, no test, no README.
+- `tools/connect/CMakeLists.txt:1-2`: "developed in a separate repo,
+  nothing is compiled here, we only download the prebuilt binary".
+- `tools/connect/CMakeLists.txt:6-7,64-76`: the download is a CMake
+  custom target running `scripts/connect-download.cmake` with repo
+  `ggml-org/llama-connect`, tag cache var default `latest`, platform asset
+  mapping (win-x64/linux-x64/linux-arm64/macos-arm64), and the server
+  target optionally depends on the downloaded binary.
+- `scripts/connect-download.cmake`: downloads a release asset
+  (`.zip` on Windows, `.tar.gz` elsewhere) from
+  `github.com/<repo>/releases/...`, retries 3x, skips if present.
+- Root `CMakeLists.txt:139`: the option defaults **OFF**.
+
+Conclusion: there is no source surface to translate to C++20. Writing a
+client/relay from scratch would invent a wire protocol for an unseen
+prebuilt binary — a fake capability. `fusion-connect` therefore ships as
+**diagnostic only** (`connect.cpp`, no deps): `--help`/`--version`/
+`--explain` print the evidence summary above (exit 0); any other argument
+is refused with exit 2 and no network activity. Revisit only if the
+external project's source is vendored into a future pin with a shippable
+license. Loopback serving needs no relay: `fusion-rpc` + the model server
+already cover it.
+
+Smoke (this slice): `--explain` exit 0 with the evidence text;
+`--server 127.0.0.1:9999` refused, exit 2; `--version` exit 0.
+
+### 2. `fusion-tts` — path wired through landed `fusion_mtmd` audio APIs; real voice blocked, labelled
+
+New `tools/fusion/tts.cpp` (target `fusion-tts`, needs `QUANT_FUSION_MTMD=ON`):
+
+- **Real path** mirrors the reference TTS stage flow
+  (`tools/tts/tts.cpp` @4f96610): require prompt + mmproj + backbone;
+  `fusion_mtmd_gen_audio_get_info` must not be `NONE`; predefined-voice
+  selection via `fusion_mtmd_gen_audio_voice_name/get_voice` (first voice
+  default with warning, unknown voice lists options) or speaker cloning
+  via `fusion_mtmd_helper_bitmap_init_from_file`; then
+  `fusion_mtmd_helper_gen_audio` init/set_input/step_prompt/step_gen loop
+  (server TTS-loop shape: copy prompt hidden state, sample backbone token
+  with pipeline logit bias applied), `get_output` WAV write. Local sampler
+  (greedy, or temp/top-k/top-p) replaces the missing shared sampler.
+- **Honest blocker:** `fusion_mtmd_text_model_load_from_file` /
+  `fusion_mtmd_text_init_from_model` are the L4 clean-fail stub
+  (GAP-L4-TEXT-01, `src/fusion_mtmd/fusion_mtmd_text_glue.cpp` returns
+  null) — the same contract `fusion_mtmd_cli` already fails with.
+  `fusion-tts` therefore exits **2**, names GAP-L4-TEXT-01, and writes
+  **no audio**. No chat-template layer exists in the tools yet, so `-p`
+  is passed verbatim (pipelines needing a rendered "tts" template reject
+  it via `set_input`). Real-voice verification is pending the L1/L2
+  text runtime **and** real TTS weights; nothing here claims speech.
+- **`--synthetic` smoke** (works today, no weights): deterministic sine
+  PCM -> `fusion_mtmd_bitmap_init_from_audio` shape/flag checks, WAV16
+  write, `fusion_mtmd_helper_get_media_meta` recognition of the written
+  bytes, `fusion_mtmd_helper_resampler` 24k->16k output check. Output is
+  a tone, explicitly labelled NOT speech / NOT model output.
+- **`--caps <mmproj>`**: header-only `fusion_mtmd_get_cap_from_file`
+  probe (vision/audio-in/audio-gen flags); missing files report all-zero
+  with a warning, exit 0 as a diagnostic.
+
+Smoke (this slice, `-j1`): `--synthetic --seconds 0.5 --rate 24000` PASS
+(12000 samples, 24044-byte WAV, bitmap/meta/resampler verified); real path
+with dummy model/mmproj files exit 2 with the GAP message and **no WAV
+written** (verified absent); `--caps` on a missing file reports
+`vision=0 audio_in=0 audio_gen=0` + warning.
+
+### 3. RPC client — probe mode + round-trip test (was untested)
+
+- `tools/fusion/rpc_client.h`: shared client probe. `rpc_init` -> device
+  memory + buffer-type queries -> tensors allocated in **server** memory ->
+  input copies to server -> add graph computed **on the server** ->
+  result copied back and compared to the local expectation (tolerance
+  1e-5; observed max err 0). Framed steps name the exact failure point.
+- `fusion-rpc --probe <endpoint> [--probe-n N]`: client mode in the same
+  tool binary; exit 0 only on a verified round-trip.
+- `tests/test_fusion_rpc_roundtrip.cpp` (`fusion_rpc_roundtrip_test`,
+  CTest `fusion-rpc-roundtrip`): starts the real tensor-core RPC server on
+  a thread (127.0.0.1:50123, same entry point/devices as `fusion-rpc`),
+  then runs the shared probe with bind retries.
+
+Evidence (this slice, `-j1`): in-process test PASS (`free=4150247424
+total=14917443584 n=64 max_abs_err=0 proto=11.0.0 devices=1`); two-process
+run — `fusion-rpc` server on 127.0.0.1:50152 + separate
+`fusion-rpc --probe` process PASS (`max_abs_err=0`), server log shows the
+accepted client connection; probe against a dead endpoint
+(`127.0.0.1:59999`) correctly FAILs at `rpc_init`, exit 1. Baseline
+server-only smoke unchanged (1 CPU device, proto 11.0.0).
+
+### Optimization passes (this closure)
+
+1. **Correctness:** upstream-surface investigation first (connect file
+   census + download script; TTS stage flow; RPC backend client API in
+   `quant_tensor_rpc.h`), then build+run all three smokes; dead-endpoint
+   and no-fake-WAV failure modes verified, not just happy paths.
+2. **Perf:** TTS sampler exponentiates once per candidate and reuses the
+   stored weights for top-p filtering and the weighted draw (was 3x
+   `exp()`); logits copy buffer and hidden-state buffer are reused across
+   frames; RPC probe does single-allocation copies.
+3. **Simplification:** speaker `video_ctx` freed right after `set_input`
+   consumes the reference; unused includes removed; no upstream tool
+   filenames/library names in new code (grep-verified); this section
+   replaces the stale "untested / not landed" claims in the table above.
+
+Gate (this slice): configure `Ninja Release, QUANT_BUILD_TESTS=OFF,
+QUANT_BUILD_TOOLS=ON, QUANT_TENSOR_CORE=ON, QUANT_FUSION_MTMD=ON`
+(clang/clang++), build `-j1` targets `fusion-rpc fusion-connect
+fusion-tts fusion_rpc_roundtrip_test`; run the three smokes above +
+`ctest -R fusion-rpc-roundtrip` (1/1 passed). Grammar tests never run.
+
 ## Unknowns / integrator notes
 
 - `fusion-batched-bench` TG numbers will change meaning once L2 batched
@@ -143,5 +261,8 @@ before commit.
   named `<tensor>.imatrix` to line up.
 - Fit-params estimator is a formula, not a measurement; calibrate
   constants against real RSS before trusting `-c` for large models.
-- RPC client interop against a real client is unverified (server-only
-  smoke).
+- RPC client interop is now verified client<->server (tools-gaps closure
+  above); cross-version protocol interop against other releases is not.
+- `fusion-tts` real-voice output stays unverified until GAP-L4-TEXT-01
+  lands with real TTS weights; the wired real path is compile- and
+  contract-checked only until then.
