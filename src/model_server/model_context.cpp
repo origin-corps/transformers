@@ -18,6 +18,7 @@
 #include "model_schema.h"
 #include "model_slot_sched.h"
 #include "model_stream.h"
+#include "quant/server_kv_paging.h" // paged-KV block accounting (alternatives closure)
 
 #include "model_shim_misc.h"
 #include "model_shim_common.h"
@@ -1105,6 +1106,13 @@ public:
         return metrics;
     }
 
+    // Paged-KV block accounting layer (alternatives closure): tracks slot
+    // prompt/generated tokens in a fixed block pool sized to the total
+    // context; stats are reported on GET /props. Tracking failures only
+    // untrack the slot — generation is never gated on this layer.
+    quant::ServerPagedKVBlockManager kv_paging;
+    quant::ServerKVBlockStats kv_paging_stats() const { return kv_paging.stats(); }
+
     void reset_metrics_bucket() {
         metrics.fusion_server_reset_bucket();
     }
@@ -1584,6 +1592,7 @@ private:
             FUSION_SLT_TRC(slot, "new slot, n_ctx = %d\n", slot.n_ctx);
 
             slot.callback_on_release = [this](int id_slot) {
+                kv_paging.release_sequence(id_slot);
                 queue_tasks.fusion_server_pop_deferred_task(id_slot);
             };
 
@@ -1637,6 +1646,16 @@ private:
             FUSION_SRV_INF("%s", "decision model: prompt cache disabled by default, use `--cache-ram N` to enable it\n");
             params_base.cache_ram_mib    = 0;
             params_base.cache_idle_slots = false;
+        }
+
+        {
+            // Paged-KV block pool sized to the total context over all slots
+            // (alternatives closure; see kv_paging member note).
+            const int64_t kv_block_tokens = 16;
+            const int64_t kv_blocks = std::max<int64_t>(1, (static_cast<int64_t>(n_ctx) + kv_block_tokens - 1) / kv_block_tokens);
+            kv_paging.configure(kv_blocks, kv_block_tokens);
+            FUSION_SRV_TRC("kv_paging: block pool = %d blocks x %d tokens (total context %d)\n",
+                           (int) kv_blocks, (int) kv_block_tokens, (int) n_ctx);
         }
 
         if (params_base.cache_ram_mib != 0) {
@@ -1947,6 +1966,31 @@ private:
         return task.params.fusion_server_lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.fusion_server_lora);
     }
 
+    // Track a freshly launched slot's prompt in the paged-KV block pool:
+    // adopt any cached prefix blocks, then append the remainder. Any
+    // failure simply untracks the slot (generation proceeds untracked).
+    void kv_paging_track_launch(const fusion_server_slot & slot) {
+        if (!kv_paging.enabled() || !slot.task) return;
+        kv_paging.release_sequence(slot.id);
+        if (!kv_paging.create_sequence(slot.id)) return;
+        std::vector<int32_t> toks;
+        toks.reserve(slot.task->tokens.size());
+        for (size_t i = 0; i < slot.task->tokens.size(); ++i) {
+            toks.push_back(static_cast<int32_t>(slot.task->tokens[i]));
+        }
+        int64_t matched = kv_paging.attach_prefix(slot.id, toks);
+        if (matched < 0) matched = 0;
+        bool ok = true;
+        if (matched < static_cast<int64_t>(toks.size())) {
+            ok = kv_paging.append_tokens(slot.id,
+                                         std::vector<int32_t>(toks.begin() + static_cast<size_t>(matched), toks.end()));
+        }
+        if (!ok) {
+            kv_paging.release_sequence(slot.id);
+            FUSION_SLT_WRN(slot, "kv_paging: prompt tracking dropped (block pool exhausted)\n");
+        }
+    }
+
     bool launch_slot_with_task(fusion_server_slot & slot, fusion_server_task && task) {
         auto task_loras = get_task_lora(task);
 
@@ -2130,6 +2174,8 @@ private:
             send_partial_response(slot, {}, false, true);
         }
 
+        kv_paging_track_launch(slot);
+
         // reset server kill-switch counter
         n_empty_consecutive = 0;
 
@@ -2178,6 +2224,9 @@ private:
             }
 
             slot.add_token(result);
+            if (kv_paging.enabled()) {
+                kv_paging.append_token(slot.id, static_cast<int32_t>(result.tok));
+            }
             if (slot.task->params.stream) {
                 send_partial_response(slot, result, false);
             }
@@ -5660,6 +5709,21 @@ static fusion_server_json fusion_server_get_res_models(const fusion_server_conte
     };
 }
 
+// Paged-KV block-pool snapshot for GET /props (alternatives closure).
+static fusion_server_json fusion_server_kv_paging_json(const quant::ServerKVBlockStats & ks) {
+    return fusion_server_json {
+        { "enabled",           ks.enabled },
+        { "total_blocks",      ks.total_blocks },
+        { "tokens_per_block",  ks.tokens_per_block },
+        { "free_blocks",       ks.free_blocks },
+        { "cached_blocks",     ks.cached_blocks },
+        { "active_blocks",     ks.active_blocks },
+        { "shared_blocks",     ks.shared_blocks },
+        { "active_sequences",  ks.active_sequences },
+        { "tracked_tokens",    ks.tracked_tokens },
+    };
+}
+
 static fusion_server_json fusion_server_get_res_props(const fusion_server_context_meta & meta, const fusion_common_params & params, bool fusion_server_is_sleeping) {
     // note: do NOT use ctx_server here, otherwise it's not possible to use this during sleep
 
@@ -5899,7 +5963,9 @@ void fusion_server_routes::fusion_server_init_routes() {
             std::unique_lock<std::mutex> lock(mutex_cache);
             res->ok(cached_props);
         } else {
-            res->ok(fusion_server_get_res_props(*meta, params, false));
+            fusion_server_json props = fusion_server_get_res_props(*meta, params, false);
+            props["kv_paging"] = fusion_server_kv_paging_json(ctx_server.kv_paging_stats());
+            res->ok(props);
         }
         return res;
     };
@@ -7297,6 +7363,7 @@ void fusion_server_routes::fusion_server_update_cached_responses(bool fusion_ser
     if (fusion_server_is_sleeping) {
         cached_models  = fusion_server_get_res_models(*meta);
         cached_props   = fusion_server_get_res_props(*meta, params, true);
+        cached_props["kv_paging"] = fusion_server_kv_paging_json(ctx_server.kv_paging_stats());
         cached_metrics = ctx_server.get_metrics();
 
         should_reset_buckets = false;
