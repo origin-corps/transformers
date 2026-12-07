@@ -768,6 +768,145 @@ int main() {
         }
     }
 
+    // ---- MoE limited swiglu + expert biases + softmax-weight gating ----
+    // Top-1 expert 0 (logit 10; selected-softmax weight = 1). Gate bias 0,
+    // up bias +1 changes up {1,2}->{2,3}; gated = (g*sigmoid(1.702*g)) *
+    // (clamp(up)+1) with g={1,2}; down bias {10,20} joins before weighting.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto gate_w = graph.input_tensor("gatew", 2, 2);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto gate = graph.input_tensor("gatee", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        auto gate_b = graph.input_tensor("gateb", 2, 2);
+        auto up_b = graph.input_tensor("upb", 2, 2);
+        auto down_b = graph.input_tensor("downb", 2, 2);
+        graph.t_logits = graph.build_moe_ffn(x, gate_w, up, gate, down, quant::FusionTensor::absent(),
+                                             2, 1, quant::FusionFfnAct::kLimitedSwiglu, false, 1.0f,
+                                             quant::FusionGatingFunc::kSoftmaxWeight, 0, gate_b, up_b, down_b);
+        const float xd[2] = {1, 2};
+        const float gw[4] = {10, 0, 0, 0};
+        const float ident[8] = {1, 0, 0, 1, 0, 0, 0, 0};
+        const float gb[4] = {0, 0, 9, 9};    // expert0 bias 0 (expert1 garbage)
+        const float ub[4] = {1, 1, 9, 9};    // expert0 bias +1 per channel
+        const float db[4] = {10, 20, 9, 9};  // expert0 bias {10,20}
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["gatew"] = {gw, 4};
+        inputs["upe"] = {ident, 8};
+        inputs["gatee"] = {ident, 8};
+        inputs["downe"] = {ident, 8};
+        inputs["gateb"] = {gb, 4};
+        inputs["upb"] = {ub, 4};
+        inputs["downb"] = {db, 4};
+        std::vector<float> logits;
+        if (run_case("mul_mat_id_limited_bias", graph, inputs, logits)) {
+            auto gated = [](double g, double up_clamped_plus1) {
+                return g / (1.0 + std::exp(-1.702 * g)) * up_clamped_plus1;
+            };
+            check_vec("mul_mat_id_limited_bias", logits,
+                      {gated(1.0, 3.0) + 10.0, gated(2.0, 4.0) + 20.0}, 1e-3);
+        }
+    }
+
+    // ---- MoE precomputed router probs read a different tensor than x ----
+    // Router source r={10,0} gives logits {10,0}; x={1,2} alone would give
+    // {1,0}. Expected matches the plain mul_mat_id case (softmax weight).
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto r = graph.input_tensor("rsrc", 2, 1);
+        auto gate_w = graph.input_tensor("gatew", 2, 2);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto gate = graph.input_tensor("gatee", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        auto router = graph.mul_mat(gate_w, r);
+        graph.t_logits = graph.build_moe_ffn(x, gate_w, up, gate, down, quant::FusionTensor::absent(),
+                                             2, 1, quant::FusionFfnAct::kSilu, false, 1.0f,
+                                             quant::FusionGatingFunc::kSoftmax, 0,
+                                             quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                             quant::FusionTensor::absent(), router);
+        const float xd[2] = {1, 2};
+        const float rd[2] = {10, 0};
+        const float gw[4] = {1, 0, 0, 0}; // expert0 logit = r0
+        const float ident[8] = {1, 0, 0, 1, 0, 0, 0, 0};
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["rsrc"] = {rd, 2};
+        inputs["gatew"] = {gw, 4};
+        inputs["upe"] = {ident, 8};
+        inputs["gatee"] = {ident, 8};
+        inputs["downe"] = {ident, 8};
+        std::vector<float> logits;
+        if (run_case("mul_mat_id_precomp_probs", graph, inputs, logits)) {
+            const double w0 = 1.0 / (1.0 + std::exp(-10.0));
+            const double s1 = 1.0 / (1.0 + std::exp(-1.0));
+            const double s2 = 2.0 / (1.0 + std::exp(-2.0));
+            check_vec("mul_mat_id_precomp_probs", logits, {w0 * s1 * 1.0, w0 * s2 * 2.0}, 1e-3);
+        }
+    }
+
+    // ---- Attention sinks: zero sink logits add exp(0)=1 to each head's
+    // ---- softmax denominator; outputs scale by (e0+e1)/(e0+e1+1).
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", 4, 2, 1);
+        auto k = graph.input_tensor("k", 4, 1, 2);
+        auto v = graph.input_tensor("v", 4, 1, 2);
+        auto sinks = graph.input_tensor("sinks", 2);
+        graph.t_logits = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                          q, k, v, 1.0f, 0, true, sinks);
+        const float qd[8] = {0, 1, 0, 0, 0, 1, 0, 0};
+        const float kd[8] = {1, 0, 0, 0, 0, 1, 0, 0};
+        const float vd[8] = {10, 20, 30, 40, 50, 60, 70, 80};
+        const float sd[2] = {0, 0};
+        Inputs inputs;
+        inputs["q"] = {qd, 8};
+        inputs["k"] = {kd, 8};
+        inputs["v"] = {vd, 8};
+        inputs["sinks"] = {sd, 2};
+        std::vector<float> logits;
+        if (run_case("attn_sinks", graph, inputs, logits)) {
+            const double e = std::exp(1.0);
+            const double hi = e / (e + 1.0), lo = 1.0 / (e + 1.0);
+            const double shrink = (e + 1.0) / (e + 2.0);
+            check_vec("attn_sinks", logits,
+                      {shrink * (lo * 10 + hi * 50), shrink * (lo * 20 + hi * 60),
+                       shrink * (lo * 30 + hi * 70), shrink * (lo * 40 + hi * 80),
+                       shrink * (lo * 10 + hi * 50), shrink * (lo * 20 + hi * 60),
+                       shrink * (lo * 30 + hi * 70), shrink * (lo * 40 + hi * 80)},
+                      1e-3);
+        }
+    }
+
+    // ---- Packed gate/up split (sequential swiglu): fused {1,2,3,4} ->
+    // ---- silu({1,2}) * {3,4} through identity down projection.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto fused = graph.input_tensor("fused", 4, 1);
+        auto gate_half = graph.view_2d(fused, 2, 1, 16, 0);
+        auto value_half = graph.view_2d(fused, 2, 1, 16, 8);
+        auto gated = graph.swiglu_split(gate_half, value_half);
+        auto down = graph.input_tensor("down", 2, 2);
+        graph.t_logits = graph.mul_mat(down, gated);
+        const float fd[4] = {1, 2, 3, 4};
+        const float dd[4] = {1, 0, 0, 1};
+        Inputs inputs;
+        inputs["fused"] = {fd, 4};
+        inputs["down"] = {dd, 4};
+        std::vector<float> logits;
+        if (run_case("swiglu_split_halves", graph, inputs, logits)) {
+            const double s1 = 1.0 / (1.0 + std::exp(-1.0));
+            const double s2 = 2.0 / (1.0 + std::exp(-2.0));
+            check_vec("swiglu_split_halves", logits, {s1 * 3.0, s2 * 4.0}, 1e-4);
+        }
+    }
+
     // Conv state-store rollback replay must fail loudly by name.
     {
         StubModel model;

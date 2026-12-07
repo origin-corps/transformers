@@ -86,6 +86,19 @@ struct MockArchSpec {
     bool output_bias = false;     // output bias tensor
     bool omit_ffn_norm = false;   // no ffn_norm tensor (parallel-residual archs)
     bool parallel_residual = false; // use_parallel_residual metadata bool
+    // Wave-5 extensions (all default off; earlier specs unchanged).
+    bool exp_probs_b = false;     // ffn_exp_probs_b router bias tensor (MoE branch)
+    bool attn_sinks = false;      // attn_sinks weight tensor per layer
+    bool expert_biases = false;   // gate/up/down expert bias tensors (MoE branch)
+    bool pos_embd = false;        // learned position embedding tensor
+    bool qk_norm_2d = false;      // q/k norm tensors are [head_dim, n_head(_kv)]
+    uint32_t dense_lead = 0xFFFFFFFFu; // layers before this index are dense in a mixed file
+    bool has_dense_lead = false;
+    uint32_t moe_step = 0;        // interleave_moe_layer_step metadata when > 0
+    int32_t gating_wire = -1;     // expert_gating_func metadata when >= 0
+    bool expert_weights_norm = false; // expert_weights_norm metadata bool
+    bool ffn_up_fused = false;    // dense branch: ffn_up packs gate+up halves
+    uint32_t rot_dim = 0;         // rope dimension override when > 0 (partial rope)
 };
 
 std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec);
