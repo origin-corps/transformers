@@ -210,7 +210,7 @@ const std::array<ArchRegistryEntry, 186>& registry_table() {
 
 std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
     switch (arch) {
-        case QuantArch::Llama: return std::make_unique<FusionDenseLlamaModel>();
+        case QuantArch::Llama: return std::make_unique<FusionDenseArchModelOne>();
         case QuantArch::Qwen: return std::make_unique<FusionQwenModel>();
         case QuantArch::Qwen2: return std::make_unique<FusionQwen2Model>();
         case QuantArch::Qwen3: return std::make_unique<FusionQwen3Model>();
