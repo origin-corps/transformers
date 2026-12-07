@@ -40,6 +40,9 @@ set_tests_properties(test_math_tiled PROPERTIES LABELS "core")
 # a dominance claim, never deleted).
 add_quant_test_full(test_mx_quarantine test_mx_quarantine.cpp quant_format          ${_default_timeout})
 set_tests_properties(test_mx_quarantine PROPERTIES LABELS "core")
+# T-KS4 MX-HA (D-43) hybrid edge-seeking adaptive allocator.
+add_quant_test_full(test_mx_ha test_mx_ha.cpp quant_format ${_default_timeout})
+set_tests_properties(test_mx_ha PROPERTIES LABELS "core")
 
 add_quant_test_full(test_wire_budgets test_wire_budgets.cpp quant_format        ${_default_timeout})
 set_tests_properties(test_wire_budgets PROPERTIES LABELS "codec")
