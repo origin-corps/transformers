@@ -954,6 +954,348 @@ int main() {
         }
     }
 
+    // ---- KV/state threading: exact-equality helper ----
+    auto check_exact = [](const char * label, const std::vector<float> & got,
+                          const std::vector<float> & expected) {
+        if (got.size() != expected.size()) {
+            std::printf("FAIL %s: size got=%zu expected=%zu\n", label, got.size(), expected.size());
+            ++failures;
+            return;
+        }
+        for (size_t i = 0; i < got.size(); ++i) {
+            if (got[i] != expected[i]) {
+                std::printf("FAIL %s[%zu] got=%.9g expected=%.9g (bitwise)\n", label, i,
+                            static_cast<double>(got[i]), static_cast<double>(expected[i]));
+                ++failures;
+            }
+        }
+    };
+
+    // ---- SSM scan: two single-token steps with state fed back equal the
+    // one-shot two-token scan bitwise. The step graph mirrors the landed
+    // mamba builders: scan output tail is copied into the named state
+    // input, which the executor snapshots into state_out. dt=0, A=-1:
+    // s1 = 2*ln2, s2 = 0.5*s1 + 4*ln2 (see ssm_scan case above). ----
+    {
+        std::printf("case kvstate_ssm_scan_two_step ...\n");
+        StubModel model;
+        // One-shot reference (2 tokens in one run).
+        std::vector<float> oneshot;
+        {
+            quant::FusionArchGraphContext graph(model);
+            auto s = graph.input_tensor("s", 1, 1, 1, 1);
+            auto x = graph.input_tensor("x", 1, 1, 2, 1);
+            auto dt = graph.input_tensor("dt", 1, 2, 1);
+            auto A = graph.input_tensor("A", 1, 1);
+            auto B = graph.input_tensor("B", 1, 1, 2, 1);
+            auto C = graph.input_tensor("C", 1, 1, 2, 1);
+            auto ids = graph.input_tensor("ids", 1);
+            graph.t_logits = graph.ssm_scan(s, x, dt, A, B, C, ids, 1);
+            const float sd[1] = {0}, xd[2] = {2, 4}, dtd[2] = {0, 0}, ad[1] = {-1};
+            const float bc[2] = {1, 1}, idd[1] = {0};
+            Inputs inputs;
+            inputs["s"] = {sd, 1};
+            inputs["x"] = {xd, 2};
+            inputs["dt"] = {dtd, 2};
+            inputs["A"] = {ad, 1};
+            inputs["B"] = {bc, 2};
+            inputs["C"] = {bc, 2};
+            inputs["ids"] = {idd, 1};
+            if (run_case("kvstate_ssm_oneshot", graph, inputs, oneshot)) {
+                const double ln2 = std::log(2.0);
+                check_vec("kvstate_ssm_oneshot", oneshot, {2 * ln2, 0.5 * 2 * ln2 + 4 * ln2, 0.5 * 2 * ln2 + 4 * ln2}, 1e-4);
+            }
+        }
+        // Step graph (1 token per run), reused for both steps.
+        quant::FusionArchGraphContext graph(model);
+        auto state = graph.input_tensor("state", 1);
+        auto x = graph.input_tensor("x", 1, 1, 1, 1);
+        auto dt = graph.input_tensor("dt", 1, 1, 1);
+        auto A = graph.input_tensor("A", 1, 1);
+        auto B = graph.input_tensor("B", 1, 1, 1, 1);
+        auto C = graph.input_tensor("C", 1, 1, 1, 1);
+        auto ids = graph.input_tensor("ids", 1);
+        auto y = graph.ssm_scan(state, x, dt, A, B, C, ids, 1); // packed [y, state']
+        graph.build_forward_expand(graph.cpy(graph.view_1d(y, 1, static_cast<int64_t>(sizeof(float))),
+                                             graph.view_1d(state, 1, 0)));
+        graph.t_logits = graph.view_1d(y, 1, 0);
+
+        quant::FusionStateMap state_map;
+        state_map["state"].f32 = {0.0f};
+        quant::FusionExecutor exec;
+        const float ad[1] = {-1}, bc[1] = {1}, idd[1] = {0}, dtd[1] = {0};
+        std::vector<float> stepped;
+        for (int step = 0; step < 2; ++step) {
+            const float xd[1] = {step == 0 ? 2.0f : 4.0f};
+            Inputs inputs; // note: no "state" entry; it comes from state_in
+            inputs["x"] = {xd, 1};
+            inputs["dt"] = {dtd, 1};
+            inputs["A"] = {ad, 1};
+            inputs["B"] = {bc, 1};
+            inputs["C"] = {bc, 1};
+            inputs["ids"] = {idd, 1};
+            quant::FusionExecutorRunOptions opts;
+            opts.state_in = &state_map;
+            opts.state_out = &state_map;
+            std::vector<float> logits;
+            std::string error;
+            const bool ok = exec.run(graph, inputs, logits, &error, nullptr, opts);
+            if (!ok) {
+                std::printf("FAIL kvstate_ssm_scan_two_step step %d: %s\n", step, error.c_str());
+                ++failures;
+                break;
+            }
+            stepped.insert(stepped.end(), logits.begin(), logits.end());
+            auto sit = state_map.find("state");
+            CHECK(sit != state_map.end() && sit->second.f32.size() == 1);
+            if (sit != state_map.end() && !sit->second.f32.empty() && oneshot.size() == 3) {
+                CHECK(sit->second.f32[0] == oneshot[static_cast<size_t>(step == 0 ? 0 : 2)]);
+            }
+        }
+        if (oneshot.size() == 3 && stepped.size() == 2) {
+            check_exact("kvstate_ssm_two_step_vs_oneshot", stepped, {oneshot[0], oneshot[1]});
+        }
+    }
+
+    // ---- Gated delta net: two steps with state fed back equal the
+    // one-shot two-token run and the analytic integers (28,7) then
+    // (80,20) from the scalar case above. ----
+    {
+        std::printf("case kvstate_gated_delta_two_step ...\n");
+        StubModel model;
+        std::vector<float> oneshot;
+        {
+            quant::FusionArchGraphContext graph(model);
+            auto q = graph.input_tensor("q", 1, 1, 2, 1);
+            auto k = graph.input_tensor("k", 1, 1, 2, 1);
+            auto v = graph.input_tensor("v", 1, 1, 2, 1);
+            auto g = graph.input_tensor("g", 1, 1, 2, 1);
+            auto b = graph.input_tensor("b", 1, 1, 2, 1);
+            auto s = graph.input_tensor("s", 1, 1, 1, 1);
+            graph.t_logits = graph.gated_delta_net(q, k, v, g, b, s, quant::FusionTensor::absent(),
+                                                   quant::FusionTensor::absent(),
+                                                   quant::FusionTensor::absent(),
+                                                   quant::FusionTensor::absent(), false);
+            const float qd[2] = {4, 4}, kd[2] = {2, 1}, vd[2] = {10, 20}, gd[2] = {0, 0};
+            const float bd[2] = {0.5f, 1}, sd[1] = {3};
+            Inputs inputs;
+            inputs["q"] = {qd, 2};
+            inputs["k"] = {kd, 2};
+            inputs["v"] = {vd, 2};
+            inputs["g"] = {gd, 2};
+            inputs["b"] = {bd, 2};
+            inputs["s"] = {sd, 1};
+            if (run_case("kvstate_gdn_oneshot", graph, inputs, oneshot)) {
+                check_vec("kvstate_gdn_oneshot", oneshot, {28, 80, 20}, 1e-5);
+            }
+        }
+        quant::FusionArchGraphContext graph(model);
+        auto sstate = graph.input_tensor("sstate", 1);
+        auto q = scalar_input(graph, "q");
+        auto k = scalar_input(graph, "k");
+        auto v = scalar_input(graph, "v");
+        auto g = scalar_input(graph, "g");
+        auto b = scalar_input(graph, "b");
+        auto packed = graph.gated_delta_net(q, k, v, g, b, sstate, quant::FusionTensor::absent(),
+                                            quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                            quant::FusionTensor::absent(), false);
+        graph.build_forward_expand(graph.cpy(graph.view_1d(packed, 1, static_cast<int64_t>(sizeof(float))),
+                                             graph.view_1d(sstate, 1, 0)));
+        graph.t_logits = graph.view_1d(packed, 1, 0);
+
+        quant::FusionStateMap state_map;
+        state_map["sstate"].f32 = {3.0f};
+        quant::FusionExecutor exec;
+        const float step_vals[2][5] = {{4, 2, 10, 0, 0.5f}, {4, 1, 20, 0, 1}};
+        const float names_vals[2] = {28.0f, 80.0f};
+        std::vector<float> stepped;
+        for (int step = 0; step < 2; ++step) {
+            Inputs inputs;
+            inputs["q"] = {&step_vals[step][0], 1};
+            inputs["k"] = {&step_vals[step][1], 1};
+            inputs["v"] = {&step_vals[step][2], 1};
+            inputs["g"] = {&step_vals[step][3], 1};
+            inputs["b"] = {&step_vals[step][4], 1};
+            quant::FusionExecutorRunOptions opts;
+            opts.state_in = &state_map;
+            opts.state_out = &state_map;
+            std::vector<float> logits;
+            std::string error;
+            const bool ok = exec.run(graph, inputs, logits, &error, nullptr, opts);
+            if (!ok) {
+                std::printf("FAIL kvstate_gdn_two_step step %d: %s\n", step, error.c_str());
+                ++failures;
+                break;
+            }
+            CHECK(logits.size() == 1 && logits[0] == names_vals[step]);
+            stepped.insert(stepped.end(), logits.begin(), logits.end());
+        }
+        if (oneshot.size() == 3 && stepped.size() == 2) {
+            check_exact("kvstate_gdn_two_step_vs_oneshot", stepped, {oneshot[0], oneshot[1]});
+        }
+        auto sit = state_map.find("sstate");
+        CHECK(sit != state_map.end() && sit->second.f32.size() == 1 && sit->second.f32[0] == 20.0f);
+    }
+
+    // ---- Conv state_store: snapshot after step 1 is exactly the in-run
+    // state_store result; feeding it back, step 2 stores its last cols.
+    // Shapes follow the state_store case above ([4,2] state, [4,2,1]
+    // conv_x, n_cols=2 -> first 4 slots replaced). ----
+    {
+        std::printf("case kvstate_conv_state_store ...\n");
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        quant::FusionRecurrentState rs;
+        rs.head = 0;
+        quant::FusionGraphInputRs inp;
+        inp.mctx = &rs;
+        auto state = graph.input_tensor("cstate", 4, 2);
+        auto conv_x = graph.input_tensor("convx", 4, 2, 1);
+        graph.build_conv_state_store(&inp, state, conv_x, 2, 0);
+        graph.t_logits = graph.reshape_2d(state, 4, 2);
+
+        quant::FusionStateMap state_map;
+        state_map["cstate"].f32.assign(8, 0.0f);
+        quant::FusionExecutor exec;
+        auto run_step = [&](const float * cd, const std::vector<float> & expected, const char * label) {
+            Inputs inputs;
+            inputs["convx"] = {cd, 8};
+            quant::FusionExecutorRunOptions opts;
+            opts.state_in = &state_map;
+            opts.state_out = &state_map;
+            std::vector<float> logits;
+            std::string error;
+            const bool ok = exec.run(graph, inputs, logits, &error, nullptr, opts);
+            if (!ok) {
+                std::printf("FAIL %s: %s\n", label, error.c_str());
+                ++failures;
+                return;
+            }
+            check_exact(label, logits, expected);
+            auto sit = state_map.find("cstate");
+            CHECK(sit != state_map.end());
+            if (sit != state_map.end()) {
+                check_exact("kvstate_conv_snapshot", sit->second.f32, expected);
+            }
+        };
+        const float cd1[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        const float cd2[8] = {9, 10, 11, 12, 13, 14, 15, 16};
+        run_step(cd1, {3, 4, 7, 8, 0, 0, 0, 0}, "kvstate_conv_step1");
+        run_step(cd2, {11, 12, 15, 16, 0, 0, 0, 0}, "kvstate_conv_step2");
+    }
+
+    // ---- Attention: 4-token prompt then 4 generated tokens, fed by
+    // greedy argmax of a [4->3] output projection. Every step row must
+    // match, bitwise, the corresponding row of one causal one-shot run
+    // over the same 8-token sequence (rope absolute positions included).
+    // Tokens 0..2 map to basis vectors e0,e1,e2 as q=k=v. ----
+    {
+        std::printf("case kvstate_attention_prompt_generate ...\n");
+        StubModel model;
+        model.hparams().n_rot_ = 4;
+        model.hparams().rope_mode = 0;
+        const float tok_vec[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+        const float wout[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}; // [4,3], row j picks coord j
+        auto argmax3 = [](const float * row) {
+            int best = 0;
+            for (int i = 1; i < 3; ++i) {
+                if (row[i] > row[best]) {
+                    best = i;
+                }
+            }
+            return best;
+        };
+
+        // Step graph (1 token per run) with KV threading.
+        quant::FusionArchGraphContext step_graph(model);
+        {
+            auto q = step_graph.input_tensor("q", 4, 1, 1);
+            auto k = step_graph.input_tensor("k", 4, 1, 1);
+            auto v = step_graph.input_tensor("v", 4, 1, 1);
+            auto pos = step_graph.input_tensor("inp_pos", 1);
+            auto w = step_graph.input_tensor("wout", 4, 3);
+            auto Q = step_graph.build_rope(q, pos, 0);
+            auto K = step_graph.build_rope(k, pos, 0);
+            auto core = step_graph.build_attn(quant::FusionTensor::absent(),
+                                              quant::FusionTensor::absent(), Q, K, v, 1.0f, 0, true);
+            step_graph.t_logits = step_graph.mul_mat(w, core);
+        }
+        std::vector<int> prompt = {0, 1, 2, 1};
+        std::vector<float> step_rows; // 8 rows x 3
+        std::vector<int> sequence = prompt;
+        quant::FusionKvCache kv;
+        quant::FusionExecutor exec;
+        bool steps_ok = true;
+        for (int pos_i = 0; pos_i < 8; ++pos_i) {
+            int token = 0;
+            if (pos_i < 4) {
+                token = prompt[static_cast<size_t>(pos_i)];
+            } else {
+                token = argmax3(&step_rows[static_cast<size_t>(pos_i - 1) * 3]);
+                sequence.push_back(token);
+            }
+            const float pos_f[1] = {static_cast<float>(pos_i)};
+            Inputs inputs;
+            inputs["q"] = {tok_vec[token], 4};
+            inputs["k"] = {tok_vec[token], 4};
+            inputs["v"] = {tok_vec[token], 4};
+            inputs["inp_pos"] = {pos_f, 1};
+            inputs["wout"] = {wout, 12};
+            quant::FusionExecutorRunOptions opts;
+            opts.kv_in = &kv;
+            opts.kv_out = &kv;
+            std::vector<float> logits;
+            std::string error;
+            const bool ok = exec.run(step_graph, inputs, logits, &error, nullptr, opts);
+            if (!ok || logits.size() != 3) {
+                std::printf("FAIL kvstate_attention step %d: ok=%d %s\n", pos_i, (int) ok, error.c_str());
+                ++failures;
+                steps_ok = false;
+                break;
+            }
+            step_rows.insert(step_rows.end(), logits.begin(), logits.end());
+        }
+        CHECK(steps_ok);
+        CHECK(sequence.size() == 8);
+        CHECK(kv.size() == 1 && kv[0].n_tokens == 8 && kv[0].head_dim == 4 && kv[0].n_head_kv == 1);
+        std::printf("kvstate_attention generated sequence:");
+        for (int t : sequence) std::printf(" %d", t);
+        std::printf("\n");
+
+        // One-shot reference over the same 8-token sequence.
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", 4, 1, 8);
+        auto k = graph.input_tensor("k", 4, 1, 8);
+        auto v = graph.input_tensor("v", 4, 1, 8);
+        auto pos = graph.input_tensor("inp_pos", 8);
+        auto w = graph.input_tensor("wout", 4, 3);
+        auto Q = graph.build_rope(q, pos, 0);
+        auto K = graph.build_rope(k, pos, 0);
+        auto core = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(), Q, K, v, 1.0f, 0, true);
+        graph.t_logits = graph.mul_mat(w, core);
+        float qkv[3][32];
+        float pos_all[8];
+        for (int t = 0; t < 8; ++t) {
+            pos_all[t] = static_cast<float>(t);
+            for (int d = 0; d < 4; ++d) {
+                qkv[0][t * 4 + d] = tok_vec[sequence[static_cast<size_t>(t)]][d];
+                qkv[1][t * 4 + d] = tok_vec[sequence[static_cast<size_t>(t)]][d];
+                qkv[2][t * 4 + d] = tok_vec[sequence[static_cast<size_t>(t)]][d];
+            }
+        }
+        Inputs inputs;
+        inputs["q"] = {qkv[0], 32};
+        inputs["k"] = {qkv[1], 32};
+        inputs["v"] = {qkv[2], 32};
+        inputs["inp_pos"] = {pos_all, 8};
+        inputs["wout"] = {wout, 12};
+        std::vector<float> oneshot;
+        if (run_case("kvstate_attention_oneshot8", graph, inputs, oneshot)) {
+            CHECK(oneshot.size() == 24 && step_rows.size() == 24);
+            check_exact("kvstate_attention_step_vs_oneshot", step_rows, oneshot);
+        }
+    }
+
     if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;
