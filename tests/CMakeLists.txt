@@ -208,6 +208,13 @@ set_tests_properties(test_tokenizer  PROPERTIES LABELS "core")
 # L8: model wire file round-trip (v2/v3) + synthetic HF conversion (llama/qwen2).
 add_quant_test_full(test_model_wire test_model_wire.cpp quant_model_wire ${_default_timeout})
 set_tests_properties(test_model_wire PROPERTIES LABELS "core;wire")
+add_quant_test_full(test_wire_edge_cases test_wire_edge_cases.cpp quant_model_wire ${_default_timeout})
+set_tests_properties(test_wire_edge_cases PROPERTIES LABELS "core;wire")
+# Alternatives closure: paged-KV block manager + continuous-batching scheduler.
+if(QUANT_BUILD_MODEL_SERVER)
+  add_quant_test_full(test_server_kv_paging test_server_kv_paging.cpp quant_model_server ${_default_timeout})
+  set_tests_properties(test_server_kv_paging PROPERTIES LABELS "inference")
+endif()
 add_quant_test_full(test_hf_converter test_hf_converter.cpp quant_model_wire ${_default_timeout})
 set_tests_properties(test_hf_converter PROPERTIES LABELS "core;wire")
 # HF wave: config/tokenizer spec readers + GAP hparams mapping (mock graphs).
