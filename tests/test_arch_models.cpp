@@ -401,11 +401,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 4, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 20, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 153, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 137, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Unknown)) == "(unknown)", "wire name unknown sentinel");
@@ -482,6 +482,236 @@ int main() {
                 check(graph->node_count(FusionOp::kRmsNorm) >= 9, "qwen3 rms norm nodes (incl q/k norms)");
             }
         }
+        // ---- W3 shared-backbone cluster (mock-file graph evidence) ----
+        {
+            // baichuan: 7B variant ropes, other sizes do not
+            MockArchSpec spec;
+            spec.wire = "baichuan";
+            spec.n_layer = 32;
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_qwen2_bytes(spec));
+            check(res.model != nullptr, "baichuan factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "baichuan logits dims");
+                check(graph->node_count(FusionOp::kRope) == 64, "baichuan 7B rope nodes");
+                check(graph->node_count(FusionOp::kAttn) == 32, "baichuan attn nodes");
+            }
+            spec.n_layer = 2;
+            auto res2 = make_arch_model_from_bytes(build_mock_qwen2_bytes(spec));
+            check(res2.model != nullptr, "baichuan small factory");
+            if (res2.model) {
+                auto graph = res2.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kRope) == 0, "baichuan non-7B has no rope nodes");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "internlm2";
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_qwen2_bytes(spec));
+            check(res.model != nullptr, "internlm2 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "internlm2 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "internlm2 attn nodes");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "exaone";
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "exaone factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "exaone logits dims");
+                check(graph->node_count(FusionOp::kRope) == 4, "exaone rope nodes");
+            }
+        }
+        {
+            // smollm3: every fourth layer skips rope (layers 0..2 of 4 rope)
+            MockArchSpec spec;
+            spec.wire = "smollm3";
+            spec.n_layer = 4;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "smollm3 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kRope) == 6, "smollm3 rope nodes (no-rope step 4)");
+                check(graph->node_count(FusionOp::kAttn) == 4, "smollm3 attn nodes");
+            }
+        }
+        {
+            // arcee: sequential relu^2 FFN (sqr nodes, no MoE dispatch)
+            MockArchSpec spec;
+            spec.wire = "arcee";
+            spec.seq_ffn = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "arcee factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kSqr) >= 2, "arcee relu-sqr nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 0, "arcee dense (no moe nodes)");
+                check(graph->t_logits.ne_dim(0) == 50, "arcee logits dims");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "qwen3moe";
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.qk_norm_q_dim = 8;
+            spec.qk_norm_k_dim = 8;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "qwen3moe factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "qwen3moe expert nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "qwen3moe logits dims");
+            }
+        }
+        {
+            // qwen2moe: shared expert gated by silu(g)/g (div nodes)
+            MockArchSpec spec;
+            spec.wire = "qwen2moe";
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.n_ff_shexp = 16;
+            spec.shexp_gate_inp = true;
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "qwen2moe factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "qwen2moe expert nodes");
+                check(graph->node_count(FusionOp::kDiv) == 2, "qwen2moe shared-expert gate div nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "qwen2moe logits dims");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "granite";
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "granite factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kScale) >= 1, "granite logit scale node");
+                check(graph->t_logits.ne_dim(0) == 50, "granite logits dims");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "granitemoe";
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.n_ff_shexp = 16;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "granitemoe factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "granitemoe expert nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "granitemoe logits dims");
+            }
+        }
+        {
+            // minicpm: default embedding scale + per-layer residual scales
+            MockArchSpec spec;
+            spec.wire = "minicpm";
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "minicpm factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kScale) >= 6, "minicpm scale nodes (emb/residual/logit)");
+                check(graph->t_logits.ne_dim(0) == 50, "minicpm logits dims");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "olmo2";
+            spec.post_norms = true;
+            spec.qk_norm_q_dim = 32;
+            spec.qk_norm_k_dim = 16;
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "olmo2 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kRmsNorm) >= 9, "olmo2 post/qk norm nodes");
+                check(graph->node_count(FusionOp::kRope) == 4, "olmo2 rope nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "olmo2 logits dims");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "olmoe";
+            spec.n_head_kv = spec.n_head; // MHA: full-width K norm matches K width
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.qk_norm_q_dim = 32;
+            spec.qk_norm_k_dim = 32;
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "olmoe factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "olmoe expert nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "olmoe logits dims");
+            }
+        }
+
+        {
+            MockArchSpec spec;
+            spec.wire = "xverse";
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_qwen2_bytes(spec));
+            check(res.model != nullptr, "xverse factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "xverse logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "xverse attn nodes");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "seed_oss";
+            spec.attn_post_as_ffn_norm = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "seed_oss factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "seed_oss logits dims");
+                check(graph->node_count(FusionOp::kRope) == 4, "seed_oss rope nodes");
+            }
+        }
+        {
+            // plamo: parallel FFN (attn_out + ffn_out + residual adds)
+            MockArchSpec spec;
+            spec.wire = "plamo";
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "plamo factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "plamo logits dims");
+                check(graph->node_count(FusionOp::kAdd) == 4, "plamo parallel add nodes (2 per layer)");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "bailingmoe";
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.n_ff_shexp = 64; // n_ff_exp (64) * n_expert_shared (1)
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "bailingmoe factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "bailingmoe expert nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "bailingmoe logits dims");
+            }
+        }
+
         // unsupported archs resolve honestly (no fake model)
         {
             MockArchSpec spec;

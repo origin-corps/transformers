@@ -27,6 +27,22 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Qwen:
         case QuantArch::Qwen2:
         case QuantArch::Qwen3:
+        case QuantArch::Baichuan:
+        case QuantArch::Exaone:
+        case QuantArch::Internlm2:
+        case QuantArch::Smollm3:
+        case QuantArch::Arcee:
+        case QuantArch::Qwen2moe:
+        case QuantArch::Qwen3moe:
+        case QuantArch::Granite:
+        case QuantArch::GraniteMoe:
+        case QuantArch::Minicpm:
+        case QuantArch::Olmo2:
+        case QuantArch::Olmoe:
+        case QuantArch::Xverse:
+        case QuantArch::SeedOss:
+        case QuantArch::Plamo:
+        case QuantArch::Bailingmoe:
             return true;
         default:
             return false;
@@ -94,7 +110,17 @@ ArchRegistryEntry make_entry(QuantArch arch) {
     }
     if (is_implemented_arch(arch)) {
         e.status = ArchStatus::kImplemented;
-        e.wave = 2;
+        switch (arch) {
+            case QuantArch::Llama:
+            case QuantArch::Qwen:
+            case QuantArch::Qwen2:
+            case QuantArch::Qwen3:
+                e.wave = 2;
+                break;
+            default:
+                e.wave = 3;
+                break;
+        }
         e.test_tag = "mock-verified";
         e.note = "concrete model + builder, mock-file graph test";
         return e;
@@ -130,6 +156,22 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Qwen: return std::make_unique<FusionQwenModel>();
         case QuantArch::Qwen2: return std::make_unique<FusionQwen2Model>();
         case QuantArch::Qwen3: return std::make_unique<FusionQwen3Model>();
+        case QuantArch::Baichuan: return std::make_unique<FusionBaichuanModel>();
+        case QuantArch::Exaone: return std::make_unique<FusionExaoneModel>();
+        case QuantArch::Internlm2: return std::make_unique<FusionInternlm2Model>();
+        case QuantArch::Smollm3: return std::make_unique<FusionSmolLm3Model>();
+        case QuantArch::Arcee: return std::make_unique<FusionArceeModel>();
+        case QuantArch::Qwen2moe: return std::make_unique<FusionQwen2MoeModel>();
+        case QuantArch::Qwen3moe: return std::make_unique<FusionQwen3MoeModel>();
+        case QuantArch::Granite: return std::make_unique<FusionGraniteModel>();
+        case QuantArch::GraniteMoe: return std::make_unique<FusionGraniteMoeModel>();
+        case QuantArch::Minicpm: return std::make_unique<FusionMiniCpmModel>();
+        case QuantArch::Olmo2: return std::make_unique<FusionOlmo2Model>();
+        case QuantArch::Olmoe: return std::make_unique<FusionOlmoeModel>();
+        case QuantArch::Xverse: return std::make_unique<FusionXverseModel>();
+        case QuantArch::SeedOss: return std::make_unique<FusionSeedOssModel>();
+        case QuantArch::Plamo: return std::make_unique<FusionPlamoModel>();
+        case QuantArch::Bailingmoe: return std::make_unique<FusionBailingMoeModel>();
         default: return nullptr;
     }
 }
