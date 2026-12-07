@@ -147,9 +147,9 @@ public:
 
 // ---------------- W2 direct-graph archs ----------------
 
-class FusionDenseLlamaModel final : public FusionArchModelBase {
+class FusionDenseArchModelOne final : public FusionArchModelBase {
 public:
-    FusionDenseLlamaModel() : FusionArchModelBase(QuantArch::Llama) {}
+    FusionDenseArchModelOne() : FusionArchModelBase(QuantArch::Llama) {}
     void load_arch_hparams(FusionArchLoader& ml) override;
     void load_arch_tensors(FusionArchLoader& ml) override;
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
