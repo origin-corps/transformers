@@ -3,8 +3,9 @@
 // ----------------------------------------------------------------------------
 // Translation notice: Fusion-native CLI front-end for the C++20 converter in
 // hf_model_converter.cpp (itself translated from the pinned upstream Python
-// conversion logic, pinned commit 4f96610). Supported architectures:
-// llama, qwen2. Everything else fails with a tracked-follow-up message.
+// conversion logic, pinned commit 4f96610). Supported wire architectures
+// are listed by hf_supported_wire_architectures(); everything else fails
+// with a tracked-follow-up message.
 // ============================================================================
 
 #include "adapters/hf_model_converter.h"
@@ -14,7 +15,12 @@
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: hf_to_model_wire <hf-dir> <output-file> [--arch llama|qwen2] [--allow-unmapped]\n");
+        std::fprintf(stderr, "usage: hf_to_model_wire <hf-dir> <output-file> [--arch <wire-arch>] [--allow-unmapped]\n");
+        std::fprintf(stderr, "wire architectures:");
+        for (const std::string& arch : quant::adapters::hf_supported_wire_architectures()) {
+            std::fprintf(stderr, " %s", arch.c_str());
+        }
+        std::fprintf(stderr, "\n");
         return 2;
     }
     quant::adapters::HfConversionOptions options;
@@ -37,6 +43,9 @@ int main(int argc, char** argv) {
     }
     for (const std::string& name : report.unmapped_tensors) {
         std::printf("unmapped %s\n", name.c_str());
+    }
+    for (const std::string& name : report.skipped_tensors) {
+        std::printf("skipped %s\n", name.c_str());
     }
     for (const std::string& error : report.errors) {
         std::fprintf(stderr, "error: %s\n", error.c_str());
