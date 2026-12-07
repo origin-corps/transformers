@@ -78,6 +78,13 @@ Per slice orders, no upstream `src/` files were copied. Instead:
   cleanly until L2 replaces the stub body behind the same declarations.
 - One deliberate hardening vs upstream: `fusion_mtmd_get_audio_sample_rate`
   tolerates a null context (upstream dereferences it); documented at the site.
+- Runtime-verification follow-up (`slice/mtmd-runtime`): see
+  `docs/mtmd-runtime-verification.md`. The gap was re-assessed against the
+  landed L1/L2 APIs at `3d4b53d` and is **not** fillable from them (mock
+  manifest loaders, subset executor, no GGUF vocab loader); the stub
+  stays, now pinned by harness checks. Synthetic graph execution and
+  wire-shape checks landed there; real mmproj verification still needs
+  operator files + the real glue backend.
 
 ## Media paths
 

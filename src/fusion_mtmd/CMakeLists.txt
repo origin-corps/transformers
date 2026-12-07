@@ -123,3 +123,18 @@ add_executable(fusion_mtmd_media_smoke
 target_link_libraries(fusion_mtmd_media_smoke PRIVATE fusion_mtmd)
 set_target_properties(fusion_mtmd_media_smoke PROPERTIES CXX_STANDARD 20)
 add_test(NAME fusion_mtmd_media_smoke COMMAND fusion_mtmd_media_smoke)
+
+# Runtime verification harness (synthetic weights only -- see the file
+# header and docs/mtmd-runtime-verification.md). Executes real projector
+# graphs through the internal subcontext path with deterministically
+# generated tiny tensors, checks output-shape invariance for every
+# projector type with a token-count formula, and pins the text-glue
+# stub contract. It never touches real mmproj files unless the operator
+# sets the documented env vars, and it never claims real-weight passes.
+add_executable(fusion_mtmd_runtime_verify
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_fusion_mtmd_runtime_verify.cpp)
+target_include_directories(fusion_mtmd_runtime_verify PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(fusion_mtmd_runtime_verify PRIVATE fusion_mtmd)
+set_target_properties(fusion_mtmd_runtime_verify PROPERTIES CXX_STANDARD 20)
+add_test(NAME fusion_mtmd_runtime_verify COMMAND fusion_mtmd_runtime_verify)
