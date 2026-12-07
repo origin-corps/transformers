@@ -625,6 +625,9 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
             case FusionFfnAct::kReluSqr: cur = self->sqr(self->relu(cur)); break;
             case FusionFfnAct::kSigmoid: cur = self->sigmoid(cur); break;
             case FusionFfnAct::kNone: break;
+            case FusionFfnAct::kLimitedSwiglu:
+                fail("build_ffn: limited swiglu is an MoE expert activation in this slice");
+                break;
         }
         cur = self->mul_mat(down, cur);
         if (down_b.present) {
@@ -647,6 +650,9 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
         case FusionFfnAct::kReluSqr: fail("build_ffn: relu_sqr is a sequential-FFN activation"); break;
         case FusionFfnAct::kSigmoid: cur = self->sigmoid(cur); break;
         case FusionFfnAct::kNone: break;
+        case FusionFfnAct::kLimitedSwiglu:
+            fail("build_ffn: limited swiglu is an MoE expert activation in this slice");
+            break;
     }
     cur = self->mul(cur, upcur);
     cur = self->mul_mat(down, cur);
@@ -659,17 +665,31 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
 FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor gate_inp, FusionTensor up_exps,
                                                    FusionTensor gate_exps, FusionTensor down_exps, FusionTensor exp_probs_b,
                                                    int64_t n_expert, int64_t n_expert_used, FusionFfnAct act,
-                                                   bool norm_w, float w_scale, FusionGatingFunc gating, int /*il*/) const {
+                                                   bool norm_w, float w_scale, FusionGatingFunc gating, int /*il*/,
+                                                   FusionTensor gate_exps_b, FusionTensor up_exps_b,
+                                                   FusionTensor down_exps_b, FusionTensor precomp_probs) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
-    FusionTensor logits = self->mul_mat(gate_inp, x);
-    if (exp_probs_b.present) {
-        logits = self->add(logits, exp_probs_b);
+    FusionTensor logits;
+    if (precomp_probs.present) {
+        // Router scores were computed by the caller on an earlier tensor
+        // (e.g. the layer input); the bias-add and matmul happen there.
+        if (exp_probs_b.present) {
+            fail("build_moe_ffn: precomputed probs and a router bias are mutually exclusive here");
+        }
+        logits = precomp_probs;
+    } else {
+        logits = self->mul_mat(gate_inp, x);
+        if (exp_probs_b.present) {
+            logits = self->add(logits, exp_probs_b);
+        }
     }
     if (gating == FusionGatingFunc::kSoftmax) {
         logits = self->softmax(logits);
     } else if (gating == FusionGatingFunc::kSigmoid) {
         logits = self->sigmoid(logits);
     }
+    // kSoftmaxWeight: scores stay raw in the graph; the executor applies
+    // softmax over the selected experts' weights (see arch_executor).
     // expert application is one indexed-matmul node; the executor slice
     // owns per-expert dispatch (builder semantics recorded faithfully).
     std::vector<int32_t> in;
@@ -678,19 +698,35 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     in.push_back(self->ensure_node(down_exps).id);
     in.push_back(self->ensure_node(x).id);
     in.push_back(self->ensure_node(logits).id);
+    // Optional expert biases in gate/up/down order; iparams[5] is the
+    // presence mask so the executor can map extra inputs by slot.
+    int64_t bias_mask = 0;
+    if (gate_exps_b.present) {
+        bias_mask |= 1;
+        in.push_back(self->ensure_node(gate_exps_b).id);
+    }
+    if (up_exps_b.present) {
+        bias_mask |= 2;
+        in.push_back(self->ensure_node(up_exps_b).id);
+    }
+    if (down_exps_b.present) {
+        bias_mask |= 4;
+        in.push_back(self->ensure_node(down_exps_b).id);
+    }
     FusionTensor out;
     out.present = true;
     out.type = x.type;
     out.ne = {down_exps.ne_dim(1), x.ne_dim(1), x.ne_dim(2), x.ne_dim(3)};
     out.nb = contiguous_strides(out.type, out.ne);
-    // Record the activation / gating / weight-norm / weight-scale the
-    // executor needs to decompose this collapsed node; dropping them
-    // would make any execution silently diverge from the builder's
-    // intent. iparams: [0]=n_expert, [1]=n_expert_used, [2]=act,
-    // [3]=norm_w, [4]=gating (executor layout pinned in summary D-a).
+    // Record the activation / gating / weight-norm / weight-scale /
+    // expert-bias mask the executor needs to decompose this collapsed
+    // node; dropping them would make any execution silently diverge
+    // from the builder's intent. iparams: [0]=n_expert,
+    // [1]=n_expert_used, [2]=act, [3]=norm_w, [4]=gating,
+    // [5]=bias_mask (bit0 gate, bit1 up, bit2 down).
     out.id = self->push_node(FusionOp::kMulMatId, in, out,
                              {n_expert, n_expert_used, static_cast<int64_t>(act),
-                              norm_w ? 1 : 0, static_cast<int64_t>(gating)},
+                              norm_w ? 1 : 0, static_cast<int64_t>(gating), bias_mask},
                              {w_scale, 0.0f, 0.0f, 0.0f});
     return out;
 }
@@ -755,7 +791,8 @@ FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos
 }
 
 FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k,
-                                                FusionTensor v, float kq_scale, int /*il*/, bool use_cache) const {
+                                                FusionTensor v, float kq_scale, int /*il*/, bool use_cache,
+                                                FusionTensor attn_sinks) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t iq = self->ensure_node(q).id;
     const int32_t ik = self->ensure_node(k).id;
@@ -767,7 +804,11 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     // projection (GQA), so the core width is head_dim * n_head_q.
     core.ne = {v.ne_dim(0) * q.ne_dim(1), q.ne_dim(2), 1, 1};
     core.nb = contiguous_strides(core.type, core.ne);
-    core.id = self->push_node(use_cache ? FusionOp::kAttn : FusionOp::kAttnNoCache, {iq, ik, iv}, core,
+    std::vector<int32_t> attn_inputs{iq, ik, iv};
+    if (attn_sinks.present) {
+        attn_inputs.push_back(self->ensure_node(attn_sinks).id);
+    }
+    core.id = self->push_node(use_cache ? FusionOp::kAttn : FusionOp::kAttnNoCache, attn_inputs, core,
                               {0, 0, 0, 0}, {kq_scale, 0.0f});
     if (!wo.present) {
         return core;
