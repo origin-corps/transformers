@@ -1260,27 +1260,32 @@ const ArchSpec* find_spec_by_hf(const std::string& hf_arch, const std::string& m
 }
 
 bool match_pattern(const std::string& stem, const char* pattern, std::string& substituted) {
-    const std::string pat(pattern);
+    // string_view over the static pattern: no allocation on the hot path.
+    const std::string_view pat(pattern);
     const size_t pos = pat.find("{bid}");
-    if (pos == std::string::npos) {
+    if (pos == std::string_view::npos) {
         if (stem != pat) return false;
         substituted = stem;
         return true;
     }
-    const std::string pre = pat.substr(0, pos);
-    const std::string post = pat.substr(pos + 5);
-    if (!starts_with(stem, pre)) return false;
-    size_t i = pre.size();
+    const size_t pre_len = pos;
+    const std::string_view post = pat.substr(pos + 5);
+    if (stem.size() < pre_len + post.size()) return false;
+    if (stem.compare(0, pre_len, pat.substr(0, pre_len)) != 0) return false;
+    size_t i = pre_len;
     const size_t digit_begin = i;
     while (i < stem.size() && stem[i] >= '0' && stem[i] <= '9') ++i;
     if (i == digit_begin) return false;
     if (stem.compare(i, post.size(), post) != 0 || i + post.size() != stem.size()) return false;
-    substituted = pre + stem.substr(digit_begin, i - digit_begin) + post;
+    substituted.assign(stem.substr(0, pre_len));
+    substituted.append(stem.substr(digit_begin, i - digit_begin));
+    substituted.append(post);
     return true;
 }
 
 bool map_with_rules(const std::string& hf_name, const std::vector<NameRule>& rules, std::string& wire_name) {
-    const char* suffixes[] = {"", ".weight", ".bias"};
+    // ".weight" first: nearly every safetensors tensor carries it.
+    const char* suffixes[] = {".weight", ".bias", ""};
     for (const char* suffix : suffixes) {
         const std::string suffix_text(suffix);
         std::string stem = hf_name;
@@ -1316,7 +1321,7 @@ bool map_with_rules(const std::string& hf_name, const std::vector<NameRule>& rul
 // Match a per-expert HF pattern ("...{bid}...{eid}...") against a tensor
 // stem (suffix already stripped), capturing both digit runs.
 bool match_expert_pattern(const std::string& stem, const char* pattern, std::string& bid, std::string& eid) {
-    const std::string pat(pattern);
+    const std::string_view pat(pattern);
     size_t pos = 0;
     size_t i = 0;
     while (i < pat.size()) {
@@ -1332,7 +1337,7 @@ bool match_expert_pattern(const std::string& stem, const char* pattern, std::str
         }
         size_t next = pat.find('{', i);
         if (next == std::string::npos) next = pat.size();
-        const std::string literal = pat.substr(i, next - i);
+        const std::string_view literal = pat.substr(i, next - i);
         if (stem.compare(pos, literal.size(), literal) != 0) return false;
         pos += literal.size();
         i = next;
