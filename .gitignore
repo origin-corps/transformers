@@ -93,6 +93,10 @@ grp_*.txt
 # Regression tracker is versioned despite global ps1 ignore
 !scripts/check_regression.ps1
 
+# Final-phase grammar runner is versioned despite global ps1 ignore
+# (prepared, dry-only by default; see docs/pr-readiness.md)
+!scripts/grammar_final_run.ps1
+
 # README counts updater is versioned despite global py ignore
 !scripts/update_readme_counts.py
 
