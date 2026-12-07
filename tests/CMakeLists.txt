@@ -388,6 +388,9 @@ set_tests_properties(test_quant_sha256_tag PROPERTIES LABELS "core")
 add_quant_test_full(test_hash_digest test_hash_digest.cpp quant_format quant_core ${_default_timeout})
 set_tests_properties(test_hash_digest PROPERTIES LABELS "core")
 
+add_quant_test_full(test_gguf_hash test_gguf_hash.cpp quant_model_wire quant_format quant_core ${_default_timeout})
+set_tests_properties(test_gguf_hash PROPERTIES LABELS "core")
+
 add_quant_test_full(test_format_registry_complete test_format_registry_complete.cpp quant_format quant_core ${_long_timeout})
 set_tests_properties(test_format_registry_complete PROPERTIES LABELS "core")
 
