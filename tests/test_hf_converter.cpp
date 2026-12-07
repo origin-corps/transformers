@@ -796,6 +796,207 @@ void test_olmo2() {
     check(q != nullptr && read_f32(*q) == seq(0, 64), "olmo2 q NOT permuted");
 }
 
+void test_qwen2moe() {
+    const auto dir = make_fixture_dir(
+        "fixture_qwen2moe",
+        "{\"architectures\":[\"Qwen2MoeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rms_norm_eps\":1e-5,"
+        "\"num_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":8,"
+        "\"shared_expert_intermediate_size\":8}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)},
+            {"model.layers.0.mlp.experts.0.gate_proj.weight", {8, 8}, seq(500, 64)},
+            {"model.layers.0.mlp.experts.1.gate_proj.weight", {8, 8}, seq(600, 64)},
+            {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 8}, seq(700, 64)},
+            {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 8}, seq(800, 64)},
+            {"model.layers.0.mlp.experts.0.up_proj.weight", {8, 8}, seq(900, 64)},
+            {"model.layers.0.mlp.experts.1.up_proj.weight", {8, 8}, seq(1000, 64)},
+            {"model.layers.0.mlp.shared_expert.gate_proj.weight", {8, 8}, seq(1100, 64)},
+            {"model.layers.0.mlp.shared_expert.down_proj.weight", {8, 8}, seq(1200, 64)},
+            {"model.layers.0.mlp.shared_expert.up_proj.weight", {8, 8}, seq(1300, 64)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(1400, 8)},
+            {"model.layers.0.post_attention_layernorm.weight", {8}, seq(1500, 8)},
+            {"model.norm.weight", {8}, seq(1600, 8)},
+            {"lm_head.weight", {5, 8}, seq(1700, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_qwen2moe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "qwen2moe"), "qwen2moe arch");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 8, 2}),
+          "qwen2moe experts stacked to 3D (wire dims reversed)");
+    const std::vector<float> gate_data = gate_exps != nullptr ? read_f32(*gate_exps) : std::vector<float>{};
+    check(gate_data.size() == 128 && gate_data[0] == 500.0f && gate_data[64] == 600.0f,
+          "qwen2moe expert stack order is eid-major");
+    check(file.find_tensor("blk.0.ffn_down_exps.weight") != nullptr, "qwen2moe down_exps stacked");
+    check(file.find_tensor("blk.0.ffn_gate_inp.weight") != nullptr, "qwen2moe router -> ffn_gate_inp");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "qwen2moe shared expert gate");
+    check(meta_is_u32(file, "qwen2moe.expert_feed_forward_length", 8), "qwen2moe expert_ffn metadata");
+    check(meta_is_u32(file, "qwen2moe.expert_shared_feed_forward_length", 8), "qwen2moe shared_ffn metadata");
+    check(meta_is_u32(file, "qwen2moe.expert_count", 2), "qwen2moe expert_count");
+    check(meta_is_u32(file, "qwen2moe.expert_used_count", 1), "qwen2moe expert_used_count");
+}
+
+void test_qwen3moe_gate_up() {
+    const auto dir = make_fixture_dir(
+        "fixture_qwen3moe",
+        "{\"architectures\":[\"Qwen3MoeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rms_norm_eps\":1e-5,"
+        "\"num_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":8}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.self_attn.q_norm.weight", {4}, seq(450, 4)},
+            {"model.layers.0.self_attn.k_norm.weight", {4}, seq(460, 4)},
+            {"model.layers.0.mlp.gate.weight", {2, 8}, seq(470, 16)},
+            {"model.layers.0.mlp.experts.gate_up_proj.weight", {2, 16, 8}, seq(0, 256)},
+            {"model.layers.0.mlp.experts.down_proj.weight", {2, 8, 8}, seq(1000, 128)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(1400, 8)},
+            {"model.layers.0.post_attention_layernorm.weight", {8}, seq(1500, 8)},
+            {"model.norm.weight", {8}, seq(1600, 8)},
+            {"lm_head.weight", {5, 8}, seq(1700, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_qwen3moe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "qwen3moe"), "qwen3moe arch");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    const std::vector<float> gate_data = gate_exps != nullptr ? read_f32(*gate_exps) : std::vector<float>{};
+    std::vector<float> expected_gate = seq(0, 64);
+    const std::vector<float> second = seq(128, 64);
+    expected_gate.insert(expected_gate.end(), second.begin(), second.end());
+    check(gate_data == expected_gate, "qwen3moe gate_up split: gate halves per expert");
+    const auto* up_exps = file.find_tensor("blk.0.ffn_up_exps.weight");
+    const std::vector<float> up_data = up_exps != nullptr ? read_f32(*up_exps) : std::vector<float>{};
+    std::vector<float> expected_up = seq(64, 64);
+    const std::vector<float> second_up = seq(192, 64);
+    expected_up.insert(expected_up.end(), second_up.begin(), second_up.end());
+    check(up_data == expected_up, "qwen3moe gate_up split: up halves per expert");
+    check(file.find_tensor("blk.0.ffn_down_exps.weight") != nullptr, "qwen3moe aggregated down_exps passthrough");
+    check(meta_is_u32(file, "qwen3moe.expert_feed_forward_length", 8), "qwen3moe expert_ffn metadata");
+}
+
+void test_mixtral() {
+    const auto dir = make_fixture_dir(
+        "fixture_mixtral",
+        "{\"architectures\":[\"MixtralForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"num_local_experts\":2,\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.block_sparse_moe.gate.weight", {2, 8}, seq(450, 16)},
+            {"model.layers.0.block_sparse_moe.experts.0.w1.weight", {8, 8}, seq(500, 64)},
+            {"model.layers.0.block_sparse_moe.experts.1.w1.weight", {8, 8}, seq(600, 64)},
+            {"model.layers.0.block_sparse_moe.experts.0.w2.weight", {8, 8}, seq(700, 64)},
+            {"model.layers.0.block_sparse_moe.experts.1.w2.weight", {8, 8}, seq(800, 64)},
+            {"model.layers.0.block_sparse_moe.experts.0.w3.weight", {8, 8}, seq(900, 64)},
+            {"model.layers.0.block_sparse_moe.experts.1.w3.weight", {8, 8}, seq(1000, 64)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(1200, 8)},
+            {"model.layers.0.post_attention_layernorm.weight", {8}, seq(1300, 8)},
+            {"model.norm.weight", {8}, seq(1400, 8)},
+            {"lm_head.weight", {5, 8}, seq(1500, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_mixtral.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "llama"), "mixtral wire arch is llama (pinned registry)");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 8, 2}),
+          "mixtral w1 experts stacked");
+    const std::vector<float> gate_data = gate_exps != nullptr ? read_f32(*gate_exps) : std::vector<float>{};
+    check(gate_data.size() == 128 && gate_data[64] == 600.0f, "mixtral expert1 w1 after expert0");
+    check(file.find_tensor("blk.0.ffn_gate_inp.weight") != nullptr, "mixtral router -> ffn_gate_inp");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "mixtral q permuted (LlamaModel)");
+    check(meta_is_u32(file, "llama.expert_count", 2), "mixtral expert_count via num_local_experts");
+}
+
+void test_olmoe() {
+    const auto dir = make_fixture_dir(
+        "fixture_olmoe",
+        "{\"architectures\":[\"OlmoeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"num_experts\":2,\"num_experts_per_tok\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":2048}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)},
+            {"model.layers.0.mlp.experts.0.gate_proj.weight", {8, 8}, seq(500, 64)},
+            {"model.layers.0.mlp.experts.1.gate_proj.weight", {8, 8}, seq(600, 64)},
+            {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 8}, seq(700, 64)},
+            {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 8}, seq(800, 64)},
+            {"model.layers.0.mlp.experts.0.up_proj.weight", {8, 8}, seq(900, 64)},
+            {"model.layers.0.mlp.experts.1.up_proj.weight", {8, 8}, seq(1000, 64)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(1200, 8)},
+            {"model.layers.0.post_attention_layernorm.weight", {8}, seq(1300, 8)},
+            {"model.norm.weight", {8}, seq(1400, 8)},
+            {"lm_head.weight", {5, 8}, seq(1500, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_olmoe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "olmoe"), "olmoe arch");
+    check(meta_is_f32(file, "olmoe.attention.layer_norm_rms_epsilon", 1e-5f),
+          "olmoe rms eps forced to 1e-5 (pinned class)");
+    check(file.find_tensor("blk.0.ffn_gate_exps.weight") != nullptr, "olmoe experts stacked");
+    check(meta_is_u32(file, "olmoe.expert_count", 2), "olmoe expert_count");
+}
+
+void test_phimoe() {
+    const auto dir = make_fixture_dir(
+        "fixture_phimoe",
+        "{\"architectures\":[\"PhiMoEForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"n_positions\":4096,\"rms_norm_eps\":1e-5,"
+        "\"num_local_experts\":2,\"num_experts_per_tok\":1,"
+        "\"rope_scaling\":{\"original_max_position_embeddings\":2048,\"rope_theta\":10000.0}}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.qkv_proj.weight", {24, 8}, seq(0, 192)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.block_sparse_moe.gate.weight", {2, 8}, seq(450, 16)},
+            {"model.layers.0.block_sparse_moe.experts.0.w1.weight", {8, 8}, seq(500, 64)},
+            {"model.layers.0.block_sparse_moe.experts.1.w1.weight", {8, 8}, seq(600, 64)},
+            {"model.layers.0.block_sparse_moe.experts.0.w2.weight", {8, 8}, seq(700, 64)},
+            {"model.layers.0.block_sparse_moe.experts.1.w2.weight", {8, 8}, seq(800, 64)},
+            {"model.layers.0.block_sparse_moe.experts.0.w3.weight", {8, 8}, seq(900, 64)},
+            {"model.layers.0.block_sparse_moe.experts.1.w3.weight", {8, 8}, seq(1000, 64)},
+            {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(1100, 128)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(1200, 8)},
+            {"model.layers.0.post_attention_layernorm.weight", {8}, seq(1300, 8)},
+            {"model.norm.weight", {8}, seq(1400, 8)},
+            {"lm_head.weight", {5, 8}, seq(1500, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_phimoe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "phimoe"), "phimoe arch");
+    check(file.find_tensor("blk.0.ffn_gate_exps.weight") != nullptr, "phimoe w1 experts stacked");
+    check(file.find_tensor("blk.0.ffn_gate_inp.weight") != nullptr, "phimoe router -> ffn_gate_inp");
+    check(meta_is_u32(file, "phimoe.expert_count", 2), "phimoe expert_count");
+    check(meta_is_u32(file, "phimoe.expert_used_count", 1), "phimoe expert_used_count");
+    check(meta_is_u32(file, "phimoe.attention.sliding_window", 0), "phimoe inherits phi3 sliding_window=0 default");
+}
+
 void test_unmapped_loud() {
     namespace fs = std::filesystem;
     const fs::path dir = "fixture_unmapped";
@@ -1263,7 +1464,7 @@ void test_sharded_safetensors() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 29, "supported wire arch count is 29 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 33, "supported wire arch count is 33 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -1317,6 +1518,11 @@ int main() {
     test_mpt();
     test_refact();
     test_openelm();
+    test_qwen2moe();
+    test_qwen3moe_gate_up();
+    test_mixtral();
+    test_olmoe();
+    test_phimoe();
     test_sharded_safetensors();
     test_supported_registry();
     test_unmapped_loud();
