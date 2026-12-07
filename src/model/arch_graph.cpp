@@ -107,6 +107,8 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kRecurrentRead: return "recurrent_read";
         case FusionOp::kStateStore: return "state_store";
         case FusionOp::kCpy: return "cpy";
+        case FusionOp::kDiv: return "div";
+        case FusionOp::kGelu: return "gelu";
     }
     return "?";
 }
@@ -249,6 +251,14 @@ FusionTensor FusionArchGraphContext::mul(FusionTensor a, FusionTensor b) const {
     return out;
 }
 
+FusionTensor FusionArchGraphContext::div(FusionTensor a, FusionTensor b) const {
+    FusionTensor out = binary_shape(*this, FusionOp::kDiv, a, b, "div");
+    const int32_t ia = ensure_node(a).id;
+    const int32_t ib = ensure_node(b).id;
+    out.id = push_node(FusionOp::kDiv, {ia, ib}, out);
+    return out;
+}
+
 namespace {
 
 FusionTensor unary(const FusionArchGraphContext& ctx, FusionOp op, FusionTensor a, float p0 = 0.0f, float p1 = 0.0f) {
@@ -270,6 +280,7 @@ FusionTensor FusionArchGraphContext::silu(FusionTensor a) const { return unary(*
 FusionTensor FusionArchGraphContext::tanh(FusionTensor a) const { return unary(*this, FusionOp::kTanh, std::move(a)); }
 FusionTensor FusionArchGraphContext::relu(FusionTensor a) const { return unary(*this, FusionOp::kRelu, std::move(a)); }
 FusionTensor FusionArchGraphContext::exp(FusionTensor a) const { return unary(*this, FusionOp::kExp, std::move(a)); }
+FusionTensor FusionArchGraphContext::gelu(FusionTensor a) const { return unary(*this, FusionOp::kGelu, std::move(a)); }
 FusionTensor FusionArchGraphContext::scale(FusionTensor a, float f) const { return unary(*this, FusionOp::kScale, std::move(a), f); }
 FusionTensor FusionArchGraphContext::clamp(FusionTensor a, float lo, float hi) const { return unary(*this, FusionOp::kClamp, std::move(a), lo, hi); }
 FusionTensor FusionArchGraphContext::rms_norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kRmsNorm, std::move(a), eps); }
@@ -600,6 +611,27 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
                                                FusionTensor gate, FusionTensor gate_b, FusionTensor down, FusionTensor down_b,
                                                FusionFfnAct act, int /*il*/) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
+    // Sequential FFN (no gate branch): down(act(up(x))). Selected when the
+    // caller passes an absent gate tensor, matching upstream FFN_SEQ archs.
+    if (!gate.present) {
+        FusionTensor cur = self->mul_mat(up, x);
+        if (up_b.present) {
+            cur = self->add(cur, up_b);
+        }
+        switch (act) {
+            case FusionFfnAct::kSilu: cur = self->silu(cur); break;
+            case FusionFfnAct::kGelu: cur = self->gelu(cur); break;
+            case FusionFfnAct::kRelu: cur = self->relu(cur); break;
+            case FusionFfnAct::kReluSqr: cur = self->sqr(self->relu(cur)); break;
+            case FusionFfnAct::kSigmoid: cur = self->sigmoid(cur); break;
+            case FusionFfnAct::kNone: break;
+        }
+        cur = self->mul_mat(down, cur);
+        if (down_b.present) {
+            cur = self->add(cur, down_b);
+        }
+        return cur;
+    }
     FusionTensor cur = self->mul_mat(gate, x);
     if (gate_b.present) {
         cur = self->add(cur, gate_b);
@@ -610,8 +642,9 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
     }
     switch (act) {
         case FusionFfnAct::kSilu: cur = self->silu(cur); break;
-        case FusionFfnAct::kGelu: fail("build_ffn: gelu activation not used by this slice's archs");
+        case FusionFfnAct::kGelu: cur = self->gelu(cur); break;
         case FusionFfnAct::kRelu: cur = self->relu(cur); break;
+        case FusionFfnAct::kReluSqr: fail("build_ffn: relu_sqr is a sequential-FFN activation"); break;
         case FusionFfnAct::kSigmoid: cur = self->sigmoid(cur); break;
         case FusionFfnAct::kNone: break;
     }
@@ -650,12 +683,15 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     out.type = x.type;
     out.ne = {down_exps.ne_dim(1), x.ne_dim(1), x.ne_dim(2), x.ne_dim(3)};
     out.nb = contiguous_strides(out.type, out.ne);
-    // Record the activation / weight-norm / weight-scale the executor
-    // needs to decompose this collapsed node; dropping them would make
-    // any execution silently diverge from the builder's intent.
+    // Record the activation / gating / weight-norm / weight-scale the
+    // executor needs to decompose this collapsed node; dropping them
+    // would make any execution silently diverge from the builder's
+    // intent. iparams: [0]=n_expert, [1]=n_expert_used, [2]=act,
+    // [3]=norm_w, [4]=gating (executor layout pinned in summary D-a).
     out.id = self->push_node(FusionOp::kMulMatId, in, out,
-                             {n_expert, n_expert_used, static_cast<int64_t>(act), norm_w ? 1 : 0},
-                             {w_scale, 0.0f});
+                             {n_expert, n_expert_used, static_cast<int64_t>(act),
+                              norm_w ? 1 : 0, static_cast<int64_t>(gating)},
+                             {w_scale, 0.0f, 0.0f, 0.0f});
     return out;
 }
 
