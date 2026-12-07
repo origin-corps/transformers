@@ -41,6 +41,7 @@ set(ADAPTER_SOURCES
     "src/ptq_bridge.cpp"
     "src/gguf_bridge.cpp"
     "src/safetensors_bridge.cpp"
+    "src/convert_matrix.cpp"
     "src/continual_trainer.cpp"
     "src/delta_adapter.cpp"
     "src/mtp_head_trainer.cpp"
@@ -81,6 +82,9 @@ if(QUANT_ADAPTER_BUILD_TOOLS)
     add_adapter_tool(quant_ptq    "tools/quant_ptq.cpp")
     add_adapter_tool(quant_adapt  "tools/quant_adapt.cpp")
     add_adapter_tool(quant_import "tools/quant_import.cpp")
+    add_adapter_tool(quant_to_safetensors "tools/quant_to_safetensors.cpp")
+    add_adapter_tool(quant_to_gguf "tools/quant_to_gguf.cpp")
+    add_adapter_tool(quant_convert_any "tools/quant_convert_any.cpp")
     add_adapter_tool(bench_compare "tools/bench_compare.cpp")
     add_adapter_tool(bench_full "tools/bench_full.cpp")
     add_adapter_tool(bench_ollama_comparison "tools/bench_ollama_comparison.cpp")
@@ -115,6 +119,20 @@ if(QUANT_ADAPTER_BUILD_TESTS)
     endif()
     add_test(NAME test_adapter_bridges COMMAND test_adapter_bridges)
     set_tests_properties(test_adapter_bridges PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    )
+
+    add_executable(test_convert_matrix "tests/test_convert_matrix.cpp")
+    target_include_directories(test_convert_matrix PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+    )
+    target_link_libraries(test_convert_matrix PRIVATE quant_adapter)
+    if(MSVC)
+        target_compile_options(test_convert_matrix PRIVATE /W3 /utf-8 /DNOMINMAX)
+    endif()
+    add_test(NAME test_convert_matrix COMMAND test_convert_matrix)
+    set_tests_properties(test_convert_matrix PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
     )
 endif()
