@@ -8,6 +8,13 @@
 - **Already verified (out of scope, unchanged):** CPU, Vulkan, RPC.
 - **Verdict vocabulary:** `verified` / `builds-unrun` /
   `source-complete-host-blocked` / `incomplete-source`.
+- **Update (2026-12-07, `slice/backends-expand`, base `edc2d1a`):** parity
+  re-audit, 8 new tensor-core dirs (TPU, Trainium, Graviton, Nitro, Groq,
+  IGPU_SHARED, RAM_SWAP, DISTRIBUTED), a union audit against the quant
+  engine `BackendType` registry, a full cross-registry table, and a
+  candidate assessment were added. See the final section
+  *"Backends expansion"* below. Nothing below this note was upgraded to
+  `verified` by that work.
 
 ## Host and method
 
@@ -148,3 +155,318 @@ the vendored tensor-core tree itself ships no `tests/` dir — see the guard at
 `third_party/tensor-core/CMakeLists.txt:319-326`). WebGPU additionally needs its
 missing `embed_wgsl.py` generator restored before any build can be attempted.
 Until such a run exists, every backend above remains honestly `unverified`.
+
+## Backends expansion (2026-12-07, `slice/backends-expand`, base `edc2d1a`)
+
+Pass 1 (audit), pass 2 (implement), pass 3 (gate + optimization fixes) on
+`slice/backends-expand`. Host: Windows x86_64, clang/clang++ 22.1.7, CMake
+4.3.1-msvc1, Ninja. All builds `-j1`; targeted configures only; **no grammar
+tests and no `test_fusion_seams` were run**; `ctest` was not run. New shipped
+files contain 0 occurrences of the upstream `ggml` or `llama` tokens
+(checked over all 24 new files).
+
+### Parity audit (pass 1, re-verified)
+
+Pinned upstream tree `.ref/ggml/src` at `4b326040f9303c302abf1ab9703261be2286b167`
+contains 19 backend dirs: blas, cann, cpu, cuda, et, hexagon, hip, hrx, metal,
+musa, opencl, openvino, rpc, sycl, virtgpu, vulkan, webgpu, zdnn, zendnn.
+Fusion `third_party/tensor-core/src/` contained the same 19 `*-backend` dirs
+before this wave. Directory-stem set difference (dirs only):
+`missing in fusion: []`, no unexplained extras. **Verdict: exact parity,
+re-confirmed; no upstream backend is missing.** The 16 unverified rows above
+plus the previously verified CPU/Vulkan/RPC make up the 19.
+
+Fusion-native backends living outside tensor-core (quant engine) were
+inventoried with path evidence: `GPU_DIRECTX`, `IGPU_SHARED`, `RAM_SWAP`,
+`DISTRIBUTED`, plus the quant-engine CPU family (see union audit). This wave
+adds thin tensor-core registrations for IGPU_SHARED/RAM_SWAP/DISTRIBUTED
+(files below) and keeps GPU_DIRECTX as a documented engine-only native entry
+(rationale under the full table). No engine implementation was duplicated
+inside tensor-core.
+
+### Union audit — quant-engine `BackendType` vs tensor-core dirs (pass 1)
+
+The quant engine has its own registry, separate from tensor-core:
+`enum class BackendType` in `include/quant/backend.h:9-34` (24 entries),
+implemented by `ComputeBackend` subclasses in `src/backend/backend.cpp` over
+per-backend files in `src/backend/` (`gpu_compute_*.cpp`, `gpu_compute.cpp`,
+`gpu_compute_full.cpp`, `gpu_extras.cpp`, `igpu_zero_copy.cpp`).
+
+| Engine `BackendType` | Tensor-core dir? | Engine impl evidence | Status after this wave |
+|---|---|---|---|
+| CPU_SCALAR | yes — `cpu-backend` | `CPUScalarBackend` (`src/backend/backend.cpp:109`) | both present (CPU granularity, see note) |
+| CPU_AVX2 | yes — `cpu-backend` | `CPUAVX2Backend` (`backend.cpp:148`) | both present |
+| CPU_AVX512 | yes — `cpu-backend` | `CPUAVX512Backend` (`backend.cpp:292`) | both present |
+| CPU_NEON | yes — `cpu-backend` | `CPUNEONBackend` (`backend.cpp:1872`) | both present |
+| GPU_CUDA | yes — `cuda-backend` | `GPUCUDABackend` (`backend.cpp:724`), `gpu_compute_cuda.cpp` | both present; host-blocked |
+| GPU_DIRECTX | **no (by decision, below)** | `GPUDirectXBackend` (`backend.cpp:561`); `DirectXCompute` (`src/backend/gpu_compute.cpp:490`, `D3D12CreateDevice` at `:275`); full D3D12 impl `src/backend/gpu_compute_full.cpp:417` | **engine-only native** — zero unlisted (union) |
+| GPU_VULKAN | yes — `vulkan-backend` | `GPUVulkanBackend` (`backend.cpp:1719`), `gpu_compute_vulkan.cpp` | both present; verified (prior) |
+| GPU_SYCL | yes — `sycl-backend` | `GPUSYCLBackend` (`backend.cpp:1051`), `gpu_compute_sycl.cpp` | both present; host-blocked |
+| GPU_CANN | yes — `cann-backend` | `GPUCANNBackend` (`backend.cpp:1128`), `gpu_compute_cann.cpp` | both present; host-blocked |
+| GPU_METAL | yes — `metal-backend` | `GPUMetalBackend` (`backend.cpp:891`), `gpu_compute_metal.cpp` | both present; host-blocked |
+| RPC | yes — `rpc-backend` | `GPURPCBackend` (`backend.cpp:1204`), `gpu_compute_rpc.cpp` | both present; verified (prior) |
+| IGPU_SHARED | yes — **`igpu-shared-backend` (new, thin)** | `IGPUSharedBackend` (`backend.cpp:374`), `src/backend/igpu_zero_copy.cpp` (Vulkan shared-memory) | tensor registration stub; engine real |
+| RAM_SWAP | yes — **`ram-swap-backend` (new, thin)** | `RAMSwapBackend` (`backend.cpp:1300`, `CPUScalarBackend` subclass, large-GEMM tiling) | tensor registration stub; engine strategy |
+| DISTRIBUTED | yes — **`distributed-backend` (new, thin)** | `DistributedBackend` (`backend.cpp:1343`, local sharding, loud-fails until `init(world_size>1, rank)`) | tensor registration stub; engine strategy |
+| CPU | yes — `cpu-backend` | `CPUBackend` (`backend.cpp:1935`) | both present |
+| GPU_HIP | yes — `hip-backend` | `GPUHIPBackend` (`backend.cpp:1977`), `gpu_compute_hip.cpp` | both present; host-blocked |
+| DSP_HEXAGON | yes — `hexagon-backend` | `DSPHexagonBackend` (`backend.cpp:2078`), `gpu_compute_hexagon.cpp` | both present; host-blocked |
+| NPU_ZDNN | yes — `zdnn-backend` | `NPUZDNNBackend` (`backend.cpp:2141`), `gpu_compute_zdnn.cpp` | both present; host-blocked |
+| GPU_MUSA | yes — `musa-backend` | `GPUMUSABackend` (`backend.cpp:2204`), `gpu_compute_musa.cpp` | both present; host-blocked |
+| GPU_OPENCL | yes — `opencl-backend` | `GPUOpenCLBackend` (`backend.cpp:2269`), `gpu_compute_opencl.cpp` | both present; host-blocked |
+| NPU_OPENVINO | yes — `openvino-backend` | `GPUOpenVINOBackend` (`backend.cpp:1433`), `gpu_compute_openvino.cpp` | both present; host-blocked |
+| GPU_VIRTGPU | yes — `virtgpu-backend` | `GPUVirtGPUBackend` (`backend.cpp:1498`), `gpu_compute_virtgpu.cpp` | both present; host-blocked |
+| GPU_WEBGPU | yes — `webgpu-backend` | `GPUWebGPUBackend` (`backend.cpp:1560`), `gpu_compute_webgpu.cpp` | both present; incomplete-source |
+| CPU_ZENDNN | yes — `zendnn-backend` | `GPUZenDNNBackend` (`backend.cpp:1622`), `gpu_compute_zendnn.cpp` | both present; host-blocked |
+
+Tensor-core dirs with **no** engine `BackendType` entry (both directions are
+now listed, none silent): `blas-backend`, `et-backend`, `hrx-backend`
+(pre-existing gaps) and the 5 new dirs `tpu-backend`, `trainium-backend`,
+`graviton-backend`, `nitro-backend`, `groq-backend`.
+
+**CPU granularity note (one row, both views).** The engine enum splits CPU
+into `CPU_SCALAR` / `CPU_AVX2` / `CPU_AVX512` / `CPU_NEON` / `CPU` (generic),
+each a separate `ComputeBackend` subclass in `src/backend/backend.cpp`,
+selected at runtime by CPUID/feature probes. Tensor-core instead builds
+**one** `cpu-backend` whose variant mechanism
+(`src/CMakeLists.txt:490-598`, `quant_tensor_add_cpu_backend_variant`) can
+produce up to 14 named x86 variant targets under
+`QUANT_TENSOR_CPU_ALL_VARIANTS` (x64, sse42, sandybridge, ivybridge,
+piledriver, haswell, skylakex, cannonlake, cascadelake, icelake, cooperlake,
+zen4, alderlake, sapphirerapids — platform subset availability varies) or a
+single `quant-tensor-cpu` with `-march=native` by default (what this wave's
+smoke build produced). Same kernels, two selection granularities; neither
+registry needs the other's names.
+
+**Union counts.** Tensor-core dirs after this wave: 19 parity + 8 new = **27**.
+Engine `BackendType` entries: **24**. Distinct backend concepts across both
+registries: **28** (27 tensor stems + `GPU_DIRECTX`, the one remaining
+engine-only concept; 23 of 24 engine entries now map to a tensor stem, and
+the 5 engine CPU entries map to the single `cpu-backend` stem). **Zero
+unlisted names in the union.**
+
+### Full table (27 tensor dirs + DirectX disposition)
+
+`Inference`/`Training` describe the **tensor-core** registration unless a row
+says engine. Training in tensor-core means the backend opt-step/graph path;
+per `include/quant_tensor_opt.h:1-3` only the CPU opt-step is host-verified,
+CUDA/SYCL/Vulkan/Metal ports are unverified stubs, and other backends report
+OPT_STEP unsupported (scheduler runs it on CPU).
+
+| Backend (tensor dir unless noted) | Origin | Status | Inference | Training |
+|---|---|---|---|---|
+| CPU (`cpu-backend`) | parity | `verified` (prior; smoke rebuilt this wave) | verified | host-verified (CPU opt-step) |
+| Vulkan (`vulkan-backend`) | parity | `verified` (prior) | verified | unverified stub port |
+| RPC (`rpc-backend`) | parity | `verified` (prior) | verified (transport) | — (transport) |
+| CUDA (`cuda-backend`) | parity | `source-complete-host-blocked` | host-blocked | host-blocked |
+| HIP (`hip-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| SYCL (`sycl-backend`) | parity | `source-complete-host-blocked` | host-blocked | unverified stub port |
+| Metal (`metal-backend`) | parity | `source-complete-host-blocked` | host-blocked (needs macOS) | unverified stub port |
+| OpenCL (`opencl-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| WebGPU (`webgpu-backend`) | parity | `incomplete-source` | blocked (missing generator + Dawn) | unsupported |
+| BLAS (`blas-backend`) | parity | `source-complete-host-blocked` | host-blocked (narrow SGEMM scope) | unsupported |
+| CANN (`cann-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| ZenDNN (`zendnn-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| zDNN (`zdnn-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| ET (`et-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| Hexagon (`hexagon-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| HRX (`hrx-backend`) | parity | `incomplete-source` (`experimental`) | blocked (no SDK) | unsupported |
+| OpenVINO (`openvino-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| VirtGPU (`virtgpu-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| MUSA (`musa-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| TPU (`tpu-backend`) | **new** | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| Trainium (`trainium-backend`) | **new** | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| Graviton (`graviton-backend`) | **new** | `host-blocked` on x86 / `unverified` aarch64 delegation | delegated-cpu (unverified) | delegated-cpu (unverified) |
+| Nitro (`nitro-backend`) | **new** | `stub-unverified`, **not a compute device** | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| Groq (`groq-backend`) | **new** | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| IGPU_SHARED (`igpu-shared-backend`) | **new** | `thin-stub` (engine real) | tensor-core: no; engine: native Vulkan zero-copy | tensor-core: no |
+| RAM_SWAP (`ram-swap-backend`) | **new** | `thin-stub` strategy (engine real) | tensor-core: no; engine: native tiling strategy | tensor-core: no |
+| DISTRIBUTED (`distributed-backend`) | **new** | `thin-stub` strategy (engine real) | tensor-core: no; engine: local sharding only after `init` | tensor-core: no |
+| GPU_DIRECTX (no tensor dir) | engine-only | `native` (engine; not re-verified this wave) | engine `DirectXCompute` path present | engine `ComputeBackend` path present |
+
+**DirectX disposition (evidence-required decision).** Real impl evidence:
+`GPUDirectXBackend` (`src/backend/backend.cpp:561`), `DirectXCompute`
+(`src/backend/gpu_compute.cpp:490`, `D3D12CreateDevice` at `:275`), full
+D3D12 implementation (`src/backend/gpu_compute_full.cpp:417`). Decision:
+**matrix-only native entry, no tensor-core `directx-backend` dir this wave.**
+Rationale: the DirectX/D3D12 code implements the quant-engine
+`ComputeBackend`/`GPUBackendInterface` surface (raw-buffer gemm/gemv/norm
+kernels), not the tensor-core tensor-op backend interface; a tensor-core dir
+could only be a second stub registration duplicating the IGPU_SHARED pattern
+without adding a scheduler path, and this wave's mandate was a thin dir only
+where the pattern fits honestly (as for the three strategies above, whose
+engine files are the tensor-adjacent zero-copy/tiling/sharding paths). If a
+future wave wires D3D12 buffers into the tensor-core scheduler, a
+`directx-backend` thin registration pointing at `gpu_compute.cpp` is the
+honest shape to add then. Until then DirectX is listed everywhere it exists
+(engine registry + this matrix) — zero unlisted names.
+
+### New dirs — per-backend evidence (pass 2 + gate)
+
+Common pattern (following `blas-backend`): `CMakeLists.txt` with
+`QUANT_TENSOR_<NAME>` option (default OFF, declared in tensor-core
+`CMakeLists.txt`), `<stem>-backend.cpp` implementing
+`quant_tensor_backend_i` / device / reg interfaces, public header
+`include/quant_tensor_<stem>.h`, `quant_tensor_add_backend()` wiring in
+`src/CMakeLists.txt`, and registration + dynamic-load entries in
+`src/quant_tensor_backend_reg.cpp`. Stub devices report
+`QUANT_TENSOR_BACKEND_DEVICE_TYPE_ACCEL` deliberately: `init_best()` probes
+GPU→IGPU→CPU by first match, and a stub must never be auto-selected.
+`supports_op()` accepts only no-op view ops (NONE/RESHAPE/VIEW/PERMUTE/
+TRANSPOSE, as in BLAS) and rejects every compute op;
+`graph_compute()` aborts via `QUANT_TENSOR_ABORT` naming the op
+(`quant_tensor_op_desc` + `quant_tensor_op_name`) — no silent no-ops.
+Features are exposed via the `quant_tensor_backend_get_features` proc
+address (`training=false` for every stub, above).
+
+- **TPU** (`tpu-backend/`, `quant_tensor_tpu.h`, target
+  `quant-tensor-tpu`): Google TPU via libtpu/PJRT detection points
+  (`QUANT_TENSOR_TPU_ROOT` / `LIBTPU_PATH` / `TPU_ROOT` → `pjrt_c_api.h` +
+  lib tpu/pjrt). Targeted configure this host: **clean FAIL** at
+  `tpu-backend/CMakeLists.txt:30` "libtpu/PJRT not found …". TU syntax-checked
+  host-side (clang++ `-fsyntax-only`, exit 0); no binary built, none claimed.
+  Even with an SDK present the CMake builds only the stub (WARNING) and does
+  not link the SDK.
+- **Trainium** (`trainium-backend/`, `quant_tensor_trainium.h`): AWS Neuron
+  SDK detection (`QUANT_TENSOR_TRAINIUM_ROOT` / `NEURON_SDK_ROOT` /
+  `NEURON_HOME` → Neuron runtime header + lib nrt/neuron). Trainium
+  generations 1/2/3 are named for coverage only; no generation is detected
+  or claimed. Configure: **clean FAIL** at `trainium-backend/CMakeLists.txt:32`.
+  (Pass-3 fix: the option was first spelled `QUANT_TENSOR_TRAINTIUM`, which
+  the `quant_tensor_add_backend(Trainium)` helper silently skipped since it
+  derives `QUANT_TENSOR_TRAINIUM` — caught by this configure succeeding when
+  it must fail, proven with a minimal CMake repro, fixed everywhere.)
+- **Graviton** (`graviton-backend/`, `quant_tensor_graviton.h`): real-path
+  capable by delegation — on aarch64, `graph_compute()` forwards to a
+  `quant_tensor_backend_cpu_init()` instance and device queries delegate to
+  the cpu device, reusing cpu-backend ARM kernels; no kernels duplicated.
+  CMake refuses non-aarch64 processors, dynamic-loading mode, and
+  `QUANT_TENSOR_CPU=OFF`. Configure on this x86-64 host: **clean FAIL** at
+  `graviton-backend/CMakeLists.txt:14` (`CMAKE_SYSTEM_PROCESSOR='AMD64'`) —
+  **no x86 binary is produced as a Graviton binary** (TU was syntax-checked
+  only, exit 0). aarch64 path is `unverified` (never built here); features
+  report `training/inference=unverified-cpu-delegated`, `verified=false`.
+- **Nitro** (`nitro-backend/`, `quant_tensor_nitro.h`): AWS Nitro is
+  virtualization/offload hardware, **not a tensor compute device** — stated
+  verbatim in the CMake fatal, the loud-fail message, the header, and the
+  features (`compute_device=false`). Default configure: **clean FAIL** at
+  `nitro-backend/CMakeLists.txt:21` (no tensor SDK exists to find). With an
+  explicit acknowledgement root (`QUANT_TENSOR_NITRO_ROOT` → existing dir)
+  the registration stub builds (`quant-tensor-nitro`, `-j1`, exit 0) — that
+  acknowledgement is not an SDK discovery and claims no compute.
+- **Groq** (`groq-backend/`, `quant_tensor_groq.h`): Groq LPU registration
+  stub. Comments state exactly that the GroqCard/groqflow-class compiler
+  stack is a proprietary toolchain for LPU hardware, not a public
+  CUDA/Neuron-style SDK, and no public header/library contract is assumed;
+  detection points (`QUANT_TENSOR_GROQ_ROOT` / `GROQ_SDK_ROOT`) are
+  provisional search names only. Configure: **clean FAIL** at
+  `groq-backend/CMakeLists.txt:34`. TU syntax-checked (exit 0). Training:
+  inference-oriented architecture (operator-stated, below); training is
+  declared unsupported loudly (`training=false`, `supports_op` rejects all
+  compute ops, graph abort by op name) and inference is equally
+  unimplemented in this stub.
+  - *Operator-stated facts (recorded as stated 2026-12-07, **not**
+    independently verified in this wave):* "LPU (Language Processing Unit) —
+    Groq ka primary chip architecture, AI inference ke liye design kiya gaya;
+    NVIDIA ke saath license deal ke baad Groq 3 LPX racks Samsung ke 4nm node
+    par manufacture ho rahe hain." Rendered plainly: the LPU is Groq's primary
+    chip architecture designed for AI inference; after a license deal with
+    NVIDIA, Groq 3 LPX racks are being manufactured on Samsung's 4nm node.
+    This wave verifies none of the manufacturing/deal claims; they are
+    recorded only as the operator's stated basis for including Groq.
+- **IGPU_SHARED** (`igpu-shared-backend/`, `quant_tensor_igpu_shared.h`):
+  thin registration pointing at the real engine path
+  (`src/backend/igpu_zero_copy.cpp` Vulkan shared-memory + `IGPUSharedBackend`
+  `src/backend/backend.cpp:374`). Includes no engine/Vulkan code; zero-copy
+  interop into the tensor-core scheduler is explicitly not wired. Configure
+  succeeds (no SDK probe — the stub calls no vendor API) and
+  `quant-tensor-igpu-shared` builds `-j1` warning-free after the pass-3
+  noreturn fix. Wired manually in `src/CMakeLists.txt` (hyphenated dir vs
+  underscore identifiers `QUANT_TENSOR_USE_IGPU_SHARED`), replicating
+  `quant_tensor_add_backend()` exactly.
+- **RAM_SWAP** (`ram-swap-backend/`, `quant_tensor_ram_swap.h`): thin
+  registration for the host-RAM paging/tiling strategy; real impl is
+  `RAMSwapBackend` (`src/backend/backend.cpp:1300`). Same wiring note
+  (`QUANT_TENSOR_RAM_SWAP`). Builds `-j1`; runtime smoke below.
+- **DISTRIBUTED** (`distributed-backend/`, `quant_tensor_distributed.h`):
+  thin registration for the multi-device distribution strategy; real impl is
+  `DistributedBackend` (`src/backend/backend.cpp:1343`). Single-device tensor
+  build loud-fails distribution ops by name; multi-device transport would be
+  the RPC backend and is **not** wired or faked here. Standard
+  `quant_tensor_add_backend(Distributed)` wiring. Builds `-j1`; runtime
+  smoke below.
+
+Runtime smoke (strategies build, throwaway program in the build dir, not
+shipped): enumeration printed `regs=3 devs=3` (IGPU_SHARED, RAM_SWAP,
+DISTRIBUTED); for each, `supports_mul_mat=0`, `supports_reshape=1`, and
+features `training=false inference=false stub=true verified=false` — i.e.
+the scheduler-facing honesty is exercised, not just compiled.
+
+CPU regression smoke (own build dir `.ztmp/build-backends2-cpu`, standalone
+tensor-core, `QUANT_TENSOR_CPU=ON` defaults, tests/examples OFF):
+configure OK ("Adding CPU backend variant quant-tensor-cpu: -march=native"),
+`cmake --build --target quant-tensor-cpu quant-tensor -j1` exit 0, then a
+throwaway registry program linked against the built libs printed
+`regs=1 devs=1 / reg[0]=CPU / cpu_init=<ptr> / cpu_name=CPU`, exit 0. The
+vendored tree ships no smoke executable of its own (guard at tensor-core
+`CMakeLists.txt:319-326`), hence the throwaway build-dir program; grammar
+tests and `test_fusion_seams` were not run. One pre-existing warning in
+untouched `cpu-backend/arch/x86/quants.c` (`-Wkeyword-macro`) is unrelated.
+
+Pass-3 optimization fixes on this code: (1) Trainium spelling silent-skip
+bug above; (2) `QUANT_TENSOR_NORETURN` on every stub loud-fail helper
+(`-Wmissing-noreturn`), removing the then-unreachable `break`
+(`-Wunreachable-code-break`); strategies rebuild warning-free. GUIDs: all 8
+new backend GUIDs distinct (script check over single-line guid initializers:
+23 captured blocks, 0 duplicates). Device type ACCEL for stubs (above) is
+the scheduling-safety choice, re-checked against `init_best()` first-match
+semantics in `quant_tensor_backend_reg.cpp`.
+
+### Candidate assessment (docs only — no dirs this wave)
+
+Assessment basis: 0 hits for `gaudi|habana|tenstorrent|sambanova|cerebras|
+graphcore|groq` (groq now excepted by this wave) across the pinned upstream
+src tree, Fusion tensor-core src, `src/backend/`, and `include/quant/` at
+audit time; no SDK was probed on this host for these five and nothing here is
+verified. Each would enter, if ever ordered, as a `stub-unverified` dir in
+exactly the TPU/Groq shape — none is claimed implementable today.
+
+- **Intel Gaudi / Habana:** No upstream dir and no Fusion shim exists. Gaudi
+  accelerators compile through Intel's proprietary SynapseAI stack
+  (graph-level compilation to the device), which fits the tensor-op backend
+  pattern poorly. Verdict: **not stub-worthy this wave**; a future stub dir
+  is possible only as an honest loud-fail registration if the operator orders
+  Gaudi coverage, with the proprietary-graph-compiler caveat stated up front.
+- **Tenstorrent:** No upstream dir and no Fusion shim exists. Tenstorrent
+  devices (Tensix cores) are programmed through the TT-Metal stack, a
+  device-kernel model quite different from tensor-op dispatch. Verdict:
+  **future stub candidate only**; a real backend would be a kernel-porting
+  project, not a registration exercise, and is host-blocked here regardless.
+- **Graphcore IPU:** No upstream dir and no Fusion shim exists. IPUs are
+  programmed through Graphcore's proprietary Poplar toolchain with a
+  graph-execution model. Verdict: **not stub-worthy this wave** beyond a
+  possible future loud-fail registration; no public tensor-op SDK surface is
+  assumed, and none was probed.
+- **Cerebras:** No upstream dir and no Fusion shim exists. Cerebras systems
+  are whole-wafer appliances programmed through a proprietary
+  compile-to-fabric flow, not a host-attached tensor backend in the usual
+  sense. Verdict: **docs-listed candidate only**; a stub dir would be
+  pure registration honesty with no plausible near-term execution path.
+- **SambaNova:** No upstream dir and no Fusion shim exists. SambaNova RDUs
+  run through the proprietary SambaFlow dataflow stack. Verdict: same as
+  Cerebras — **candidate for a future operator-ordered stub wave**, no dir
+  this wave, no execution path claimed or implied.
+
+### What "verified" would take for the new names
+
+TPU/Trainium/Groq: a real SDK + device host, then an actual execution impl
+replacing the stub (PJRT calls / Neuron runtime calls / Groq toolchain
+integration) plus graph-level smoke — until then every op loud-fails by name.
+Graviton: an aarch64 (Graviton) host build+run of the delegation path.
+Nitro: nothing — it is not a compute device; "verified" can only ever mean
+"listed, and loud-fails stating so". IGPU_SHARED/RAM_SWAP/DISTRIBUTED:
+scheduler/buffer interop between tensor-core and the engine implementations
+named above. DirectX: a scheduler-level D3D12 buffer path (then a thin
+`directx-backend` registration becomes honest). Until such runs exist, the
+8 new tensor dirs stay `stub-unverified` / `thin-stub` / host-blocked as
+tabulated, and the parity dirs above keep their prior honest statuses.
