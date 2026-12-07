@@ -16,7 +16,7 @@
 #include <cmath>
 
 // threadgroups needed to fill the GPU
-// TODO: dedup
+// QT-UNVERIFIED-GPU: dedup
 static constexpr int64_t QUANT_TENSOR_METAL_MIN_THREADGROUPS = 128;
 
 static quant_tensor_metal_buffer_id quant_tensor_metal_get_buffer_id(const quant_tensor_tensor * t) {
@@ -57,7 +57,7 @@ struct quant_tensor_metal_op {
         idxs.reserve(gf->n_nodes);
 
         // filter empty nodes
-        // TODO: this can be removed when the allocator starts filtering them earlier
+        // QT-UNVERIFIED-GPU: this can be removed when the allocator starts filtering them earlier
         //       https://github.com/quant-tensor-org/llama.cpp/pull/16130#issuecomment-3327905830
         for (int i = idx_start; i < idx_end; i++) {
             if (!quant_tensor_op_is_empty(gf->nodes[i]->op) && !quant_tensor_is_empty(gf->nodes[i])) {
@@ -671,7 +671,7 @@ int quant_tensor_metal_op_repeat(quant_tensor_metal_op_t ctx, int idx) {
     QUANT_TENSOR_TENSOR_LOCALS( int32_t, ne,  op,         ne);
     QUANT_TENSOR_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
 
-    // TODO: optimize for degenerate cases such as quant_tensor_nelements(op->src[0]) == 1 and others
+    // QT-UNVERIFIED-GPU: optimize for degenerate cases such as quant_tensor_nelements(op->src[0]) == 1 and others
 
     auto pipeline = quant_tensor_metal_library_get_pipeline_repeat(lib, op->type);
 
@@ -736,7 +736,7 @@ int quant_tensor_metal_op_acc(quant_tensor_metal_op_t ctx, int idx) {
     if (!inplace) {
         // run a separate kernel to cpy src->dst
         // not sure how to avoid this
-        // TODO: make a simpler cpy_bytes kernel
+        // QT-UNVERIFIED-GPU: make a simpler cpy_bytes kernel
 
         //const id<MTLComputePipelineState> pipeline = ctx->pipelines[QUANT_TENSOR_METAL_PIPELINE_TYPE_CPY_F32_F32].obj;
         auto pipeline = quant_tensor_metal_library_get_pipeline_cpy(lib, op->src[0]->type, op->type);
@@ -2289,7 +2289,7 @@ int quant_tensor_metal_op_set(quant_tensor_metal_op_t ctx, int idx) {
     if (!inplace) {
         // run a separate kernel to cpy src->dst
         // not sure how to avoid this
-        // TODO: make a simpler cpy_bytes kernel
+        // QT-UNVERIFIED-GPU: make a simpler cpy_bytes kernel
 
         //const id<MTLComputePipelineState> pipeline = ctx->pipelines[QUANT_TENSOR_METAL_PIPELINE_TYPE_CPY_F32_F32].obj;
         auto pipeline = quant_tensor_metal_library_get_pipeline_cpy(lib, op->src[0]->type, op->type);
@@ -2342,7 +2342,7 @@ int quant_tensor_metal_op_set(quant_tensor_metal_op_t ctx, int idx) {
     // when rows are small, we can batch them together in a single threadgroup
     int nrptg = 1;
 
-    // TODO: relax this constraint in the future
+    // QT-UNVERIFIED-GPU: relax this constraint in the future
     if (quant_tensor_blck_size(op->src[1]->type) == 1 && quant_tensor_blck_size(op->type) == 1) {
         if (nth > nk0) {
             nrptg = (nth + nk0 - 1)/nk0;
@@ -2417,7 +2417,7 @@ int quant_tensor_metal_op_cpy(quant_tensor_metal_op_t ctx, int idx) {
     // when rows are small, we can batch them together in a single threadgroup
     int nrptg = 1;
 
-    // TODO: relax this constraint in the future
+    // QT-UNVERIFIED-GPU: relax this constraint in the future
     if (quant_tensor_blck_size(op->src[0]->type) == 1 && quant_tensor_blck_size(op->type) == 1) {
         if (nth > nk0) {
             nrptg = (nth + nk0 - 1)/nk0;
@@ -2858,7 +2858,7 @@ static int quant_tensor_metal_op_mul_mat_impl(quant_tensor_metal_op_t ctx, int i
         (
          (
           (
-           op->src[0]->type == QUANT_TENSOR_TYPE_F32  || // TODO: helper function
+           op->src[0]->type == QUANT_TENSOR_TYPE_F32  || // QT-UNVERIFIED-GPU: helper function
            op->src[0]->type == QUANT_TENSOR_TYPE_F16  ||
            op->src[0]->type == QUANT_TENSOR_TYPE_BF16 ||
            op->src[0]->type == QUANT_TENSOR_TYPE_Q1_0 ||
@@ -2883,7 +2883,7 @@ static int quant_tensor_metal_op_mul_mat_impl(quant_tensor_metal_op_t ctx, int i
          )
         )
        ) {
-        // TODO: determine the optimal parameters based on grid utilization
+        // QT-UNVERIFIED-GPU: determine the optimal parameters based on grid utilization
         //       I still don't know why we should not always use the maximum available threads:
         //
         //       nsg = pipeline.maxTotalThreadsPerThreadgroup / 32
@@ -3332,7 +3332,7 @@ static bool quant_tensor_metal_op_flash_attn_ext_use_kv_f16(const quant_tensor_t
 
     // depending on compute/bandwidth ratio, dequant to f16 kv is not always beneficial
     // ref: https://github.com/quant-tensor-org/llama.cpp/pull/27390#issuecomment-5355152767
-    // TODO: tune per device
+    // QT-UNVERIFIED-GPU: tune per device
     // large heads need the upfront dequant to fit the non-vec threadgroup memory
     if (op->src[0]->ne[1] < 32 &&
         (op->src[0]->ne[0] < 512 || quant_tensor_metal_op_flash_attn_ext_use_vec(op))) {
@@ -3380,7 +3380,7 @@ static bool quant_tensor_metal_op_flash_attn_ext_use_tensor(const quant_tensor_t
     const int64_t nqptg = dk >= 512 ? OP_FLASH_ATTN_EXT_TENSOR_NQPSG_LARGE : OP_FLASH_ATTN_EXT_TENSOR_NQPSG;
 
     // few heads and small batches do not fill the GPU - the half8x8 kernel is faster there
-    // TODO: tune per device
+    // QT-UNVERIFIED-GPU: tune per device
     if (((ne01 + nqptg - 1)/nqptg)*ne02*ne03*dk < 8192) {
         return false;
     }

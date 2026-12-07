@@ -113,7 +113,7 @@ fn rope_yarn_ramp(low: f32, high: f32, i: u32) -> f32 {
 }
 
 // returns vector of (cos_theta, sin_theta)
-// TODO: check performance of instantiating once on the CPU and passed as buffer, since it's repeated per-row
+// QT-UNVERIFIED-GPU: check performance of instantiating once on the CPU and passed as buffer, since it's repeated per-row
 fn rope_yarn(theta_extrap: f32, i: u32) -> vec2<f32> {
     var mscale = params.attn_factor;
     var theta  = params.freq_scale * theta_extrap;

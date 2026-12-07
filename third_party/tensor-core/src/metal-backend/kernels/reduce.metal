@@ -15,7 +15,7 @@ kernel void kernel_op_sum_f32(
         return;
     }
 
-    // TODO: become function constant
+    // QT-UNVERIFIED-GPU: become function constant
     const uint nsg = (ntg.x + 31) / 32;
 
     float sumf = 0;

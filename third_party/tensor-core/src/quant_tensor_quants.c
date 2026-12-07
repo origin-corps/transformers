@@ -5658,9 +5658,18 @@ bool quant_tensor_validate_row_data(enum quant_tensor_type type, const void * da
             } break;
         case QUANT_TENSOR_TYPE_NVFP4:
             {
-                // TODO: validate each unsigned E4M3 scale; NaN encodings and scales with the sign bit set are invalid.
-                QUANT_TENSOR_UNUSED(data);
-                QUANT_TENSOR_UNUSED(nb);
+                // Validate each unsigned E4M3 sub-block scale: the sign bit
+                // must be clear and 0x7F (the NaN encoding) is invalid.
+                const block_nvfp4 * q = (const block_nvfp4 *) data;
+                for (size_t i = 0; i < nb; ++i) {
+                    for (int s = 0; s < QK_NVFP4/QK_NVFP4_SUB; ++s) {
+                        const uint8_t scale = q[i].d[s];
+                        if (scale >= 0x80 || scale == 0x7F) {
+                            fprintf(stderr, "%s: invalid UE4M3 scale 0x%02x at block %zu sub-block %d in row of %zu NVFP4 blocks\n", __func__, scale, i, s, nb);
+                            return false;
+                        }
+                    }
+                }
             } break;
         case QUANT_TENSOR_TYPE_F8_E4M3:
             {

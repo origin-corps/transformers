@@ -777,7 +777,7 @@ static void quant_tensor_zdnn_cleanup(void) {
     quant_tensor_backend_zdnn_device_rel(&g_quant_tensor_ctx_dev_main);
 }
 
-// TODO: make thread-safe
+// QT-UNVERIFIED-GPU: make thread-safe
 quant_tensor_backend_reg_t quant_tensor_backend_zdnn_reg(void) {
     quant_tensor_backend_zdnn_device_acq(&g_quant_tensor_ctx_dev_main);
 

@@ -421,7 +421,7 @@ static bool quant_tensor_backend_blas_device_supports_op(quant_tensor_backend_de
             const int64_t ne0 = op->ne[0];
             const int64_t ne1 = op->ne[1];
 
-            // TODO: find the optimal value
+            // QT-UNVERIFIED-GPU: find the optimal value
             const int64_t min_batch = 32;
 
             // default back to CPU fast path

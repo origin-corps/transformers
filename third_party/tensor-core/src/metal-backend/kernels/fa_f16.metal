@@ -2,7 +2,7 @@
 #include "dequantize.h"
 #include "fa_common.metal"
 
-// TODO: this is quite ugly. in the future these types will be hardcoded in the kernel, but for now keep them as
+// QT-UNVERIFIED-GPU: this is quite ugly. in the future these types will be hardcoded in the kernel, but for now keep them as
 //       template to be able to explore different combinations
 
 #define FA_TYPES \

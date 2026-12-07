@@ -188,7 +188,7 @@ struct quant_tensor_cuda_mmq_config {
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     }
 
-    // TODO transition all combinations of GPUs and quantizations to the MMA data layout.
+    // QT-UNVERIFIED-GPU transition all combinations of GPUs and quantizations to the MMA data layout.
     __host__ int use_mma_data_layout(const int cc) const {
         if (amd_mfma_available(cc) || amd_wmma_available(cc) || turing_mma_available(cc)) {
             return true;
@@ -424,7 +424,7 @@ static constexpr __host__ __device__ tile_x_sizes mmq_get_dp4a_tile_x_sizes(quan
     }
 }
 
-// FIXME temporary until all combinations of data types and GPUs can use the MMA data layout
+// QT-UNVERIFIED-GPU temporary until all combinations of data types and GPUs can use the MMA data layout
 static __host__ int quant_tensor_cuda_mmq_get_nbytes_shared_x(const quant_tensor_cuda_mmq_config & config, const int cc) {
     if (config.use_mma_data_layout(cc)) {
         return config.I * quant_tensor_cuda_mmq_get_sram_stride(config.sram_layout) * 4;
@@ -584,7 +584,7 @@ static __device__ __forceinline__ void quant_tensor_cuda_mmq_write_back_mma(
 
 // -------------------------------------------------------------------------------------------------------------------------------------
 
-// TODO remove this struct and use quant_tensor_cuda_mmq_sram_layout instead.
+// QT-UNVERIFIED-GPU remove this struct and use quant_tensor_cuda_mmq_sram_layout instead.
 struct quant_tensor_cuda_mmq_util_funcs {
     int              vdr;
     quant_tensor_cuda_mmq_load_tiles_t load_tiles;

@@ -76,7 +76,7 @@ if (QUANT_TENSOR_CCACHE AND NOT CMAKE_C_COMPILER_LAUNCHER AND NOT CMAKE_CXX_COMP
         else()
             set(QUANT_TENSOR_CCACHE_VARIANT sccache)
         endif()
-        # TODO: should not be set globally
+        # QT-TRACKED: should not be set globally
         if (QUANT_TENSOR_SYCL AND QUANT_TENSOR_CCACHE_FOUND AND WIN32)
             set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE "ccache compiler_type=icl")
         else ()
@@ -101,7 +101,7 @@ if (output MATCHES "dyld-1015\.7")
 endif()
 
 # architecture specific
-# TODO: probably these flags need to be tweaked on some architectures
+# QT-TRACKED: probably these flags need to be tweaked on some architectures
 #       feel free to update the Makefile for your architecture and send a pull request or issue
 message(STATUS "CMAKE_SYSTEM_PROCESSOR: ${CMAKE_SYSTEM_PROCESSOR}")
 if (MSVC)

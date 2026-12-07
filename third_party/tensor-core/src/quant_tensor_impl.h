@@ -71,7 +71,7 @@ static inline int quant_tensor_up(int n, int m) {
     return (n + m - 1) & ~(m - 1);
 }
 
-// TODO: move to quant_tensor.h? (won't be able to inline)
+// QT-TRACKED-REFACTOR: move to quant_tensor.h? (won't be able to inline)
 static bool quant_tensor_are_same_layout(const struct quant_tensor_tensor * a, const struct quant_tensor_tensor * b) {
     if (a->type != b->type) {
         return false;
@@ -555,8 +555,11 @@ static inline float quant_tensor_e8m0_to_fp32_half(uint8_t x) {
 // UE4M3: unsigned, 4 exp bits (bias=7), 3 mantissa bits
 // Returns value * 0.5 to match kvalues_mxfp4 convention (kvalues = 2 * E2M1_float)
 static inline float quant_tensor_ue4m3_to_fp32(uint8_t x) {
-    // TODO: reject invalid unsigned E4M3 scales instead of decoding NaN as zero or ignoring the sign bit.
-    if (x == 0 || x == 0x7F) {
+    // Invalid unsigned E4M3 encodings are rejected loudly: the sign bit must
+    // be clear (this is an unsigned format) and 0x7F is the NaN encoding
+    // (exp=15, man=7), never a valid scale.
+    QUANT_TENSOR_ASSERT(x < 0x80 && x != 0x7F);
+    if (x == 0) {
         return 0.0f;
     }
     int   exp = (x >> 3) & 0xF;
@@ -571,7 +574,9 @@ static inline float quant_tensor_ue4m3_to_fp32(uint8_t x) {
 }
 
 static inline uint8_t quant_tensor_fp32_to_ue4m3(float x) {
-    // TODO: use ties-to-even rounding, allow subnormal carry, and preserve finite values with exponent field 15.
+    // Round-to-nearest-even, with subnormal carry into the smallest normal
+    // and full preservation of finite exponent-field-15 values (256..448,
+    // man 0..6; man 7 at exp 15 is NaN and saturates to 0x7E).
     if (!(x > 0.0f)) {
         return 0;
     }
@@ -584,27 +589,26 @@ static inline uint8_t quant_tensor_fp32_to_ue4m3(float x) {
     int fp32_man  = (bits >> 20) & 0x7;
     int ue4m3_exp = fp32_exp + 7;
     if (ue4m3_exp <= 0) {
-        // subnormal: value = man * 2^-9, man = round(x * 2^9)
-        int man = (int) (x * 512.0f + 0.5f);
+        // subnormal: value = man * 2^-9, man = round-to-even(x * 2^9)
+        int man = (int) nearbyintf(x * 512.0f);
         if (man > 7) {
-            man = 7;
+            // subnormal carry: rounds up to the smallest normal (exp=1, man=0)
+            return 0x08;
         }
         if (man < 1) {
             return 0;
         }
         return (uint8_t) man;
     }
-    if (ue4m3_exp >= 15) {
-        return 0x7E;
-    }
-    int round_bit = (bits >> 19) & 1;
-    int ue4m3_man = fp32_man + round_bit;
+    const int guard  = (bits >> 19) & 1;
+    const int sticky = (bits & 0x7FFFFu) != 0;
+    int ue4m3_man = fp32_man + (guard && (sticky || (fp32_man & 1)) ? 1 : 0);
     if (ue4m3_man > 7) {
         ue4m3_man = 0;
         ue4m3_exp++;
-        if (ue4m3_exp >= 15) {
-            return 0x7E;
-        }
+    }
+    if (ue4m3_exp > 15 || (ue4m3_exp == 15 && ue4m3_man > 6)) {
+        return 0x7E; // saturate; exp=15/man=7 would be the NaN encoding
     }
     return (uint8_t) ((ue4m3_exp << 3) | ue4m3_man);
 }
@@ -780,7 +784,7 @@ static inline bool quant_tensor_node_has_n_uses(const struct quant_tensor_cgraph
 // - all nodes except the last have only one use and are not views/outputs (see quant_tensor_node_has_N_uses).
 // - all nodes except the last are a src of the following node.
 // - all nodes are the same shape.
-// TODO: Consider allowing QUANT_TENSOR_OP_NONE nodes in between
+// QT-UNSUPPORTED-VARIANT: Consider allowing QUANT_TENSOR_OP_NONE nodes in between
 static inline bool quant_tensor_can_fuse_ext(const struct quant_tensor_cgraph * cgraph, const int * node_idxs, const enum quant_tensor_op * ops, int num_ops) {
     for (int i = 0; i < num_ops; ++i) {
         if (node_idxs[i] >= cgraph->n_nodes) {

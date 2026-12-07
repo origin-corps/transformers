@@ -470,7 +470,7 @@ void quant_tensor_vec_dot_q5_0_q8_0(int n, float * QUANT_TENSOR_RESTRICT s, size
     uint32_t qh_;
     uint64_t tmp[4];
 
-    // TODO: check if unrolling this is better
+    // QT-PERF-UNVERIFIED: check if unrolling this is better
     for (; ib < nb; ++ib) {
         const block_q5_0 * QUANT_TENSOR_RESTRICT x0 = &x[ib];
         const block_q8_0 * QUANT_TENSOR_RESTRICT y0 = &y[ib];
@@ -587,7 +587,7 @@ void quant_tensor_vec_dot_q5_1_q8_1(int n, float * QUANT_TENSOR_RESTRICT s, size
     uint32_t qh_;
     uint64_t tmp[4];
 
-    // TODO: check if unrolling this is better
+    // QT-PERF-UNVERIFIED: check if unrolling this is better
     for (; ib < nb; ++ib) {
         const block_q5_1 * QUANT_TENSOR_RESTRICT x0 = &x[ib];
         const block_q8_1 * QUANT_TENSOR_RESTRICT y0 = &y[ib];

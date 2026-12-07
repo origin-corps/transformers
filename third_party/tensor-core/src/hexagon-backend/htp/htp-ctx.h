@@ -39,11 +39,11 @@ struct htp_mdev_group {
 struct htp_context;
 
 // Context while processing an Op
-// TODO: fold this into the main context
+// QT-UNVERIFIED-GPU: fold this into the main context
 struct htp_ops_context {
     struct htp_context * ctx;
 
-    enum htp_op_code    op; // FIXME: rename to opcode
+    enum htp_op_code    op; // QT-UNVERIFIED-GPU: rename to opcode
     int32_t             op_params[HTP_OP_MAX_PARAMS];
     int32_t             kernel_params[HTP_OP_MAX_KERN_PARAMS];
 

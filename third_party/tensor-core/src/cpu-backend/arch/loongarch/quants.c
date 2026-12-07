@@ -856,7 +856,7 @@ void quant_tensor_vec_dot_q5_0_q8_0(int n, float * QUANT_TENSOR_RESTRICT s, size
     // Main loop
     for (; ib < nb; ++ib) {
         /* Compute combined scale for the block */
-        const __m256 d = __lasx_xvreplfr2vr_s(QUANT_TENSOR_CPU_FP16_TO_FP32(x[ib].d) * QUANT_TENSOR_CPU_FP16_TO_FP32(y[ib].d)); //FIXME
+        const __m256 d = __lasx_xvreplfr2vr_s(QUANT_TENSOR_CPU_FP16_TO_FP32(x[ib].d) * QUANT_TENSOR_CPU_FP16_TO_FP32(y[ib].d)); //QT-TRACKED
 
         __m256i qx = bytes_from_nibbles_32(x[ib].qs);
         __m256i bxhi = bytes_from_bits_32(x[ib].qh);

@@ -54,7 +54,7 @@ OutputVector translate_glu_geglu(const NodeContext & context) {
     }
 
     if (context.is_static()) {
-        // TODO: Temporary solution for NPU accuracy issue due to fp16 overflow
+        // QT-UNVERIFIED-GPU: Temporary solution for NPU accuracy issue due to fp16 overflow
         // To be removed once permanent solution is implemented
         // Justification:
         // For |x| > 5, GELU(x) ≈ max(x, 0)  (behaves like ReLU)

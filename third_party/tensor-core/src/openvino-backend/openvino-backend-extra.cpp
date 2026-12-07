@@ -1051,7 +1051,7 @@ std::optional<ExtraQuantType> quant_tensor_openvino_get_requant_type(const quant
         return tensor->ne[0] % 64 == 0 ? type : ExtraQuantType::Q8_0_C;
     };
 
-    // TODO: temporary workaround for slow GPU-plugin GatherMatmul prefill above 16 tokens.
+    // QT-UNVERIFIED-GPU: temporary workaround for slow GPU-plugin GatherMatmul prefill above 16 tokens.
     // Q4_1_64 experts let the plugin fuse the MoE into MOECompressed.
     if (quant_tensor_openvino_is_gpu() && tensor->ne[2] > 1 && strstr(tensor->name, "exps") != nullptr &&
         (tensor->type == QUANT_TENSOR_TYPE_Q4_K || tensor->type == QUANT_TENSOR_TYPE_Q5_K || tensor->type == QUANT_TENSOR_TYPE_Q6_K ||
@@ -1086,7 +1086,7 @@ std::optional<ExtraQuantType> quant_tensor_openvino_get_requant_type(const quant
         if (asym64 || asym64_all) {
             return group64(ExtraQuantType::Q4_1_64);
         }
-        // TODO: temporary workaround for a known OpenVINO GPU-plugin bug -- remove once the
+        // QT-UNVERIFIED-GPU: temporary workaround for a known OpenVINO GPU-plugin bug -- remove once the
         // plugin computes grouped 8-bit GatherMatmulCompressed correctly. This costs accuracy
         // (5/8-bit -> 4-bit) on any model it applies to, so it must not outlive the bug.
         //

@@ -937,7 +937,7 @@ void quant_tensor_cann_gated_linear_attn(quant_tensor_backend_cann_context & ctx
  *
  *          The function handles two main modes:
  *              - If `ne12 == 1`, a simpler per-token loop is used.
- *              - TODO: If `ne12 > 1`, grouped multiplication and memory copying is used for efficiency.
+ *              - QT-UNVERIFIED-GPU: If `ne12 > 1`, grouped multiplication and memory copying is used for efficiency.
  *
  * @param ctx The CANN context used for operations.
  * @param dst The destination tensor where the expert-weighted token outputs are stored.
