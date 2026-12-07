@@ -171,8 +171,10 @@ int main() {
     }
     {
         // Unsupported model family must fail loudly, not silently tokenize.
+        // ("bert" is supported since the WPM session landed; see
+        // test_vocab_sessions.cpp.)
         MetadataCapture md;
-        md.set_string(gguf_keys::kTokenizerModel, "bert");
+        md.set_string(gguf_keys::kTokenizerModel, "bogus-model-xyz");
         md.set_string_array(gguf_keys::kTokenizerTokens, { "a" });
         bool threw = false;
         try { (void)Vocab::from_metadata(md); } catch (const std::runtime_error &) { threw = true; }
