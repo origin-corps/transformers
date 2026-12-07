@@ -26,15 +26,17 @@
 // fusion_context_set_logits() so the seam sampler in
 // src/common/fusion_core_seam_bindings.cpp serves them read-only.
 //
-// Single-position honesty bound (GGUF): the recorded graph model has
-// no KV-cache inputs, so attention inside one recorded run sees only
-// the current position's K/V (rope still receives the absolute
-// position). Multi-sequence batches and named graph inputs the server
-// cannot supply (e.g. recurrent state tensors) fail loudly by name.
-// The executor also copies only logits back to the caller, so
-// cross-step recurrent state persistence is a named blocker, not
-// silently faked; state_store nodes still execute within a run where
-// the builder recorded them.
+// Single-position honesty bound (GGUF): the recorded graph itself is
+// single-position (n_tokens=1, no KV-cache input in the IR), so decode
+// runs it once per position and threads sequence history through the
+// executor's explicit state channels (slice/kv-state): the KV cache
+// (past K/V rows prepended at every kAttn node, absolute rope
+// positions) and named state tensors snapshotted from mutated inputs
+// (state_store/cpy write-backs) and fed back on the next position.
+// Every prompt position runs, output-flagged or not, because prompt
+// positions advance KV/state. Multi-sequence batches, partial state
+// rewinds beyond a KV prefix truncation, and named weight inputs the
+// loader cannot supply still fail loudly by name.
 //
 // Failure policy: unsupported containers, archs, tokenizer types,
 // tensor wire types, embedding-input batches and executor op gaps
@@ -223,6 +225,15 @@ struct fusion_model_context {
     int32_t gguf_inp_pos_i = 0;
     bool gguf_inp_token_is_i32 = false;
     bool gguf_inp_pos_is_i32 = false;
+    // Cross-token sequence state for GGUF decode (slice/kv-state):
+    // threaded in place through every position run. gguf_state_init is
+    // the zero template restored on sequence reset; gguf_seq_len counts
+    // positions already folded into gguf_kv_cache/gguf_state and must
+    // equal the next batch position.
+    quant::FusionKvCache gguf_kv_cache;
+    quant::FusionStateMap gguf_state;
+    quant::FusionStateMap gguf_state_init;
+    int64_t gguf_seq_len = 0;
 #endif
 
     ~fusion_model_context() {
@@ -1121,6 +1132,24 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
             delete ctx;
             return nullptr;
         }
+        // KV threading applies to cache attention (kAttn) only: a
+        // no-cache attn node in a single-position graph would silently
+        // attend to just the current token, so fail loudly by name.
+        int64_t n_attn_cache_nodes = 0;
+        for (const auto & node : ctx->graph->nodes()) {
+            if (node.op == quant::FusionOp::kAttn) {
+                ++n_attn_cache_nodes;
+            } else if (node.op == quant::FusionOp::kAttnNoCache) {
+                std::fprintf(stderr,
+                             "fusion_model_create_context: GGUF arch '%s' graph for '%s' contains a "
+                             "no-cache attn node a single-position decode cannot serve "
+                             "(missing op: no-cache attn in single-position decode)\n",
+                             model->arch_wire.c_str(), model->path.c_str());
+                delete ctx;
+                return nullptr;
+            }
+        }
+        ctx->gguf_kv_cache.assign(static_cast<size_t>(n_attn_cache_nodes), quant::FusionKvLayerState{});
         for (const auto & node : ctx->graph->nodes()) {
             if (node.op != quant::FusionOp::kInput && node.op != quant::FusionOp::kWeight) {
                 continue;
@@ -1141,6 +1170,50 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
                     ctx->gguf_inp_token_is_i32 = is_i32;
                 } else {
                     ctx->gguf_inp_pos_is_i32 = is_i32;
+                }
+                continue;
+            }
+            if (node.op == quant::FusionOp::kInput) {
+                if (name == "inp_embd") {
+                    std::fprintf(stderr,
+                                 "fusion_model_create_context: GGUF arch '%s' graph requires "
+                                 "'%s' (embedding-input graph); missing op: embd input to the "
+                                 "executor graph (token batches only)\n",
+                                 model->arch_wire.c_str(), name.c_str());
+                    delete ctx;
+                    return nullptr;
+                }
+                // Any other runtime input (e.g. rs_ids, recurrent state
+                // inputs recorded via input_tensor) is sequence state:
+                // zero-initialized once here and threaded between runs
+                // through the executor state map. Recorder-supplied
+                // per-token values other than inp_tokens/inp_pos do not
+                // exist in the landed builders.
+                if (node.output.type != quant::ArchElemType::F32 &&
+                    node.output.type != quant::ArchElemType::I32) {
+                    std::fprintf(stderr,
+                                 "fusion_model_create_context: GGUF graph state input '%s' has "
+                                 "unsupported type %d (executor state is F32/I32)\n",
+                                 name.c_str(), static_cast<int>(node.output.type));
+                    delete ctx;
+                    return nullptr;
+                }
+                auto [state_it, state_inserted] = ctx->gguf_state_init.try_emplace(name);
+                if (state_inserted) {
+                    state_it->second.type = node.output.type;
+                    if (node.output.type == quant::ArchElemType::I32) {
+                        state_it->second.i32.assign(static_cast<size_t>(n_elements), 0);
+                    } else {
+                        state_it->second.f32.assign(static_cast<size_t>(n_elements), 0.0f);
+                    }
+                } else if (state_it->second.type != node.output.type ||
+                           state_it->second.n_elements() != n_elements) {
+                    std::fprintf(stderr,
+                                 "fusion_model_create_context: GGUF graph state input '%s' "
+                                 "recorded with inconsistent type/size across nodes\n",
+                                 name.c_str());
+                    delete ctx;
+                    return nullptr;
                 }
                 continue;
             }
@@ -1184,6 +1257,7 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
                 return nullptr;
             }
         }
+        ctx->gguf_state = ctx->gguf_state_init;
     } else {
         // OPT-SRVGEN-1: record the tiny graph once per context. The executor
         // and graph are reused for every decode; only the "x" named input
@@ -1244,12 +1318,16 @@ fusion_model_token fusion_model_context_sampled_at(const fusion_model_context * 
 namespace {
 
 int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * batch) {
-    // OPT-SRVGEN-2/OPT-SRVLOAD-3: only positions flagged for output run
-    // the executor. The GGUF graph is recorded single-position
-    // (n_tokens=1), so each output position is one executor run with
-    // inp_tokens=[token] and inp_pos=[absolute pos]; non-output prompt
-    // positions cost no run (the recorded model has no KV-cache input
-    // for them to advance). Multi-sequence GGUF batches fail loudly.
+    // OPT-KVSTATE-1/2 (supersedes the output-only shortcut for GGUF):
+    // the recorded GGUF graph is single-position (n_tokens=1), so every
+    // position is one executor run with inp_tokens=[token] and
+    // inp_pos=[absolute pos], threading the KV cache and named state
+    // maps in place between runs. Non-output prompt positions MUST run:
+    // they fold their K/V and recurrent state into the sequence.
+    // Logits are recorded/stored only for output-flagged positions.
+    // The tiny FTINY001 graph is stateless, so its output-only rule
+    // (OPT-SRVGEN-2) is unchanged. Multi-sequence GGUF batches and
+    // position gaps/rewinds fail loudly by name.
     ctx->logits_by_pos.clear();
     ctx->output_positions.clear();
     ctx->last_batch_tokens.clear();
@@ -1279,6 +1357,18 @@ int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * 
                          seq_ids.size());
             return -1;
         }
+#ifdef FUSION_SERVER_HAS_EXECUTOR
+        if (batch->n_tokens > 0) {
+            const fusion_model_pos first_pos = batch->pos != nullptr ? batch->pos[0] : 0;
+            if (first_pos == 0 && ctx->gguf_seq_len > 0) {
+                // A fresh sequence on a reused context: drop the prior
+                // KV/state instead of appending across requests.
+                ctx->gguf_kv_cache.clear();
+                ctx->gguf_state = ctx->gguf_state_init;
+                ctx->gguf_seq_len = 0;
+            }
+        }
+#endif
     }
     ctx->last_batch_tokens.reserve(static_cast<size_t>(std::max(0, batch->n_tokens)));
     for (int32_t i = 0; i < batch->n_tokens; ++i) {
@@ -1299,14 +1389,14 @@ int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * 
             ctx->seq_last_token[seq_id] = token;
         }
         const bool want_output = batch->logits == nullptr || batch->logits[i] != 0;
-        if (!want_output) {
+        if (!want_output && !is_gguf) {
             continue;
         }
         if (token == FUSION_MODEL_TOKEN_NULL) {
             std::fprintf(stderr,
-                         "fusion_model_process: embedding-input batch position %d requests logits; "
+                         "fusion_model_process: embedding-input batch position %d %s; "
                          "missing op: embd input to the %s (token batches only)\n",
-                         i, graph_label);
+                         i, is_gguf ? "cannot advance GGUF KV/state" : "requests logits", graph_label);
             return -1;
         }
         if (token < 0 || token >= n_vocab) {
@@ -1319,6 +1409,16 @@ int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * 
                          pos, i);
             return -1;
         }
+#ifdef FUSION_SERVER_HAS_EXECUTOR
+        if (is_gguf && static_cast<int64_t>(pos) != ctx->gguf_seq_len) {
+            std::fprintf(stderr,
+                         "fusion_model_process: GGUF decode position %d at batch position %d does not "
+                         "continue the threaded KV/state (expected %lld); missing op: KV/state rewind "
+                         "or gap (start at the next sequence position)\n",
+                         pos, i, static_cast<long long>(ctx->gguf_seq_len));
+            return -1;
+        }
+#endif
 #ifndef FUSION_SERVER_HAS_EXECUTOR
         std::fprintf(stderr,
                      "fusion_model_process: FusionExecutor is not compiled into this build "
@@ -1364,7 +1464,21 @@ int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * 
         std::vector<float> logits;
         std::string error;
         const int64_t t0 = now_us();
-        const bool ok = ctx->executor.run(*ctx->graph, inputs, logits, &error);
+        bool ok = false;
+        if (is_gguf) {
+            // OPT-KVSTATE-2: in-place aliased threading — the same
+            // context-owned maps go in and come back updated, so a
+            // step appends only this position's K/V rows (no cache or
+            // state copies between tokens).
+            quant::FusionExecutorRunOptions opts;
+            opts.state_in = &ctx->gguf_state;
+            opts.state_out = &ctx->gguf_state;
+            opts.kv_in = &ctx->gguf_kv_cache;
+            opts.kv_out = &ctx->gguf_kv_cache;
+            ok = ctx->executor.run(*ctx->graph, inputs, logits, &error, nullptr, opts);
+        } else {
+            ok = ctx->executor.run(*ctx->graph, inputs, logits, &error);
+        }
         ctx->t_eval_ms += static_cast<double>(now_us() - t0) / 1000.0;
         ctx->n_eval += 1;
         if (!ok) {
@@ -1378,6 +1492,14 @@ int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * 
             std::fprintf(stderr, "fusion_model_process: executor returned %zu logits, expected n_vocab=%d\n",
                          logits.size(), n_vocab);
             return -1;
+        }
+        if (is_gguf) {
+            ctx->gguf_seq_len += 1;
+            if (!want_output) {
+                // Prompt position folded into KV/state above; its
+                // logits are deliberately not stored (OPT-KVSTATE-1).
+                continue;
+            }
         }
         // Seam contract: executor logits become the context candidate
         // array the seam sampler reads (ids 0..n_vocab-1).
@@ -1836,6 +1958,11 @@ bool fusion_model_memory_seq_rm(fusion_model_memory_t mem, fusion_model_seq_id s
     if (p0 < 0 && p1 < 0) {
         ranges.erase(it);
         mem->ctx->seq_last_token.erase(seq_id);
+#ifdef FUSION_SERVER_HAS_EXECUTOR
+        mem->ctx->gguf_kv_cache.clear();
+        mem->ctx->gguf_state = mem->ctx->gguf_state_init;
+        mem->ctx->gguf_seq_len = 0;
+#endif
         return true;
     }
     // Partial removal: positions are a contiguous range in this runtime;
@@ -1851,8 +1978,36 @@ bool fusion_model_memory_seq_rm(fusion_model_memory_t mem, fusion_model_seq_id s
     if (rm_lo <= lo && rm_hi >= hi) {
         ranges.erase(it);
         mem->ctx->seq_last_token.erase(seq_id);
+#ifdef FUSION_SERVER_HAS_EXECUTOR
+        mem->ctx->gguf_kv_cache.clear();
+        mem->ctx->gguf_state = mem->ctx->gguf_state_init;
+        mem->ctx->gguf_seq_len = 0;
+#endif
         return true;
     }
+#ifdef FUSION_SERVER_HAS_EXECUTOR
+    // Threaded KV/state follows the same removal: a suffix removal
+    // truncates the KV prefix exactly (recurrent state cannot be
+    // rewound, so state inputs reset to their zero template — exact
+    // for attention-only graphs, and can_seq_rm stays NO so no caller
+    // may rely on recurrent rewind). Head/interior removal has no
+    // contiguous-prefix meaning, so all threaded state is dropped.
+    if (rm_hi >= hi && rm_lo > lo) {
+        for (auto & layer : mem->ctx->gguf_kv_cache) {
+            const int64_t keep = std::min<int64_t>(std::max<int64_t>(rm_lo, 0), layer.n_tokens);
+            const size_t elems = static_cast<size_t>(layer.head_dim * layer.n_head_kv * keep);
+            layer.k.resize(elems);
+            layer.v.resize(elems);
+            layer.n_tokens = keep;
+        }
+        mem->ctx->gguf_seq_len = std::max<int64_t>(rm_lo, 0);
+        mem->ctx->gguf_state = mem->ctx->gguf_state_init;
+    } else {
+        mem->ctx->gguf_kv_cache.clear();
+        mem->ctx->gguf_state = mem->ctx->gguf_state_init;
+        mem->ctx->gguf_seq_len = 0;
+    }
+#endif
     if (rm_lo <= lo) {
         it->second.first = rm_hi + 1;
     } else if (rm_hi >= hi) {
