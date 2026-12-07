@@ -15,20 +15,23 @@ identifiers are Fusion-native.
 | Deliverable | Path | Provenance |
 |---|---|---|
 | Wire reader/writer (v2/v3 read, v2/v3 stamp write, all metadata kinds, exact-length tensors for verified types) | `src/adapters/include/adapters/model_wire.h`, `src/adapters/src/model_wire.cpp` | Translated from pinned `gguf-py` reader/writer logic + pinned `ggml/include/gguf.h` layout |
-| HF converter core (34 specs, 33 distinct wire architectures) | `src/adapters/include/adapters/hf_model_converter.h`, `src/adapters/src/hf_model_converter.cpp` | Translated from pinned `conversion/*.py` classes, the shared `gguf-py` tensor-mapping table, and `tokenizer.json` vocab export; per-arch coverage in section 4 |
+| HF converter core (54 specs, 50 distinct wire architectures) | `src/adapters/include/adapters/hf_model_converter.h`, `src/adapters/src/hf_model_converter.cpp` | Translated from pinned `conversion/*.py` classes, the shared `gguf-py` tensor-mapping table, and `tokenizer.json` vocab export; per-arch coverage in section 4 |
 | Converter CLI | `src/adapters/tools/hf_to_model_wire.cpp` (`hf_to_model_wire`) | Fusion-native front-end |
 | Hash/dump example (translated) | `examples/model_wire_dump/model_wire_dump.cpp` (`model_wire_dump`) | Translated from pinned `examples/gguf/gguf.cpp` |
 | Tests | `tests/test_model_wire.cpp`, `tests/test_hf_converter.cpp` | Synthetic fixtures written by the tests themselves (no downloaded weights) |
 
 Converter scope limits, stated honestly (tracked follow-ups, not silent gaps):
 
-- Architectures: 34 registry specs emitting 33 distinct wire
+- Architectures: 54 registry specs emitting 50 distinct wire
   architectures — llama (incl. dense Mistral and Mixtral, which the pinned
   registry routes through the llama class), qwen2, qwen3, qwen2moe,
-  qwen3moe, granite, gemma, gemma2, gemma3, phi2, phi3, phimoe, internlm2,
+  qwen3moe, granite, granite_swa, gemma, gemma2, gemma3, phi2, phi3, phimoe, internlm2,
   internlm3 (wire arch "llama"), baichuan, bitnet, stablelm, exaone,
-  olmo2, olmoe, gptneox, falcon, bloom, gpt2, qwen, orion, maincoder,
-  nanbeige, arcee, xverse, minicpm, mpt, refact, openelm. Per-file
+  olmo, olmo2, olmoe, seed_oss, gptneox, falcon, bloom, gpt2 (incl.
+  RuGPT3XL), qwen, orion, maincoder, nanbeige, arcee, xverse, minicpm, mpt,
+  refact, openelm, apertus, afmoe, kolibri1, codeshell, starcoder,
+  starcoder2, dream, dots1, maple, flint, domynedge, pangu-embedded,
+  smollm3, llama-embed. Per-file
   done/partial/deferred status is registered in section 4; every other
   architecture in pinned `conversion/` remains a tracked follow-up.
 - Input: single-file **or sharded** `model.safetensors`
@@ -36,7 +39,8 @@ Converter scope limits, stated honestly (tracked follow-ups, not silent gaps):
   `tokenizer.json` vocab export, dtypes F32/F16/BF16. Sentencepiece
   `tokenizer.model` binaries are **not** supported yet: architectures
   whose pinned vocab path is sentencepiece (gemma, gemma2, phi3, phimoe,
-  internlm2, internlm3, baichuan, bitnet, orion, minicpm, openelm) fail
+  internlm2, internlm3, baichuan, bitnet, orion, minicpm, openelm, apertus,
+  pangu-embedded) fail
   loudly when only `tokenizer.model` is present, and convert on the
   `tokenizer.json` path when one is supplied. PyTorch `.bin`, LoRA
   (`convert_lora_to_gguf.py`), merged/split output shards, and
@@ -137,40 +141,60 @@ Delivered in the L8 slice: the shared base logic exercised by
 `conversion/llama.py` and `conversion/qwen.py` (the Qwen2 class) —
 name mapping, dimension reversal, llama q/k permutation, vocab export.
 
-Delivered in the converters-132 slice (this wave): a spec-driven
+Delivered in the converters-132 slice: a spec-driven
 registry in `hf_model_converter.cpp` translating the pinned classes
 below. Each implemented architecture is verified by a synthetic
 round-trip test in `tests/test_hf_converter.cpp` (synthetic config ->
 GGUF wire -> read back: tensor names/dims/values and metadata equality
 for the keys that architecture's pinned writer emits).
 
+Delivered in the converters wave 2 slice: 19 further specs (54 total,
+50 distinct wire architectures) — whole-file completions of
+`apertus.py` (incl. per-layer xIELU scalar arrays and the 1.5 class's
+added-token eot/eom + `vocab_size_out`), `afmoe.py`, `kolibri1.py`,
+`codeshell.py`, `starcoder.py`, `dream.py`, `dots1.py`, `maple.py`,
+`flint.py`, `domynedge.py`, `pangu.py`; partial completions of
+`olmo.py` (Olmo v1 + SeedOss, now whole-file) and `gpt2.py`
+(RuGPT3XL separate-qkv fusion, now whole-file); and further classes in
+`granite.py` (GraniteSWA incl. sinks) and `llama.py` (SmolLM3,
+LlamaEmbedNemotron — file remains partial). The same wave also landed
+the pinned base buffer skips (`.rotary_emb.inv_freq`,
+`.attention.bias`, `.attention.masked_bias`) for every architecture,
+recorded in `skipped_tensors` like the other pinned filters. Sentencepiece
+`tokenizer.model` binaries remain loudly unsupported everywhere (see
+section 1); no SPM-binary parsing was added where it could not be
+verified end-to-end with a synthetic fixture, so those families keep
+their loud deferral and convert only on a supplied `tokenizer.json`.
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json + safetensors path): `baichuan.py`, `bitnet.py`,
 `stablelm.py`, `internlm.py` (InternLM2 + InternLM3), `gptneox.py`,
 `falcon.py`, `bloom.py`, `mpt.py`, `refact.py`, `openelm.py`,
-`nanbeige.py`, `maincoder.py`, `orion.py`, `xverse.py` — 14 files.
+`nanbeige.py`, `maincoder.py`, `orion.py`, `xverse.py`, `apertus.py`,
+`afmoe.py`, `kolibri1.py`, `codeshell.py`, `starcoder.py`, `dream.py`,
+`dots1.py`, `maple.py`, `flint.py`, `domynedge.py`, `pangu.py`,
+`olmo.py`, `gpt2.py` — 27 files.
 Sentencepiece-tokenizer architectures among these (baichuan, bitnet,
-orion, internlm2/3) still require a `tokenizer.json` export; the SPM
+orion, internlm2/3, apertus, pangu-embedded) still require a
+`tokenizer.json` export; the SPM
 binary path is a tracked follow-up (see section 1).
 
 **Partially delivered files** (named classes done; the rest tracked):
 
 | File | Done | Deferred in that file |
 |---|---|---|
-| `llama.py` | LlamaModel (llama, dense Mistral, Mixtral incl. expert stacking), Arcee | Llama4, Eagle3 draft handling, FP8/NVFP4 repack paths |
+| `llama.py` | LlamaModel (llama, dense Mistral, Mixtral incl. expert stacking), Arcee, SmolLM3, LlamaEmbedNemotron | Llama4, Eagle3 draft handling, FP8/NVFP4 repack paths |
 | `qwen.py` | Qwen, Qwen2, Qwen2Moe, Qwen3, Qwen3Moe | Qwen3Next/Qwen3.5 linear attention + MTP, Qwen VL vision, DFlash |
 | `gemma.py` | Gemma, Gemma2, Gemma3 text | Gemma3 vision/mmproj, Gemma3n, Gemma4 family, EmbeddingGemma |
 | `phi.py` | Phi2, Phi3, PhiMoE | Phi4 vision mmproj |
-| `granite.py` | Granite dense | GraniteSWA, GraniteMoe/SWA/Switch/Hybrid, speech mmproj |
+| `granite.py` | Granite dense, GraniteSWA (incl. sinks) | GraniteMoe/SWA/Switch/Hybrid, speech mmproj |
 | `exaone.py` | Exaone (v1) | Exaone4, ExaoneMoE, Exaone4.5 vision |
-| `olmo.py` | Olmo2 (+Olmo3 registration), Olmoe | Olmo v1, SeedOss |
 | `minicpm.py` | MiniCPM dense | MiniCPM3, MiniCPM5MoE, MiniCPM vision models |
 | `mistral.py` | dense MistralForCausalLM via the llama wire arch | mistral-format consolidated checkpoints, MistralMoe (deepseek2 arch) |
-| `gpt2.py` | GPT2LMHeadModel | RuGPT3XL qkv fusion |
 
-**Remaining**: of the 132 enumerated files below, 14 are whole-file
-done, 8 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **110 files are untouched** — each a
+**Remaining**: of the 132 enumerated files below, 27 are whole-file
+done, 6 are partial (above, excluding llama.py/qwen.py which L8 already
+counted as delivered-partial), and **99 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
