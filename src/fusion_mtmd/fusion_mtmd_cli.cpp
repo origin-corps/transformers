@@ -164,7 +164,7 @@ int probe_media(const cli_params & p) {
     std::printf("media: %s\n", p.probe_media.c_str());
     std::printf("  audio: %s, voice: %s\n", is_audio ? "yes" : "no", is_voice ? "yes" : "no");
     if (is_audio) {
-        std::printf("  samples: %u\n", fusion_mtmd_bitmap_get_n_bytes(bmp) / (unsigned) sizeof(float));
+        std::printf("  samples: %zu\n", fusion_mtmd_bitmap_get_n_bytes(bmp) / sizeof(float));
         std::printf("  sample_rate: %d\n", fusion_mtmd_get_audio_sample_rate(ctx));
     } else {
         std::printf("  nx: %d, ny: %d\n", (int) fusion_mtmd_bitmap_get_nx(bmp), (int) fusion_mtmd_bitmap_get_ny(bmp));
