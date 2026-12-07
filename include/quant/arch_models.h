@@ -635,4 +635,22 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+// ---------------- W4 recurrent/SSM + MoE families ----------------
+
+class FusionMambaModel final : public FusionArchModelBase {
+public:
+    FusionMambaModel() : FusionArchModelBase(QuantArch::Mamba) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionMamba2Model final : public FusionArchModelBase {
+public:
+    FusionMamba2Model() : FusionArchModelBase(QuantArch::Mamba2) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 } // namespace quant
