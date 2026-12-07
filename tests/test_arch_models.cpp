@@ -401,11 +401,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 27, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 45, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 130, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 112, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Unknown)) == "(unknown)", "wire name unknown sentinel");
@@ -880,6 +880,378 @@ int main() {
                 check(graph->node_count(FusionOp::kGelu) == 0, "orion has no gelu nodes");
                 check(graph->node_count(FusionOp::kAdd) == 9, "orion add nodes");
                 check(graph->t_logits.ne_dim(0) == 50, "orion logits dims");
+            }
+        }
+
+        // ---- W5 cluster: router-on-input, expert biases/sinks, parallel LN,
+        // ---- Q/K-norm placement, learned positions, mixed dense/MoE ----
+        {
+            auto has_label = [](const FusionArchGraphContext& g, const std::string& label) {
+                for (const auto& n : g.nodes()) {
+                    if (n.label == label) return true;
+                }
+                return false;
+            };
+            // smallthinker: router matmul reads the layer input (t_layer_inp),
+            // relu expert activation recorded on the dispatch node
+            {
+                MockArchSpec spec;
+                spec.wire = "smallthinker";
+                spec.n_expert = 4;
+                spec.n_expert_used = 2;
+                spec.gating_wire = 1;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "smallthinker factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kMulMatId) == 2, "smallthinker expert nodes");
+                    bool router_on_input = true;
+                    bool relu_recorded = true;
+                    int moe_seen = 0;
+                    for (const auto& n : graph->nodes()) {
+                        if (n.op != FusionOp::kMulMatId) continue;
+                        ++moe_seen;
+                        if (n.iparams[2] != static_cast<int64_t>(FusionFfnAct::kRelu)) relu_recorded = false;
+                        const auto& probs_node = graph->nodes().at(static_cast<size_t>(n.inputs[4]));
+                        const auto& router_node = graph->nodes().at(static_cast<size_t>(
+                            probs_node.op == FusionOp::kSoftmax ? probs_node.inputs[0] : n.inputs[4]));
+                        if (router_node.op != FusionOp::kMulMat) {
+                            router_on_input = false;
+                            continue;
+                        }
+                        const int32_t expect_inp = graph->t_layer_inp.at(static_cast<size_t>(moe_seen - 1)).id;
+                        if (router_node.inputs[1] != expect_inp) router_on_input = false;
+                    }
+                    check(router_on_input, "smallthinker router scores read the layer input");
+                    check(relu_recorded && moe_seen == 2, "smallthinker relu expert activation recorded");
+                    check(has_label(*graph, "ffn_moe_logits@0"), "smallthinker router logits label");
+                    check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "smallthinker logits dims");
+                }
+            }
+            // openai-moe: sinks on attn nodes, expert biases on
+            // dispatch nodes, limited act + softmax-weight gating recorded
+            {
+                MockArchSpec spec;
+                spec.wire = "gpt-oss";
+                spec.n_expert = 4;
+                spec.n_expert_used = 2;
+                spec.attn_post_as_ffn_norm = true;
+                spec.attn_sinks = true;
+                spec.expert_biases = true;
+                spec.wo_bias = true;
+                spec.include_output = true;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "openai-moe factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kMulMatId) == 2, "openai-moe expert nodes");
+                    bool sinks_ok = true;
+                    bool biases_ok = true;
+                    int attn_seen = 0;
+                    for (const auto& n : graph->nodes()) {
+                        if (n.op == FusionOp::kAttn) {
+                            ++attn_seen;
+                            if (n.inputs.size() != 4) sinks_ok = false;
+                            const auto& sd = graph->nodes().at(static_cast<size_t>(n.inputs[3])).output;
+                            if (sd.ne_dim(0) != 4) sinks_ok = false;
+                        }
+                        if (n.op == FusionOp::kMulMatId) {
+                            if (n.inputs.size() != 8 || n.iparams[5] != 7) biases_ok = false;
+                            if (n.iparams[2] != static_cast<int64_t>(FusionFfnAct::kLimitedSwiglu)) biases_ok = false;
+                            if (n.iparams[4] != static_cast<int64_t>(FusionGatingFunc::kSoftmaxWeight)) biases_ok = false;
+                        }
+                    }
+                    check(sinks_ok && attn_seen == 2, "openai-moe attn sinks recorded per layer");
+                    check(biases_ok, "openai-moe expert biases + limited act recorded");
+                    check(graph->node_count(FusionOp::kRmsNorm) == 5, "openai-moe rms norms (incl post-norm as ffn norm)");
+                    check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "openai-moe logits dims");
+                }
+            }
+            // command-r: parallel LN, no qk norms on the shallow variant;
+            // the deep variant adds per-head Q/K norms
+            {
+                MockArchSpec spec;
+                spec.wire = "command-r";
+                spec.include_output = true;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "command-r factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kNorm) == 3, "command-r layer-norm nodes (attn + output)");
+                    check(graph->node_count(FusionOp::kRmsNorm) == 0, "command-r has no rms-norm nodes");
+                    check(graph->node_count(FusionOp::kScale) == 1, "command-r logit multiplier node");
+                    check(graph->t_logits.ne_dim(0) == 50, "command-r logits dims");
+                }
+                spec.n_layer = 64;
+                spec.qk_norm_q_dim = 8;
+                spec.qk_norm_k_dim = 8;
+                spec.qk_norm_2d = true;
+                auto res2 = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res2.model != nullptr, "command-r deep factory");
+                if (res2.model) {
+                    auto graph2 = res2.model->build_arch_graph(ub, {});
+                    check(graph2->node_count(FusionOp::kNorm) == 193, "command-r deep qk norm nodes");
+                }
+            }
+            // stablelm: serial with ffn norm + qk norms; parallel without
+            {
+                MockArchSpec spec;
+                spec.wire = "stablelm";
+                spec.norm_bias = true;
+                spec.qk_norm_q_dim = 8;
+                spec.qk_norm_k_dim = 8;
+                spec.qk_norm_2d = true;
+                spec.include_output = true;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "stablelm factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kNorm) == 9, "stablelm serial norm nodes (incl qk)");
+                    check(has_label(*graph, "ffn_inp@0"), "stablelm serial has ffn_inp node");
+                    check(graph->t_logits.ne_dim(0) == 50, "stablelm logits dims");
+                }
+                spec.qk_norm_q_dim = 0;
+                spec.qk_norm_k_dim = 0;
+                spec.omit_ffn_norm = true;
+                auto res2 = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res2.model != nullptr, "stablelm parallel factory");
+                if (res2.model) {
+                    auto graph2 = res2.model->build_arch_graph(ub, {});
+                    check(graph2->node_count(FusionOp::kNorm) == 3, "stablelm parallel norm nodes");
+                    check(!has_label(*graph2, "ffn_inp@0"), "stablelm parallel has no ffn_inp node");
+                }
+            }
+            // maincoder: Q/K norms land after the first rope node
+            {
+                MockArchSpec spec;
+                spec.wire = "maincoder";
+                spec.qk_norm_q_dim = 8;
+                spec.qk_norm_k_dim = 8;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "maincoder factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    // A norm node directly consuming a rope output proves the
+                    // norm-after-rope placement (cb labels are overwritten by
+                    // the later Qcur label on the same node).
+                    bool norm_after_rope = false;
+                    for (const auto& n : graph->nodes()) {
+                        if (n.op == FusionOp::kRmsNorm && !n.inputs.empty() &&
+                            graph->nodes().at(static_cast<size_t>(n.inputs[0])).op == FusionOp::kRope) {
+                            norm_after_rope = true;
+                        }
+                    }
+                    check(norm_after_rope, "maincoder qk norms after rope");
+                    check(graph->node_count(FusionOp::kRmsNorm) == 9, "maincoder rms norm nodes");
+                    check(graph->t_logits.ne_dim(0) == 50, "maincoder logits dims");
+                }
+            }
+            // openelm: fused qkv views, per-head qk norms
+            {
+                MockArchSpec spec;
+                spec.wire = "openelm";
+                spec.fused_qkv = true;
+                spec.qk_norm_q_dim = 8;
+                spec.qk_norm_k_dim = 8;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "openelm factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kView) >= 6, "openelm fused qkv views");
+                    check(graph->node_count(FusionOp::kRmsNorm) == 9, "openelm rms norm nodes");
+                    check(graph->t_logits.ne_dim(0) == 50, "openelm logits dims");
+                }
+            }
+            // jais2 + nemotron: sequential squared-relu on layer norms
+            for (const char* wire : {"jais2", "nemotron"}) {
+                MockArchSpec spec;
+                spec.wire = wire;
+                spec.seq_ffn = true;
+                spec.norm_bias = true;
+                spec.ff_bias = true;
+                spec.wo_bias = true;
+                spec.include_output = true;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, wire);
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kNorm) == 5, "ln relu-sqr norm nodes");
+                    check(graph->node_count(FusionOp::kSqr) >= 2, "ln relu-sqr sqr nodes");
+                    check(graph->node_count(FusionOp::kRelu) >= 2, "ln relu-sqr relu nodes");
+                    check(graph->node_count(FusionOp::kGelu) == 0, "ln relu-sqr has no gelu nodes");
+                    check(graph->t_logits.ne_dim(0) == 50, "ln relu-sqr logits dims");
+                }
+            }
+            // gpt2 + starcoder: learned positions gathered once, no rope
+            for (const char* wire : {"gpt2", "starcoder"}) {
+                MockArchSpec spec;
+                spec.wire = wire;
+                spec.seq_ffn = true;
+                spec.norm_bias = true;
+                spec.ff_bias = true;
+                spec.wo_bias = true;
+                spec.fused_qkv = true;
+                spec.fused_qkv_bias = true;
+                spec.pos_embd = true;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, wire);
+                if (res.model) {
+                    check(!res.model->hparams().rope_enabled, "learned-pos arch rope disabled");
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kNorm) == 5, "learned-pos norm nodes");
+                    check(graph->node_count(FusionOp::kGelu) == 2, "learned-pos gelu nodes");
+                    check(graph->node_count(FusionOp::kRope) == 0, "learned-pos has no rope nodes");
+                    check(has_label(*graph, "pos_embd@-1"), "learned-pos position rows label");
+                    check(graph->t_logits.ne_dim(0) == 50, "learned-pos logits dims");
+                }
+            }
+            // rnd1: non-causal flag recorded, qk norms + moe
+            {
+                MockArchSpec spec;
+                spec.wire = "rnd1";
+                spec.n_expert = 4;
+                spec.n_expert_used = 2;
+                spec.qk_norm_q_dim = 8;
+                spec.qk_norm_k_dim = 8;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "rnd1 factory");
+                if (res.model) {
+                    check(!res.model->hparams().causal_attn, "rnd1 non-causal attention recorded");
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kMulMatId) == 2, "rnd1 expert nodes");
+                    check(graph->node_count(FusionOp::kRmsNorm) == 9, "rnd1 rms norm nodes");
+                }
+            }
+            // hunyuan-moe: qk norms after rope, plain shared expert (silu ffn per layer)
+            {
+                MockArchSpec spec;
+                spec.wire = "hunyuan-moe";
+                spec.n_expert = 4;
+                spec.n_expert_used = 2;
+                spec.qk_norm_q_dim = 8;
+                spec.qk_norm_k_dim = 8;
+                spec.n_ff_shexp = 16;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "hunyuan-moe factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kMulMatId) == 2, "hunyuan-moe expert nodes");
+                    check(graph->node_count(FusionOp::kSilu) == 2, "hunyuan-moe shared expert silu nodes");
+                    check(graph->t_logits.ne_dim(0) == 50, "hunyuan-moe logits dims");
+                }
+            }
+            // minimax-m2: full-width qk norms, router bias add before softmax
+            {
+                MockArchSpec spec;
+                spec.wire = "minimax-m2";
+                spec.n_expert = 4;
+                spec.n_expert_used = 2;
+                spec.qk_norm_q_dim = 32;
+                spec.qk_norm_k_dim = 16;
+                spec.exp_probs_b = true;
+                spec.gating_wire = 1;
+                spec.include_output = true;
+                spec.rot_dim = 4; // partial rope: rot narrower than the head
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "minimax-m2 factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kMulMatId) == 2, "minimax-m2 expert nodes");
+                    check(graph->node_count(FusionOp::kAdd) == 6, "minimax-m2 add nodes (residuals + router bias)");
+                    check(graph->node_count(FusionOp::kRmsNorm) == 9, "minimax-m2 rms norm nodes");
+                    check(graph->t_logits.ne_dim(0) == 50, "minimax-m2 logits dims");
+                }
+            }
+            // phimoe: biased rms norms, scaled Q, output bias
+            {
+                MockArchSpec spec;
+                spec.wire = "phimoe";
+                spec.n_expert = 4;
+                spec.n_expert_used = 2;
+                spec.norm_bias = true;
+                spec.wo_bias = true;
+                spec.output_bias = true;
+                spec.include_output = true;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "phimoe factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kMulMatId) == 2, "phimoe expert nodes");
+                    check(graph->node_count(FusionOp::kRmsNorm) == 5, "phimoe rms norm nodes");
+                    check(graph->node_count(FusionOp::kScale) == 2, "phimoe scaled-Q nodes");
+                    check(graph->node_count(FusionOp::kAdd) >= 10, "phimoe bias/residual add nodes");
+                    check(graph->t_logits.ne_dim(0) == 50, "phimoe logits dims");
+                }
+            }
+            // ernie45 dense + ernie45-moe mixed (lead dense block, then MoE)
+            {
+                MockArchSpec spec;
+                spec.wire = "ernie4_5";
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "ernie45 factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kMulMatId) == 0, "ernie45 dense (no moe nodes)");
+                    check(graph->node_count(FusionOp::kRope) == 4, "ernie45 rope nodes");
+                    check(graph->t_logits.ne_dim(0) == 50, "ernie45 logits dims");
+                }
+                MockArchSpec mspec;
+                mspec.wire = "ernie4_5-moe";
+                mspec.n_expert = 4;
+                mspec.n_expert_used = 2;
+                mspec.has_dense_lead = true;
+                mspec.dense_lead = 1;
+                mspec.moe_step = 1;
+                mspec.exp_probs_b = true;
+                mspec.n_ff_shexp = 16;
+                auto mres = make_arch_model_from_bytes(build_mock_dense_bytes(mspec));
+                check(mres.model != nullptr, "ernie45-moe factory");
+                if (mres.model) {
+                    auto graph = mres.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kMulMatId) == 1, "ernie45-moe only the MoE lead-off layer dispatches");
+                    check(graph->t_logits.ne_dim(0) == 50, "ernie45-moe logits dims");
+                }
+            }
+            // phi3: packed gate/up halves split per layer, scaled Q
+            {
+                MockArchSpec spec;
+                spec.wire = "phi3";
+                spec.seq_ffn = true;
+                spec.ffn_up_fused = true;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                check(res.model != nullptr, "phi3 factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kSwigluSplit) == 2, "phi3 swiglu split nodes");
+                    check(graph->node_count(FusionOp::kScale) == 2, "phi3 scaled-Q nodes");
+                    check(graph->node_count(FusionOp::kView) >= 4, "phi3 gate/value half views");
+                    check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "phi3 logits dims");
+                }
+            }
+            // dots1: dense lead block, then MoE with plain shared expert; MHA widths
+            {
+                MockArchSpec spec;
+                spec.wire = "dots1";
+                spec.n_head_kv = spec.n_head;
+                spec.n_expert = 4;
+                spec.n_expert_used = 2;
+                spec.has_dense_lead = true;
+                spec.dense_lead = 1;
+                spec.exp_probs_b = true;
+                spec.n_ff_shexp = 64;
+                spec.gating_wire = 1;
+                spec.qk_norm_q_dim = 8;
+                spec.qk_norm_k_dim = 8;
+                spec.include_output = true;
+                auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+                if (!res.model) std::printf("dots1 factory error: %s\n", res.error.c_str());
+                check(res.model != nullptr, "dots1 factory");
+                if (res.model) {
+                    auto graph = res.model->build_arch_graph(ub, {});
+                    check(graph->node_count(FusionOp::kMulMatId) == 1, "dots1 expert nodes (dense lead block present)");
+                    check(graph->node_count(FusionOp::kRmsNorm) == 9, "dots1 rms norm nodes");
+                    check(graph->t_logits.ne_dim(0) == 50, "dots1 logits dims");
+                }
             }
         }
 
