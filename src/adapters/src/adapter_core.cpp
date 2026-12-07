@@ -235,20 +235,28 @@ Format pick_single_format_for_target(float target_bpw) {
     for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
         const Format f = static_cast<Format>(id);
         if (!format_is_valid(f)) continue;
-        // Codex P1: never select a LOCKED / codec-less format for writing;
-        // its codec is not implemented (T-KS3+) and would emit empty payloads.
-        if (!format_codec_available(f)) continue;
+        // Codex P1 (T-KS1/T-KS2 reconcile): never select a LOCKED / codec-less
+        // format for writing. D-35 LOCKED = valid id + writer-refuse; the
+        // codec-available axis (format_codec_available) is SEPARATE from
+        // LOCKED, so both filters are required. Without the LOCKED check a
+        // target_bpw equal to a LOCKED tier's BPW (e.g. 1.75 -> Q_1_K_H id 73)
+        // would emit a writer-refused format. Honest; no empty payloads.
+        if (format_is_locked(f)) continue;             // D-35 writer-refuse
+        if (!format_codec_available(f)) continue;      // no codec-less output
         const float bpw = format_bpw(f);
         if (bpw <= 0.0f) continue;
         if (bpw > target_bpw + 1e-6f) continue;      // never exceed the target
         if (bpw > best_bpw) { best_bpw = bpw; best = f; }
     }
     if (best_bpw < 0.0f) {
-        // Nothing fits under the target: take the smallest codec-available live format.
+        // Nothing fits under the target: take the smallest codec-available,
+        // non-LOCKED live format (D-35 writer-refuse). Never fall back to a
+        // locked format; Q_1 (id 0) is always live + non-locked as a last resort.
         float smallest = -1.0f;
         for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
             const Format f = static_cast<Format>(id);
             if (!format_is_valid(f)) continue;
+            if (format_is_locked(f)) continue;         // D-35 writer-refuse
             if (!format_codec_available(f)) continue;
             const float bpw = format_bpw(f);
             if (bpw <= 0.0f) continue;
