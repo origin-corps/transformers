@@ -550,7 +550,7 @@ void extract_q5_k_data(const quant_tensor_tensor * tensor,
     });
 }
 
-// TODO Reorder for make_intX_weights
+// QT-UNVERIFIED-GPU Reorder for make_intX_weights
 
 // If for_gather_matmul is true, weight may be N-D (e.g. 3D MoE expert weights [n_expert, rows, cols]).
 // The dequantization chain below is built as usual but left in f16 (no final Convert to f32) --

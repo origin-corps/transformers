@@ -318,7 +318,7 @@ kernel void kernel_pad_f32(
     }
 }
 
-// TODO: this is slow - optimize
+// QT-UNVERIFIED-GPU: this is slow - optimize
 kernel void kernel_pad_reflect_1d_f32(
     constant   quant_tensor_metal_kargs_pad_reflect_1d & args,
     device  const char * src0,
@@ -599,8 +599,8 @@ kernel void kernel_fwht(
 // Wide blocks: one row per threadgroup instead of per simdgroup, so each thread keeps
 // N/NT values rather than N/32. Butterflies below the simdgroup width still shuffle;
 // those up to NT go through threadgroup memory; the rest stay in registers.
-// TODO: try avoiding branch https://github.com/quant-tensor-org/llama.cpp/pull/29094#discussion_r4049563223
-// TODO: try to unroll loops
+// QT-UNVERIFIED-GPU: try avoiding branch https://github.com/quant-tensor-org/llama.cpp/pull/29094#discussion_r4049563223
+// QT-UNVERIFIED-GPU: try to unroll loops
 template<int N, int NT, typename src_t>
 kernel void kernel_fwht_tg(
         constant quant_tensor_metal_kargs_fwht & args,

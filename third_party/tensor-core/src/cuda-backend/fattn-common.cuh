@@ -165,7 +165,7 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_bf16(
 #pragma unroll
         for (int k_KQ_1 = 0; k_KQ_1 < cpy_ne; ++k_KQ_1) {
 #ifdef V_DOT2_F32_F16_AVAILABLE
-            // FIXME replace macros in vector FA kernel with templating and use FP32 for BF16
+            // QT-UNVERIFIED-GPU replace macros in vector FA kernel with templating and use FP32 for BF16
             quant_tensor_cuda_mad(sum, quant_tensor_cuda_cast<float2>(tmp[k_KQ_1]), __half22float2(((const half2 *) Q_v)[k_KQ_0/nthreads + k_KQ_1]));
 #else
             quant_tensor_cuda_mad(sum, quant_tensor_cuda_cast<float2>(tmp[k_KQ_1]), ((const float2 *) Q_v)[k_KQ_0/nthreads + k_KQ_1]);
@@ -1526,7 +1526,7 @@ void launch_fattn(
                 return true;
             }
             if (amd_wmma_available(cc) && DKQ == 64) {
-                return true; // TODO better configuration
+                return true; // QT-UNVERIFIED-GPU better configuration
             }
             return tiles_efficiency_percent < 75;
         };
@@ -1611,7 +1611,7 @@ void launch_fattn(
     const float m0 = powf(2.0f, -(max_bias       ) / n_head_log2);
     const float m1 = powf(2.0f, -(max_bias / 2.0f) / n_head_log2);
 
-    // TODO other tensor dimensions after removal of WMMA kernel:
+    // QT-UNVERIFIED-GPU other tensor dimensions after removal of WMMA kernel:
     const uint3 ne01 = init_fastdiv_values(Q->ne[1]);
 
     QUANT_TENSOR_ASSERT(block_dim.x % warp_size == 0);

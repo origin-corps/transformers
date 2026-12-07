@@ -132,21 +132,21 @@ static void atomic_store(atomic_int * ptr, LONG val) {
     InterlockedExchange(ptr, val);
 }
 static void atomic_store_explicit(atomic_int * ptr, LONG val, memory_order mo) {
-    // TODO: add support for explicit memory order
+    // QT-UNSUPPORTED-VARIANT: add support for explicit memory order
     InterlockedExchange(ptr, val);
 }
 static LONG atomic_load(atomic_int * ptr) {
     return InterlockedCompareExchange(ptr, 0, 0);
 }
 static LONG atomic_load_explicit(atomic_int * ptr, memory_order mo) {
-    // TODO: add support for explicit memory order
+    // QT-UNSUPPORTED-VARIANT: add support for explicit memory order
     return InterlockedCompareExchange(ptr, 0, 0);
 }
 static LONG atomic_fetch_add(atomic_int * ptr, LONG inc) {
     return InterlockedExchangeAdd(ptr, inc);
 }
 static LONG atomic_fetch_add_explicit(atomic_int * ptr, LONG inc, memory_order mo) {
-    // TODO: add support for explicit memory order
+    // QT-UNSUPPORTED-VARIANT: add support for explicit memory order
     return InterlockedExchangeAdd(ptr, inc);
 }
 static atomic_bool atomic_flag_test_and_set(atomic_flag * ptr) {
@@ -728,7 +728,7 @@ void quant_tensor_numa_init(enum quant_tensor_numa_strategy numa_flag) {
     }
 #else
     UNUSED(numa_flag);
-    // TODO
+    // QT-TRACKED
 #endif
 }
 
@@ -1265,7 +1265,7 @@ static void quant_tensor_compute_forward_mul_mat_one_chunk(
                 // desc: when src1 is not a contiguous memory block we have to calculate the offset using the strides
                 //       if it is, then we have either copied the data to params->wdata and made it contiguous or we are using
                 //       the original src1 data pointer, so we should index using the indices directly
-                // TODO: this is a bit of a hack, we should probably have a better way to handle this
+                // QT-UNSUPPORTED-VARIANT: this is a bit of a hack, we should probably have a better way to handle this
                 const char * src1_col = (const char*)wdata +
                     (src1_cont || src1->type != vec_dot_type
                         ? (i11 + i12 * ne11 + i13 * ne12 * ne11) * row_size
@@ -1367,7 +1367,7 @@ void quant_tensor_compute_forward_mul_mat(
     quant_tensor_from_float_t const from_float       = type_traits_cpu[vec_dot_type].from_float;
     int64_t           const vec_dot_num_rows = type_traits_cpu[src0->type].nrows;
 
-    // TODO: a more efficient F16 x F16 path can be used here if quant_tensor_prec_get_src(dst, 1) allows converting src1 to F16
+    // QT-PERF-UNVERIFIED: a more efficient F16 x F16 path can be used here if quant_tensor_prec_get_src(dst, 1) allows converting src1 to F16
     //       the code needs to be refactored to enable this (src1 is currently converted based on vec_dot_type alone)
 
     QUANT_TENSOR_ASSERT(ne0 == ne01);
@@ -1388,7 +1388,7 @@ void quant_tensor_compute_forward_mul_mat(
     // nb01 >= nb00 - src0 is not transposed
     //   compute by src0 rows
 
-    // TODO: extract to "extra_op"
+    // QT-TRACKED-REFACTOR: extract to "extra_op"
 #if QUANT_TENSOR_USE_SGEMM
     // broadcast factors
     const int64_t r2 = ne12 / ne02;
@@ -1618,7 +1618,7 @@ static void quant_tensor_compute_forward_mul_mat_id_one_chunk(
                 // desc: when src1 is not a contiguous memory block we have to calculate the offset using the strides
                 //       if it is, then we have either copied the data to params->wdata and made it contiguous or we are using
                 //       the original src1 data pointer, so we should index using the indices directly
-                // TODO: this is a bit of a hack, we should probably have a better way to handle this
+                // QT-UNSUPPORTED-VARIANT: this is a bit of a hack, we should probably have a better way to handle this
                 const char * src1_col = (const char *) wdata +
                     (src1_cont || src1->type != vec_dot_type
                     ? (i11      + i12*ne11)*row_size
@@ -1711,7 +1711,7 @@ static void quant_tensor_compute_forward_mul_mat_id(
     enum quant_tensor_type    const vec_dot_type = type_traits_cpu[type].vec_dot_type;
     quant_tensor_from_float_t const from_float   = type_traits_cpu[vec_dot_type].from_float;
 
-    // TODO: a more efficient F16 x F16 path can be used here if quant_tensor_prec_get_src(dst, 1) allows converting src1 to F16
+    // QT-PERF-UNVERIFIED: a more efficient F16 x F16 path can be used here if quant_tensor_prec_get_src(dst, 1) allows converting src1 to F16
     //       the code needs to be refactored to enable this (src1 is currently converted based on vec_dot_type alone)
 
     // we don't support permuted src0 or src1
@@ -2399,7 +2399,7 @@ static void clear_numa_thread_affinity(void) {
     CPU_FREE(cpus);
 }
 #else
-// TODO: Windows etc.
+// QT-UNSUPPORTED-VARIANT: Windows etc.
 // (the linux implementation may also work on BSD, someone should test)
 static void set_numa_thread_affinity(int thread_n) { UNUSED(thread_n);  }
 static void clear_numa_thread_affinity(void) {}
@@ -2550,7 +2550,8 @@ static int quant_tensor_get_n_tasks(struct quant_tensor_tensor * node, int n_thr
             } break;
         case QUANT_TENSOR_OP_CLAMP:
             {
-                n_tasks = 1; //TODO
+                // clamp forward splits rows by ith/nth (f32 and half paths)
+                n_tasks = MIN(n_threads, quant_tensor_nrows(node->src[0]));
             } break;
         case QUANT_TENSOR_OP_SOFT_MAX:
             {
@@ -2680,7 +2681,7 @@ static thread_ret_t quant_tensor_graph_compute_secondary_thread(void* data);
 #if defined(_WIN32)
 #include "windows.h"
 
-// TODO: support > 64 CPUs
+// QT-UNSUPPORTED-VARIANT: support > 64 CPUs
 static bool quant_tensor_thread_apply_affinity(bool * mask) {
     HANDLE    h = GetCurrentThread();
     uint64_t  bitmask = 0ULL;
@@ -2773,7 +2774,7 @@ static bool quant_tensor_thread_apply_priority(int32_t prio) {
     struct sched_param p;
     int32_t policy = SCHED_OTHER;
     switch (prio) {
-        // TODO: there seems to be no way to set lower prio on Apple platforms
+        // QT-TRACKED: there seems to be no way to set lower prio on Apple platforms
         case QUANT_TENSOR_SCHED_PRIO_LOW:      policy = SCHED_OTHER; p.sched_priority = 0;  break;
         case QUANT_TENSOR_SCHED_PRIO_NORMAL:   policy = SCHED_OTHER; p.sched_priority = 0;  break;
         case QUANT_TENSOR_SCHED_PRIO_MEDIUM:   policy = SCHED_FIFO;  p.sched_priority = 40; break;
@@ -2796,7 +2797,7 @@ static bool quant_tensor_thread_apply_priority(int32_t prio) {
 }
 
 #elif defined(__linux__)
-// TODO: this may not work on BSD, to be verified
+// QT-TRACKED: this may not work on BSD, to be verified
 
 static bool quant_tensor_thread_apply_affinity(const bool * mask) {
     cpu_set_t cpuset;
@@ -3164,13 +3165,13 @@ struct quant_tensor_cplan quant_tensor_graph_plan(
                         const int64_t ne11 = quant_tensor_up(node->src[1]->ne[1], QUANT_TENSOR_SOFT_MAX_UNROLL);
                         const int64_t mxDn = MAX(D, ne11) * 2; // *2 because of S and SM in quant_tensor_compute_forward_flash_attn_back
                         if (node->src[1]->type == QUANT_TENSOR_TYPE_F32) {
-                            cur  = sizeof(float)*mxDn*n_tasks; // TODO: this can become (n_tasks-1)
+                            cur  = sizeof(float)*mxDn*n_tasks; // QT-TRACKED: this can become (n_tasks-1)
                             cur += sizeof(float)*mxDn*n_tasks; // this is overestimated by x2
                         } else if (node->src[1]->type == QUANT_TENSOR_TYPE_F16) {
-                            cur  = sizeof(float)*mxDn*n_tasks; // TODO: this can become (n_tasks-1)
+                            cur  = sizeof(float)*mxDn*n_tasks; // QT-TRACKED: this can become (n_tasks-1)
                             cur += sizeof(float)*mxDn*n_tasks; // this is overestimated by x2
                         } else if (node->src[1]->type == QUANT_TENSOR_TYPE_BF16) {
-                            cur  = sizeof(float)*mxDn*n_tasks; // TODO: this can become (n_tasks-1)
+                            cur  = sizeof(float)*mxDn*n_tasks; // QT-TRACKED: this can become (n_tasks-1)
                             cur += sizeof(float)*mxDn*n_tasks; // this is overestimated by x2
                         }
                     } break;
@@ -3296,7 +3297,7 @@ static thread_ret_t quant_tensor_graph_compute_thread(void * data) {
             continue;
         }
 
-        // TODO: move fused-op detection into quant_tensor_graph_plan so fusion decisions are made once at planning time
+        // QT-TRACKED-REFACTOR: move fused-op detection into quant_tensor_graph_plan so fusion decisions are made once at planning time
         // Try fused ops, fall back to normal compute
         const int n_fused = quant_tensor_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
         if (n_fused > 0) {

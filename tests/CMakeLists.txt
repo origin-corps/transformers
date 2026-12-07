@@ -152,6 +152,15 @@ set(_long_timeout    300)
 add_quant_test_full(test_tensor     test_tensor.cpp     quant_core                              ${_default_timeout})
 set_tests_properties(test_tensor     PROPERTIES LABELS "core")
 
+# ggml-TODO completion slice (docs/ggml-todo-census.md): UE4M3 rounding /
+# validation, NVFP4 scale validation, vec_cvar_f32 tail widths.
+add_quant_test_full(test_ggmltodo_fixes test_ggmltodo_fixes.cpp quant-tensor quant-tensor-cpu ${_default_timeout})
+set_tests_properties(test_ggmltodo_fixes PROPERTIES LABELS "core")
+target_include_directories(test_ggmltodo_fixes PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/tensor-core/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/tensor-core/src
+    ${CMAKE_BINARY_DIR}/third_party/tensor-core/src)
+
 add_quant_test_full(test_math       test_math.cpp       quant_math                              ${_default_timeout})
 set_tests_properties(test_math       PROPERTIES LABELS "core")
 

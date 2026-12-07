@@ -81,7 +81,7 @@ void argsort_f32_i32_cuda_cub(quant_tensor_cuda_pool & pool,
 #ifdef USE_CUDA_GRAPH
     // Currently (confirmed for CCCL <= 3.2) DeviceSegmentedSort does not support stream capture, while DeviceSegmentedRadixSort does.
     // See https://github.com/NVIDIA/cccl/issues/5661#issuecomment-3229037149
-    // TODO: constrain this to the CCCL versions that have this issue once it's resolved in a future CCCL release.
+    // QT-UNVERIFIED-GPU: constrain this to the CCCL versions that have this issue once it's resolved in a future CCCL release.
     cudaStreamCaptureStatus capture_status;
     CUDA_CHECK(cudaStreamIsCapturing(stream, &capture_status));
     is_capturing = (capture_status != cudaStreamCaptureStatusNone);
@@ -250,7 +250,7 @@ void argsort_f32_i32_cuda_bitonic(const float *   x,
     const dim3 block_nums(nrows, 1, 1);
     const size_t shared_mem = ncols_pad * sizeof(int);
 
-    // FIXME: this limit could be raised by ~2-4x on Ampere or newer
+    // QT-UNVERIFIED-GPU: this limit could be raised by ~2-4x on Ampere or newer
     QUANT_TENSOR_ASSERT(shared_mem <= quant_tensor_cuda_info().devices[quant_tensor_cuda_get_device()].smpb);
 
     if (order == QUANT_TENSOR_SORT_ORDER_ASC) {

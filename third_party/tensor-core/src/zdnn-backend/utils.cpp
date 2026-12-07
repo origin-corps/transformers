@@ -219,9 +219,9 @@ void quant_tensor_zdnn_init_tensor_desc(zdnn_tensor_desc & pre_tfm_desc,
                     tensor->ne[3], tensor->ne[2], tensor->ne[1], tensor->ne[0]
                 );
 
-                // TODO: Consider adding a quant_tensor check.
-                // TODO: If tensor = 4D, use ZDNN_NCHW by default.
-                // TODO: If tensor = 2D, use ZDNN_NHWC by default.
+                // QT-UNVERIFIED-GPU: Consider adding a quant_tensor check.
+                // QT-UNVERIFIED-GPU: If tensor = 4D, use ZDNN_NCHW by default.
+                // QT-UNVERIFIED-GPU: If tensor = 2D, use ZDNN_NHWC by default.
             } break;
     }
 

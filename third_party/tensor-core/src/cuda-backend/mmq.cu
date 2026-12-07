@@ -456,7 +456,7 @@ bool quant_tensor_cuda_should_use_mmq(enum quant_tensor_type type, int cc, int64
 
     if (quant_tensor_cuda_highest_compiled_arch(cc) < QUANT_TENSOR_CUDA_CC_DP4A) {
         // for MoE, mmq is faster even without native dp4a
-        // TODO: check if cards older than pascal might benefit from this as well
+        // QT-UNVERIFIED-GPU: check if cards older than pascal might benefit from this as well
         return cc >= QUANT_TENSOR_CUDA_CC_PASCAL && n_experts > 0;
     }
 
@@ -471,7 +471,7 @@ bool quant_tensor_cuda_should_use_mmq(enum quant_tensor_type type, int cc, int64
     if (amd_mfma_available(cc)) {
         // As of ROCM 7.0 rocblas/tensile performs very poorly on CDNA3 and hipblaslt (via ROCBLAS_USE_HIPBLASLT)
         // performs better but is currently suffering from a crash on this architecture.
-        // TODO: Revisit when hipblaslt is fixed on CDNA3
+        // QT-UNVERIFIED-GPU: Revisit when hipblaslt is fixed on CDNA3
         if (QUANT_TENSOR_CUDA_CC_IS_CDNA3(cc)) {
             return true;
         }

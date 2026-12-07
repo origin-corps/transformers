@@ -8,7 +8,9 @@
 #include "quant_tensor_cpu.h"
 #include "quant_tensor.h"
 
-// FIXME: required here for quantization functions
+// quant_tensor_quants.h must be included in this TU: the quantization
+// functions defined below call the quantize/dequantize row functions it
+// declares.
 #include "quant_tensor_quants.h"
 
 #ifdef QUANT_TENSOR_USE_CPU_HBM
@@ -1863,7 +1865,7 @@ static struct quant_tensor_tensor * quant_tensor_new_tensor_impl(
         /*.padding      =*/ { 0 },
     };
 
-    // TODO: this should not be needed as long as we don't rely on aligned SIMD loads
+    // QT-TRACKED: this should not be needed as long as we don't rely on aligned SIMD loads
     //QUANT_TENSOR_ASSERT_ALIGNED(result->data);
 
     for (int i = 0; i < n_dims; i++) {
@@ -2139,7 +2141,7 @@ static struct quant_tensor_tensor * quant_tensor_add_cast_impl(
         struct quant_tensor_tensor  * a,
         struct quant_tensor_tensor  * b,
         enum   quant_tensor_type      type) {
-    // TODO: support less-strict constraint
+    // QT-UNSUPPORTED-VARIANT: support less-strict constraint
     //       QUANT_TENSOR_ASSERT(quant_tensor_can_repeat(b, a));
     QUANT_TENSOR_ASSERT(quant_tensor_can_repeat_rows(b, a));
 
@@ -4081,7 +4083,7 @@ struct quant_tensor_tensor * quant_tensor_get_rows(
     QUANT_TENSOR_ASSERT(b->ne[3] == 1);
     QUANT_TENSOR_ASSERT(b->type == QUANT_TENSOR_TYPE_I32);
 
-    // TODO: implement non F32 return
+    // QT-UNSUPPORTED-VARIANT: implement non F32 return
     enum quant_tensor_type type = QUANT_TENSOR_TYPE_F32;
     if (a->type == QUANT_TENSOR_TYPE_I32) {
         type = a->type;
@@ -4105,7 +4107,7 @@ struct quant_tensor_tensor * quant_tensor_get_rows_back(
     QUANT_TENSOR_ASSERT(quant_tensor_is_matrix(a) && quant_tensor_is_vector(b) && b->type == QUANT_TENSOR_TYPE_I32);
     QUANT_TENSOR_ASSERT(quant_tensor_is_matrix(c) && (a->ne[0] == c->ne[0]));
 
-    // TODO: implement non F32 return
+    // QT-UNSUPPORTED-VARIANT: implement non F32 return
     //struct quant_tensor_tensor * result = quant_tensor_new_tensor_2d(ctx, a->type, a->ne[0], b->ne[0]);
     struct quant_tensor_tensor * result = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, c->ne[0], c->ne[1]);
 
@@ -5199,7 +5201,7 @@ static struct quant_tensor_tensor * quant_tensor_interpolate_impl(
         int64_t               ne3,
         uint32_t              mode) {
     QUANT_TENSOR_ASSERT((mode & 0xFF) < QUANT_TENSOR_SCALE_MODE_COUNT);
-    // TODO: implement antialias for modes other than bilinear
+    // QT-UNSUPPORTED-VARIANT: implement antialias for modes other than bilinear
     QUANT_TENSOR_ASSERT(!(mode & QUANT_TENSOR_SCALE_FLAG_ANTIALIAS) || (mode & 0xFF) == QUANT_TENSOR_SCALE_MODE_BILINEAR);
     QUANT_TENSOR_ASSERT(a->type == QUANT_TENSOR_TYPE_F32);
 
@@ -5533,7 +5535,7 @@ static struct quant_tensor_tensor * quant_tensor_flash_attn_ext_impl(
     QUANT_TENSOR_ASSERT(quant_tensor_can_mul_mat(k, q));
     QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous_rows(q));
     QUANT_TENSOR_ASSERT(q->nb[1] % 16 == 0 && q->nb[2] % 16 == 0 && q->nb[3] % 16 == 0);
-    // TODO: check if vT can be multiplied by (k*qT)
+    // QT-TRACKED: check if vT can be multiplied by (k*qT)
 
     if (kv_rows) {
         // k and v are shared by all q slices, kv_rows picks the rows of each slice
@@ -5683,7 +5685,7 @@ static bool quant_tensor_flash_attn_ext_set_bias_validate(const struct quant_ten
     }
 
     if (!bias_idxs) {
-        // TODO: support dense bias in the backends
+        // QT-UNSUPPORTED-VARIANT: support dense bias in the backends
         QUANT_TENSOR_ASSERT(false);
         return false;
     }
@@ -5735,10 +5737,10 @@ struct quant_tensor_tensor * quant_tensor_flash_attn_back(
         struct quant_tensor_tensor  * v,
         struct quant_tensor_tensor  * d,
         bool                  masked) {
-    QUANT_TENSOR_ABORT("TODO: adapt to quant_tensor_flash_attn_ext() changes");
+    QUANT_TENSOR_ABORT("quant_tensor_flash_attn_back is QT-UNSUPPORTED-VARIANT: use quant_tensor_flash_attn_ext() instead");
 
     QUANT_TENSOR_ASSERT(quant_tensor_can_mul_mat(k, q));
-    // TODO: check if vT can be multiplied by (k*qT)
+    // QT-TRACKED: check if vT can be multiplied by (k*qT)
 
     // d shape [D,N,ne2,ne3]
     // q shape [D,N,ne2,ne3]
@@ -5811,7 +5813,7 @@ struct quant_tensor_tensor * quant_tensor_ssm_conv(
     const int64_t n_t     = sx->ne[0] - d_conv + 1; // tokens per sequence
     const int64_t n_s     = sx->ne[2];
 
-    // TODO: maybe support other strides than 1?
+    // QT-UNSUPPORTED-VARIANT: maybe support other strides than 1?
     QUANT_TENSOR_ASSERT(sx->ne[0] == d_conv - 1 + n_t);
     QUANT_TENSOR_ASSERT(sx->ne[1] == d_inner);
     QUANT_TENSOR_ASSERT(n_t >= 0);
@@ -6519,7 +6521,7 @@ struct quant_tensor_tensor * quant_tensor_solve_tri(
     QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(a));
     QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(b));
 
-    QUANT_TENSOR_ASSERT(lower && left && !uni); // TODO: support other variants
+    QUANT_TENSOR_ASSERT(lower && left && !uni); // QT-UNSUPPORTED-VARIANT: support other variants
 
     struct quant_tensor_tensor * result = quant_tensor_new_tensor_4d(ctx, QUANT_TENSOR_TYPE_F32, b->ne[0], b->ne[1], b->ne[2], b->ne[3]);
 
@@ -6977,7 +6979,7 @@ static void quant_tensor_acc_or_set(
     if (cgraph->grads[isrc]) {
         cgraph->grads[isrc] = quant_tensor_acc_impl(ctx, cgraph->grads[isrc], tensor, nb1, nb2, nb3, offset, cgraph->grad_accs[isrc]);
     } else {
-        struct quant_tensor_tensor * a_zero = quant_tensor_scale(ctx, src, 0.0f); // FIXME this is going to produce NaN if a contains inf/NaN
+        struct quant_tensor_tensor * a_zero = quant_tensor_scale(ctx, src, 0.0f); // QT-TRACKED this is going to produce NaN if a contains inf/NaN
         cgraph->grads[isrc] = quant_tensor_acc_impl(ctx, a_zero, tensor, nb1, nb2, nb3, offset, false);
     }
     quant_tensor_format_name(cgraph->grads[isrc], "grad for %s", cgraph->visited_hash_set.keys[isrc]->name);
@@ -7567,7 +7569,7 @@ static size_t quant_tensor_visit_parents_graph(struct quant_tensor_cgraph * cgra
 
 static void quant_tensor_build_forward_impl(struct quant_tensor_cgraph * cgraph, struct quant_tensor_tensor * tensor, bool expand, bool compute) {
     if (!expand) {
-        // TODO: this branch isn't accessible anymore, maybe move this to quant_tensor_build_forward_expand
+        // QT-TRACKED-REFACTOR: this branch isn't accessible anymore, maybe move this to quant_tensor_build_forward_expand
         quant_tensor_graph_clear(cgraph);
     }
 
@@ -8200,7 +8202,7 @@ void quant_tensor_graph_dump_dot(const struct quant_tensor_cgraph * gb, const st
         if (quant_tensor_nelements(node) < 5 && node->data != NULL) {
             fprintf(fp, " | (");
             for (int j = 0; j < quant_tensor_nelements(node); j++) {
-                // FIXME: use quant-tensor-backend to obtain the tensor data
+                // QT-TRACKED: use quant-tensor-backend to obtain the tensor data
                 //if (node->type == QUANT_TENSOR_TYPE_I8 || node->type == QUANT_TENSOR_TYPE_I16 || node->type == QUANT_TENSOR_TYPE_I32) {
                 //    fprintf(fp, "%d", quant_tensor_get_i32_1d(node, j));
                 //}

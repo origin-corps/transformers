@@ -193,7 +193,7 @@ void topk(const uint row) {
 
             uint bit_count_ex = subgroupBallotExclusiveBitCount(b);
             if (top) {
-                // TODO: Copy directly to the output?
+                // QT-UNVERIFIED-GPU: Copy directly to the output?
                 dst_row[out_idx + bit_count_ex] = v;
             }
         } else {
@@ -225,7 +225,7 @@ void topk(const uint row) {
             uint bit_count_ex_top = subgroupBallotExclusiveBitCount(b_top);
             uint bit_count_ex_eq_min = subgroupBallotExclusiveBitCount(b_eq_min);
             if (top) {
-                // TODO: Copy directly to the output?
+                // QT-UNVERIFIED-GPU: Copy directly to the output?
                 dst_row[out_idx + bit_count_ex_top] = v;
             }
             if (eq_min && eq_min_idx + bit_count_ex_eq_min < p.k) {

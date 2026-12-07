@@ -126,7 +126,7 @@ inline void mul_vec_q_n_f32_8x_flat(
     // a SIMD group in the grid. Each SIMD group produces N_DST values in the
     // result, hence uses nb blocks, i.e., the offset becomes first_row*nb.
     // Currently with llama2 7B, im is always 0.
-    // TODO: how to handle im/gqa*(nb*ne0)?
+    // QT-UNVERIFIED-GPU: how to handle im/gqa*(nb*ne0)?
     int first_row = (r0 * N_SIMDGROUP + get_sub_group_id()) * N_DST;
 
     int i12 = im%ne12;

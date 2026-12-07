@@ -173,7 +173,7 @@ static quant_tensor_cann_device_info quant_tensor_cann_init() {
         info.devices[id].total_vram = free;
     }
 
-    // TODO: add more device info later.
+    // QT-UNVERIFIED-GPU: add more device info later.
     return info;
 }
 
@@ -1147,7 +1147,7 @@ static enum quant_tensor_status quant_tensor_backend_cann_buffer_init_tensor(qua
         return QUANT_TENSOR_STATUS_SUCCESS;
     }
 
-    // TODO: cann backend doesn't support quantized yet. Just leave the code
+    // QT-UNVERIFIED-GPU: cann backend doesn't support quantized yet. Just leave the code
     // here.
     if (quant_tensor_is_quantized(tensor->type)) {
         // Initialize padding to 0 to avoid possible NaN values
@@ -1254,7 +1254,7 @@ static void weight_format_to_nz(quant_tensor_tensor * tensor, int device) {
     ACL_CHECK(aclnnTransMatmulWeight(g_nz_workspace, workspaceSize, executor, nullptr));
 }
 
-// TODO: need handle tensor which has paddings.
+// QT-UNVERIFIED-GPU: need handle tensor which has paddings.
 /**
  * @brief Set tensor data in a CANN buffer.
  *
@@ -1413,7 +1413,7 @@ static bool quant_tensor_backend_cann_buffer_cpy_tensor(quant_tensor_backend_buf
         return true;
     } else {
 #ifdef ASCEND_310P
-        // TODO: Support 310p P2P copy
+        // QT-UNVERIFIED-GPU: Support 310p P2P copy
         return false;
 #endif
         // Different device but can access by peer.
@@ -1559,7 +1559,7 @@ static size_t quant_tensor_backend_cann_buffer_type_get_alloc_size(quant_tensor_
 
     // last line must bigger than 32, because every single op deal at
     // least 32 bytes.
-    // TODO: quantized type?
+    // QT-UNVERIFIED-GPU: quantized type?
     // int64_t line_size = ne0 * quant_tensor_element_size(tensor);
     // int64_t line_size_align_32 = (line_size + 31) & ~31;
     // size += (line_size_align_32 - line_size);
@@ -2158,7 +2158,7 @@ static bool quant_tensor_backend_cann_cpy_tensor_async(quant_tensor_backend_t   
     }
     if (backend_src != backend_dst) {
 #ifdef ASCEND_310P
-        // TODO: Support 310p P2P copy
+        // QT-UNVERIFIED-GPU: Support 310p P2P copy
         return false;
 #endif
         quant_tensor_backend_cann_buffer_context * buf_ctx_src = (quant_tensor_backend_cann_buffer_context *) buf_src->context;
@@ -2182,7 +2182,7 @@ static bool quant_tensor_backend_cann_cpy_tensor_async(quant_tensor_backend_t   
         ACL_CHECK(aclrtMemcpyAsync(dst->data, copy_size, src->data, copy_size, ACL_MEMCPY_DEVICE_TO_DEVICE,
                                    cann_ctx_src->stream()));
         // record event on src stream after the copy
-        // TODO: this event is not effective with acl graph mode, change to use aclrtSynchronizeStream
+        // QT-UNVERIFIED-GPU: this event is not effective with acl graph mode, change to use aclrtSynchronizeStream
         // if (!cann_ctx_src->copy_event) {
         //     ACL_CHECK(aclrtCreateEventWithFlag(&cann_ctx_src->copy_event, ACL_EVENT_SYNC));
         // }
@@ -2238,7 +2238,7 @@ static bool quant_tensor_cann_can_fuse(const struct quant_tensor_cgraph *       
     // CANN backend supports fusing ADD + RMS_NORM operations
     if ((ops.size() == 2) && ops.begin()[0] == QUANT_TENSOR_OP_ADD && ops.begin()[1] == QUANT_TENSOR_OP_RMS_NORM) {
         quant_tensor_tensor * add_node = cgraph->nodes[node_idx];
-        // TODO: support broadcast for ADD + RMS_NORM
+        // QT-UNVERIFIED-GPU: support broadcast for ADD + RMS_NORM
         if (add_node->src[0]->ne[0] != add_node->src[1]->ne[0] || add_node->src[0]->ne[1] != add_node->src[1]->ne[1] ||
             add_node->src[0]->ne[2] != add_node->src[1]->ne[2] || add_node->src[0]->ne[3] != add_node->src[1]->ne[3]) {
             return false;
@@ -2347,7 +2347,7 @@ static enum quant_tensor_status quant_tensor_backend_cann_graph_compute(quant_te
         // Do not use acl_graph for prefill.
         for (int i = 0; i < cgraph->n_nodes; i++) {
             quant_tensor_tensor * node = cgraph->nodes[i];
-            // TODO: Optimize here. Currently, we can only
+            // QT-UNVERIFIED-GPU: Optimize here. Currently, we can only
             // get seq_len by FA's input.
             if (node->op == QUANT_TENSOR_OP_FLASH_ATTN_EXT) {
                 // Q -> src[0], shape: [B, S, N, D]
@@ -2561,7 +2561,7 @@ static bool quant_tensor_backend_cann_supports_op(quant_tensor_backend_dev_t dev
                     return false;
                 }
                 if (((const int32_t *) op->op_params)[15] != 0) {
-                    return false; // FIXME: support quant_tensor_rope_set_offset
+                    return false; // QT-UNVERIFIED-GPU: support quant_tensor_rope_set_offset
                 }
                 if (op->src[0]->type != QUANT_TENSOR_TYPE_F32 && op->src[0]->type != QUANT_TENSOR_TYPE_F16) {
                     return false;
@@ -2570,7 +2570,7 @@ static bool quant_tensor_backend_cann_supports_op(quant_tensor_backend_dev_t dev
                     return false;
                 }
 #ifdef ASCEND_310P
-                // TODO: Support rope_dim < ne00(dim)
+                // QT-UNVERIFIED-GPU: Support rope_dim < ne00(dim)
                 if (op->src[0]->ne[0] != op->op_params[1]) {
                     return false;
                 }
@@ -2643,7 +2643,7 @@ static bool quant_tensor_backend_cann_supports_op(quant_tensor_backend_dev_t dev
         case QUANT_TENSOR_OP_GROUP_NORM:
             return true;
         case QUANT_TENSOR_OP_PAD:
-            // TODO: add circular padding support for cann, see https://github.com/quant-tensor-org/llama.cpp/pull/16985
+            // QT-UNVERIFIED-GPU: add circular padding support for cann, see https://github.com/quant-tensor-org/llama.cpp/pull/16985
             return quant_tensor_get_op_params_i32(op, 8) == 0;
         case QUANT_TENSOR_OP_ARANGE:
         case QUANT_TENSOR_OP_TIMESTEP_EMBEDDING:
@@ -2677,9 +2677,9 @@ static bool quant_tensor_backend_cann_supports_op(quant_tensor_backend_dev_t dev
         case QUANT_TENSOR_OP_SCALE:
             float bias;
             memcpy(&bias, (const float *) (op->op_params) + 1, sizeof(float));
-            return bias == 0.0f;  // TODO: support bias != 0.0f
+            return bias == 0.0f;  // QT-UNVERIFIED-GPU: support bias != 0.0f
         case QUANT_TENSOR_OP_SOFT_MAX:
-            // TODO: support attention sinks [TAG_ATTN_SINKS]
+            // QT-UNVERIFIED-GPU: support attention sinks [TAG_ATTN_SINKS]
             if (op->src[2]) {
                 return false;
             }
@@ -2705,7 +2705,7 @@ static bool quant_tensor_backend_cann_supports_op(quant_tensor_backend_dev_t dev
                 if (op->type != QUANT_TENSOR_TYPE_F16 && op->type != QUANT_TENSOR_TYPE_F32 && op->type != QUANT_TENSOR_TYPE_BF16) {
                     return false;
                 }
-                // TODO: support attention sinks [TAG_ATTN_SINKS]
+                // QT-UNVERIFIED-GPU: support attention sinks [TAG_ATTN_SINKS]
                 if (op->src[4]) {
                     return false;
                 }

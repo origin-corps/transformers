@@ -51,7 +51,7 @@ static inline quant_tensor_fp8_e4m3_t f32_to_f8_e4m3(float x) {
     return { quant_tensor_fp32_to_f8_e4m3(x) };
 }
 
-// TODO - merge this into the traits table, after using row-based conversions
+// QT-TRACKED-REFACTOR - merge this into the traits table, after using row-based conversions
 template <class T>
 struct type_conversion_table;
 

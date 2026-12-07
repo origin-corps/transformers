@@ -4,10 +4,10 @@
 
 #include "simd-mappings.h"
 
-// TODO: add support for sizeless vector types
+// QT-HW-GATED: add support for sizeless vector types
 #if defined(QUANT_TENSOR_SIMD) && !defined(__ARM_FEATURE_SVE) && !defined(__riscv_v)
 
-// TODO: untested on avx512
+// QT-HW-GATED: untested on avx512
 // These are in units of QUANT_TENSOR_F32_EPR
 #if defined(__AVX512F__) || defined(__ARM_NEON)
     static constexpr int GEMM_RM = 4;

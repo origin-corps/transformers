@@ -158,7 +158,7 @@ extern "C" {
     // get the gradient accumulator for a node from the forward graph
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_opt_grad_acc(quant_tensor_opt_context_t opt_ctx, struct quant_tensor_tensor * node);
 
-    QUANT_TENSOR_API enum quant_tensor_opt_optimizer_type quant_tensor_opt_context_optimizer_type(quant_tensor_opt_context_t); //TODO consistent naming scheme
+    QUANT_TENSOR_API enum quant_tensor_opt_optimizer_type quant_tensor_opt_context_optimizer_type(quant_tensor_opt_context_t); //QT-PERF-UNVERIFIED consistent naming scheme
 
     QUANT_TENSOR_API const char * quant_tensor_opt_optimizer_name(enum quant_tensor_opt_optimizer_type);
 

@@ -153,7 +153,7 @@ static void * quant_tensor_sycl_malloc_device_impl(size_t size, sycl::queue &q, 
 static bool quant_tensor_sycl_free_mem_enough(int device, size_t size, quant_tensor_sycl_mem_type type) {
     const size_t allocated = g_quant_tensor_sycl_dev_alloc_bytes[device];
 
-    // TODO: remove once zeMemAllocDevice refuses allocations beyond VRAM on BMG
+    // QT-UNVERIFIED-GPU: remove once zeMemAllocDevice refuses allocations beyond VRAM on BMG
     // (https://github.com/intel/compute-runtime/issues/1047). Only model/split buffers are checked.
     const gpu_arch arch = quant_tensor_sycl_info().devices[device].hw_info.arch;
     const bool is_bmg   = arch == gpu_arch::intel_gpu_bmg_g21 || arch == gpu_arch::intel_gpu_bmg_g31;

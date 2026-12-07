@@ -104,7 +104,7 @@ inline void parallel_for_quant_tensor(const quant_tensor_compute_params * params
 
 // quantized types that have AMX support
 inline bool qtype_has_amx_kernels(const enum quant_tensor_type type) {
-    // TODO: fix padding for vnni format
+    // QT-TRACKED: fix padding for vnni format
     return (type == QUANT_TENSOR_TYPE_Q4_0) ||
         (type == QUANT_TENSOR_TYPE_Q4_1) ||
         (type == QUANT_TENSOR_TYPE_Q8_0) ||

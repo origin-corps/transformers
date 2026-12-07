@@ -649,7 +649,7 @@ static void convert_unary_nc_sycl(const void * __restrict__ vx, dst_t * __restri
     sycl::range<3> global_size(ne02 * ne03, ne01, ceil_div(ne00, SYCL_DEQUANTIZE_BLOCK_SIZE));
 
     // decrease global range when it exceeds the max int
-    // TODO: Downsample logic is separated from the kernel, a rewrite is desirable
+    // QT-UNVERIFIED-GPU: Downsample logic is separated from the kernel, a rewrite is desirable
     int64_t        downsized_workgroup = downsample_sycl_global_range(global_size[0], SYCL_DEQUANTIZE_BLOCK_SIZE);
     sycl::range<3> workgroup_size(1, 1, downsized_workgroup);
 

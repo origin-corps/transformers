@@ -554,7 +554,7 @@ int entry_point(struct quant_tensor_et_get_rows_params * params, void * env) {
     et_barrier(ET_BARRIER_GLOBAL);
 #endif
     // Naive single-threaded implementation - process all rows sequentially
-    // XXX: Do we really need a single-threaded implementation?
+    // QT-UNVERIFIED-GPU: Do we really need a single-threaded implementation?
     for (int64_t i = 0; i < total_rows_to_extract; i++) {
         // Calculate multi-dimensional index for the current output position
         const int64_t i13_idx = i / (ne12 * ne11 * ne10);

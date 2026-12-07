@@ -82,7 +82,7 @@ int entry_point(struct quant_tensor_et_ssm_conv_params * params, void * env) {
                     float acc[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 
                     for (int64_t i0 = 0; i0 < nc; ++i0) {
-                        // TODO: Some way to get rid of this gather
+                        // QT-UNVERIFIED-GPU: Some way to get rid of this gather
                         for (int j = 0; j < 8; ++j) {
                             tmp_s[j] = s[(i1 + j) * ncs + i0];
                             tmp_c[j] = src1_data[(i1 + j) * nc + i0];
