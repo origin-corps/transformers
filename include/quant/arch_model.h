@@ -93,6 +93,8 @@ struct FusionArchHyperparams {
     uint32_t n_ff = 0;
     uint32_t n_expert = 0;
     uint32_t n_expert_used = 0;
+    uint32_t n_expert_shared = 0;
+    bool expert_weights_norm = false;
     uint32_t n_ff_shexp = 0;
     uint32_t n_embd_head_k_ = 0;
     uint32_t n_embd_head_v_ = 0;
@@ -119,10 +121,18 @@ struct FusionArchHyperparams {
     float rope_freq_base_train = 10000.0f;
     float expert_weights_scale = 1.0f;
     float ssm_norm_eps = 0.0f;
+    // Granite-family graph scales (0 = scale not applied by this arch)
+    float f_embedding_scale = 0.0f;
+    float f_residual_scale = 0.0f;
+    float f_logit_scale = 0.0f;
+    // Per-layer expert FFN widths from metadata (scalar broadcast or array);
+    // empty means each arch loader applies its own fallback rule.
+    std::vector<uint32_t> n_ff_exp_arr;
 
     bool ssm_dt_b_c_rms = false;
     bool causal_attn = true;
     bool use_kq_norm = false;
+    bool rope_enabled = true; // false on layers/archs whose rope pattern is off
     // upstream rope scaling: 0 = none, longrope selects rope factor tensors
     int32_t rope_scaling_type_train = 0;
     int32_t rope_mode = 0; // 0 = interleaved-normal, 2 = neox-style (qwen v1)
@@ -130,6 +140,18 @@ struct FusionArchHyperparams {
 
     std::string arch_wire;
 
+    // Expert FFN width recorded in metadata for layer il, when present.
+    bool ff_exp_at(uint32_t il, uint32_t& out) const {
+        if (n_ff_exp_arr.size() == 1 && n_ff_exp_arr[0] != 0) {
+            out = n_ff_exp_arr[0];
+            return true;
+        }
+        if (il < n_ff_exp_arr.size() && n_ff_exp_arr[il] != 0) {
+            out = n_ff_exp_arr[il];
+            return true;
+        }
+        return false;
+    }
     uint32_t n_layer() const { return n_layer_all; }
     uint32_t n_head() const { return n_head_; }
     uint32_t n_head_kv(uint32_t il = 0) const;

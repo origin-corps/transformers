@@ -320,10 +320,14 @@ void add_common_kv(MockGgufWriter& w, const MockArchSpec& spec, float eps) {
     w.add_u32(a + ".attention.value_length", spec.n_embd / spec.n_head);
     w.add_u32(a + ".rope.dimension_count", spec.n_embd / spec.n_head);
     w.add_f32(a + ".attention.layer_norm_rms_epsilon", eps);
+    w.add_f32(a + ".attention.layer_norm_epsilon", eps);
+    w.add_f32(a + ".logit_scale", 1.0f);
     w.add_u32(a + ".vocab_size", spec.n_vocab);
     if (spec.n_expert > 0) {
         w.add_u32(a + ".expert_count", spec.n_expert);
         w.add_u32(a + ".expert_used_count", spec.n_expert_used);
+        w.add_u32(a + ".expert_feed_forward_length", spec.n_ff);
+        w.add_u32(a + ".expert_shared_count", 1);
     }
     if (spec.n_ff_shexp > 0) {
         w.add_u32(a + ".feed_forward_length_shexp", spec.n_ff_shexp);
@@ -352,14 +356,28 @@ std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec) {
     add_dense_tail(w, spec, spec.include_output);
     for (uint32_t il = 0; il < spec.n_layer; ++il) {
         const int i = static_cast<int>(il);
-        w.add_tensor(blk(i, "attn_norm"), {static_cast<int64_t>(spec.n_embd)});
+        if (!spec.post_norms) {
+            w.add_tensor(blk(i, "attn_norm"), {static_cast<int64_t>(spec.n_embd)});
+        }
         w.add_tensor(blk(i, "attn_q"), {static_cast<int64_t>(spec.n_embd), head * spec.n_head});
         w.add_tensor(blk(i, "attn_k"), {static_cast<int64_t>(spec.n_embd), gqa_k});
         w.add_tensor(blk(i, "attn_v"), {static_cast<int64_t>(spec.n_embd), gqa_k});
         w.add_tensor(blk(i, "attn_output"), {head * spec.n_head, static_cast<int64_t>(spec.n_embd)});
-        w.add_tensor(blk(i, "ffn_norm"), {static_cast<int64_t>(spec.n_embd)});
+        if (spec.qk_norm_q_dim > 0) {
+            w.add_tensor(blk(i, "attn_q_norm"), {static_cast<int64_t>(spec.qk_norm_q_dim)});
+        }
+        if (spec.qk_norm_k_dim > 0) {
+            w.add_tensor(blk(i, "attn_k_norm"), {static_cast<int64_t>(spec.qk_norm_k_dim)});
+        }
+        if (spec.post_norms || spec.attn_post_as_ffn_norm) {
+            w.add_tensor(blk(i, "attn_post_norm"), {static_cast<int64_t>(spec.n_embd)});
+        } else {
+            w.add_tensor(blk(i, "ffn_norm"), {static_cast<int64_t>(spec.n_embd)});
+        }
         if (spec.n_expert == 0) {
-            w.add_tensor(blk(i, "ffn_gate"), {static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_ff)});
+            if (!spec.seq_ffn) {
+                w.add_tensor(blk(i, "ffn_gate"), {static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_ff)});
+            }
             w.add_tensor(blk(i, "ffn_down"), {static_cast<int64_t>(spec.n_ff), static_cast<int64_t>(spec.n_embd)});
             w.add_tensor(blk(i, "ffn_up"), {static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_ff)});
         } else {
@@ -368,10 +386,16 @@ std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec) {
             w.add_tensor(blk(i, "ffn_down_exps"), {static_cast<int64_t>(spec.n_ff), static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_expert)});
             w.add_tensor(blk(i, "ffn_up_exps"), {static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_ff), static_cast<int64_t>(spec.n_expert)});
             if (spec.n_ff_shexp > 0) {
+                if (spec.shexp_gate_inp) {
+                    w.add_tensor(blk(i, "ffn_gate_inp_shexp"), {static_cast<int64_t>(spec.n_embd)});
+                }
                 w.add_tensor(blk(i, "ffn_gate_shexp"), {static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_ff_shexp)});
                 w.add_tensor(blk(i, "ffn_up_shexp"), {static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_ff_shexp)});
                 w.add_tensor(blk(i, "ffn_down_shexp"), {static_cast<int64_t>(spec.n_ff_shexp), static_cast<int64_t>(spec.n_embd)});
             }
+        }
+        if (spec.post_norms) {
+            w.add_tensor(blk(i, "ffn_post_norm"), {static_cast<int64_t>(spec.n_embd)});
         }
     }
     return w.build();

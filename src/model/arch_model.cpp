@@ -269,6 +269,19 @@ void FusionArchModelBase::load(const FusionFileManifest& manifest) {
     ml.get_u32("expert_gating_func", hp.expert_gating_func, false);
     ml.get_f32("expert_weights_scale", hp.expert_weights_scale, false);
 
+    // Per-layer expert FFN widths: scalar (broadcast) or u32 array.
+    if (const FusionKvValue* ffexp = manifest.find_kv(ml.key("expert_feed_forward_length"))) {
+        if (ffexp->kind == FusionKvValue::Kind::kU32 || ffexp->kind == FusionKvValue::Kind::kU64 ||
+            ffexp->kind == FusionKvValue::Kind::kI32 || ffexp->kind == FusionKvValue::Kind::kI64) {
+            uint32_t v = 0;
+            if (as_u32(ffexp, v)) {
+                hp.n_ff_exp_arr = {v};
+            }
+        } else if (ffexp->kind == FusionKvValue::Kind::kArrU32) {
+            hp.n_ff_exp_arr = ffexp->arr_u32;
+        }
+    }
+
     // defaults derived at load time (upstream hparams post-processing)
     if (hp.n_head_ != 0) {
         if (hp.n_embd_head_k_ == 0) hp.n_embd_head_k_ = hp.n_embd / hp.n_head_;
