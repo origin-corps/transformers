@@ -385,6 +385,9 @@ set_tests_properties(test_sha256_corrupt PROPERTIES LABELS "core")
 add_quant_test_full(test_quant_sha256_tag test_quant_sha256_tag.cpp quant_format quant_kernel ${_default_timeout})
 set_tests_properties(test_quant_sha256_tag PROPERTIES LABELS "core")
 
+add_quant_test_full(test_hash_digest test_hash_digest.cpp quant_format quant_core ${_default_timeout})
+set_tests_properties(test_hash_digest PROPERTIES LABELS "core")
+
 add_quant_test_full(test_format_registry_complete test_format_registry_complete.cpp quant_format quant_core ${_long_timeout})
 set_tests_properties(test_format_registry_complete PROPERTIES LABELS "core")
 
