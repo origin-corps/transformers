@@ -692,6 +692,7 @@ if(QUANT_BUILD_MODEL_SERVER)
     src/model_server/model_models.cpp
     src/model_server/model_models_sched.cpp
     src/model_server/model_queue.cpp
+    src/model_server/server_kv_paging.cpp
     src/model_server/model_realtime.cpp
     src/model_server/model_schema.cpp
     src/model_server/model_server.cpp
