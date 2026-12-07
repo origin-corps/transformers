@@ -295,6 +295,15 @@ option(QUANT_TENSOR_TRAINIUM                       "quant-tensor: use Trainium (
 option(QUANT_TENSOR_GRAVITON                        "quant-tensor: use Graviton aarch64 CPU (unverified)"     OFF)
 option(QUANT_TENSOR_NITRO                           "quant-tensor: Nitro registration stub (not a compute device)" OFF)
 option(QUANT_TENSOR_GROQ                            "quant-tensor: use Groq LPU (stub, unverified)"           OFF)
+# Fusion-native candidate-accelerator registrations added this wave
+# (honest registration stubs; see docs/backend-verification-matrix.md).
+# All default OFF and none claims verified compute: ops loud-fail by
+# name, training=false, and SDK detection fails cleanly when absent.
+option(QUANT_TENSOR_GAUDI                           "quant-tensor: use Intel Gaudi (stub, unverified)"        OFF)
+option(QUANT_TENSOR_TENSTORRENT                     "quant-tensor: use Tenstorrent (stub, unverified)"        OFF)
+option(QUANT_TENSOR_IPU                             "quant-tensor: use Graphcore IPU (stub, unverified)"      OFF)
+option(QUANT_TENSOR_CEREBRAS                        "quant-tensor: use Cerebras (stub, unverified)"           OFF)
+option(QUANT_TENSOR_SAMBANOVA                       "quant-tensor: use SambaNova (stub, unverified)"          OFF)
 # Fusion-native strategy registrations added this wave (thin registration in
 # tensor-core; real implementations live in the quant engine, see
 # docs/backend-verification-matrix.md). These register listed names whose
