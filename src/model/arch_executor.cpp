@@ -442,13 +442,28 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                         ok = false;
                         break;
                     }
+                    if (node.inputs.size() >= 4) {
+                        // Optional per-head sink logits: one value per query
+                        // head, added to the softmax denominator only.
+                        auto * sinks = in(3);
+                        const FusionTensor & sd = input_desc(st, node, 3);
+                        if (!ok || !sinks || sd.n_elements() != qd.ne_dim(1) || sd.type != ArchElemType::F32) {
+                            return fail("executor: attn sinks at node " + std::to_string(ni) +
+                                        " must be F32 with one logit per query head");
+                        }
+                        quant_tensor_flash_attn_ext_set_sinks(flash, sinks);
+                    }
                     quant_tensor_prec_set_acc(flash, QUANT_TENSOR_PREC_F32);
                     result = quant_tensor_reshape_2d(ctx, flash, out.ne_dim(0), out.ne_dim(1));
                 }
                 break;
             }
             case FusionOp::kMulMatId: {
-                if (node.inputs.size() != 5) {
+                // Five base inputs plus one extra per set expert-bias bit
+                // (iparams[5]: bit0 gate, bit1 up, bit2 down, in that order).
+                const int64_t bias_mask = node.iparams[5];
+                const int64_t bias_count = ((bias_mask & 1) != 0) + ((bias_mask & 2) != 0) + ((bias_mask & 4) != 0);
+                if (node.inputs.size() < 5 || node.inputs.size() != 5 + static_cast<size_t>(bias_count)) {
                     return bad_inputs();
                 }
                 auto * up_exp = in(0);
@@ -456,6 +471,9 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 auto * down_exp = in(2);
                 auto * x = in(3);
                 auto * probs = in(4);
+                auto * gate_b = (bias_mask & 1) ? in(5) : nullptr;
+                auto * up_b = (bias_mask & 2) ? in(5 + ((bias_mask & 1) != 0)) : nullptr;
+                auto * down_b = (bias_mask & 4) ? in(5 + ((bias_mask & 1) != 0) + ((bias_mask & 2) != 0)) : nullptr;
                 const FusionTensor & upd = input_desc(st, node, 0);
                 const FusionTensor & gated = input_desc(st, node, 1);
                 const FusionTensor & downd = input_desc(st, node, 2);
@@ -479,6 +497,13 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 auto * ids = quant_tensor_argsort_top_k(ctx, probs, static_cast<int>(n_used));
                 auto * probs3 = quant_tensor_reshape_3d(ctx, probs, 1, n_expert, tokens);
                 auto * weights = quant_tensor_get_rows(ctx, probs3, ids);
+                if (node.iparams[4] == static_cast<int64_t>(FusionGatingFunc::kSoftmaxWeight) && weights) {
+                    // Raw scores travel in the probs slot; softmax is over
+                    // the selected experts only (not renormalized by norm_w).
+                    auto * w2 = quant_tensor_reshape_2d(ctx, weights, n_used, tokens);
+                    auto * sm = quant_tensor_soft_max(ctx, w2);
+                    weights = quant_tensor_reshape_3d(ctx, sm, 1, n_used, tokens);
+                }
                 if (norm_w && weights) {
                     auto * w2 = quant_tensor_reshape_2d(ctx, weights, n_used, tokens);
                     auto * sum = quant_tensor_sum_rows(ctx, w2);
@@ -493,6 +518,12 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 auto * x3 = quant_tensor_reshape_3d(ctx, x, xd.ne_dim(0), 1, tokens);
                 auto * up_id = quant_tensor_mul_mat_id(ctx, up_exp, x3, ids);
                 auto * gate_id = quant_tensor_mul_mat_id(ctx, gate_exp, x3, ids);
+                if (gate_b && gate_id) {
+                    gate_id = quant_tensor_add_id(ctx, gate_id, gate_b, ids);
+                }
+                if (up_b && up_id) {
+                    up_id = quant_tensor_add_id(ctx, up_id, up_b, ids);
+                }
                 quant_tensor_tensor * gated_res = nullptr;
                 if (gate_id && up_id) {
                     switch (act) {
@@ -511,6 +542,36 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                         case static_cast<int64_t>(FusionFfnAct::kNone):
                             gated_res = quant_tensor_mul(ctx, gate_id, up_id);
                             break;
+                        case static_cast<int64_t>(FusionFfnAct::kLimitedSwiglu): {
+                            // x/(1+exp(-a*x)) * (clamp(y,-L,L)+1), a=1.702,
+                            // L=7, gate upper-clamped only (x = min(g, L)).
+                            if (up_id->type != QUANT_TENSOR_TYPE_F32) {
+                                return fail("executor: limited swiglu needs F32 expert outputs at node " +
+                                            std::to_string(ni));
+                            }
+                            constexpr float kAlpha = 1.702f;
+                            constexpr float kLimit = 7.0f;
+                            auto * gc = quant_tensor_clamp(
+                                ctx, gate_id, -std::numeric_limits<float>::infinity(), kLimit);
+                            auto * ga = quant_tensor_silu(ctx, quant_tensor_scale(ctx, gc, kAlpha));
+                            auto * g = quant_tensor_scale(ctx, ga, 1.0f / kAlpha);
+                            auto * uc = quant_tensor_clamp(ctx, up_id, -kLimit, kLimit);
+                            auto * ones = quant_tensor_new_tensor(ctx, uc->type, 4, uc->ne);
+                            if (!ones) {
+                                ok = false;
+                                break;
+                            }
+                            const size_t n_el = static_cast<size_t>(uc->ne[0]) * static_cast<size_t>(uc->ne[1]) *
+                                                  static_cast<size_t>(uc->ne[2]) * static_cast<size_t>(uc->ne[3]);
+                            std::vector<uint8_t> fill(n_el * sizeof(float), 0);
+                            for (size_t e = 0; e < n_el; ++e) {
+                                const float one = 1.0f;
+                                std::memcpy(fill.data() + e * sizeof(float), &one, sizeof(float));
+                            }
+                            st.owned_fills.emplace_back(ones, std::move(fill));
+                            gated_res = quant_tensor_mul(ctx, g, quant_tensor_add(ctx, uc, ones));
+                            break;
+                        }
                         default:
                             return fail("executor: mul_mat_id activation " + std::to_string(act) +
                                         " at node " + std::to_string(ni) + " unsupported");
@@ -519,6 +580,10 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 auto * down_id = (gated_res && weights)
                                      ? quant_tensor_mul_mat_id(ctx, down_exp, gated_res, ids)
                                      : nullptr;
+                if (down_b && down_id) {
+                    // Down bias joins before the router weight multiplies.
+                    down_id = quant_tensor_add_id(ctx, down_id, down_b, ids);
+                }
                 auto * weighted = down_id ? quant_tensor_mul(ctx, down_id, weights) : nullptr;
                 if (!weighted) {
                     ok = false;
