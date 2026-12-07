@@ -1,31 +1,57 @@
-// FUSION-SERVER-RUNTIME: real tiny-model runtime behind model_shim_runtime.h.
+// FUSION-SERVER-RUNTIME: real model runtime behind model_shim_runtime.h.
 //
-// Loading parses the FTINY001 test container, builds a quant::Vocab from
-// its token table, and records one tiny graph per context:
-//   x = tok_embd[token]; y = mul_mat(out_w, x);
-//   z = rms_norm(y, eps); logits = scale(silu(z), scale)
+// Loading (fusion_model_load_tiny is the legacy entry name; it now
+// dispatches on container magic and also serves fusion_model_load_gguf):
+//   - FTINY001 tiny test container: parses the token table, builds a
+//     quant::Vocab, records one tiny graph per context:
+//       x = tok_embd[token]; y = mul_mat(out_w, x);
+//       z = rms_norm(y, eps); logits = scale(silu(z), scale)
+//   - GGUF text container (slice/server-loader): parsed with the landed
+//     wire reader (src/adapters/src/model_wire.cpp), resolved through
+//     the arch catalog/registry (quant/arch_registry.h), vocab built
+//     from GGUF tokenizer metadata (quant::Vocab::from_metadata), and
+//     the graph recorded by the landed arch builder for the resolved
+//     arch with a single-position ubatch (n_tokens=1). Tensor payloads
+//     are decoded to F32 (or I32) at load because the executor's named
+//     inputs are F32/I32 only; unsupported wire tensor types fail
+//     loudly by tensor name and wire type code.
 // The graph is executed by quant::FusionExecutor (src/model/arch_executor.cpp)
-// for every output token of a decode batch (OPT-SRVGEN-1/2: the graph and
-// executor are recorded once per context and reused; non-output prompt
+// for every output token of a decode batch (OPT-SRVGEN-1/2 +
+// OPT-SRVLOAD-1/2/3: the graph, executor and weight input map are
+// recorded/built once per context and reused; non-output prompt
 // positions never touch the executor). Executor logits are stored per
 // batch position and pushed into the seam context with
 // fusion_context_set_logits() so the seam sampler in
 // src/common/fusion_core_seam_bindings.cpp serves them read-only.
 //
-// Failure policy: unsupported containers, embedding-input batches and
-// executor op gaps fail loudly by name (stderr + negative return / null
-// result with an error string). Nothing in this file fabricates logits.
+// Single-position honesty bound (GGUF): the recorded graph model has
+// no KV-cache inputs, so attention inside one recorded run sees only
+// the current position's K/V (rope still receives the absolute
+// position). Multi-sequence batches and named graph inputs the server
+// cannot supply (e.g. recurrent state tensors) fail loudly by name.
+// The executor also copies only logits back to the caller, so
+// cross-step recurrent state persistence is a named blocker, not
+// silently faked; state_store nodes still execute within a run where
+// the builder recorded them.
+//
+// Failure policy: unsupported containers, archs, tokenizer types,
+// tensor wire types, embedding-input batches and executor op gaps
+// fail loudly by name (stderr + negative return / null result with an
+// error string). Nothing in this file fabricates logits.
 
 #include "model_shim_runtime.h"
 
+#include "adapters/model_wire.h"
 #include "context/fusion_context.h"
 #include "fusion/common/fusion_core_seam_bindings.h"
+#include "quant/arch_model.h"
+#include "quant/arch_registry.h"
+#include "quant/gguf_min.h"
 #include "quant/vocab.h"
 
 #ifdef FUSION_SERVER_HAS_EXECUTOR
 #    include "quant/arch_executor.h"
 #    include "quant/arch_graph.h"
-#    include "quant/arch_model.h"
 #endif
 
 #include <algorithm>
@@ -34,8 +60,10 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -80,7 +108,13 @@ struct fusion_model_vocab {
     quant::Vocab vocab;
 };
 
+enum class fusion_model_container_kind {
+    kTiny, // FTINY001 test container
+    kGguf, // general GGUF text container
+};
+
 struct fusion_model {
+    fusion_model_container_kind kind = fusion_model_container_kind::kTiny;
     std::string path;
     uint64_t file_size = 0;
     uint32_t n_ctx_train = 0;
@@ -88,11 +122,37 @@ struct fusion_model {
     float norm_eps = 1e-5f;
     float logits_scale = 2.0f;
     fusion_model_vocab * vocab_obj = nullptr; // owned
-    std::vector<float> tok_embd;              // [n_vocab][n_embd]
-    std::vector<float> out_w;                 // [n_vocab][n_embd]
+    std::vector<float> tok_embd;              // tiny only: [n_vocab][n_embd]
+    std::vector<float> out_w;                 // tiny only: [n_vocab][n_embd]
+
+    // GGUF only (OPT-SRVLOAD-1: decoded once at load into flat F32/I32
+    // buffers keyed by wire tensor name; decode hands out pointers
+    // into these vectors and never copies weight data again).
+    std::unique_ptr<quant::FusionArchModelBase> arch_model;
+    std::string arch_wire;
+    std::unordered_map<std::string, std::vector<float>> weights_f32;
+    std::unordered_map<std::string, std::vector<int32_t>> weights_i32;
+    std::string tok_embd_name; // wire name of the arch tok_embd tensor
+    // Ordered stringified metadata for the meta_* surface (GGUF only).
+    std::vector<std::pair<std::string, std::string>> meta_entries;
+    std::unordered_map<std::string, std::string> meta_by_key;
+    // tokenizer.chat_template ("" key) and .<name> variants (GGUF only).
+    std::unordered_map<std::string, std::string> chat_templates;
 
     ~fusion_model() { delete vocab_obj; }
     int32_t n_vocab() const { return vocab_obj ? static_cast<int32_t>(vocab_obj->vocab.n_tokens()) : 0; }
+    uint64_t n_params_gguf() const {
+        uint64_t n = 0;
+        for (const auto & [name, data] : weights_f32) {
+            (void) name;
+            n += data.size();
+        }
+        for (const auto & [name, data] : weights_i32) {
+            (void) name;
+            n += data.size();
+        }
+        return n;
+    }
 };
 
 struct fusion_model_memory {
@@ -150,6 +210,16 @@ struct fusion_model_context {
     std::unique_ptr<quant::FusionArchGraphContext> graph;
     quant::FusionExecutor executor;
     bool executor_failed = false;
+    // OPT-SRVLOAD-2: GGUF weight inputs resolved once at context
+    // creation (wire name -> buffer owned by the model, which outlives
+    // the context). Per decode only inp_tokens/inp_pos change.
+    std::unordered_map<std::string, quant::FusionExecutorInput> gguf_weight_inputs;
+    float gguf_inp_token_f = 0.0f;
+    float gguf_inp_pos_f = 0.0f;
+    int32_t gguf_inp_token_i = 0;
+    int32_t gguf_inp_pos_i = 0;
+    bool gguf_inp_token_is_i32 = false;
+    bool gguf_inp_pos_is_i32 = false;
 #endif
 
     ~fusion_model_context() {
@@ -176,7 +246,7 @@ int64_t now_us() {
 
 } // namespace
 
-fusion_model * fusion_model_load_tiny(const char * path, std::string * error) {
+static fusion_model * load_tiny_container(const char * path, std::string * error) {
     auto fail = [&](const std::string & msg) -> fusion_model * {
         if (error != nullptr) {
             *error = msg;
@@ -200,9 +270,9 @@ fusion_model * fusion_model_load_tiny(const char * path, std::string * error) {
 
     char magic[8] = {};
     if (!read_exact(in, magic, sizeof(magic)) || std::memcmp(magic, "FTINY001", 8) != 0) {
+        // Defensive: the dispatcher only routes FTINY001-magic files here.
         return fail(std::string("unsupported model container in '") + path +
-                    "': bad FTINY001 magic (only the FTINY001 tiny test container is wired; "
-                    "the general container loader is missing)");
+                    "': bad FTINY001 magic (expected FTINY001 tiny test container or GGUF)");
     }
     unsigned char header_bytes[32] = {};
     if (!read_exact(in, header_bytes, sizeof(header_bytes))) {
@@ -313,9 +383,870 @@ fusion_model * fusion_model_load_tiny(const char * path, std::string * error) {
     return model;
 }
 
+namespace {
+
+using quant::adapters::ModelWireFile;
+using quant::adapters::ModelWireTensor;
+using quant::adapters::ModelWireValue;
+using quant::adapters::ModelWireValueType;
+
+// --- GGUF tensor payload decoding (wire block layouts are format data) ---
+// The executor accepts F32/I32 named inputs only, so the loader decodes
+// every payload to F32 (or keeps I32) at load time. Supported wire
+// tensor type codes mirror the landed bridge set plus BF16/I32; any
+// other code fails loudly by tensor name in decode_wire_tensor below.
+
+float gguf_fp16_to_f32(uint16_t h) {
+    const int sign = (h >> 15) & 1;
+    const int exp = (h >> 10) & 0x1F;
+    const int mant = h & 0x3FF;
+    float v = 0.0f;
+    if (exp == 0) {
+        v = static_cast<float>(mant) * 5.9604644775390625e-08f; // 2^-24 subnormal
+    } else if (exp == 31) {
+        v = mant != 0 ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
+    } else {
+        v = std::ldexp(static_cast<float>(mant | 0x400) / 1024.0f, exp - 15);
+    }
+    return sign != 0 ? -v : v;
+}
+
+uint16_t rd_u16le(const uint8_t * p) {
+    uint16_t v = 0;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+uint32_t rd_u32le(const uint8_t * p) {
+    uint32_t v = 0;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+void dequant_block_q4_0(const uint8_t * block, float * out) {
+    const float d = gguf_fp16_to_f32(rd_u16le(block));
+    for (int j = 0; j < 16; ++j) {
+        out[j] = static_cast<float>(static_cast<int>(block[2 + j] & 0x0F) - 8) * d;
+        out[j + 16] = static_cast<float>(static_cast<int>(block[2 + j] >> 4) - 8) * d;
+    }
+}
+
+void dequant_block_q4_1(const uint8_t * block, float * out) {
+    const float d = gguf_fp16_to_f32(rd_u16le(block));
+    const float m = gguf_fp16_to_f32(rd_u16le(block + 2));
+    for (int j = 0; j < 16; ++j) {
+        out[j] = static_cast<float>(block[4 + j] & 0x0F) * d + m;
+        out[j + 16] = static_cast<float>(block[4 + j] >> 4) * d + m;
+    }
+}
+
+void dequant_block_q5_0(const uint8_t * block, float * out) {
+    const float d = gguf_fp16_to_f32(rd_u16le(block));
+    const uint32_t qh = rd_u32le(block + 2);
+    const uint8_t * qs = block + 6;
+    for (int j = 0; j < 16; ++j) {
+        const int xh0 = static_cast<int>(((qh >> j) << 4) & 0x10u);
+        const int xh1 = static_cast<int>((qh >> (j + 12)) & 0x10u);
+        out[j] = static_cast<float>(static_cast<int>((qs[j] & 0x0F) | xh0) - 16) * d;
+        out[j + 16] = static_cast<float>(static_cast<int>((qs[j] >> 4) | xh1) - 16) * d;
+    }
+}
+
+void dequant_block_q5_1(const uint8_t * block, float * out) {
+    const float d = gguf_fp16_to_f32(rd_u16le(block));
+    const float m = gguf_fp16_to_f32(rd_u16le(block + 2));
+    const uint32_t qh = rd_u32le(block + 4);
+    const uint8_t * qs = block + 8;
+    for (int j = 0; j < 16; ++j) {
+        const int xh0 = static_cast<int>(((qh >> j) << 4) & 0x10u);
+        const int xh1 = static_cast<int>((qh >> (j + 12)) & 0x10u);
+        out[j] = static_cast<float>((qs[j] & 0x0F) | xh0) * d + m;
+        out[j + 16] = static_cast<float>((qs[j] >> 4) | xh1) * d + m;
+    }
+}
+
+void dequant_block_q8_0(const uint8_t * block, float * out) {
+    const float d = gguf_fp16_to_f32(rd_u16le(block));
+    for (int j = 0; j < 32; ++j) {
+        out[j] = static_cast<float>(static_cast<int8_t>(block[2 + j])) * d;
+    }
+}
+
+void dequant_block_q8_1(const uint8_t * block, float * out) {
+    const float d = gguf_fp16_to_f32(rd_u16le(block));
+    const float s = gguf_fp16_to_f32(rd_u16le(block + 2));
+    for (int j = 0; j < 32; ++j) {
+        out[j] = static_cast<float>(static_cast<int8_t>(block[4 + j])) * d + s;
+    }
+}
+
+void dequant_block_q2_k(const uint8_t * block, float * out) {
+    const float d = gguf_fp16_to_f32(rd_u16le(block));
+    const float min = gguf_fp16_to_f32(rd_u16le(block + 2));
+    const uint8_t * scales = block + 4;
+    const uint8_t * q = block + 20;
+    int is = 0;
+    for (int n = 0; n < 256; n += 128) {
+        int shift = 0;
+        for (int j = 0; j < 4; ++j) {
+            uint8_t sc = scales[is++];
+            float dl = d * static_cast<float>(sc & 0xF);
+            float ml = min * static_cast<float>(sc >> 4);
+            for (int l = 0; l < 16; ++l) {
+                out[n + j * 32 + l] = dl * static_cast<float>(static_cast<int8_t>((q[l] >> shift) & 3)) - ml;
+            }
+            sc = scales[is++];
+            dl = d * static_cast<float>(sc & 0xF);
+            ml = min * static_cast<float>(sc >> 4);
+            for (int l = 0; l < 16; ++l) {
+                out[n + j * 32 + 16 + l] = dl * static_cast<float>(static_cast<int8_t>((q[l + 16] >> shift) & 3)) - ml;
+            }
+            shift += 2;
+        }
+        q += 32;
+    }
+}
+
+void dequant_block_q6_k(const uint8_t * block, float * out) {
+    const float d = gguf_fp16_to_f32(rd_u16le(block));
+    const uint8_t * ql = block + 2;
+    const uint8_t * qh = block + 130;
+    const int8_t * sc = reinterpret_cast<const int8_t *>(block + 194);
+    for (int n = 0; n < 256; n += 128) {
+        for (int l = 0; l < 32; ++l) {
+            const int is = l / 16;
+            const int q1 = static_cast<int>(static_cast<int8_t>((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4))) - 32;
+            const int q2 = static_cast<int>(static_cast<int8_t>((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4))) - 32;
+            const int q3 = static_cast<int>(static_cast<int8_t>((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4))) - 32;
+            const int q4 = static_cast<int>(static_cast<int8_t>((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4))) - 32;
+            out[n + l] = d * static_cast<float>(sc[is]) * static_cast<float>(q1);
+            out[n + l + 32] = d * static_cast<float>(sc[is + 2]) * static_cast<float>(q2);
+            out[n + l + 64] = d * static_cast<float>(sc[is + 4]) * static_cast<float>(q3);
+            out[n + l + 96] = d * static_cast<float>(sc[is + 6]) * static_cast<float>(q4);
+        }
+        ql += 64;
+        qh += 32;
+        sc += 8;
+    }
+}
+
+uint64_t wire_element_count(const ModelWireTensor & tensor, bool & ok) {
+    ok = true;
+    uint64_t n = 1;
+    for (uint64_t dim : tensor.dimensions) {
+        if (dim != 0 && n > std::numeric_limits<uint64_t>::max() / dim) {
+            ok = false;
+            return 0;
+        }
+        n *= dim;
+    }
+    return tensor.dimensions.empty() ? 1 : n;
+}
+
+// Decode one wire tensor to F32 (is_i32=false) or I32 (is_i32=true).
+// Returns false with a named error on unsupported wire type codes,
+// block-divisibility violations and payload size mismatches.
+bool decode_wire_tensor(const ModelWireTensor & tensor, std::vector<float> & f32_out,
+                        std::vector<int32_t> & i32_out, bool & is_i32, std::string & error) {
+    is_i32 = false;
+    f32_out.clear();
+    i32_out.clear();
+    bool ok = true;
+    const uint64_t elems = wire_element_count(tensor, ok);
+    if (!ok) {
+        error = "element count overflow from dims";
+        return false;
+    }
+    const uint8_t * bytes = tensor.bytes.data();
+    const uint64_t nbytes = tensor.bytes.size();
+    auto need_bytes = [&](uint64_t expect) {
+        if (nbytes != expect) {
+            error = "payload size mismatch (wire type " + std::to_string(tensor.data_type) + " expects " +
+                    std::to_string(expect) + " bytes for " + std::to_string(elems) + " elements, file carries " +
+                    std::to_string(nbytes) + ")";
+            return false;
+        }
+        return true;
+    };
+    switch (tensor.data_type) {
+        case 0: // F32
+            if (!need_bytes(elems * 4)) return false;
+            f32_out.resize(static_cast<size_t>(elems));
+            if (elems > 0) std::memcpy(f32_out.data(), bytes, elems * 4);
+            return true;
+        case 1: // F16
+            if (!need_bytes(elems * 2)) return false;
+            f32_out.resize(static_cast<size_t>(elems));
+            for (uint64_t i = 0; i < elems; ++i) {
+                f32_out[static_cast<size_t>(i)] = gguf_fp16_to_f32(rd_u16le(bytes + i * 2));
+            }
+            return true;
+        case 30: // BF16
+            if (!need_bytes(elems * 2)) return false;
+            f32_out.resize(static_cast<size_t>(elems));
+            for (uint64_t i = 0; i < elems; ++i) {
+                const uint32_t bits = static_cast<uint32_t>(rd_u16le(bytes + i * 2)) << 16;
+                std::memcpy(&f32_out[static_cast<size_t>(i)], &bits, sizeof(float));
+            }
+            return true;
+        case 26: // I32
+            if (!need_bytes(elems * 4)) return false;
+            is_i32 = true;
+            i32_out.resize(static_cast<size_t>(elems));
+            if (elems > 0) std::memcpy(i32_out.data(), bytes, elems * 4);
+            return true;
+        case 2: case 3: case 6: case 7: case 8: case 9: { // 32-elem blocks
+            const uint64_t block_bytes = tensor.data_type == 2 ? 18 : tensor.data_type == 3 ? 20
+                                         : tensor.data_type == 6 ? 22 : tensor.data_type == 7 ? 24
+                                         : tensor.data_type == 8 ? 34 : 36;
+            if (elems % 32 != 0) {
+                error = "element count " + std::to_string(elems) + " not divisible by block size 32 (wire type " +
+                        std::to_string(tensor.data_type) + ")";
+                return false;
+            }
+            if (!need_bytes((elems / 32) * block_bytes)) return false;
+            f32_out.resize(static_cast<size_t>(elems));
+            for (uint64_t base = 0; base < elems; base += 32) {
+                const uint8_t * block = bytes + (base / 32) * block_bytes;
+                float * out = f32_out.data() + base;
+                switch (tensor.data_type) {
+                    case 2: dequant_block_q4_0(block, out); break;
+                    case 3: dequant_block_q4_1(block, out); break;
+                    case 6: dequant_block_q5_0(block, out); break;
+                    case 7: dequant_block_q5_1(block, out); break;
+                    case 8: dequant_block_q8_0(block, out); break;
+                    default: dequant_block_q8_1(block, out); break;
+                }
+            }
+            return true;
+        }
+        case 10: case 14: { // 256-elem K blocks
+            const uint64_t block_bytes = tensor.data_type == 10 ? 84 : 210;
+            if (elems % 256 != 0) {
+                error = "element count " + std::to_string(elems) + " not divisible by block size 256 (wire type " +
+                        std::to_string(tensor.data_type) + ")";
+                return false;
+            }
+            if (!need_bytes((elems / 256) * block_bytes)) return false;
+            f32_out.resize(static_cast<size_t>(elems));
+            for (uint64_t base = 0; base < elems; base += 256) {
+                const uint8_t * block = bytes + (base / 256) * block_bytes;
+                float * out = f32_out.data() + base;
+                if (tensor.data_type == 10) {
+                    dequant_block_q2_k(block, out);
+                } else {
+                    dequant_block_q6_k(block, out);
+                }
+            }
+            return true;
+        }
+        default:
+            error = "unsupported GGUF tensor wire type " + std::to_string(tensor.data_type) +
+                    " (missing op: server-loader dequantizer for wire type " +
+                    std::to_string(tensor.data_type) +
+                    "; decoded wire types are F32(0) F16(1) Q4_0(2) Q4_1(3) Q5_0(6) Q5_1(7) Q8_0(8) Q8_1(9) "
+                    "Q2_K(10) Q6_K(14) I32(26) BF16(30))";
+            return false;
+    }
+}
+
+// Fusion-order dims {ne0..ne3} from wire-order dims (innermost first on
+// the wire, so the wire list reversed is Fusion ne0..ne3).
+std::array<int64_t, 4> fusion_dims_from_wire(const ModelWireTensor & tensor) {
+    std::array<int64_t, 4> ne{1, 1, 1, 1};
+    const size_t nd = tensor.dimensions.size();
+    for (size_t i = 0; i < nd && i < 4; ++i) {
+        ne[i] = static_cast<int64_t>(tensor.dimensions[nd - 1 - i]);
+    }
+    return ne;
+}
+
+// ModelWireFile -> MetadataCapture (vocab view). Integer array kinds
+// the vocab actually reads (token_type, suppress_tokens) are kept as
+// i32 arrays; kinds with no capture field are skipped here and remain
+// visible only through the raw wire metadata stringification.
+bool build_metadata_capture(const ModelWireFile & wire, quant::MetadataCapture & capture, std::string & error) {
+    using T = ModelWireValueType;
+    for (const auto & [key, value] : wire.metadata) {
+        switch (value.type) {
+            case T::UInt8: case T::UInt16: case T::UInt32:
+                capture.set_u32(key, static_cast<uint32_t>(value.unsigned_value));
+                break;
+            case T::Int8: case T::Int16: case T::Int32: case T::Int64:
+                capture.set_i64(key, value.signed_value);
+                break;
+            case T::UInt64:
+                capture.set(key, quant::MetadataEntry::make_u64(value.unsigned_value));
+                break;
+            case T::Float32:
+                capture.set_f32(key, static_cast<float>(value.float_value));
+                break;
+            case T::Float64:
+                capture.set(key, quant::MetadataEntry::make_f64(value.float_value));
+                break;
+            case T::Bool:
+                capture.set_bool(key, value.bool_value);
+                break;
+            case T::String:
+                capture.set_string(key, value.string_value);
+                break;
+            case T::Array: {
+                const T elem = value.element_type;
+                if (elem == T::String) {
+                    std::vector<std::string> arr;
+                    arr.reserve(value.array_value.size());
+                    for (const auto & e : value.array_value) {
+                        auto s = e.as_string();
+                        if (!s) {
+                            error = "metadata array '" + key + "' has a non-string element";
+                            return false;
+                        }
+                        arr.push_back(std::move(*s));
+                    }
+                    capture.set_string_array(key, std::move(arr));
+                } else if (elem == T::Float32) {
+                    std::vector<float> arr;
+                    arr.reserve(value.array_value.size());
+                    for (const auto & e : value.array_value) {
+                        arr.push_back(static_cast<float>(e.float_value));
+                    }
+                    capture.set(key, quant::MetadataEntry::make_f32_array(std::move(arr)));
+                } else if (elem == T::Float64) {
+                    std::vector<double> arr;
+                    arr.reserve(value.array_value.size());
+                    for (const auto & e : value.array_value) {
+                        arr.push_back(e.float_value);
+                    }
+                    capture.set(key, quant::MetadataEntry::make_f64_array(std::move(arr)));
+                } else if (elem == T::Int32 || elem == T::Int16 || elem == T::Int8) {
+                    std::vector<int32_t> arr;
+                    arr.reserve(value.array_value.size());
+                    for (const auto & e : value.array_value) {
+                        arr.push_back(static_cast<int32_t>(e.signed_value));
+                    }
+                    capture.set(key, quant::MetadataEntry::make_i32_array(std::move(arr)));
+                } else if (elem == T::UInt32 || elem == T::UInt16 || elem == T::UInt64) {
+                    std::vector<int32_t> arr;
+                    arr.reserve(value.array_value.size());
+                    for (const auto & e : value.array_value) {
+                        if (e.unsigned_value > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+                            error = "metadata array '" + key + "' has an element exceeding int32 range";
+                            return false;
+                        }
+                        arr.push_back(static_cast<int32_t>(e.unsigned_value));
+                    }
+                    capture.set(key, quant::MetadataEntry::make_i32_array(std::move(arr)));
+                } else if (elem == T::UInt8) {
+                    std::vector<uint8_t> arr;
+                    arr.reserve(value.array_value.size());
+                    for (const auto & e : value.array_value) {
+                        arr.push_back(static_cast<uint8_t>(e.unsigned_value));
+                    }
+                    capture.set(key, quant::MetadataEntry::make_u8_array(std::move(arr)));
+                }
+                // Other element kinds (bool arrays) have no capture
+                // field and are not read by the vocab loader.
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+// ModelWireFile -> FusionFileManifest KV view (arch-loader view).
+// Array kinds the manifest cannot represent and no arch loader reads
+// are skipped here; the capture above retains vocab-relevant arrays.
+bool build_manifest_kv(const ModelWireFile & wire, quant::FusionFileManifest & manifest, std::string & error) {
+    using T = ModelWireValueType;
+    using KV = quant::FusionKvValue;
+    for (const auto & [key, value] : wire.metadata) {
+        switch (value.type) {
+            case T::UInt8: case T::UInt16: case T::UInt32:
+                manifest.kv[key] = KV::make_u32(static_cast<uint32_t>(value.unsigned_value));
+                break;
+            case T::Int8: case T::Int16: case T::Int32:
+                manifest.kv[key] = KV::make_i32(static_cast<int32_t>(value.signed_value));
+                break;
+            case T::UInt64:
+                manifest.kv[key] = KV::make_u64(value.unsigned_value);
+                break;
+            case T::Int64:
+                manifest.kv[key] = KV::make_i64(value.signed_value);
+                break;
+            case T::Float32:
+                manifest.kv[key] = KV::make_f32(static_cast<float>(value.float_value));
+                break;
+            case T::Float64:
+                manifest.kv[key] = KV::make_f64(value.float_value);
+                break;
+            case T::Bool:
+                manifest.kv[key] = KV::make_bool(value.bool_value);
+                break;
+            case T::String:
+                manifest.kv[key] = KV::make_str(value.string_value);
+                break;
+            case T::Array: {
+                const T elem = value.element_type;
+                if (elem == T::String) {
+                    KV v;
+                    v.kind = KV::Kind::kArrStr;
+                    for (const auto & e : value.array_value) {
+                        auto s = e.as_string();
+                        if (!s) {
+                            error = "metadata array '" + key + "' has a non-string element";
+                            return false;
+                        }
+                        v.arr_str.push_back(std::move(*s));
+                    }
+                    manifest.kv[key] = std::move(v);
+                } else if (elem == T::UInt32) {
+                    KV v;
+                    v.kind = KV::Kind::kArrU32;
+                    for (const auto & e : value.array_value) {
+                        v.arr_u32.push_back(static_cast<uint32_t>(e.unsigned_value));
+                    }
+                    manifest.kv[key] = std::move(v);
+                } else if (elem == T::Int32) {
+                    KV v;
+                    v.kind = KV::Kind::kArrU32;
+                    for (const auto & e : value.array_value) {
+                        if (e.signed_value < 0 || e.signed_value > std::numeric_limits<uint32_t>::max()) {
+                            error = "metadata int32 array '" + key +
+                                    "' has a negative/out-of-range element the arch manifest cannot represent";
+                            return false;
+                        }
+                        v.arr_u32.push_back(static_cast<uint32_t>(e.signed_value));
+                    }
+                    manifest.kv[key] = std::move(v);
+                } else if (elem == T::Float32) {
+                    KV v;
+                    v.kind = KV::Kind::kArrF32;
+                    for (const auto & e : value.array_value) {
+                        v.arr_f32.push_back(static_cast<float>(e.float_value));
+                    }
+                    manifest.kv[key] = std::move(v);
+                }
+                // Other element kinds: not representable in the
+                // manifest and not read by arch loaders; skipped.
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+std::string meta_value_string(const ModelWireValue & value) {
+    using T = ModelWireValueType;
+    char buf[64] = {};
+    switch (value.type) {
+        case T::UInt8: case T::UInt16: case T::UInt32: case T::UInt64:
+            return std::to_string(value.unsigned_value);
+        case T::Int8: case T::Int16: case T::Int32: case T::Int64:
+            return std::to_string(value.signed_value);
+        case T::Float32: case T::Float64:
+            std::snprintf(buf, sizeof(buf), "%g", value.float_value);
+            return buf;
+        case T::Bool:
+            return value.bool_value ? "true" : "false";
+        case T::String:
+            return value.string_value;
+        case T::Array:
+            return "";
+    }
+    return "";
+}
+
+fusion_model * load_gguf_container(const char * path, std::string * error) {
+    auto fail = [&](const std::string & msg) -> fusion_model * {
+        if (error != nullptr) {
+            *error = msg;
+        }
+        std::fprintf(stderr, "fusion_model_load_gguf: %s\n", msg.c_str());
+        return nullptr;
+    };
+    if (path == nullptr || path[0] == '\0') {
+        return fail("empty model path (no GGUF container to load)");
+    }
+    {
+        std::ifstream probe(path, std::ios::binary);
+        if (!probe) {
+            return fail(std::string("cannot open model file '") + path + "'");
+        }
+        probe.seekg(0, std::ios::end);
+        if (probe.tellg() <= 0) {
+            return fail(std::string("model file '") + path + "' is empty");
+        }
+    }
+    ModelWireFile wire;
+    quant::adapters::ModelWireIoResult io;
+    quant::adapters::read_model_wire_file(path, wire, io);
+    if (!io.ok) {
+        return fail(std::string("unsupported GGUF container in '") + path + "': " + io.error);
+    }
+    uint64_t file_size = 0;
+    {
+        std::ifstream in(path, std::ios::binary | std::ios::ate);
+        if (in) {
+            file_size = static_cast<uint64_t>(in.tellg());
+        }
+    }
+
+    quant::MetadataCapture capture;
+    quant::FusionFileManifest manifest;
+    std::string conv_error;
+    if (!build_metadata_capture(wire, capture, conv_error)) {
+        return fail(std::string("GGUF metadata in '") + path + "': " + conv_error);
+    }
+    if (!build_manifest_kv(wire, manifest, conv_error)) {
+        return fail(std::string("GGUF metadata in '") + path + "': " + conv_error);
+    }
+
+    // Decode every tensor payload once (OPT-SRVLOAD-1). The manifest
+    // records decoded types (F32/I32) so arch weight nodes match the
+    // buffers the executor will be handed.
+    std::unordered_map<std::string, std::vector<float>> weights_f32;
+    std::unordered_map<std::string, std::vector<int32_t>> weights_i32;
+    {
+        std::set<std::string> seen;
+        for (const auto & tensor : wire.tensors) {
+            if (tensor.name.empty()) {
+                return fail(std::string("GGUF tensor table in '") + path + "': tensor with empty name");
+            }
+            if (!seen.insert(tensor.name).second) {
+                return fail(std::string("GGUF tensor table in '") + path + "': duplicate tensor '" + tensor.name + "'");
+            }
+            std::vector<float> f32_data;
+            std::vector<int32_t> i32_data;
+            bool is_i32 = false;
+            std::string decode_error;
+            if (!decode_wire_tensor(tensor, f32_data, i32_data, is_i32, decode_error)) {
+                return fail(std::string("GGUF tensor '") + tensor.name + "' in '" + path + "': " + decode_error);
+            }
+            for (float v : f32_data) {
+                if (!std::isfinite(v)) {
+                    return fail(std::string("GGUF tensor '") + tensor.name + "' in '" + path +
+                                "': decoded F32 payload contains a non-finite value");
+                }
+            }
+            manifest.tensors[tensor.name] = fusion_dims_from_wire(tensor);
+            manifest.tensor_types[tensor.name] =
+                is_i32 ? quant::ArchElemType::I32 : quant::ArchElemType::F32;
+            if (is_i32) {
+                weights_i32.emplace(tensor.name, std::move(i32_data));
+            } else {
+                weights_f32.emplace(tensor.name, std::move(f32_data));
+            }
+        }
+    }
+
+    // Resolve the arch through the catalog/registry; unsupported
+    // archs fail loudly with the registry status/wave/test-tag.
+    const ModelWireValue * arch_value = wire.find_metadata("general.architecture");
+    auto arch_string = arch_value != nullptr ? arch_value->as_string() : std::optional<std::string>{};
+    if (!arch_string) {
+        return fail(std::string("GGUF metadata in '") + path +
+                    "': missing general.architecture string (cannot resolve arch through the catalog)");
+    }
+    const std::string arch_wire = *arch_string;
+    auto arch = quant::arch_from_wire_name(arch_wire);
+    if (!arch) {
+        return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path +
+                    "': unknown architecture wire name (not in the arch catalog)");
+    }
+    try {
+        quant::ArchFactoryResult factory = quant::make_arch_model(*arch, manifest);
+        if (!factory.model) {
+            return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path + "': " + factory.error);
+        }
+        const quant::FusionArchHyperparams & hp = factory.model->hparams();
+        const uint32_t n_ctx_train = hp.n_ctx_train;
+        const uint32_t n_embd = hp.n_embd;
+        const uint32_t hp_n_vocab = hp.n_vocab;
+        const float norm_eps = hp.f_norm_rms_eps;
+        if (n_ctx_train == 0) {
+            return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path +
+                        "': missing metadata '" + arch_wire +
+                        ".context_length' (n_ctx_train is zero; missing op: context_length metadata)");
+        }
+        if (hp_n_vocab == 0) {
+            return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path +
+                        "': no vocab size (neither '" + arch_wire +
+                        ".vocab_size' nor a tokenizer.ggml.tokens list)");
+        }
+
+        // Vocab from GGUF tokenizer metadata; unsupported tokenizer
+        // models/pre-tokenizer families throw by name in from_metadata.
+        const std::string tokenizer_model = capture.get_string(quant::gguf_keys::kTokenizerModel);
+        if (tokenizer_model.empty() || tokenizer_model == "none" || tokenizer_model == "no_vocab") {
+            return fail(std::string("GGUF tokenizer model '") +
+                        (tokenizer_model.empty() ? std::string("(missing)") : tokenizer_model) + "' in '" + path +
+                        "': unsupported tokenizer type for server generation "
+                        "(tokenizer.ggml.model names no usable text vocabulary)");
+        }
+        quant::Vocab vocab;
+        try {
+            vocab = quant::Vocab::from_metadata(capture);
+        } catch (const std::exception & e) {
+            return fail(std::string("GGUF tokenizer in '") + path + "': " + e.what());
+        }
+        if (vocab.type() == quant::VocabType::None) {
+            return fail(std::string("GGUF tokenizer model '") + tokenizer_model + "' in '" + path +
+                        "': unsupported tokenizer type for server generation (vocab resolves to type none)");
+        }
+        if (vocab.n_tokens() != hp_n_vocab) {
+            return fail(std::string("GGUF vocab size mismatch for arch '") + arch_wire + "' in '" + path +
+                        "': tokenizer.ggml.tokens has " + std::to_string(vocab.n_tokens()) +
+                        " tokens but arch vocab_size is " + std::to_string(hp_n_vocab));
+        }
+
+        auto * model = new fusion_model();
+        model->kind = fusion_model_container_kind::kGguf;
+        model->path = path;
+        model->file_size = file_size;
+        model->n_ctx_train = n_ctx_train;
+        model->n_embd = static_cast<int32_t>(n_embd);
+        model->norm_eps = norm_eps;
+        model->arch_wire = arch_wire;
+        model->arch_model = std::move(factory.model);
+        model->weights_f32 = std::move(weights_f32);
+        model->weights_i32 = std::move(weights_i32);
+        model->vocab_obj = new fusion_model_vocab();
+        model->vocab_obj->vocab = std::move(vocab);
+        if (model->arch_model->tok_embd().present) {
+            model->tok_embd_name = model->arch_model->tok_embd().name;
+        }
+        for (const auto & [key, value] : wire.metadata) {
+            std::string text = meta_value_string(value);
+            model->meta_entries.emplace_back(key, text);
+            model->meta_by_key.emplace(key, text);
+            if (key == "tokenizer.chat_template") {
+                auto s = value.as_string();
+                if (s) {
+                    model->chat_templates.emplace("", std::move(*s));
+                }
+            } else if (key.rfind("tokenizer.chat_template.", 0) == 0) {
+                auto s = value.as_string();
+                if (s) {
+                    model->chat_templates.emplace(key.substr(std::string("tokenizer.chat_template.").size()),
+                                                  std::move(*s));
+                }
+            }
+        }
+        return model;
+    } catch (const std::exception & e) {
+        return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path + "': " + e.what());
+    }
+}
+
+// Header-only GGUF peek for router/props listings: scans the KV
+// section (discarding values) for general.architecture and the
+// matching "<arch>.context_length"; tensor payloads are not read.
+bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    in.seekg(0, std::ios::end);
+    const std::streamoff file_size = in.tellg();
+    in.seekg(0, std::ios::beg);
+    if (file_size < 24) {
+        return false;
+    }
+    auto read_exact_bytes = [&](void * dst, size_t n) {
+        return static_cast<bool>(in.read(static_cast<char *>(dst), static_cast<std::streamsize>(n)));
+    };
+    auto read_u32le = [&](uint32_t & out) {
+        unsigned char b[4] = {};
+        if (!read_exact_bytes(b, 4)) return false;
+        out = load_u32_le(b);
+        return true;
+    };
+    auto read_u64le = [&](uint64_t & out) {
+        unsigned char b[8] = {};
+        if (!read_exact_bytes(b, 8)) return false;
+        out = 0;
+        for (int i = 0; i < 8; ++i) {
+            out |= static_cast<uint64_t>(b[i]) << (8 * i);
+        }
+        return true;
+    };
+    auto discard_bytes = [&](uint64_t n) {
+        char scratch[8192];
+        while (n > 0) {
+            const size_t chunk = static_cast<size_t>(std::min<uint64_t>(n, sizeof(scratch)));
+            if (!read_exact_bytes(scratch, chunk)) return false;
+            n -= chunk;
+        }
+        return true;
+    };
+    auto read_string_raw = [&](std::string & out, uint64_t max_len, bool keep) {
+        uint64_t len = 0;
+        if (!read_u64le(len)) return false;
+        if (len > max_len) {
+            return discard_bytes(len) && false; // overlong header string: peek fails closed below via keep path
+        }
+        out.clear();
+        if (keep) {
+            out.resize(static_cast<size_t>(len));
+            if (len > 0 && !read_exact_bytes(out.data(), static_cast<size_t>(len))) return false;
+        } else {
+            if (!discard_bytes(len)) return false;
+        }
+        return true;
+    };
+
+    char magic[4] = {};
+    if (!read_exact_bytes(magic, 4) || std::memcmp(magic, "GGUF", 4) != 0) {
+        return false;
+    }
+    uint32_t version = 0;
+    uint64_t n_tensors = 0;
+    uint64_t n_kv = 0;
+    if (!read_u32le(version) || !read_u64le(n_tensors) || !read_u64le(n_kv)) {
+        return false;
+    }
+    if (version != 2 && version != 3) {
+        return false;
+    }
+    if (n_kv > static_cast<uint64_t>(file_size) / 8 + 1) {
+        return false;
+    }
+    std::string arch_wire;
+    std::unordered_map<std::string, uint64_t> context_by_key;
+    for (uint64_t i = 0; i < n_kv; ++i) {
+        std::string key;
+        uint64_t key_len = 0;
+        if (!read_u64le(key_len) || key_len > 4096) {
+            return false;
+        }
+        key.resize(static_cast<size_t>(key_len));
+        if (key_len > 0 && !read_exact_bytes(key.data(), static_cast<size_t>(key_len))) {
+            return false;
+        }
+        uint32_t type = 0;
+        if (!read_u32le(type)) {
+            return false;
+        }
+        const bool want_arch = key == "general.architecture";
+        const bool want_ctx = key.size() >= 16 && key.compare(key.size() - 16, 16, ".context_length") == 0;
+        switch (type) {
+            case 0: case 1: case 7: // u8/i8/bool
+                if (want_ctx) {
+                    unsigned char b = 0;
+                    if (!read_exact_bytes(&b, 1)) return false;
+                    context_by_key[key] = b;
+                } else if (!discard_bytes(1)) {
+                    return false;
+                }
+                break;
+            case 2: case 3: // u16/i16
+                if (want_ctx) {
+                    unsigned char b[2] = {};
+                    if (!read_exact_bytes(b, 2)) return false;
+                    context_by_key[key] = static_cast<uint64_t>(b[0]) | (static_cast<uint64_t>(b[1]) << 8);
+                } else if (!discard_bytes(2)) {
+                    return false;
+                }
+                break;
+            case 4: case 5: case 6: { // u32/i32/f32
+                uint32_t v = 0;
+                if (!read_u32le(v)) return false;
+                if (want_ctx) {
+                    context_by_key[key] = v;
+                }
+                break;
+            }
+            case 8: // string
+                if (want_arch) {
+                    if (!read_string_raw(arch_wire, 256, true)) {
+                        // Overlong arch string: keep scanning is pointless.
+                        return false;
+                    }
+                } else if (!read_string_raw(key, 1ull << 40, false)) {
+                    return false;
+                }
+                break;
+            case 9: { // array
+                uint32_t elem = 0;
+                uint64_t count = 0;
+                if (!read_u32le(elem) || !read_u64le(count)) {
+                    return false;
+                }
+                if (count > static_cast<uint64_t>(file_size) / 8 + 1) {
+                    return false;
+                }
+                if (elem == 8) {
+                    for (uint64_t j = 0; j < count; ++j) {
+                        if (!read_string_raw(key, 1ull << 40, false)) {
+                            return false;
+                        }
+                    }
+                } else {
+                    uint64_t elem_size = 0;
+                    switch (elem) {
+                        case 0: case 1: case 7: elem_size = 1; break;
+                        case 2: case 3: elem_size = 2; break;
+                        case 4: case 5: case 6: elem_size = 4; break;
+                        case 10: case 11: case 12: elem_size = 8; break;
+                        default: return false;
+                    }
+                    if (count != 0 && elem_size > std::numeric_limits<uint64_t>::max() / count) {
+                        return false;
+                    }
+                    if (!discard_bytes(count * elem_size)) {
+                        return false;
+                    }
+                }
+                break;
+            }
+            case 10: case 11: case 12: { // u64/i64/f64
+                uint64_t v = 0;
+                if (!read_u64le(v)) return false;
+                if (want_ctx) {
+                    context_by_key[key] = v;
+                }
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    if (n_ctx_train_out != nullptr) {
+        uint64_t ctx = 0;
+        auto it = context_by_key.find(arch_wire + ".context_length");
+        if (it != context_by_key.end()) {
+            ctx = it->second;
+        } else if (!context_by_key.empty()) {
+            ctx = context_by_key.begin()->second;
+        }
+        *n_ctx_train_out = static_cast<uint32_t>(ctx);
+    }
+    return true;
+}
+
+} // namespace
+
 bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out) {
+    // Header-only peek for both containers (legacy name kept): FTINY001
+    // reads its fixed header; GGUF scans only the KV section.
     if (path == nullptr) {
         return false;
+    }
+    {
+        std::ifstream probe(path, std::ios::binary);
+        if (!probe) {
+            return false;
+        }
+        char magic[8] = {};
+        if (!read_exact(probe, magic, sizeof(magic))) {
+            return false;
+        }
+        if (std::memcmp(magic, "GGUF", 4) == 0) {
+            return gguf_peek_info(path, n_ctx_train_out);
+        }
+        if (std::memcmp(magic, "FTINY001", 8) != 0) {
+            return false;
+        }
     }
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -331,6 +1262,41 @@ bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out) 
         *n_ctx_train_out = header[2];
     }
     return true;
+}
+
+fusion_model * fusion_model_load_tiny(const char * path, std::string * error) {
+    // Legacy entry name, now a container dispatcher: routes by magic
+    // to the FTINY001 tiny loader or the general GGUF text loader.
+    auto fail = [&](const std::string & msg) -> fusion_model * {
+        if (error != nullptr) {
+            *error = msg;
+        }
+        std::fprintf(stderr, "fusion_model_load_tiny: %s\n", msg.c_str());
+        return nullptr;
+    };
+    if (path == nullptr || path[0] == '\0') {
+        return fail("empty model path (no FTINY001/GGUF container to load)");
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return fail(std::string("cannot open model file '") + path + "'");
+    }
+    char magic[8] = {};
+    const bool read_ok = static_cast<bool>(in.read(magic, sizeof(magic)));
+    const std::streamsize got = in.gcount();
+    if (got >= 8 && std::memcmp(magic, "FTINY001", 8) == 0) {
+        return load_tiny_container(path, error);
+    }
+    if (got >= 4 && std::memcmp(magic, "GGUF", 4) == 0) {
+        return load_gguf_container(path, error);
+    }
+    (void) read_ok;
+    return fail(std::string("unsupported model container in '") + path +
+                "': bad magic (expected FTINY001 tiny test container or GGUF)");
+}
+
+fusion_model * fusion_model_load_gguf(const char * path, std::string * error) {
+    return load_gguf_container(path, error);
 }
 
 fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_t n_ctx_total,
@@ -350,16 +1316,107 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
     ctx->memory_obj->ctx = ctx;
 
 #ifdef FUSION_SERVER_HAS_EXECUTOR
-    // OPT-SRVGEN-1: record the tiny graph once per context. The executor
-    // and graph are reused for every decode; only the "x" named input
-    // (the current token embedding row) changes between runs.
-    ctx->stub_model = std::make_unique<TinyArchStub>();
-    ctx->graph = std::make_unique<quant::FusionArchGraphContext>(*ctx->stub_model);
-    auto x = ctx->graph->input_tensor("x", model->n_embd);
-    auto w = ctx->graph->input_tensor("w", model->n_embd, model->n_vocab());
-    auto y = ctx->graph->mul_mat(w, x);
-    auto z = ctx->graph->rms_norm(y, model->norm_eps);
-    ctx->graph->t_logits = ctx->graph->scale(ctx->graph->silu(z), model->logits_scale);
+    if (model->kind == fusion_model_container_kind::kGguf) {
+        // OPT-SRVLOAD-2: record the arch graph once per context with a
+        // single-position ubatch, resolve every named weight input
+        // against the decoded buffers, and fail loudly at startup for
+        // graph inputs the server cannot supply.
+        try {
+            quant::FusionUbatch ubatch;
+            ubatch.n_tokens = 1;
+            ubatch.n_seq_tokens = 1;
+            ubatch.n_seqs = 1;
+            ctx->graph = model->arch_model->build_arch_graph(ubatch, quant::FusionArchCparams{});
+        } catch (const std::exception & e) {
+            std::fprintf(stderr,
+                         "fusion_model_create_context: GGUF arch '%s' graph build failed (arch '%s'): %s\n",
+                         model->path.c_str(), model->arch_wire.c_str(), e.what());
+            delete ctx;
+            return nullptr;
+        }
+        if (ctx->graph == nullptr || !ctx->graph->t_logits.present || ctx->graph->t_logits.id < 0) {
+            std::fprintf(stderr,
+                         "fusion_model_create_context: GGUF arch '%s' graph for '%s' produced no logits "
+                         "(missing op: text-generation logits for arch '%s')\n",
+                         model->arch_wire.c_str(), model->path.c_str(), model->arch_wire.c_str());
+            delete ctx;
+            return nullptr;
+        }
+        for (const auto & node : ctx->graph->nodes()) {
+            if (node.op != quant::FusionOp::kInput && node.op != quant::FusionOp::kWeight) {
+                continue;
+            }
+            const std::string & name = node.output.name;
+            const int64_t n_elements = node.output.n_elements();
+            if (name == "inp_tokens" || name == "inp_pos") {
+                if (n_elements != 1) {
+                    std::fprintf(stderr,
+                                 "fusion_model_create_context: GGUF single-position graph input '%s' has "
+                                 "%lld elements, expected 1 (missing op: multi-token graph ubatch)\n",
+                                 name.c_str(), static_cast<long long>(n_elements));
+                    delete ctx;
+                    return nullptr;
+                }
+                const bool is_i32 = node.output.type == quant::ArchElemType::I32;
+                if (name == "inp_tokens") {
+                    ctx->gguf_inp_token_is_i32 = is_i32;
+                } else {
+                    ctx->gguf_inp_pos_is_i32 = is_i32;
+                }
+                continue;
+            }
+            auto f32_it = model->weights_f32.find(name);
+            auto i32_it = model->weights_i32.find(name);
+            if (f32_it != model->weights_f32.end()) {
+                if (node.output.type != quant::ArchElemType::F32 ||
+                    static_cast<int64_t>(f32_it->second.size()) != n_elements) {
+                    std::fprintf(stderr,
+                                 "fusion_model_create_context: GGUF graph weight '%s' type/size mismatch "
+                                 "against decoded F32 buffer (type=%d elements=%lld)\n",
+                                 name.c_str(), static_cast<int>(node.output.type),
+                                 static_cast<long long>(f32_it->second.size()));
+                    delete ctx;
+                    return nullptr;
+                }
+                ctx->gguf_weight_inputs[name] =
+                    quant::FusionExecutorInput{f32_it->second.data(), static_cast<int64_t>(f32_it->second.size())};
+            } else if (i32_it != model->weights_i32.end()) {
+                if (node.output.type != quant::ArchElemType::I32 ||
+                    static_cast<int64_t>(i32_it->second.size()) != n_elements) {
+                    std::fprintf(stderr,
+                                 "fusion_model_create_context: GGUF graph weight '%s' type/size mismatch "
+                                 "against decoded I32 buffer (type=%d elements=%lld)\n",
+                                 name.c_str(), static_cast<int>(node.output.type),
+                                 static_cast<long long>(i32_it->second.size()));
+                    delete ctx;
+                    return nullptr;
+                }
+                quant::FusionExecutorInput input;
+                input.n_elements = static_cast<int64_t>(i32_it->second.size());
+                input.idata = i32_it->second.data();
+                ctx->gguf_weight_inputs[name] = input;
+            } else {
+                std::fprintf(stderr,
+                             "fusion_model_create_context: GGUF arch '%s' graph requires named input '%s' "
+                             "which the server loader cannot supply (missing op: named graph input '%s'; "
+                             "only weights, inp_tokens and inp_pos are wired for single-position decode)\n",
+                             model->arch_wire.c_str(), name.c_str(), name.c_str());
+                delete ctx;
+                return nullptr;
+            }
+        }
+    } else {
+        // OPT-SRVGEN-1: record the tiny graph once per context. The executor
+        // and graph are reused for every decode; only the "x" named input
+        // (the current token embedding row) changes between runs.
+        ctx->stub_model = std::make_unique<TinyArchStub>();
+        ctx->graph = std::make_unique<quant::FusionArchGraphContext>(*ctx->stub_model);
+        auto x = ctx->graph->input_tensor("x", model->n_embd);
+        auto w = ctx->graph->input_tensor("w", model->n_embd, model->n_vocab());
+        auto y = ctx->graph->mul_mat(w, x);
+        auto z = ctx->graph->rms_norm(y, model->norm_eps);
+        ctx->graph->t_logits = ctx->graph->scale(ctx->graph->silu(z), model->logits_scale);
+    }
 #else
     static bool warned_no_executor = false;
     if (!warned_no_executor) {
@@ -407,18 +1464,43 @@ fusion_model_token fusion_model_context_sampled_at(const fusion_model_context * 
 
 namespace {
 
-int32_t tiny_decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * batch) {
-    // OPT-SRVGEN-2: only positions flagged for output run the executor.
+int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * batch) {
+    // OPT-SRVGEN-2/OPT-SRVLOAD-3: only positions flagged for output run
+    // the executor. The GGUF graph is recorded single-position
+    // (n_tokens=1), so each output position is one executor run with
+    // inp_tokens=[token] and inp_pos=[absolute pos]; non-output prompt
+    // positions cost no run (the recorded model has no KV-cache input
+    // for them to advance). Multi-sequence GGUF batches fail loudly.
     ctx->logits_by_pos.clear();
     ctx->output_positions.clear();
     ctx->last_batch_tokens.clear();
     ctx->sampled_by_pos.clear();
     if (ctx->model == nullptr || ctx->seam == nullptr) {
-        std::fprintf(stderr, "fusion_model_process: DECODE on a context without a loaded tiny model\n");
+        std::fprintf(stderr, "fusion_model_process: DECODE on a context without a loaded model\n");
         return -1;
     }
     fusion_model * model = ctx->model;
+    const bool is_gguf = model->kind == fusion_model_container_kind::kGguf;
+    const char * graph_label = is_gguf ? "GGUF single-position executor graph" : "tiny executor graph";
     const int32_t n_vocab = model->n_vocab();
+    if (is_gguf) {
+        std::set<fusion_model_seq_id> seq_ids;
+        for (int32_t i = 0; i < batch->n_tokens; ++i) {
+            fusion_model_seq_id seq_id = 0;
+            if (batch->seq_id != nullptr && batch->seq_id[i] != nullptr && batch->n_seq_id != nullptr &&
+                batch->n_seq_id[i] > 0) {
+                seq_id = batch->seq_id[i][0];
+            }
+            seq_ids.insert(seq_id);
+        }
+        if (seq_ids.size() > 1) {
+            std::fprintf(stderr,
+                         "fusion_model_process: GGUF single-position decode received a multi-sequence batch "
+                         "(%zu sequences); missing op: batched-sequence graph ubatch (decode one sequence per batch)\n",
+                         seq_ids.size());
+            return -1;
+        }
+    }
     ctx->last_batch_tokens.reserve(static_cast<size_t>(std::max(0, batch->n_tokens)));
     for (int32_t i = 0; i < batch->n_tokens; ++i) {
         const fusion_model_token token = batch->token != nullptr ? batch->token[i] : FUSION_MODEL_TOKEN_NULL;
@@ -444,13 +1526,18 @@ int32_t tiny_decode_batch(fusion_model_context * ctx, const fusion_model_batch_e
         if (token == FUSION_MODEL_TOKEN_NULL) {
             std::fprintf(stderr,
                          "fusion_model_process: embedding-input batch position %d requests logits; "
-                         "missing op: embd input to the tiny executor graph (token batches only)\n",
-                         i);
+                         "missing op: embd input to the %s (token batches only)\n",
+                         i, graph_label);
             return -1;
         }
         if (token < 0 || token >= n_vocab) {
             std::fprintf(stderr, "fusion_model_process: token id %d out of vocab range [0,%d) at position %d\n",
                          token, n_vocab, i);
+            return -1;
+        }
+        if (is_gguf && pos < 0) {
+            std::fprintf(stderr, "fusion_model_process: negative position %d at batch position %d (GGUF rope)\n",
+                         pos, i);
             return -1;
         }
 #ifndef FUSION_SERVER_HAS_EXECUTOR
@@ -463,11 +1550,38 @@ int32_t tiny_decode_batch(fusion_model_context * ctx, const fusion_model_batch_e
             std::fprintf(stderr, "fusion_model_process: executor previously failed for this context (see first error)\n");
             return -1;
         }
-        const float * embd_row = model->tok_embd.data() + static_cast<size_t>(token) * static_cast<size_t>(model->n_embd);
         std::unordered_map<std::string, quant::FusionExecutorInput> inputs;
-        inputs["x"] = quant::FusionExecutorInput{embd_row, model->n_embd};
-        inputs["w"] = quant::FusionExecutorInput{model->out_w.data(),
-                                                  static_cast<int64_t>(model->out_w.size())};
+        if (is_gguf) {
+            // OPT-SRVLOAD-3: reuse the prebuilt weight map; only the
+            // two dynamic single-position inputs change per run.
+            inputs = ctx->gguf_weight_inputs;
+            ctx->gguf_inp_token_f = static_cast<float>(token);
+            ctx->gguf_inp_pos_f = static_cast<float>(pos);
+            ctx->gguf_inp_token_i = token;
+            ctx->gguf_inp_pos_i = pos;
+            quant::FusionExecutorInput token_input;
+            token_input.n_elements = 1;
+            token_input.data = &ctx->gguf_inp_token_f;
+            token_input.idata = &ctx->gguf_inp_token_i;
+            if (!ctx->gguf_inp_token_is_i32) {
+                token_input.idata = nullptr;
+            }
+            quant::FusionExecutorInput pos_input;
+            pos_input.n_elements = 1;
+            pos_input.data = &ctx->gguf_inp_pos_f;
+            pos_input.idata = &ctx->gguf_inp_pos_i;
+            if (!ctx->gguf_inp_pos_is_i32) {
+                pos_input.idata = nullptr;
+            }
+            inputs["inp_tokens"] = token_input;
+            inputs["inp_pos"] = pos_input;
+        } else {
+            const float * embd_row =
+                model->tok_embd.data() + static_cast<size_t>(token) * static_cast<size_t>(model->n_embd);
+            inputs["x"] = quant::FusionExecutorInput{embd_row, model->n_embd};
+            inputs["w"] = quant::FusionExecutorInput{model->out_w.data(),
+                                                      static_cast<int64_t>(model->out_w.size())};
+        }
         std::vector<float> logits;
         std::string error;
         const int64_t t0 = now_us();
@@ -476,7 +1590,8 @@ int32_t tiny_decode_batch(fusion_model_context * ctx, const fusion_model_batch_e
         ctx->n_eval += 1;
         if (!ok) {
             ctx->executor_failed = true;
-            std::fprintf(stderr, "fusion_model_process: tiny graph executor failed at position %d: %s\n", i, error.c_str());
+            std::fprintf(stderr, "fusion_model_process: %s executor failed at position %d: %s\n",
+                         graph_label, i, error.c_str());
             return -1;
         }
         if (static_cast<int32_t>(logits.size()) != n_vocab) {
@@ -522,7 +1637,7 @@ int32_t fusion_model_process(fusion_model_context * ctx, fusion_model_process_ty
         return -1;
     }
     if (type != FUSION_MODEL_PROCESS_TYPE_DECODE) {
-        std::fprintf(stderr, "fusion_model_process: ENCODE batches are not supported by the tiny runtime "
+        std::fprintf(stderr, "fusion_model_process: ENCODE batches are not supported by this runtime "
                              "(missing op: encode graph); only DECODE token batches run\n");
         return -1;
     }
@@ -532,14 +1647,14 @@ int32_t fusion_model_process(fusion_model_context * ctx, fusion_model_process_ty
     }
     if (batch->token == nullptr && batch->embd != nullptr) {
         std::fprintf(stderr, "fusion_model_process: embedding-input batch; missing op: embd input to the "
-                             "tiny executor graph (token batches only)\n");
+                             "executor graph (token batches only)\n");
         return -1;
     }
     if (batch->token == nullptr) {
         std::fprintf(stderr, "fusion_model_process: decode batch carries neither tokens nor embeddings\n");
         return -1;
     }
-    return tiny_decode_batch(ctx, batch);
+    return decode_batch(ctx, batch);
 }
 
 void fusion_model_synchronize(fusion_model_context *) {
@@ -569,18 +1684,46 @@ float * fusion_model_get_logits_ith(fusion_model_context * ctx, int32_t i) {
     return nullptr;
 }
 
+static float * model_tok_embd_row(fusion_model * model, fusion_model_token token) {
+    // Read-only embedding row for a token (callers must not mutate it).
+    if (model == nullptr || token < 0 || token >= model->n_vocab() || model->n_embd <= 0) {
+        return nullptr;
+    }
+    const size_t row = static_cast<size_t>(model->n_embd);
+    const size_t offset = static_cast<size_t>(token) * row;
+    if (model->kind == fusion_model_container_kind::kGguf) {
+        if (model->arch_model == nullptr || !model->arch_model->tok_embd().present) {
+            return nullptr;
+        }
+        auto it = model->weights_f32.find(model->tok_embd_name);
+        if (it == model->weights_f32.end() || offset + row > it->second.size()) {
+            return nullptr;
+        }
+        return it->second.data() + offset;
+    }
+    if (offset + row > model->tok_embd.size()) {
+        return nullptr;
+    }
+    return model->tok_embd.data() + offset;
+}
+
+static int32_t copy_meta_text(const std::string & text, char * buf, size_t buf_size) {
+    if (buf == nullptr || buf_size == 0) {
+        return 0;
+    }
+    const size_t copy = std::min(text.size(), buf_size - 1);
+    std::memcpy(buf, text.data(), copy);
+    buf[copy] = '\0';
+    return static_cast<int32_t>(copy);
+}
+
 float * fusion_model_get_embeddings_ith(fusion_model_context * ctx, int32_t i) {
     if (ctx == nullptr || ctx->model == nullptr || i < 0 ||
         static_cast<size_t>(i) >= ctx->last_batch_tokens.size()) {
         return nullptr;
     }
     const fusion_model_token token = ctx->last_batch_tokens[static_cast<size_t>(i)];
-    if (token < 0 || token >= ctx->model->n_vocab()) {
-        return nullptr;
-    }
-    // The tiny graph's embedding output for a token position is its
-    // tok_embd row (read-only; callers must not mutate it).
-    return ctx->model->tok_embd.data() + static_cast<size_t>(token) * static_cast<size_t>(ctx->model->n_embd);
+    return model_tok_embd_row(ctx->model, token);
 }
 
 float * fusion_model_get_embeddings_seq(fusion_model_context * ctx, fusion_model_seq_id seq_id) {
@@ -591,7 +1734,7 @@ float * fusion_model_get_embeddings_seq(fusion_model_context * ctx, fusion_model
     if (it == ctx->seq_last_token.end()) {
         return nullptr;
     }
-    return ctx->model->tok_embd.data() + static_cast<size_t>(it->second) * static_cast<size_t>(ctx->model->n_embd);
+    return model_tok_embd_row(ctx->model, it->second);
 }
 
 float * fusion_model_get_embeddings_pool_span(fusion_model_context *, int32_t) {
@@ -669,7 +1812,20 @@ fusion_model_memory_breakdown fusion_model_get_memory_breakdown(const fusion_mod
         return breakdown;
     }
     fusion_model_memory_breakdown_data data;
-    data.model = (ctx->model->tok_embd.size() + ctx->model->out_w.size()) * sizeof(float);
+    if (ctx->model->kind == fusion_model_container_kind::kGguf) {
+        size_t bytes = 0;
+        for (const auto & [name, values] : ctx->model->weights_f32) {
+            (void) name;
+            bytes += values.size() * sizeof(float);
+        }
+        for (const auto & [name, values] : ctx->model->weights_i32) {
+            (void) name;
+            bytes += values.size() * sizeof(int32_t);
+        }
+        data.model = bytes;
+    } else {
+        data.model = (ctx->model->tok_embd.size() + ctx->model->out_w.size()) * sizeof(float);
+    }
     data.context = static_cast<size_t>(ctx->model->n_vocab()) * sizeof(fusion_model_token_data);
     breakdown[nullptr] = data;
     return breakdown;
@@ -800,9 +1956,23 @@ int32_t fusion_model_model_n_ctx_train(const fusion_model * model) {
 }
 int32_t fusion_model_model_n_embd(const fusion_model * model) { return model ? model->n_embd : 0; }
 int32_t fusion_model_model_n_embd_inp(const fusion_model * model) { return model ? model->n_embd : 0; }
-int32_t fusion_model_model_n_embd_out(const fusion_model * model) { return model ? model->n_embd : 0; }
+int32_t fusion_model_model_n_embd_out(const fusion_model * model) {
+    if (model == nullptr) {
+        return 0;
+    }
+    if (model->kind == fusion_model_container_kind::kGguf && model->arch_model != nullptr) {
+        return static_cast<int32_t>(model->arch_model->hparams().n_embd_out());
+    }
+    return model->n_embd;
+}
 uint64_t fusion_model_model_n_params(const fusion_model * model) {
-    return model ? static_cast<uint64_t>(model->tok_embd.size() + model->out_w.size()) : 0;
+    if (model == nullptr) {
+        return 0;
+    }
+    if (model->kind == fusion_model_container_kind::kGguf) {
+        return model->n_params_gguf();
+    }
+    return static_cast<uint64_t>(model->tok_embd.size() + model->out_w.size());
 }
 uint32_t fusion_model_model_n_cls_out(const fusion_model *) { return 0; }
 int32_t fusion_model_model_n_swa(const fusion_model *) { return 0; }
@@ -824,37 +1994,55 @@ const char * fusion_model_ftype_name(fusion_model_ftype ftype) {
 
 bool fusion_model_model_is_hybrid(const fusion_model *) { return false; }
 bool fusion_model_model_is_recurrent(const fusion_model *) { return false; }
-int32_t fusion_model_model_meta_count(const fusion_model *) { return 0; }
-int32_t fusion_model_model_meta_key_by_index(const fusion_model * model, int32_t, char * buf, size_t buf_size) {
-    if (model == nullptr) {
+// GGUF metadata surface: ordered stringified entries captured at load.
+// The tiny container carries no metadata, so count stays 0 there.
+int32_t fusion_model_model_meta_count(const fusion_model * model) {
+    return model != nullptr ? static_cast<int32_t>(model->meta_entries.size()) : 0;
+}
+int32_t fusion_model_model_meta_key_by_index(const fusion_model * model, int32_t i, char * buf, size_t buf_size) {
+    if (model == nullptr || i < 0 || static_cast<size_t>(i) >= model->meta_entries.size()) {
         return -1;
     }
-    if (buf != nullptr && buf_size > 0) {
-        buf[0] = '\0';
-    }
-    return 0;
+    return copy_meta_text(model->meta_entries[static_cast<size_t>(i)].first, buf, buf_size);
 }
-int32_t fusion_model_model_meta_val_str(const fusion_model * model, const char *, char * buf, size_t buf_size) {
-    if (model == nullptr) {
+int32_t fusion_model_model_meta_val_str(const fusion_model * model, const char * key, char * buf, size_t buf_size) {
+    if (model == nullptr || key == nullptr) {
         return -1;
     }
-    if (buf != nullptr && buf_size > 0) {
-        buf[0] = '\0';
+    auto it = model->meta_by_key.find(key);
+    if (it == model->meta_by_key.end()) {
+        if (buf != nullptr && buf_size > 0) {
+            buf[0] = '\0';
+        }
+        return 0;
     }
-    return 0;
+    return copy_meta_text(it->second, buf, buf_size);
 }
-int32_t fusion_model_model_meta_val_str_by_index(const fusion_model * model, int32_t, char * buf, size_t buf_size) {
-    if (model == nullptr) {
+int32_t fusion_model_model_meta_val_str_by_index(const fusion_model * model, int32_t i, char * buf, size_t buf_size) {
+    if (model == nullptr || i < 0 || static_cast<size_t>(i) >= model->meta_entries.size()) {
         return -1;
     }
-    if (buf != nullptr && buf_size > 0) {
-        buf[0] = '\0';
-    }
-    return 0;
+    return copy_meta_text(model->meta_entries[static_cast<size_t>(i)].second, buf, buf_size);
 }
-// The tiny container carries no chat templates or decision labels; nullptr
-// is the documented "absent" answer every caller checks for.
-const char * fusion_model_model_chat_template(const fusion_model *, const char *) { return nullptr; }
+// Chat templates come from GGUF tokenizer.chat_template metadata
+// (default "" entry, or a named ".<name>" variant). The tiny
+// container carries none; nullptr is the documented "absent" answer.
+const char * fusion_model_model_chat_template(const fusion_model * model, const char * name) {
+    if (model == nullptr) {
+        return nullptr;
+    }
+    if (name != nullptr && name[0] != '\0') {
+        auto named = model->chat_templates.find(name);
+        if (named != model->chat_templates.end()) {
+            return named->second.c_str();
+        }
+        if (std::string(name) != "chatml") {
+            return nullptr;
+        }
+    }
+    auto it = model->chat_templates.find("");
+    return it != model->chat_templates.end() ? it->second.c_str() : nullptr;
+}
 const char * fusion_model_model_decision_label(const fusion_model *, uint32_t) { return nullptr; }
 
 bool fusion_model_memory_seq_rm(fusion_model_memory_t mem, fusion_model_seq_id seq_id, fusion_model_pos p0, fusion_model_pos p1) {
