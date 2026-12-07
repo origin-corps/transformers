@@ -1616,7 +1616,7 @@ GrammarCandidates grammar_reject_candidates_for_stack(
 ////////////////////
 
 std::unique_ptr<Grammar> grammar_init(
-        const struct Vocab * vocab,
+        const class Vocab * vocab,
         const GrammarElement ** rules,
         size_t n_rules,
         size_t start_rule_index) {
@@ -1737,7 +1737,7 @@ std::unique_ptr<Grammar> grammar_init(
 }
 
 std::unique_ptr<Grammar> grammar_init(
-        const struct Vocab * vocab,
+        const class Vocab * vocab,
                       const char * grammar_str,
                       const char * grammar_root,
                               bool lazy,
