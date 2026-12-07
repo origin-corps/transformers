@@ -162,6 +162,24 @@ add_library(quant_arch_models STATIC
   src/model/arch/bloom.cpp
   src/model/arch/phi2.cpp
   src/model/arch/orion.cpp
+  src/model/arch/smallthinker.cpp
+  src/model/arch/openai_moe.cpp
+  src/model/arch/command_r.cpp
+  src/model/arch/stablelm.cpp
+  src/model/arch/maincoder.cpp
+  src/model/arch/openelm.cpp
+  src/model/arch/jais2.cpp
+  src/model/arch/nemotron.cpp
+  src/model/arch/gpt2.cpp
+  src/model/arch/starcoder.cpp
+  src/model/arch/rnd1.cpp
+  src/model/arch/hunyuan_moe.cpp
+  src/model/arch/minimax_m2.cpp
+  src/model/arch/phimoe.cpp
+  src/model/arch/ernie45.cpp
+  src/model/arch/ernie45_moe.cpp
+  src/model/arch/dots1.cpp
+  src/model/arch/phi3.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC include)

@@ -148,8 +148,8 @@ struct FusionArchCparams {
 };
 
 enum class FusionNormType : int32_t { kRms = 0, kLayer, kGroup };
-enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone, kReluSqr };
-enum class FusionGatingFunc : int32_t { kSoftmax = 0, kSigmoid, kNone };
+enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone, kReluSqr, kLimitedSwiglu };
+enum class FusionGatingFunc : int32_t { kSoftmax = 0, kSigmoid, kNone, kSoftmaxWeight };
 
 // Recurrent (state-space / linear-attention) state storage handed to the
 // recurrent graph inputs. Tensors are shape-only values; slot selection
@@ -275,10 +275,19 @@ public:
     FusionTensor build_ffn(FusionTensor x, FusionTensor up, FusionTensor up_b,
                            FusionTensor gate, FusionTensor gate_b, FusionTensor down, FusionTensor down_b,
                            FusionFfnAct act, int il) const;
+    // Expert biases (gate/up/down, appended to the mul_mat_id node in that
+    // order when present, mask recorded in iparams[5]) and a precomputed
+    // router-probs tensor (computed by the caller on an earlier tensor,
+    // e.g. the layer input) are optional trailing extensions; defaults
+    // keep every existing caller on the original five-input node.
     FusionTensor build_moe_ffn(FusionTensor x, FusionTensor gate_inp, FusionTensor up_exps,
                                FusionTensor gate_exps, FusionTensor down_exps, FusionTensor exp_probs_b,
                                int64_t n_expert, int64_t n_expert_used, FusionFfnAct act,
-                               bool norm_w, float w_scale, FusionGatingFunc gating, int il) const;
+                               bool norm_w, float w_scale, FusionGatingFunc gating, int il,
+                               FusionTensor gate_exps_b = FusionTensor::absent(),
+                               FusionTensor up_exps_b = FusionTensor::absent(),
+                               FusionTensor down_exps_b = FusionTensor::absent(),
+                               FusionTensor precomp_probs = FusionTensor::absent()) const;
     struct Qkv {
         FusionTensor q;
         FusionTensor k;
@@ -287,8 +296,11 @@ public:
     Qkv build_qkv(const FusionArchLayer& layer, FusionTensor x,
                   int64_t n_embd_head, int64_t n_head, int64_t n_head_kv, int il) const;
     FusionTensor build_rope(FusionTensor x, FusionTensor pos, int il) const;
+    // Optional per-head attention sink logits ([n_head]) appended as a
+    // fourth node input when present; absent keeps the three-input node.
     FusionTensor build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k, FusionTensor v,
-                            float kq_scale, int il, bool use_cache) const;
+                            float kq_scale, int il, bool use_cache,
+                            FusionTensor attn_sinks = FusionTensor::absent()) const;
     FusionTensor build_inp_embd(FusionTensor tok_embd) const;
     FusionTensor build_inp_pos() const;
     FusionTensor build_inp_out_ids() const;
