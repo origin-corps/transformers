@@ -1,17 +1,22 @@
-# Fusion model server — generation wiring (slice/server-generation)
+# Fusion model server — generation wiring (slice/server-generation + slice/server-loader)
 
-Status: **generation works end-to-end for tiny FTINY001 test models.**
+Status: **generation works end-to-end for tiny FTINY001 test models and
+for real GGUF text containers** through the general loader.
 `/completion` and `/v1/chat/completions` return real tokens produced by
-the recorded tiny graph on `quant::FusionExecutor`, sampled by the
+the recorded graph on `quant::FusionExecutor`, sampled by the
 fusion-common sampler over the seam context. Router mode is unchanged.
-General containers are **not** loaded yet and fail loudly by name.
+Unsupported containers/archs/tokenizer types/tensor wire types fail
+loudly by name; no logits are ever fabricated.
 
 ## Wiring map (what changed)
 
 | Server surface | Real engine behind it |
 |---|---|
-| `fusion_model_load_tiny()` (`model_shim_runtime.cpp`) | FTINY001 parser + `quant::Vocab` construction (`src/tokenizer/vocab.cpp`) |
-| `fusion_model_process()` DECODE | Recorded tiny graph on `quant::FusionExecutor` (`src/model/arch_executor.cpp`): `logits = scale(silu(rms_norm(mul_mat(out_w, tok_embd[token]))))` |
+| `fusion_model_load_tiny()` (`model_shim_runtime.cpp`, legacy entry name) | Container dispatcher on magic: FTINY001 parser, or `fusion_model_load_gguf()` below |
+| `fusion_model_load_gguf()` (`model_shim_runtime.cpp`) | GGUF wire reader (`src/adapters/src/model_wire.cpp`) → `FusionFileManifest` + `MetadataCapture`; arch resolved via catalog/registry (`make_arch_model`); `quant::Vocab::from_metadata`; tensor payloads decoded to F32/I32 at load |
+| `fusion_model_create_context()` GGUF | Landed arch builder graph recorded once with single-position ubatch (`n_tokens=1`); every named weight input validated against decoded buffers at startup |
+| `fusion_model_process()` DECODE (tiny) | Recorded tiny graph on `quant::FusionExecutor` (`src/model/arch_executor.cpp`): `logits = scale(silu(rms_norm(mul_mat(out_w, tok_embd[token]))))` |
+| `fusion_model_process()` DECODE (GGUF) | Single-position loop on `FusionExecutor`: per output token, `inp_tokens=[token]`, `inp_pos=[pos]`, prebuilt weight inputs; multi-sequence batches fail loudly by name |
 | Executor → sampler feed | `fusion_context_set_logits()` (`include/context/fusion_context.h`, defined in `src/common/fusion_core_seam_bindings.cpp`) |
 | `fusion_common_sampler_*` (`model_shim_sampling.cpp`) | `fusion_sampler_*` (`src/common/fusion_sampling.cpp`) over `fusion_core_seam_sampler_ops()`; shim params converted to `fusion_params_sampling` once per slot task |
 | `fusion_common_tokenize/detokenize/token_to_piece` (`model_shim_common.cpp`) | `fusion_core_seam_vocab_ops()` (same bindings TU) over `quant::Vocab` |
@@ -21,9 +26,11 @@ General containers are **not** loaded yet and fail loudly by name.
 | `fusion_common_chat_templates_get_caps` (shim) | Full honest caps object for the plain-transcript renderer (missing keys previously threw `out_of_range` on chat requests and on load) |
 
 Linkage (`CMakeLists.txt`, server section): `quant_model_server` now
-links `fusion-common`, `quant_inference` (seam bindings TU) and, when
-`QUANT_TENSOR_CORE=ON`, `quant_arch_models` (executor). Without tensor
-core the server still builds; decode then fails loudly naming the
+links `fusion-common`, `quant_inference` (seam bindings TU),
+`quant_model_wire` (GGUF wire reader) and `quant_arch_models` (arch
+catalog/factory/builders always; executor when
+`QUANT_TENSOR_CORE=ON`). Without tensor core the server still builds
+and GGUF models still load; decode then fails loudly naming the
 missing executor. `QUANT_BUILD_FUSION_COMMON=ON` (default) is required.
 
 Duplicate definitions removed from `model_shim_common.cpp`:
@@ -53,6 +60,54 @@ attr) cover arbitrary prompt bytes, spaces tokenize through the SPM
 metaspace escape. The smoke model uses identity embeddings and a
 bigram `out_w`, so greedy generation is fully deterministic.
 
+## GGUF general loader (slice/server-loader)
+
+`fusion_model_load_tiny()` (legacy name kept for callers) dispatches on
+magic: `FTINY001` → tiny loader, `GGUF` → `fusion_model_load_gguf()`,
+anything else fails with `unsupported model container ... bad magic
+(expected FTINY001 tiny test container or GGUF)`. The GGUF path:
+
+1. Parses metadata + tensor table with the landed wire reader
+   (`read_model_wire_file`, versions 2/3). Bad magic/version/truncation
+   fails naming the rejected invariant.
+2. Builds both loader views from the wire metadata: a
+   `FusionFileManifest` for the arch loaders and a `MetadataCapture`
+   for the vocab loader (integer token arrays stay i32-shaped there).
+3. Decodes every tensor payload once to F32 (or I32): wire types
+   F32(0), F16(1), Q4_0(2), Q4_1(3), Q5_0(6), Q5_1(7), Q8_0(8),
+   Q8_1(9), Q2_K(10), Q6_K(14), BF16(30), I32(26). Any other wire type
+   fails at load naming the tensor and wire type code (missing op:
+   server-loader dequantizer). Decoded non-finite values also fail.
+   The manifest records the *decoded* types so arch weight nodes are
+   F32/I32, matching the executor's named-input contract.
+4. Resolves `general.architecture` through the arch catalog
+   (`arch_from_wire_name`, then `make_arch_model`). Unknown wire names
+   and catalogued-but-unimplemented archs fail naming the arch (with
+   registry status/wave/test-tag for the latter — the 20 implemented
+   text archs load; the rest fail loudly, never a fake model).
+5. Builds the vocab with `quant::Vocab::from_metadata`. Missing/none
+   tokenizer models fail by name before that call; unsupported
+   tokenizer models and pre-tokenizer families throw by name inside
+   it. Vocab size must match the arch `vocab_size`/token list.
+6. Exposes GGUF metadata on the `meta_*` surface (ordered stringified
+   scalar/string entries; arrays stringify to empty) and
+   `tokenizer.chat_template` (plus `.<name>` variants) through
+   `fusion_model_model_chat_template`.
+
+Decode honesty bound: the graph is recorded with
+`FusionUbatch{n_tokens=1, n_seq_tokens=1, n_seqs=1}` because the
+recorded-graph model has no KV-cache inputs. Each output position is
+one executor run (`inp_tokens`, `inp_pos` absolute position, prebuilt
+weight inputs); attention inside a run therefore sees only the
+current token's K/V. Non-output prompt positions cost no run (there
+is no KV/state for them to advance in this model). Multi-sequence
+batches fail loudly (`missing op: batched-sequence graph ubatch`),
+graph inputs the server cannot supply (e.g. recurrent state tensors)
+fail at context creation naming the input, and `state_store` nodes
+execute within a run where recorded — but cross-step recurrent state
+cannot persist because the executor copies only logits back to the
+caller (named blocker below).
+
 ## Optimization passes
 
 - **OPT-SRVGEN-1 (graph/executor reuse):** the tiny graph is recorded
@@ -68,16 +123,31 @@ bigram `out_w`, so greedy generation is fully deterministic.
   chain is constructed once per slot task and reused for every
   generated token (chain leaves, grammar state and penalty history
   persist on the real sampler, not rebuilt per sample).
+- **OPT-SRVLOAD-1 (decode once at load):** GGUF payloads are decoded
+  to flat F32/I32 buffers keyed by wire tensor name exactly once, in
+  a single pass; the raw wire bytes are then released with the
+  `ModelWireFile`. Decode hands the executor pointers into those
+  buffers — weight data is never copied or re-decoded per token.
+- **OPT-SRVLOAD-2 (graph + input map built once):** per context, the
+  arch graph is recorded once and every referenced weight input is
+  resolved (name, type, element count) into a prebuilt
+  `gguf_weight_inputs` map at startup; unsupported graph inputs fail
+  there, not mid-generation.
+- **OPT-SRVLOAD-3 (single-position runs, output-only):** each decode
+  copies only the small input map and updates two scalar slots
+  (`inp_tokens`, `inp_pos`); non-output prompt positions never touch
+  the executor, same output-only rule as OPT-SRVGEN-2.
 
 ## Evidence
 
 Build (Ninja, clang, Release, `-j1`, targeted target only):
 
 ```
-cmake --build .ztmp/build-srvgen --target fusion-model-server -j1   # PASS
+cmake --build .ztmp/build-srvload --target fusion-model-server -j1   # PASS
 ```
 
-Generation smoke (`python tests/model_server_generation_smoke.py`):
+FTINY001 generation smoke (`python tests/model_server_generation_smoke.py`)
+— unchanged, still green:
 
 ```
 [PASS] /health responds 200 in single-model mode
@@ -88,44 +158,80 @@ Generation smoke (`python tests/model_server_generation_smoke.py`):
 generation smoke: all checks passed
 ```
 
+GGUF generation smoke (`python tests/model_server_gguf_generation_smoke.py`,
+new): builds a tiny synthetic GGUF text model in-test (single dense
+layer, byte SPM vocab, zero attention-output/FFN-down weights so the
+executed graph is exact, bigram `output.weight`), then:
+
+```
+[PASS] /health responds 200 in GGUF single-model mode
+[PASS] GET / is still the UI-severed JSON error (404)
+[PASS] POST /tokenize maps 'hi' to byte tokens h,i (BOS prefix optional)
+[PASS] POST /completion returns real GGUF-generated content 'fusion!'
+[PASS] POST /v1/chat/completions returns real GGUF-generated content 'fusion!'
+[PASS] Q8_0 GGUF: greedy content is exactly 'fusion!'   (same weights Q8_0-encoded)
+[PASS] unsupported tokenizer model fails loudly by name
+[PASS] unknown arch wire name fails loudly by name
+[PASS] bad container magic fails loudly by name
+gguf generation smoke: all checks passed
+```
+
 (`/completion` evidence: `"content":"fusion!"`, `tokens_predicted:8`
-= 7 chars + EOS; chat usage `prompt_tokens:22, completion_tokens:8`.)
+= 7 chars + EOS, on both containers.)
 
 Router smoke (`python tests/model_server_smoke.py --exe <build>`) —
 9/9 PASS, unchanged behavior (`/health`, `/props`, `/models`, UI 404,
 `/sw.js`, `/tokenize` error-without-model).
 
-Negative path: starting with a non-FTINY001 `--model` file exits 1 with
+Negative paths (server exits 1, message names the rejection):
 
 ```
-fusion_model_load_tiny: unsupported model container in '<path>': bad FTINY001 magic
-  (only the FTINY001 tiny test container is wired; the general container loader is missing)
+fusion_model_load_tiny: unsupported model container in '<path>': bad magic
+  (expected FTINY001 tiny test container or GGUF)
+fusion_model_load_gguf: GGUF tokenizer in '<path>': Vocab: unsupported tokenizer model '<name>' (...)
+fusion_model_load_gguf: GGUF arch '<wire>' in '<path>': unknown architecture wire name (not in the arch catalog)
 ```
 
 ## Precise blockers (what is still NOT wired)
 
-1. **General container loader (missing op).** Only FTINY001 loads.
-   Loading a general model file fails at `fusion_model_load_tiny` with
-   the message above. The arch builders (`src/model/arch/`) record
-   graphs with attention/rope/recurrent ops that the v1 executor does
-   not implement.
-2. **Executor op subset.** `quant::FusionExecutor` supports the v1
-   subset documented in `include/quant/arch_executor.h`; attention,
-   rope, SSM and recurrent ops fail loudly by name (`executor:
-   unsupported op '<op name>' at node N`). Real arch
-   graphs hit this wall until those mappings land.
-3. **Embedding-input batches.** A decode batch carrying embeddings
+1. **Multi-token graphs / KV cache (missing op).** GGUF decode is
+   single-position only (see the honesty bound above): the recorded
+   model has no KV-cache inputs, so there is no cross-position
+   attention history. Missing ops: multi-token ubatch recording and
+   KV-cache named inputs. Multi-sequence batches already fail loudly
+   (`missing op: batched-sequence graph ubatch`).
+2. **Recurrent state persistence (missing op).** `FusionExecutor::run`
+   copies inputs in and only logits out, so SSM/recurrent/conv state
+   (including `state_store` write-backs) cannot carry across decode
+   steps. Graphs needing named state inputs fail at context creation
+   (`missing op: named graph input '<name>'`); `state_store` nodes
+   still execute within a single run where recorded. Missing op:
+   executor state write-back to caller buffers.
+3. **Tensor wire types beyond the decoded set (missing op).** Wire
+   types other than F32/F16/BF16/I32/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q8_1/
+   Q2_K/Q6_K (e.g. Q3_K(11), Q4_K(12), Q5_K(13), Q8_K(15)) fail at
+   load naming the tensor and wire type code (`missing op:
+   server-loader dequantizer for wire type <code>`). This includes
+   multimodal extra-tower tensors: TEXT models only.
+4. **Executor op gaps.** Ops outside the subset documented in
+   `include/quant/arch_executor.h` fail loudly by name (`executor:
+   unsupported op '<op name>' at node N`); recorded rope scaling,
+   flash-attention head_dim alignment and state_store rollback
+   replay (`n_rs_seq != 0`) likewise fail by name.
+5. **Embedding-input batches.** A decode batch carrying embeddings
    instead of token ids fails loudly
-   (`missing op: embd input to the tiny executor graph`); multimodal
+   (`missing op: embd input to the executor graph`); multimodal
    chunks therefore cannot generate through this runtime yet.
-4. **Speculative decoding / checkpoints.** `can_seq_rm == NO` for the
-   tiny runtime (no checkpointable state), so speculative decoding and
-   prompt checkpoints stay disabled; slot state save/load files report
+6. **ENCODE batches** fail loudly (`missing op: encode graph`).
+7. **Speculative decoding / checkpoints.** `can_seq_rm == NO` (no
+   checkpointable state), so speculative decoding and prompt
+   checkpoints stay disabled; slot state save/load files report
    unsupported by name instead of round-tripping state.
-5. **Chat templates.** Rendering remains the shim's plain
-   `role: content` transcript (`model_shim_chat.cpp`); generation
-   works, template fidelity does not claim upstream parity.
-6. **Adapters.** LoRA application is unsupported by the tiny graph and
-   warns by name when requested.
+8. **Chat templates.** GGUF `tokenizer.chat_template` is exposed via
+   `fusion_model_model_chat_template`, but rendering remains the
+   shim's plain `role: content` transcript (`model_shim_chat.cpp`);
+   template fidelity does not claim upstream parity.
+9. **Adapters.** LoRA application is unsupported by the recorded
+   graphs and warns by name when requested.
 
 UI severance is untouched: `GET /` remains the 404 JSON error.
