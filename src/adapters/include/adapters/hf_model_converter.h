@@ -1,17 +1,23 @@
 // ============================================================================
-// hf_model_converter.h — HF directory -> model wire file (llama, qwen2)
+// hf_model_converter.h — HF directory -> model wire file (multi-arch)
 // ----------------------------------------------------------------------------
 // Translation notice: rewritten in C++20 for Transformers-Fusion from the
-// pinned upstream Python conversion logic for the llama and qwen2
-// architectures (tensor-name mapping used by the shared tensor-mapping
-// table, the llama q/k row permutation, dimension reversal on write, and
-// vocab export from tokenizer.json), pinned commit
-// 4f96610ea3b7f35e27e16664dd5f3ece21cde843. Identifiers are Fusion-native;
+// pinned upstream Python conversion logic (pinned commit
+// 4f96610ea3b7f35e27e16664dd5f3ece21cde843). Identifiers are Fusion-native;
 // only wire-format strings (tensor names, metadata keys, architecture
-// names) are kept byte-identical. Scope is deliberately whole-file for
-// these two architectures only: every other architecture is a tracked
-// follow-up (see docs/llama-converters-examples-triage.md), never a
-// silently half-converted tensor.
+// names) are kept byte-identical. The shared tensor-name mapping table and
+// per-architecture metadata writers follow the pinned conversion/ classes
+// and gguf-py tables; see docs/llama-converters-examples-triage.md for the
+// per-architecture coverage register (done / partial / deferred).
+//
+// Scope: single-file or sharded (model.safetensors.index.json) safetensors
+// input with F32/F16/BF16 dtypes and a tokenizer.json vocab export.
+// SentencePiece (.model) tokenizer binaries, PyTorch .bin checkpoints and
+// LoRA adapters are tracked follow-ups: architectures whose upstream
+// converter requires them fail loudly here instead of approximating.
+// Every other architecture is a tracked follow-up, never a silently
+// half-converted tensor: unmapped tensors fail the conversion unless the
+// caller explicitly allows them.
 // ============================================================================
 #pragma once
 
@@ -23,7 +29,8 @@ namespace quant {
 namespace adapters {
 
 struct HfConversionOptions {
-    std::string architecture; // empty = detect from config.json architectures[0]
+    std::string architecture; // empty = detect from config.json architectures[0] / model_type;
+                              // otherwise a wire architecture name (e.g. "llama", "qwen3")
     bool allow_unmapped = false;
 };
 
@@ -37,11 +44,19 @@ struct HfConversionReport {
     std::string architecture;
     std::vector<std::string> errors;
     std::vector<std::string> unmapped_tensors;
+    std::vector<std::string> skipped_tensors; // filtered by the pinned class (e.g. gemma lm_head)
     std::vector<HfMappedPair> mapped;
 };
 
-// Pure name mapping for one HF tensor name under `architecture`
-// ("llama" or "qwen2"). Returns false when the name has no mapping.
+// Wire architecture names this converter can emit (GGUF general.architecture
+// values), in registry order. Detection additionally accepts the pinned HF
+// architecture class names (config.json architectures[0]).
+std::vector<std::string> hf_supported_wire_architectures();
+
+// Pure name mapping for one HF tensor name under `architecture` (a wire
+// architecture name). Returns false when the name has no mapping. This is
+// the name-only mapping: per-architecture tensor transforms (permutation,
+// fused splits, norm shifts) are applied by convert_hf_dir_to_model_wire.
 bool map_hf_tensor_name(const std::string& hf_name, const std::string& architecture,
                         std::string& wire_name);
 
@@ -51,7 +66,8 @@ bool map_hf_tensor_name(const std::string& hf_name, const std::string& architect
 bool permute_attention_rows(std::vector<float>& data, uint64_t rows, uint64_t cols, uint64_t n_head);
 
 // Convert a Hugging Face model directory (config.json + model.safetensors
-// + tokenizer.json) into a model wire file at `output_path`.
+// or sharded safetensors + tokenizer.json) into a model wire file at
+// `output_path`.
 void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::string& output_path,
                                   const HfConversionOptions& options, HfConversionReport& report);
 
