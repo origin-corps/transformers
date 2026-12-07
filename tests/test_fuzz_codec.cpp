@@ -326,8 +326,9 @@ void roundtrip(quant::Format fmt, const std::vector<float>& w,
     // exceeds ceil(claimed_bpw * n / 8) bytes — for FULL blocks and for tail
     // blocks alike. The former "+1 container-alignment byte" allowance was
     // removed by Operation Clean task S3: after the L2 codec rewire every
-    // live format fits the strict budget (measured: 0/1794 format x size
-    // combinations over budget at the S3 point), so the allowance only hid
+    // live format fits the strict budget (at rewire time 69 were live;
+    // measured: 0/1794 format x size combinations over budget; this test
+    // re-checks it for every live format today), so the allowance only hid
     // regressions. Any overrun now FAILS instead of passing.
     const size_t claimed = quant::block_claimed_bytes(fmt, (uint32_t)n);
     FUZZ_REQUIRE(idx.size() + cb.size() <= claimed,
