@@ -112,6 +112,9 @@ struct FusionArchHyperparams {
     uint32_t n_cls_out = 0;
     uint32_t n_embd_out_impl = 0;
     uint32_t expert_gating_func = 0;
+    // Mixed dense/MoE layer layout (leading dense blocks, MoE interleave).
+    uint32_t n_layer_dense_lead = 0;
+    uint32_t n_moe_layer_step = 0;
 
     float f_norm_rms_eps = 1e-5f;
     float f_norm_eps = 1e-5f;
@@ -217,6 +220,7 @@ public:
     const FusionTensor& tok_embd_norm() const { return tok_embd_norm_; }
     const FusionTensor& tok_embd_norm_b() const { return tok_embd_norm_b_; }
     const FusionTensor& output_b() const { return output_b_; }
+    const FusionTensor& pos_embd() const { return pos_embd_; }
     const FusionTensor& cls_out() const { return cls_out_; }
     const FusionTensor& dense_2_out() const { return dense_2_out_; }
     const FusionTensor& dense_2_out_b() const { return dense_2_out_b_; }
@@ -261,6 +265,7 @@ protected:
     FusionTensor tok_embd_norm_;
     FusionTensor tok_embd_norm_b_;
     FusionTensor output_b_;
+    FusionTensor pos_embd_;
     FusionTensor cls_out_;
     FusionTensor dense_2_out_;
     FusionTensor dense_2_out_b_;

@@ -25,6 +25,19 @@
     } while (0)
 
 namespace quant {
+
+FusionGatingFunc fusion_gating_from_wire(uint32_t wire_code) {
+    switch (wire_code) {
+        case 0: return FusionGatingFunc::kNone;
+        case 1: return FusionGatingFunc::kSoftmax;
+        case 2: return FusionGatingFunc::kSigmoid;
+        case 3: return FusionGatingFunc::kSoftmaxWeight;
+        default:
+            throw std::runtime_error("dense backbone: unsupported expert gating code " +
+                                     std::to_string(wire_code));
+    }
+}
+
 namespace {
 
 void build_qkv_full_norm(FusionDenseBackboneGraph& self, const FusionArchLayer& layer, FusionTensor x,
@@ -36,7 +49,7 @@ void build_qkv_full_norm(FusionDenseBackboneGraph& self, const FusionArchLayer& 
     if (layer.t("wq_b").present) {
         q = self.add(q, layer.t("wq_b"));
     }
-    q = self.build_norm(q, layer.t("attn_q_norm"), FusionTensor::absent(), qk_type, il);
+    q = self.build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), qk_type, il);
     self.cb(q, "Qcur_normed", il);
     out_q = self.reshape_3d(q, hp.n_embd_head_k(), n_head, n_tokens_v);
 
@@ -44,7 +57,7 @@ void build_qkv_full_norm(FusionDenseBackboneGraph& self, const FusionArchLayer& 
     if (layer.t("wk_b").present) {
         k = self.add(k, layer.t("wk_b"));
     }
-    k = self.build_norm(k, layer.t("attn_k_norm"), FusionTensor::absent(), qk_type, il);
+    k = self.build_norm(k, layer.t("attn_k_norm"), layer.t("attn_k_norm_b"), qk_type, il);
     self.cb(k, "Kcur_normed", il);
     out_k = self.reshape_3d(k, hp.n_embd_head_k(), n_head_kv, n_tokens_v);
 
@@ -67,7 +80,10 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
 
     ARCH_REQUIRE(n_embd_head == static_cast<int64_t>(hp.n_embd_head_k()), "dense backbone graph: head k/v mismatch");
     if (hp.rope_enabled) {
-        ARCH_REQUIRE(n_embd_head == static_cast<int64_t>(hp.n_rot()), "dense backbone graph: head/rot mismatch");
+        // Partial RoPE (rot < head) is recorded faithfully: the rope node
+        // carries n_rot and the executor rotates only that prefix.
+        ARCH_REQUIRE(hp.n_rot() > 0 && static_cast<int64_t>(hp.n_rot()) <= n_embd_head,
+                     "dense backbone graph: rot dim exceeds head dim");
     }
 
     // Norm bias tensor for a role, or absent when this arch's norms carry
@@ -91,7 +107,13 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
     if (hp.f_embedding_scale != 0.0f) {
         inpL = scale(inpL, hp.f_embedding_scale);
     }
-    FusionTensor inp_pos = hp.rope_enabled ? build_inp_pos() : FusionTensor::absent();
+    FusionTensor inp_pos = (hp.rope_enabled || opt.learned_pos_embd) ? build_inp_pos() : FusionTensor::absent();
+    if (opt.learned_pos_embd && model.pos_embd().present) {
+        FusionTensor pos = get_rows(model.pos_embd(), inp_pos);
+        cb(pos, "pos_embd", -1);
+        inpL = add(inpL, pos);
+        cb(inpL, "inpL", -1);
+    }
     FusionTensor inp_out_ids = build_inp_out_ids();
 
     for (int il = 0; il < n_layer; ++il) {
@@ -99,6 +121,14 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
         FusionTensor inpSA = inpL;
         const auto& layer = model.layer(il);
         const int64_t n_head_kv = hp.n_head_kv(static_cast<uint32_t>(il));
+
+        // Router scores on the raw layer input (before any norm/attention),
+        // carried to the MoE branch far below instead of recomputed there.
+        FusionTensor router_probs = FusionTensor::absent();
+        if (opt.router_probs_on_input) {
+            router_probs = build_lora_mm(layer.t("ffn_gate_inp"), inpL);
+            cb(router_probs, "ffn_moe_logits", il);
+        }
 
         // First attention norm (also the parallel-FFN source for archs
         // whose FFN reads it while attention reads a second norm).
@@ -129,9 +159,9 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 k = qkv.k;
                 v = qkv.v;
                 if (opt.qk_norm == FusionDenseArchOptions::QkNorm::kPerHeadBeforeRope) {
-                    q = build_norm(q, layer.t("attn_q_norm"), FusionTensor::absent(), opt.norm_type, il);
+                    q = build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), opt.norm_type, il);
                     cb(q, "Qcur_normed", il);
-                    k = build_norm(k, layer.t("attn_k_norm"), FusionTensor::absent(), opt.norm_type, il);
+                    k = build_norm(k, layer.t("attn_k_norm"), layer.t("attn_k_norm_b"), opt.norm_type, il);
                     cb(k, "Kcur_normed", il);
                 }
             }
@@ -143,6 +173,12 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 q = build_rope(q, inp_pos, il);
                 k = build_rope(k, inp_pos, il);
             }
+            if (opt.qk_norm == FusionDenseArchOptions::QkNorm::kPerHeadAfterRope) {
+                q = build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), opt.norm_type, il);
+                cb(q, "Qcur_normed", il);
+                k = build_norm(k, layer.t("attn_k_norm"), layer.t("attn_k_norm_b"), opt.norm_type, il);
+                cb(k, "Kcur_normed", il);
+            }
             cb(q, "Qcur", il);
             cb(k, "Kcur", il);
             cb(v, "Vcur", il);
@@ -150,7 +186,8 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 q = scale(q, 1.0f / std::sqrt(static_cast<float>(n_embd_head)));
             }
 
-            cur = build_attn(layer.t("wo"), layer.t("wo_b"), q, k, v, kq_scale, il, true);
+            cur = build_attn(layer.t("wo"), layer.t("wo_b"), q, k, v, kq_scale, il, true,
+                             opt.attn_sinks ? layer.t("attn_sinks") : FusionTensor::absent());
             cb(cur, "attn_out", il);
         }
         if (il == n_layer - 1 && inp_out_ids.present) {
@@ -166,6 +203,9 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
             } else if (opt.parallel_ffn &&
                        opt.parallel_ffn_input == FusionDenseArchOptions::ParallelFfnInput::kAttnNormed) {
                 attn_normed = get_rows(attn_normed, inp_out_ids);
+            }
+            if (router_probs.present) {
+                router_probs = get_rows(router_probs, inp_out_ids);
             }
             inpSA = get_rows(inpSA, inp_out_ids);
         }
@@ -215,7 +255,11 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                                                   layer.t("ffn_gate_exps"), layer.t("ffn_down_exps"),
                                                   layer.t("ffn_exp_probs_b"), hp.n_expert, hp.n_expert_used,
                                                   opt.moe_act, opt.moe_norm_w, hp.expert_weights_scale,
-                                                  opt.gating, il);
+                                                  opt.gating, il,
+                                                  opt.expert_biases ? layer.t("ffn_gate_exps_b") : FusionTensor::absent(),
+                                                  opt.expert_biases ? layer.t("ffn_up_exps_b") : FusionTensor::absent(),
+                                                  opt.expert_biases ? layer.t("ffn_down_exps_b") : FusionTensor::absent(),
+                                                  router_probs);
             cb(moe_out, "ffn_moe_out", il);
             if (opt.shared_expert == FusionDenseArchOptions::SharedExpert::kPlain && layer.has("ffn_gate_shexp")) {
                 FusionTensor shexp = build_ffn(ffn_cur, layer.t("ffn_up_shexp"), FusionTensor::absent(),
@@ -239,6 +283,20 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 cb(moe_out, "ffn_out", il);
             }
             cur = moe_out;
+        } else if (opt.seq_ffn && opt.seq_swiglu_split) {
+            // The up tensor packs gate rows first, then value rows; split
+            // the projection into halves, gate with silu, then project down.
+            FusionTensor fused = mul_mat(layer.t("ffn_up"), ffn_cur);
+            const int64_t n_ff_half = layer.t("ffn_down").ne_dim(0);
+            const int64_t n_tokens_f = fused.ne_dim(1);
+            const int64_t row_bytes = fused.nb_dim(1);
+            FusionTensor gate_half = view_2d(fused, n_ff_half, n_tokens_f, row_bytes, 0);
+            FusionTensor value_half = view_2d(fused, n_ff_half, n_tokens_f, row_bytes,
+                                              arch_row_size(fused.type, n_ff_half));
+            cur = swiglu_split(gate_half, value_half);
+            cb(cur, "ffn_swiglu", il);
+            cur = mul_mat(layer.t("ffn_down"), cur);
+            cb(cur, "ffn_out", il);
         } else if (opt.seq_ffn) {
             cur = build_ffn(ffn_cur, layer.t("ffn_up"), layer.t("ffn_up_b"), FusionTensor::absent(),
                             FusionTensor::absent(), layer.t("ffn_down"), layer.t("ffn_down_b"), opt.ffn_act, il);
@@ -275,7 +333,7 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
         cur = add(cur, model.output_b());
     }
     if (hp.f_logit_scale != 0.0f) {
-        cur = scale(cur, 1.0f / hp.f_logit_scale);
+        cur = scale(cur, opt.logit_scale_is_multiplier ? hp.f_logit_scale : 1.0f / hp.f_logit_scale);
     }
     cb(cur, "result_output", -1);
     t_logits = cur;
