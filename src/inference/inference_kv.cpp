@@ -7,6 +7,7 @@
 #include "quant/random.h"
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <cstring>
 #include <set>
 #include <random>
@@ -19,49 +20,56 @@ namespace quant {
 // ===========================================================================
 CompressedKVCache::CompressedKVCache(int64_t max_seq, int64_t n_layers, int64_t head_dim)
     : max_seq_(max_seq), n_layers_(n_layers), head_dim_(head_dim) {
-    k_blocks_.resize(n_layers);
-    v_blocks_.resize(n_layers);
+    if (max_seq <= 0 || n_layers <= 0)
+        throw std::invalid_argument("CompressedKVCache: max_seq and n_layers must be > 0");
+    layer_pos_.assign((size_t)n_layers, 0);
+    k_blocks_.resize((size_t)n_layers);
+    v_blocks_.resize((size_t)n_layers);
+    block_len_.resize((size_t)n_layers);
     for (int64_t l = 0; l < n_layers; l++) {
-        k_blocks_[l].resize(max_seq);
-        v_blocks_[l].resize(max_seq);
+        k_blocks_[(size_t)l].resize((size_t)max_seq);
+        v_blocks_[(size_t)l].resize((size_t)max_seq);
+        block_len_[(size_t)l].assign((size_t)max_seq, 0);
     }
 }
 
 void CompressedKVCache::append(int layer, const Tensor& k, const Tensor& v) {
-    if (seq_len_ >= max_seq_) return;
+    if (layer < 0 || layer >= n_layers_)
+        throw std::out_of_range("CompressedKVCache::append: layer out of range");
+    const bool has_data = k.data<float>() != nullptr && v.data<float>() != nullptr;
+    if (!has_data || k.numel() != v.numel() || k.numel() <= 0)
+        throw std::invalid_argument("CompressedKVCache::append: k/v must be equal-size non-empty tensors");
+    const int64_t pos = layer_pos_[(size_t)layer];
+    if (pos >= max_seq_)
+        throw std::out_of_range("CompressedKVCache::append: layer position exceeds max_seq");
     int64_t n = k.numel();
-    k_blocks_[layer][seq_len_].k_data.resize(n);
-    v_blocks_[layer][seq_len_].v_data.resize(n);
+    auto& kblk = k_blocks_[(size_t)layer][(size_t)pos];
+    auto& vblk = v_blocks_[(size_t)layer][(size_t)pos];
+    const size_t needed = (size_t)((n + 3) / 4);
+    kblk.k_data.assign(needed, 0);
+    vblk.v_data.assign(needed, 0);
     const float* kd = k.data<float>();
     const float* vd = v.data<float>();
     for (int64_t i = 0; i < n; i++) {
-        // Q4 Quant: 2-bit per element, packed 4 per byte
-        // 00 = -1, 01 = 0, 10 = +1, 11 = unused
-        // Use threshold of 0.1 * max_abs to determine zero
+        // Ternary quant (compressed KV): 2 bits per element, packed 4 per byte
+        // 00 = -1, 01 = 0, 10 = +1
         int8_t k_ter = (kd[i] > 0.1f) ? 1 : ((kd[i] < -0.1f) ? -1 : 0);
         int8_t v_ter = (vd[i] > 0.1f) ? 1 : ((vd[i] < -0.1f) ? -1 : 0);
-        // Pack 4 Quant values per byte (2 bits each)
         size_t byte_idx = (size_t)i / 4;
         size_t bit_off = ((size_t)i % 4) * 2;
-        if (byte_idx >= k_blocks_[layer][seq_len_].k_data.size()) {
-            k_blocks_[layer][seq_len_].k_data.resize(byte_idx + 1);
-            v_blocks_[layer][seq_len_].v_data.resize(byte_idx + 1);
-        }
         uint8_t k_val = (uint8_t)((k_ter + 1) & 0x03); // -1→0, 0→1, +1→2
         uint8_t v_val = (uint8_t)((v_ter + 1) & 0x03);
         if (bit_off == 0) {
-            k_blocks_[layer][seq_len_].k_data[byte_idx] = k_val;
-            v_blocks_[layer][seq_len_].v_data[byte_idx] = v_val;
+            kblk.k_data[byte_idx] = k_val;
+            vblk.v_data[byte_idx] = v_val;
         } else {
-            k_blocks_[layer][seq_len_].k_data[byte_idx] |= k_val << bit_off;
-            v_blocks_[layer][seq_len_].v_data[byte_idx] |= v_val << bit_off;
+            kblk.k_data[byte_idx] |= (uint8_t)(k_val << bit_off);
+            vblk.v_data[byte_idx] |= (uint8_t)(v_val << bit_off);
         }
     }
-    // Trim padded bytes
-    size_t needed = ((size_t)n + 3) / 4;
-    k_blocks_[layer][seq_len_].k_data.resize(needed);
-    v_blocks_[layer][seq_len_].v_data.resize(needed);
-    seq_len_++;
+    block_len_[(size_t)layer][(size_t)pos] = n;
+    layer_pos_[(size_t)layer] = pos + 1;
+    if (pos + 1 > seq_len_) seq_len_ = pos + 1;
 }
 
 static float decode_quant(uint8_t packed, size_t idx) {
@@ -71,28 +79,35 @@ static float decode_quant(uint8_t packed, size_t idx) {
 }
 
 Tensor CompressedKVCache::get_k(int layer, int64_t pos) const {
-    if (pos >= seq_len_ || layer >= n_layers_) return Tensor();
-    size_t n = k_blocks_[layer][pos].k_data.size() * 4;
+    if (layer < 0 || layer >= n_layers_)
+        throw std::out_of_range("CompressedKVCache::get_k: layer out of range");
+    if (pos < 0 || pos >= layer_pos_[(size_t)layer]) return Tensor();
+    const size_t n = (size_t)block_len_[(size_t)layer][(size_t)pos];
     Tensor out({(int64_t)n});
     float* od = out.data<float>();
+    const auto& blk = k_blocks_[(size_t)layer][(size_t)pos];
     for (size_t i = 0; i < n; i++) {
-        od[i] = decode_quant(k_blocks_[layer][pos].k_data[i / 4], i);
+        od[i] = decode_quant(blk.k_data[i / 4], i);
     }
     return out;
 }
 
 Tensor CompressedKVCache::get_v(int layer, int64_t pos) const {
-    if (pos >= seq_len_ || layer >= n_layers_) return Tensor();
-    size_t n = v_blocks_[layer][pos].v_data.size() * 4;
+    if (layer < 0 || layer >= n_layers_)
+        throw std::out_of_range("CompressedKVCache::get_v: layer out of range");
+    if (pos < 0 || pos >= layer_pos_[(size_t)layer]) return Tensor();
+    const size_t n = (size_t)block_len_[(size_t)layer][(size_t)pos];
     Tensor out({(int64_t)n});
     float* od = out.data<float>();
+    const auto& blk = v_blocks_[(size_t)layer][(size_t)pos];
     for (size_t i = 0; i < n; i++) {
-        od[i] = decode_quant(v_blocks_[layer][pos].v_data[i / 4], i);
+        od[i] = decode_quant(blk.v_data[i / 4], i);
     }
     return out;
 }
 
 void CompressedKVCache::clear() {
+    std::fill(layer_pos_.begin(), layer_pos_.end(), 0);
     seq_len_ = 0;
 }
 

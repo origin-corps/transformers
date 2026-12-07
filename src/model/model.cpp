@@ -110,10 +110,11 @@ Tensor DenseModel::forward(const Tensor& input_ids, const Tensor& positions,
     KVCache local_cache;
     KVCache* active_cache = cache;
     if (!active_cache) {
-        // GQA: cache must be sized by KV heads, not query heads (same
-        // sizing rule as generator.cpp's kv_heads_for; DEFECTS I-3).
-        const int64_t kv_heads =
-            config.num_kv_heads > 0 ? config.num_kv_heads : config.num_heads;
+        // GQA/KV completion: the throwaway cache must be sized by the KV
+        // head count (Attention appends num_kv_heads), not num_heads -
+        // GQA full forwards previously wrote out-of-shape rows into it
+        // (same sizing rule as generator.cpp's kv_heads_for; DEFECTS I-3).
+        const int64_t kv_heads = config.num_kv_heads > 0 ? config.num_kv_heads : config.num_heads;
         local_cache.init((int)config.num_layers, config.max_seq_len,
                          kv_heads, config.head_dim);
         active_cache = &local_cache;

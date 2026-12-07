@@ -13,31 +13,81 @@
 
 namespace quant {
 
+// KVCache — dense per-layer K/V storage for ONE sequence (default seq),
+// plus an additive multi-sequence store (see *_seq below).
+//
+// Contract (loud-fail, KV completion slice):
+//   - append/append_at validate layer, tensor shape ({1,num_heads,seq,
+//     head_dim} for both k and v, equal shapes) and capacity BEFORE writing;
+//     any violation throws std::out_of_range / std::invalid_argument and
+//     leaves the cache unchanged (strong guarantee). No silent truncation.
+//   - get_range(layer,start,end): end<=start returns an empty pair (this
+//     keeps the historical empty-cache probe working); start<0 throws;
+//     invalid layer throws std::out_of_range; end is clamped to capacity
+//     (rows beyond current_pos read back as zeros — storage is zero-init).
+//   - get_all(layer) throws on an invalid layer.
+//   - context_len(layer) stays a lenient read accessor (0 for bad layer).
+//   - Quantized mode: token-major flat storage, one FP8 scale per
+//     (position, head) row of head_dim values. (Pre-fix layout mixed a
+//     token-major write with a head-major read and corrupted multi-head
+//     caches; nothing persisted that layout.)
+//   - drop_oldest(n) is the sliding-window front-eviction primitive: it
+//     shifts every retained row down by n positions (all layers), so
+//     positions rebase to 0 and the caller must rebase its RoPE offsets.
 class KVCache {
 public:
     KVCache() = default;
     KVCache(KVCache&& other) noexcept;
     KVCache& operator=(KVCache&& other) noexcept;
-    KVCache(int num_layers, int64_t max_seq_len, int64_t num_heads, 
+    KVCache(int num_layers, int64_t max_seq_len, int64_t num_heads,
             int64_t head_dim, bool quantized = false);
-    
+
     void init(int num_layers, int64_t max_seq_len, int64_t num_heads,
               int64_t head_dim, bool quantized = false);
-    
+
     void append(int layer, const Tensor& k, const Tensor& v);
-    
+    // Write at an explicit position (0-based); current_pos advances to
+    // max(current_pos, pos+seq). Same validation as append().
+    void append_at(int layer, int64_t pos, const Tensor& k, const Tensor& v);
+    // Drop the oldest n rows from every layer (front eviction). Throws
+    // std::out_of_range if n<0 or n exceeds any layer's current_pos.
+    void drop_oldest(int64_t n);
+
     std::pair<Tensor, Tensor> get_range(int layer, int start, int end) const;
+    // int64 overload matching append_at positions.
+    std::pair<Tensor, Tensor> get_range(int layer, int64_t start, int64_t end) const;
     std::pair<Tensor, Tensor> get_all(int layer) const;
-    
+
     int context_len() const;
     int context_len(int layer) const;
     int max_seq_len() const;
-    
+    int num_layers() const { return num_layers_; }
+    int64_t num_heads() const { return num_heads_; }
+    int64_t head_dim() const { return head_dim_; }
+    bool quantized() const { return quantized_; }
+
     size_t size_bytes() const;
-    
+
     void clear();
-    
+
     void resize(int64_t new_max_seq_len);
+
+    // ---- Multi-sequence store (additive) ----------------------------------
+    // Each seq id owns an independent set of per-layer caches sized like
+    // the default sequence. append_seq auto-allocates; free_seq releases.
+    bool alloc_seq(int64_t seq);
+    bool free_seq(int64_t seq);
+    bool has_seq(int64_t seq) const;
+    std::vector<int64_t> seq_ids() const;
+    void append_seq(int64_t seq, int layer, const Tensor& k, const Tensor& v);
+    void append_at_seq(int64_t seq, int layer, int64_t pos, const Tensor& k, const Tensor& v);
+    std::pair<Tensor, Tensor> get_range_seq(int64_t seq, int layer, int64_t start, int64_t end) const;
+    std::pair<Tensor, Tensor> get_all_seq(int64_t seq, int layer) const;
+    int context_len_seq(int64_t seq) const;
+    int context_len_seq(int64_t seq, int layer) const;
+    bool clear_seq(int64_t seq);
+    void truncate_seq(int64_t seq, int64_t new_len);
+    void drop_oldest_seq(int64_t seq, int64_t n);
 
     // Truncate the cache back to `new_len` tokens, discarding everything
     // appended after it. Unlike resize() (which re-allocates and wipes the
@@ -67,12 +117,29 @@ private:
         std::vector<float> v_scales;
     };
     std::vector<LayerCache> caches_;
+    std::unordered_map<int64_t, std::vector<LayerCache>> seq_caches_;
     int num_layers_ = 0;
     int64_t max_seq_len_ = 0;
     int64_t num_heads_ = 0;
     int64_t head_dim_ = 0;
     bool quantized_ = false;
     mutable std::mutex mutex_;
+
+    // Helpers; every *_locked helper requires mutex_ already held.
+    std::vector<LayerCache> allocate_layers_locked() const;
+    void validate_layer_locked(int layer) const;
+    void validate_kv(const Tensor& k, const Tensor& v, int64_t& seq_len) const;
+    void append_into_locked(std::vector<LayerCache>& caches, int layer, int64_t pos,
+                            const Tensor& k, const Tensor& v);
+    std::pair<Tensor, Tensor> get_range_from_locked(const std::vector<LayerCache>& caches,
+                                                    int layer, int64_t start, int64_t end) const;
+    void truncate_into_locked(std::vector<LayerCache>& caches, int64_t new_len);
+    void drop_oldest_into_locked(std::vector<LayerCache>& caches, int64_t n);
+    void zero_into_locked(std::vector<LayerCache>& caches);
+    // seq_caches_ must be mutable-accessed only under mutex_; const reads
+    // locate via find_seq_locked (no allocation, nullptr when absent).
+    const std::vector<LayerCache>* find_seq_locked(int64_t seq) const;
+    std::vector<LayerCache>& require_seq_locked(int64_t seq);
 };
 
 // ===========================================================================
