@@ -47,6 +47,8 @@ set(FUSION_MTMD_CORE_SOURCES
     fusion_mtmd_graph.cpp
     fusion_mtmd_text_glue.cpp
     fusion_mtmd_audio.h
+    fusion_mtmd_hf_audio_seq2seq.cpp
+    fusion_mtmd_hf_audio_seq2seq.h
     fusion_mtmd_image.h
     fusion_mtmd_model.h
     fusion_mtmd_subcontext.h
@@ -171,3 +173,16 @@ add_executable(fusion_mtmd_cli_smoke
 target_link_libraries(fusion_mtmd_cli_smoke PRIVATE fusion_mtmd)
 set_target_properties(fusion_mtmd_cli_smoke PROPERTIES CXX_STANDARD 20)
 add_test(NAME fusion_mtmd_cli_smoke COMMAND fusion_mtmd_cli_smoke)
+
+# HF audio + seq2seq slice (FINAL WAVE hf-audio): family registry for all
+# GAP-AUDIO/GAP-SEQ2SEQ inventory rows, token-shape formulas, HF name map,
+# mel front-end reuse checks, and synthetic execution of the generic
+# bidirectional-encoder / causal-decoder / cross-attention graph builder.
+# See docs/hf-audio-seq2seq.md for the per-family verdicts and blockers.
+add_executable(fusion_mtmd_hf_audio_seq2seq
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_fusion_mtmd_hf_audio_seq2seq.cpp)
+target_include_directories(fusion_mtmd_hf_audio_seq2seq PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(fusion_mtmd_hf_audio_seq2seq PRIVATE fusion_mtmd)
+set_target_properties(fusion_mtmd_hf_audio_seq2seq PROPERTIES CXX_STANDARD 20)
+add_test(NAME fusion_mtmd_hf_audio_seq2seq COMMAND fusion_mtmd_hf_audio_seq2seq)
