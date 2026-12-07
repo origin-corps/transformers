@@ -118,6 +118,28 @@
 #include "quant_tensor_groq.h"
 #endif
 
+// Fusion-native candidate-accelerator registrations added this wave
+// (honest stubs; ops loud-fail by name, training=false).
+#ifdef QUANT_TENSOR_USE_GAUDI
+#include "quant_tensor_gaudi.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_TENSTORRENT
+#include "quant_tensor_tenstorrent.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_IPU
+#include "quant_tensor_ipu.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_CEREBRAS
+#include "quant_tensor_cerebras.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_SAMBANOVA
+#include "quant_tensor_sambanova.h"
+#endif
+
 // Fusion-native strategy registrations added this wave (thin stubs in
 // tensor-core; real implementations live in the quant engine).
 #ifdef QUANT_TENSOR_USE_IGPU_SHARED
@@ -227,6 +249,21 @@ struct quant_tensor_backend_registry {
 #endif
 #ifdef QUANT_TENSOR_USE_GROQ
         register_backend(quant_tensor_backend_groq_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_GAUDI
+        register_backend(quant_tensor_backend_gaudi_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_TENSTORRENT
+        register_backend(quant_tensor_backend_tenstorrent_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_IPU
+        register_backend(quant_tensor_backend_ipu_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_CEREBRAS
+        register_backend(quant_tensor_backend_cerebras_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_SAMBANOVA
+        register_backend(quant_tensor_backend_sambanova_reg());
 #endif
 #ifdef QUANT_TENSOR_USE_IGPU_SHARED
         register_backend(quant_tensor_backend_igpu_shared_reg());
@@ -668,6 +705,11 @@ void quant_tensor_backend_load_all_from_path(const char * dir_path) {
     quant_tensor_backend_load_best("graviton",     silent, dir_path);
     quant_tensor_backend_load_best("nitro",        silent, dir_path);
     quant_tensor_backend_load_best("groq",         silent, dir_path);
+    quant_tensor_backend_load_best("gaudi",        silent, dir_path);
+    quant_tensor_backend_load_best("tenstorrent",  silent, dir_path);
+    quant_tensor_backend_load_best("ipu",          silent, dir_path);
+    quant_tensor_backend_load_best("cerebras",     silent, dir_path);
+    quant_tensor_backend_load_best("sambanova",    silent, dir_path);
     quant_tensor_backend_load_best("igpu-shared",  silent, dir_path);
     quant_tensor_backend_load_best("ram-swap",     silent, dir_path);
     quant_tensor_backend_load_best("distributed",  silent, dir_path);

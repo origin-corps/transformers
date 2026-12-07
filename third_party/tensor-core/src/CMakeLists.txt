@@ -626,6 +626,14 @@ quant_tensor_add_backend(Graviton)
 quant_tensor_add_backend(Nitro)
 quant_tensor_add_backend(Groq)
 quant_tensor_add_backend(Distributed)
+# Fusion-native candidate-accelerator registrations added this wave:
+# honest stubs (ops loud-fail by name, training=false) so no candidate
+# accelerator name remains unlisted.
+quant_tensor_add_backend(Gaudi)
+quant_tensor_add_backend(Tenstorrent)
+quant_tensor_add_backend(IPU)
+quant_tensor_add_backend(Cerebras)
+quant_tensor_add_backend(SambaNova)
 # Fusion-native strategy registrations (thin tensor-core stubs; real
 # implementations live in the quant engine). The igpu-shared and ram-swap
 # directories are wired manually, replicating quant_tensor_add_backend()
