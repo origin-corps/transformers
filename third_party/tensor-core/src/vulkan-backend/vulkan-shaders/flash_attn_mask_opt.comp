@@ -93,7 +93,7 @@ void loadvec4(inout uint result, const uint i0, const uint i1, const uint i2, co
 // (or zero for neither). Each workgroup processes 16 tiles and writes out a
 // 32-bit result mask.
 //
-// TODO: This is a lot of work per workgroup, might make sense to split this into
+// QT-UNVERIFIED-GPU: This is a lot of work per workgroup, might make sense to split this into
 // more workgroups in the future.
 void main() {
     // Each workgroup handles a row

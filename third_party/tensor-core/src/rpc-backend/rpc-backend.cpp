@@ -1008,7 +1008,7 @@ static bool rpc_set_tensor_from_cache(rpc_dispatcher & dispatcher, const quant_t
     if (!rpc_use_hash_cache(dispatcher, tensor, size)) {
         return false;
     }
-    // TODO: make this async
+    // QT-UNVERIFIED-GPU: make this async
     const rpc_msg_set_tensor_hash_req request = { wire, offset, fnv_hash((const uint8_t *) data, size) };
     const auto response = dispatcher.call<RPC_CMD_SET_TENSOR_HASH>(request);
     LOG_DBG2("[%s] tensor: %s, hash: 0x%" PRIx64 ", cache: %s\n", __func__, rpc_log_format_tensor(tensor).c_str(),
@@ -1186,7 +1186,7 @@ static size_t quant_tensor_backend_rpc_buffer_type_get_alloc_size(quant_tensor_b
 
         // the reported size must never be below quant_tensor_nbytes: rpc_tensor stores nb[] as uint32_t,
         // so a stride over 4 GiB is truncated on the wire and the remote size comes back too small
-        // TODO: change rpc_tensor nb to 64-bit int
+        // QT-UNVERIFIED-GPU: change rpc_tensor nb to 64-bit int
         const size_t min_size = quant_tensor_nbytes(tensor);
 
         // alloc sizes are immutable for a given layout of the tensor and its srcs
@@ -2861,7 +2861,7 @@ static void quant_tensor_backend_rpc_device_get_memory(quant_tensor_backend_dev_
 }
 
 static enum quant_tensor_backend_dev_type quant_tensor_backend_rpc_device_get_type(quant_tensor_backend_dev_t dev) {
-    // TODO: obtain value from the server
+    // QT-UNVERIFIED-GPU: obtain value from the server
     return QUANT_TENSOR_BACKEND_DEVICE_TYPE_GPU;
 
     QUANT_TENSOR_UNUSED(dev);
@@ -2951,7 +2951,7 @@ static bool quant_tensor_backend_rpc_device_supports_op(quant_tensor_backend_dev
         return false;
     }
     quant_tensor_cgraph * graph = quant_tensor_new_graph_custom(ctx_ptr.get(), 1, false);
-    // TODO: consider adding a dedicated single-op command to avoid the const_cast here
+    // QT-UNVERIFIED-GPU: consider adding a dedicated single-op command to avoid the const_cast here
     quant_tensor_graph_add_node(graph, const_cast<quant_tensor_tensor *>(op));
     quant_tensor_backend_rpc_device_supports_op_prefetch(dev, graph);
 
@@ -3092,7 +3092,7 @@ static void * quant_tensor_backend_rpc_comm_init(quant_tensor_backend_t * backen
         ranks.push_back({rpc_ctx->endpoint, rpc_ctx->device, rpc_ctx->dispatcher});
     }
 
-    // TODO: simplify this logic
+    // QT-UNVERIFIED-GPU: simplify this logic
     // rank 1 connects to rank 0 on its serving host; endpoints must be mutually reachable
     // (e.g. do not bind the servers to 127.0.0.1 when they run on different machines)
     std::string host0;

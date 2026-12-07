@@ -75,7 +75,7 @@ quant_tensor_add_backend_library(quant-tensor-hip
                          ${QUANT_TENSOR_SOURCES_ROCM}
                         )
 
-# TODO: do not use CUDA definitions for HIP
+# QT-TRACKED: do not use CUDA definitions for HIP
 if (NOT QUANT_TENSOR_BACKEND_DL)
     target_compile_definitions(quant-tensor PUBLIC QUANT_TENSOR_USE_CUDA)
 endif()

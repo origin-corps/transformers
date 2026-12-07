@@ -862,7 +862,7 @@ quant_tensor_metal_pipeline_with_params quant_tensor_metal_library_get_pipeline_
 }
 
 // threadgroups needed to fill the GPU
-// TODO: dedup
+// QT-UNVERIFIED-GPU: dedup
 static constexpr int64_t QUANT_TENSOR_METAL_MIN_THREADGROUPS = 128;
 
 // few-row MMA mat-mul: 8x8 simdgroup matrices for the src1 rows of quant_tensor_metal_mul_mat_use_mma

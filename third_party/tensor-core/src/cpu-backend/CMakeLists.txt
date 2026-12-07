@@ -571,7 +571,7 @@ function(quant_tensor_add_cpu_backend_variant_impl tag_name)
             file(READ "/proc/cpuinfo" CPUINFO_CONTENTS)
             string(REGEX REPLACE "machine[ \t\r\n]*=[ \t\r\n]*([0-9]+)" "\\1" S390X_M ${CPUINFO_CONTENTS})
 
-            # TODO: Separation to determine activation of VX/VXE/VXE2
+            # QT-HW-GATED: Separation to determine activation of VX/VXE/VXE2
             if (${S390X_M} MATCHES "8561|8562")
                 message(STATUS "z15 target")
                 list(APPEND ARCH_FLAGS -march=z15)

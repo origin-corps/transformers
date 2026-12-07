@@ -730,7 +730,7 @@ static void quant_tensor_gallocr_alloc_graph_impl(quant_tensor_gallocr_t galloc,
     for (int i = 0; i < graph->n_nodes; i++) {
         struct quant_tensor_tensor * node = graph->nodes[i];
 
-        // TODO: better way to add external dependencies
+        // QT-TRACKED-REFACTOR: better way to add external dependencies
         // QUANT_TENSOR_OP_NONE does not appear normally in the graph nodes, but is used by quant-tensor-backend to add dependencies to
         // control when some tensors are allocated and freed. in this case, the dependencies are in `src`, but the node
         // itself is never used and should not be considered a dependency

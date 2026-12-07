@@ -511,7 +511,7 @@ void quant_tensor_sycl_op_get_rows(quant_tensor_backend_sycl_context & ctx, quan
     // reorder work)
     const bool src0_reordered = dst->src[0]->extra &&
         ((const quant_tensor_tensor_extra_gpu *) dst->src[0]->extra)->optimized_feature.reorder;
-    /* TODO: Refactor and remove duplicates */
+    /* QT-UNVERIFIED-GPU: Refactor and remove duplicates */
     switch (dst->src[0]->type) {
         case QUANT_TENSOR_TYPE_F16:
             get_rows_sycl_float(ctx, dst->src[0], dst->src[1], dst, (const sycl::half *)dst->src[0]->data,
@@ -703,7 +703,7 @@ void quant_tensor_sycl_op_get_rows(quant_tensor_backend_sycl_context & ctx, quan
             src1_i32, (float *)dst->data, ctx.stream());
             break;
         default:
-            // TODO: k-quants
+            // QT-UNVERIFIED-GPU: k-quants
             QUANT_TENSOR_LOG_ERROR("%s: unsupported type: %s\n", __func__, quant_tensor_type_name(dst->src[0]->type));
             QUANT_TENSOR_ABORT("fatal error");
     }

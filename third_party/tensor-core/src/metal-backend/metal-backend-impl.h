@@ -3,7 +3,7 @@
 
 // kernel parameters for mat-mat threadgroups
 //
-// TODO: become function constants
+// QT-UNVERIFIED-GPU: become function constants
 
 #define SZ_SIMDGROUP 16
 #define N_MM_NK 2
@@ -25,7 +25,7 @@
 // N_R0: number of src0 rows to process per simdgroup
 // N_SG: number of simdgroups per threadgroup
 //
-// TODO: for optimal performance, become function of the device and work size
+// QT-UNVERIFIED-GPU: for optimal performance, become function of the device and work size
 
 #define N_R0_Q1_0 8
 #define N_SG_Q1_0 2

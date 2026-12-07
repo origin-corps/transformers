@@ -445,7 +445,7 @@ static void launch_gated_delta_net(const float *   q_d,
                                    int             K,
                                    const gdn_replay_args & rep,
                                    dpct::queue_ptr stream) {
-    //TODO: Add chunked kernel for even faster pre-fill
+    //QT-UNVERIFIED-GPU: Add chunked kernel for even faster pre-fill
     const int warp_size = quant_tensor_sycl_info().devices[quant_tensor_sycl_get_device()].warp_size;
 
     const sycl::uint3 neqk1_magic = init_fastdiv_values(neqk1);

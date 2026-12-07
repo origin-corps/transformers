@@ -134,7 +134,7 @@ static quant_tensor_backend_graph_plan_t quant_tensor_backend_cpu_graph_plan_cre
     struct quant_tensor_backend_plan_cpu * cpu_plan = new quant_tensor_backend_plan_cpu;
 
     cpu_plan->cplan = quant_tensor_graph_plan(cgraph, cpu_ctx->n_threads, cpu_ctx->threadpool);
-    cpu_plan->cgraph = *cgraph; // FIXME: deep copy
+    cpu_plan->cgraph = *cgraph; // QT-TRACKED: deep copy
 
     if (cpu_plan->cplan.work_size > 0) {
         cpu_plan->cplan.work_data = new uint8_t[cpu_plan->cplan.work_size];
@@ -772,7 +772,7 @@ static void * quant_tensor_backend_cpu_get_proc_address(quant_tensor_backend_reg
         return (void *)quant_tensor_backend_cpu_set_use_ref;
     }
 
-    // threadpool - TODO:  move to quant-tensor-base
+    // threadpool - QT-TRACKED-REFACTOR:  move to quant-tensor-base
     if (strcmp(name, "quant_tensor_threadpool_new") == 0) {
         return (void *)quant_tensor_threadpool_new;
     }

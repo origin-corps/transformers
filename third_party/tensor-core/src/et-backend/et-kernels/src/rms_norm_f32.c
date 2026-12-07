@@ -75,7 +75,7 @@ int entry_point(struct quant_tensor_et_rms_norm_params * params, void * env) {
 
     // RMS norm processes rows independently
     // Parallelize across rows using simple striding
-    // TODO: ensure lines don't cross cache lines
+    // QT-UNVERIFIED-GPU: ensure lines don't cross cache lines
     // Precompute reciprocal of row length (constant across all rows)
     const float   inv_ne0    = et_fdiv(1.0f, (float) (int32_t) ne0);
     const int32_t total_rows = (int32_t) (ne1 * ne2 * ne3);

@@ -209,7 +209,7 @@ struct webgpu_global_context_struct {
 
     std::string vendor;
 
-    // TODO: We should rework the CPU profiling time handling to make it more useful. ref: https://github.com/quant-tensor-org/llama.cpp/pull/22050
+    // QT-UNVERIFIED-GPU: We should rework the CPU profiling time handling to make it more useful. ref: https://github.com/quant-tensor-org/llama.cpp/pull/22050
 #ifdef QUANT_TENSOR_WEBGPU_CPU_PROFILE
     // Profiling: labeled CPU time in ms (total)
     std::unordered_map<std::string, double> cpu_time_ms;
@@ -375,7 +375,7 @@ static void quant_tensor_webgpu_create_buffer(wgpu::Device &    device,
     buffer_desc.label            = label;
     buffer_desc.mappedAtCreation = false;
 
-    // TODO: error handling
+    // QT-UNVERIFIED-GPU: error handling
     buffer = device.CreateBuffer(&buffer_desc);
 }
 
@@ -517,7 +517,7 @@ static void quant_tensor_backend_webgpu_check_wait_status(wgpu::WaitStatus wait_
     }
 }
 
-// TODO: these next two functions may want tuning across different platforms and workloads,
+// QT-UNVERIFIED-GPU: these next two functions may want tuning across different platforms and workloads,
 static uint32_t quant_tensor_backend_webgpu_get_max_inflight_batches() {
     return UINT32_MAX;
 }
@@ -4641,15 +4641,15 @@ static void quant_tensor_backend_webgpu_buffer_clear(quant_tensor_backend_buffer
 static quant_tensor_backend_buffer_i quant_tensor_backend_webgpu_buffer_interface = {
     /* .free_buffer     = */ quant_tensor_backend_webgpu_buffer_free_buffer,
     /* .get_base        = */ quant_tensor_backend_webgpu_buffer_get_base,
-    /* .init_tensor     = */ NULL,  // TODO: optional, needed?
+    /* .init_tensor     = */ NULL,  // QT-UNVERIFIED-GPU: optional, needed?
     /* .memset_tensor   = */ quant_tensor_backend_webgpu_buffer_memset_tensor,
     /* .set_tensor      = */ quant_tensor_backend_webgpu_buffer_set_tensor,
     /* .get_tensor      = */ quant_tensor_backend_webgpu_buffer_get_tensor,
     /* .set_tensor_2d   = */ NULL,
     /* .get_tensor_2d   = */ NULL,
-    /* .cpy_tensor      = */ NULL,  // TODO: optional, implement this
+    /* .cpy_tensor      = */ NULL,  // QT-UNVERIFIED-GPU: optional, implement this
     /* .clear           = */ quant_tensor_backend_webgpu_buffer_clear,
-    /* .reset           = */ NULL,  // TODO: optional, think it coordinates with
+    /* .reset           = */ NULL,  // QT-UNVERIFIED-GPU: optional, think it coordinates with
     /* .set_tensor_n    = */ quant_tensor_backend_webgpu_buffer_set_tensor_n,
     /* .get_tensor_n    = */ quant_tensor_backend_webgpu_buffer_get_tensor_n,
     /* .cpy_tensor_n    = */ NULL,
@@ -4815,7 +4815,7 @@ static const char * quant_tensor_backend_webgpu_device_get_description(quant_ten
 
 static void quant_tensor_backend_webgpu_device_get_memory(quant_tensor_backend_dev_t dev, size_t * free, size_t * total) {
     quant_tensor_backend_webgpu_device_context * ctx = static_cast<quant_tensor_backend_webgpu_device_context *>(dev->context);
-    // TODO: for now, return maxBufferSize as both free and total memory
+    // QT-UNVERIFIED-GPU: for now, return maxBufferSize as both free and total memory
     // Track https://github.com/gpuweb/gpuweb/issues/5505 for updates.
     uint64_t                             max_buffer_size = ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize;
     // If we're on a 32-bit system, clamp to UINTPTR_MAX
@@ -4873,7 +4873,7 @@ static void quant_tensor_backend_webgpu_request_adapter(wgpu::Instance & instanc
     wgpu::RequestAdapterOptions options = {};
 
 #if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
-    // TODO: track need for these toggles: https://issues.chromium.org/issues/42251215
+    // QT-UNVERIFIED-GPU: track need for these toggles: https://issues.chromium.org/issues/42251215
     const char * const          adapterEnabledToggles[] = { "vulkan_enable_f16_on_nvidia", "use_vulkan_memory_model" };
     wgpu::DawnTogglesDescriptor adapterTogglesDesc;
     adapterTogglesDesc.enabledToggles     = adapterEnabledToggles;
@@ -4984,7 +4984,7 @@ static void create_webgpu_device(quant_tensor_backend_webgpu_reg_context * ctx) 
 
 #if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
     // Enable Dawn-specific toggles to increase native performance
-    // TODO: Maybe WebGPU needs a "fast" mode where you can request compilers skip adding checks like these,
+    // QT-UNVERIFIED-GPU: Maybe WebGPU needs a "fast" mode where you can request compilers skip adding checks like these,
     //       only for native performance?
     const char * const          deviceEnabledToggles[]  = { "disable_robustness", "disable_workgroup_init",
                                                             "disable_polyfills_on_integer_div_and_mod" };

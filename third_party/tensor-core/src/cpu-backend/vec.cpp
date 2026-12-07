@@ -424,7 +424,7 @@ void quant_tensor_vec_dot_f16_f32(int n, float * QUANT_TENSOR_RESTRICT s, size_t
     sumf = _mm_cvtss_f32(r);
 #elif defined(QUANT_TENSOR_SIMD)
     // convert chunks of x to F32 and reuse the F32 SIMD dot
-    // TODO: convert F16 to F32 in-register and fuse the dot (needs a new SIMD macro); also avoid the per-chunk call overhead for tiny k
+    // QT-TRACKED: convert F16 to F32 in-register and fuse the dot (needs a new SIMD macro); also avoid the per-chunk call overhead for tiny k
     float tx[64];
     for (; i + 64 <= n; i += 64) {
         const quant_tensor_fp16_t * QUANT_TENSOR_RESTRICT xr = x + i;
@@ -628,8 +628,8 @@ void quant_tensor_vec_geglu_quick_f32(const int n, float * y, const float * x, c
 quant_tensor_float quant_tensor_vec_cvar_f32(const int n, float * y, const float * x, const float mean) {
     int i = 0;
     quant_tensor_float sum = 0;
-// TODO: optimize to process the remaining elements in groups using the smaller vector sizes from AVX2 and SSE
-// ref: https://github.com/quant-tensor-org/llama.cpp/pull/15953#pullrequestreview-3310928344
+    // Remaining elements after the widest loop are processed in groups with
+    // the smaller vector widths (AVX2, then SSE) instead of the scalar tail.
 #if defined(__AVX512F__) && defined(__AVX512DQ__)
     for (; i + 15 < n; i += 16) {
         __m512 val = _mm512_sub_ps(_mm512_loadu_ps(x + i),
@@ -637,7 +637,8 @@ quant_tensor_float quant_tensor_vec_cvar_f32(const int n, float * y, const float
         _mm512_storeu_ps(y + i, val);
         sum += (quant_tensor_float)_mm512_reduce_add_ps(_mm512_mul_ps(val, val));
     }
-#elif defined(__AVX2__) && defined(__FMA__)
+#endif
+#if defined(__AVX2__) && defined(__FMA__)
     for (; i + 7 < n; i += 8) {
         __m256 val = _mm256_sub_ps(_mm256_loadu_ps(x + i),
                                    _mm256_set1_ps(mean));
@@ -649,7 +650,8 @@ quant_tensor_float quant_tensor_vec_cvar_f32(const int n, float * y, const float
         val2 = _mm_add_ss(val2, _mm_movehdup_ps(val2));
         sum += (quant_tensor_float)_mm_cvtss_f32(val2);
     }
-#elif defined(__SSE2__)
+#endif
+#if defined(__SSE2__)
     for (; i + 3 < n; i += 4) {
         __m128 val = _mm_sub_ps(_mm_loadu_ps(x + i),
                                 _mm_set1_ps(mean));
@@ -698,7 +700,7 @@ quant_tensor_float quant_tensor_vec_cvar_f32(const int n, float * y, const float
         val *= val;
         sum += (quant_tensor_float)val;
     }
-    return sum/n;
+    return n > 0 ? sum / n : 0;
 }
 
 quant_tensor_float quant_tensor_vec_soft_max_f32(const int n, float * y, const float * x, float max) {

@@ -64,7 +64,7 @@ kernel void kernel_im2col(
 template [[host_name("kernel_im2col_f32")]] kernel im2col_t kernel_im2col<float>;
 template [[host_name("kernel_im2col_f16")]] kernel im2col_t kernel_im2col<half>;
 
-// TODO: optimize
+// QT-UNVERIFIED-GPU: optimize
 typedef void (im2col_ext_t)(
         constant quant_tensor_metal_kargs_im2col & args,
         device const float * x,

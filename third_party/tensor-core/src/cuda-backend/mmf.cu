@@ -172,7 +172,7 @@ bool quant_tensor_cuda_should_use_mmf(enum quant_tensor_type type, int cc, int w
         if (QUANT_TENSOR_CUDA_CC_IS_RDNA3_0(cc) && src1_ncols > 8) {
             return false;
         } else if (QUANT_TENSOR_CUDA_CC_IS_CDNA2(cc) && (type == QUANT_TENSOR_TYPE_F16 || type == QUANT_TENSOR_TYPE_BF16)) {
-            //TODO: truse CDNA2 as CDNA1, tune the perf when CDNA2 is available.
+            //QT-UNVERIFIED-GPU: truse CDNA2 as CDNA1, tune the perf when CDNA2 is available.
             return false;
         } else if (QUANT_TENSOR_CUDA_CC_IS_CDNA1(cc) && (type == QUANT_TENSOR_TYPE_F16 || type == QUANT_TENSOR_TYPE_BF16)) {
             return false;

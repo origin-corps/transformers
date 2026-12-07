@@ -16,7 +16,7 @@ kernel void kernel_rwkv_wkv6_f32(
     uint3 tpitg[[thread_position_in_threadgroup]],
     uint3   ntg[[threads_per_threadgroup]])  {
 
-    const uint head_size = 64; // TODO: support head_size = 128
+    const uint head_size = 64; // QT-UNVERIFIED-GPU: support head_size = 128
     const uint batch_id = tgpig.x / H;
     const uint head_id = tgpig.x % H;
     const uint tid = tpitg.x;
@@ -102,7 +102,7 @@ kernel void kernel_rwkv_wkv7_f32(
     uint3 tpitg[[thread_position_in_threadgroup]],
     uint3   ntg[[threads_per_threadgroup]])  {
 
-    const uint head_size = 64; // TODO: support head_size = 128
+    const uint head_size = 64; // QT-UNVERIFIED-GPU: support head_size = 128
     const uint batch_id = tgpig.x / H;
     const uint head_id = tgpig.x % H;
     const uint tid = tpitg.x;

@@ -1131,7 +1131,7 @@ enum quant_tensor_status naive_compute(quant_tensor_cgraph * cgraph,
     auto remote_context = quant_tensor_openvino_get_remote_context(device);
     ov::AnyMap compile_config = config;
     if (cgraph->nodes[0]->op == QUANT_TENSOR_OP_MUL_MAT) {
-        // TODO ACCURACY hint triggers a bug in GPU plugin/driver on Lunar Lake. Remove once CVS-182166 is resolved
+        // QT-UNVERIFIED-GPU ACCURACY hint triggers a bug in GPU plugin/driver on Lunar Lake. Remove once CVS-182166 is resolved
         compile_config[ov::hint::execution_mode.name()] = ov::hint::ExecutionMode::PERFORMANCE;
     } else {
         compile_config[ov::hint::execution_mode.name()] = ov::hint::ExecutionMode::ACCURACY;
@@ -3242,7 +3242,7 @@ bool is_model_splitted(quant_tensor_cgraph * cgraph) {
     for (int i = 0; i < cgraph->n_nodes; i++) {
         quant_tensor_tensor * node = cgraph->nodes[i];
         int use_count = cgraph->use_counts[quant_tensor_hash_find(&cgraph->visited_hash_set, node)];
-        // TODO: this is a workround for the tests case from llama.cpp, fix should from the root cause in the future.
+        // QT-UNVERIFIED-GPU: this is a workround for the tests case from llama.cpp, fix should from the root cause in the future.
         if ((cgraph->n_nodes <= 1 && use_count == 0) ||
             (cgraph->n_nodes <= 1 && node->op == QUANT_TENSOR_OP_VIEW && use_count == 1 && node->src[0] != nullptr &&
              node->src[0]->op == QUANT_TENSOR_OP_NONE)) {

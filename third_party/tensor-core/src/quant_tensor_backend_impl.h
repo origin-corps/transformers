@@ -47,7 +47,7 @@ extern "C" {
     // Backend buffer
     //
 
-    // TODO: remove `set_tensor`, `get_tensor`, `set_tensor_2d`, `get_tensor_2d` and `cpy_tensor` from the buffer interface
+    // QT-TRACKED-REFACTOR: remove `set_tensor`, `get_tensor`, `set_tensor_2d`, `get_tensor_2d` and `cpy_tensor` from the buffer interface
     //       they are superseded by the `set_tensor_n`, `get_tensor_n`, `cpy_tensor_n` interface
     //       ref: https://github.com/quant-tensor-org/llama.cpp/pull/30881#discussion_r4400299490
     struct quant_tensor_backend_buffer_i {

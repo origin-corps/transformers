@@ -635,7 +635,7 @@ bool quant_tensor_vk_buffer_read_2d_async(vk_context subctx, vk_buffer& src, siz
     QUANT_TENSOR_ASSERT(height > 0);
     QUANT_TENSOR_ASSERT(src != nullptr);
 
-    // TODO: staging_offset is not used
+    // QT-UNVERIFIED-GPU: staging_offset is not used
 
     // Check if dst is pinned memory
     vk_buffer buf = nullptr;

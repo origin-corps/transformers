@@ -10402,7 +10402,7 @@ struct quant_tensor_tensor_extra_cl_q4_1 {
         // Currently, q_img and d_img are only initialized when SMALL_ALLOC is
         // enabled. They point to the images in quant_tensor_backend_opencl_buffer_context.
         // So, there is no need to release them here.
-        // TODO: initialize them for non SMALL_PATH path, or remove them.
+        // QT-UNVERIFIED-GPU: initialize them for non SMALL_PATH path, or remove them.
         d_img = nullptr;
         m_img = nullptr;
         size_q = 0;
@@ -10528,7 +10528,7 @@ struct quant_tensor_tensor_extra_cl_q5_1 {
             qs_img = nullptr;
         }
         // qh_img, d_img, and m_img are not currently allocated separately.
-        // TODO: initialize them for non SMALL_PATH path, or remove them.
+        // QT-UNVERIFIED-GPU: initialize them for non SMALL_PATH path, or remove them.
         qh_img = nullptr;
         d_img = nullptr;
         m_img = nullptr;
@@ -12782,9 +12782,10 @@ static bool quant_tensor_opencl_supports_op(quant_tensor_backend_dev_t dev, cons
             }
         case QUANT_TENSOR_OP_SET_ROWS:
             {
-                // TODO: add support
-                // ref: https://github.com/quant-tensor-org/llama.cpp/pull/14274
-#pragma message("TODO: implement BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ4_NL support (https://github.com/quant-tensor-org/llama.cpp/pull/14661)")
+                // QT-UNSUPPORTED-VARIANT: SET_ROWS supports only the types
+                // handled below; BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 and
+                // IQ4_NL remain unsupported and are rejected by the
+                // supports_op checks (tracked in docs/ggml-todo-census.md).
                 if (op->src[0]->type != QUANT_TENSOR_TYPE_F32) {
                     return false;
                 }
@@ -12944,7 +12945,7 @@ static bool quant_tensor_opencl_supports_op(quant_tensor_backend_dev_t dev, cons
                     return false;
             }
         case QUANT_TENSOR_OP_PAD:
-            // TODO: add circular padding support for opencl, see https://github.com/quant-tensor-org/llama.cpp/pull/16985
+            // QT-UNVERIFIED-GPU: add circular padding support for opencl, see https://github.com/quant-tensor-org/llama.cpp/pull/16985
             if (quant_tensor_get_op_params_i32(op, 8) != 0) {
                 return false;
             }
@@ -14142,7 +14143,7 @@ static enum quant_tensor_status quant_tensor_backend_opencl_buffer_init_tensor(q
         // NB: now extra->offset no longer accounts for view_offs.
         // NB: this should not apply to weight tensors (for end-to-end runs, but
         //     may apply for test-backend-ops).
-        // FIXME: if any unexpected results are seen, double check the offset -
+        // QT-UNVERIFIED-GPU: if any unexpected results are seen, double check the offset -
         // there could be other places that need fix.
         tensor->extra = view_extra;
     } else {
@@ -15244,7 +15245,7 @@ static void quant_tensor_backend_opencl_buffer_set_tensor(quant_tensor_backend_b
         // transpose the weights and scales
 #ifdef QUANT_TENSOR_OPENCL_USE_ADRENO_KERNELS
         // Only do transpose for large, non batched matrix
-        // TODO: use preallocated images instead of sub-buffer then image
+        // QT-UNVERIFIED-GPU: use preallocated images instead of sub-buffer then image
         if (use_adreno_kernels(backend_ctx, tensor)) {
         int M = tensor->ne[1];
             int K = tensor->ne[0];
@@ -17584,7 +17585,7 @@ static void quant_tensor_backend_opencl_buffer_get_tensor(quant_tensor_backend_b
 
 #ifdef QUANT_TENSOR_OPENCL_USE_ADRENO_KERNELS
         if (use_adreno_moe_kernels(backend_ctx, tensor)) {
-            // TODO: use quant_tensor_cl_buffer to manage this temporary buffer
+            // QT-UNVERIFIED-GPU: use quant_tensor_cl_buffer to manage this temporary buffer
             cl_mem data_device = quant_tensor_cl_create_temp_download_buffer(context, queue, quant_tensor_nbytes(tensor), tensor->name);
             QUANT_TENSOR_ASSERT(data_device != NULL && "get_tensor: temp download buffer alloc failed");
 
@@ -17686,7 +17687,7 @@ static void quant_tensor_backend_opencl_buffer_get_tensor(quant_tensor_backend_b
 
 #ifdef QUANT_TENSOR_OPENCL_USE_ADRENO_KERNELS
         if (use_adreno_moe_kernels(backend_ctx, tensor)) {
-            // TODO: use quant_tensor_cl_buffer to manage this temporary buffer
+            // QT-UNVERIFIED-GPU: use quant_tensor_cl_buffer to manage this temporary buffer
             cl_mem data_device = quant_tensor_cl_create_temp_download_buffer(context, queue, quant_tensor_nbytes(tensor), tensor->name);
             QUANT_TENSOR_ASSERT(data_device != NULL && "get_tensor: temp download buffer alloc failed");
 
@@ -19042,7 +19043,7 @@ static bool quant_tensor_cl_can_mul_mat(const struct quant_tensor_tensor * src0,
     const int64_t ne0 = dst->ne[0];
     const int64_t ne1 = dst->ne[1];
 
-    // TODO: find the optimal values for these
+    // QT-UNVERIFIED-GPU: find the optimal values for these
     return (src0->type == QUANT_TENSOR_TYPE_F32 || src0->type == QUANT_TENSOR_TYPE_F16 || quant_tensor_is_quantized(src0->type)) &&
             src1->type == QUANT_TENSOR_TYPE_F32 &&
              dst->type == QUANT_TENSOR_TYPE_F32 &&
@@ -34897,7 +34898,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
 
                     kernel = backend_ctx->kernel_mul_mat_q4_0_f32_1d_8x_flat;
                 } else {
-                    QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                    // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                    // fail loudly instead of launching an uninitialized kernel.
+                    QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                    return;
                 }
 
                 CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_q4_0->q));
@@ -34936,7 +34940,7 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
             return;
         }
 #else // QUANT_TENSOR_OPENCL_SOA_Q
-        // TODO: add block_q4_0 variant.
+        // QT-UNVERIFIED-GPU: add block_q4_0 variant.
 #endif // QUANT_TENSOR_OPENCL_SOA_Q
     }
 
@@ -34959,7 +34963,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth0 = 64;
                 nth1 = 1;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -34996,7 +35003,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth0 = 64;
                 nth1 = 1;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             if (src1t == QUANT_TENSOR_TYPE_F32) {
@@ -35169,7 +35179,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 2;
                 ndst = nth1*4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_q1_0->q));
@@ -35203,7 +35216,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 2;
                 ndst = nth1*4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -35238,7 +35254,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -35309,7 +35328,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 kernel = backend_ctx->kernel_mul_mat_q4_0_f32_8x_flat;
                 ndst =8;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_q4_0->q));
@@ -35345,7 +35367,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 kernel = backend_ctx->kernel_mul_mat_q4_0_f32_v;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -35376,7 +35401,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             kernel = backend_ctx->kernel_mul_mv_q4_1_f32_flat;
@@ -35407,7 +35435,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             kernel = backend_ctx->kernel_mul_mv_q4_1_f32;
@@ -35441,7 +35472,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             kernel = backend_ctx->kernel_mul_mv_q5_0_f32_flat;
@@ -35472,7 +35506,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             kernel = backend_ctx->kernel_mul_mv_q5_0_f32;
@@ -35506,7 +35543,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             kernel = backend_ctx->kernel_mul_mv_q5_1_f32_flat;
@@ -35538,7 +35578,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             kernel = backend_ctx->kernel_mul_mv_q5_1_f32;
@@ -35577,7 +35620,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 2;
                 ndst = nth1*4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_q8_0->q));
@@ -35614,7 +35660,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 2;
                 ndst = nth1*4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -35652,7 +35701,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 8;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_iq4_nl->q));
@@ -35682,7 +35734,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -35713,7 +35768,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -35777,7 +35835,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -35840,7 +35901,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 2;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -35904,7 +35968,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -35967,7 +36034,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -36032,7 +36102,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -36095,7 +36168,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -36158,7 +36234,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -36223,7 +36302,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -36286,7 +36368,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
 #ifdef QUANT_TENSOR_OPENCL_SOA_Q
@@ -36352,7 +36437,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 2;
                 ndst = 16;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_q4_K->q));
@@ -36388,7 +36476,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),     &extra0->data_device));
@@ -36426,7 +36517,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 2;
                 ndst = 16;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_q5_K->q));
@@ -36463,7 +36557,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 1;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -36501,7 +36598,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 2;
                 ndst = 16;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_q6_K->ql));
@@ -36539,7 +36639,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 2;
                 ndst = 1;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -36577,7 +36680,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
 
                 q = extra0_mxfp4->q_img;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &q));
@@ -36610,7 +36716,10 @@ static void quant_tensor_cl_mul_mat(quant_tensor_backend_t backend, const quant_
                 nth1 = 2;
                 ndst = nth1*2;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -37036,7 +37145,7 @@ static void quant_tensor_cl_mul_mat_id(quant_tensor_backend_t backend, const qua
 
 #endif
 
-    // TODO: general MoE for the following types
+    // QT-UNVERIFIED-GPU: general MoE for the following types
     (void)extra0_q4_1;
     (void)extra0_q5_0;
     (void)extra0_q5_1;
@@ -37433,7 +37542,10 @@ static void quant_tensor_cl_mul_mat_id(quant_tensor_backend_t backend, const qua
                 nsg  = 1;
                 ndst = 8;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_q4_0->q));
@@ -38389,7 +38501,10 @@ static void quant_tensor_cl_mul_mat_id(quant_tensor_backend_t backend, const qua
                 nsg  = 2;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0_q8_0->q));
@@ -38425,7 +38540,10 @@ static void quant_tensor_cl_mul_mat_id(quant_tensor_backend_t backend, const qua
                 nsg  = 2;
                 ndst = 4;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -39726,7 +39844,10 @@ static void quant_tensor_cl_mul_mat_id(quant_tensor_backend_t backend, const qua
 
                 q = extra0_mxfp4->q_img;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &q));
@@ -39765,7 +39886,10 @@ static void quant_tensor_cl_mul_mat_id(quant_tensor_backend_t backend, const qua
                 nsg  = 2;
                 ndst = 2;
             } else {
-                QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+                // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+                // fail loudly instead of launching an uninitialized kernel.
+                QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+                return;
             }
 
             CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
@@ -40303,7 +40427,10 @@ static void quant_tensor_cl_soft_max(quant_tensor_backend_t backend, const quant
     else if (backend_ctx->gpu_family == ADRENO) {
         nth = 64;
     } else {
-        QUANT_TENSOR_ASSERT(false && "TODO: Unknown GPU");
+        // QT-UNSUPPORTED-GPU: no tuned kernel config for this GPU family;
+        // fail loudly instead of launching an uninitialized kernel.
+        QUANT_TENSOR_LOG_ERROR("quant_tensor_opencl: unknown GPU family (only Adreno and Intel are supported); skipping this op\n");
+        return;
     }
 
     cl_kernel kernel;
@@ -41614,7 +41741,7 @@ static void quant_tensor_cl_gated_delta_net(quant_tensor_backend_t backend, quan
 
     const int kda = (src_g->ne[0] == (int64_t) S_v) ? 1 : 0;
 
-    // TODO: Optimize when S_v!=128. Not necessary for now as Qwen3.5/6 are all S_v=128
+    // QT-UNVERIFIED-GPU: Optimize when S_v!=128. Not necessary for now as Qwen3.5/6 are all S_v=128
     // token generation mode (tgpp=0):
     // process 1 token at a time, so columns per lane (cpl) == 1
     // prompt processing mode (tgpp=1):

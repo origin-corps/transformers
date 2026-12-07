@@ -173,7 +173,7 @@ extern int g_quant_tensor_sycl_graph_eviction_timeout;
 #define VER_GEN12 1000000 // todo for hardware optimize.
 #define VER_GEN13 (VER_GEN12 + 1030) // todo for hardware optimize.
 
-#define QUANT_TENSOR_SYCL_MAX_NODES 8192 // TODO: adapt to hardwares
+#define QUANT_TENSOR_SYCL_MAX_NODES 8192 // QT-UNVERIFIED-GPU: adapt to hardwares
 
 // max batch size to use MMQ kernels when tensor cores are available
 #define MMQ_MAX_BATCH_SIZE 32

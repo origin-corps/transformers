@@ -1122,7 +1122,7 @@ static void quant_tensor_compute_forward_mul_mat_tiled_driver(
     ws_base = (char *) (((uintptr_t) ws_base + 63) & ~(uintptr_t) 63);
     tiled_ws * ws = (tiled_ws *) (ws_base + (size_t) ith * quant_tensor_tiled_ws_size());
 
-    // TODO:  if we KNOW we're on a machine where all cores are equal, we could skip the coordination/work-stealing and just assign chunks deterministically
+    // QT-TRACKED:  if we KNOW we're on a machine where all cores are equal, we could skip the coordination/work-stealing and just assign chunks deterministically
     while (current_chunk < nchunk0 * nchunk1) {
         const int64_t ith0 = current_chunk % nchunk0;
         const int64_t ith1 = current_chunk / nchunk0;

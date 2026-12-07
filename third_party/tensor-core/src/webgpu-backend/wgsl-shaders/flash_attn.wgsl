@@ -152,7 +152,7 @@ fn main(@builtin(workgroup_id) wg_id: vec3<u32>,
       workgroupBarrier();
 
       // accumulate q block * k block into registers across the entire KV tile
-      // TODO: this loop seems to be the current largest bottleneck
+      // QT-UNVERIFIED-GPU: this loop seems to be the current largest bottleneck
       // this bracket exists to scope the lifetime of variables, reducing register pressure
       {
 #ifdef K_DIRECT
@@ -226,7 +226,7 @@ fn main(@builtin(workgroup_id) wg_id: vec3<u32>,
 
 #ifdef MASK
       // load mask tile into shared memory for this KV block
-      // TODO: optimize and skip if mask is -INF for the entire tile
+      // QT-UNVERIFIED-GPU: optimize and skip if mask is -INF for the entire tile
       for (var elem_idx = local_id.x; elem_idx < Q_TILE * KV_TILE; elem_idx += WG_SIZE) {
           let mask_row = elem_idx / KV_TILE;
           let mask_col = elem_idx % KV_TILE;

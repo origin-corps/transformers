@@ -1131,7 +1131,7 @@ static bool quant_tensor_metal_has_tensor(id<MTLDevice> device) {
     // - M2 Ultra:   ~5% slower
     // - M4, M4 Max: no significant difference
     //
-    // TODO: try to update the tensor API kernels to at least match the simdgroup performance
+    // QT-UNVERIFIED-GPU: try to update the tensor API kernels to at least match the simdgroup performance
     if ([device supportsFamily:MTLGPUFamilyApple10_QUANT_TENSOR]) {
         return true;
     }
@@ -1847,7 +1847,7 @@ bool quant_tensor_metal_device_supports_op(quant_tensor_metal_device_t dev, cons
                 default:
                     return false;
             }
-            return has_simdgroup_mm; // TODO: over-restricted for vec-kernels
+            return has_simdgroup_mm; // QT-UNVERIFIED-GPU: over-restricted for vec-kernels
         case QUANT_TENSOR_OP_LIGHTNING_INDEXER:
             if (op->src[0]->ne[0] != OP_LIGHTNING_INDEXER_DK) {
                 return false;
@@ -2449,7 +2449,7 @@ void quant_tensor_metal_buffer_set_tensor(quant_tensor_metal_buffer_t buf, struc
         }
 
         [cmd_buf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-                             // TODO: can check for errors here
+                             // QT-UNVERIFIED-GPU: can check for errors here
             QUANT_TENSOR_UNUSED(cb);
 
             dispatch_semaphore_signal(completion_semaphore);
