@@ -114,6 +114,9 @@ struct FusionArchHyperparams {
     float f_norm_rms_eps = 1e-5f;
     float f_norm_eps = 1e-5f;
     float f_attention_scale = 0.0f;
+    // RoPE frequency base (wire key "rope.freq_base"); the executor's
+    // rope op needs it, the IR builder records it in node fparams[0].
+    float rope_freq_base_train = 10000.0f;
     float expert_weights_scale = 1.0f;
     float ssm_norm_eps = 0.0f;
 
