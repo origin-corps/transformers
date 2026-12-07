@@ -63,9 +63,10 @@ namespace quant {
 //   stored bytes <= ceil(claimed_bpw * n / 8) — for FULL blocks (n = 256) and
 //   for TAIL blocks alike. The former "+1 container-alignment byte" allowance
 //   was removed by Operation Clean task S3 (2026-11-18): after the L2 codec
-//   rewire all 69 live formats fit the strict budget (measured 0/1794
-//   format x size combinations over budget), so the allowance only masked
-//   regressions.
+//   rewire all live formats fit the strict budget (at rewire time 69 formats
+//   were live; measured 0/1794 format x size combinations over budget;
+//   test_wire_budgets re-checks every live format today), so the allowance
+//   only masked regressions.
 bool quantize_block_all(Format fmt, const float* w, int n,
                         std::vector<uint8_t>& indices, std::vector<uint8_t>& codebook);
 
