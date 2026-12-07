@@ -7,14 +7,17 @@
 // implemented here directly over the candidate array. The temp-ext, dry,
 // adaptive-p, xtc, mirostat, mirostat-v2, and top-n-sigma leaves follow the
 // pinned reference CPU apply logic @4f96610 and are pinned numerically by
-// tests/test_fusion_sampler_numerics.cpp; min-p/typical and infill stay
-// unverified (infill is a documented placeholder). DRY breaker
-// preprocessing follows the pinned overlapping-token expansion (40-char
-// truncation, 64-breaker cap, 20-token tail cap) and is exercised there on
-// a tiny vocab; breaker shapes that vocab cannot express stay unverified.
-// Context-dependent fields (candidate access from a live engine
-// context) stay nullptr until a Fusion context/executor exists; the seam
-// header documents those as optional.
+// tests/test_fusion_sampler_numerics.cpp; min-p/typical/infill follow the
+// pinned applies as well (sampler-remainder wave, numerically verified).
+// DRY breaker preprocessing follows the pinned overlapping-token expansion
+// (40-char truncation, 64-breaker cap, 20-token tail cap).
+// The context-dependent seam ops are real: get_candidates serves the
+// candidate storage an executor filled through fusion_context_set_logits
+// (include/context/fusion_context.h), get_sampled_token returns the token
+// recorded through fusion_context_set_sampled_token, and synchronize is a
+// non-null op (CPU storage is written synchronously, so there is nothing
+// to wait for). Proven end-to-end, without grammar, by
+// tests/test_fusion_context_path.cpp.
 
 #include "fusion/common/fusion_core_seam_bindings.h"
 #include "fusion/common/fusion_core_seam.h"
@@ -51,13 +54,22 @@ double fusion_time_ms_default() {
 // ---------------------------------------------------------------- context
 // Real (if minimal) FusionContext: candidate storage fed by an executor
 // through fusion_context_set_logits. get_candidates serves this storage;
-// sampled-token reads return what the executor recorded. There is no
-// FusionContext executor producing logits yet (L1 IR execution lives in
-// quant/arch_executor.h); this object is the seam-side half of it.
+// sampled-token reads return what the executor recorded. Executor-produced
+// logits come from quant/arch_executor.h (FusionExecutor::run); the caller
+// copies them into this context, samples through the seam sampler ops, and
+// records the chosen token back with fusion_context_set_sampled_token.
+// Exercised end-to-end by tests/test_arch_executor.cpp (feed + greedy) and
+// tests/test_fusion_context_path.cpp (full contract). This context holds
+// exactly one position: the seam idx argument is ignored (see seam_*
+// below), so multi-position callers set_logits per position.
 
 struct fusion_context {
     std::vector<fusion_token_data> store;
-    fusion_token_data_array view{};
+    // mutable: the seam serves this view through a const context pointer
+    // (get_candidates takes const fusion_context*) while sampler_apply is
+    // specified to mutate candidates in place. The backing store is owned
+    // here; the view is re-pointed on every successful set_logits.
+    mutable fusion_token_data_array view{};
     fusion_token sampled = FUSION_TOKEN_NULL;
     bool has_logits = false;
 };
@@ -94,19 +106,30 @@ fusion_token fusion_context_last_sampled(const fusion_context * ctx) {
     return ctx ? ctx->sampled : FUSION_TOKEN_NULL;
 }
 
-static fusion_token_data_array * seam_get_candidates(const fusion_context * ctx, int) {
+static fusion_token_data_array * seam_get_candidates(const fusion_context * ctx, int /*idx*/) {
+    // idx is ignored: this context stores a single (most recently set)
+    // position. Returns nullptr until the first successful set_logits.
     if (!ctx || !ctx->has_logits) {
         return nullptr;
     }
-    return const_cast<fusion_token_data_array *>(&ctx->view);
+    return &ctx->view;
 }
 
-static fusion_token seam_get_sampled_token(const fusion_context * ctx, int) {
+static fusion_token seam_get_sampled_token(const fusion_context * ctx, int /*idx*/) {
+    // idx is ignored (single-position context, as above); returns the
+    // recorded token, or FUSION_TOKEN_NULL when none was recorded.
     return ctx ? ctx->sampled : FUSION_TOKEN_NULL;
 }
 
-static void seam_synchronize(fusion_context *) {
-    // CPU execution is synchronous by construction.
+static void seam_synchronize(fusion_context * /*ctx*/) {
+    // Real semantics, not a placeholder: candidates live in CPU-owned
+    // storage written synchronously by fusion_context_set_logits on the
+    // calling thread, so after set_logits returns the values are already
+    // visible to get_candidates and there is nothing to wait for. The op
+    // preserves candidates and the sampled token, and is null-safe. The
+    // sampling loop calls it before reading candidates, so the table slot
+    // must stay non-null (may-be-nullptr in the seam header only covers
+    // backends with asynchronous execution).
 }
 
 // ---------------------------------------------------------------- vocab ops
