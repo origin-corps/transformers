@@ -17,7 +17,7 @@ committed.
 | Projector types with token-count formula checked | 94 of 100 | **shape-verified** (formula level) |
 | Projector name-map entries round-tripped | 99 of 99 | **verified** |
 | Real mmproj weight files executed | 0 | **unverified** (blocked, see below) |
-| Text-model glue (`fusion_mtmd_text_*`) real backend | 1 tiny GGUF path | **synthetic-verified** (GAP-L4-TEXT-01 filled for F32/I32 files in the 20 implemented archs; see below) |
+| Text-model glue (`fusion_mtmd_text_*`) real backend | 1 tiny GGUF path | **synthetic-verified** (GAP-L4-TEXT-01 filled; F32/I32 and quantized files in the 20 implemented archs dequantize on load; see below) |
 
 Harness: `tests/test_fusion_mtmd_runtime_verify.cpp` ->
 exe `fusion_mtmd_runtime_verify` (CTest `fusion_mtmd_runtime_verify`),
@@ -126,11 +126,12 @@ FusionContext seam path is proven (`tests/test_fusion_context_path.cpp`).
 
 - **Load**: tensor-core GGUF reader -> `FusionFileManifest` for the arch
   factory (20 implemented architectures) + `MetadataCapture` for
-  `quant::Vocab` + materialized F32/I32 payloads. `init_from_user` takes a
+  `quant::Vocab` + dequantized F32/I32 payloads (shared
+  `quant/wire_dequant.h`). `init_from_user` takes a
   `gguf_context` and fills tensors through the caller callback (with a
   synthesized zero `token_embd.weight` when the synthetic context omits
   it, matching the callback neutral-fill convention). Other architectures,
-  missing files, and files whose architecture tensors are not F32/I32 fail
+  missing files, and files with removed/unknown wire tensor types fail
   cleanly (null).
 - **Process**: per sequence the full position history is replayed through
   the recorded arch graph on `quant::FusionExecutor` (replay stands in for
@@ -147,7 +148,7 @@ FusionContext seam path is proven (`tests/test_fusion_context_path.cpp`).
   state get/set (documented host-endian scratch format).
 
 Proof (`tests/test_fusion_mtmd_text_glue.cpp`, exe `fusion_mtmd_text_glue`,
-115 checks): synthetic tiny qwen3 GGUF built in-test (1 layer, F32
+310 checks): synthetic tiny qwen3 GGUF built in-test (1 layer, F32
 payloads, SPM vocab incl. byte tokens) -> load + vocab queries +
 tokenize/token_to_piece sizing protocols -> finite logits/embeddings,
 bitwise-deterministic repeat, incremental decode == batched decode,
@@ -156,11 +157,14 @@ x2 doubles logits), multi-row embedding batches, mixed token+embd batch,
 state round-trip, embeddings-disabled gating, `init_from_user` parity with
 the file path, and clean-failure edges.
 
+Quantized tensor files now load: dequantize-on-load landed via the
+shared `quant/wire_dequant.h` decoder (every live wire type;
+`tests/test_fusion_mtmd_text_glue.cpp` proves Q3_K/Q4_K/Q5_K/Q6_K/Q8_K
+tiny models bitwise-equal to their F32 references, and cross-checks
+every block type against the pinned tensor-core kernels). Real
+publisher-weight files remain unverified on this host (no weights).
+
 Still **not** claimed (named limits, all clean-failing):
-- quantized tensor files (Q4_K/Q8_0/F16/...): payloads are not
-  materialized/dequantized; load fails. Dequantize-on-load is the named
-  follow-up — real publisher checkpoints are usually quantized, so
-  real-weight text paths remain blocked on that, not on the glue shape.
 - M-RoPE section positions beyond `pos[0]` (builders record
   single-section rope; `rope_type` never reports M-RoPE for landed archs).
 - recurrent/SSM arch graphs beyond what the executor accepts, and
@@ -192,11 +196,11 @@ Everything below is operator-supplied, outside the repo, never committed:
    the projector's output width (`n_mmproj_embd`).
 2. **A drop location outside the repo**, e.g. `C:\weights\<model>\`
    containing both files. Weights are never copied into the worktree.
-3. **A loadable text backbone**: the glue is real (above), but only
-   F32/I32 files in implemented architectures load. A typical quantized
-   publisher checkpoint still returns null at load until
-   dequantize-on-load lands — that, not the glue contract, is the
-   remaining text-side blocker for real files.
+3. **A loadable text backbone**: the glue is real (above) and
+   quantized publisher checkpoints now dequantize on load through the
+   shared wire decoder; a real file still needs verification against
+   operator weights (synthetic-only proof so far), which is the
+   remaining text-side step for real files.
 
 The harness already has the env-gated probe for step 2/3:
 `FUSION_MTMD_TEST_MMPROJ=<mmproj path>` and
@@ -232,3 +236,11 @@ Last run (wave 2): `fusion_mtmd_media_smoke`, `fusion_mtmd_runtime_verify`
 (59 checks) and `fusion_mtmd_text_glue` (115 checks) pass (3/3), plus
 `test_arch_executor` / `test_arch_models` regressions for the shared
 executor/graph changes. No grammar tests were run.
+
+Dequantize-on-load run (slice/dequant-load): `fusion_mtmd_text_glue`
+(310 checks, incl. Q3_K/Q4_K/Q5_K/Q6_K/Q8_K bitwise-vs-F32-reference and
+init_from_user quantized parity, plus the shared-decoder cross-check
+against the pinned tensor-core kernels) and
+`fusion_mtmd_runtime_verify` (59 checks) pass; server
+`model_server_gguf_generation_smoke.py` passes incl. the new Q4_K
+greedy `/completion` variant. No grammar tests were run.

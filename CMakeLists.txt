@@ -208,6 +208,15 @@ add_library(quant_tokenizer
 target_include_directories(quant_tokenizer PUBLIC include)
 target_link_libraries(quant_tokenizer PUBLIC quant_core)
 
+# Shared GGUF wire-tensor dequantizer (one implementation for the
+# server loader and the multimodal text glue; stdlib-only).
+add_library(quant_wire_dequant STATIC
+  src/model/wire_dequant.cpp
+)
+target_include_directories(quant_wire_dequant PUBLIC include)
+target_link_libraries(quant_wire_dequant PUBLIC quant_core)
+set_target_properties(quant_wire_dequant PROPERTIES CXX_STANDARD 20)
+
 # Model wire file library (L8): reader/writer + HF converter core.
 # Placement under src/adapters is justified beside the existing bridge
 # loaders; the library is dependency-free so it wires into the main build
@@ -219,7 +228,7 @@ add_library(quant_model_wire
   src/adapters/src/hf_tokenizer_spec.cpp
 )
 target_include_directories(quant_model_wire PUBLIC src/adapters/include)
-target_link_libraries(quant_model_wire PUBLIC quant_core)
+target_link_libraries(quant_model_wire PUBLIC quant_core PRIVATE quant_wire_dequant)
 
 add_library(quant_trainer
   src/trainer/optimizer.cpp
@@ -701,7 +710,7 @@ if(QUANT_BUILD_MODEL_SERVER)
   # reader (quant_model_wire) and the arch catalog/factory + graph
   # builders (quant_arch_models) even without the tensor-core executor;
   # without QUANT_TENSOR_CORE decode still fails loudly by name.
-  target_link_libraries(quant_model_server PRIVATE quant_model_wire quant_arch_models)
+  target_link_libraries(quant_model_server PRIVATE quant_model_wire quant_arch_models quant_wire_dequant)
   if(QUANT_TENSOR_CORE)
     target_compile_definitions(quant_model_server PRIVATE FUSION_SERVER_HAS_EXECUTOR=1)
   endif()

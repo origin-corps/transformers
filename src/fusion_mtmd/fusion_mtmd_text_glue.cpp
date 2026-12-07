@@ -3,7 +3,8 @@
 //
 // Real backend (this wave replaces the L4 clean-fail stub):
 //   - load: tensor-core GGUF reader -> FusionFileManifest (arch factory) +
-//     MetadataCapture (quant::Vocab) + materialized F32/I32 payloads.
+//     MetadataCapture (quant::Vocab) + dequantized F32/I32 payloads
+//     (shared quant/wire_dequant.h decoder, every live wire type).
 //   - process: per sequence, the full position history is replayed from
 //     position 0 through the arch builder graph (recorded with
 //     cparams.inp_embd, so token positions are gathered from the embedding
@@ -17,8 +18,8 @@
 //
 // Honest limits (clean failure, never fabricated output):
 //   - only the 20 factory-implemented architectures load; others return null.
-//   - only F32/I32 architecture tensors are materialized (the executor's
-//     named inputs are F32/I32); quantized tensor files fail to load.
+//   - architecture tensors are dequantized to F32 at load (the executor's
+//     named inputs are F32/I32); removed/unknown wire types fail to load.
 //   - positions consume pos[0] only (single-section RoPE in the builders).
 //   - init_from_user requires a complete manifest for the architecture
 //     (plus a synthesized zero token_embd when absent, matching the
@@ -33,6 +34,7 @@
 #include "quant/arch_registry.h"
 #include "quant/gguf_min.h"
 #include "quant/vocab.h"
+#include "quant/wire_dequant.h"
 #include "quant_gguf.h"
 #include "quant_tensor.h"
 #include "quant_tensor_backend.h"
@@ -121,37 +123,21 @@ struct fusion_mtmd_text_context {
 
 namespace {
 
-quant::ArchElemType arch_type_from_quant(quant_tensor_type t) {
-    switch (t) {
-        case QUANT_TENSOR_TYPE_F32:  return quant::ArchElemType::F32;
-        case QUANT_TENSOR_TYPE_F16:  return quant::ArchElemType::F16;
-        case QUANT_TENSOR_TYPE_BF16: return quant::ArchElemType::BF16;
-        case QUANT_TENSOR_TYPE_I32:  return quant::ArchElemType::I32;
-        case QUANT_TENSOR_TYPE_Q8_0: return quant::ArchElemType::Q8_0;
-        case QUANT_TENSOR_TYPE_Q4_0: return quant::ArchElemType::Q4_0;
-        case QUANT_TENSOR_TYPE_Q4_K: return quant::ArchElemType::Q4_K;
-        case QUANT_TENSOR_TYPE_Q5_K: return quant::ArchElemType::Q5_K;
-        case QUANT_TENSOR_TYPE_Q6_K: return quant::ArchElemType::Q6_K;
-        case QUANT_TENSOR_TYPE_Q8_K: return quant::ArchElemType::Q8_K;
-        default:                     return quant::ArchElemType::Q8_0; // never materialized; executor rejects by name
+// Manifest element type after dequantize-on-load: every live wire type
+// decodes to F32 except I32 (code 26), which stays I32. Removed/unknown
+// codes keep a placeholder that is never materialized (the dequantizer
+// rejects them by name and the load fails).
+quant::ArchElemType arch_type_decoded_from_wire(uint32_t wire_code) {
+    if (wire_code == 26) {
+        return quant::ArchElemType::I32;
     }
+    uint64_t epb = 0, bpb = 0;
+    if (quant::wire_tensor_layout(wire_code, epb, bpb)) {
+        return quant::ArchElemType::F32;
+    }
+    return quant::ArchElemType::Q8_0;
 }
 
-quant_tensor_type quant_type_from_arch(quant::ArchElemType t) {
-    switch (t) {
-        case quant::ArchElemType::F32:  return QUANT_TENSOR_TYPE_F32;
-        case quant::ArchElemType::F16:  return QUANT_TENSOR_TYPE_F16;
-        case quant::ArchElemType::BF16: return QUANT_TENSOR_TYPE_BF16;
-        case quant::ArchElemType::I32:  return QUANT_TENSOR_TYPE_I32;
-        case quant::ArchElemType::Q8_0: return QUANT_TENSOR_TYPE_Q8_0;
-        case quant::ArchElemType::Q4_0: return QUANT_TENSOR_TYPE_Q4_0;
-        case quant::ArchElemType::Q4_K: return QUANT_TENSOR_TYPE_Q4_K;
-        case quant::ArchElemType::Q5_K: return QUANT_TENSOR_TYPE_Q5_K;
-        case quant::ArchElemType::Q6_K: return QUANT_TENSOR_TYPE_Q6_K;
-        case quant::ArchElemType::Q8_K: return QUANT_TENSOR_TYPE_Q8_K;
-    }
-    return QUANT_TENSOR_TYPE_F32;
-}
 
 // Fill the arch-factory manifest and the vocab metadata capture from a
 // tensor-core GGUF context. Values are converted per wire type; integer
@@ -287,7 +273,7 @@ bool fill_from_gguf(gguf_context * g, quant::FusionFileManifest & man, quant::Me
         if (!name) continue;
         const int64_t * ne = gguf_get_tensor_ne(g, i);
         man.tensors[name] = {ne[0], ne[1], ne[2], ne[3]};
-        man.tensor_types[name] = arch_type_from_quant(gguf_get_tensor_type(g, i));
+        man.tensor_types[name] = arch_type_decoded_from_wire((uint32_t) gguf_get_tensor_type(g, i));
     }
     return true;
 }
@@ -315,9 +301,10 @@ std::unique_ptr<fusion_mtmd_text_vocab> build_vocab(const quant::MetadataCapture
     }
 }
 
-// Assemble the model handle from a loaded arch model, vocab and materialized
-// weights. Fails (nullptr) when the arch needs a tensor the executor cannot
-// be fed (missing payload or non-F32/I32 element type) -- loud, not fake.
+// Assemble the model handle from a loaded arch model, vocab and
+// dequantized weights. Fails (nullptr) when the arch needs a tensor
+// whose decoded payload is missing -- loud, not fake. (Arch tensor
+// types are the decoded F32/I32 types: fill_from_gguf records them so.)
 std::unique_ptr<fusion_mtmd_text_model> finish_model(
         std::unique_ptr<quant::FusionArchModelBase> arch,
         std::unique_ptr<fusion_mtmd_text_vocab> vocab_obj,
@@ -419,40 +406,51 @@ fusion_mtmd_text_model * load_from_gguf_file(const char * path) {
     std::unordered_map<std::string, std::vector<float>> weights_f32;
     std::unordered_map<std::string, std::vector<int32_t>> weights_i32;
     const int64_t n_tensors = gguf_get_n_tensors(g);
+    // OPTIMIZATION PASS 2 (glue load): one payload scratch buffer reused
+    // across tensors; each tensor decodes straight into its weight vector.
+    std::vector<uint8_t> payload;
     for (int64_t i = 0; i < n_tensors; ++i) {
-        const enum quant_tensor_type qt = gguf_get_tensor_type(g, i);
-        if (qt != QUANT_TENSOR_TYPE_F32 && qt != QUANT_TENSOR_TYPE_I32) {
-            continue; // not materialized; finish_model rejects if the arch needs it
-        }
+        const uint32_t wire_code = (uint32_t) gguf_get_tensor_type(g, i);
         const char * name = gguf_get_tensor_name(g, i);
+        if (!name) {
+            return nullptr;
+        }
         const int64_t * ne = gguf_get_tensor_ne(g, i);
         int64_t elems = 1;
         for (int d = 0; d < 4; ++d) elems *= ne[d];
         if (elems <= 0) {
             return nullptr;
         }
-        const size_t bytes = (size_t) elems * 4;
-        if (gguf_get_tensor_size(g, i) != bytes) {
-            return nullptr; // row padding on F32/I32 tensors is not expected; fail loudly
+        uint64_t expect_bytes = 0;
+        if (!quant::wire_tensor_expected_bytes(wire_code, (uint64_t) elems, expect_bytes)) {
+            return nullptr; // removed/unknown wire type or non-divisible block count; fail loudly
         }
+        if (gguf_get_tensor_size(g, i) != expect_bytes) {
+            return nullptr; // row padding on packed blocks is not expected; fail loudly
+        }
+        payload.resize((size_t) expect_bytes);
         f.seekg((std::streamoff) (data_off + gguf_get_tensor_offset(g, i)), std::ios::beg);
         if (!f) {
             return nullptr;
         }
-        if (qt == QUANT_TENSOR_TYPE_F32) {
-            auto & v = weights_f32[name];
-            v.resize((size_t) elems);
-            if (!f.read(reinterpret_cast<char *>(v.data()), (std::streamsize) bytes)) {
-                return nullptr;
-            }
+        if (expect_bytes > 0 && !f.read(reinterpret_cast<char *>(payload.data()), (std::streamsize) expect_bytes)) {
+            return nullptr;
+        }
+        std::vector<float> f32_data;
+        std::vector<int32_t> i32_data;
+        bool is_i32 = false;
+        std::string decode_error;
+        if (!quant::dequantize_wire_tensor(wire_code, (uint64_t) elems, payload.data(), expect_bytes,
+                                           f32_data, i32_data, is_i32, decode_error)) {
+            return nullptr;
+        }
+        if (is_i32) {
+            weights_i32.emplace(name, std::move(i32_data));
         } else {
-            auto & v = weights_i32[name];
-            v.resize((size_t) elems);
-            if (!f.read(reinterpret_cast<char *>(v.data()), (std::streamsize) bytes)) {
-                return nullptr;
-            }
+            weights_f32.emplace(name, std::move(f32_data));
         }
     }
+
 
     auto arch = load_arch(man);
     auto vocab_obj = build_vocab(cap);
@@ -515,19 +513,38 @@ fusion_mtmd_text_model * load_from_user_gguf(gguf_context * metadata,
         return nullptr;
     }
 
-    // Materialize every manifest tensor through the callback. Only F32/I32
-    // tensors can be fed to the executor, so anything else fails before any
-    // callback runs (the callback contract is all-or-nothing here).
+    // Materialize every manifest tensor through the callback. The
+    // callback tensors carry the ORIGINAL wire types (the callback
+    // fills packed wire bytes); dequantize-on-load below turns them
+    // into the F32/I32 payloads the executor consumes. The manifest
+    // presented to the arch factory already records decoded types
+    // (fill_from_gguf), so graph weight nodes match the decoded
+    // buffers. Validation runs before any callback (all-or-nothing).
+    std::unordered_map<std::string, uint32_t> orig_wire_code;
+    {
+        const int64_t n_src = gguf_get_n_tensors(metadata);
+        for (int64_t k = 0; k < n_src; ++k) {
+            const char * src_name = gguf_get_tensor_name(metadata, k);
+            if (src_name) {
+                orig_wire_code[src_name] = (uint32_t) gguf_get_tensor_type(metadata, k);
+            }
+        }
+    }
+    auto wire_code_for = [&](const std::string & name) -> uint32_t {
+        auto it = orig_wire_code.find(name);
+        return it != orig_wire_code.end() ? it->second : 0; // synthesized placeholder is F32
+    };
     for (const auto & [name, dims] : man.tensors) {
-        (void) name;
+        uint64_t elems = 1;
         for (int d = 0; d < 4; ++d) {
             if (dims[d] <= 0) {
                 return nullptr;
             }
+            elems *= (uint64_t) dims[d];
         }
-        const auto type = man.tensor_types.count(name) ? man.tensor_types.at(name) : quant::ArchElemType::F32;
-        if (type != quant::ArchElemType::F32 && type != quant::ArchElemType::I32) {
-            return nullptr;
+        uint64_t expect_bytes = 0;
+        if (!quant::wire_tensor_expected_bytes(wire_code_for(name), elems, expect_bytes)) {
+            return nullptr; // removed/unknown wire type or non-divisible block count
         }
     }
 
@@ -557,9 +574,8 @@ fusion_mtmd_text_model * load_from_user_gguf(gguf_context * metadata,
     for (const auto & [name, dims] : man.tensors) {
         int nd = 4;
         while (nd > 1 && dims[nd - 1] == 1) --nd;
-        const auto type = man.tensor_types.count(name) ? man.tensor_types.at(name) : quant::ArchElemType::F32;
         int64_t ne[4] = {dims[0], dims[1], dims[2], dims[3]};
-        auto * t = quant_tensor_new_tensor(ctx, quant_type_from_arch(type), nd, ne);
+        auto * t = quant_tensor_new_tensor(ctx, (quant_tensor_type) wire_code_for(name), nd, ne);
         if (!t) {
             return nullptr;
         }
@@ -584,16 +600,28 @@ fusion_mtmd_text_model * load_from_user_gguf(gguf_context * metadata,
     for (auto * t : created) {
         const std::string name = t->name;
         const size_t n = (size_t) quant_tensor_nelements(t);
-        if (t->type == QUANT_TENSOR_TYPE_F32) {
-            auto & v = weights_f32[name];
-            v.resize(n);
-            quant_tensor_backend_tensor_get(t, v.data(), 0, quant_tensor_nbytes(t));
-        } else if (t->type == QUANT_TENSOR_TYPE_I32) {
-            auto & v = weights_i32[name];
-            v.resize(n);
-            quant_tensor_backend_tensor_get(t, v.data(), 0, quant_tensor_nbytes(t));
-        } else {
+        const uint32_t wire_code = wire_code_for(name);
+        const size_t nbytes = (size_t) quant_tensor_nbytes(t);
+        uint64_t expect_bytes = 0;
+        if (!quant::wire_tensor_expected_bytes(wire_code, (uint64_t) n, expect_bytes) || expect_bytes != nbytes) {
             return nullptr;
+        }
+        std::vector<uint8_t> payload(nbytes);
+        if (nbytes > 0) {
+            quant_tensor_backend_tensor_get(t, payload.data(), 0, nbytes);
+        }
+        std::vector<float> f32_data;
+        std::vector<int32_t> i32_data;
+        bool is_i32 = false;
+        std::string decode_error;
+        if (!quant::dequantize_wire_tensor(wire_code, (uint64_t) n, payload.data(), nbytes,
+                                           f32_data, i32_data, is_i32, decode_error)) {
+            return nullptr;
+        }
+        if (is_i32) {
+            weights_i32.emplace(name, std::move(i32_data));
+        } else {
+            weights_f32.emplace(name, std::move(f32_data));
         }
     }
 
