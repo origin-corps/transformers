@@ -615,6 +615,40 @@ quant_tensor_add_backend(OpenCL)
 quant_tensor_add_backend(Hexagon)
 quant_tensor_add_backend(ZenDNN)
 quant_tensor_add_backend(OPENVINO)
+# Fusion-native backends added this wave: registration stubs (TPU/Trainium/
+# Groq/Nitro, ops loud-fail by name) and the aarch64-only Graviton
+# cpu-backend delegation (refuses to configure on non-aarch64 hosts).
+# Graviton is listed after the CPU backend above so its CMakeLists can
+# require the quant-tensor-cpu target it delegates to.
+quant_tensor_add_backend(TPU)
+quant_tensor_add_backend(Trainium)
+quant_tensor_add_backend(Graviton)
+quant_tensor_add_backend(Nitro)
+quant_tensor_add_backend(Groq)
+quant_tensor_add_backend(Distributed)
+# Fusion-native strategy registrations (thin tensor-core stubs; real
+# implementations live in the quant engine). The igpu-shared and ram-swap
+# directories are wired manually, replicating quant_tensor_add_backend()
+# exactly, because that helper derives its CMake variable and compile
+# definition by upper-casing the backend argument: a hyphenated argument
+# would produce invalid identifiers (QUANT_TENSOR_IGPU-SHARED), while an
+# unhyphenated argument would derive the wrong directory name. The public
+# identifiers therefore use underscores (QUANT_TENSOR_USE_IGPU_SHARED,
+# QUANT_TENSOR_USE_RAM_SWAP) while directories/targets keep hyphens.
+if (QUANT_TENSOR_IGPU_SHARED)
+    add_subdirectory(igpu-shared-backend)
+    message(STATUS "Including IGPU-Shared backend")
+    if (NOT QUANT_TENSOR_BACKEND_DL)
+        target_compile_definitions(quant-tensor PUBLIC QUANT_TENSOR_USE_IGPU_SHARED)
+    endif()
+endif()
+if (QUANT_TENSOR_RAM_SWAP)
+    add_subdirectory(ram-swap-backend)
+    message(STATUS "Including RAM-Swap backend")
+    if (NOT QUANT_TENSOR_BACKEND_DL)
+        target_compile_definitions(quant-tensor PUBLIC QUANT_TENSOR_USE_RAM_SWAP)
+    endif()
+endif()
 
 foreach (target quant-tensor-base quant-tensor)
     target_include_directories(${target} PUBLIC    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../include> $<INSTALL_INTERFACE:include>)
