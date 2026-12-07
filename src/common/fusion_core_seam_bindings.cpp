@@ -7,10 +7,26 @@
 // implemented here directly over the candidate array. The temp-ext, dry,
 // adaptive-p, xtc, mirostat, mirostat-v2, and top-n-sigma leaves follow the
 // pinned reference CPU apply logic @4f96610 and are pinned numerically by
-// tests/test_fusion_sampler_numerics.cpp; min-p/typical/infill follow the
-// pinned applies as well (sampler-remainder wave, numerically verified).
+// tests/test_fusion_sampler_numerics.cpp; min-p, typical, and infill follow
+// the pinned applies as well (sampler-remainder wave, numerically verified
+// in tests/test_fusion_sampler_remainder.cpp).
 // DRY breaker preprocessing follows the pinned overlapping-token expansion
 // (40-char truncation, 64-breaker cap, 20-token tail cap).
+// Bounds that remain, by construction of this seam: (1) there is no
+// graph/backend sampler op in fusion_core_sampler_ops (only the CPU
+// candidate-array apply), so the upstream temp-ext graph variant
+// (llama_sampler_temp_ext_backend_apply, @4f96610 lines 2234-2297) has no
+// execution path here; its dyn-temp formula is the same formula the CPU
+// leaf implements, but the graph path additionally clamps probs to
+// [1e-10,1] before entropy and divides logits by dyn_temp textually, so
+// it diverges from the CPU leaf where a prob is below the clamp, where
+// entropy is 0 with exponent 0 (graph log(0)*0 is NaN, CPU powf(0,0)=1),
+// and where dyn_temp is 0 (graph division by zero, CPU temp_impl keeps
+// only the argmax). (2) The default-seed entropy source is exactly the
+// upstream get_rng_seed choice (@4f96610 lines 341-352, rng_seed_from
+// below): std::random_device when its entropy() is non-zero, otherwise
+// the system_clock count; the resolved default value is therefore
+// intentionally not reproducible, only its source is pinned.
 // The context-dependent seam ops are real: get_candidates serves the
 // candidate storage an executor filled through fusion_context_set_logits
 // (include/context/fusion_context.h), get_sampled_token returns the token
@@ -32,6 +48,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <unordered_map>
 #include <unordered_set>
@@ -792,59 +809,128 @@ void apply_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
             break;
         }
         case fusion_core_sampler::Kind::MinP: {
-            ensure_probs(cur);
-            float mxp = 0.0f;
-            for (size_t i = 0; i < cur->size; ++i) {
-                mxp = std::max(mxp, cur->data[i].p);
+            // Pinned CPU form (@4f96610 llama_sampler_min_p_apply): a logit
+            // threshold max_logit + log(p), never a prob recomputation.
+            // Unsorted input first tries an order-preserving filter and
+            // only falls back to a descending sort + prefix truncate when
+            // that filter keeps fewer than min_keep. Kept candidates are
+            // prefix-compacted by shrinking size (not -inf masking), and
+            // their logit/p fields are left exactly as supplied.
+            if (s->f0 <= 0.0f || cur->size == 0) {
+                break;
             }
-            const float thr = s->f0 * mxp;
-            size_t kept = 0;
-            for (size_t i = 0; i < cur->size; ++i) {
-                if (cur->data[i].p >= thr) {
-                    kept++;
-                }
-            }
-            if (kept < (s->sz0 ? s->sz0 : 1)) {
-                sort_desc_by_prob(cur);
-                for (size_t i = (s->sz0 ? s->sz0 : 1); i < cur->size; ++i) {
-                    cur->data[i].logit = ninf;
-                    cur->data[i].p = 0.0f;
-                }
-            } else {
+            bool applied = false;
+            if (!cur->sorted) {
+                float max_logit = -std::numeric_limits<float>::max();
                 for (size_t i = 0; i < cur->size; ++i) {
-                    if (cur->data[i].p < thr) {
-                        cur->data[i].logit = ninf;
-                        cur->data[i].p = 0.0f;
+                    max_logit = std::max(max_logit, cur->data[i].logit);
+                }
+                const float min_logit = max_logit + std::log(s->f0);
+                size_t kept = 0;
+                for (size_t i = 0; i < cur->size; ++i) {
+                    if (cur->data[i].logit >= min_logit) {
+                        ++kept;
                     }
+                }
+                if (kept > 0 && kept >= s->sz0) {
+                    const bool has_sel = cur->selected >= 0 &&
+                                         static_cast<size_t>(cur->selected) < cur->size;
+                    const fusion_token sel_id = has_sel ? cur->data[cur->selected].id : FUSION_TOKEN_NULL;
+                    size_t write = 0;
+                    for (size_t i = 0; i < cur->size; ++i) {
+                        if (cur->data[i].logit >= min_logit) {
+                            cur->data[write++] = cur->data[i];
+                        }
+                    }
+                    cur->size = write;
+                    if (has_sel) {
+                        cur->selected = -1;
+                        for (size_t i = 0; i < cur->size; ++i) {
+                            if (cur->data[i].id == sel_id) {
+                                cur->selected = static_cast<int64_t>(i);
+                                break;
+                            }
+                        }
+                    }
+                    applied = true;
+                }
+            }
+            if (!applied) {
+                if (!cur->sorted) {
+                    sort_desc_by_logit(cur);
+                }
+                const float min_logit = cur->data[0].logit + std::log(s->f0);
+                size_t i = 1; // first token always matches
+                for (; i < cur->size; ++i) {
+                    if (cur->data[i].logit < min_logit && i >= s->sz0) {
+                        break;
+                    }
+                }
+                cur->size = i;
+                if (cur->selected >= static_cast<int64_t>(cur->size)) {
+                    cur->selected = -1;
                 }
             }
             break;
         }
         case fusion_core_sampler::Kind::Typical: {
-            ensure_probs(cur);
-            double entropy = 0.0;
+            // Pinned CPU form (@4f96610 llama_sampler_typical_apply):
+            // float softmax (sorted), entropy H, per-token score
+            // |-log(p) - H|, indices sorted by that score, cumulative p
+            // cut at the first index past p that also satisfies
+            // min_keep (min_keep==0 cuts at the first crossing), then
+            // prefix-compact by shrinking size in score order. The score
+            // is a log-space distance, not |p - exp(-H)|; ranking tokens
+            // on opposite sides of exp(-H) can differ between the two.
+            // p >= 1 is a no-op before any softmax. A p that underflowed
+            // to 0 contributes the 0*log(0) limit (0) to H here; the
+            // pinned float loop forms NaN for that term instead, which
+            // would leave the order undefined.
+            if (s->f0 >= 1.0f) {
+                break;
+            }
+            const bool has_sel = cur->selected >= 0 &&
+                                 static_cast<size_t>(cur->selected) < cur->size;
+            const fusion_token sel_id = has_sel ? cur->data[cur->selected].id : FUSION_TOKEN_NULL;
+            softmax_probs(cur, true);
+            float entropy = 0.0f;
             for (size_t i = 0; i < cur->size; ++i) {
                 if (cur->data[i].p > 0.0f) {
-                    entropy -= std::log(cur->data[i].p) * cur->data[i].p;
+                    entropy += -cur->data[i].p * std::log(cur->data[i].p);
                 }
             }
-            const double target = std::exp(-entropy);
-            std::sort(cur->data, cur->data + cur->size,
-                      [&](const fusion_token_data & a, const fusion_token_data & b) {
-                          return std::abs(a.p - target) < std::abs(b.p - target);
-                      });
-            cur->sorted = false;
-            double acc = 0.0;
+            std::vector<float> shifted_scores(cur->size);
             for (size_t i = 0; i < cur->size; ++i) {
-                acc += cur->data[i].p;
-                if (acc > s->f0) {
-                    for (size_t j = i + 1; j < cur->size; ++j) {
-                        if (j >= (s->sz0 ? s->sz0 : 1)) {
-                            cur->data[j].logit = ninf;
-                            cur->data[j].p = 0.0f;
-                        }
-                    }
+                shifted_scores[i] = std::fabs(-std::log(cur->data[i].p) - entropy);
+            }
+            std::vector<size_t> indices(cur->size);
+            std::iota(indices.begin(), indices.end(), size_t{0});
+            std::sort(indices.begin(), indices.end(),
+                      [&](size_t a, size_t b) { return shifted_scores[a] < shifted_scores[b]; });
+            float cum_sum = 0.0f;
+            size_t last_idx = indices.size();
+            for (size_t i = 0; i < indices.size(); ++i) {
+                cum_sum += cur->data[indices[i]].p;
+                if (cum_sum > s->f0 && (s->sz0 == 0 || i >= s->sz0 - 1)) {
+                    last_idx = i + 1;
                     break;
+                }
+            }
+            std::vector<fusion_token_data> cur_p_new;
+            cur_p_new.reserve(last_idx);
+            for (size_t i = 0; i < last_idx; ++i) {
+                cur_p_new.push_back(cur->data[indices[i]]);
+            }
+            std::copy(cur_p_new.begin(), cur_p_new.end(), cur->data);
+            cur->size = cur_p_new.size();
+            cur->sorted = false;
+            if (has_sel) {
+                cur->selected = -1;
+                for (size_t i = 0; i < cur->size; ++i) {
+                    if (cur->data[i].id == sel_id) {
+                        cur->selected = static_cast<int64_t>(i);
+                        break;
+                    }
                 }
             }
             break;
@@ -1041,8 +1127,170 @@ void apply_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
             break;
         }
         case fusion_core_sampler::Kind::Infill: {
-            // Unverified placeholder semantics: infill needs context-level
-            // suffix handling that does not exist in this seam yet.
+            // Pinned CPU form (@4f96610 llama_sampler_infill_apply). The
+            // sampler itself holds no prefix/suffix prompt state (that
+            // lives in the caller, which feeds prefix tokens through the
+            // context before sampling and suffix tokens after); its own
+            // contract is exactly: softmax+sort, EOG-vs-text prob sums
+            // with the 3*p_eog*size > p_txt early EOG-only branch,
+            // common-prefix token merging into the higher-prob token,
+            // a 0.2 non-EOG threshold pass, the single-EOT fallback when
+            // no non-EOG token survives, renormalization, then a second
+            // 1/(n_non_eog+1) threshold pass and renormalization.
+            // Pieces use the upstream token_to_piece(special=false)
+            // rule: Unknown/Control tokens have an empty piece and can
+            // never be a merge head. Without a vocab there is no EOG
+            // classification or piece source, so the leaf is a no-op
+            // (upstream requires a non-null vocab at init).
+            if (!s->vocab) {
+                break;
+            }
+            const quant::Vocab * vocab = s->vocab;
+            const bool has_sel = cur->selected >= 0 &&
+                                 static_cast<size_t>(cur->selected) < cur->size;
+            const fusion_token sel_id = has_sel ? cur->data[cur->selected].id : FUSION_TOKEN_NULL;
+            const auto remap_selected = [&]() {
+                if (!has_sel) {
+                    return;
+                }
+                cur->selected = -1;
+                for (size_t i = 0; i < cur->size; ++i) {
+                    if (cur->data[i].id == sel_id) {
+                        cur->selected = static_cast<int64_t>(i);
+                        break;
+                    }
+                }
+            };
+            const auto piece_of = [&](fusion_token id) -> std::string {
+                if (id < 0 || static_cast<uint32_t>(id) >= vocab->n_tokens()) {
+                    return std::string();
+                }
+                if (vocab->is_control(id) || vocab->is_unknown(id)) {
+                    return std::string();
+                }
+                return vocab->token_to_piece(id);
+            };
+            softmax_probs(cur, true);
+            float p_txt_sum = 0.0f;
+            float p_eog_sum = 0.0f;
+            for (size_t i = 0; i < cur->size; ++i) {
+                if (vocab->is_eog(cur->data[i].id)) {
+                    p_eog_sum += cur->data[i].p;
+                } else {
+                    p_txt_sum += cur->data[i].p;
+                }
+            }
+            if (3.0f * p_eog_sum * static_cast<float>(cur->size) > p_txt_sum) {
+                // Keep just the EOG tokens, renormalized.
+                const size_t size_org = cur->size;
+                float p_sum = 0.0f;
+                size_t write = 0;
+                for (size_t i = 0; i < size_org; ++i) {
+                    if (vocab->is_eog(cur->data[i].id)) {
+                        p_sum += cur->data[i].p;
+                        cur->data[write++] = cur->data[i];
+                    }
+                }
+                cur->size = write;
+                if (p_sum > 0.0f) {
+                    for (size_t i = 0; i < cur->size; ++i) {
+                        cur->data[i].p /= p_sum;
+                    }
+                }
+                remap_selected();
+                break;
+            }
+            // Combine tokens sharing a common prefix: merge token i1's
+            // prob into i0 when i0's piece is a prefix of i1's, keeping
+            // the higher-prob side as the survivor (logit -inf, p 0 on
+            // the merged-away side).
+            for (size_t i0 = 0; i0 < cur->size; ++i0) {
+                const std::string piece0 = piece_of(cur->data[i0].id);
+                for (size_t i1 = 0; i1 < cur->size; ++i1) {
+                    // Upstream checks the head inside the inner loop: a
+                    // head merged away as the lower-prob side ends its
+                    // own inner scan but later heads still run.
+                    if (cur->data[i0].logit == ninf) {
+                        break;
+                    }
+                    if (i0 == i1 || cur->data[i1].logit == ninf) {
+                        continue;
+                    }
+                    const std::string piece1 = piece_of(cur->data[i1].id);
+                    if (!piece0.empty() && piece0.size() <= piece1.size() &&
+                        piece1.compare(0, piece0.size(), piece0) == 0) {
+                        size_t dst = i0;
+                        size_t src = i1;
+                        if (cur->data[i1].p > cur->data[i0].p) {
+                            std::swap(dst, src);
+                        }
+                        cur->data[dst].p += cur->data[src].p;
+                        cur->data[src].logit = ninf;
+                        cur->data[src].p = 0.0f;
+                    }
+                }
+            }
+            // First threshold pass (0.2), EOG tokens always kept.
+            size_t n_non_eog = 0;
+            {
+                const size_t size_org = cur->size;
+                float p_sum = 0.0f;
+                size_t write = 0;
+                for (size_t i = 0; i < size_org; ++i) {
+                    const bool is_eog = vocab->is_eog(cur->data[i].id);
+                    if (cur->data[i].p < 0.2f && !is_eog) {
+                        continue;
+                    }
+                    if (!is_eog) {
+                        ++n_non_eog;
+                    }
+                    p_sum += cur->data[i].p;
+                    cur->data[write++] = cur->data[i];
+                }
+                cur->size = write;
+                if (n_non_eog == 0) {
+                    // Reduce to the single EOT token (p left as the
+                    // surviving head's prob, exactly as upstream).
+                    cur->size = 1;
+                    fusion_token eot = vocab->token_eot();
+                    if (eot == FUSION_TOKEN_NULL) {
+                        eot = vocab->token_eos();
+                    }
+                    if (eot != FUSION_TOKEN_NULL) {
+                        cur->data[0].id = eot;
+                    }
+                    cur->data[0].logit = 1.0f;
+                    remap_selected();
+                    break;
+                }
+                if (p_sum > 0.0f) {
+                    for (size_t i = 0; i < cur->size; ++i) {
+                        cur->data[i].p /= p_sum;
+                    }
+                }
+            }
+            // Second threshold pass (1/(n_non_eog+1)), then renormalize.
+            {
+                const size_t size_org = cur->size;
+                const float thold = 1.0f / static_cast<float>(n_non_eog + 1);
+                float p_sum = 0.0f;
+                size_t write = 0;
+                for (size_t i = 0; i < size_org; ++i) {
+                    const bool is_eog = vocab->is_eog(cur->data[i].id);
+                    if (cur->data[i].p < thold && !is_eog) {
+                        continue;
+                    }
+                    p_sum += cur->data[i].p;
+                    cur->data[write++] = cur->data[i];
+                }
+                cur->size = write;
+                if (p_sum > 0.0f) {
+                    for (size_t i = 0; i < cur->size; ++i) {
+                        cur->data[i].p /= p_sum;
+                    }
+                }
+            }
+            remap_selected();
             break;
         }
         case fusion_core_sampler::Kind::LogitBias: {
@@ -1147,7 +1395,11 @@ static fusion_core_sampler * seam_init_greedy() {
 static fusion_core_sampler * seam_init_dist(uint32_t seed) {
     auto * s = make_sampler(fusion_core_sampler::Kind::Dist);
     s->seed = seed;
-    s->rng.seed(seed);
+    // Pinned get_rng_seed resolution (@4f96610 llama_sampler_init_dist):
+    // a non-default seed is used verbatim; FUSION_DEFAULT_SEED resolves
+    // through rng_seed_from (random_device, or system_clock when the
+    // device has no entropy). s->seed keeps the raw seed for get_seed.
+    s->rng.seed(rng_seed_from(seed));
     return s;
 }
 static fusion_core_sampler * seam_init_temp(float temp) {
@@ -1406,6 +1658,12 @@ static void seam_sampler_reset(fusion_core_sampler * s) {
     if (s->kind == fusion_core_sampler::Kind::Xtc || s->kind == fusion_core_sampler::Kind::Mirostat ||
         s->kind == fusion_core_sampler::Kind::MirostatV2 || s->kind == fusion_core_sampler::Kind::AdaptiveP) {
         s->rng_ref.seed(rng_seed_from(s->seed));
+    }
+    if (s->kind == fusion_core_sampler::Kind::Dist) {
+        // Pinned dist reset (@4f96610 llama_sampler_dist_reset) reseeds
+        // from the stored seed through get_rng_seed, so a fixed seed
+        // replays the same stream and the default seed re-resolves.
+        s->rng.seed(rng_seed_from(s->seed));
     }
     if (s->grammar_initial) {
         s->grammar = quant::grammar_clone(*s->grammar_initial);
