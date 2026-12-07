@@ -10,6 +10,8 @@
 #include "quant/arch_executor.h"
 #include "quant/arch_graph.h"
 #include "quant/arch_model.h"
+#include "quant/arch_models.h"
+#include "quant/arch_registry.h"
 
 #include <cmath>
 #include <cstdio>
@@ -1027,7 +1029,7 @@ int main() {
     }
 
     // Attention GQA: 2 query heads share 1 KV head, 1 query token.
-    // qÂ·k scores [0,1] for both heads -> lo*v0 + hi*v1 per head.
+    // qÃ‚Â·k scores [0,1] for both heads -> lo*v0 + hi*v1 per head.
     {
         StubModel model;
         quant::FusionArchGraphContext graph(model);
@@ -1912,6 +1914,224 @@ int main() {
             std::printf("FAIL attn_swa_kv_single_token: %s\n", error.c_str());
             ++failures;
         }
+    }
+
+
+    // ---- Full recurrent-arch numeric checks: two single-token steps with
+    // state fed back equal the one-shot two-token run bitwise. ----
+    {
+        namespace Q = quant;
+
+        constexpr int64_t n_embd = 32;
+        constexpr int64_t n_vocab = 50;
+        constexpr int64_t d_inner = 32;
+        constexpr int64_t d_state = 16;
+        constexpr int64_t dt_rank = 8;
+        constexpr int64_t d_conv = 4;
+
+        auto fill = [](std::vector<float> & v, float scale, int seed, float constant = 0.0f) {
+            if (constant != 0.0f) {
+                std::fill(v.begin(), v.end(), constant);
+                return;
+            }
+            for (size_t i = 0; i < v.size(); ++i) {
+                v[i] = scale * std::sin(0.7f * static_cast<float>(i + 1) + static_cast<float>(seed));
+            }
+        };
+
+        auto make_manifest = [&](const char * wire, bool mamba2, int64_t n_layer = 1) {
+            Q::FusionFileManifest fm;
+            const std::string a = wire;
+            auto put_kv_u32 = [&](const std::string & k, uint32_t v) { fm.kv[k] = Q::FusionKvValue::make_u32(v); };
+            auto put_kv_f32 = [&](const std::string & k, float v) { fm.kv[k] = Q::FusionKvValue::make_f32(v); };
+            auto put_kv_bool = [&](const std::string & k, bool v) { fm.kv[k] = Q::FusionKvValue::make_bool(v); };
+            auto put_kv_str = [&](const std::string & k, const std::string & v) { fm.kv[k] = Q::FusionKvValue::make_str(v); };
+
+            put_kv_str("general.architecture", a);
+            put_kv_str("general.name", std::string("numeric-") + a);
+            put_kv_u32(a + ".context_length", 128);
+            put_kv_u32(a + ".embedding_length", static_cast<uint32_t>(n_embd));
+            put_kv_u32(a + ".block_count", static_cast<uint32_t>(n_layer));
+            put_kv_u32(a + ".feed_forward_length", static_cast<uint32_t>(n_embd * 4));
+            put_kv_u32(a + ".attention.head_count", 4);
+            put_kv_u32(a + ".attention.head_count_kv", 4);
+            put_kv_u32(a + ".attention.key_length", 8);
+            put_kv_u32(a + ".attention.value_length", 8);
+            put_kv_u32(a + ".vocab_size", static_cast<uint32_t>(n_vocab));
+            put_kv_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            put_kv_f32(a + ".attention.layer_norm_epsilon", 1e-5f);
+            put_kv_u32(a + ".ssm.conv_kernel", static_cast<uint32_t>(d_conv));
+            put_kv_u32(a + ".ssm.inner_size", static_cast<uint32_t>(d_inner));
+            put_kv_u32(a + ".ssm.state_size", static_cast<uint32_t>(d_state));
+            put_kv_u32(a + ".ssm.time_step_rank", static_cast<uint32_t>(dt_rank));
+            if (mamba2) {
+                put_kv_u32(a + ".ssm.group_count", 1);
+            } else {
+                put_kv_bool(a + ".ssm.dt_b_c_rms", false);
+            }
+
+            auto tensor = [&](const std::string & n, std::array<int64_t, 4> d) { fm.tensors[n] = d; };
+            tensor("token_embd.weight", {n_embd, n_vocab, 1, 1});
+            tensor("output_norm.weight", {n_embd, 1, 1, 1});
+            tensor("output.weight", {n_embd, n_vocab, 1, 1});
+            for (int64_t i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                tensor(b + "attn_norm.weight", {n_embd, 1, 1, 1});
+                tensor(b + "ssm_in.weight", {n_embd, mamba2 ? (d_inner + (d_inner + 2 * d_state) + dt_rank) : 2 * d_inner, 1, 1});
+                tensor(b + "ssm_conv1d.weight", {d_conv, mamba2 ? (d_inner + 2 * d_state) : d_inner, 1, 1});
+                tensor(b + "ssm_conv1d.bias", {mamba2 ? (d_inner + 2 * d_state) : d_inner, 1, 1, 1});
+                if (mamba2) {
+                    tensor(b + "ssm_dt.bias", {dt_rank, 1, 1, 1});
+                    tensor(b + "ssm_a", {1, dt_rank, 1, 1});
+                    tensor(b + "ssm_d", {1, dt_rank, 1, 1});
+                    tensor(b + "ssm_norm.weight", {d_inner, 1, 1, 1});
+                } else {
+                    tensor(b + "ssm_x.weight", {d_inner, dt_rank + 2 * d_state, 1, 1});
+                    tensor(b + "ssm_dt.weight", {dt_rank, d_inner, 1, 1});
+                    tensor(b + "ssm_dt.bias", {d_inner, 1, 1, 1});
+                    tensor(b + "ssm_a", {d_state, d_inner, 1, 1});
+                    tensor(b + "ssm_d", {d_inner, 1, 1, 1});
+                }
+                tensor(b + "ssm_out.weight", {d_inner, n_embd, 1, 1});
+            }
+            return fm;
+        };
+
+        auto run_recurrent_arch = [&](Q::QuantArch arch, const char * wire, bool mamba2, const char * label) {
+            std::printf("case %s_two_step_vs_oneshot ...\n", label);
+            auto fm = make_manifest(wire, mamba2);
+            auto res = Q::make_arch_model(arch, fm);
+            if (!res.model) {
+                std::printf("FAIL %s: model load: %s\n", label, res.error.c_str());
+                ++failures;
+                return;
+            }
+
+            const std::string pfx = mamba2 ? "mamba2" : "mamba1";
+            // weights (persistent across runs); per-name F32 buffers
+            std::unordered_map<std::string, std::vector<float>> weights;
+            auto add_weight = [&](const std::string & name, size_t n, float scale, int seed, float constant = 0.0f) {
+                auto & v = weights[name];
+                v.assign(n, 0.0f);
+                fill(v, scale, seed, constant);
+            };
+
+            add_weight("token_embd.weight", n_embd * n_vocab, 0.1f, 1);
+            add_weight("output.weight", n_embd * n_vocab, 0.1f, 2);
+            add_weight("output_norm.weight", n_embd, 0.0f, 0, 1.0f);
+            const std::string b = "blk.0.";
+            add_weight(b + "attn_norm.weight", n_embd, 0.0f, 0, 1.0f);
+            const int64_t conv_dim = mamba2 ? d_inner + 2 * d_state : d_inner;
+            const int64_t d_in_proj = mamba2 ? conv_dim + d_inner + dt_rank : 2 * d_inner;
+            add_weight(b + "ssm_in.weight", n_embd * d_in_proj, 0.1f, 3);
+            add_weight(b + "ssm_conv1d.weight", d_conv * conv_dim, 0.1f, 4);
+            add_weight(b + "ssm_conv1d.bias", conv_dim, 0.01f, 5);
+            add_weight(b + "ssm_out.weight", d_inner * n_embd, 0.1f, 6);
+            if (mamba2) {
+                add_weight(b + "ssm_dt.bias", dt_rank, 0.01f, 7);
+                add_weight(b + "ssm_a", dt_rank, 0.0f, 0, -1.0f);
+                add_weight(b + "ssm_d", dt_rank, 0.0f, 0, 1.0f);
+                add_weight(b + "ssm_norm.weight", d_inner, 0.0f, 0, 1.0f);
+            } else {
+                add_weight(b + "ssm_x.weight", d_inner * (dt_rank + 2 * d_state), 0.1f, 7);
+                add_weight(b + "ssm_dt.weight", dt_rank * d_inner, 0.1f, 8);
+                add_weight(b + "ssm_dt.bias", d_inner, 0.01f, 9);
+                add_weight(b + "ssm_a", d_state * d_inner, 0.0f, 0, -1.0f);
+                add_weight(b + "ssm_d", d_inner, 0.0f, 0, 1.0f);
+            }
+
+            auto base_inputs = [&]() {
+                Inputs in;
+                for (const auto & [name, v] : weights) {
+                    in[name] = Q::FusionExecutorInput{v.data(), static_cast<int64_t>(v.size())};
+                }
+                return in;
+            };
+
+            const std::string conv_key = pfx + "_conv_0";
+            const std::string ssm_key = pfx + "_ssm_0";
+            const int64_t conv_state_n = (d_conv - 1) * conv_dim;
+            const int64_t ssm_state_n = d_state * d_inner;
+
+            // one-shot: two tokens in a single run
+            std::vector<float> oneshot;
+            {
+                std::vector<float> tokens = {0.0f, 1.0f};
+                auto in = base_inputs();
+                in["inp_tokens"] = Q::FusionExecutorInput{tokens.data(), 2};
+                const float rs_ids[1] = {0.0f};
+                in["rs_ids"] = Q::FusionExecutorInput{rs_ids, 1};
+                Q::FusionStateMap st;
+                st[conv_key].f32.assign(conv_state_n, 0.0f);
+                st[ssm_key].f32.assign(ssm_state_n, 0.0f);
+                Q::FusionExecutorRunOptions opts;
+                opts.state_in = &st;
+                opts.state_out = &st;
+                Q::FusionExecutor exec;
+                std::string error;
+                if (!exec.run(*res.model->build_arch_graph(Q::FusionUbatch{2, 2, 1}, {}), in, oneshot, &error, nullptr, opts)) {
+                    std::printf("FAIL %s one-shot: %s\n", label, error.c_str());
+                    ++failures;
+                    return;
+                }
+            }
+
+            // stepped: two single-token runs, state fed back
+            std::vector<float> stepped;
+            {
+                Q::FusionStateMap st;
+                st[conv_key].f32.assign(conv_state_n, 0.0f);
+                st[ssm_key].f32.assign(ssm_state_n, 0.0f);
+                Q::FusionExecutor exec;
+                for (int step = 0; step < 2; ++step) {
+                    const float token = step == 0 ? 0.0f : 1.0f;
+                    auto in = base_inputs();
+                    in["inp_tokens"] = Q::FusionExecutorInput{&token, 1};
+                    const float rs_ids[1] = {0.0f};
+                    in["rs_ids"] = Q::FusionExecutorInput{rs_ids, 1};
+                    Q::FusionExecutorRunOptions opts;
+                    opts.state_in = &st;
+                    opts.state_out = &st;
+                    std::vector<float> logits;
+                    std::string error;
+                    if (!exec.run(*res.model->build_arch_graph(Q::FusionUbatch{1, 1, 1}, {}), in, logits, &error, nullptr, opts)) {
+                        std::printf("FAIL %s step %d: %s\n", label, step, error.c_str());
+                        ++failures;
+                        return;
+                    }
+                    stepped.insert(stepped.end(), logits.begin(), logits.end());
+                }
+            }
+
+            if (oneshot.size() != stepped.size() || oneshot.empty()) {
+                std::printf("FAIL %s: size got=%zu expected=%zu\n", label, stepped.size(), oneshot.size());
+                ++failures;
+                return;
+            }
+            size_t mismatches = 0;
+            double max_diff = 0.0;
+            for (size_t i = 0; i < oneshot.size(); ++i) {
+                if (oneshot[i] != stepped[i]) {
+                    ++mismatches;
+                    double d = std::abs(static_cast<double>(oneshot[i]) - static_cast<double>(stepped[i]));
+                    if (d > max_diff) max_diff = d;
+                    if (mismatches <= 5) {
+                        std::printf("DIFF %s[%zu] got=%.9g want=%.9g\n", label, i, static_cast<double>(stepped[i]),
+                                    static_cast<double>(oneshot[i]));
+                    }
+                }
+            }
+            if (mismatches != 0) {
+                std::printf("FAIL %s_two_step_vs_oneshot: %zu/%zu mismatches max_diff=%g\n", label, mismatches,
+                            oneshot.size(), max_diff);
+                ++failures;
+            } else {
+                std::printf("ok: %s_two_step_vs_oneshot (%zu values bitwise)\n", label, oneshot.size());
+            }
+        };
+
+        run_recurrent_arch(Q::QuantArch::Mamba, "mamba", false, "mamba");
+        run_recurrent_arch(Q::QuantArch::Mamba2, "mamba2", true, "mamba2");
     }
 
     if (failures == 0) {
