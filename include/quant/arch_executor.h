@@ -48,10 +48,14 @@ public:
     // Run the recorded graph. named_inputs supplies F32 buffers for
     // kInput/kWeight nodes by IR tensor name. On success logits_out holds
     // the F32 elements of graph.t_logits in row-major order.
+    // When embd_out is non-null, the F32 elements of graph.t_embd are
+    // additionally copied there (same row-major order); a graph without a
+    // produced t_embd then fails loudly instead of returning partial data.
     bool run(const FusionArchGraphContext & graph,
              const std::unordered_map<std::string, FusionExecutorInput> & named_inputs,
              std::vector<float> & logits_out,
-             std::string * error = nullptr);
+             std::string * error = nullptr,
+             std::vector<float> * embd_out = nullptr);
 
 private:
     void * ctx_ = nullptr;     // quant_tensor_context*

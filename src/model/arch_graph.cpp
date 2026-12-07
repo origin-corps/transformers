@@ -781,6 +781,11 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
 
 FusionTensor FusionArchGraphContext::build_inp_embd(FusionTensor tok_embd) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
+    if (cparams_.inp_embd) {
+        // Embedding-input mode (see FusionArchCparams): the caller supplies
+        // one row per position directly; tok_embd is not gathered from.
+        return self->input_tensor("inp_embd", tok_embd.ne_dim(0), n_tokens());
+    }
     FusionTensor rows = self->get_rows(tok_embd, self->input_tensor("inp_tokens", n_tokens()));
     return rows;
 }
