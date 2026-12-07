@@ -11,10 +11,14 @@
 // per-architecture coverage register (done / partial / deferred).
 //
 // Scope: single-file or sharded (model.safetensors.index.json) safetensors
-// input with F32/F16/BF16 dtypes and a tokenizer.json vocab export.
-// SentencePiece (.model) tokenizer binaries, PyTorch .bin checkpoints and
-// LoRA adapters are tracked follow-ups: architectures whose upstream
-// converter requires them fail loudly here instead of approximating.
+// input with F32/F16/BF16 dtypes and either a tokenizer.json vocab export or
+// a SentencePiece tokenizer.model binary (parsed directly: piece/score/type
+// triples, added_tokens.json and added_tokens_decoder overrides following
+// the pinned sentencepiece vocab builder, emitting tokenizer.ggml.pre,
+// tokenizer.ggml.scores and tokenizer.ggml.token_type).
+// PyTorch .bin checkpoints and LoRA adapters are tracked follow-ups:
+// architectures whose upstream converter requires them fail loudly here
+// instead of approximating.
 // Every other architecture is a tracked follow-up, never a silently
 // half-converted tensor: unmapped tensors fail the conversion unless the
 // caller explicitly allows them.
