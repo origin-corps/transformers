@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// Fusion change notice: new Fusion-authored test. Executes a recorded
-// arch graph on the vendored tensor-core CPU backend and checks the
-// resulting logits against a hand-computed reference; also exercises the
-// seam FusionContext candidate feed.
+// Fusion change notice: new Fusion-authored test. Executes recorded
+// arch graphs on the vendored tensor-core CPU backend and checks the
+// resulting logits against hand-computed references; also exercises
+// the seam FusionContext candidate feed. Expected values below are
+// derived by hand from the op formulas (rope pair rotation, causal
+// softmax attention, ssm softplus scan, gated recurrent scalar
+// recurrences, MoE top-1 silu weighting), not captured from output.
 #include "fusion/common/fusion_core_seam_bindings.h"
 #include "quant/arch_executor.h"
 #include "quant/arch_graph.h"
@@ -11,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -32,73 +36,761 @@ public:
     void load_arch_tensors(quant::FusionArchLoader &) override {}
     std::unique_ptr<quant::FusionArchGraphContext> build_arch_graph(
         quant::FusionUbatch, quant::FusionArchCparams) const override {
-        return nullptr; // not used: test records its graph directly
+        return nullptr; // not used: test records its graphs directly
     }
 };
+
+using Inputs = std::unordered_map<std::string, quant::FusionExecutorInput>;
+
+bool run_case(const char * label, const quant::FusionArchGraphContext & graph, const Inputs & inputs,
+              std::vector<float> & logits) {
+    std::printf("case %s ...\n", label);
+    std::fflush(stdout);
+    quant::FusionExecutor exec;
+    std::string error;
+    const bool ok = exec.run(graph, inputs, logits, &error);
+    if (!ok) {
+        std::printf("FAIL %s: executor failed: %s\n", label, error.c_str());
+        ++failures;
+    }
+    return ok;
+}
+
+void check_vec(const char * label, const std::vector<float> & got, const std::vector<double> & expected,
+               double tol) {
+    if (got.size() != expected.size()) {
+        std::printf("FAIL %s: size got=%zu expected=%zu\n", label, got.size(), expected.size());
+        ++failures;
+        return;
+    }
+    for (size_t i = 0; i < expected.size(); ++i) {
+        if (std::abs(static_cast<double>(got[i]) - expected[i]) > tol) {
+            std::printf("FAIL %s[%zu] got=%f expected=%f\n", label, i, got[i], expected[i]);
+            ++failures;
+        }
+    }
+}
+
+quant::FusionTensor scalar_input(quant::FusionArchGraphContext & g, const char * name) {
+    return g.input_tensor(name, 1, 1, 1);
+}
 
 } // namespace
 
 int main() {
-    StubModel model;
-    quant::FusionArchGraphContext graph(model);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::printf("case original ...\n");
+    // ---- original matmul + rms_norm + silu/scale case (unchanged) ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
 
-    auto x = graph.input_tensor("x", 4);
-    auto w = graph.input_tensor("w", 4, 3);
-    auto y = graph.mul_mat(w, x);          // [3]
-    auto z = graph.rms_norm(y, 1e-5f);     // [3]
-    auto s = graph.scale(graph.silu(z), 2.0f);
-    graph.t_logits = s;
+        auto x = graph.input_tensor("x", 4);
+        auto w = graph.input_tensor("w", 4, 3);
+        auto y = graph.mul_mat(w, x);          // [3]
+        auto z = graph.rms_norm(y, 1e-5f);     // [3]
+        auto s = graph.scale(graph.silu(z), 2.0f);
+        graph.t_logits = s;
 
-    const float x_data[4] = {1.0f, 2.0f, 3.0f, 4.0f};
-    const float w_data[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-    std::unordered_map<std::string, quant::FusionExecutorInput> inputs;
-    inputs["x"] = quant::FusionExecutorInput{x_data, 4};
-    inputs["w"] = quant::FusionExecutorInput{w_data, 12};
+        const float x_data[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+        const float w_data[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        Inputs inputs;
+        inputs["x"] = quant::FusionExecutorInput{x_data, 4};
+        inputs["w"] = quant::FusionExecutorInput{w_data, 12};
 
-    quant::FusionExecutor exec;
-    std::vector<float> logits;
-    std::string error;
-    const bool ok = exec.run(graph, inputs, logits, &error);
-    if (!ok) {
-        std::printf("executor failed: %s\n", error.c_str());
-    }
-    CHECK(ok);
-    CHECK(logits.size() == 3);
-    if (logits.size() == 3) {
-        const double ms = (1.0 + 4.0 + 9.0) / 3.0;
-        const double denom = std::sqrt(ms + 1e-5);
-        const double in[3] = {1.0, 2.0, 3.0};
-        for (int i = 0; i < 3; ++i) {
-            const double zn = in[i] / denom;
-            const double expected = 2.0 * zn / (1.0 + std::exp(-zn));
-            const double got = logits[static_cast<size_t>(i)];
-            if (std::abs(got - expected) > 1e-4) {
-                std::printf("FAIL logits[%d] got=%f expected=%f\n", i, got, expected);
-                ++failures;
+        quant::FusionExecutor exec;
+        std::vector<float> logits;
+        std::string error;
+        const bool ok = exec.run(graph, inputs, logits, &error);
+        if (!ok) {
+            std::printf("executor failed: %s\n", error.c_str());
+        }
+        CHECK(ok);
+        CHECK(logits.size() == 3);
+        if (logits.size() == 3) {
+            const double ms = (1.0 + 4.0 + 9.0) / 3.0;
+            const double denom = std::sqrt(ms + 1e-5);
+            const double in[3] = {1.0, 2.0, 3.0};
+            for (int i = 0; i < 3; ++i) {
+                const double zn = in[i] / denom;
+                const double expected = 2.0 * zn / (1.0 + std::exp(-zn));
+                const double got = logits[static_cast<size_t>(i)];
+                if (std::abs(got - expected) > 1e-4) {
+                    std::printf("FAIL logits[%d] got=%f expected=%f\n", i, got, expected);
+                    ++failures;
+                }
             }
         }
+
+        // Seam context: executor logits feed the candidate array; greedy picks argmax.
+        if (logits.size() == 3) {
+            fusion_context * fctx = fusion_context_create();
+            CHECK(fctx != nullptr);
+            CHECK(fusion_context_set_logits(fctx, logits.data(), 3));
+            const fusion_core_sampler_ops * sops = fusion_core_seam_sampler_ops();
+            CHECK(sops != nullptr && sops->get_candidates != nullptr);
+            fusion_token_data_array * cand = sops->get_candidates(fctx, 0);
+            CHECK(cand != nullptr && cand->size == 3);
+            if (cand) {
+                fusion_core_sampler * chain = sops->chain_init(nullptr);
+                sops->chain_add(chain, sops->init_greedy());
+                sops->sampler_apply(chain, cand);
+                CHECK(cand->selected >= 0 && cand->data[cand->selected].id == 2);
+                fusion_context_set_sampled_token(fctx, cand->data[cand->selected].id);
+                CHECK(sops->get_sampled_token(fctx, 0) == 2);
+                sops->sampler_free(chain);
+            }
+            sops->synchronize(fctx);
+            fusion_context_destroy(fctx);
+        }
     }
 
-    // Seam context: executor logits feed the candidate array; greedy picks argmax.
-    if (logits.size() == 3) {
-        fusion_context * fctx = fusion_context_create();
-        CHECK(fctx != nullptr);
-        CHECK(fusion_context_set_logits(fctx, logits.data(), 3));
-        const fusion_core_sampler_ops * sops = fusion_core_seam_sampler_ops();
-        CHECK(sops != nullptr && sops->get_candidates != nullptr);
-        fusion_token_data_array * cand = sops->get_candidates(fctx, 0);
-        CHECK(cand != nullptr && cand->size == 3);
-        if (cand) {
-            fusion_core_sampler * chain = sops->chain_init(nullptr);
-            sops->chain_add(chain, sops->init_greedy());
-            sops->sampler_apply(chain, cand);
-            CHECK(cand->selected >= 0 && cand->data[cand->selected].id == 2);
-            fusion_context_set_sampled_token(fctx, cand->data[cand->selected].id);
-            CHECK(sops->get_sampled_token(fctx, 0) == 2);
-            sops->sampler_free(chain);
+    // ---- rope, normal (interleaved pairs) ----
+    // theta_i = pos * 10000^(-i/2) for pairs i=0,1 with n_dims=4:
+    // pos 1 -> angles 1.0 and 0.01 rad. Pair rotation:
+    // (x0,x1) -> (x0 cos - x1 sin, x0 sin + x1 cos).
+    {
+        StubModel model;
+        model.hparams().n_rot_ = 4;
+        model.hparams().rope_mode = 0;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 4, 1, 2);
+        auto pos = graph.input_tensor("inp_pos", 2);
+        graph.t_logits = graph.build_rope(x, pos, 0);
+
+        const float x_data[8] = {1, 2, 3, 4, 1, 2, 3, 4};
+        const float pos_data[2] = {0.0f, 1.0f};
+        Inputs inputs;
+        inputs["x"] = {x_data, 8};
+        inputs["inp_pos"] = {pos_data, 2};
+        std::vector<float> logits;
+        if (run_case("rope_normal", graph, inputs, logits)) {
+            const double c1 = std::cos(1.0), s1 = std::sin(1.0);
+            const double c01 = std::cos(0.01), s01 = std::sin(0.01);
+            check_vec("rope_normal", logits,
+                      {1, 2, 3, 4,
+                       1 * c1 - 2 * s1, 1 * s1 + 2 * c1,
+                       3 * c01 - 4 * s01, 3 * s01 + 4 * c01},
+                      1e-4);
         }
-        sops->synchronize(fctx);
-        fusion_context_destroy(fctx);
+    }
+
+    // ---- rope, neox (halves) ----
+    // pairs (0,2) angle 1.0, (1,3) angle 0.01 at pos 1.
+    {
+        StubModel model;
+        model.hparams().n_rot_ = 4;
+        model.hparams().rope_mode = 2;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 4, 1, 1);
+        auto pos = graph.input_tensor("inp_pos", 1);
+        graph.t_logits = graph.build_rope(x, pos, 0);
+
+        const float x_data[4] = {1, 2, 3, 4};
+        const float pos_data[1] = {1.0f};
+        Inputs inputs;
+        inputs["x"] = {x_data, 4};
+        inputs["inp_pos"] = {pos_data, 1};
+        std::vector<float> logits;
+        if (run_case("rope_neox", graph, inputs, logits)) {
+            const double c1 = std::cos(1.0), s1 = std::sin(1.0);
+            const double c01 = std::cos(0.01), s01 = std::sin(0.01);
+            check_vec("rope_neox", logits,
+                      {1 * c1 - 3 * s1, 2 * c01 - 4 * s01,
+                       1 * s1 + 3 * c1, 2 * s01 + 4 * c01},
+                      1e-4);
+        }
+    }
+
+    // ---- rope scaling not recorded in IR must fail loudly ----
+    {
+        StubModel model;
+        model.hparams().n_rot_ = 4;
+        model.hparams().rope_scaling_type_train = 3; // longrope
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 4, 1, 1);
+        auto pos = graph.input_tensor("inp_pos", 1);
+        graph.t_logits = graph.build_rope(x, pos, 0);
+        const float x_data[4] = {1, 2, 3, 4};
+        const float pos_data[1] = {1.0f};
+        Inputs inputs;
+        inputs["x"] = {x_data, 4};
+        inputs["inp_pos"] = {pos_data, 1};
+        quant::FusionExecutor exec;
+        std::vector<float> logits;
+        std::string error;
+        CHECK(!exec.run(graph, inputs, logits, &error));
+        CHECK(error.find("rope scaling") != std::string::npos);
+    }
+
+    // ---- attention: causal vs non-causal masking, GQA-free MHA ----
+    // dk=dv=4, 1 head, 2 tokens, kq_scale=1. q0=[1,0,0,0], q1=[0,1,0,0]
+    // (same for k). Causal: t0 attends only v0; t1 softmax([0,1]).
+    // Non-causal: t0 softmax([1,0]).
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", 4, 1, 2);
+        auto k = graph.input_tensor("k", 4, 1, 2);
+        auto v = graph.input_tensor("v", 4, 1, 2);
+        graph.t_logits = graph.build_attn(quant::FusionTensor::absent(),
+                                          quant::FusionTensor::absent(), q, k, v, 1.0f, 0, false);
+        const float qk[8] = {1, 0, 0, 0, 0, 1, 0, 0};
+        const float vv[8] = {10, 20, 30, 40, 50, 60, 70, 80};
+        Inputs inputs;
+        inputs["q"] = {qk, 8};
+        inputs["k"] = {qk, 8};
+        inputs["v"] = {vv, 8};
+        const double e = std::exp(1.0);
+        const double hi = e / (e + 1.0), lo = 1.0 / (e + 1.0);
+        std::vector<float> logits;
+        if (run_case("attn_causal", graph, inputs, logits)) {
+            check_vec("attn_causal", logits,
+                      {10, 20, 30, 40,
+                       lo * 10 + hi * 50, lo * 20 + hi * 60, lo * 30 + hi * 70, lo * 40 + hi * 80},
+                      1e-3);
+            // Executor logits feed the seam context candidate array.
+            fusion_context * fctx = fusion_context_create();
+            CHECK(fctx != nullptr);
+            CHECK(fusion_context_set_logits(fctx, logits.data(), static_cast<int32_t>(logits.size())));
+            const fusion_core_sampler_ops * sops = fusion_core_seam_sampler_ops();
+            fusion_token_data_array * cand = sops->get_candidates(fctx, 0);
+            CHECK(cand != nullptr && cand->size == 8);
+            sops->synchronize(fctx);
+            fusion_context_destroy(fctx);
+        }
+        model.hparams().causal_attn = false;
+        if (run_case("attn_noncausal", graph, inputs, logits)) {
+            check_vec("attn_noncausal", logits,
+                      {hi * 10 + lo * 50, hi * 20 + lo * 60, hi * 30 + lo * 70, hi * 40 + lo * 80,
+                       lo * 10 + hi * 50, lo * 20 + hi * 60, lo * 30 + hi * 70, lo * 40 + hi * 80},
+                      1e-3);
+        }
+    }
+
+    // ---- attention head_dim not multiple of 4 fails loudly (no abort) ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", 2, 1, 1);
+        auto k = graph.input_tensor("k", 2, 1, 1);
+        auto v = graph.input_tensor("v", 2, 1, 1);
+        graph.t_logits = graph.build_attn(quant::FusionTensor::absent(),
+                                          quant::FusionTensor::absent(), q, k, v, 1.0f, 0, false);
+        const float qk[2] = {1, 0};
+        Inputs inputs;
+        inputs["q"] = {qk, 2};
+        inputs["k"] = {qk, 2};
+        inputs["v"] = {qk, 2};
+        quant::FusionExecutor exec;
+        std::vector<float> logits;
+        std::string error;
+        CHECK(!exec.run(graph, inputs, logits, &error));
+        CHECK(error.find("head_dim") != std::string::npos);
+    }
+
+    // ---- concat dim0 / dim1 ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto a = graph.input_tensor("a", 2);
+        auto b = graph.input_tensor("b", 2);
+        graph.t_logits = graph.concat(a, b, 0);
+        const float ad[2] = {1, 2}, bd[2] = {3, 4};
+        Inputs inputs;
+        inputs["a"] = {ad, 2};
+        inputs["b"] = {bd, 2};
+        std::vector<float> logits;
+        if (run_case("concat_dim0", graph, inputs, logits)) {
+            check_vec("concat_dim0", logits, {1, 2, 3, 4}, 1e-6);
+        }
+    }
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto a = graph.input_tensor("a", 2, 1);
+        auto b = graph.input_tensor("b", 2, 1);
+        graph.t_logits = graph.concat(a, b, 1);
+        const float ad[2] = {1, 2}, bd[2] = {3, 4};
+        Inputs inputs;
+        inputs["a"] = {ad, 2};
+        inputs["b"] = {bd, 2};
+        std::vector<float> logits;
+        if (run_case("concat_dim1", graph, inputs, logits)) {
+            check_vec("concat_dim1", logits, {1, 2, 3, 4}, 1e-6);
+        }
+    }
+
+    // ---- repeat to a [2,3] target ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto a = graph.input_tensor("a", 2, 1);
+        auto target = graph.new_tensor(quant::ArchElemType::F32, 2, 3);
+        graph.t_logits = graph.repeat(a, target);
+        const float ad[2] = {1, 2};
+        Inputs inputs;
+        inputs["a"] = {ad, 2};
+        std::vector<float> logits;
+        if (run_case("repeat", graph, inputs, logits)) {
+            check_vec("repeat", logits, {1, 2, 1, 2, 1, 2}, 1e-6);
+        }
+    }
+
+    // ---- pad_ext dim0 and dim2 (dim2 pads were dropped by the old IR) ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto a = graph.input_tensor("a", 2);
+        graph.t_logits = graph.pad_ext(a, 1, 1, 0, 0, 0, 0, 0, 0);
+        const float ad[2] = {1, 2};
+        Inputs inputs;
+        inputs["a"] = {ad, 2};
+        std::vector<float> logits;
+        if (run_case("pad_ext_dim0", graph, inputs, logits)) {
+            check_vec("pad_ext_dim0", logits, {0, 1, 2, 0}, 1e-6);
+        }
+    }
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto a = graph.input_tensor("a", 1, 1, 2);
+        graph.t_logits = graph.pad_ext(a, 0, 0, 0, 0, 1, 1, 0, 0);
+        const float ad[2] = {7, 8};
+        Inputs inputs;
+        inputs["a"] = {ad, 2};
+        std::vector<float> logits;
+        if (run_case("pad_ext_dim2", graph, inputs, logits)) {
+            check_vec("pad_ext_dim2", logits, {0, 7, 8, 0}, 1e-6);
+        }
+    }
+
+    // ---- ssm_conv: cross-correlation, out[t] = sum_i x[t+i] * w[i] ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 3, 1);
+        auto w = graph.input_tensor("w", 2, 1);
+        graph.t_logits = graph.ssm_conv(x, w);
+        const float xd[3] = {1, 2, 3}, wd[2] = {10, 100};
+        Inputs inputs;
+        inputs["x"] = {xd, 3};
+        inputs["w"] = {wd, 2};
+        std::vector<float> logits;
+        if (run_case("ssm_conv", graph, inputs, logits)) {
+            check_vec("ssm_conv", logits, {1 * 10 + 2 * 100, 2 * 10 + 3 * 100}, 1e-5);
+        }
+    }
+
+    // ---- ssm_scan (scalar A branch): dt=0 -> softplus=ln2, dA=exp(-ln2)=0.5
+    // s0=0, x={2,4}, B=C=1: s1=2 ln2, y1=2 ln2; s2=0.5 s1 + 4 ln2, y2=s2.
+    // Packed output [y0, y1, final state].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto s = graph.input_tensor("s", 1, 1, 1, 1);
+        auto x = graph.input_tensor("x", 1, 1, 2, 1);
+        auto dt = graph.input_tensor("dt", 1, 2, 1);
+        auto A = graph.input_tensor("A", 1, 1);
+        auto B = graph.input_tensor("B", 1, 1, 2, 1);
+        auto C = graph.input_tensor("C", 1, 1, 2, 1);
+        auto ids = graph.input_tensor("ids", 1);
+        graph.t_logits = graph.ssm_scan(s, x, dt, A, B, C, ids, 1);
+        const float sd[1] = {0}, xd[2] = {2, 4}, dtd[2] = {0, 0}, ad[1] = {-1};
+        const float bc[2] = {1, 1}, idd[1] = {0};
+        Inputs inputs;
+        inputs["s"] = {sd, 1};
+        inputs["x"] = {xd, 2};
+        inputs["dt"] = {dtd, 2};
+        inputs["A"] = {ad, 1};
+        inputs["B"] = {bc, 2};
+        inputs["C"] = {bc, 2};
+        inputs["ids"] = {idd, 1};
+        std::vector<float> logits;
+        if (run_case("ssm_scan", graph, inputs, logits)) {
+            const double ln2 = std::log(2.0);
+            const double s1 = 2 * ln2;
+            const double s2 = 0.5 * s1 + 4 * ln2;
+            check_vec("ssm_scan", logits, {s1, s2, s2}, 1e-4);
+        }
+    }
+
+    // ---- gated_delta_net scalar: s=3,k=2,v=10,beta=0.5,g=0,q=4
+    // delta=(v - s*k)*beta=2; s'=s+k*delta=7; y=s'*q/sqrt(1)=28. Packed [y,s'].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = scalar_input(graph, "q");
+        auto k = scalar_input(graph, "k");
+        auto v = scalar_input(graph, "v");
+        auto g = scalar_input(graph, "g");
+        auto b = scalar_input(graph, "b");
+        auto s = scalar_input(graph, "s");
+        graph.t_logits = graph.gated_delta_net(q, k, v, g, b, s, quant::FusionTensor::absent(),
+                                               quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                               quant::FusionTensor::absent(), false);
+        const float qd[1] = {4}, kd[1] = {2}, vd[1] = {10}, gd[1] = {0}, bd[1] = {0.5f}, sd[1] = {3};
+        Inputs inputs;
+        inputs["q"] = {qd, 1};
+        inputs["k"] = {kd, 1};
+        inputs["v"] = {vd, 1};
+        inputs["g"] = {gd, 1};
+        inputs["b"] = {bd, 1};
+        inputs["s"] = {sd, 1};
+        std::vector<float> logits;
+        if (run_case("gated_delta_net", graph, inputs, logits)) {
+            check_vec("gated_delta_net", logits, {28, 7}, 1e-5);
+        }
+    }
+
+    // ---- gated_linear_attn scalar: temp = s*g + k*v = 6; y = temp*r*scale;
+    // s=0,k=2,v=3,r=5,g=7,scale=0.5 -> y=15, state=6. Packed [y,state].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto k = scalar_input(graph, "k");
+        auto v = scalar_input(graph, "v");
+        auto r = scalar_input(graph, "r");
+        auto w = scalar_input(graph, "w");
+        auto s = scalar_input(graph, "s");
+        graph.t_logits = graph.gated_linear_attn(k, v, r, w, s, 0.5f);
+        const float kd[1] = {2}, vd[1] = {3}, rd[1] = {5}, wd[1] = {7}, sd[1] = {0};
+        Inputs inputs;
+        inputs["k"] = {kd, 1};
+        inputs["v"] = {vd, 1};
+        inputs["r"] = {rd, 1};
+        inputs["w"] = {wd, 1};
+        inputs["s"] = {sd, 1};
+        std::vector<float> logits;
+        if (run_case("gated_linear_attn", graph, inputs, logits)) {
+            check_vec("gated_linear_attn", logits, {15, 6}, 1e-5);
+        }
+    }
+
+    // ---- rwkv_wkv6 scalar: kv=k*v=6; temp=kv*first+s=42; y=temp*r=210;
+    // state'=s*decay+kv=6. Packed [y,state].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto k = scalar_input(graph, "k");
+        auto v = scalar_input(graph, "v");
+        auto r = scalar_input(graph, "r");
+        auto first = graph.input_tensor("first", 1);
+        auto w = scalar_input(graph, "w");
+        auto s = scalar_input(graph, "s");
+        graph.t_logits = graph.rwkv_wkv6(k, v, r, first, w, s);
+        const float kd[1] = {2}, vd[1] = {3}, rd[1] = {5}, fd[1] = {7}, wd[1] = {11}, sd[1] = {0};
+        Inputs inputs;
+        inputs["k"] = {kd, 1};
+        inputs["v"] = {vd, 1};
+        inputs["r"] = {rd, 1};
+        inputs["first"] = {fd, 1};
+        inputs["w"] = {wd, 1};
+        inputs["s"] = {sd, 1};
+        std::vector<float> logits;
+        if (run_case("rwkv_wkv6", graph, inputs, logits)) {
+            check_vec("rwkv_wkv6", logits, {210, 6}, 1e-4);
+        }
+    }
+
+    // ---- rwkv_wkv7: head_size=64 (multiple of every tensor-core SIMD
+    // step; smaller heads are rejected loudly by the executor).
+    // sa=a.s_prev=0 (a=0), decay w=0, k=r=1, b=0, v_i=i+1:
+    // state'[i][j] = v_i*1 = v_i, y_i = sum_j 1*v_i = 64*v_i.
+    // Packed [y(64) | state rows (64 each v_i)].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto r = graph.input_tensor("r", 64, 1, 1);
+        auto w = graph.input_tensor("w", 64, 1, 1);
+        auto k = graph.input_tensor("k", 64, 1, 1);
+        auto v = graph.input_tensor("v", 64, 1, 1);
+        auto kk = graph.input_tensor("kk", 64, 1, 1);
+        auto ka = graph.input_tensor("ka", 64, 1, 1);
+        auto s = graph.input_tensor("s", 4096, 1);
+        graph.t_logits = graph.rwkv_wkv7(r, w, k, v, kk, ka, s);
+        float ones[64], zeros64[64], vvals[64];
+        for (int i = 0; i < 64; ++i) {
+            ones[i] = 1.0f;
+            zeros64[i] = 0.0f;
+            vvals[i] = static_cast<float>(i + 1);
+        }
+        static float svals[4096];
+        Inputs inputs;
+        inputs["r"] = {ones, 64};
+        inputs["w"] = {zeros64, 64};
+        inputs["k"] = {ones, 64};
+        inputs["v"] = {vvals, 64};
+        inputs["kk"] = {zeros64, 64};
+        inputs["ka"] = {zeros64, 64};
+        inputs["s"] = {svals, 4096};
+        std::vector<float> logits;
+        if (run_case("rwkv_wkv7", graph, inputs, logits)) {
+            std::vector<double> expected;
+            for (int i = 0; i < 64; ++i) {
+                expected.push_back(64.0 * (i + 1));
+            }
+            for (int i = 0; i < 64; ++i) {
+                for (int j = 0; j < 64; ++j) {
+                    expected.push_back(i + 1);
+                }
+            }
+            check_vec("rwkv_wkv7", logits, expected, 1e-3);
+        }
+    }
+
+    // ---- recurrent_read: head slot 1 of a [2,3] state-all tensor ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        quant::FusionRecurrentState rs;
+        rs.head = 1;
+        quant::FusionGraphInputRs inp;
+        inp.mctx = &rs;
+        auto state = graph.input_tensor("rstate", 2, 3);
+        graph.t_logits = graph.build_rs(&inp, state, 2, 1);
+        const float sd[6] = {1, 2, 3, 4, 5, 6};
+        Inputs inputs;
+        inputs["rstate"] = {sd, 6};
+        std::vector<float> logits;
+        if (run_case("recurrent_read", graph, inputs, logits)) {
+            check_vec("recurrent_read", logits, {3, 4}, 1e-6);
+        }
+    }
+
+    // ---- conv state_store: last 2 cols of conv_x land in state cell ----
+    // ne0 (time) is fastest-varying: buffer index = t + c*4, so values
+    // 1..8 map t0c0=1,t1c0=2,t2c0=3,t3c0=4,t0c1=5,t1c1=6,t2c1=7,t3c1=8.
+    // n_cols=2 -> cell flat [t2c0,t3c0,t2c1,t3c1] = {3,4,7,8,...}.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        quant::FusionRecurrentState rs;
+        rs.head = 0;
+        quant::FusionGraphInputRs inp;
+        inp.mctx = &rs;
+        auto state = graph.input_tensor("cstate", 4, 2);
+        auto conv_x = graph.input_tensor("convx", 4, 2, 1);
+        graph.build_conv_state_store(&inp, state, conv_x, 2, 0);
+        graph.t_logits = graph.reshape_2d(state, 4, 2);
+        const float sd[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        const float cd[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        Inputs inputs;
+        inputs["cstate"] = {sd, 8};
+        inputs["convx"] = {cd, 8};
+        std::vector<float> logits;
+        if (run_case("state_store", graph, inputs, logits)) {
+            check_vec("state_store", logits, {3, 4, 7, 8, 0, 0, 0, 0}, 1e-6);
+        }
+    }
+
+    // ---- MoE mul_mat_id: top-1 expert 0, silu(gate)*up, router weight ----
+    // x=[1,2]; gate logits [10,0] -> w0 = sigmoid-ish softmax weight
+    // 1/(1+e^-10). Expert0 = identity for up/gate/down, expert1 = 0.
+    // y = w0 * silu([1,2]) * [1,2] (elementwise) = w0*[s1*1, s2*2].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto gate_w = graph.input_tensor("gatew", 2, 2);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto gate = graph.input_tensor("gatee", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        graph.t_logits = graph.build_moe_ffn(x, gate_w, up, gate, down, quant::FusionTensor::absent(),
+                                             2, 1, quant::FusionFfnAct::kSilu, false, 1.0f,
+                                             quant::FusionGatingFunc::kSoftmax, 0);
+        const float xd[2] = {1, 2};
+        const float gw[4] = {10, 0, 0, 0}; // [in][expert]: expert0 logit 10
+        const float ident[8] = {1, 0, 0, 1, 0, 0, 0, 0};
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["gatew"] = {gw, 4};
+        inputs["upe"] = {ident, 8};
+        inputs["gatee"] = {ident, 8};
+        inputs["downe"] = {ident, 8};
+        std::vector<float> logits;
+        if (run_case("mul_mat_id", graph, inputs, logits)) {
+            const double w0 = 1.0 / (1.0 + std::exp(-10.0));
+            const double s1 = 1.0 / (1.0 + std::exp(-1.0));
+            const double s2 = 2.0 / (1.0 + std::exp(-2.0));
+            check_vec("mul_mat_id", logits, {w0 * s1 * 1.0, w0 * s2 * 2.0}, 1e-3);
+        }
+    }
+
+    // ---- Pass-1 correctness additions ----
+
+    // Partial rope: n_rot=2 of head_dim 4 rotates only pair 0
+    // (angle = pos * base^(-2*0/2)... theta_scale=base^(-2/n_dims)
+    // with n_dims=2 -> pair0 angle = pos*1), rest copied through.
+    {
+        StubModel model;
+        model.hparams().n_rot_ = 2;
+        model.hparams().rope_mode = 0;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 4, 1, 1);
+        auto pos = graph.input_tensor("inp_pos", 1);
+        graph.t_logits = graph.build_rope(x, pos, 0);
+        const float x_data[4] = {1, 2, 3, 4};
+        const float pos_data[1] = {1.0f};
+        Inputs inputs;
+        inputs["x"] = {x_data, 4};
+        inputs["inp_pos"] = {pos_data, 1};
+        std::vector<float> logits;
+        if (run_case("rope_partial", graph, inputs, logits)) {
+            const double c1 = std::cos(1.0), s1 = std::sin(1.0);
+            check_vec("rope_partial", logits, {1 * c1 - 2 * s1, 1 * s1 + 2 * c1, 3, 4}, 1e-4);
+        }
+    }
+
+    // SSM scan K=2 snapshots: packed [y0,y1, slot0=final, slot1=prev].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto s = graph.input_tensor("s", 1, 1, 1, 1);
+        auto x = graph.input_tensor("x", 1, 1, 2, 1);
+        auto dt = graph.input_tensor("dt", 1, 2, 1);
+        auto A = graph.input_tensor("A", 1, 1);
+        auto B = graph.input_tensor("B", 1, 1, 2, 1);
+        auto C = graph.input_tensor("C", 1, 1, 2, 1);
+        auto ids = graph.input_tensor("ids", 1);
+        graph.t_logits = graph.ssm_scan(s, x, dt, A, B, C, ids, 2);
+        const float sd[1] = {0}, xd[2] = {2, 4}, dtd[2] = {0, 0}, ad[1] = {-1};
+        const float bc[2] = {1, 1}, idd[1] = {0};
+        Inputs inputs;
+        inputs["s"] = {sd, 1};
+        inputs["x"] = {xd, 2};
+        inputs["dt"] = {dtd, 2};
+        inputs["A"] = {ad, 1};
+        inputs["B"] = {bc, 2};
+        inputs["C"] = {bc, 2};
+        inputs["ids"] = {idd, 1};
+        std::vector<float> logits;
+        if (run_case("ssm_scan_k2", graph, inputs, logits)) {
+            const double ln2 = std::log(2.0);
+            const double s1 = 2 * ln2;
+            const double s2 = 0.5 * s1 + 4 * ln2;
+            check_vec("ssm_scan_k2", logits, {s1, s2, s2, s1}, 1e-4);
+        }
+    }
+
+    // Gated delta net with one replayed pending token (10-input form):
+    // replay k=2,v=10,beta=0.5,g=0 on s=3 -> s=7; new token
+    // q=4,k=1,v=20,beta=1,g=0 -> delta=13, s=20, y=20*4=80. Packed [80,20].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = scalar_input(graph, "q");
+        auto k = scalar_input(graph, "k");
+        auto v = scalar_input(graph, "v");
+        auto g = scalar_input(graph, "g");
+        auto b = scalar_input(graph, "b");
+        auto s = scalar_input(graph, "s");
+        auto pk = scalar_input(graph, "pk");
+        auto pv = scalar_input(graph, "pv");
+        auto pgb = graph.input_tensor("pgb", 1, 1, 2, 1);
+        auto rep = graph.input_tensor("rep_n", 1);
+        graph.t_logits = graph.gated_delta_net(q, k, v, g, b, s, pk, pv, pgb, rep, false);
+        const float qd[1] = {4}, kd[1] = {1}, vd[1] = {20}, gd[1] = {0}, bd[1] = {1}, sd[1] = {3};
+        const float pkd[1] = {2}, pvd[1] = {10}, pgbd[2] = {0, 0.5f}, repd[1] = {1};
+        Inputs inputs;
+        inputs["q"] = {qd, 1};
+        inputs["k"] = {kd, 1};
+        inputs["v"] = {vd, 1};
+        inputs["g"] = {gd, 1};
+        inputs["b"] = {bd, 1};
+        inputs["s"] = {sd, 1};
+        inputs["pk"] = {pkd, 1};
+        inputs["pv"] = {pvd, 1};
+        inputs["pgb"] = {pgbd, 2};
+        inputs["rep_n"] = {repd, 1};
+        std::vector<float> logits;
+        if (run_case("gated_delta_net_replay", graph, inputs, logits)) {
+            check_vec("gated_delta_net_replay", logits, {80, 20}, 1e-5);
+        }
+    }
+
+    // Attention GQA: 2 query heads share 1 KV head, 1 query token.
+    // q·k scores [0,1] for both heads -> lo*v0 + hi*v1 per head.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", 4, 2, 1);
+        auto k = graph.input_tensor("k", 4, 1, 2);
+        auto v = graph.input_tensor("v", 4, 1, 2);
+        graph.t_logits = graph.build_attn(quant::FusionTensor::absent(),
+                                          quant::FusionTensor::absent(), q, k, v, 1.0f, 0, true);
+        const float qd[8] = {0, 1, 0, 0, 0, 1, 0, 0};
+        const float kd[8] = {1, 0, 0, 0, 0, 1, 0, 0};
+        const float vd[8] = {10, 20, 30, 40, 50, 60, 70, 80};
+        Inputs inputs;
+        inputs["q"] = {qd, 8};
+        inputs["k"] = {kd, 8};
+        inputs["v"] = {vd, 8};
+        const double e = std::exp(1.0);
+        const double hi = e / (e + 1.0), lo = 1.0 / (e + 1.0);
+        std::vector<float> logits;
+        if (run_case("attn_gqa", graph, inputs, logits)) {
+            check_vec("attn_gqa", logits,
+                      {lo * 10 + hi * 50, lo * 20 + hi * 60, lo * 30 + hi * 70, lo * 40 + hi * 80,
+                       lo * 10 + hi * 50, lo * 20 + hi * 60, lo * 30 + hi * 70, lo * 40 + hi * 80},
+                      1e-3);
+        }
+    }
+
+    // MoE mul_mat_id with norm_w: sigmoid probs [0.8808, 0.5] for
+    // logits [2,0], both experts selected; normalized weights sum to
+    // 1, both experts identity -> y = silu(x)*x (no w0 factor).
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto gate_w = graph.input_tensor("gatew", 2, 2);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto gate = graph.input_tensor("gatee", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        graph.t_logits = graph.build_moe_ffn(x, gate_w, up, gate, down, quant::FusionTensor::absent(),
+                                             2, 2, quant::FusionFfnAct::kSilu, true, 1.0f,
+                                             quant::FusionGatingFunc::kSigmoid, 0);
+        const float xd[2] = {1, 2};
+        const float gw[4] = {2, 0, 0, 0};
+        const float ident2[8] = {1, 0, 0, 1, 1, 0, 0, 1}; // both experts identity
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["gatew"] = {gw, 4};
+        inputs["upe"] = {ident2, 8};
+        inputs["gatee"] = {ident2, 8};
+        inputs["downe"] = {ident2, 8};
+        std::vector<float> logits;
+        if (run_case("mul_mat_id_norm", graph, inputs, logits)) {
+            const double s1 = 1.0 / (1.0 + std::exp(-1.0));
+            const double s2 = 2.0 / (1.0 + std::exp(-2.0));
+            check_vec("mul_mat_id_norm", logits, {s1 * 1.0, s2 * 2.0}, 1e-3);
+        }
+    }
+
+    // Conv state-store rollback replay must fail loudly by name.
+    {
+        StubModel model;
+        quant::FusionArchCparams cp;
+        cp.n_rs_seq = 1;
+        quant::FusionArchGraphContext graph(model, quant::FusionUbatch{}, cp);
+        quant::FusionRecurrentState rs;
+        quant::FusionGraphInputRs inp;
+        inp.mctx = &rs;
+        auto state = graph.input_tensor("cstate", 4, 2);
+        auto conv_x = graph.input_tensor("convx", 4, 2, 1);
+        graph.build_conv_state_store(&inp, state, conv_x, 2, 0);
+        graph.t_logits = graph.reshape_2d(state, 4, 2);
+        const float sd[8] = {};
+        const float cd[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        Inputs inputs;
+        inputs["cstate"] = {sd, 8};
+        inputs["convx"] = {cd, 8};
+        quant::FusionExecutor exec;
+        std::vector<float> logits;
+        std::string error;
+        CHECK(!exec.run(graph, inputs, logits, &error));
+        CHECK(error.find("rollback") != std::string::npos);
     }
 
     if (failures == 0) {

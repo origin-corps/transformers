@@ -136,7 +136,7 @@ size_t FusionArchGraphContext::node_count(FusionOp op) const {
 }
 
 int32_t FusionArchGraphContext::push_node(FusionOp op, std::vector<int32_t> inputs, FusionTensor output,
-                                          std::array<int64_t, 4> iparams, std::array<float, 2> fparams) const {
+                                          std::array<int64_t, 8> iparams, std::array<float, 2> fparams) const {
     FusionArchNode node;
     node.op = op;
     node.inputs = std::move(inputs);
@@ -443,7 +443,7 @@ FusionTensor FusionArchGraphContext::pad_ext(FusionTensor a, int64_t p0, int64_t
         out.ne[static_cast<size_t>(d)] = a.ne_dim(d) + pads[static_cast<size_t>(2 * d)] + pads[static_cast<size_t>(2 * d + 1)];
     }
     out.nb = contiguous_strides(out.type, out.ne);
-    out.id = push_node(FusionOp::kPadExt, {ia}, out, {p0, p1, p2, p3});
+    out.id = push_node(FusionOp::kPadExt, {ia}, out, {p0, p1, p2, p3, p4, p5, p6, p7});
     return out;
 }
 
@@ -476,9 +476,12 @@ FusionTensor FusionArchGraphContext::ssm_scan(FusionTensor ssm, FusionTensor x, 
     const int32_t i5 = ensure_node(C).id;
     const int32_t i6 = ensure_node(ids).id;
     (void) i6;
-    // combined [output | final state] layout, as the builders view it
-    const int64_t state_elems = ssm.n_elements();
-    const int64_t total = x.n_elements() + state_elems;
+    // combined [output | state snapshots] layout, as the builders view it.
+    // The scan writes K state snapshots of one sequence's state each
+    // (ssm state per seq = ssm elems / state slots in its last dim), so
+    // the packed size grows with K, not just one final state.
+    const int64_t state_per_seq = ssm.ne_dim(3) > 0 ? ssm.n_elements() / ssm.ne_dim(3) : ssm.n_elements();
+    const int64_t total = x.n_elements() + K * state_per_seq * x.ne_dim(3);
     FusionTensor out;
     out.present = true;
     out.type = x.type;
@@ -622,8 +625,8 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
 
 FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor gate_inp, FusionTensor up_exps,
                                                    FusionTensor gate_exps, FusionTensor down_exps, FusionTensor exp_probs_b,
-                                                   int64_t n_expert, int64_t n_expert_used, FusionFfnAct /*act*/,
-                                                   bool /*norm_w*/, float /*w_scale*/, FusionGatingFunc gating, int /*il*/) const {
+                                                   int64_t n_expert, int64_t n_expert_used, FusionFfnAct act,
+                                                   bool norm_w, float w_scale, FusionGatingFunc gating, int /*il*/) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     FusionTensor logits = self->mul_mat(gate_inp, x);
     if (exp_probs_b.present) {
@@ -647,7 +650,12 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     out.type = x.type;
     out.ne = {down_exps.ne_dim(1), x.ne_dim(1), x.ne_dim(2), x.ne_dim(3)};
     out.nb = contiguous_strides(out.type, out.ne);
-    out.id = self->push_node(FusionOp::kMulMatId, in, out, {n_expert, n_expert_used, 0, 0});
+    // Record the activation / weight-norm / weight-scale the executor
+    // needs to decompose this collapsed node; dropping them would make
+    // any execution silently diverge from the builder's intent.
+    out.id = self->push_node(FusionOp::kMulMatId, in, out,
+                             {n_expert, n_expert_used, static_cast<int64_t>(act), norm_w ? 1 : 0},
+                             {w_scale, 0.0f});
     return out;
 }
 
@@ -705,7 +713,8 @@ FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos
     out.nb = contiguous_strides(out.type, out.ne);
     out.id = self->push_node(FusionOp::kRope, {ix, ip}, out,
                              {static_cast<int64_t>(model_.hparams().n_rot()),
-                              static_cast<int64_t>(model_.hparams().rope_mode), 0, 0});
+                              static_cast<int64_t>(model_.hparams().rope_mode), 0, 0},
+                             {model_.hparams().rope_freq_base_train, 0.0f});
     return out;
 }
 
@@ -754,7 +763,7 @@ FusionTensor FusionArchGraphContext::build_cvec(FusionTensor x, int /*il*/) cons
     return x; // no control-vector tensor in this slice; upstream is identity without one
 }
 
-FusionTensor FusionArchGraphContext::build_rs(const FusionGraphInputRs* /*inp*/, FusionTensor state_all,
+FusionTensor FusionArchGraphContext::build_rs(const FusionGraphInputRs* inp, FusionTensor state_all,
                                               int64_t state_size, int64_t n_seqs,
                                               const GetStateRows& get_rows_fn, bool /*in_place*/) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
@@ -768,17 +777,21 @@ FusionTensor FusionArchGraphContext::build_rs(const FusionGraphInputRs* /*inp*/,
     out.type = state_all.type;
     out.ne = {state_size, n_seqs, 1, 1};
     out.nb = contiguous_strides(out.type, out.ne);
-    out.id = self->push_node(FusionOp::kRecurrentRead, {is}, out, {state_size, n_seqs, 0, 0});
+    // Record the head slot: without it the executor cannot know which
+    // sequence rows to read out of the state-all tensor.
+    const int64_t head = (inp && inp->mctx) ? inp->mctx->get_head() : 0;
+    out.id = self->push_node(FusionOp::kRecurrentRead, {is}, out, {state_size, n_seqs, head, 0});
     return out;
 }
 
-void FusionArchGraphContext::build_conv_state_store(const FusionGraphInputRs* /*inp*/, FusionTensor state_all,
+void FusionArchGraphContext::build_conv_state_store(const FusionGraphInputRs* inp, FusionTensor state_all,
                                                     FusionTensor conv_x, int64_t n_cols, int64_t offs) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t ix = self->ensure_node(conv_x).id;
     const int32_t is = self->ensure_node(state_all).id;
     FusionTensor out = state_all;
-    self->push_node(FusionOp::kStateStore, {ix, is}, out, {n_cols, offs, 0, 0});
+    const int64_t head = (inp && inp->mctx) ? inp->mctx->get_head() : 0;
+    self->push_node(FusionOp::kStateStore, {ix, is}, out, {n_cols, offs, head, 0});
 }
 
 } // namespace quant

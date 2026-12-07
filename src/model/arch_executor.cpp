@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Fusion change notice: new Fusion-authored executor (see arch_executor.h).
+// Op semantics follow the pinned upstream graph builders (rope /
+// flash-attention / ssm / gated recurrent ops) translated onto the
+// vendored tensor-core ops of the same names under quant_tensor_*.
 
 #include "quant/arch_executor.h"
+
+#include "quant/arch_model.h" // complete FusionArchModelBase for hparams checks
 
 #include "quant_tensor.h"
 #include "quant_tensor_backend.h"
 #include "quant_tensor_cpu.h"
 
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace quant {
@@ -30,11 +37,20 @@ quant_tensor_type to_tensor_type(ArchElemType t) {
 }
 
 struct ExecutorState {
-    quant_tensor_backend_t backend = nullptr;
     quant_tensor_context * ctx = nullptr;
+    const std::vector<FusionArchNode> * nodes = nullptr;
     std::vector<quant_tensor_tensor *> by_node;
-    std::vector<std::pair<quant_tensor_tensor *, const float *>> pending_copies;
+    // Caller-owned input buffers copied into tensors after allocation
+    // (F32 data or I32 bits reinterpreted; byte count from the tensor).
+    std::vector<std::pair<quant_tensor_tensor *, const void *>> pending_copies;
     std::vector<quant_tensor_tensor *> zero_on_alloc;
+    // Executor-owned byte buffers (generated masks) copied into tensors
+    // after allocation; kept alive in this state until the graph ran.
+    std::vector<std::pair<quant_tensor_tensor *, std::vector<uint8_t>>> owned_fills;
+    // Results of state_store nodes, expanded into the compute graph in
+    // recorded order before the logits expansion (state write-back must
+    // be computed even when no live value depends on it).
+    std::vector<quant_tensor_tensor *> side_effects;
 };
 
 quant_tensor_tensor * make_tensor(ExecutorState & st, const FusionTensor & desc) {
@@ -52,6 +68,59 @@ quant_tensor_tensor * resolve(ExecutorState & st, const FusionArchNode & node, i
     }
     (void)node;
     return st.by_node[idx];
+}
+
+// Shape descriptor of the k-th recorded input (for pre-validation, so
+// shape errors fail by name here instead of aborting in tensor-core).
+const FusionTensor & input_desc(const ExecutorState & st, const FusionArchNode & node, size_t k) {
+    static const FusionTensor absent;
+    if (!st.nodes || k >= node.inputs.size()) {
+        return absent;
+    }
+    const int32_t id = node.inputs[k];
+    if (id < 0 || static_cast<size_t>(id) >= st.nodes->size()) {
+        return absent;
+    }
+    return (*st.nodes)[static_cast<size_t>(id)].output;
+}
+
+// Positions / ids tensors are I32 in tensor-core; the IR records the
+// position input as F32 (input_tensor default), so cast F32 -> I32
+// (truncating, matching the tensor-core cast contract).
+quant_tensor_tensor * ensure_i32(quant_tensor_context * ctx, quant_tensor_tensor * t, bool & ok) {
+    if (!t || !ok) {
+        return nullptr;
+    }
+    if (t->type == QUANT_TENSOR_TYPE_I32) {
+        return t;
+    }
+    if (t->type == QUANT_TENSOR_TYPE_F32) {
+        return quant_tensor_cast(ctx, t, QUANT_TENSOR_TYPE_I32);
+    }
+    ok = false;
+    return nullptr;
+}
+
+// Causal F16 mask [n_kv, n_q]: query i may attend key j iff
+// j <= i + (n_kv - n_q). F16 bits 0x0000 = 0, 0xFC00 = -inf.
+quant_tensor_tensor * make_causal_mask(ExecutorState & st, int64_t n_kv, int64_t n_q) {
+    const int64_t ne[4] = {n_kv, n_q, 1, 1};
+    auto * t = quant_tensor_new_tensor(st.ctx, QUANT_TENSOR_TYPE_F16, 4, ne);
+    if (!t) {
+        return nullptr;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(n_kv * n_q * 2), 0);
+    for (int64_t i = 0; i < n_q; ++i) {
+        for (int64_t j = 0; j < n_kv; ++j) {
+            if (j > i + (n_kv - n_q)) {
+                const size_t off = static_cast<size_t>((j + i * n_kv) * 2);
+                bytes[off] = 0x00;
+                bytes[off + 1] = 0xFC;
+            }
+        }
+    }
+    st.owned_fills.emplace_back(t, std::move(bytes));
+    return t;
 }
 
 } // namespace
@@ -78,7 +147,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
         return false;
     };
 
-    // Fresh context+backend per run (v1 simplicity; tensors belong to ctx).
+    // Fresh context per run (tensors belong to ctx).
     if (ctx_) {
         quant_tensor_free(static_cast<quant_tensor_context *>(ctx_));
         ctx_ = nullptr;
@@ -91,11 +160,19 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
     }
     auto * backend = static_cast<quant_tensor_backend_t>(backend_);
 
-    // Estimate ctx pool: sum of all node output sizes (F32 worst case each
-    // already accounted by element size) times headroom, min 32 MiB.
+    // Estimate ctx pool: sum of all node output sizes times headroom,
+    // min 32 MiB. Attention and MoE nodes materialize extra
+    // intermediates (cast K/V, ids, gathered experts), so they get a
+    // larger multiple; everything else keeps the original factor.
     int64_t estimate = 32ll << 20;
     for (const auto & node : graph.nodes()) {
-        estimate += node.output.n_elements() * node.output.element_size() * 2 + 4096;
+        int64_t mult = 2;
+        if (node.op == FusionOp::kMulMatId) {
+            mult = 6;
+        } else if (node.op == FusionOp::kAttn || node.op == FusionOp::kAttnNoCache) {
+            mult = 4;
+        }
+        estimate += node.output.n_elements() * node.output.element_size() * mult + 4096;
     }
     quant_tensor_init_params params{static_cast<size_t>(estimate), nullptr, true};
     auto * ctx = quant_tensor_init(params);
@@ -105,8 +182,8 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
     ctx_ = ctx;
 
     ExecutorState st;
-    st.backend = backend;
     st.ctx = ctx;
+    st.nodes = &graph.nodes();
     st.by_node.assign(graph.nodes().size(), nullptr);
 
     const auto & nodes = graph.nodes();
@@ -118,6 +195,11 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
         auto in = [&](int k) -> quant_tensor_tensor * {
             return resolve(st, node, node.inputs[static_cast<size_t>(k)], ok);
         };
+        auto bad_inputs = [&]() {
+            return fail("executor: op '" + std::string(fusion_op_name(node.op)) + "' at node " +
+                        std::to_string(ni) + " has " + std::to_string(node.inputs.size()) +
+                        " recorded inputs, shape/params do not match the tensor-core op");
+        };
         switch (node.op) {
             case FusionOp::kInput:
             case FusionOp::kWeight: {
@@ -126,15 +208,29 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                     return fail("executor: missing named input '" + out.name + "' at node " +
                                 std::to_string(ni));
                 }
-                if (out.type != ArchElemType::F32) {
-                    return fail("executor: v1 supports F32 named inputs only (node " +
-                                std::to_string(ni) + ")");
-                }
                 if (it->second.n_elements != out.n_elements()) {
                     return fail("executor: input '" + out.name + "' element count mismatch");
                 }
                 result = make_tensor(st, out);
-                st.pending_copies.emplace_back(result, it->second.data);
+                if (out.type == ArchElemType::F32) {
+                    if (!it->second.data) {
+                        return fail("executor: input '" + out.name + "' has no F32 data");
+                    }
+                    st.pending_copies.emplace_back(result, it->second.data);
+                } else if (out.type == ArchElemType::I32) {
+                    // int32 storage may arrive via idata or via the float
+                    // pointer reinterpreted; pending_copies memcpy uses
+                    // the tensor byte size, so the bits copy directly.
+                    const void * bits = it->second.idata ? static_cast<const void *>(it->second.idata)
+                                                         : static_cast<const void *>(it->second.data);
+                    if (!bits) {
+                        return fail("executor: input '" + out.name + "' has no I32 data");
+                    }
+                    st.pending_copies.emplace_back(result, bits);
+                } else {
+                    return fail("executor: named inputs support F32/I32 element types only (node " +
+                                std::to_string(ni) + ", op '" + fusion_op_name(node.op) + "')");
+                }
                 break;
             }
             case FusionOp::kNewTensor: {
@@ -165,7 +261,12 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             case FusionOp::kL2Norm: { auto * a = in(0); if (ok) result = quant_tensor_l2_norm(ctx, a, node.fparams[0]); break; }
             case FusionOp::kSumRows: { auto * a = in(0); if (ok) result = quant_tensor_sum_rows(ctx, a); break; }
             case FusionOp::kSoftmax: { auto * a = in(0); if (ok) result = quant_tensor_soft_max(ctx, a); break; }
-            case FusionOp::kGetRows: { auto * a = in(0); auto * b = in(1); if (ok) result = quant_tensor_get_rows(ctx, a, b); break; }
+            case FusionOp::kGetRows: {
+                auto * a = in(0);
+                auto * b = in(1);
+                if (ok) result = quant_tensor_get_rows(ctx, a, ensure_i32(ctx, b, ok));
+                break;
+            }
             case FusionOp::kReshape: {
                 auto * a = in(0);
                 if (ok) {
@@ -210,6 +311,401 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 if (ok) result = quant_tensor_cpy(ctx, src, dst);
                 break;
             }
+            case FusionOp::kConcat: {
+                auto * a = in(0);
+                auto * b = in(1);
+                const int64_t dim = node.iparams[0];
+                if (dim < 0 || dim > 3) {
+                    return fail("executor: concat dim out of range at node " + std::to_string(ni));
+                }
+                if (ok) result = quant_tensor_concat(ctx, a, b, static_cast<int>(dim));
+                break;
+            }
+            case FusionOp::kRepeat: {
+                auto * a = in(0);
+                auto * b = in(1);
+                const FusionTensor & ad = input_desc(st, node, 0);
+                const FusionTensor & bd = input_desc(st, node, 1);
+                for (int d = 0; d < 4; ++d) {
+                    if (ad.ne_dim(d) <= 0 || bd.ne_dim(d) % ad.ne_dim(d) != 0) {
+                        return bad_inputs();
+                    }
+                }
+                if (ok) result = quant_tensor_repeat(ctx, a, b);
+                break;
+            }
+            case FusionOp::kPadExt: {
+                auto * a = in(0);
+                for (int d = 0; d < 8; ++d) {
+                    if (node.iparams[static_cast<size_t>(d)] < 0) {
+                        return fail("executor: pad_ext negative pad at node " + std::to_string(ni));
+                    }
+                }
+                if (ok) {
+                    result = quant_tensor_pad_ext(
+                        ctx, a,
+                        static_cast<int>(node.iparams[0]), static_cast<int>(node.iparams[1]),
+                        static_cast<int>(node.iparams[2]), static_cast<int>(node.iparams[3]),
+                        static_cast<int>(node.iparams[4]), static_cast<int>(node.iparams[5]),
+                        static_cast<int>(node.iparams[6]), static_cast<int>(node.iparams[7]));
+                }
+                break;
+            }
+            case FusionOp::kRope: {
+                auto * a = in(0);
+                auto * pos = in(1);
+                const FusionTensor & ad = input_desc(st, node, 0);
+                const FusionTensor & pd = input_desc(st, node, 1);
+                const int64_t n_dims = node.iparams[0];
+                const int64_t mode = node.iparams[1];
+                if (graph.model().hparams().rope_scaling_type_train != 0) {
+                    return fail("executor: rope scaling type " +
+                                std::to_string(graph.model().hparams().rope_scaling_type_train) +
+                                " at node " + std::to_string(ni) +
+                                " is not recorded in the IR (no freq-factor tensor); unsupported");
+                }
+                if (mode != QUANT_TENSOR_ROPE_TYPE_NORMAL && mode != QUANT_TENSOR_ROPE_TYPE_NEOX) {
+                    return fail("executor: rope mode " + std::to_string(mode) + " at node " +
+                                std::to_string(ni) + " unsupported (mrope/vision sections not recorded)");
+                }
+                if (n_dims == 0) {
+                    result = a; // upstream build_rope early-returns cur
+                    break;
+                }
+                if (n_dims < 0 || n_dims > ad.ne_dim(0) || (n_dims % 2) != 0) {
+                    return bad_inputs();
+                }
+                if (pd.n_elements() < ad.ne_dim(2)) {
+                    return bad_inputs();
+                }
+                if (ok) {
+                    const float freq_base = node.fparams[0] > 0.0f ? node.fparams[0] : 10000.0f;
+                    result = quant_tensor_rope_ext(ctx, a, ensure_i32(ctx, pos, ok), nullptr,
+                                                   static_cast<int>(n_dims), static_cast<int>(mode),
+                                                   0, freq_base, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                }
+                break;
+            }
+            case FusionOp::kAttn:
+            case FusionOp::kAttnNoCache: {
+                auto * q = in(0);
+                auto * k = in(1);
+                auto * v = in(2);
+                const FusionTensor & qd = input_desc(st, node, 0);
+                const FusionTensor & kd = input_desc(st, node, 1);
+                const FusionTensor & vd = input_desc(st, node, 2);
+                const float scale = node.fparams[0];
+                const bool causal = graph.model().hparams().causal_attn;
+                if (qd.ne_dim(3) != 1 || kd.ne_dim(3) != 1 || vd.ne_dim(3) != 1 ||
+                    qd.ne_dim(0) != kd.ne_dim(0) || kd.ne_dim(1) != vd.ne_dim(1) ||
+                    kd.ne_dim(2) != vd.ne_dim(2) || qd.ne_dim(1) <= 0 ||
+                    (qd.ne_dim(1) % kd.ne_dim(1)) != 0 || !std::isfinite(scale)) {
+                    return bad_inputs();
+                }
+                if (causal && kd.ne_dim(2) < qd.ne_dim(2)) {
+                    return bad_inputs();
+                }
+                // tensor-core flash-attn asserts the permuted query row
+                // stride is 16-byte aligned, i.e. head_dim % 4 == 0.
+                if ((qd.ne_dim(0) % 4) != 0) {
+                    return fail("executor: attn head_dim " + std::to_string(qd.ne_dim(0)) +
+                                " at node " + std::to_string(ni) +
+                                " unsupported by flash-attn alignment (needs multiple of 4)");
+                }
+                if (ok) {
+                    auto * qp = quant_tensor_permute(ctx, q, 0, 2, 1, 3);
+                    auto * kp = quant_tensor_permute(ctx, k, 0, 2, 1, 3);
+                    auto * vp = quant_tensor_permute(ctx, v, 0, 2, 1, 3);
+                    if (kp && kp->type != QUANT_TENSOR_TYPE_F16) {
+                        kp = quant_tensor_cast(ctx, kp, QUANT_TENSOR_TYPE_F16);
+                    }
+                    if (vp && vp->type != QUANT_TENSOR_TYPE_F16) {
+                        vp = quant_tensor_cast(ctx, vp, QUANT_TENSOR_TYPE_F16);
+                    }
+                    quant_tensor_tensor * mask = nullptr;
+                    // With a single query token every key is allowed
+                    // (the common decode case): an all-zero mask is
+                    // equivalent to no mask, so skip building one.
+                    if (causal && qd.ne_dim(2) > 1) {
+                        mask = make_causal_mask(st, kd.ne_dim(2), qd.ne_dim(2));
+                    }
+                    auto * flash = (qp && kp && vp)
+                                       ? quant_tensor_flash_attn_ext(ctx, qp, kp, vp, mask, scale, 0.0f, 0.0f)
+                                       : nullptr;
+                    if (!flash) {
+                        ok = false;
+                        break;
+                    }
+                    quant_tensor_prec_set_acc(flash, QUANT_TENSOR_PREC_F32);
+                    result = quant_tensor_reshape_2d(ctx, flash, out.ne_dim(0), out.ne_dim(1));
+                }
+                break;
+            }
+            case FusionOp::kMulMatId: {
+                if (node.inputs.size() != 5) {
+                    return bad_inputs();
+                }
+                auto * up_exp = in(0);
+                auto * gate_exp = in(1);
+                auto * down_exp = in(2);
+                auto * x = in(3);
+                auto * probs = in(4);
+                const FusionTensor & upd = input_desc(st, node, 0);
+                const FusionTensor & gated = input_desc(st, node, 1);
+                const FusionTensor & downd = input_desc(st, node, 2);
+                const FusionTensor & xd = input_desc(st, node, 3);
+                const FusionTensor & pd = input_desc(st, node, 4);
+                const int64_t n_expert = node.iparams[0];
+                const int64_t n_used = node.iparams[1];
+                const int64_t act = node.iparams[2];
+                const bool norm_w = node.iparams[3] != 0;
+                const float w_scale = node.fparams[0];
+                const int64_t tokens = xd.ne_dim(0) > 0 ? xd.n_elements() / xd.ne_dim(0) : 0;
+                if (n_expert <= 0 || n_used <= 0 || n_used > n_expert || pd.ne_dim(0) != n_expert ||
+                    pd.n_elements() != n_expert * tokens || upd.ne_dim(2) != n_expert ||
+                    upd.ne_dim(0) != xd.ne_dim(0) || gated.ne_dim(0) != xd.ne_dim(0) ||
+                    downd.ne_dim(0) != upd.ne_dim(1)) {
+                    return bad_inputs();
+                }
+                if (!ok) {
+                    break;
+                }
+                auto * ids = quant_tensor_argsort_top_k(ctx, probs, static_cast<int>(n_used));
+                auto * probs3 = quant_tensor_reshape_3d(ctx, probs, 1, n_expert, tokens);
+                auto * weights = quant_tensor_get_rows(ctx, probs3, ids);
+                if (norm_w && weights) {
+                    auto * w2 = quant_tensor_reshape_2d(ctx, weights, n_used, tokens);
+                    auto * sum = quant_tensor_sum_rows(ctx, w2);
+                    auto * clamped = quant_tensor_clamp(
+                        ctx, sum, 6.103515625e-5f, std::numeric_limits<float>::infinity());
+                    auto * normed = quant_tensor_div(ctx, w2, clamped);
+                    weights = quant_tensor_reshape_3d(ctx, normed, 1, n_used, tokens);
+                }
+                if (w_scale != 0.0f && w_scale != 1.0f && weights) {
+                    weights = quant_tensor_scale(ctx, weights, w_scale);
+                }
+                auto * x3 = quant_tensor_reshape_3d(ctx, x, xd.ne_dim(0), 1, tokens);
+                auto * up_id = quant_tensor_mul_mat_id(ctx, up_exp, x3, ids);
+                auto * gate_id = quant_tensor_mul_mat_id(ctx, gate_exp, x3, ids);
+                quant_tensor_tensor * gated_res = nullptr;
+                if (gate_id && up_id) {
+                    switch (act) {
+                        case static_cast<int64_t>(FusionFfnAct::kSilu):
+                            gated_res = quant_tensor_mul(ctx, quant_tensor_silu(ctx, gate_id), up_id);
+                            break;
+                        case static_cast<int64_t>(FusionFfnAct::kGelu):
+                            gated_res = quant_tensor_mul(ctx, quant_tensor_gelu(ctx, gate_id), up_id);
+                            break;
+                        case static_cast<int64_t>(FusionFfnAct::kRelu):
+                            gated_res = quant_tensor_mul(ctx, quant_tensor_relu(ctx, gate_id), up_id);
+                            break;
+                        case static_cast<int64_t>(FusionFfnAct::kSigmoid):
+                            gated_res = quant_tensor_mul(ctx, quant_tensor_sigmoid(ctx, gate_id), up_id);
+                            break;
+                        case static_cast<int64_t>(FusionFfnAct::kNone):
+                            gated_res = quant_tensor_mul(ctx, gate_id, up_id);
+                            break;
+                        default:
+                            return fail("executor: mul_mat_id activation " + std::to_string(act) +
+                                        " at node " + std::to_string(ni) + " unsupported");
+                    }
+                }
+                auto * down_id = (gated_res && weights)
+                                     ? quant_tensor_mul_mat_id(ctx, down_exp, gated_res, ids)
+                                     : nullptr;
+                auto * weighted = down_id ? quant_tensor_mul(ctx, down_id, weights) : nullptr;
+                if (!weighted) {
+                    ok = false;
+                    break;
+                }
+                quant_tensor_tensor * acc = nullptr;
+                for (int64_t u = 0; u < n_used; ++u) {
+                    auto * slice = quant_tensor_view_3d(
+                        ctx, weighted, downd.ne_dim(1), 1, tokens,
+                        static_cast<size_t>(weighted->nb[1]), static_cast<size_t>(weighted->nb[2]),
+                        static_cast<size_t>(u * downd.ne_dim(1) * weighted->nb[0]));
+                    auto * slice2 = quant_tensor_reshape_2d(ctx, slice, downd.ne_dim(1), tokens);
+                    acc = acc ? quant_tensor_add(ctx, acc, slice2) : slice2;
+                }
+                if (!acc) {
+                    ok = false;
+                    break;
+                }
+                if (out.ne_dim(2) == 1 && out.ne_dim(3) == 1) {
+                    result = quant_tensor_reshape_2d(ctx, acc, out.ne_dim(0), out.ne_dim(1));
+                } else {
+                    result = quant_tensor_reshape_4d(ctx, acc, out.ne_dim(0), out.ne_dim(1),
+                                                     out.ne_dim(2), out.ne_dim(3));
+                }
+                break;
+            }
+            case FusionOp::kSsmConv: {
+                auto * x = in(0);
+                auto * w = in(1);
+                const FusionTensor & xd = input_desc(st, node, 0);
+                const FusionTensor & wd = input_desc(st, node, 1);
+                if (wd.ne_dim(1) != xd.ne_dim(1) || wd.ne_dim(0) > xd.ne_dim(0) ||
+                    xd.ne_dim(3) != 1 || wd.ne_dim(2) != 1) {
+                    return bad_inputs();
+                }
+                if (ok) result = quant_tensor_ssm_conv(ctx, x, w);
+                break;
+            }
+            case FusionOp::kSsmScan: {
+                if (node.inputs.size() != 7) {
+                    return bad_inputs();
+                }
+                auto * ssm = in(0);
+                auto * x = in(1);
+                auto * dt = in(2);
+                auto * A = in(3);
+                auto * B = in(4);
+                auto * C = in(5);
+                auto * ids = in(6);
+                const FusionTensor & xd = input_desc(st, node, 1);
+                const FusionTensor & bd = input_desc(st, node, 4);
+                const FusionTensor & cd = input_desc(st, node, 5);
+                const FusionTensor & idd = input_desc(st, node, 6);
+                if (node.iparams[0] < 1 || bd.ne != cd.ne || idd.n_elements() != xd.ne_dim(3)) {
+                    return bad_inputs();
+                }
+                if (ok) {
+                    result = quant_tensor_ssm_scan(ctx, ssm, x, dt, A, B, C,
+                                                   ensure_i32(ctx, ids, ok), node.iparams[0]);
+                }
+                break;
+            }
+            case FusionOp::kGatedDeltaNet: {
+                if (node.inputs.size() != 6 && node.inputs.size() != 10) {
+                    return bad_inputs();
+                }
+                auto * q = in(0);
+                auto * k = in(1);
+                auto * v = in(2);
+                auto * g = in(3);
+                auto * b = in(4);
+                auto * s = in(5);
+                quant_tensor_tensor * pk = nullptr;
+                quant_tensor_tensor * pv = nullptr;
+                quant_tensor_tensor * pgb = nullptr;
+                quant_tensor_tensor * n_rep = nullptr;
+                if (node.inputs.size() == 10) {
+                    pk = in(6);
+                    pv = in(7);
+                    pgb = in(8);
+                    n_rep = ensure_i32(ctx, in(9), ok);
+                }
+                if (ok) {
+                    result = quant_tensor_gated_delta_net_ext(
+                        ctx, q, k, v, g, b, s, pk, pv, pgb, n_rep, node.iparams[1] != 0);
+                }
+                break;
+            }
+            case FusionOp::kGatedLinearAttn: {
+                auto * k = in(0);
+                auto * v = in(1);
+                auto * r = in(2);
+                auto * w = in(3);
+                auto * s = in(4);
+                if (ok) {
+                    result = quant_tensor_gated_linear_attn(ctx, k, v, r, w, s, node.fparams[0]);
+                }
+                break;
+            }
+            case FusionOp::kRwkvWkv6: {
+                auto * k = in(0);
+                auto * v = in(1);
+                auto * r = in(2);
+                auto * first = in(3);
+                auto * w = in(4);
+                auto * s = in(5);
+                if (ok) result = quant_tensor_rwkv_wkv6(ctx, k, v, r, first, w, s);
+                break;
+            }
+            case FusionOp::kRwkvWkv7: {
+                auto * r = in(0);
+                auto * w = in(1);
+                auto * k = in(2);
+                auto * v = in(3);
+                auto * kk = in(4);
+                auto * ka = in(5);
+                auto * s = in(6);
+                const FusionTensor & kd = input_desc(st, node, 2);
+                // The tensor-core wkv7 SIMD kernel loads full vector
+                // steps over the head dim; head sizes that are not a
+                // multiple of the widest step (64) would over-write.
+                // Real wkv7 heads are 64; fail loudly otherwise.
+                if ((kd.ne_dim(0) % 64) != 0) {
+                    return fail("executor: rwkv_wkv7 head_size " + std::to_string(kd.ne_dim(0)) +
+                                " at node " + std::to_string(ni) +
+                                " unsupported (needs multiple of 64 for the SIMD kernel)");
+                }
+                if (ok) result = quant_tensor_rwkv_wkv7(ctx, r, w, k, v, kk, ka, s);
+                break;
+            }
+            case FusionOp::kRecurrentRead: {
+                auto * s = in(0);
+                const FusionTensor & sd = input_desc(st, node, 0);
+                const int64_t state_size = node.iparams[0];
+                const int64_t n_seqs = node.iparams[1];
+                const int64_t head = node.iparams[2];
+                if (state_size <= 0 || n_seqs <= 0 || head < 0 || sd.ne_dim(2) != 1 ||
+                    sd.ne_dim(3) != 1 || head + n_seqs > sd.ne_dim(1)) {
+                    return bad_inputs();
+                }
+                if (ok) {
+                    result = quant_tensor_view_2d(ctx, s, state_size, n_seqs,
+                                                  static_cast<size_t>(s->nb[1]),
+                                                  static_cast<size_t>(head * s->nb[1]));
+                }
+                break;
+            }
+            case FusionOp::kStateStore: {
+                if (node.inputs.size() == 1) {
+                    // build_forward_expand marker: the wrapped copy is
+                    // the computation; include it in the graph.
+                    result = in(0);
+                    if (result) {
+                        st.side_effects.push_back(result);
+                    }
+                    break;
+                }
+                if (node.inputs.size() != 2) {
+                    return bad_inputs();
+                }
+                if (graph.cparams().n_rs_seq != 0) {
+                    return fail("executor: state_store rollback replay (n_rs_seq=" +
+                                std::to_string(graph.cparams().n_rs_seq) + ") at node " +
+                                std::to_string(ni) + " unsupported");
+                }
+                auto * conv_x = in(0);
+                auto * state = in(1);
+                const FusionTensor & cxd = input_desc(st, node, 0);
+                const FusionTensor & std_ = input_desc(st, node, 1);
+                const int64_t n_cols = node.iparams[0];
+                const int64_t offs = node.iparams[1];
+                const int64_t head = node.iparams[2];
+                if (n_cols <= 0 || head < 0 || cxd.ne_dim(0) < n_cols ||
+                    std_.ne_dim(0) < n_cols * cxd.ne_dim(1)) {
+                    return bad_inputs();
+                }
+                if (ok) {
+                    const int64_t n_tok = cxd.ne_dim(0) - n_cols;
+                    auto * last = quant_tensor_view_3d(
+                        ctx, conv_x, n_cols, cxd.ne_dim(1), cxd.ne_dim(2),
+                        static_cast<size_t>(conv_x->nb[1]), static_cast<size_t>(conv_x->nb[2]),
+                        static_cast<size_t>(n_tok * conv_x->nb[0]));
+                    auto * cell = quant_tensor_view_2d(
+                        ctx, state, n_cols * cxd.ne_dim(1), cxd.ne_dim(2),
+                        static_cast<size_t>(state->nb[1]),
+                        static_cast<size_t>(head * state->nb[1] + offs));
+                    result = (last && cell) ? quant_tensor_cpy(ctx, last, cell) : nullptr;
+                    if (result) {
+                        st.side_effects.push_back(result);
+                    }
+                }
+                break;
+            }
             default:
                 return fail(std::string("executor: unsupported op '") + fusion_op_name(node.op) +
                             "' at node " + std::to_string(ni) + " (v1 executor subset)");
@@ -228,6 +724,11 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
     quant_tensor_tensor * logits_tensor = st.by_node[static_cast<size_t>(logits_id)];
 
     quant_tensor_cgraph * cgraph = quant_tensor_new_graph(ctx);
+    // State write-backs first (recorded order), then the logits value:
+    // a store that no live value depends on must still be computed.
+    for (auto * side : st.side_effects) {
+        quant_tensor_build_forward_expand(cgraph, side);
+    }
     quant_tensor_build_forward_expand(cgraph, logits_tensor);
 
     if (!quant_tensor_backend_alloc_ctx_tensors(ctx, backend)) {
@@ -241,6 +742,12 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
     for (auto * t : st.zero_on_alloc) {
         if (t->data) {
             std::memset(t->data, 0, static_cast<size_t>(quant_tensor_nbytes(t)));
+        }
+    }
+    for (auto & [t, bytes] : st.owned_fills) {
+        if (t->data && !bytes.empty()) {
+            std::memcpy(t->data, bytes.data(),
+                        std::min(bytes.size(), static_cast<size_t>(quant_tensor_nbytes(t))));
         }
     }
     if (quant_tensor_backend_graph_compute(backend, cgraph) != QUANT_TENSOR_STATUS_SUCCESS) {
