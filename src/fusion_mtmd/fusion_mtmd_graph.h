@@ -16,7 +16,7 @@
 #include <vector>
 #include <functional>
 
-#define DEFAULT_INTERPOLATION_MODE (QUANT_TENSOR_SCALE_MODE_BILINEAR | QUANT_TENSOR_SCALE_FLAG_ANTIALIAS)
+#define DEFAULT_INTERPOLATION_MODE (static_cast<uint32_t>(QUANT_TENSOR_SCALE_MODE_BILINEAR) | static_cast<uint32_t>(QUANT_TENSOR_SCALE_FLAG_ANTIALIAS))
 
 struct build_vit_opts {
     quant_tensor_tensor * attn_mask = nullptr;
