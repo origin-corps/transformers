@@ -45,7 +45,7 @@ quant_tensor_cgraph * fusion_mtmd_graph_ling3vl::build() {
     }
 
     // calculate absolute position embedding and apply
-    quant_tensor_tensor * learned_pos_embd = resize_position_embeddings(QUANT_TENSOR_SCALE_MODE_BILINEAR | QUANT_TENSOR_SCALE_FLAG_ALIGN_CORNERS);
+    quant_tensor_tensor * learned_pos_embd = resize_position_embeddings(static_cast<uint32_t>(QUANT_TENSOR_SCALE_MODE_BILINEAR) | static_cast<uint32_t>(QUANT_TENSOR_SCALE_FLAG_ALIGN_CORNERS));
     learned_pos_embd = quant_tensor_cont_4d(
         ctx0, learned_pos_embd,
         n_embd * 2, n_patches_x / 2, n_patches_y, batch_size);
