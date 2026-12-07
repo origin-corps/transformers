@@ -239,6 +239,7 @@ void FusionArchModelBase::load(const FusionFileManifest& manifest) {
     ml.get_u32("attention.key_length", hp.n_embd_head_k_, false);
     ml.get_u32("attention.value_length", hp.n_embd_head_v_, false);
     ml.get_u32("rope.dimension_count", hp.n_rot_, false);
+    ml.get_f32("rope.freq_base", hp.rope_freq_base_train, false);
     ml.get_u32("expert_count", hp.n_expert, false);
     ml.get_u32("expert_used_count", hp.n_expert_used, false);
     ml.get_u32("feed_forward_length_shexp", hp.n_ff_shexp, false);
