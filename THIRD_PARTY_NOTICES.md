@@ -145,3 +145,33 @@ Vendored under `third_party/` from the pinned upstream tree @ `4f96610`
 The translated server sources in `src/model_server/model_*.cpp` carry a
 per-file change notice (pinned upstream path + commit + Fusion changes),
 per Apache-2.0 section 4(b) above.
+
+## HF Transformers — Apache-2.0 spec-derived material (HF wave, 2026-12-07)
+
+Reference checkout: superproject `.ref/transformers` (no own `.git`;
+`__version__ = "5.27.0.dev0"` in `src/transformers/__init__.py`; repo-root
+`LICENSE` is Apache-2.0, "Copyright 2018- The Hugging Face team").
+Full mapping register: `docs/hf-transformers-inventory.md`.
+
+What was derived (semantics reimplemented in original C++20; no upstream
+Python code copied, no vendored files):
+
+- `src/adapters/include/adapters/hf_config.h` /
+  `src/adapters/src/hf_config.cpp` — `config.json` /
+  `generation_config.json` field semantics (PretrainedConfig /
+  GenerationConfig naming, defaults-null handling, text_config overlay,
+  rope-parameter sub-objects) and HF-config → FusionArchHyperparams
+  mapping for text-decoder families.
+- `src/adapters/include/adapters/hf_tokenizer_spec.h` /
+  `src/adapters/src/hf_tokenizer_spec.cpp` — `tokenizer.json` document
+  shapes (model/normalizer/pre-tokenizer/post-processor/decoder/
+  added_tokens) and their mapping onto Fusion `VocabConfig` sessions.
+- `src/adapters/include/adapters/hf_json.h` — Fusion's own minimal JSON
+  parser, extracted from the pre-existing HF converter in this repo
+  (not upstream material).
+
+This project is not endorsed by, affiliated with, or sponsored by the
+Hugging Face team. Apache-2.0 licence text: see `LICENSE` in this repo
+(core terms) — the reference checkout's licence text was verified
+in-tree at inventory time as described in
+`docs/hf-transformers-inventory.md`.
