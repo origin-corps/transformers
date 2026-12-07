@@ -510,8 +510,15 @@ bool string_parse_kv_override(const char * data, std::vector<fusion_kv_override>
     return true;
 }
 
+// The const char* overload is defined further down in this TU. This
+// forward declaration must precede the wrapper: without it, only the
+// std::string overload is visible at the wrapper's call site and the
+// const char* arguments convert to std::string, making the wrapper
+// call itself recursively (-Winfinite-recursion).
+static bool glob_match(const char * pattern, const char * str, int depth);
+
 bool glob_match(const std::string & pattern, const std::string & str) {
-    return glob_match(pattern.c_str(), str.c_str());
+    return glob_match(pattern.c_str(), str.c_str(), 0);
 }
 
 void fs_write_atomic(const std::filesystem::path & path, const std::string & data) {
