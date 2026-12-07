@@ -687,9 +687,13 @@ if(QUANT_BUILD_MODEL_SERVER)
   # defined later in this file (same pattern as fusion_json_vendor above)
   # and requires QUANT_BUILD_FUSION_COMMON=ON (default).
   target_link_libraries(quant_model_server PRIVATE fusion-common quant_inference)
+  # slice/server-loader: the GGUF container loader uses the landed wire
+  # reader (quant_model_wire) and the arch catalog/factory + graph
+  # builders (quant_arch_models) even without the tensor-core executor;
+  # without QUANT_TENSOR_CORE decode still fails loudly by name.
+  target_link_libraries(quant_model_server PRIVATE quant_model_wire quant_arch_models)
   if(QUANT_TENSOR_CORE)
     target_compile_definitions(quant_model_server PRIVATE FUSION_SERVER_HAS_EXECUTOR=1)
-    target_link_libraries(quant_model_server PRIVATE quant_arch_models)
   endif()
 
   add_executable(fusion-model-server tools/model_server_main.cpp)

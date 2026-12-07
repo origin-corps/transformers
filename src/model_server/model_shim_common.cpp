@@ -715,7 +715,7 @@ fusion_common_init_result_ptr fusion_common_init_from_params(fusion_common_param
     if (params.fusion_server_load_progress_callback != nullptr) {
         params.fusion_server_load_progress_callback(1.0f, params.load_progress_callback_user_data);
     }
-    FUSION_LOG_INF("fusion_common_init_from_params: loaded tiny model '%s' (n_vocab=%d n_embd=%d n_ctx_train=%u)\n",
+    FUSION_LOG_INF("fusion_common_init_from_params: loaded model '%s' (n_vocab=%d n_embd=%d n_ctx_train=%u)\n",
                    params.model.path.c_str(), fusion_model_vocab_n_tokens(fusion_model_model_get_vocab(model)),
                    fusion_model_model_n_embd(model), fusion_model_model_n_ctx_train(model));
     return result;
@@ -723,8 +723,8 @@ fusion_common_init_result_ptr fusion_common_init_from_params(fusion_common_param
 
 void fusion_common_set_adapter_lora(fusion_model_context *, std::vector<fusion_common_adapter_lora_info> & lora) {
     if (!lora.empty()) {
-        FUSION_LOG_WRN("fusion_common_set_adapter_lora: LoRA adapters are not supported by the tiny runtime "
-                       "(no adapter application in the FTINY001 graph); ignoring %zu adapter(s)\n",
+        FUSION_LOG_WRN("fusion_common_set_adapter_lora: LoRA adapters are not supported by this runtime "
+                       "(no adapter application in the recorded executor graph); ignoring %zu adapter(s)\n",
                        lora.size());
     }
 }

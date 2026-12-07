@@ -4,19 +4,26 @@
 // server (opaque model/context/vocab/memory types, batch/token data, and
 // the fusion_model_* query/decode functions).
 //
-// Generation wiring (slice/server-generation): this surface is backed by a
-// real tiny-model runtime. fusion_model_load_tiny() parses the FTINY001
-// test-model container (layout documented above the loader declaration),
-// fusion_model_process() executes a recorded tiny graph on
-// quant::FusionExecutor (src/model/arch_executor.cpp) for each output
-// token, feeds the resulting logits into the seam context through
-// fusion_context_set_logits() (include/context/fusion_context.h, defined
-// in src/common/fusion_core_seam_bindings.cpp), and the vocab queries are
+// Generation wiring (slice/server-generation + slice/server-loader):
+// this surface is backed by a real model runtime with two containers.
+// fusion_model_load_tiny() (legacy entry name) dispatches on magic to
+// the FTINY001 tiny loader (layout documented above the loader
+// declaration) or to fusion_model_load_gguf(), the general GGUF text
+// loader: wire-reader parse (src/adapters/src/model_wire.cpp), arch
+// resolution through the catalog/registry, quant::Vocab built from
+// GGUF tokenizer metadata, tensor payloads decoded to F32/I32 at load,
+// and the landed arch builder's graph recorded single-position
+// (n_tokens=1) per context. fusion_model_process() executes the
+// recorded graph on quant::FusionExecutor (src/model/arch_executor.cpp)
+// for each output token, feeds the resulting logits into the seam
+// context through fusion_context_set_logits()
+// (include/context/fusion_context.h, defined in
+// src/common/fusion_core_seam_bindings.cpp), and the vocab queries are
 // served by quant::Vocab (src/tokenizer/vocab.cpp) wrapped for the seam
-// ops tables. Formats other than FTINY001 fail loudly by name in the
-// loader (the general container loader is still missing; see
-// docs/fusion-model-server-generation.md). Signatures mirror the pinned
-// upstream runtime header at 4f96610.
+// ops tables. Unsupported containers/archs/tokenizer types/tensor wire
+// types fail loudly by name in the loader (see
+// docs/fusion-model-server-generation.md for scope and blockers).
+// Signatures mirror the pinned upstream runtime header at 4f96610.
 
 #include <cassert>
 #include <cstddef>
@@ -364,7 +371,20 @@ struct fusion_model_model_kv_override {
 // y = mul_mat(out_w, x); z = rms_norm(y, norm_eps);
 // logits = scale(silu(z), logits_scale). It is executed by
 // quant::FusionExecutor, whose unsupported ops fail loudly by name.
+//
+// GGUF text containers (magic "GGUF", versions 2/3) load through
+// fusion_model_load_gguf(): metadata + tensor table via the landed
+// wire reader, arch resolved via the arch catalog (unsupported archs
+// fail with registry status/wave/test-tag), vocab via
+// quant::Vocab::from_metadata (unsupported tokenizer models /
+// pre-tokenizer families fail by name), payloads decoded to F32/I32
+// (wire types F32/F16/BF16/I32/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q8_1/Q2_K/Q6_K;
+// anything else fails by tensor name + wire type code). Decode is
+// single-position: the recorded graph has no KV-cache inputs, so
+// attention in one run sees only the current token (rope receives the
+// absolute position); multi-sequence batches fail loudly by name.
 fusion_model * fusion_model_load_tiny(const char * path, std::string * error);
+fusion_model * fusion_model_load_gguf(const char * path, std::string * error);
 fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_t n_ctx_total,
                                                    uint32_t n_ctx_seq, uint32_t n_batch, uint32_t n_ubatch);
 void fusion_model_destroy(fusion_model * model);
@@ -374,8 +394,9 @@ fusion_context * fusion_model_context_seam(fusion_model_context * ctx);
 const fusion_vocab * fusion_model_vocab_seam(const fusion_model_vocab * vocab);
 void fusion_model_context_record_sampled(fusion_model_context * ctx, int32_t idx, fusion_model_token token);
 fusion_model_token fusion_model_context_sampled_at(const fusion_model_context * ctx, int32_t idx);
-// Header-only peek for router listings: true when path is an FTINY001 file
-// whose header parsed; n_ctx_train_out receives the stored value.
+// Header-only peek for router listings (legacy name kept): true when
+// path is an FTINY001 file whose header parsed, or a GGUF file whose
+// KV section parsed; n_ctx_train_out receives the stored/probed value.
 bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out);
 
 // ---- runtime functions ----
