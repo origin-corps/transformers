@@ -43,6 +43,13 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::SeedOss:
         case QuantArch::Plamo:
         case QuantArch::Bailingmoe:
+        case QuantArch::Codeshell:
+        case QuantArch::Falcon:
+        case QuantArch::Gptneox:
+        case QuantArch::Starcoder2:
+        case QuantArch::Bloom:
+        case QuantArch::Phi2:
+        case QuantArch::Orion:
             return true;
         default:
             return false;
@@ -123,6 +130,19 @@ ArchRegistryEntry make_entry(QuantArch arch) {
         }
         e.test_tag = "mock-verified";
         e.note = "concrete model + builder, mock-file graph test";
+        switch (arch) {
+            case QuantArch::Codeshell:
+            case QuantArch::Falcon:
+            case QuantArch::Gptneox:
+            case QuantArch::Starcoder2:
+            case QuantArch::Bloom:
+            case QuantArch::Phi2:
+            case QuantArch::Orion:
+                e.wave = 4;
+                break;
+            default:
+                break;
+        }
         return e;
     }
     if (const char* reason = excluded_reason(arch)) {
@@ -172,6 +192,13 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::SeedOss: return std::make_unique<FusionSeedOssModel>();
         case QuantArch::Plamo: return std::make_unique<FusionPlamoModel>();
         case QuantArch::Bailingmoe: return std::make_unique<FusionBailingMoeModel>();
+        case QuantArch::Codeshell: return std::make_unique<FusionCodeshellModel>();
+        case QuantArch::Falcon: return std::make_unique<FusionFalconModel>();
+        case QuantArch::Gptneox: return std::make_unique<FusionGptneoxModel>();
+        case QuantArch::Starcoder2: return std::make_unique<FusionStarcoder2Model>();
+        case QuantArch::Bloom: return std::make_unique<FusionBloomModel>();
+        case QuantArch::Phi2: return std::make_unique<FusionPhi2Model>();
+        case QuantArch::Orion: return std::make_unique<FusionOrionModel>();
         default: return nullptr;
     }
 }

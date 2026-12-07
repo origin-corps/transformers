@@ -155,6 +155,13 @@ add_library(quant_arch_models STATIC
   src/model/arch/seed_oss.cpp
   src/model/arch/plamo.cpp
   src/model/arch/bailingmoe.cpp
+  src/model/arch/codeshell.cpp
+  src/model/arch/falcon.cpp
+  src/model/arch/gptneox.cpp
+  src/model/arch/starcoder2.cpp
+  src/model/arch/bloom.cpp
+  src/model/arch/phi2.cpp
+  src/model/arch/orion.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC include)

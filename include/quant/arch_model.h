@@ -133,6 +133,7 @@ struct FusionArchHyperparams {
     bool causal_attn = true;
     bool use_kq_norm = false;
     bool rope_enabled = true; // false on layers/archs whose rope pattern is off
+    bool parallel_residual = false; // attn + ffn branches sum into the residual in parallel
     // upstream rope scaling: 0 = none, longrope selects rope factor tensors
     int32_t rope_scaling_type_train = 0;
     int32_t rope_mode = 0; // 0 = interleaved-normal, 2 = neox-style (qwen v1)
@@ -212,6 +213,9 @@ public:
     const FusionTensor& tok_embd() const { return tok_embd_; }
     const FusionTensor& output() const { return output_; }
     const FusionTensor& output_norm() const { return output_norm_; }
+    const FusionTensor& output_norm_b() const { return output_norm_b_; }
+    const FusionTensor& tok_embd_norm() const { return tok_embd_norm_; }
+    const FusionTensor& tok_embd_norm_b() const { return tok_embd_norm_b_; }
     const FusionTensor& output_b() const { return output_b_; }
     const FusionTensor& cls_out() const { return cls_out_; }
     const FusionTensor& dense_2_out() const { return dense_2_out_; }
@@ -253,6 +257,9 @@ protected:
     FusionTensor tok_embd_;
     FusionTensor output_;
     FusionTensor output_norm_;
+    FusionTensor output_norm_b_;
+    FusionTensor tok_embd_norm_;
+    FusionTensor tok_embd_norm_b_;
     FusionTensor output_b_;
     FusionTensor cls_out_;
     FusionTensor dense_2_out_;

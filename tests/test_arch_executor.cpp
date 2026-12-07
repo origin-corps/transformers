@@ -793,6 +793,28 @@ int main() {
         CHECK(error.find("rollback") != std::string::npos);
     }
 
+    // ---- gelu (tanh approximation): 0.5*x*(1+tanh(sqrt(2/pi)*x*(1+0.044715*x^2))) ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 4);
+        graph.t_logits = graph.gelu(x);
+        const float xd[4] = {-2.0f, -0.5f, 0.5f, 2.0f};
+        Inputs inputs;
+        inputs["x"] = {xd, 4};
+        std::vector<float> logits;
+        if (run_case("gelu", graph, inputs, logits)) {
+            const double k = std::sqrt(2.0 / 3.14159265358979323846);
+            std::vector<double> expected;
+            for (double v : {-2.0, -0.5, 0.5, 2.0}) {
+                expected.push_back(0.5 * v * (1.0 + std::tanh(k * v * (1.0 + 0.044715 * v * v))));
+            }
+            // SIMD polynomial evaluation deviates ~5e-4 at |x|=2 from the
+            // scalar tanh form; 1e-3 covers the implemented approximation.
+            check_vec("gelu", logits, expected, 1e-3);
+        }
+    }
+
     if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;
