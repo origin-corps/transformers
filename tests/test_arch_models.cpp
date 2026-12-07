@@ -68,6 +68,71 @@ std::unique_ptr<SyntheticModel> load_dense_mock() {
     return model;
 }
 
+std::vector<uint8_t> build_mock_mamba_bytes(bool mamba2) {
+    quant::MockGgufWriter w;
+    const std::string a = mamba2 ? "mamba2" : "mamba";
+    const int64_t n_embd = 32;
+    const int64_t n_vocab = 50;
+    const int64_t n_layer = 2;
+    const int64_t d_conv = 4;
+    const int64_t d_inner = 32;
+    const int64_t d_state = 16;
+    const int64_t dt_rank = 8;
+    const int64_t n_group = mamba2 ? 1 : 0;
+    const int64_t conv_dim = mamba2 ? d_inner + 2 * n_group * d_state : d_inner;
+    const int64_t d_in_proj = mamba2 ? d_inner + conv_dim + dt_rank : 2 * d_inner;
+
+    w.add_str("general.architecture", a);
+    w.add_str("general.name", "mock-" + a);
+    w.add_u32(a + ".context_length", 128);
+    w.add_u32(a + ".embedding_length", static_cast<uint32_t>(n_embd));
+    w.add_u32(a + ".block_count", static_cast<uint32_t>(n_layer));
+    w.add_u32(a + ".feed_forward_length", static_cast<uint32_t>(n_embd * 4));
+    w.add_u32(a + ".attention.head_count", 4);
+    w.add_u32(a + ".attention.head_count_kv", 4);
+    w.add_u32(a + ".attention.key_length", 8);
+    w.add_u32(a + ".attention.value_length", 8);
+    w.add_u32(a + ".vocab_size", static_cast<uint32_t>(n_vocab));
+    w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+    w.add_f32(a + ".attention.layer_norm_epsilon", 1e-5f);
+
+    w.add_u32(a + ".ssm.conv_kernel", static_cast<uint32_t>(d_conv));
+    w.add_u32(a + ".ssm.inner_size", static_cast<uint32_t>(d_inner));
+    w.add_u32(a + ".ssm.state_size", static_cast<uint32_t>(d_state));
+    w.add_u32(a + ".ssm.time_step_rank", static_cast<uint32_t>(dt_rank));
+    if (mamba2) {
+        w.add_u32(a + ".ssm.group_count", static_cast<uint32_t>(n_group));
+    } else {
+        w.add_bool(a + ".ssm.dt_b_c_rms", false);
+    }
+
+    w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+    w.add_tensor("output_norm.weight", {n_embd});
+    w.add_tensor("output.weight", {n_embd, n_vocab});
+
+    for (int i = 0; i < n_layer; ++i) {
+        const std::string b = "blk." + std::to_string(i) + ".";
+        w.add_tensor(b + "attn_norm.weight", {n_embd});
+        w.add_tensor(b + "ssm_in.weight", {n_embd, d_in_proj});
+        w.add_tensor(b + "ssm_conv1d.weight", {d_conv, conv_dim});
+        w.add_tensor(b + "ssm_conv1d.bias", {conv_dim});
+        if (mamba2) {
+            w.add_tensor(b + "ssm_dt.bias", {dt_rank});
+            w.add_tensor(b + "ssm_a", {1, dt_rank});
+            w.add_tensor(b + "ssm_d", {1, dt_rank});
+            w.add_tensor(b + "ssm_norm.weight", {d_inner / n_group, n_group});
+        } else {
+            w.add_tensor(b + "ssm_x.weight", {d_inner, dt_rank + 2 * d_state});
+            w.add_tensor(b + "ssm_dt.weight", {dt_rank, d_inner});
+            w.add_tensor(b + "ssm_dt.bias", {d_inner});
+            w.add_tensor(b + "ssm_a", {d_state, d_inner});
+            w.add_tensor(b + "ssm_d", {d_inner});
+        }
+        w.add_tensor(b + "ssm_out.weight", {d_inner, n_embd});
+    }
+    return w.build();
+}
+
 } // namespace
 
 int main() {
@@ -408,11 +473,52 @@ int main() {
         check(arch_status_count(ArchStatus::kPending) == 99, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
+        check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
+        check(std::string(arch_wire_name(QuantArch::Mamba2)) == "mamba2", "wire name mamba2");
         check(std::string(arch_wire_name(QuantArch::Unknown)) == "(unknown)", "wire name unknown sentinel");
         check(arch_from_wire_name("qwen3") == std::optional<QuantArch>(QuantArch::Qwen3), "wire->arch qwen3");
         check(!arch_from_wire_name("bogus-arch").has_value(), "wire->arch bogus rejected");
 
         FusionUbatch ub{3, 3, 1};
+
+        // ---- W4 recurrent/SSM families ----
+        // mamba (Mamba1 recurrent SSM)
+        {
+            auto res = make_arch_model_from_bytes(build_mock_mamba_bytes(false));
+            if (!res.model) std::printf("mamba factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "mamba factory creates model");
+            if (res.model) {
+                check(res.model->hparams().n_layer() == 2, "mamba mock n_layer");
+                check(res.model->hparams().ssm_d_inner == 32, "mamba ssm_d_inner");
+                check(res.model->hparams().n_embd_r() == 3 * 32, "mamba n_embd_r");
+                check(res.model->hparams().n_embd_s() == 16 * 32, "mamba n_embd_s");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "mamba logits dims");
+                check(graph->node_count(FusionOp::kSsmScan) == 2, "mamba scan nodes");
+                check(graph->node_count(FusionOp::kSsmConv) == 2, "mamba conv nodes");
+                check(graph->node_count(FusionOp::kRecurrentRead) == 2, "mamba conv reads");
+                check(graph->node_count(FusionOp::kCpy) == 4, "mamba state write-backs");
+            }
+        }
+        // mamba2 (Mamba2 recurrent SSM)
+        {
+            auto res = make_arch_model_from_bytes(build_mock_mamba_bytes(true));
+            if (!res.model) std::printf("mamba2 factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "mamba2 factory creates model");
+            if (res.model) {
+                check(res.model->hparams().n_layer() == 2, "mamba2 mock n_layer");
+                check(res.model->hparams().ssm_n_group == 1, "mamba2 ssm_n_group");
+                check(res.model->hparams().n_embd_r() == 3 * 64, "mamba2 n_embd_r");
+                check(res.model->hparams().n_embd_s() == 16 * 32, "mamba2 n_embd_s");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "mamba2 logits dims");
+                check(graph->node_count(FusionOp::kSsmScan) == 2, "mamba2 scan nodes");
+                check(graph->node_count(FusionOp::kSsmConv) == 2, "mamba2 conv nodes");
+                check(graph->node_count(FusionOp::kRecurrentRead) == 2, "mamba2 conv reads");
+                check(graph->node_count(FusionOp::kStateStore) == 4, "mamba2 conv + ssm write-backs");
+                check(graph->node_count(FusionOp::kCpy) == 2, "mamba2 ssm write-backs");
+            }
+        }
 
         // llama (dense, tok_embd output fallback)
         {
