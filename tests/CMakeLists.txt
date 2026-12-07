@@ -517,7 +517,7 @@ set_tests_properties(test_trainer_core PROPERTIES
 # grammar-integration expectations) - never silently dropped.
 fusion_build_and_test(test_unicode_portable.cpp LINK quant_tokenizer LABEL behavior)
 fusion_build_and_test(test_sampling_portable.cpp LINK quant_inference LABEL behavior)
-fusion_build_and_test(test_grammar_portable.cpp LINK quant_inference_opt LABEL behavior)
+fusion_build_and_test(test_grammar_portable.cpp LINK quant_inference LABEL behavior)
 
 # ci/ctest-exclusions.tsv is single-sourced; the generator's per-profile
 # snapshots under ci/snapshots/ must match it (--check). Registered only

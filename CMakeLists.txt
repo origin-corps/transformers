@@ -651,11 +651,10 @@ if(QUANT_BUILD_MODEL_SERVER)
     src/model_server/model_shim_mtmd.cpp
     src/model_server/model_shim_runtime.cpp
     src/model_server/model_shim_sampling.cpp
-    third_party/hash/sha256/sha256.c
   )
   target_compile_definitions(quant_model_server PRIVATE NOMINMAX)
-  target_include_directories(quant_model_server PUBLIC include PRIVATE src/model_server third_party third_party/hash)
-  target_link_libraries(quant_model_server PUBLIC quant_cpp_httplib Threads::Threads)
+  target_include_directories(quant_model_server PUBLIC include PRIVATE src/model_server third_party/fusion-json/include third_party/subprocess/include third_party/subprocess/include/sheredom third_party/fusion_mtmd_hash)
+  target_link_libraries(quant_model_server PUBLIC quant_cpp_httplib fusion_json_vendor fusion_mtmd_hash Threads::Threads)
 
   add_executable(fusion-model-server tools/model_server_main.cpp)
   target_link_libraries(fusion-model-server PRIVATE quant_model_server)
