@@ -18,7 +18,7 @@ quant_tensor_cgraph * fusion_mtmd_graph_soprano::build() {
     quant_tensor_set_input(cur);
 
     cur = quant_tensor_cont(ctx0, quant_tensor_transpose(ctx0, cur));
-    cur = quant_tensor_interpolate(ctx0, cur, n_up, n_inp, 1, 1, QUANT_TENSOR_SCALE_MODE_BILINEAR | QUANT_TENSOR_SCALE_FLAG_ALIGN_CORNERS);
+    cur = quant_tensor_interpolate(ctx0, cur, n_up, n_inp, 1, 1, static_cast<uint32_t>(QUANT_TENSOR_SCALE_MODE_BILINEAR) | static_cast<uint32_t>(QUANT_TENSOR_SCALE_FLAG_ALIGN_CORNERS));
     if (quant_tensor_n_dims(v.input_w) == 3) {
         const int k = v.input_w->ne[0];
         cur = quant_tensor_conv_1d(ctx0, v.input_w, cur, 1, k / 2, 1);
