@@ -13,18 +13,24 @@
  * Text-model loading goes through the real fusion_mtmd_text glue
  * (GAP-L4-TEXT-01 backend landed: F32/I32 GGUF files in implemented
  * architectures load; anything else fails cleanly and the tool says so).
- * The generation loop itself is not implemented in this front-end yet --
- * after loading model + projector it exits 2 naming that, instead of
- * pretending to generate. The --probe-media mode is fully functional
- * today: it loads a projector file without a text model and decodes
- * image/audio/video media through the library helpers, which is also how
- * the media paths are smoked in tests/test_fusion_mtmd_media.cpp.
+ * The generation loop is implemented on the public helper path:
+ * media files are decoded into bitmaps (video through the lazy helper
+ * video decoder), tokenized with the prompt into input chunks, run
+ * through fusion_mtmd_helper_eval_chunks (projector encode -> embedding
+ * decode on the text context), then generated greedily: argmax over
+ * the last logits row, piece printed to stdout, token fed back until
+ * EOS or --predict tokens. The --probe-media mode loads a projector
+ * file without a text model and decodes one media file, printing its
+ * shape. Synthetic end-to-end proof of this loop (tiny text GGUF +
+ * tiny synthetic mmproj + generated BMP, no real weights) lives in
+ * tests/test_fusion_mtmd_cli_smoke.cpp.
  */
 
 #include "quant/fusion_mtmd.h"
 #include "quant/fusion_mtmd_helper.h"
 #include "quant/fusion_mtmd_text.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,7 +44,8 @@ struct cli_params {
     std::string mmproj_path;
     std::string prompt;
     std::string probe_media;
-    std::vector<std::string> media; // --image / --audio / --video, in order
+    std::vector<std::string> media; // --image / --audio / --video paths, in order
+    std::vector<bool> media_is_video; // parallel to media: true for --video entries
     int n_predict = 128;
     int n_threads = 4;
     bool no_mmproj_offload = false;
@@ -103,6 +110,7 @@ bool parse_params(int argc, char ** argv, cli_params & p) {
             std::string f;
             if (!value(key.c_str(), f)) return false;
             p.media.push_back(f);
+            p.media_is_video.push_back(key == "--video");
         } else if (key == "--probe-media") {
             if (!value(key.c_str(), p.probe_media)) return false;
         } else if (key == "-p" || key == "--prompt") {
@@ -171,6 +179,98 @@ int probe_media(const cli_params & p) {
     return 0;
 }
 
+// Lazy-bitmap callback for --video: forwards to the helper video decoder
+// (one frame bitmap or text piece per call, -1 at EOF), which is the
+// contract fusion_mtmd_bitmap_init_lazy expects.
+int video_lazy_callback(size_t /* chunk_idx */, void * user_data,
+                        fusion_mtmd_bitmap ** out_bitmap, char ** out_text) {
+    auto * video = static_cast<fusion_mtmd_helper_video *>(user_data);
+    return fusion_mtmd_helper_video_read_next(video, out_bitmap, out_text);
+}
+
+std::string token_piece(const fusion_mtmd_text_vocab * vocab, fusion_mtmd_text_token token) {
+    std::string piece(64, '\0');
+    int n = fusion_mtmd_text_token_to_piece(vocab, token, piece.data(), (int32_t) piece.size(), 0, false);
+    if (n < 0) {
+        piece.resize((size_t) -n);
+        n = fusion_mtmd_text_token_to_piece(vocab, token, piece.data(), (int32_t) piece.size(), 0, false);
+        if (n < 0) {
+            return {};
+        }
+    }
+    piece.resize((size_t) n);
+    return piece;
+}
+
+size_t count_occurrences(const std::string & text, const std::string & needle) {
+    if (needle.empty()) {
+        return 0;
+    }
+    size_t count = 0;
+    for (size_t pos = text.find(needle); pos != std::string::npos; pos = text.find(needle, pos + needle.size())) {
+        count++;
+    }
+    return count;
+}
+
+// Greedy generation loop on the text glue: argmax of the last logits row
+// -> print piece -> feed the token back at the next position, until EOS
+// or n_predict tokens. Returns 0 on a clean stop, 1 on failure.
+int generate_loop(fusion_mtmd_text_context * lctx, const fusion_mtmd_text_model * model,
+                  int n_predict, fusion_mtmd_text_pos n_past) {
+    const fusion_mtmd_text_vocab * vocab = fusion_mtmd_text_model_get_vocab(model);
+    const int32_t n_vocab = fusion_mtmd_text_vocab_n_tokens(vocab);
+    const fusion_mtmd_text_token eos = fusion_mtmd_text_vocab_eos(vocab);
+    if (n_vocab <= 0) {
+        std::fprintf(stderr, "error: text vocab reports 0 tokens; cannot generate\n");
+        return 1;
+    }
+    fusion_mtmd_text_batch_ext_ptr batch(fusion_mtmd_text_batch_ext_init(lctx));
+    if (!batch) {
+        std::fprintf(stderr, "error: failed to create generation batch\n");
+        return 1;
+    }
+    for (int i = 0; i < n_predict; i++) {
+        const float * logits = fusion_mtmd_text_get_logits_ith(lctx, -1);
+        if (!logits) {
+            std::fprintf(stderr, "error: no logits available at generation step %d\n", i);
+            return 1;
+        }
+        fusion_mtmd_text_token next = 0;
+        float best = logits[0];
+        for (int32_t t = 1; t < n_vocab; t++) {
+            if (logits[t] > best) {
+                best = logits[t];
+                next = t;
+            }
+        }
+        if (next == eos) {
+            std::fprintf(stderr, "\n[EOS after %d generated tokens]\n", i);
+            break;
+        }
+        const std::string piece = token_piece(vocab, next);
+        std::fwrite(piece.data(), 1, piece.size(), stdout);
+        std::fflush(stdout);
+        if (i + 1 >= n_predict) {
+            break;
+        }
+        fusion_mtmd_text_batch_ext_clear(batch.get());
+        const int32_t idx = fusion_mtmd_text_batch_ext_add_token(batch.get(), 0, next);
+        if (idx < 0 || !fusion_mtmd_text_batch_ext_set_pos(batch.get(), idx, &n_past)) {
+            std::fprintf(stderr, "error: failed to stage generated token %d\n", (int) next);
+            return 1;
+        }
+        fusion_mtmd_text_batch_ext_set_output_logits(batch.get(), idx, true);
+        if (fusion_mtmd_text_process(lctx, FUSION_MTMD_TEXT_PROCESS_TYPE_DECODE, batch.get()) != 0) {
+            std::fprintf(stderr, "error: text decode failed at generation step %d\n", i);
+            return 1;
+        }
+        n_past++;
+    }
+    std::fputc('\n', stdout);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char ** argv) {
@@ -235,8 +335,123 @@ int main(int argc, char ** argv) {
     if (!ctx_vision) {
         return 1;
     }
+
+    // ---- media: decode every --image/--audio/--video file into a bitmap ----
+    // Video goes through the lazy helper decoder so frames stream through
+    // tokenize/encode one by one instead of materializing the whole clip.
+    const auto opt = fusion_mtmd_helper_init_opt_default();
+    std::vector<fusion_mtmd_bitmap *> bitmaps;
+    std::vector<fusion_mtmd_helper_video *> videos; // owned until tokenize expands them
+    struct bitmap_guard {
+        std::vector<fusion_mtmd_bitmap *> & v;
+        ~bitmap_guard() { for (auto * b : v) fusion_mtmd_bitmap_free(b); }
+    } guard{bitmaps};
+
+    for (size_t mi = 0; mi < params.media.size(); mi++) {
+        const std::string & path = params.media[mi];
+        const bool looks_video = params.media_is_video[mi];
+        fusion_mtmd_bitmap * bmp = nullptr;
+        if (looks_video) {
+            fusion_mtmd_helper_video_init_params vparams = fusion_mtmd_helper_video_init_params_default();
+            fusion_mtmd_helper_video * video = fusion_mtmd_helper_video_init(ctx_vision, path.c_str(), vparams);
+            if (!video) {
+                std::fprintf(stderr, "error: failed to open video %s (ffmpeg/ffprobe in PATH required)\n", path.c_str());
+                fusion_mtmd_free(ctx_vision);
+                return 1;
+            }
+            videos.push_back(video);
+            bmp = fusion_mtmd_bitmap_init_lazy(ctx_vision, path.c_str(), video, video_lazy_callback);
+            if (!bmp) {
+                std::fprintf(stderr, "error: failed to create lazy video bitmap for %s\n", path.c_str());
+                fusion_mtmd_free(ctx_vision);
+                return 1;
+            }
+        } else {
+            auto res = fusion_mtmd_helper_bitmap_init_from_file(ctx_vision, path.c_str(), false, opt);
+            if (!res.bitmap) {
+                std::fprintf(stderr, "error: failed to decode media from %s\n", path.c_str());
+                fusion_mtmd_free(ctx_vision);
+                return 1;
+            }
+            bmp = res.bitmap;
+            if (res.video_ctx) {
+                // a video container decoded as a still: treat as unsupported
+                // here rather than silently using one frame.
+                std::fprintf(stderr, "error: %s decoded as video; pass it with --video\n", path.c_str());
+                fusion_mtmd_bitmap_free(bmp);
+                fusion_mtmd_helper_video_free(res.video_ctx);
+                fusion_mtmd_free(ctx_vision);
+                return 1;
+            }
+        }
+        bitmaps.push_back(bmp);
+    }
+
+    // ---- tokenize prompt + media into input chunks ----
+    fusion_mtmd::input_chunks_ptr chunks(fusion_mtmd_input_chunks_init());
+    if (!chunks) {
+        std::fprintf(stderr, "error: failed to create input chunks\n");
+        fusion_mtmd_free(ctx_vision);
+        return 1;
+    }
+    const std::string marker = fusion_mtmd_get_marker(ctx_vision) ? fusion_mtmd_get_marker(ctx_vision) : "";
+    const size_t n_markers = count_occurrences(params.prompt, marker);
+    int32_t tok_res;
+    if (!marker.empty() && n_markers > 0) {
+        if (n_markers != bitmaps.size()) {
+            std::fprintf(stderr, "error: prompt has %zu media markers but %zu media files were given\n",
+                         n_markers, bitmaps.size());
+            fusion_mtmd_free(ctx_vision);
+            return 1;
+        }
+        fusion_mtmd_input_text text{params.prompt.c_str(), params.prompt.size(), true, true};
+        tok_res = fusion_mtmd_tokenize(ctx_vision, chunks.get(), &text, bitmaps.data(), bitmaps.size());
+    } else {
+        // No (matching) marker in the prompt: prompt text first, then the
+        // media parts in order. This is the "-p <text> --image <file>"
+        // flow documented in the usage text.
+        std::vector<fusion_mtmd_input_part> parts;
+        std::vector<fusion_mtmd_input_text> texts;
+        if (!params.prompt.empty()) {
+            texts.push_back(fusion_mtmd_input_text{params.prompt.c_str(), params.prompt.size(), true, true});
+            parts.push_back(fusion_mtmd_input_part{&texts.back(), nullptr});
+        }
+        for (auto * bmp : bitmaps) {
+            parts.push_back(fusion_mtmd_input_part{nullptr, bmp});
+        }
+        if (parts.empty()) {
+            parts.push_back(fusion_mtmd_input_part{&texts.emplace_back("", 0, true, true), nullptr});
+        }
+        std::vector<const fusion_mtmd_input_part *> part_ptrs;
+        for (auto & part : parts) {
+            part_ptrs.push_back(&part);
+        }
+        tok_res = fusion_mtmd_tokenize_from_parts(ctx_vision, chunks.get(), part_ptrs.data(), part_ptrs.size(), true);
+    }
+    // lazy video bitmaps are fully expanded by tokenize; release decoders now
+    for (auto * video : videos) {
+        fusion_mtmd_helper_video_free(video);
+    }
+    videos.clear();
+    if (tok_res != 0) {
+        std::fprintf(stderr, "error: media/prompt tokenization failed (%d)\n", (int) tok_res);
+        fusion_mtmd_free(ctx_vision);
+        return 1;
+    }
+
+    // ---- eval prompt+media through projector encode -> text decode ----
+    const int32_t n_batch = std::max<int32_t>(1, (int32_t) fusion_mtmd_text_n_batch(lctx.get()));
+    fusion_mtmd_text_pos n_past = 0;
+    const int32_t eval_res = fusion_mtmd_helper_eval_chunks(ctx_vision, lctx.get(), chunks.get(),
+                                                            0, 0, n_batch, true, &n_past);
+    if (eval_res != 0) {
+        std::fprintf(stderr, "error: prompt/media evaluation failed (%d)\n", (int) eval_res);
+        fusion_mtmd_free(ctx_vision);
+        return 1;
+    }
+
+    // ---- greedy generation on stdout ----
+    const int gen_res = generate_loop(lctx.get(), model.get(), params.n_predict, n_past);
     fusion_mtmd_free(ctx_vision);
-    std::fprintf(stderr, "error: generation loop is not implemented in this front-end yet "
-                         "(text glue + projector load succeeded; media/prompt generation pending)\n");
-    return 2;
+    return gen_res;
 }

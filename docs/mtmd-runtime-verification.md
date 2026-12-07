@@ -2,26 +2,33 @@
 
 Status: verification path built on `slice/mtmd-runtime` (base integrator
 `3d4b53d`), with the GAP-L4-TEXT-01 text glue implemented on
-`slice/text-glue` (base `5c707c0`). This document distinguishes, per area,
-what is **verified**, what is verified only with **synthetic weights**, and
-what is still **unverified**. No real-weight pass is claimed anywhere
-below: there are no mmproj weight files on this host, and none are
-committed.
+`slice/text-glue` (base `5c707c0`), and expanded on `slice/mtmd-complete`
+(final wave part 4: 44 projector types synthetic-executed, CLI generation
+loop implemented, WAV/video-frame media embeddings smoked). This document
+distinguishes, per area, what is **verified**, what is verified only with
+**synthetic weights**, and what is still **unverified**. No real-weight
+pass is claimed anywhere below: there are no mmproj weight files on this
+host, and none are committed. `REAL_WEIGHT_VERIFIED=0` everywhere.
 
 ## Summary counts
 
 | Area | Count | Status |
 |---|---|---|
 | Projector model source files compiled into `fusion_mtmd` | 73 | compiled (pre-existing) |
-| Projector graphs executed end-to-end (synthetic weights) | 5 types in 4 files | **synthetic-verified** |
+| Projector graphs executed end-to-end (synthetic weights) | 44 types in 26 files | **synthetic-verified** |
+| Projector files neither synthetic-executed nor real-executed | 47 files | **blocked-by-name** (per-file table below) |
 | Projector types with token-count formula checked | 94 of 100 | **shape-verified** (formula level) |
 | Projector name-map entries round-tripped | 99 of 99 | **verified** |
-| Real mmproj weight files executed | 0 | **unverified** (blocked, see below) |
+| Real mmproj weight files executed | 0 | **unverified** (blocked: no real weights on host) |
 | Text-model glue (`fusion_mtmd_text_*`) real backend | 1 tiny GGUF path | **synthetic-verified** (GAP-L4-TEXT-01 filled; F32/I32 and quantized files in the 20 implemented archs dequantize on load; see below) |
+| `fusion_mtmd_cli` generation loop | 1 | **synthetic-verified** end-to-end (tiny text + tiny MLP mmproj + BMP, twice, byte-identical stdout) |
 
 Harness: `tests/test_fusion_mtmd_runtime_verify.cpp` ->
 exe `fusion_mtmd_runtime_verify` (CTest `fusion_mtmd_runtime_verify`),
 wired in `src/fusion_mtmd/CMakeLists.txt` next to the media smoke test.
+`FUSION_MTMD_VERIFY_ONLY=<substring>` runs only matching cases (graph
+builder asserts abort the process, so single-case runs bisect
+provisioning gaps); unset runs everything.
 
 ## What the synthetic harness actually proves
 
@@ -59,9 +66,125 @@ provisioning case per graph family to the same harness (the generic
 layer/patch provisioning helpers already cover the common ViT shapes;
 bespoke graphs need their extra tensors provisioned).
 
-Last run on this host: `59 checks, 0 failures`,
-`SYNTHETIC_VERIFIED=5 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
-plus the pre-existing `fusion_mtmd_media_smoke` still passing.
+Beyond the original 5, the final-wave expansion synthetic-executed
+39 more types through the same real encode path (each with the same
+finite + bitwise-deterministic + perturbation contract; HUNYUANVL,
+DEEPSEEK4V/41V and HY_V4_FLASH pin finite+deterministic only, because
+their terminal RMS-norm / sentinel-row layout makes a uniform
+bias-delta or scale-x2 expectation mathematically wrong — stated per
+case in the harness, not hidden):
+
+- siglip family: COHERE2V, JANUS_PRO, PHI4, LFM2, D1OMNI_V (5)
+- whisper-enc family: ULTRAVOX, QWEN2A, MUSIC_FLAMINGO, HIGGS_AUDIO,
+  MERALION, GLMA (6; GLMA's check is bookend-aware: projected rows shift,
+  boi/eoi rows must not move)
+- vision encoders: QWEN25VL, MLP_NORM, PIXTRAL, LIGHTONOCR, INTERNVL,
+  QWEN3VL, DOTS_OCR, DOTS3NOTE_V, KIMIVL, PADDLEOCR, HUNYUANVL, COGVLM,
+  META4, NEMOTRON_V2_VL, NEMOTRON_OMNI, LING3VL, EXAONE4_5, GLM4V, GLM5V,
+  GEMMA4V, MAGEVL, SENSENOVA_U1, STEP3VL, INKLING2V (24)
+- unified/sentinel encoders: GEMMA4UV, DEEPSEEK4V, DEEPSEEK41V,
+  HY_V4_FLASH (4)
+
+The remaining 47 model files are neither synthetic-executed nor
+real-executed. Their blockers are named per file in the table below
+(named from each builder's required inputs in the
+`fusion_mtmd_get_graph_builder` dispatch and the builder bodies —
+gen-state builders need `params->gen_process/codes/feats` plus `gen_*`
+tensors, speaker/codec encoders need bespoke tensor sets, and the
+remaining vision/audio encoders need per-builder provisioning that this
+wave did not write). Token-count formulas for their types are still
+shape-verified at formula level (94 types, below).
+
+Last run on this host: `337 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=44 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+plus `fusion_mtmd_media_smoke`, `fusion_mtmd_text_glue` and the new
+`fusion_mtmd_cli_smoke` passing.
+
+## Per-file synthetic-vs-real table (all 73 projector files)
+
+Real column is `0` for every row: no real mmproj file exists on this
+host (`REAL_WEIGHT_VERIFIED=0` per file, not just in aggregate). The
+env-gated real-weight probe in the harness stays as-is (see bottom).
+
+| # | Model file | Synthetic | Real weights |
+|---|---|---|---|
+| 1 | `chatterbox-gen.cpp` | blocked: gen builder needs `params->gen_process/codes/ref` + `cbx_tensors` speech table | 0 |
+| 2 | `chatterbox-spkenc.cpp` | blocked: bespoke speaker-encoder tensor set (`cbx_tensors` a.cenc.*) not provisioned | 0 |
+| 3 | `cogvlm.cpp` | verified (COGVLM) | 0 |
+| 4 | `conformer.cpp` | blocked: conformer audio builder (LFM2A/D1OMNI_A) bespoke conv stack not provisioned | 0 |
+| 5 | `deepseek4v.cpp` | verified (DEEPSEEK4V, DEEPSEEK41V; finite+det) | 0 |
+| 6 | `deepseekocr.cpp` | blocked: SAM encoder + view-separator tiling not provisioned | 0 |
+| 7 | `deepseekocr2.cpp` | blocked: SAM variant builder not provisioned | 0 |
+| 8 | `dots3note.cpp` | blocked: audio pyramid-MoE builder (DOTS3NOTE_A) not provisioned | 0 |
+| 9 | `dotsocr.cpp` | verified (DOTS_OCR, DOTS3NOTE_V) | 0 |
+| 10 | `drama3-gen.cpp` | blocked: gen builder needs `gen_code_embd_w` + gen_process/codes | 0 |
+| 11 | `exaone4_5.cpp` | verified (EXAONE4_5) | 0 |
+| 12 | `fish-s2-gen.cpp` | blocked: gen builder needs `gen_code_embd_w` + gen_state/codes | 0 |
+| 13 | `fish-s2-spkenc.cpp` | blocked: bespoke codec speaker encoder not provisioned | 0 |
+| 14 | `gemma4a.cpp` | blocked: gemma4 audio conformer builder not provisioned | 0 |
+| 15 | `gemma4ua.cpp` | blocked: unified-audio builder not provisioned | 0 |
+| 16 | `gemma4uv.cpp` | verified (GEMMA4UV, n_merge=1 synthetic dims) | 0 |
+| 17 | `gemma4v.cpp` | verified (GEMMA4V) | 0 |
+| 18 | `glm4v.cpp` | verified (GLM4V, GLM5V) | 0 |
+| 19 | `granite-speech.cpp` | blocked: conformer + qformer cross-attention tensors not provisioned | 0 |
+| 20 | `granite4-vision.cpp` | blocked: boundary-aware qformer projector (`qf_proj_blocks`) not provisioned | 0 |
+| 21 | `hunyuanvl.cpp` | verified (HUNYUANVL; finite+det) | 0 |
+| 22 | `hy-v4.cpp` | verified (HY_V4_FLASH; finite+det) | 0 |
+| 23 | `inkling2v.cpp` | verified (INKLING2V) | 0 |
+| 24 | `internvl.cpp` | verified (INTERNVL) | 0 |
+| 25 | `kimik25.cpp` | blocked: 3D-interpolated pos-embd builder (KIMIK25/31) not provisioned | 0 |
+| 26 | `kimivl.cpp` | verified (KIMIVL) | 0 |
+| 27 | `kokoro.cpp` | blocked: TTS decoder builder needs stage/io params (`params->kokoro`) | 0 |
+| 28 | `lfm3a-gen.cpp` | blocked: gen builder needs `gen_code_embd_w` + gen_process/codes | 0 |
+| 29 | `lfm3a.cpp` | blocked: LFM3-Audio conformer/conv-layer builder not provisioned | 0 |
+| 30 | `lfm3vl.cpp` | blocked: hybrid conv/attention layer builder not provisioned | 0 |
+| 31 | `ling3vl.cpp` | verified (LING3VL) | 0 |
+| 32 | `llava.cpp` | verified (MLP, MLP_NORM) | 0 |
+| 33 | `magevl.cpp` | verified (MAGEVL) | 0 |
+| 34 | `meta4.cpp` | verified (META4) | 0 |
+| 35 | `mimo-audio.cpp` | blocked: RVQ tokenizer builder (codebooks) not provisioned | 0 |
+| 36 | `mimovl.cpp` | blocked: window-attention ViT + merger builder not provisioned | 0 |
+| 37 | `minicpmv.cpp` | blocked: resampler (MINICPMV) + ViT-merger (4.6/4.7/OCR) tensors not provisioned | 0 |
+| 38 | `minimax-m3.cpp` | blocked: merger-FFN + custom rope builder not provisioned | 0 |
+| 39 | `mobilenetv5.cpp` | blocked: MobileNetV5 stem builder (GEMMA3NV) not provisioned | 0 |
+| 40 | `moshi.cpp` | blocked: SEANet+Mimi builder needs `mm_a_code_embd` + gen params | 0 |
+| 41 | `muse-glimmer.cpp` | blocked: sparse-window ViT builder not provisioned | 0 |
+| 42 | `muse-spark-audio.cpp` | blocked: audio-pyramid builder not provisioned | 0 |
+| 43 | `music3-gen.cpp` | blocked: gen builder needs `music3.pre_w` + gen_process/feats | 0 |
+| 44 | `nemotron-omni.cpp` | verified (NEMOTRON_OMNI) | 0 |
+| 45 | `nemotron-transcribe.cpp` | blocked: streaming windowed encoder needs `enc_state` + speaker blocks | 0 |
+| 46 | `nemotron-v2-vl.cpp` | verified (NEMOTRON_V2_VL) | 0 |
+| 47 | `paddleocr.cpp` | verified (PADDLEOCR) | 0 |
+| 48 | `parakeet.cpp` | blocked: FastConformer builder (conv_norm_mean/var) not provisioned | 0 |
+| 49 | `pixtral.cpp` | verified (PIXTRAL, LIGHTONOCR) | 0 |
+| 50 | `pockettts-gen.cpp` | blocked: gen builder needs `gen_input_lin_w` + flow steps/feats | 0 |
+| 51 | `pockettts-seanet.cpp` | blocked: SEANet codec tensor set not provisioned | 0 |
+| 52 | `pockettts-spkenc.cpp` | blocked: bespoke speaker encoder (`spk_proj_w`) not provisioned | 0 |
+| 53 | `qwen2vl.cpp` | verified (QWEN2VL, QWEN25VL) | 0 |
+| 54 | `qwen3a.cpp` | blocked: chunked-audio builder (`qwen3a_tokens_for_frames`) not provisioned | 0 |
+| 55 | `qwen3tts-gen.cpp` | blocked: gen builder needs gen_process/top_k/top_p + code2wav tensors | 0 |
+| 56 | `qwen3tts-spkenc.cpp` | blocked: SE-Res2Net speaker encoder tensors not provisioned | 0 |
+| 57 | `qwen3vl.cpp` | verified (QWEN3VL) | 0 |
+| 58 | `sensenova-u1.cpp` | verified (SENSENOVA_U1) | 0 |
+| 59 | `siglip.cpp` | verified (GEMMA3, IDEFICS3, COHERE2V, JANUS_PRO, PHI4, LFM2, D1OMNI_V) | 0 |
+| 60 | `snake-vae.cpp` | blocked: Snake-VAE blocks tensor set not provisioned | 0 |
+| 61 | `soprano.cpp` | blocked: TTS builder needs `params->feats` frame count + projection_dim | 0 |
+| 62 | `step3vl.cpp` | verified (STEP3VL) | 0 |
+| 63 | `tiny-voca.cpp` | blocked: vocoder builder needs gen_process/feats | 0 |
+| 64 | `vibevoice-asr.cpp` | blocked: audio-pyramid builder (`audio_n_ctx`) not provisioned | 0 |
+| 65 | `voxcpm2-gen.cpp` | blocked: gen builder needs `voxcpm2.enc_to_lm_w` + gen_process/feats | 0 |
+| 66 | `voxcpm2-spkenc.cpp` | blocked: bespoke LocEnc speaker encoder not provisioned | 0 |
+| 67 | `voxtral-rt.cpp` | blocked: streaming encoder needs `enc_state` KV window | 0 |
+| 68 | `whisper-enc.cpp` | verified (VOXTRAL, ULTRAVOX, QWEN2A, MUSIC_FLAMINGO, HIGGS_AUDIO, MERALION, GLMA) | 0 |
+| 69 | `yasa2.cpp` | blocked: ConvNeXt-style builder not provisioned | 0 |
+| 70 | `youtuvl.cpp` | blocked: window-attention ViT builder not provisioned | 0 |
+| 71 | `yue2-gen.cpp` | blocked: gen builder needs `yue2.inp_w` + gen_process/feats | 0 |
+| 72 | `zonos3-gen.cpp` | blocked: gen builder needs codebooks + gen_process/codes | 0 |
+| 73 | `zonos3-spkenc.cpp` | blocked: bespoke speaker-encoder tensor map not provisioned | 0 |
+
+Synthetic-verified: 26 files / 44 types. Blocked-by-name: 47 files.
+Shape-verified (formula level, all 73 files' types where a formula
+exists): 94 types (see next section).
 
 ## Wire-shape invariance (all projector types)
 
@@ -93,14 +216,15 @@ name strings identical in order (99/99), matching the earlier port
 evidence in `docs/fusion-mtmd-port.md`.
 
 Note the boundary of this check: it verifies token-count *formulas* and
-name-map *strings*. It does not execute the other 94-5 types' graphs.
+name-map *strings*. Graph execution coverage is the 44 synthetic-verified
+types in the table above; the other types' graphs are not executed here.
 
 ## Optimization passes applied to the verification path
 
 1. **Shared backend/scheduler**: one `fusion_mtmd_backends` serves all
    cases; the subcontext graph-signature cache reuses the reserved
    compute buffer for same-shape graphs. Observed: 0 unexpected
-   reallocs across the 5 cases * 3 encodes.
+   reallocs across all 44 cases * 3 encodes.
 2. **Tiny dims, single layer**: patch 16 / width 32 / 1 layer keeps every
    graph at 47-60 nodes and each encode at millisecond scale, instead of
    real widths (the numerics checks are width-independent).
@@ -109,6 +233,18 @@ name-map *strings*. It does not execute the other 94-5 types' graphs.
    vector is pre-sized to `n_mmproj_embd * n_tokens` before encode, which
    is the subcontext contract for copying embeddings out (an empty
    output vector would silently skip the copy).
+4. **Generic provisioning + env-filtered bisection** (final wave): the
+   expanded cases share `provision_layer` / `provision_layer_qkv` /
+   `provision_whisper_base` / `provision_patch_pos` helpers and one
+   `run_case_tail` (token check + 2 deterministic encodes + perturbation),
+   so a new type is ~15 lines of tensor declarations.
+   `FUSION_MTMD_VERIFY_ONLY=<substring>` runs a single case during
+   development (builder asserts abort the process; full runs stay the
+   gate).
+5. **Shared synthetic-file writer**: `tests/fusion_mtmd_synth_files.h`
+   builds the tiny text GGUF, tiny MLP mmproj, tiny VOXTRAL mmproj, BMP
+   and WAV once, reused by the CLI smoke and media smoke tests instead
+   of three divergent copies of GGUF-writing code.
 
 (The library-level passes from the original port — unity batching of the
 73 projector TUs, single-TU vendored decoders, up-front batch reserve —
@@ -175,10 +311,46 @@ Still **not** claimed (named limits, all clean-failing):
 Downstream re-check (this wave): `fusion-tts --synthetic` passes;
 `fusion-tts -m <tiny.gguf>` now gets past text load/context and fails at
 the missing mmproj (exit 1) — glue-fixed vs weights-missing are distinct;
-a missing backbone still exits 2 at load. `fusion_mtmd_cli` likewise
-loads the tiny text model and fails honestly at projector load (exit 1);
-its generation loop remains unimplemented in the front-end (named, not
-a glue gap).
+a missing backbone still exits 2 at load. `fusion_mtmd_cli` with a
+missing mmproj still fails honestly at projector load (exit 1).
+
+## `fusion_mtmd_cli` generation loop + audio/video media paths (final wave)
+
+`fusion_mtmd_cli` (`src/fusion_mtmd/fusion_mtmd_cli.cpp`) no longer exits
+2 after loading. The implemented flow is: decode `--image`/`--audio`
+files to bitmaps through `fusion_mtmd_helper_bitmap_init_from_file`
+(stb_image / miniaudio), stream `--video` through the lazy helper video
+decoder (`fusion_mtmd_bitmap_init_lazy` over
+`fusion_mtmd_helper_video_read_next`), tokenize prompt+media
+(`fusion_mtmd_tokenize` when the prompt carries matching media markers,
+else `fusion_mtmd_tokenize_from_parts` with the prompt text first),
+eval via `fusion_mtmd_helper_eval_chunks` (projector encode -> embedding
+decode on the text context), then greedy-generate: argmax over the last
+logits row, print the piece to stdout, feed the token back at the next
+position until EOS or `-n` tokens. Failures stay clean and named
+(tokenize/encode/decode errors exit 1; text load failure exits 2).
+
+Proof (`tests/test_fusion_mtmd_cli_smoke.cpp`, exe `fusion_mtmd_cli_smoke`,
+26 checks, SYNTHETIC weights only): builds a tiny text GGUF + tiny MLP
+mmproj (output width 16, matching the text model) + 64x64 BMP in-test,
+proves the in-process public path (bitmap -> tokenize -> encode x2
+finite+deterministic -> `helper_eval_chunks` -> finite greedy logits),
+then runs the real `fusion_mtmd_cli` binary twice as a subprocess
+(`-m <text> --mmproj <mmproj> --image <bmp> -p hello -n 4`): both exit 0
+with byte-identical stdout (4 generated tokens on fixed synthetic
+weights). No real weights are involved or claimed.
+
+Media paths (`tests/test_fusion_mtmd_media.cpp`, extended in this wave):
+WAV (1 s, 16 kHz) -> helper bitmap through a synthetic VOXTRAL-audio
+mmproj context -> tokenize (in-library mel preprocessing) -> audio
+chunk encode: finite + bitwise deterministic (750 tokens for the 30 s
+padded chunk). Video frames: two mergeable `is_video` frame bitmaps ->
+tokenize -> per-chunk encode, finite + deterministic; plus the honest
+gate that `fusion_mtmd_helper_video_init` on a missing file returns
+nullptr cleanly (ffmpeg presence is probed at runtime, never faked).
+Dependency note: quantized tensor files still fail cleanly at text load
+(dequantize-on-load is owned by the parallel `slice/dequant-load` wave;
+this wave consumes the F32 path and does not duplicate dequant formulas).
 
 ## What real-mmproj verification still needs (exact)
 
@@ -215,11 +387,14 @@ file+input (stored outside the repo, or in test data with provenance).
 That golden step is **not** implemented yet and is not claimed.
 
 Per executed-synthetic type, the real file needed is the corresponding
-publisher mmproj: an MLP-projector CLIP mmproj (llava graph), a GEMMA3
-SigLIP mmproj, an IDEFICS3 mmproj, a QWEN2VL merger mmproj, and a
-VOXTRAL audio mmproj — each paired with its matching text checkpoint.
-Shapes need no separate specification: they come from the files' own
-`clip.*` keys at load time, and the loader rejects mismatches.
+publisher mmproj for that projector type (MLP llava, GEMMA3 SigLIP,
+QWEN2VL merger, VOXTRAL audio, etc. — see the per-file table), each
+paired with its matching text checkpoint. Shapes need no separate
+specification: they come from the files' own `clip.*` keys at load
+time, and the loader rejects mismatches. None of the 44 synthetic
+passes upgrades any row to real-verified: `REAL_WEIGHT_VERIFIED=0`
+until a matched real pair is dropped outside the repo and the
+env-gated probe (plus a golden encode comparison) actually runs.
 
 ## How to run (this host, -j1)
 
@@ -228,7 +403,7 @@ cmake -S <wt> -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_SHARED_LIBS=OFF -DQUANT_TENSOR_CORE=ON \
       -DQUANT_TENSOR_BUILD_TESTS=OFF -DQUANT_TENSOR_BUILD_EXAMPLES=OFF \
       -DQUANT_BUILD_ADAPTERS=ON -DQUANT_FUSION_MTMD=ON
-cmake --build <build> --target fusion_mtmd_runtime_verify fusion_mtmd_text_glue -j1
+cmake --build <build> --target fusion_mtmd_runtime_verify fusion_mtmd_text_glue fusion_mtmd_media_smoke fusion_mtmd_cli_smoke fusion_mtmd_cli -j1
 ctest --test-dir <build> -C Release -R fusion_mtmd --output-on-failure
 ```
 
@@ -244,3 +419,9 @@ against the pinned tensor-core kernels) and
 `fusion_mtmd_runtime_verify` (59 checks) pass; server
 `model_server_gguf_generation_smoke.py` passes incl. the new Q4_K
 greedy `/completion` variant. No grammar tests were run.
+
+Last run (final wave, `slice/mtmd-complete`): `fusion_mtmd_media_smoke`,
+`fusion_mtmd_runtime_verify` (337 checks, `SYNTHETIC_VERIFIED=44`),
+`fusion_mtmd_text_glue` (115 checks) and `fusion_mtmd_cli_smoke`
+(26 checks) pass (4/4). No grammar tests were run, and
+`test_fusion_seams` was not run (per wave rules).

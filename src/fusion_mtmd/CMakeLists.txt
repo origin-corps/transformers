@@ -160,3 +160,14 @@ target_include_directories(fusion_mtmd_text_glue PRIVATE
 target_link_libraries(fusion_mtmd_text_glue PRIVATE fusion_mtmd)
 set_target_properties(fusion_mtmd_text_glue PROPERTIES CXX_STANDARD 20)
 add_test(NAME fusion_mtmd_text_glue COMMAND fusion_mtmd_text_glue)
+
+# CLI end-to-end smoke (synthetic weights only): builds a tiny text GGUF +
+# tiny MLP mmproj + BMP in-test (tests/fusion_mtmd_synth_files.h), proves
+# the public tokenize/encode/eval path in-process, then runs the real
+# fusion_mtmd_cli binary twice and requires exit 0 + identical stdout.
+# See tests/test_fusion_mtmd_cli_smoke.cpp.
+add_executable(fusion_mtmd_cli_smoke
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_fusion_mtmd_cli_smoke.cpp)
+target_link_libraries(fusion_mtmd_cli_smoke PRIVATE fusion_mtmd)
+set_target_properties(fusion_mtmd_cli_smoke PROPERTIES CXX_STANDARD 20)
+add_test(NAME fusion_mtmd_cli_smoke COMMAND fusion_mtmd_cli_smoke)
