@@ -51,7 +51,54 @@ struct ExecutorState {
     // recorded order before the logits expansion (state write-back must
     // be computed even when no live value depends on it).
     std::vector<quant_tensor_tensor *> side_effects;
+    // Destination tensors of cpy/state_store writes. After compute, a
+    // named input whose allocation contains one of these pointers was
+    // mutated by the run and is snapshotted into state_out.
+    std::vector<quant_tensor_tensor *> write_destinations;
+    // Named input tensors allocated for this run (name, IR type, tensor).
+    struct NamedInputTensor {
+        std::string name;
+        ArchElemType type;
+        quant_tensor_tensor * tensor = nullptr;
+    };
+    std::vector<NamedInputTensor> named_input_tensors;
+    // Current-run K/V tensors of kAttn (cache) nodes, in recorded order,
+    // with their IR dims, for KV-cache capture after compute.
+    struct KvCapture {
+        quant_tensor_tensor * k = nullptr;
+        quant_tensor_tensor * v = nullptr;
+        int64_t head_dim = 0;
+        int64_t n_head_kv = 0;
+        int64_t n_tokens = 0;
+    };
+    std::vector<KvCapture> kv_captures;
+    int64_t attn_cache_ordinal = 0;
+    const FusionExecutorRunOptions * options = nullptr;
 };
+
+// Copy a strided F32 tensor out in ggml row-major (ne0-fastest) order.
+bool copy_tensor_f32_strided(const quant_tensor_tensor * t, std::vector<float> & out) {
+    if (!t || !t->data || t->type != QUANT_TENSOR_TYPE_F32) {
+        return false;
+    }
+    const int64_t n0 = t->ne[0], n1 = t->ne[1], n2 = t->ne[2], n3 = t->ne[3];
+    out.assign(static_cast<size_t>(n0 * n1 * n2 * n3), 0.0f);
+    const char * base = static_cast<const char *>(t->data);
+    for (int64_t i3 = 0; i3 < n3; ++i3) {
+        for (int64_t i2 = 0; i2 < n2; ++i2) {
+            for (int64_t i1 = 0; i1 < n1; ++i1) {
+                const char * row = base + static_cast<size_t>(i3) * t->nb[3] +
+                                   static_cast<size_t>(i2) * t->nb[2] +
+                                   static_cast<size_t>(i1) * t->nb[1];
+                float * dst = out.data() + (i1 + n1 * (i2 + n2 * i3)) * n0;
+                for (int64_t i0 = 0; i0 < n0; ++i0) {
+                    std::memcpy(dst + i0, row + static_cast<size_t>(i0) * t->nb[0], sizeof(float));
+                }
+            }
+        }
+    }
+    return true;
+}
 
 quant_tensor_tensor * make_tensor(ExecutorState & st, const FusionTensor & desc) {
     auto * t = quant_tensor_new_tensor(st.ctx, to_tensor_type(desc.type), 4, desc.ne.data());
@@ -141,6 +188,15 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                          std::vector<float> & logits_out,
                          std::string * error,
                          std::vector<float> * embd_out) {
+    return run(graph, named_inputs, logits_out, error, embd_out, FusionExecutorRunOptions{});
+}
+
+bool FusionExecutor::run(const FusionArchGraphContext & graph,
+                         const std::unordered_map<std::string, FusionExecutorInput> & named_inputs,
+                         std::vector<float> & logits_out,
+                         std::string * error,
+                         std::vector<float> * embd_out,
+                         const FusionExecutorRunOptions & options) {
     auto fail = [&](const std::string & msg) {
         if (error) {
             *error = msg;
@@ -175,6 +231,13 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
         }
         estimate += node.output.n_elements() * node.output.element_size() * mult + 4096;
     }
+    if (options.kv_in) {
+        // Past K/V tensors and their concatenations with the current
+        // rows are intermediates outside the recorded node outputs.
+        for (const auto & layer : *options.kv_in) {
+            estimate += static_cast<int64_t>((layer.k.size() + layer.v.size()) * sizeof(float)) * 4 + 4096;
+        }
+    }
     quant_tensor_init_params params{static_cast<size_t>(estimate), nullptr, true};
     auto * ctx = quant_tensor_init(params);
     if (!ctx) {
@@ -184,6 +247,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
 
     ExecutorState st;
     st.ctx = ctx;
+    st.options = &options;
     st.nodes = &graph.nodes();
     st.by_node.assign(graph.nodes().size(), nullptr);
 
@@ -204,26 +268,66 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
         switch (node.op) {
             case FusionOp::kInput:
             case FusionOp::kWeight: {
-                auto it = named_inputs.find(out.name);
-                if (it == named_inputs.end()) {
-                    return fail("executor: missing named input '" + out.name + "' at node " +
-                                std::to_string(ni));
+                // State-threaded source wins over named_inputs: a caller
+                // carrying a sequence feeds state tensors solely through
+                // state_in and needs no named_inputs entry for them.
+                const FusionStateTensor * state_src = nullptr;
+                if (options.state_in) {
+                    auto sit = options.state_in->find(out.name);
+                    if (sit != options.state_in->end()) {
+                        state_src = &sit->second;
+                    }
                 }
-                if (it->second.n_elements != out.n_elements()) {
-                    return fail("executor: input '" + out.name + "' element count mismatch");
+                FusionExecutorInput resolved;
+                if (state_src) {
+                    if (state_src->type != out.type) {
+                        return fail("executor: state input '" + out.name +
+                                    "' type mismatch at node " + std::to_string(ni));
+                    }
+                    if (state_src->n_elements() != out.n_elements()) {
+                        return fail("executor: state input '" + out.name + "' element count mismatch");
+                    }
+                    resolved.n_elements = out.n_elements();
+                    resolved.data = state_src->f32.empty() ? nullptr : state_src->f32.data();
+                    resolved.idata = state_src->i32.empty() ? nullptr : state_src->i32.data();
+                    if (out.type == ArchElemType::F32 && !resolved.data && out.n_elements() > 0) {
+                        return fail("executor: state input '" + out.name + "' has no F32 data");
+                    }
+                    if (out.type == ArchElemType::I32 && !resolved.idata && out.n_elements() > 0) {
+                        return fail("executor: state input '" + out.name + "' has no I32 data");
+                    }
+                    // An empty i32 state may still alias valid F32 storage
+                    // in a caller-built map; the byte copy below uses the
+                    // tensor size, so fall back to the raw storage.
+                    if (out.type == ArchElemType::I32 && !resolved.idata) {
+                        resolved.idata = state_src->i32.data();
+                    }
+                } else {
+                    auto it = named_inputs.find(out.name);
+                    if (it == named_inputs.end()) {
+                        return fail("executor: missing named input '" + out.name + "' at node " +
+                                    std::to_string(ni));
+                    }
+                    if (it->second.n_elements != out.n_elements()) {
+                        return fail("executor: input '" + out.name + "' element count mismatch");
+                    }
+                    resolved = it->second;
                 }
                 result = make_tensor(st, out);
+                if (!out.name.empty()) {
+                    st.named_input_tensors.push_back({out.name, out.type, result});
+                }
                 if (out.type == ArchElemType::F32) {
-                    if (!it->second.data) {
+                    if (!resolved.data) {
                         return fail("executor: input '" + out.name + "' has no F32 data");
                     }
-                    st.pending_copies.emplace_back(result, it->second.data);
+                    st.pending_copies.emplace_back(result, resolved.data);
                 } else if (out.type == ArchElemType::I32) {
                     // int32 storage may arrive via idata or via the float
                     // pointer reinterpreted; pending_copies memcpy uses
                     // the tensor byte size, so the bits copy directly.
-                    const void * bits = it->second.idata ? static_cast<const void *>(it->second.idata)
-                                                         : static_cast<const void *>(it->second.data);
+                    const void * bits = resolved.idata ? static_cast<const void *>(resolved.idata)
+                                                       : static_cast<const void *>(resolved.data);
                     if (!bits) {
                         return fail("executor: input '" + out.name + "' has no I32 data");
                     }
@@ -310,6 +414,9 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             case FusionOp::kCpy: {
                 auto * src = in(0);
                 auto * dst = in(1);
+                if (dst) {
+                    st.write_destinations.push_back(dst);
+                }
                 if (ok) result = quant_tensor_cpy(ctx, src, dst);
                 break;
             }
@@ -408,7 +515,43 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                     (qd.ne_dim(1) % kd.ne_dim(1)) != 0 || !std::isfinite(scale)) {
                     return bad_inputs();
                 }
-                if (causal && kd.ne_dim(2) < qd.ne_dim(2)) {
+                // KV-cache threading (kAttn nodes only, recorded order):
+                // prepend the caller's past K/V rows to this run's rows.
+                // The causal mask below then spans past+current keys, and
+                // with one query token every past key is visible.
+                const bool kv_threaded = node.op == FusionOp::kAttn &&
+                                         (options.kv_in != nullptr || options.kv_out != nullptr);
+                const int64_t cache_ordinal = kv_threaded ? st.attn_cache_ordinal : -1;
+                if (node.op == FusionOp::kAttn) {
+                    ++st.attn_cache_ordinal;
+                }
+                int64_t n_kv_tokens = kd.ne_dim(2);
+                const FusionKvLayerState * past = nullptr;
+                if (kv_threaded && options.kv_in &&
+                    cache_ordinal < static_cast<int64_t>(options.kv_in->size())) {
+                    past = &(*options.kv_in)[static_cast<size_t>(cache_ordinal)];
+                }
+                if (kv_threaded && past && past->n_tokens > 0) {
+                    const int64_t past_elems =
+                        past->head_dim * past->n_head_kv * past->n_tokens;
+                    if (past->head_dim != kd.ne_dim(0) || past->n_head_kv != kd.ne_dim(1) ||
+                        past->k.size() != static_cast<size_t>(past_elems) ||
+                        past->v.size() != static_cast<size_t>(past_elems)) {
+                        return fail("executor: kv-cache layer " + std::to_string(cache_ordinal) +
+                                    " at node " + std::to_string(ni) +
+                                    " shape mismatch (head_dim=" + std::to_string(past->head_dim) +
+                                    ", n_head_kv=" + std::to_string(past->n_head_kv) +
+                                    ", n_tokens=" + std::to_string(past->n_tokens) +
+                                    " vs graph K head_dim=" + std::to_string(kd.ne_dim(0)) +
+                                    ", n_head_kv=" + std::to_string(kd.ne_dim(1)) + ")");
+                    }
+                    if (k->type != QUANT_TENSOR_TYPE_F32 || v->type != QUANT_TENSOR_TYPE_F32) {
+                        return fail("executor: kv-cache threading at node " + std::to_string(ni) +
+                                    " requires F32 K/V tensors");
+                    }
+                    n_kv_tokens += past->n_tokens;
+                }
+                if (causal && n_kv_tokens < qd.ne_dim(2)) {
                     return bad_inputs();
                 }
                 // tensor-core flash-attn asserts the permuted query row
@@ -418,10 +561,32 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                                 " at node " + std::to_string(ni) +
                                 " unsupported by flash-attn alignment (needs multiple of 4)");
                 }
+                if (kv_threaded && options.kv_out) {
+                    st.kv_captures.push_back({k, v, kd.ne_dim(0), kd.ne_dim(1), kd.ne_dim(2)});
+                }
                 if (ok) {
+                    quant_tensor_tensor * k_all = k;
+                    quant_tensor_tensor * v_all = v;
+                    if (past && past->n_tokens > 0) {
+                        const int64_t pne[4] = {past->head_dim, past->n_head_kv, past->n_tokens, 1};
+                        auto * past_k = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne);
+                        auto * past_v = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne);
+                        if (past_k && !past->k.empty()) {
+                            st.pending_copies.emplace_back(past_k, past->k.data());
+                        }
+                        if (past_v && !past->v.empty()) {
+                            st.pending_copies.emplace_back(past_v, past->v.data());
+                        }
+                        k_all = (past_k && k) ? quant_tensor_concat(ctx, past_k, k, 2) : nullptr;
+                        v_all = (past_v && v) ? quant_tensor_concat(ctx, past_v, v, 2) : nullptr;
+                        if (!k_all || !v_all) {
+                            ok = false;
+                            break;
+                        }
+                    }
                     auto * qp = quant_tensor_permute(ctx, q, 0, 2, 1, 3);
-                    auto * kp = quant_tensor_permute(ctx, k, 0, 2, 1, 3);
-                    auto * vp = quant_tensor_permute(ctx, v, 0, 2, 1, 3);
+                    auto * kp = quant_tensor_permute(ctx, k_all, 0, 2, 1, 3);
+                    auto * vp = quant_tensor_permute(ctx, v_all, 0, 2, 1, 3);
                     if (kp && kp->type != QUANT_TENSOR_TYPE_F16) {
                         kp = quant_tensor_cast(ctx, kp, QUANT_TENSOR_TYPE_F16);
                     }
@@ -433,7 +598,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                     // (the common decode case): an all-zero mask is
                     // equivalent to no mask, so skip building one.
                     if (causal && qd.ne_dim(2) > 1) {
-                        mask = make_causal_mask(st, kd.ne_dim(2), qd.ne_dim(2));
+                        mask = make_causal_mask(st, n_kv_tokens, qd.ne_dim(2));
                     }
                     auto * flash = (qp && kp && vp)
                                        ? quant_tensor_flash_attn_ext(ctx, qp, kp, vp, mask, scale, 0.0f, 0.0f)
@@ -773,6 +938,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                     result = (last && cell) ? quant_tensor_cpy(ctx, last, cell) : nullptr;
                     if (result) {
                         st.side_effects.push_back(result);
+                        st.write_destinations.push_back(cell);
                     }
                 }
                 break;
@@ -849,6 +1015,119 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
         const int64_t m = quant_tensor_nelements(embd_tensor);
         embd_out->assign(static_cast<const float *>(embd_tensor->data),
                          static_cast<const float *>(embd_tensor->data) + m);
+    }
+
+    // KV-cache capture, then named-state snapshot. Both run only after a
+    // successful compute, so a failed run leaves caller state untouched.
+    if (options.kv_out) {
+        std::vector<std::pair<std::vector<float>, std::vector<float>>> captured;
+        captured.reserve(st.kv_captures.size());
+        for (const auto & cap : st.kv_captures) {
+            std::vector<float> ck;
+            std::vector<float> cv;
+            if (!copy_tensor_f32_strided(cap.k, ck) || !copy_tensor_f32_strided(cap.v, cv)) {
+                return fail("executor: kv-cache capture requires F32 K/V tensors");
+            }
+            if (static_cast<int64_t>(ck.size()) != cap.head_dim * cap.n_head_kv * cap.n_tokens ||
+                static_cast<int64_t>(cv.size()) != cap.head_dim * cap.n_head_kv * cap.n_tokens) {
+                return fail("executor: kv-cache capture shape mismatch");
+            }
+            captured.emplace_back(std::move(ck), std::move(cv));
+        }
+        FusionKvCache * kv_out = options.kv_out;
+        // Pre-validate every target layer before mutating anything, so
+        // a capture failure leaves the caller's cache untouched.
+        for (size_t o = 0; o < st.kv_captures.size(); ++o) {
+            const auto & cap = st.kv_captures[o];
+            const FusionKvLayerState * target = nullptr;
+            const FusionKvCache * source = (kv_out == options.kv_in) ? kv_out : options.kv_in;
+            if (source && o < source->size()) {
+                target = &(*source)[o];
+            }
+            if (target && (target->n_tokens != 0 || !target->k.empty() || !target->v.empty()) &&
+                (target->head_dim != cap.head_dim || target->n_head_kv != cap.n_head_kv ||
+                 static_cast<int64_t>(target->k.size()) !=
+                     target->head_dim * target->n_head_kv * target->n_tokens ||
+                 static_cast<int64_t>(target->v.size()) !=
+                     target->head_dim * target->n_head_kv * target->n_tokens)) {
+                return fail("executor: kv-cache layer " + std::to_string(o) +
+                            " shape mismatch on capture");
+            }
+        }
+        if (kv_out != options.kv_in) {
+            *kv_out = options.kv_in ? *options.kv_in : FusionKvCache{};
+        }
+        if (kv_out->size() < st.kv_captures.size()) {
+            kv_out->resize(st.kv_captures.size());
+        }
+        for (size_t o = 0; o < st.kv_captures.size(); ++o) {
+            const auto & cap = st.kv_captures[o];
+            auto & layer = (*kv_out)[o];
+            if (layer.n_tokens == 0 && layer.head_dim == 0 && layer.n_head_kv == 0) {
+                layer.head_dim = cap.head_dim;
+                layer.n_head_kv = cap.n_head_kv;
+            }
+            layer.k.insert(layer.k.end(), captured[o].first.begin(), captured[o].first.end());
+            layer.v.insert(layer.v.end(), captured[o].second.begin(), captured[o].second.end());
+            layer.n_tokens += cap.n_tokens;
+        }
+    }
+
+    if (options.state_out) {
+        // Snapshot each mutated named input once (first mutated record
+        // wins for a repeated name). Buffers are copied to locals first
+        // because state_out may alias state_in, whose vectors backed
+        // this run's pending copies.
+        std::vector<std::pair<std::string, FusionStateTensor>> snapshots;
+        for (const auto & rec : st.named_input_tensors) {
+            if (!rec.tensor || !rec.tensor->data) {
+                continue;
+            }
+            bool already = false;
+            for (const auto & [snap_name, snap] : snapshots) {
+                (void) snap;
+                if (snap_name == rec.name) {
+                    already = true;
+                    break;
+                }
+            }
+            if (already) {
+                continue;
+            }
+            const auto * base = static_cast<const char *>(rec.tensor->data);
+            const size_t nbytes = static_cast<size_t>(quant_tensor_nbytes(rec.tensor));
+            bool mutated = false;
+            for (auto * dst : st.write_destinations) {
+                if (!dst || !dst->data) {
+                    continue;
+                }
+                const auto * p = static_cast<const char *>(dst->data);
+                if (p >= base && p < base + nbytes) {
+                    mutated = true;
+                    break;
+                }
+            }
+            if (!mutated) {
+                continue;
+            }
+            FusionStateTensor snap;
+            snap.type = rec.type;
+            const int64_t n = quant_tensor_nelements(rec.tensor);
+            if (rec.type == ArchElemType::F32) {
+                snap.f32.assign(static_cast<const float *>(rec.tensor->data),
+                                static_cast<const float *>(rec.tensor->data) + n);
+            } else if (rec.type == ArchElemType::I32) {
+                snap.i32.assign(static_cast<const int32_t *>(rec.tensor->data),
+                                static_cast<const int32_t *>(rec.tensor->data) + n);
+            } else {
+                return fail("executor: state snapshot for '" + rec.name +
+                            "' supports F32/I32 tensors only");
+            }
+            snapshots.emplace_back(rec.name, std::move(snap));
+        }
+        for (auto & [name, snap] : snapshots) {
+            (*options.state_out)[name] = std::move(snap);
+        }
     }
     return true;
 }
