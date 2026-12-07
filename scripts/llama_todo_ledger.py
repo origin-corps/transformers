@@ -41,6 +41,17 @@ simplification), applied in the ledger-closures wave:
    (no os.walk/read of ~100k files); normalize() results are cached.
 3. Simplification: one render_summary() used by seed, refresh, and check
    (previously inline-only in seed mode, duplicated logic risk).
+
+Wave-2 passes (final-closure wave @ed940df):
+1. Correctness: --check now also requires every closure to carry its
+   wave + checked_at_commit provenance, so a closure cannot be refreshed
+   into the ledger without recording which wave/tree it was checked at.
+2. Performance: seed scan() skips marker-free files with one whole-text
+   MARKER search before splitlines()/per-line matching (equivalent
+   census: a marker must occur in the text to occur on any line).
+3. Simplification: closure status counting is one closure_counts()
+   helper shared by render_summary() and the check/refresh report
+   (previously duplicated Counter logic in two places).
 """
 
 import argparse
@@ -108,6 +119,8 @@ def scan(root: str, skip_vendor: bool):
                 continue
             if "\x00" in data:
                 continue
+            if not MARKER.search(data):
+                continue
             for lineno, line in enumerate(data.splitlines(), 1):
                 for match in MARKER.finditer(line):
                     rows.append({
@@ -133,6 +146,12 @@ def load_jsonl(path: str):
         return [json.loads(line) for line in handle if line.strip()]
 
 
+def closure_counts(rows) -> collections.Counter:
+    """Closure status counts; 'untriaged_null' for closure:null rows."""
+    return collections.Counter(
+        (r.get("closure") or {}).get("status", "untriaged_null") for r in rows)
+
+
 def render_summary(out_rows, vendor_out, pinned_sha) -> str:
     """Single summary renderer for seed, refresh, and check modes."""
     by_marker = collections.Counter(r["marker"] for r in out_rows)
@@ -141,8 +160,7 @@ def render_summary(out_rows, vendor_out, pinned_sha) -> str:
     pattern_rows = collections.Counter(r["pattern_group"] for r in out_rows if r.get("pattern_group"))
     vendor_by_marker = collections.Counter(r["marker"] for r in vendor_out)
     by_triage = collections.Counter(r.get("triage_state") for r in out_rows)
-    by_closure = collections.Counter(
-        (r.get("closure") or {}).get("status", "untriaged_null") for r in out_rows)
+    by_closure = closure_counts(out_rows)
     by_batch_closure = collections.Counter(
         (r["batch"], (r.get("closure") or {}).get("status", "untriaged_null")) for r in out_rows)
 
@@ -273,6 +291,8 @@ def check_ledger(rows, vendor_rows) -> list:
             continue
         if not cl.get("evidence") or not cl.get("reason") or not cl.get("category"):
             problems.append(f"{rid}: closure missing evidence/reason/category (no assertion-only closures)")
+        if not cl.get("wave") or not cl.get("checked_at_commit"):
+            problems.append(f"{rid}: closure missing wave/checked_at_commit provenance")
         if row.get("triage_state") != TRIAGE_FOR_STATUS[status]:
             problems.append(f"{rid}: triage_state {row.get('triage_state')!r} != {TRIAGE_FOR_STATUS[status]!r} for status {status}")
     _ = vendor_rows
@@ -309,8 +329,7 @@ def main() -> int:
             for p in problems:
                 print(f"CHECK FAIL: {p}", file=sys.stderr)
             return 1
-        by_closure = collections.Counter(
-            (r.get("closure") or {}).get("status", "untriaged_null") for r in rows)
+        by_closure = closure_counts(rows)
         print(f"ledger rows: {len(rows)}  vendor rows: {len(vendor_rows)}  closures: {dict(sorted(by_closure.items()))}")
         if args.check:
             print("check OK: summary reconciles with JSONL; every closure carries evidence+reason")
