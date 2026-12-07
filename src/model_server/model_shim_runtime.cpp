@@ -1895,10 +1895,21 @@ enum fusion_model_vocab_type fusion_model_vocab_type(const fusion_model_vocab * 
     if (vocab == nullptr) {
         return FUSION_MODEL_VOCAB_TYPE_NONE;
     }
+    // Exhaustive over quant::VocabType, using the same session routing
+    // as Vocab::tokenize (src/tokenizer/vocab.cpp): Wpm (bert session),
+    // Ugm (t5 session), Rwkv (rwkv session), Plamo2/Plamo3 (plamo
+    // session). Every landed session maps explicitly; a future
+    // VocabType value re-triggers -Wswitch instead of silently
+    // reporting NONE.
     switch (vocab->vocab.type()) {
-        case quant::VocabType::Spm: return FUSION_MODEL_VOCAB_TYPE_SPM;
-        case quant::VocabType::Bpe: return FUSION_MODEL_VOCAB_TYPE_BPE;
-        case quant::VocabType::None: return FUSION_MODEL_VOCAB_TYPE_NONE;
+        case quant::VocabType::Spm:    return FUSION_MODEL_VOCAB_TYPE_SPM;
+        case quant::VocabType::Bpe:    return FUSION_MODEL_VOCAB_TYPE_BPE;
+        case quant::VocabType::Wpm:    return FUSION_MODEL_VOCAB_TYPE_WPM;
+        case quant::VocabType::Ugm:    return FUSION_MODEL_VOCAB_TYPE_UGM;
+        case quant::VocabType::Rwkv:   return FUSION_MODEL_VOCAB_TYPE_RWKV;
+        case quant::VocabType::Plamo2: return FUSION_MODEL_VOCAB_TYPE_PLAMO2;
+        case quant::VocabType::Plamo3: return FUSION_MODEL_VOCAB_TYPE_PLAMO3;
+        case quant::VocabType::None:   return FUSION_MODEL_VOCAB_TYPE_NONE;
     }
     return FUSION_MODEL_VOCAB_TYPE_NONE;
 }

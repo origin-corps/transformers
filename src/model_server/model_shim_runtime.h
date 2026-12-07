@@ -239,6 +239,7 @@ enum fusion_model_vocab_type {
     FUSION_MODEL_VOCAB_TYPE_RWKV = 5,
     FUSION_MODEL_VOCAB_TYPE_PLAMO2 = 6,
     FUSION_MODEL_VOCAB_TYPE_TEST = 7,
+    FUSION_MODEL_VOCAB_TYPE_PLAMO3 = 8,
 };
 
 enum fusion_model_token_attr {
