@@ -200,10 +200,15 @@ struct fusion_model_context {
     std::vector<fusion_model_token> last_batch_tokens;
     std::map<int32_t, fusion_model_sampler *> seq_samplers;
     std::map<int32_t, fusion_model_token> sampled_by_pos;
-    // Per-sequence position ranges observed in decoded batches; the tiny
-    // runtime is stateless, these exist so seq rm/add/cp and pos queries
-    // are real bookkeeping instead of constant answers.
-    std::map<fusion_model_seq_id, std::pair<int32_t, int32_t>> seq_range; // seq -> {min,max}
+    // Per-sequence position intervals observed in decoded batches; the
+    // tiny runtime is stateless, these exist so seq rm/add/cp and pos
+    // queries are real bookkeeping instead of constant answers.
+    // KV completion (integrator-flagged runtime touch): coalesced
+    // inclusive [lo,hi] interval sets per sequence. The previous single
+    // {min,max} pair silently dropped the high part on interior seq_rm,
+    // corrupting pos_max for slot scheduling after speculative rewinds
+    // and duplex discards.
+    std::map<fusion_model_seq_id, std::vector<std::pair<int32_t, int32_t>>> seq_ranges;
     std::map<fusion_model_seq_id, fusion_model_token> seq_last_token;
 
     double t_eval_ms = 0.0;
@@ -242,6 +247,69 @@ struct fusion_model_context {
         }
     }
 };
+
+namespace {
+
+// --- seq interval bookkeeping (KV completion slice) ------------------------
+using seq_intervals_t = std::map<fusion_model_seq_id, std::vector<std::pair<int32_t, int32_t>>>;
+
+// Insert one position, coalescing with neighbours. Intervals stay sorted,
+// disjoint and non-adjacent (adjacent ones merge: positions are discrete).
+void seq_intervals_add(seq_intervals_t & ranges, fusion_model_seq_id seq_id, int32_t pos) {
+    auto & ivs = ranges[seq_id];
+    size_t i = 0;
+    while (i < ivs.size() && ivs[i].second + 1 < pos) ++i;
+    if (i == ivs.size()) {
+        ivs.emplace_back(pos, pos);
+        return;
+    }
+    if (ivs[i].first > pos + 1) {
+        ivs.insert(ivs.begin() + (std::ptrdiff_t) i, {pos, pos});
+        return;
+    }
+    ivs[i].first = std::min(ivs[i].first, pos);
+    ivs[i].second = std::max(ivs[i].second, pos);
+    while (i + 1 < ivs.size() && ivs[i + 1].first <= ivs[i].second + 1) {
+        ivs[i].second = std::max(ivs[i].second, ivs[i + 1].second);
+        ivs.erase(ivs.begin() + (std::ptrdiff_t) (i + 1));
+    }
+}
+
+// Remove inclusive [lo,hi] from one sequence's intervals (splitting as
+// needed). Returns false when the sequence is unknown.
+bool seq_intervals_remove(seq_intervals_t & ranges, fusion_model_seq_id seq_id,
+                          int32_t lo, int32_t hi) {
+    auto it = ranges.find(seq_id);
+    if (it == ranges.end()) return false;
+    if (hi < lo) return true;
+    std::vector<std::pair<int32_t, int32_t>> kept;
+    for (auto & [a, b] : it->second) {
+        if (b < lo || a > hi) {
+            kept.emplace_back(a, b);
+            continue;
+        }
+        if (a < lo) kept.emplace_back(a, lo - 1);
+        if (b > hi) kept.emplace_back(hi + 1, b);
+    }
+    it->second = std::move(kept);
+    return true;
+}
+
+void seq_intervals_coalesce_sort(std::vector<std::pair<int32_t, int32_t>> & ivs) {
+    std::sort(ivs.begin(), ivs.end());
+    std::vector<std::pair<int32_t, int32_t>> out;
+    for (auto & pr : ivs) {
+        if (pr.first > pr.second) continue;
+        if (!out.empty() && pr.first <= out.back().second + 1) {
+            out.back().second = std::max(out.back().second, pr.second);
+        } else {
+            out.push_back(pr);
+        }
+    }
+    ivs = std::move(out);
+}
+
+} // namespace
 
 namespace {
 
@@ -1380,11 +1448,7 @@ int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * 
             batch->n_seq_id[i] > 0) {
             seq_id = batch->seq_id[i][0];
         }
-        auto [range_it, inserted] = ctx->seq_range.try_emplace(seq_id, std::pair<int32_t, int32_t>{pos, pos});
-        if (!inserted) {
-            range_it->second.first = std::min(range_it->second.first, pos);
-            range_it->second.second = std::max(range_it->second.second, pos);
-        }
+        seq_intervals_add(ctx->seq_ranges, seq_id, pos);
         if (token != FUSION_MODEL_TOKEN_NULL) {
             ctx->seq_last_token[seq_id] = token;
         }
@@ -1988,7 +2052,7 @@ bool fusion_model_memory_seq_rm(fusion_model_memory_t mem, fusion_model_seq_id s
 #ifdef FUSION_SERVER_HAS_EXECUTOR
     // Threaded KV/state follows the same removal: a suffix removal
     // truncates the KV prefix exactly (recurrent state cannot be
-    // rewound, so state inputs reset to their zero template — exact
+    // rewound, so state inputs reset to their zero template â€” exact
     // for attention-only graphs, and can_seq_rm stays NO so no caller
     // may rely on recurrent rewind). Head/interior removal has no
     // contiguous-prefix meaning, so all threaded state is dropped.
@@ -2018,15 +2082,35 @@ bool fusion_model_memory_seq_rm(fusion_model_memory_t mem, fusion_model_seq_id s
     return true;
 }
 
-void fusion_model_memory_seq_add(fusion_model_memory_t mem, fusion_model_seq_id seq_id, fusion_model_pos, fusion_model_pos, fusion_model_pos delta) {
+    return true;
+}
+
+void fusion_model_memory_seq_add(fusion_model_memory_t mem, fusion_model_seq_id seq_id, fusion_model_pos p0, fusion_model_pos p1, fusion_model_pos delta) {
     if (mem == nullptr || mem->ctx == nullptr || delta == 0) {
         return;
     }
-    auto it = mem->ctx->seq_range.find(seq_id);
-    if (it != mem->ctx->seq_range.end()) {
-        it->second.first += delta;
-        it->second.second += delta;
+    auto it = mem->ctx->seq_ranges.find(seq_id);
+    if (it == mem->ctx->seq_ranges.end()) {
+        return;
     }
+    // Shift only the [p0,p1) part (open-ended negatives), splitting
+    // intervals at the bounds, then re-coalesce.
+    const int32_t lo = p0 < 0 ? std::numeric_limits<int32_t>::min() : p0;
+    const int32_t hi = p1 < 0 ? std::numeric_limits<int32_t>::max() : p1 - 1;
+    std::vector<std::pair<int32_t, int32_t>> out;
+    for (auto & [a, b] : it->second) {
+        const int32_t sa = std::max(a, lo);
+        const int32_t sb = std::min(b, hi);
+        if (sa > sb) {
+            out.emplace_back(a, b);
+            continue;
+        }
+        if (a < sa) out.emplace_back(a, sa - 1);
+        out.emplace_back(sa + delta, sb + delta);
+        if (b > sb) out.emplace_back(sb + 1, b);
+    }
+    seq_intervals_coalesce_sort(out);
+    it->second = std::move(out);
 }
 
 bool fusion_model_memory_seq_cp(fusion_model_memory_t mem, fusion_model_seq_id seq_id_src, fusion_model_seq_id seq_id_dst,
@@ -2034,16 +2118,22 @@ bool fusion_model_memory_seq_cp(fusion_model_memory_t mem, fusion_model_seq_id s
     if (mem == nullptr || mem->ctx == nullptr) {
         return false;
     }
-    auto it = mem->ctx->seq_range.find(seq_id_src);
-    if (it == mem->ctx->seq_range.end()) {
+    auto it = mem->ctx->seq_ranges.find(seq_id_src);
+    if (it == mem->ctx->seq_ranges.end()) {
         return false;
     }
-    const int32_t lo = p0 < 0 ? it->second.first : std::max(p0, it->second.first);
-    const int32_t hi = p1 < 0 ? it->second.second : std::min(p1, it->second.second);
-    if (lo > hi) {
+    const int32_t lo = p0 < 0 ? std::numeric_limits<int32_t>::min() : p0;
+    const int32_t hi = p1 < 0 ? std::numeric_limits<int32_t>::max() : p1 - 1;
+    std::vector<std::pair<int32_t, int32_t>> clipped;
+    for (auto & [a, b] : it->second) {
+        const int32_t ca = std::max(a, lo);
+        const int32_t cb = std::min(b, hi);
+        if (ca <= cb) clipped.emplace_back(ca, cb);
+    }
+    if (clipped.empty()) {
         return false;
     }
-    mem->ctx->seq_range[seq_id_dst] = {lo, hi};
+    mem->ctx->seq_ranges[seq_id_dst] = std::move(clipped);
     auto tok = mem->ctx->seq_last_token.find(seq_id_src);
     if (tok != mem->ctx->seq_last_token.end()) {
         mem->ctx->seq_last_token[seq_id_dst] = tok->second;
@@ -2055,16 +2145,22 @@ fusion_model_pos fusion_model_memory_seq_pos_min(fusion_model_memory_t mem, fusi
     if (mem == nullptr || mem->ctx == nullptr) {
         return -1;
     }
-    auto it = mem->ctx->seq_range.find(seq_id);
-    return it == mem->ctx->seq_range.end() ? -1 : it->second.first;
+    auto it = mem->ctx->seq_ranges.find(seq_id);
+    if (it == mem->ctx->seq_ranges.end() || it->second.empty()) {
+        return -1;
+    }
+    return it->second.front().first;
 }
 
 fusion_model_pos fusion_model_memory_seq_pos_max(fusion_model_memory_t mem, fusion_model_seq_id seq_id) {
     if (mem == nullptr || mem->ctx == nullptr) {
         return -1;
     }
-    auto it = mem->ctx->seq_range.find(seq_id);
-    return it == mem->ctx->seq_range.end() ? -1 : it->second.second;
+    auto it = mem->ctx->seq_ranges.find(seq_id);
+    if (it == mem->ctx->seq_ranges.end() || it->second.empty()) {
+        return -1;
+    }
+    return it->second.back().second;
 }
 
 bool fusion_model_memory_can_shift(fusion_model_memory_t) { return false; }

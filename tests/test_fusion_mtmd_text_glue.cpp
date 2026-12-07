@@ -1036,6 +1036,97 @@ int main() {
     }
     CHECK(fusion_mtmd_text_memory_seq_rm(fusion_mtmd_text_get_memory(ctx.get()), 0, 0, -1));
 
+    // ---- KV completion: position-seam validation + RoPE-absolute replay ----
+    // (KV slice: graphs carry no KV-cache inputs, so replay from position 0
+    // is the decode mechanism; these cases pin its position semantics.)
+    {
+        auto * mem = fusion_mtmd_text_get_memory(ctx.get());
+        auto run_at_offset = [&](int32_t off, bool incremental) {
+            if (!incremental) {
+                fusion_mtmd_text_batch_ext_ptr batch(fusion_mtmd_text_batch_ext_init(ctx.get()));
+                for (size_t i = 0; i < toks.size(); ++i) {
+                    const int32_t idx = fusion_mtmd_text_batch_ext_add_token(batch.get(), 0, toks[i]);
+                    const fusion_mtmd_text_pos p = (fusion_mtmd_text_pos)(off + (int32_t)i);
+                    const fusion_mtmd_text_pos pos[4] = {p, p, p, p};
+                    fusion_mtmd_text_batch_ext_set_pos(batch.get(), idx, pos);
+                    if (i + 1 == toks.size()) {
+                        fusion_mtmd_text_batch_ext_set_output_logits(batch.get(), idx, true);
+                    }
+                }
+                return fusion_mtmd_text_process(ctx.get(), FUSION_MTMD_TEXT_PROCESS_TYPE_DECODE, batch.get());
+            }
+            for (size_t i = 0; i < toks.size(); ++i) {
+                fusion_mtmd_text_batch_ext_ptr batch(fusion_mtmd_text_batch_ext_init(ctx.get()));
+                const int32_t idx = fusion_mtmd_text_batch_ext_add_token(batch.get(), 0, toks[i]);
+                const fusion_mtmd_text_pos p = (fusion_mtmd_text_pos)(off + (int32_t)i);
+                const fusion_mtmd_text_pos pos[4] = {p, p, p, p};
+                fusion_mtmd_text_batch_ext_set_pos(batch.get(), idx, pos);
+                if (i + 1 == toks.size()) {
+                    fusion_mtmd_text_batch_ext_set_output_logits(batch.get(), idx, true);
+                }
+                if (fusion_mtmd_text_process(ctx.get(), FUSION_MTMD_TEXT_PROCESS_TYPE_DECODE, batch.get()) != 0) {
+                    return -1;
+                }
+            }
+            return 0;
+        };
+        // Batched run at absolute offset 5 (RoPE must see positions 5..).
+        CHECK(run_at_offset(5, false) == 0);
+        const float * lg = fusion_mtmd_text_get_logits_ith(ctx.get(), -1);
+        CHECK(lg != nullptr && all_finite(lg, NV));
+        const std::vector<float> offset_logits(lg, lg + NV);
+        // RoPE sensitivity: offset positions change the logits.
+        CHECK(!bitwise_equal(offset_logits.data(), logits_first.data(), (size_t) NV));
+        // Seam validation: re-processing the tail position without seq_rm
+        // duplicates history silently in a replay cache -> must fail clean.
+        {
+            fusion_mtmd_text_batch_ext_ptr batch(fusion_mtmd_text_batch_ext_init(ctx.get()));
+            const int32_t idx = fusion_mtmd_text_batch_ext_add_token(batch.get(), 0, toks[0]);
+            const fusion_mtmd_text_pos p = (fusion_mtmd_text_pos)(5 + ntok - 1);
+            const fusion_mtmd_text_pos pos[4] = {p, p, p, p};
+            fusion_mtmd_text_batch_ext_set_pos(batch.get(), idx, pos);
+            CHECK(fusion_mtmd_text_process(ctx.get(), FUSION_MTMD_TEXT_PROCESS_TYPE_DECODE, batch.get()) == -1);
+            CHECK(fusion_mtmd_text_memory_seq_pos_max(mem, 0) == 5 + ntok - 1); // unchanged
+        }
+        // Incremental replay at the same absolute offset == batched, bitwise.
+        CHECK(fusion_mtmd_text_memory_seq_rm(mem, 0, 0, -1));
+        CHECK(run_at_offset(5, true) == 0);
+        lg = fusion_mtmd_text_get_logits_ith(ctx.get(), -1);
+        CHECK(lg != nullptr && bitwise_equal(lg, offset_logits.data(), (size_t) NV));
+
+        // Multi-seq isolation: interleave seq 0 (toks) and seq 1 (reversed)
+        // single-token steps; seq 0 result must match its solo replay.
+        CHECK(fusion_mtmd_text_memory_seq_rm(mem, 0, 0, -1));
+        CHECK(fusion_mtmd_text_memory_seq_rm(mem, 1, 0, -1));
+        const std::vector<fusion_mtmd_text_token> toks_rev(toks.rbegin(), toks.rend());
+        std::vector<float> iso_logits;
+        for (size_t i = 0; i < toks.size(); ++i) {
+            for (int s = 0; s < 2; ++s) {
+                fusion_mtmd_text_batch_ext_ptr batch(fusion_mtmd_text_batch_ext_init(ctx.get()));
+                const fusion_mtmd_text_token tk = s == 0 ? toks[i] : toks_rev[i];
+                const int32_t idx = fusion_mtmd_text_batch_ext_add_token(batch.get(), s, tk);
+                const fusion_mtmd_text_pos p = (fusion_mtmd_text_pos)i;
+                const fusion_mtmd_text_pos pos[4] = {p, p, p, p};
+                fusion_mtmd_text_batch_ext_set_pos(batch.get(), idx, pos);
+                if (s == 0 && i + 1 == toks.size()) {
+                    fusion_mtmd_text_batch_ext_set_output_logits(batch.get(), idx, true);
+                }
+                CHECK(fusion_mtmd_text_process(ctx.get(), FUSION_MTMD_TEXT_PROCESS_TYPE_DECODE, batch.get()) == 0);
+                if (s == 0 && i + 1 == toks.size()) {
+                    // Capture seq 0's row now: later seq-1 steps overwrite
+                    // the context's last-batch outputs by design.
+                    const float * l0 = fusion_mtmd_text_get_logits_ith(ctx.get(), -1);
+                    CHECK(l0 != nullptr);
+                    if (l0) iso_logits.assign(l0, l0 + NV);
+                }
+            }
+        }
+        CHECK(iso_logits.size() == (size_t) NV &&
+              bitwise_equal(iso_logits.data(), logits_first.data(), (size_t) NV)); // no cross-talk from seq 1
+        CHECK(fusion_mtmd_text_memory_seq_rm(mem, 0, 0, -1));
+        CHECK(fusion_mtmd_text_memory_seq_rm(mem, 1, 0, -1));
+    }
+
     // ---- embedding batches + mixed batch ----
     auto run_embd = [&](fusion_mtmd_text_context * c, const std::vector<float> & rows, int32_t n_rows,
                         bool perturb_first) {
