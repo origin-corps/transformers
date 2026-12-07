@@ -4,9 +4,15 @@
 // tokenize/piece APIs, quant::Grammar stack machine, quant::Sampler
 // primitives). Sampler leaf semantics that have no quant::Sampler
 // primitive (min-p/typical/xtc/top-n-sigma/mirostat/adaptive-p/dry) are
-// implemented here directly over the candidate array; their numerics are
-// marked unverified against the reference implementation in the slice
-// report. Context-dependent fields (candidate access from a live engine
+// implemented here directly over the candidate array. The temp-ext, dry,
+// adaptive-p, xtc, mirostat, mirostat-v2, and top-n-sigma leaves follow the
+// pinned reference CPU apply logic @4f96610 and are pinned numerically by
+// tests/test_fusion_sampler_numerics.cpp; min-p/typical and infill stay
+// unverified (infill is a documented placeholder). DRY breaker
+// preprocessing follows the pinned overlapping-token expansion (40-char
+// truncation, 64-breaker cap, 20-token tail cap) and is exercised there on
+// a tiny vocab; breaker shapes that vocab cannot express stay unverified.
+// Context-dependent fields (candidate access from a live engine
 // context) stay nullptr until a Fusion context/executor exists; the seam
 // header documents those as optional.
 
@@ -25,6 +31,7 @@
 #include <memory>
 #include <random>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 static_assert(sizeof(fusion_token_data) == sizeof(quant::TokenCandidate));
@@ -235,6 +242,11 @@ struct fusion_core_sampler {
     size_t sz0 = 0;
     uint32_t seed = 0;
     std::mt19937_64 rng;
+    // Pinned-reference RNG stream (word-size engine, reference distribution
+    // calls) for xtc/mirostat/adaptive-p, so fixed seeds reproduce the
+    // reference draws draw-for-draw. Dist keeps the legacy stream above.
+    std::mt19937 rng_ref;
+    float temp_ext_exponent = 1.0f;
     std::vector<std::unique_ptr<fusion_core_sampler>> children;
     std::unique_ptr<quant::Grammar> grammar;
     std::unique_ptr<quant::Grammar> grammar_initial;
@@ -246,11 +258,20 @@ struct fusion_core_sampler {
     int32_t pen_last_n = 0;
     float dry_mult = 0.0f, dry_base = 0.0f;
     int32_t dry_allowed = 0, dry_last = 0;
-    std::vector<std::vector<fusion_token>> dry_breakers;
-    double miro_mu = 0.0;
+    // Processed breakers: head token -> tail token sequences (empty tail =
+    // single-token breaker), as built by the overlapping-token expansion.
+    std::unordered_multimap<fusion_token, std::vector<fusion_token>> dry_processed_breakers;
+    // Reused DRY apply scratch (capacities persist across applies).
+    std::vector<int> dry_repeat_count;
+    std::unordered_map<fusion_token, int> dry_max_token_repeat;
+    float miro_mu = 0.0f;
     float miro_tau = 0.0f, miro_eta = 0.0f;
     int32_t miro_m = 0;
-    float adaptive_temp = 1.0f;
+    // Adaptive-p EMA state (f0 = target, f1 = decay clamped to [0, 0.99]).
+    float adaptive_weighted_sum = 0.0f, adaptive_total_weight = 0.0f;
+    std::vector<float> adaptive_original_probs;
+    fusion_token adaptive_pending_id = FUSION_TOKEN_NULL;
+    int64_t adaptive_pending_idx = -1;
     std::vector<fusion_logit_bias> biases;
 };
 
@@ -314,6 +335,93 @@ void sort_desc_by_prob(fusion_token_data_array * cur) {
     }
 }
 
+// Mirrors the pinned seed helper: the default seed draws fresh entropy
+// (clock fallback when the entropy source is a PRNG), any other seed is
+// used verbatim.
+uint32_t rng_seed_from(uint32_t seed) {
+    if (seed == FUSION_DEFAULT_SEED) {
+        static const bool is_rd_prng = std::random_device().entropy() == 0;
+        if (is_rd_prng) {
+            return static_cast<uint32_t>(std::chrono::system_clock::now().time_since_epoch().count());
+        }
+        std::random_device rd;
+        return rd();
+    }
+    return seed;
+}
+
+// Softmax over the candidate array in float order, optionally sorting by
+// logit first; when already sorted the head logit is the max (mixing the
+// two is the reference helper's contract, kept deliberately).
+void softmax_probs(fusion_token_data_array * cur, bool do_sort) {
+    if (do_sort && !cur->sorted) {
+        sort_desc_by_logit(cur);
+    }
+    float max_l = cur->data[0].logit;
+    if (!cur->sorted) {
+        for (size_t i = 1; i < cur->size; ++i) {
+            max_l = std::max(max_l, cur->data[i].logit);
+        }
+    }
+    float cum_sum = 0.0f;
+    for (size_t i = 0; i < cur->size; ++i) {
+        const float p = std::exp(cur->data[i].logit - max_l);
+        cur->data[i].p = p;
+        cum_sum += p;
+    }
+    for (size_t i = 0; i < cur->size; ++i) {
+        cur->data[i].p /= cum_sum;
+    }
+}
+
+// Temperature scaling: non-positive temps keep only the first argmax.
+void scale_temp(fusion_token_data_array * cur, float temp) {
+    const float ninf = -std::numeric_limits<float>::infinity();
+    if (temp <= 0.0f) {
+        size_t max_i = 0;
+        float max_l = cur->data[0].logit;
+        for (size_t i = 1; i < cur->size; ++i) {
+            if (cur->data[i].logit > max_l) {
+                cur->data[max_i].logit = ninf;
+                max_i = i;
+                max_l = cur->data[i].logit;
+            } else {
+                cur->data[i].logit = ninf;
+            }
+        }
+        return;
+    }
+    for (size_t i = 0; i < cur->size; ++i) {
+        cur->data[i].logit /= temp;
+    }
+}
+
+// Discrete draw over p with the word-size engine (reference dist form);
+// the iterator view avoids a per-draw weight copy.
+struct ProbIterator {
+    typedef std::input_iterator_tag iterator_category;
+    typedef float value_type;
+    typedef float * pointer;
+    typedef float & reference;
+    typedef std::ptrdiff_t difference_type;
+    const fusion_token_data * data;
+    bool operator==(const ProbIterator & other) const { return data == other.data; }
+    bool operator!=(const ProbIterator & other) const { return data != other.data; }
+    const float & operator*() const { return data->p; }
+    ProbIterator & operator++() { ++data; return *this; }
+    ProbIterator operator++(int) { ProbIterator tmp = *this; ++data; return tmp; }
+};
+
+int sample_discrete_ref(fusion_core_sampler * s, fusion_token_data_array * cur) {
+    std::discrete_distribution<int> dist(ProbIterator{cur->data}, ProbIterator{cur->data + cur->size});
+    return dist(s->rng_ref);
+}
+
+void mirostat_update_mu(fusion_core_sampler * s, float p_pick) {
+    const float observed_surprise = -std::log2(p_pick);
+    s->miro_mu -= s->miro_eta * (observed_surprise - s->miro_tau);
+}
+
 fusion_core_sampler * make_sampler(fusion_core_sampler::Kind kind) {
     auto * s = new fusion_core_sampler();
     s->kind = kind;
@@ -357,6 +465,191 @@ void pick_weighted(fusion_core_sampler * s, fusion_token_data_array * cur) {
             break;
         }
     }
+}
+
+// DRY breaker preprocessing (pinned form): every vocab word containing
+// the breaker string contributes an empty tail; words matching a prefix of
+// the breaker contribute the tokenized remainder as tail, cached per match
+// length and clamped to max_tail_len tokens.
+void dry_add_breaker_sequences(const quant::Vocab & vocab, const std::vector<std::string> & vocab_words,
+                               const std::string & str,
+                               std::unordered_multimap<fusion_token, std::vector<fusion_token>> & out,
+                               int max_tail_len) {
+    std::vector<std::vector<fusion_token>> tail_cache(str.size() + 1);
+    std::vector<bool> tail_cached(str.size() + 1, false);
+    for (fusion_token token_id = 0; token_id < static_cast<fusion_token>(vocab_words.size()); ++token_id) {
+        const std::string & word = vocab_words[static_cast<size_t>(token_id)];
+        if (word.find(str) != std::string::npos) {
+            out.emplace(token_id, std::vector<fusion_token>());
+        } else {
+            const size_t word_len = word.size();
+            const size_t str_len = str.size();
+            size_t pos = static_cast<size_t>(-1);
+            while ((pos = word.find(str[0], pos + 1)) != std::string::npos) {
+                bool match = true;
+                size_t i = 1;
+                for (; i < str_len && i + pos < word_len; ++i) {
+                    if (word[pos + i] != str[i]) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) {
+                    if (!tail_cached[i]) {
+                        tail_cache[i] = vocab.tokenize(str.substr(i), false, false);
+                        if (max_tail_len >= 0 && static_cast<int>(tail_cache[i].size()) > max_tail_len) {
+                            tail_cache[i].resize(static_cast<size_t>(max_tail_len));
+                        }
+                        tail_cached[i] = true;
+                    }
+                    const std::vector<fusion_token> & tokenization = tail_cache[i];
+                    auto range = out.equal_range(token_id);
+                    bool found = false;
+                    for (auto it = range.first; it != range.second; ++it) {
+                        if (tokenization == it->second) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        out.emplace(token_id, tokenization);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// DRY apply (pinned steps): restart-sequence limit scanned backwards,
+// reverse Z-algorithm over the repeat window, then per-token penalties
+// logit -= multiplier * base^(max_repeat - allowed), skipped for
+// single-token breaker heads. Window rat(i) reads i-th token from the end.
+void apply_dry_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
+    if (s->dry_mult == 0.0f || s->dry_base < 1.0f || s->dry_last == 0) {
+        return;
+    }
+    const int last_n_repeat = std::min(static_cast<int>(s->history.size()), s->dry_last);
+    if (last_n_repeat <= s->dry_allowed) {
+        return;
+    }
+    const fusion_token * window = s->history.data() + (s->history.size() - static_cast<size_t>(last_n_repeat));
+    const auto rat = [&](int i) -> fusion_token { return window[static_cast<size_t>(last_n_repeat - 1 - i)]; };
+
+    // Step 1: longest matching breaker tail bounds the repeat length.
+    int rep_limit = last_n_repeat;
+    for (int i = 0; i < last_n_repeat; ++i) {
+        const fusion_token token = rat(i);
+        auto range = s->dry_processed_breakers.equal_range(token);
+        if (range.first == range.second) {
+            continue;
+        }
+        int longest_match = -1;
+        for (auto it = range.first; it != range.second; ++it) {
+            const int seq_len = static_cast<int>(it->second.size());
+            if (seq_len > longest_match && seq_len <= i) {
+                bool match = true;
+                for (int offset = 0; offset < seq_len; ++offset) {
+                    if (it->second[static_cast<size_t>(offset)] != rat(i - offset - 1)) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) {
+                    longest_match = seq_len;
+                }
+            }
+        }
+        if (longest_match >= 0) {
+            rep_limit = i - longest_match;
+            break;
+        }
+    }
+    if (rep_limit < s->dry_allowed) {
+        return;
+    }
+
+    // Step 2: reverse Z-algorithm; repeat_count[last-k] is the match length
+    // of the suffix ending near k, clamped to rep_limit.
+    s->dry_repeat_count.assign(static_cast<size_t>(last_n_repeat), 0);
+    std::vector<int> & repeat_count = s->dry_repeat_count;
+    {
+        const int last = last_n_repeat - 1;
+        int rt = 0;
+        int lt = 0;
+        for (int k = 1; k < last_n_repeat; ++k) {
+            if (k > rt) {
+                int n = 0;
+                while (n + k < last_n_repeat && rat(n) == rat(n + k)) {
+                    ++n;
+                }
+                repeat_count[static_cast<size_t>(last - k)] = std::min(n, rep_limit);
+                if (n > 0) {
+                    lt = k;
+                    rt = k + n - 1;
+                }
+            } else {
+                const int p = k - lt;
+                const int right_part_len = rt - k + 1;
+                if (repeat_count[static_cast<size_t>(last - p)] < right_part_len) {
+                    repeat_count[static_cast<size_t>(last - k)] =
+                        std::min(repeat_count[static_cast<size_t>(last - p)], rep_limit);
+                } else {
+                    int i = rt + 1;
+                    while (i < last_n_repeat && rat(i) == rat(i - k)) {
+                        ++i;
+                    }
+                    repeat_count[static_cast<size_t>(last - k)] = std::min(i - k, rep_limit);
+                    lt = k;
+                    rt = i - 1;
+                }
+            }
+        }
+    }
+
+    // Step 3: token following each repeat (the would-be continuation) gets
+    // the maximum repeat length ending in it.
+    s->dry_max_token_repeat.clear();
+    std::unordered_map<fusion_token, int> & max_token_repeat = s->dry_max_token_repeat;
+    for (int i = 0; i < last_n_repeat - 1; ++i) {
+        const int repeat_len = repeat_count[static_cast<size_t>(i)];
+        if (repeat_len >= s->dry_allowed) {
+            const fusion_token token = rat(last_n_repeat - 2 - i);
+            auto it = max_token_repeat.find(token);
+            if (it == max_token_repeat.end() || it->second < repeat_len) {
+                max_token_repeat[token] = repeat_len;
+            }
+        }
+    }
+
+    // Step 4: penalties, exponent clamped against float overflow.
+    const float float_max_log = 88.7228391f;
+    int max_exponent = 0;
+    if (s->dry_base > 1.000001f) {
+        max_exponent = static_cast<int>(float_max_log / std::log(s->dry_base));
+    }
+    for (size_t i = 0; i < cur->size; ++i) {
+        const auto it = max_token_repeat.find(cur->data[i].id);
+        if (it == max_token_repeat.end()) {
+            continue;
+        }
+        bool is_single_token_breaker = false;
+        auto range = s->dry_processed_breakers.equal_range(cur->data[i].id);
+        for (auto jt = range.first; jt != range.second; ++jt) {
+            if (jt->second.empty()) {
+                is_single_token_breaker = true;
+                break;
+            }
+        }
+        if (!is_single_token_breaker) {
+            int repeat_exp = it->second - s->dry_allowed;
+            if (max_exponent > 0 && repeat_exp > max_exponent) {
+                repeat_exp = max_exponent;
+            }
+            const float penalty = s->dry_mult * std::pow(s->dry_base, static_cast<float>(repeat_exp));
+            cur->data[i].logit -= penalty;
+        }
+    }
+    cur->sorted = false;
 }
 
 void apply_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
@@ -405,19 +698,41 @@ void apply_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
             break;
         }
         case fusion_core_sampler::Kind::TempExt: {
-            // Standard temp-ext form: divide by temp, then subtract
-            // delta*exp(x) from positive scaled logits x. Numerics marked
-            // unverified against the reference implementation.
-            if (s->f0 <= 0.0f) {
-                break;
-            }
-            for (size_t i = 0; i < cur->size; ++i) {
-                float & l = cur->data[i].logit;
-                if (l == ninf) continue;
-                l /= s->f0;
-                if (l > 0.0f) {
-                    l -= s->f1 * std::exp(l);
+            // Dynamic temperature from normalized entropy (pinned form):
+            // dyn = min_temp + (max_temp-min_temp)*pow(H/log(size), exp),
+            // min/max = temp -/+ delta (min clamped at 0); logits scale by
+            // dyn and probs are recomputed. delta <= 0 is plain temp.
+            if (s->f1 > 0.0f) {
+                if (cur->size <= 1) {
+                    break;
                 }
+                const float min_temp = std::max(0.0f, s->f0 - s->f1);
+                const float max_temp = s->f0 + s->f1;
+                const float max_entropy = -std::log(1.0f / static_cast<float>(cur->size));
+                softmax_probs(cur, true);
+                float entropy = 0.0f;
+                for (size_t i = 0; i < cur->size; ++i) {
+                    const float prob = cur->data[i].p;
+                    if (prob > 0.0f) {
+                        entropy -= prob * std::log(prob);
+                    }
+                }
+                const float normalized_entropy = entropy / max_entropy;
+                const float dyn_temp = min_temp + (max_temp - min_temp) *
+                                                    std::pow(normalized_entropy, s->temp_ext_exponent);
+                scale_temp(cur, dyn_temp);
+                const double max_l_double = static_cast<double>(cur->data[0].logit);
+                double cum_sum_double = 0.0;
+                for (size_t i = 0; i < cur->size; ++i) {
+                    const double p = std::exp(static_cast<double>(cur->data[i].logit) - max_l_double);
+                    cur->data[i].p = static_cast<float>(p);
+                    cum_sum_double += p;
+                }
+                for (size_t i = 0; i < cur->size; ++i) {
+                    cur->data[i].p = static_cast<float>(cur->data[i].p / cum_sum_double);
+                }
+            } else {
+                scale_temp(cur, s->f0);
             }
             break;
         }
@@ -512,89 +827,128 @@ void apply_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
             break;
         }
         case fusion_core_sampler::Kind::Xtc: {
-            ensure_probs(cur);
-            std::uniform_real_distribution<double> dist(0.0, 1.0);
-            if (dist(s->rng) > s->f0) {
+            // With probability f0, drop the leading run of tokens whose
+            // sorted probability is >= threshold (pinned form); the draw
+            // happens only after the cheap guards pass.
+            if (s->f0 <= 0.0f || s->f1 > 0.5f || cur->size < 2) {
                 break;
             }
-            sort_desc_by_prob(cur);
-            for (size_t i = (s->sz0 ? s->sz0 : 1); i < cur->size; ++i) {
-                if (cur->data[i].p > s->f1) {
-                    cur->data[i].logit = ninf;
-                    cur->data[i].p = 0.0f;
+            std::uniform_real_distribution<float> dist(0.0f, 1.0f);
+            const float chance = dist(s->rng_ref);
+            if (chance > s->f0) {
+                break;
+            }
+            softmax_probs(cur, true);
+            size_t pos_last = 0;
+            for (size_t i = 0; i < cur->size; ++i) {
+                if (cur->data[i].p >= s->f1) {
+                    pos_last = i;
+                } else {
+                    break;
+                }
+            }
+            if (cur->size - pos_last >= s->sz0 && pos_last > 0) {
+                // Remove the dropped run (reference advances the data
+                // pointer; shifting keeps this array's storage contract).
+                std::move(cur->data + pos_last, cur->data + cur->size, cur->data);
+                cur->size -= pos_last;
+                if (cur->selected >= 0) {
+                    cur->selected = (static_cast<size_t>(cur->selected) >= pos_last)
+                                        ? cur->selected - static_cast<int64_t>(pos_last)
+                                        : -1;
                 }
             }
             break;
         }
         case fusion_core_sampler::Kind::TopNSigma: {
-            ensure_probs(cur);
-            double mean = 0.0;
-            for (size_t i = 0; i < cur->size; ++i) {
-                mean += cur->data[i].p;
+            // Sigma filter over valid logits (pinned form): mean/std over
+            // non -inf logits; mask logits below max - n*std. Probs are
+            // left stale, exactly as the reference leaves them.
+            if (s->f0 <= 0.0f || cur->size <= 1) {
+                break;
             }
-            mean /= static_cast<double>(cur->size);
-            double var = 0.0;
+            float max_l = cur->data[0].logit;
+            float logits_sum = 0.0f;
+            size_t valid_count = 0;
             for (size_t i = 0; i < cur->size; ++i) {
-                var += (cur->data[i].p - mean) * (cur->data[i].p - mean);
+                if (cur->data[i].logit != ninf) {
+                    max_l = std::max(max_l, cur->data[i].logit);
+                    logits_sum += cur->data[i].logit;
+                    ++valid_count;
+                }
             }
-            var /= static_cast<double>(cur->size);
-            const double thr = mean - s->f0 * std::sqrt(var);
+            const float mean = valid_count > 0 ? logits_sum / static_cast<float>(valid_count) : 0.0f;
+            float acc = 0.0f;
             for (size_t i = 0; i < cur->size; ++i) {
-                if (cur->data[i].p < thr) {
+                if (cur->data[i].logit != ninf) {
+                    const float d = cur->data[i].logit - mean;
+                    acc += d * d;
+                }
+            }
+            const float std_dev = valid_count > 0 ? std::sqrt(acc / static_cast<float>(valid_count)) : 0.0f;
+            const float thr = max_l - s->f0 * std_dev;
+            for (size_t i = 0; i < cur->size; ++i) {
+                if (cur->data[i].logit < thr) {
                     cur->data[i].logit = ninf;
-                    cur->data[i].p = 0.0f;
                 }
             }
             break;
         }
         case fusion_core_sampler::Kind::Mirostat: {
-            ensure_probs(cur);
-            sort_desc_by_prob(cur);
-            const size_t m = s->miro_m > 0 ? static_cast<size_t>(s->miro_m) : cur->size;
-            double kept_sum = 0.0;
-            for (size_t i = 0; i < cur->size && i < m; ++i) {
-                kept_sum += cur->data[i].p;
+            // Estimate the Zipf exponent from the top-m sorted probs, cut
+            // to the derived k, sample, then adapt mu (pinned form). The
+            // reference bound is size_t(m-1), so m<=0 estimates over the
+            // whole array and m==1 estimates over nothing; the reference
+            // divides by sum(t^2) unguarded, so a zero estimate (m==1 or
+            // a single candidate) keeps the full array here instead.
+            softmax_probs(cur, true);
+            const size_t estimate_n = (s->miro_m == 1 || cur->size < 2)
+                                          ? 0
+                                          : std::min(s->miro_m <= 0 ? cur->size - 1
+                                                                     : static_cast<size_t>(s->miro_m - 1),
+                                                     cur->size - 1);
+            float sum_ti_bi = 0.0f;
+            float sum_ti_sq = 0.0f;
+            for (size_t i = 0; i < estimate_n; ++i) {
+                const float t_i = std::log(static_cast<float>(i + 2) / static_cast<float>(i + 1));
+                const float b_i = std::log(cur->data[i].p / cur->data[i + 1].p);
+                sum_ti_bi += t_i * b_i;
+                sum_ti_sq += t_i * t_i;
             }
-            if (kept_sum > 0.0) {
-                for (size_t i = 0; i < cur->size; ++i) {
-                    cur->data[i].p = (i < m) ? cur->data[i].p / static_cast<float>(kept_sum) : 0.0f;
+            if (sum_ti_sq > 0.0f && s->n_vocab > 0) {
+                const float s_hat = sum_ti_bi / sum_ti_sq;
+                const float epsilon_hat = s_hat - 1.0f;
+                const float k = std::pow((epsilon_hat * std::pow(2.0f, s->miro_mu)) /
+                                             (1.0f - std::pow(static_cast<float>(s->n_vocab), -epsilon_hat)),
+                                         1.0f / s_hat);
+                size_t keep = cur->size;
+                if (std::isfinite(k) && k >= 1.0f) {
+                    keep = std::min(static_cast<size_t>(k), cur->size);
+                    keep = std::max(keep, size_t{1});
+                } else if (std::isfinite(k)) {
+                    keep = 1;
                 }
+                cur->size = keep;
             }
-            std::uniform_real_distribution<double> dist(0.0, 1.0);
-            double r = dist(s->rng), acc = 0.0;
-            cur->selected = 0;
-            for (size_t i = 0; i < cur->size; ++i) {
-                acc += cur->data[i].p;
-                if (r < acc) {
-                    cur->selected = static_cast<int64_t>(i);
-                    break;
-                }
-            }
-            const double p_pick = cur->data[cur->selected].p;
-            if (p_pick > 0.0) {
-                s->miro_mu -= s->miro_eta * (-std::log2(p_pick) - s->miro_tau);
-            }
+            softmax_probs(cur, true);
+            const int idx = sample_discrete_ref(s, cur);
+            cur->selected = idx;
+            mirostat_update_mu(s, cur->data[idx].p);
             break;
         }
         case fusion_core_sampler::Kind::MirostatV2: {
-            ensure_probs(cur);
-            sort_desc_by_prob(cur);
-            std::uniform_real_distribution<double> dist(0.0, 1.0);
-            double r = dist(s->rng), acc = 0.0;
-            cur->selected = 0;
-            for (size_t i = 0; i < cur->size; ++i) {
-                acc += cur->data[i].p;
-                if (r < acc) {
-                    cur->selected = static_cast<int64_t>(i);
-                    break;
-                }
+            // Keep the sorted prefix with surprise <= mu (always at least
+            // the top token), renormalize, sample, adapt mu (pinned form).
+            softmax_probs(cur, true);
+            size_t keep = 0;
+            while (keep < cur->size && -std::log2(cur->data[keep].p) <= s->miro_mu) {
+                ++keep;
             }
-            const double p_pick = cur->data[cur->selected].p;
-            if (p_pick > 0.0) {
-                s->miro_mu -= s->miro_eta * (-std::log2(p_pick) - s->miro_tau);
-            } else {
-                s->miro_mu = 2.0 * s->miro_tau;
-            }
+            cur->size = keep == 0 ? 1 : keep;
+            softmax_probs(cur, true);
+            const int idx = sample_discrete_ref(s, cur);
+            cur->selected = idx;
+            mirostat_update_mu(s, cur->data[idx].p);
             break;
         }
         case fusion_core_sampler::Kind::Penalties: {
@@ -621,60 +975,41 @@ void apply_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
             break;
         }
         case fusion_core_sampler::Kind::Dry: {
-            // Simplified DRY: longest suffix of history (windowed search)
-            // whose following token equals the candidate penalizes it.
-            // Breaker sequences reset the match. Numerics unverified.
-            const size_t window = 256;
-            const size_t hb = s->history.size() > window ? s->history.size() - window : 0;
-            for (size_t ci = 0; ci < cur->size; ++ci) {
-                const fusion_token cand = cur->data[ci].id;
-                int best = 0;
-                for (size_t len = 1; len + hb + 1 <= s->history.size(); ++len) {
-                    bool found = false;
-                    for (size_t start = hb; start + len < s->history.size(); ++start) {
-                        bool eq = true;
-                        for (size_t k = 0; k < len; ++k) {
-                            if (s->history[start + k] != s->history[s->history.size() - len + k]) {
-                                eq = false;
-                                break;
-                            }
-                        }
-                        if (eq && s->history[start + len] == cand) {
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (found) {
-                        best = static_cast<int>(len);
-                    } else {
-                        break;
-                    }
-                }
-                if (best > s->dry_allowed) {
-                    const float pen = s->dry_mult * std::pow(s->dry_base, static_cast<float>(best - s->dry_allowed));
-                    cur->data[ci].logit -= pen;
-                }
-            }
-            (void)s->dry_breakers; // breaker reset semantics: documented simplification gap
-            (void)s->dry_last;
+            apply_dry_leaf(s, cur);
             break;
         }
         case fusion_core_sampler::Kind::AdaptiveP: {
-            ensure_probs(cur);
-            double entropy = 0.0;
+            // Reshape logits towards the EMA-adapted target probability
+            // (pinned form): logit' = 5 - 10*d^2/(1+d) with
+            // d = |(p - adapted) / 0.3|, then sample. A negative target
+            // samples the untouched distribution instead.
+            softmax_probs(cur, false);
+            if (s->f0 < 0.0f) {
+                cur->selected = sample_discrete_ref(s, cur);
+                break;
+            }
+            s->adaptive_original_probs.resize(cur->size);
             for (size_t i = 0; i < cur->size; ++i) {
-                if (cur->data[i].p > 0.0f) {
-                    entropy -= std::log(cur->data[i].p) * cur->data[i].p;
-                }
+                s->adaptive_original_probs[i] = cur->data[i].p;
             }
-            s->adaptive_temp = static_cast<float>(s->adaptive_temp * std::exp(s->f1 * (entropy - s->f0)));
-            if (s->adaptive_temp > 0.0f && s->adaptive_temp != 1.0f) {
-                for (size_t i = 0; i < cur->size; ++i) {
-                    if (cur->data[i].logit != ninf) {
-                        cur->data[i].logit /= s->adaptive_temp;
-                    }
+            const float target = std::clamp(s->f0, 0.0f, 1.0f);
+            const float adapted_target = std::clamp(s->adaptive_total_weight == 0.0f
+                                                        ? target
+                                                        : 2.0f * target - s->adaptive_weighted_sum / s->adaptive_total_weight,
+                                                    0.0f, 1.0f);
+            constexpr float inv_width = 1.0f / 0.3f;
+            for (size_t i = 0; i < cur->size; ++i) {
+                if (cur->data[i].logit == ninf) {
+                    continue;
                 }
+                const float dist = std::abs((cur->data[i].p - adapted_target) * inv_width);
+                cur->data[i].logit = 5.0f - 10.0f * dist * dist / (1.0f + dist);
             }
+            softmax_probs(cur, false);
+            const int idx = sample_discrete_ref(s, cur);
+            cur->selected = idx;
+            s->adaptive_pending_id = cur->data[idx].id;
+            s->adaptive_pending_idx = idx;
             break;
         }
         case fusion_core_sampler::Kind::Grammar:
@@ -707,16 +1042,23 @@ std::unique_ptr<fusion_core_sampler> clone_sampler(const fusion_core_sampler * s
     auto out = std::make_unique<fusion_core_sampler>();
     out->kind = s->kind;
     out->f0 = s->f0; out->f1 = s->f1; out->i0 = s->i0; out->sz0 = s->sz0;
-    out->seed = s->seed; out->rng = s->rng;
+    out->seed = s->seed; out->rng = s->rng; out->rng_ref = s->rng_ref;
+    out->temp_ext_exponent = s->temp_ext_exponent;
     out->vocab = s->vocab;
     out->history = s->history; out->counts = s->counts;
     out->n_vocab = s->n_vocab; out->rep_pen = s->rep_pen;
     out->freq_pen = s->freq_pen; out->pres_pen = s->pres_pen; out->pen_last_n = s->pen_last_n;
     out->dry_mult = s->dry_mult; out->dry_base = s->dry_base;
     out->dry_allowed = s->dry_allowed; out->dry_last = s->dry_last;
-    out->dry_breakers = s->dry_breakers;
+    out->dry_processed_breakers = s->dry_processed_breakers;
+    out->dry_repeat_count = s->dry_repeat_count;
+    out->dry_max_token_repeat = s->dry_max_token_repeat;
     out->miro_mu = s->miro_mu; out->miro_tau = s->miro_tau; out->miro_eta = s->miro_eta; out->miro_m = s->miro_m;
-    out->adaptive_temp = s->adaptive_temp;
+    out->adaptive_weighted_sum = s->adaptive_weighted_sum;
+    out->adaptive_total_weight = s->adaptive_total_weight;
+    out->adaptive_original_probs = s->adaptive_original_probs;
+    out->adaptive_pending_id = s->adaptive_pending_id;
+    out->adaptive_pending_idx = s->adaptive_pending_idx;
     out->biases = s->biases;
     out->children.clear();
     out->children.reserve(s->children.size());
@@ -791,10 +1133,10 @@ static fusion_core_sampler * seam_init_temp(float temp) {
     return s;
 }
 static fusion_core_sampler * seam_init_temp_ext(float temp, float delta, float exponent) {
-    (void)exponent; // exponent folds into exp() penalty form used here
     auto * s = make_sampler(fusion_core_sampler::Kind::TempExt);
     s->f0 = temp;
     s->f1 = delta;
+    s->temp_ext_exponent = exponent;
     return s;
 }
 static fusion_core_sampler * seam_init_top_k(int32_t k) {
@@ -827,6 +1169,7 @@ static fusion_core_sampler * seam_init_xtc(float probability, float threshold, s
     s->sz0 = min_keep;
     s->seed = seed;
     s->rng.seed(seed);
+    s->rng_ref.seed(rng_seed_from(seed));
     return s;
 }
 static fusion_core_sampler * seam_init_top_n_sigma(float n_sigma) {
@@ -835,23 +1178,25 @@ static fusion_core_sampler * seam_init_top_n_sigma(float n_sigma) {
     return s;
 }
 static fusion_core_sampler * seam_init_mirostat(int32_t n_vocab, uint32_t seed, float tau, float eta, int32_t m) {
-    (void)n_vocab;
     auto * s = make_sampler(fusion_core_sampler::Kind::Mirostat);
+    s->n_vocab = n_vocab;
     s->seed = seed;
     s->rng.seed(seed);
+    s->rng_ref.seed(rng_seed_from(seed));
     s->miro_tau = tau;
     s->miro_eta = eta;
     s->miro_m = m;
-    s->miro_mu = 2.0 * tau;
+    s->miro_mu = 2.0f * tau;
     return s;
 }
 static fusion_core_sampler * seam_init_mirostat_v2(uint32_t seed, float tau, float eta) {
     auto * s = make_sampler(fusion_core_sampler::Kind::MirostatV2);
     s->seed = seed;
     s->rng.seed(seed);
+    s->rng_ref.seed(rng_seed_from(seed));
     s->miro_tau = tau;
     s->miro_eta = eta;
-    s->miro_mu = 2.0 * tau;
+    s->miro_mu = 2.0f * tau;
     return s;
 }
 static fusion_core_sampler * seam_init_penalties(int32_t n_vocab, int32_t penalty_last_n,
@@ -872,15 +1217,35 @@ static fusion_core_sampler * seam_init_dry(const fusion_vocab * vocab, float dry
     s->dry_mult = dry_multiplier;
     s->dry_base = dry_base;
     s->dry_allowed = dry_allowed_length;
-    s->dry_last = dry_penalty_last_n;
-    if (s->vocab) {
+    s->dry_last = std::max(dry_penalty_last_n, 0);
+    const bool dry_enabled = (dry_multiplier != 0.0f && dry_base >= 1.0f && s->dry_last != 0);
+    if (dry_enabled && seq_breakers && num_breakers > 0 && s->vocab) {
+        constexpr int max_char_len = 40;
+        constexpr int max_seq_len = 20;
+        constexpr size_t max_breakers = 64;
+        // Detokenize the vocabulary once for every breaker scan.
+        std::vector<std::string> vocab_words;
+        vocab_words.reserve(s->vocab->n_tokens());
+        for (uint32_t token_id = 0; token_id < s->vocab->n_tokens(); ++token_id) {
+            vocab_words.push_back(s->vocab->detokenize({static_cast<fusion_token>(token_id)}, true));
+        }
+        std::unordered_set<std::string> seen_breakers;
         for (size_t i = 0; i < num_breakers; ++i) {
-            if (seq_breakers && seq_breakers[i]) {
-                auto toks = s->vocab->tokenize(std::string(seq_breakers[i]), false);
-                if (!toks.empty()) {
-                    s->dry_breakers.push_back(toks);
-                }
+            if (!seq_breakers[i] || std::strlen(seq_breakers[i]) == 0) {
+                continue;
             }
+            std::string sequence_break(seq_breakers[i]);
+            if (static_cast<int>(sequence_break.size()) > max_char_len) {
+                sequence_break.resize(static_cast<size_t>(max_char_len));
+            }
+            if (!seen_breakers.insert(sequence_break).second) {
+                continue;
+            }
+            if (seen_breakers.size() > max_breakers) {
+                break;
+            }
+            dry_add_breaker_sequences(*s->vocab, vocab_words, sequence_break,
+                                      s->dry_processed_breakers, max_seq_len);
         }
     }
     return s;
@@ -888,9 +1253,15 @@ static fusion_core_sampler * seam_init_dry(const fusion_vocab * vocab, float dry
 static fusion_core_sampler * seam_init_adaptive_p(float target, float decay, uint32_t seed) {
     auto * s = make_sampler(fusion_core_sampler::Kind::AdaptiveP);
     s->f0 = target;
-    s->f1 = decay;
+    s->f1 = std::clamp(decay, 0.0f, 0.99f);
     s->seed = seed;
     s->rng.seed(seed);
+    s->rng_ref.seed(rng_seed_from(seed));
+    // EMA starts at the target: weighted/total == target before any accept.
+    s->adaptive_weighted_sum = target / (1.0f - s->f1);
+    s->adaptive_total_weight = 1.0f / (1.0f - s->f1);
+    s->adaptive_pending_id = FUSION_TOKEN_NULL;
+    s->adaptive_pending_idx = -1;
     return s;
 }
 static fusion_core_sampler * make_grammar_sampler(const fusion_vocab * vocab, const char * grammar_str,
@@ -957,9 +1328,33 @@ static void seam_sampler_accept(fusion_core_sampler * s, fusion_token token) {
         quant::grammar_accept_token(*s->grammar, token, piece);
         return;
     }
-    if (s->kind == fusion_core_sampler::Kind::Penalties || s->kind == fusion_core_sampler::Kind::Dry) {
+    if (s->kind == fusion_core_sampler::Kind::AdaptiveP) {
+        // Feed the EMA the pre-transform probability of the accepted token.
+        if (s->adaptive_pending_id == token && s->adaptive_pending_id != FUSION_TOKEN_NULL &&
+            s->adaptive_pending_idx >= 0 &&
+            static_cast<size_t>(s->adaptive_pending_idx) < s->adaptive_original_probs.size()) {
+            s->adaptive_weighted_sum =
+                s->adaptive_original_probs[static_cast<size_t>(s->adaptive_pending_idx)] +
+                s->f1 * s->adaptive_weighted_sum;
+            s->adaptive_total_weight = 1.0f + s->f1 * s->adaptive_total_weight;
+        }
+        s->adaptive_pending_id = FUSION_TOKEN_NULL;
+        s->adaptive_pending_idx = -1;
+        return;
+    }
+    if (s->kind == fusion_core_sampler::Kind::Penalties) {
         s->history.push_back(token);
         s->counts[token]++;
+    }
+    if (s->kind == fusion_core_sampler::Kind::Dry &&
+        !(s->dry_mult == 0.0f || s->dry_base < 1.0f || s->dry_last == 0)) {
+        s->history.push_back(token);
+        s->counts[token]++;
+        // Keep only the penalty window (the reference ring buffer bound).
+        if (static_cast<int>(s->history.size()) > s->dry_last) {
+            s->history.erase(s->history.begin(),
+                             s->history.begin() + static_cast<ptrdiff_t>(s->history.size() - static_cast<size_t>(s->dry_last)));
+        }
     }
 }
 static void seam_sampler_reset(fusion_core_sampler * s) {
@@ -974,8 +1369,21 @@ static void seam_sampler_reset(fusion_core_sampler * s) {
     }
     s->history.clear();
     s->counts.clear();
-    s->miro_mu = 2.0 * s->miro_tau;
-    s->adaptive_temp = 1.0f;
+    s->miro_mu = 2.0f * s->miro_tau;
+    if (s->kind == fusion_core_sampler::Kind::AdaptiveP) {
+        s->adaptive_weighted_sum = s->f0 / (1.0f - s->f1);
+        s->adaptive_total_weight = 1.0f / (1.0f - s->f1);
+        s->adaptive_pending_id = FUSION_TOKEN_NULL;
+        s->adaptive_pending_idx = -1;
+    }
+    if (s->kind == fusion_core_sampler::Kind::Dry) {
+        s->dry_repeat_count.clear();
+        s->dry_max_token_repeat.clear();
+    }
+    if (s->kind == fusion_core_sampler::Kind::Xtc || s->kind == fusion_core_sampler::Kind::Mirostat ||
+        s->kind == fusion_core_sampler::Kind::MirostatV2 || s->kind == fusion_core_sampler::Kind::AdaptiveP) {
+        s->rng_ref.seed(rng_seed_from(s->seed));
+    }
     if (s->grammar_initial) {
         s->grammar = quant::grammar_clone(*s->grammar_initial);
     }
