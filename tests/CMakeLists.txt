@@ -43,6 +43,9 @@ set_tests_properties(test_mx_quarantine PROPERTIES LABELS "core")
 # T-KS4 MX-HA (D-43) hybrid edge-seeking adaptive allocator.
 add_quant_test_full(test_mx_ha test_mx_ha.cpp quant_format ${_default_timeout})
 set_tests_properties(test_mx_ha PROPERTIES LABELS "core")
+# T-KS5 staircheck D-41 Staircase verifier (honest no-data; no fabricated PPL).
+add_quant_test_full(test_staircheck test_staircheck.cpp quant_format ${_default_timeout})
+set_tests_properties(test_staircheck PROPERTIES LABELS "core;codec")
 
 add_quant_test_full(test_wire_budgets test_wire_budgets.cpp quant_format        ${_default_timeout})
 set_tests_properties(test_wire_budgets PROPERTIES LABELS "codec")
