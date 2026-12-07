@@ -114,7 +114,9 @@ struct FusionArchNode {
     FusionOp op = FusionOp::kNone;
     std::vector<int32_t> inputs;
     FusionTensor output;
-    std::array<int64_t, 4> iparams{0, 0, 0, 0};
+    // Integer op parameters. Eight slots so pad_ext can record all eight
+    // (left/right x 4 dims) pads instead of silently dropping dims 2-3.
+    std::array<int64_t, 8> iparams{};
     std::array<float, 2> fparams{0.0f, 0.0f};
     std::string label;
 };
@@ -288,7 +290,7 @@ public:
 
     // append a node; public so builder-local helpers can record raw ops
     int32_t push_node(FusionOp op, std::vector<int32_t> inputs, FusionTensor output,
-                      std::array<int64_t, 4> iparams = {}, std::array<float, 2> fparams = {}) const;
+                      std::array<int64_t, 8> iparams = {}, std::array<float, 2> fparams = {}) const;
 
 protected:
 
