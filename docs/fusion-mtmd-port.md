@@ -56,7 +56,7 @@ mangled by token renaming (e.g. `quant_tensor-org/...`); log-string URLs
 were replaced with the word `upstream`. Comment-only HF URLs in a few
 projector files keep mangled path segments (no functional effect).
 
-## GAP-L4-TEXT-01 (text-model dependency)
+## GAP-L4-TEXT-01 (text-model dependency) -- filled for the landed scope
 
 The multimodal code needs text-model services (tokenize, vocab queries,
 batch processing, model/context lifetime) owned by the L1/L2 slices.
@@ -65,26 +65,38 @@ Per slice orders, no upstream `src/` files were copied. Instead:
 - `include/quant/fusion_mtmd_text.h` declares the exact contract the
   ported code uses (`fusion_mtmd_text_*` functions, opaque
   model/vocab/context/memory handles, batch container struct).
-- `src/fusion_mtmd/fusion_mtmd_text_glue.cpp` is a stub implementation:
-  handles are null, tokenize returns `INT32_MIN` (clean error path),
-  process returns -1, batch container is real (stores tokens/embeds/pos).
+- `src/fusion_mtmd/fusion_mtmd_text_glue.cpp` originally shipped as a
+  clean-fail stub (null handles, `INT32_MIN` tokenize, -1 process, real
+  batch container). Wave 2 (`slice/text-glue`, base `5c707c0`) replaced
+  the stub bodies behind the same declarations with the real backend:
+  GGUF load via the tensor-core reader into the arch factory (20
+  implemented architectures) + `quant::Vocab`; decode via recorded arch
+  graphs on `quant::FusionExecutor` (full-history replay per sequence --
+  the landed graph IR has no KV cache), embedding rows fed through the
+  new `cparams.inp_embd` graph mode so mixed token+embd batches run in
+  one graph; logits fed to the `fusion_context` seam; sequence memory +
+  state serialization over the replay histories. Proof:
+  `tests/test_fusion_mtmd_text_glue.cpp` (115 checks, synthetic tiny
+  qwen3 GGUF built in-test). Full evidence + limits:
+  `docs/mtmd-runtime-verification.md`.
 - The one place real values are needed for wire correctness --
   `fusion_mtmd_text_arch_kv_name` for the three synthetic architectures
   (`qwen3`, `tiny-voca`, `granite`) -- is implemented with the exact
-  GGUF key strings.
-- Consequence: media decode/preprocess paths work today; any path that
-  needs a real text model (tokenize with vocab, decode, chat CLI
-  generation, synthetic-stack model loads `*_owned_text_load`) fails
-  cleanly until L2 replaces the stub body behind the same declarations.
+  GGUF key strings (unchanged by wave 2).
+- Remaining honest limits (clean failures, named): quantized tensor
+  files do not load (F32/I32 payloads only; dequantize-on-load is the
+  follow-up); M-RoPE sections beyond `pos[0]` are not consumed by the
+  landed builders; partial synthetic `init_from_user` contexts whose
+  required tensors cannot be completed from the manifest fail cleanly.
+  Real mmproj verification still needs operator files.
 - One deliberate hardening vs upstream: `fusion_mtmd_get_audio_sample_rate`
   tolerates a null context (upstream dereferences it); documented at the site.
 - Runtime-verification follow-up (`slice/mtmd-runtime`): see
   `docs/mtmd-runtime-verification.md`. The gap was re-assessed against the
-  landed L1/L2 APIs at `3d4b53d` and is **not** fillable from them (mock
-  manifest loaders, subset executor, no GGUF vocab loader); the stub
-  stays, now pinned by harness checks. Synthetic graph execution and
-  wire-shape checks landed there; real mmproj verification still needs
-  operator files + the real glue backend.
+  landed L1/L2 APIs at `3d4b53d` and was not fillable from them at that
+  base (mock manifest loaders, subset executor, no GGUF vocab loader);
+  executor attention/rope and GGUF vocab sessions have since landed,
+  which is what wave 2 fills the gap from.
 
 ## Media paths
 
@@ -135,6 +147,12 @@ Per slice orders, no upstream `src/` files were copied. Instead:
    capacity up front from the context batch size, avoiding per-entry
    reallocation while chunk batches are built. (Media hot paths are
    upstream's already-optimized preprocessing; no algorithmic change.)
+   Wave-2 text-glue passes: (a) executor weight-input map built once at
+   load and seeded once per context (per-call only `inp_embd`/`inp_pos`
+   entries repoint); (b) recorded graphs cached per (n_tokens, causal) in
+   the context; (c) scratch input/output buffers reused across process()
+   calls (grow-to-largest, no per-step allocation). Replay-from-history
+   is the deliberate correctness trade for the KV-cache-free graph IR.
 
 ## Build + smoke evidence (this host)
 
@@ -145,8 +163,10 @@ memory hog): `fusion_mtmd` lib + `fusion_mtmd_cli` +
 `fusion_mtmd_media_smoke` all build. Run with `build-l4/bin` on PATH
 (tensor-core DLLs): smoke prints `FUSION_MTMD_SMOKE_OK` (BMP/WAV/meta/
 magic-gate/video-gate checks all ok; env-gated mp4 check: VIDEO
-854x358/240f/10.02s). CLI: `--version` ok (video built-in), `-m` mode
-exits 2 with the GAP-L4-TEXT-01 message.
+854x358/240f/10.02s). CLI: `--version` ok (video built-in). Wave 2
+re-check: `-m <tiny.gguf>` now loads through the real glue and fails
+honestly at projector load (exit 1); missing text model exits 2 at load.
+The CLI generation loop itself remains unimplemented in the front-end.
 
 Note: parent project is C++-only, so the mtmd block calls
 `enable_language(C)` (tensor-core + sha256.c need it); without it
@@ -236,8 +256,9 @@ slice, so every projector graph is runtime-unverified here.
 
 ## Unknowns / follow-ups for integrator
 
-- L2 must replace `fusion_mtmd_text_glue.cpp` stub bodies (same header);
-  then re-run smoke + a real mmproj load test.
+- Text glue: real backend landed in wave 2 (same header). Remaining:
+  dequantize-on-load for quantized publisher files, then a real mmproj
+  load test with operator files.
 - `fusion_mtmd_text_batch_ext` layout is ours; if L1 defines the real
   batch type, reconcile field-for-field (callers only use the free
   functions + opaque pointer today).

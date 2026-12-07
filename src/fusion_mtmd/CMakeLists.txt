@@ -5,10 +5,11 @@
 # THIRD_PARTY_NOTICES.md and docs/fusion-mtmd-port.md) with Fusion naming:
 # public headers include/quant/fusion_mtmd*.h, sources in this directory,
 # projector graphs in models/. Depends on the vendored tensor core
-# (third_party/tensor-core, QUANT_TENSOR_CORE=ON) and on the text-model
-# glue in include/quant/fusion_mtmd_text.h (GAP-L4-TEXT-01: the real
-# implementation belongs to the L1/L2 slices; the stub in
-# fusion_mtmd_text_glue.cpp fails cleanly).
+# (third_party/tensor-core, QUANT_TENSOR_CORE=ON). The text-model glue
+# (fusion_mtmd_text_glue.cpp) is backed by the landed arch factory/executor
+# (quant_arch_models), vocab sessions (quant_tokenizer) and the
+# fusion_context seam (quant_inference) -- see docs/mtmd-runtime-verification.md
+# for the filled contract and its honest limits (GAP-L4-TEXT-01).
 #
 # Media: images via the vendored stb_image, audio via the vendored
 # miniaudio (magic-byte gate unchanged: WAV/MP3/FLAC only), still-image
@@ -83,7 +84,13 @@ target_link_libraries(fusion_mtmd PRIVATE
     fusion_mtmd_hash
     fusion_mtmd_stb_image
     fusion_mtmd_miniaudio
-    fusion_mtmd_subprocess)
+    fusion_mtmd_subprocess
+    # Text-glue backends (landed L1/L2): arch factory + executor, vocab
+    # sessions, fusion_context seam. Defined in the root CMakeLists before
+    # this directory is added, so no cycle arises.
+    quant_arch_models
+    quant_tokenizer
+    quant_inference)
 set_target_properties(fusion_mtmd PROPERTIES CXX_STANDARD 20)
 
 # OPTIMIZATION PASS 1 (build time): unity-batch the 73 projector graph
@@ -129,7 +136,7 @@ add_test(NAME fusion_mtmd_media_smoke COMMAND fusion_mtmd_media_smoke)
 # graphs through the internal subcontext path with deterministically
 # generated tiny tensors, checks output-shape invariance for every
 # projector type with a token-count formula, and pins the text-glue
-# stub contract. It never touches real mmproj files unless the operator
+# failure edges. It never touches real mmproj files unless the operator
 # sets the documented env vars, and it never claims real-weight passes.
 add_executable(fusion_mtmd_runtime_verify
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_fusion_mtmd_runtime_verify.cpp)
@@ -138,3 +145,17 @@ target_include_directories(fusion_mtmd_runtime_verify PRIVATE
 target_link_libraries(fusion_mtmd_runtime_verify PRIVATE fusion_mtmd)
 set_target_properties(fusion_mtmd_runtime_verify PROPERTIES CXX_STANDARD 20)
 add_test(NAME fusion_mtmd_runtime_verify COMMAND fusion_mtmd_runtime_verify)
+
+# Text-glue proof (GAP-L4-TEXT-01): builds a synthetic tiny text GGUF in-test
+# (header + vocab metadata + F32 payloads), loads it through the real glue,
+# and checks tokenize -> process -> logits/embeddings finiteness, bitwise
+# determinism, perturbation propagation, embedding batches, the
+# fusion_context seam feed, and clean-failure edges. See
+# tests/test_fusion_mtmd_text_glue.cpp.
+add_executable(fusion_mtmd_text_glue
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_fusion_mtmd_text_glue.cpp)
+target_include_directories(fusion_mtmd_text_glue PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)
+target_link_libraries(fusion_mtmd_text_glue PRIVATE fusion_mtmd)
+set_target_properties(fusion_mtmd_text_glue PROPERTIES CXX_STANDARD 20)
+add_test(NAME fusion_mtmd_text_glue COMMAND fusion_mtmd_text_glue)
