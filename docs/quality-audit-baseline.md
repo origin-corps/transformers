@@ -411,3 +411,85 @@ No substantive slice code was rewritten by the auditor.
 
 Session report (D-55): see `report/` in this branch for the
 per-session file mirroring this audit's final answer.
+
+---
+
+## 10. Round 2 addendum (delta `080aa72` + auditor fix commits)
+
+### 10.1 Delta `080aa72` (kv-cache-full + round-1 auditor fixes) — PASS
+
+- Seq-interval union in `model_shim_runtime.cpp` read directly:
+  inclusive coalesced interval sets (`seq_intervals_add` :258,
+  `seq_intervals_remove` :280 with splitting,
+  `seq_intervals_coalesce_sort` :298), `seq_rm` suffix-truncates
+  threaded executor KV exactly and drops state on head/interior
+  removal (:2052-2067), `seq_add` shifts only the [p0,p1) part
+  (:2072-2098), `seq_cp` clips interval subsets (:2100-2126),
+  pos_min/pos_max read front/back (:2128-2148). No scope damage;
+  edge bounds (INT_MIN/MAX) are guarded by the comparisons.
+- Runs (auditor `-j1`): `test_kv_cache_full` 236 checks PASS,
+  `test_kv_server_lifecycle` 41 checks PASS (3-request logits
+  bitwise-equal lifecycle), `test_arch_executor` ALL OK.
+- Incidental warnings in the delta build are pre-existing:
+  `inference_opt.h:99` unused `head_dim_` (root-commit field;
+  kv slice only added `layer_pos_`/`block_len_`),
+  `inference_speculative.cpp:155` (origin hardening commit).
+
+### 10.2 Mechanical warning fixes (all §8 items 1-4) — done
+
+| Site | Before | Fix | After |
+|---|---|---|---|
+| `src/tokenizer/text_unicode.cpp` bitwise-or | 22 warnings | `|`→`||` at 10 sites (pure const predicates, `text_unicode.h:51-58`; `||` already used at :1048) | 0; `test_text_unicode` + `test_unicode_portable` PASS |
+| `src/inference/grammar.cpp:1619,1740` mismatched-tags | 2 warnings | `struct Vocab`→`class Vocab` in definitions | 0 (grammar tests NOT run, ban honoured) |
+| `src/fusion_mtmd/fusion_mtmd_graph.h:19` + `ling3vl.cpp:48`, `qwen3vl.cpp:47`, `soprano.cpp:21` enum-enum | 8+ warnings (repeated per unity TU) | `static_cast<uint32_t>` on both enums (API is a uint32 bitmask, `quant_tensor.h:2146`); values unchanged (257/513) | 0; text-glue 358 checks PASS |
+| `src/model_server/model_shim_runtime.cpp` vocab switch | 1 `-Wswitch` warning; Wpm/Ugm/Rwkv/Plamo silently NONE | Exhaustive cases mirroring `Vocab::tokenize` session routing (`vocab.cpp:1658-1690`): Wpm→WPM, Ugm→UGM, Rwkv→RWKV, Plamo2→PLAMO2, Plamo3→new appended `FUSION_MODEL_VOCAB_TYPE_PLAMO3=8` (TEST=7 unchanged) | 0; GGUF smoke PASS on rebuilt server |
+
+Commits: `c169cd6`, `625fb78`, `91e4fae`, `136d2b4`.
+
+### 10.3 Naming cleanup — applied subset + census
+
+Disposition table (shipped code; GGUF wire strings exempt):
+
+| Item | Disposition |
+|---|---|
+| File `src/model/arch/llama.cpp` | **Renamed** → `src/model/arch/llama_arch.cpp` (`CMakeLists.txt:135` updated). Note: name still contains "llama" but is not the literal upstream filename, per integrator instruction. |
+| Symbol `FusionDenseLlamaModel` (+ `…Graph`) | **Renamed** → `FusionDenseArchModelOne` (+ `…Graph`): 12 refs, all inside `src/model/` + `include/quant/arch_models.h` (contained, <30 rule met). Zero old refs remain; arch tests PASS. |
+| Provenance comment `src/models/llama.cpp` in `llama_arch.cpp:3` | Retained — Apache-2.0 change-notice citation of origin, not an identifier. |
+| `QuantArch::Llama/Llama4/LlamaEmbed` enum + `"llama"` wire strings | Retained — catalog/wire compatibility identifiers (renaming cascades through catalog, factory, converter, tests; not mechanical). |
+| `LLAMA_ARG_*` keys | **Not renamed** — compat analysis §10.4. |
+| `llamacpp:` metrics prefix | **Not renamed** — compat analysis §10.4. (`llamacpp::` namespace in `bench_ollama_comparison.cpp` is tool-internal and mechanically renamable by the tools owner.) |
+| Remaining tokens (58 distinct excl. LLAMA_ARG_* keys) | Mostly wire strings/content (`tokenizer.ggml.*` keys, `"llama"` arch names in converter/catalog), pre-existing adapter symbols (`LlamaFamily` etc.), vendored comments. Routed to integrator for a future rename wave. |
+
+Census after fixes (case-insensitive, `src`+`include`+
+tensor-core src/include): **179 distinct llama/ggml tokens**
+(baseline 181; −2 = the two renamed Fusion symbols), of which
+~121 are `LLAMA_ARG_*` string keys and ~58 other tokens dominated
+by wire content (`llama` ×278 lines incl. quoted values/comments,
+`ggml` ×77 incl. wire keys). Shipped-code filenames remaining:
+`src/adapters/tools/bench_ollama_comparison.cpp`,
+`src/model/arch/llama_arch.cpp`.
+
+### 10.4 Compat analysis (not renamed — operator decision)
+
+**`LLAMA_ARG_*` (213 lines, ~118 keys, 5 files):**
+`src/common/fusion_arg.cpp` (56 lines), `src/model_server/model_shim_arg.cpp`
+(104), `model_models.cpp` (47), `fusion_preset.cpp` (4). These are
+string keys consumed via `set_env("LLAMA_ARG_MODEL")`
+(`fusion_arg.cpp:1051`) and the preset registry. The shim header
+states the contract itself: *"env keys keep their pinned upstream
+spellings, e.g. LLAMA_ARG_HOST, because preset files and the
+environment are formats"* (`model_shim_arg.h:5-7,27`). Renaming
+breaks: existing preset INI/JSON files, deployment environment
+variables and scripts, and any external tooling that sets/reads
+these keys. Safe migration requires a dual-read alias period
+(accept both spellings, emit new) plus a preset-file migration
+note — a product decision, not a mechanical rename.
+
+**`llamacpp:` Prometheus prefix** (`src/model_server/model_task.cpp:1661-1676`):
+metric series names on the `/metrics` exposition endpoint.
+Renaming orphans existing dashboards/alerts and breaks PromQL
+queries keyed on `llamacpp:*` series. Safe path: dual-emit both
+prefixes for a deprecation window, then drop the old — again an
+operator/observability decision.
+
+Round-2 session report: `report/ses_daf69151affezgwAt7xsEOXj91-20261207T135055Z.md`.
