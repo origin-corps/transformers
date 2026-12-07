@@ -1462,14 +1462,682 @@ void test_sharded_safetensors() {
     check(file.find_tensor("token_embd.weight") != nullptr, "sharded: token_embd present");
 }
 
+void test_apertus() {
+    const auto dir = make_fixture_dir(
+        "fixture_apertus",
+        "{\"architectures\":[\"ApertusForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.attention.query_layernorm.weight", {4}, seq(450, 4)},
+            {"model.layers.0.attention.key_layernorm.weight", {4}, seq(460, 4)},
+            {"model.layers.0.mlp.gate_proj.weight", {16, 8}, seq(500, 128)},
+            {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)},
+            {"model.layers.0.mlp.up_proj.weight", {16, 8}, seq(700, 128)},
+            {"model.layers.0.attention_layernorm.weight", {8}, seq(800, 8)},
+            {"model.layers.0.feedforward_layernorm.weight", {8}, seq(900, 8)},
+            {"model.layers.0.mlp.act_fn.alpha_n", {}, {0.5f}},
+            {"model.layers.0.mlp.act_fn.alpha_p", {}, {1.5f}},
+            {"model.layers.0.mlp.act_fn.beta", {}, {2.5f}},
+            {"model.layers.0.mlp.act_fn.eps", {}, {3.5f}},
+            {"model.norm.weight", {8}, seq(1000, 8)},
+            {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_apertus.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "apertus"), "apertus arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && read_f32(*q) == seq(0, 64), "apertus q NOT permuted (undo_permute=False)");
+    check(file.find_tensor("blk.0.attn_q_norm.weight") != nullptr, "apertus query_layernorm -> attn_q_norm");
+    check(file.find_tensor("blk.0.ffn_norm.weight") != nullptr, "apertus feedforward_layernorm -> ffn_norm");
+    check(file.find_tensor("blk.0.mlp.act_fn.alpha_n") == nullptr, "apertus xIELU scalars are metadata, not tensors");
+    const auto* alpha_n = file.find_metadata("xielu.alpha_n");
+    check(alpha_n != nullptr && alpha_n->array_value.size() == 1 && alpha_n->array_value[0].float_value == 0.5,
+          "apertus xielu.alpha_n array");
+    const auto* eps = file.find_metadata("xielu.eps");
+    check(eps != nullptr && eps->array_value.size() == 1 && eps->array_value[0].float_value == 3.5,
+          "apertus xielu.eps array");
+    check(meta_is_u32(file, "apertus.vocab_size", 5), "apertus vocab_size");
+    check(meta_is_u32(file, "apertus.rope.dimension_count", 4), "apertus rope dim");
+}
+
+void test_apertus1p5() {
+    char config[512];
+    std::snprintf(config, sizeof(config),
+                  "{\"architectures\":[\"Apertus1p5TextForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+                  "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                  "\"vocab_size\":5,\"output_vocab_size\":4,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5}");
+    const auto dir = make_fixture_dir("fixture_apertus1p5", config,
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.attention.query_layernorm.weight", {4}, seq(450, 4)},
+            {"model.layers.0.attention.key_layernorm.weight", {4}, seq(460, 4)},
+            {"model.layers.0.mlp.gate_proj.weight", {16, 8}, seq(500, 128)},
+            {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)},
+            {"model.layers.0.mlp.up_proj.weight", {16, 8}, seq(700, 128)},
+            {"model.layers.0.attention_layernorm.weight", {8}, seq(800, 8)},
+            {"model.layers.0.feedforward_layernorm.weight", {8}, seq(900, 8)},
+            {"model.norm.weight", {8}, seq(1000, 8)},
+            {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        });
+    write_text(dir / "tokenizer.json",
+               "{\"model\":{\"vocab\":{\"<unk>\":0,\"a\":1,\"b\":2,\"ab\":3,\"<eos>\":4},"
+               "\"merges\":[[\"a\",\"b\"]]},"
+               "\"added_tokens\":[{\"id\":5,\"content\":\"<|assistant_end|>\"},"
+               "{\"id\":6,\"content\":\"<|tools_suffix|>\"}]}");
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_apertus1p5.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "apertus"), "apertus1p5 wire arch apertus");
+    check(meta_is_u32(file, "tokenizer.ggml.eot_token_id", 5), "apertus1p5 eot from added_tokens");
+    check(meta_is_u32(file, "tokenizer.ggml.eom_token_id", 6), "apertus1p5 eom from added_tokens");
+    check(meta_is_u32(file, "apertus.vocab_size_out", 4), "apertus1p5 vocab_size_out");
+}
+
+void test_afmoe() {
+    const auto dir = make_fixture_dir(
+        "fixture_afmoe",
+        "{\"architectures\":[\"AfmoeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rms_norm_eps\":1e-5,"
+        "\"num_local_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":8,"
+        "\"num_shared_experts\":1,\"num_dense_layers\":1,\"route_norm\":true,\"route_scale\":2.5,"
+        "\"sliding_window\":512}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.self_attn.q_norm.weight", {4}, seq(450, 4)},
+            {"model.layers.0.self_attn.k_norm.weight", {4}, seq(460, 4)},
+            {"model.layers.0.self_attn.gate_proj.weight", {8, 8}, seq(470, 64)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+            {"model.layers.0.post_attention_layernorm.weight", {8}, seq(480, 8)},
+            {"model.layers.0.pre_mlp_layernorm.weight", {8}, seq(490, 8)},
+            {"model.layers.0.post_mlp_layernorm.weight", {8}, seq(495, 8)},
+            {"model.layers.0.mlp.router.gate.weight", {2, 8}, seq(510, 16)},
+            {"model.layers.0.mlp.expert_bias", {2}, seq(520, 2)},
+            {"model.layers.0.mlp.experts.0.gate_proj.weight", {8, 8}, seq(500, 64)},
+            {"model.layers.0.mlp.experts.1.gate_proj.weight", {8, 8}, seq(600, 64)},
+            {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 8}, seq(700, 64)},
+            {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 8}, seq(800, 64)},
+            {"model.layers.0.mlp.experts.0.up_proj.weight", {8, 8}, seq(900, 64)},
+            {"model.layers.0.mlp.experts.1.up_proj.weight", {8, 8}, seq(1000, 64)},
+            {"model.layers.0.mlp.shared_expert.gate_proj.weight", {8, 8}, seq(1100, 64)},
+            {"model.layers.0.mlp.shared_expert.down_proj.weight", {8, 8}, seq(1200, 64)},
+            {"model.layers.0.mlp.shared_expert.up_proj.weight", {8, 8}, seq(1300, 64)},
+            {"model.norm.weight", {8}, seq(1600, 8)},
+            {"lm_head.weight", {5, 8}, seq(1700, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_afmoe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "afmoe"), "afmoe arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && read_f32(*q) == seq(0, 64), "afmoe q NOT permuted (ModelBase.modify path)");
+    check(file.find_tensor("blk.0.attn_gate.weight") != nullptr, "afmoe self_attn.gate_proj -> attn_gate");
+    check(file.find_tensor("blk.0.exp_probs_b.bias") != nullptr, "afmoe expert_bias -> exp_probs_b.bias");
+    const auto* ffn_norm = file.find_tensor("blk.0.ffn_norm.weight");
+    check(ffn_norm != nullptr && read_f32(*ffn_norm) == seq(490, 8), "afmoe pre_mlp_layernorm -> ffn_norm");
+    check(file.find_tensor("blk.0.post_attention_norm.weight") != nullptr, "afmoe post_attention_norm");
+    check(file.find_tensor("blk.0.post_ffw_norm.weight") != nullptr, "afmoe post_mlp -> post_ffw_norm");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 8, 2}),
+          "afmoe experts stacked to 3D");
+    check(meta_is_u32(file, "afmoe.leading_dense_block_count", 1), "afmoe leading dense count");
+    check(meta_is_u32(file, "afmoe.expert_shared_count", 1), "afmoe shared expert count");
+    check(meta_is_f32(file, "afmoe.expert_weights_scale", 2.5f), "afmoe expert weights scale");
+    check(meta_is_bool(file, "afmoe.expert_weights_norm", true), "afmoe expert weights norm");
+    check(meta_is_u32(file, "afmoe.attention.sliding_window", 512), "afmoe sliding window");
+}
+
+void test_kolibri1() {
+    const auto dir = make_fixture_dir(
+        "fixture_kolibri1",
+        "{\"architectures\":[\"Kolibri1ForCausalLM\"],\"hidden_size\":8,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rms_norm_eps\":1e-5,"
+        "\"num_experts\":2,\"moe_intermediate_size\":8,\"shared_expert_intermediate_size\":16,"
+        "\"norm_topk_prob\":true,\"sliding_window\":256,\"layer_types\":[\"full_attention\"]}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.self_attn.q_norm.weight", {4}, seq(450, 4)},
+            {"model.layers.0.self_attn.k_norm.weight", {4}, seq(460, 4)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+            {"model.layers.0.post_attn_norm.weight", {8}, seq(480, 8)},
+            {"model.layers.0.pre_mlp_layernorm.weight", {8}, seq(490, 8)},
+            {"model.layers.0.post_ffn_norm.weight", {8}, seq(495, 8)},
+            {"model.layers.0.moe.router.gate.weight", {2, 8}, seq(510, 16)},
+            {"model.layers.0.moe.router.expert_bias", {2}, seq(520, 2)},
+            {"model.layers.0.mlp.experts.0.gate_proj.weight", {8, 8}, seq(500, 64)},
+            {"model.layers.0.mlp.experts.1.gate_proj.weight", {8, 8}, seq(600, 64)},
+            {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 8}, seq(700, 64)},
+            {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 8}, seq(800, 64)},
+            {"model.layers.0.mlp.experts.0.up_proj.weight", {8, 8}, seq(900, 64)},
+            {"model.layers.0.mlp.experts.1.up_proj.weight", {8, 8}, seq(1000, 64)},
+            {"model.layers.0.mlp.shared_expert.gate_proj.weight", {8, 8}, seq(1100, 64)},
+            {"model.layers.0.mlp.shared_expert.down_proj.weight", {8, 8}, seq(1200, 64)},
+            {"model.layers.0.mlp.shared_expert.up_proj.weight", {8, 8}, seq(1300, 64)},
+            {"model.norm.weight", {8}, seq(1600, 8)},
+            {"lm_head.weight", {5, 8}, seq(1700, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_kolibri1.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "kolibri1"), "kolibri1 arch");
+    check(file.find_tensor("blk.0.exp_probs_b.bias") != nullptr, "kolibri1 moe.router.expert_bias");
+    check(file.find_tensor("blk.0.post_ffw_norm.weight") != nullptr, "kolibri1 post_ffn_norm -> post_ffw_norm");
+    check(meta_is_u32(file, "kolibri1.expert_gating_func", 2), "kolibri1 gating func SIGMOID=2");
+    check(meta_is_u32(file, "kolibri1.expert_shared_count", 1), "kolibri1 shared count alias = 1");
+    check(meta_is_u32(file, "kolibri1.expert_shared_feed_forward_length", 16), "kolibri1 shared expert ff");
+    check(meta_is_u32(file, "kolibri1.feed_forward_length", 8),
+          "kolibri1 intermediate_size alias falls back to moe_intermediate_size");
+    check(meta_is_bool(file, "kolibri1.expert_weights_norm", true), "kolibri1 route_norm alias = norm_topk_prob");
+    const auto* pattern = file.find_metadata("kolibri1.attention.sliding_window_pattern");
+    check(pattern != nullptr && pattern->array_value.size() == 1 && !pattern->array_value[0].bool_value,
+          "kolibri1 sliding pattern from layer_types");
+}
+
+void test_codeshell() {
+    const auto dir = make_fixture_dir(
+        "fixture_codeshell",
+        "{\"architectures\":[\"CodeShellForCausalLM\"],\"n_embd\":8,\"n_head\":2,\"n_layer\":1,"
+        "\"n_positions\":128,\"layer_norm_epsilon\":1e-5,\"num_query_groups\":1,\"vocab_size\":5}",
+        {
+            {"transformer.wte.weight", {5, 8}, seq(100, 40)},
+            {"transformer.wpe.weight", {16, 8}, seq(200, 128)},
+            {"transformer.ln_f.weight", {8}, seq(1000, 8)},
+            {"lm_head.weight", {5, 8}, seq(1100, 40)},
+            {"transformer.h.0.ln_1.weight", {8}, seq(800, 8)},
+            {"transformer.h.0.ln_2.weight", {8}, seq(900, 8)},
+            {"transformer.h.0.attn.c_attn.weight", {8, 24}, seq(0, 192)},
+            {"transformer.h.0.attn.c_proj.weight", {24, 8}, seq(400, 192)},
+            {"transformer.h.0.attn.rotary_emb.inv_freq", {4}, seq(3000, 4)},
+            {"transformer.h.0.mlp.c_fc.weight", {8, 32}, seq(500, 256)},
+            {"transformer.h.0.mlp.c_proj.weight", {32, 8}, seq(600, 256)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_codeshell.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "codeshell"), "codeshell arch");
+    const auto* qkv = file.find_tensor("blk.0.attn_qkv.weight");
+    check(qkv != nullptr && read_f32(*qkv) == seq(0, 192), "codeshell c_attn NOT transposed (TextModel path)");
+    check(report.skipped_tensors.size() == 1 &&
+              report.skipped_tensors[0] == "transformer.h.0.attn.rotary_emb.inv_freq",
+          "codeshell inv_freq buffer skipped and recorded");
+    check(meta_is_u32(file, "codeshell.context_length", 128), "codeshell ctx from n_positions");
+    check(meta_is_u32(file, "codeshell.attention.head_count_kv", 1), "codeshell kv from num_query_groups");
+    check(meta_is_f32(file, "codeshell.rope.freq_base", 10000.0f), "codeshell rope base constant");
+    check(meta_is_str(file, "codeshell.rope.scaling.type", "linear"), "codeshell rope scaling linear");
+    check(meta_is_f32(file, "codeshell.rope.scaling.factor", 1.0f), "codeshell rope scaling factor");
+}
+
+void test_starcoder() {
+    const auto dir = make_fixture_dir(
+        "fixture_starcoder",
+        "{\"architectures\":[\"GPTBigCodeForCausalLM\"],\"n_embd\":8,\"n_head\":2,\"n_layer\":1,"
+        "\"n_positions\":2048,\"layer_norm_epsilon\":1e-5,\"vocab_size\":5}",
+        {
+            {"transformer.wte.weight", {5, 8}, seq(100, 40)},
+            {"transformer.wpe.weight", {16, 8}, seq(200, 128)},
+            {"transformer.ln_f.weight", {8}, seq(1000, 8)},
+            {"lm_head.weight", {5, 8}, seq(1100, 40)},
+            {"transformer.h.0.ln_1.weight", {8}, seq(800, 8)},
+            {"transformer.h.0.ln_2.weight", {8}, seq(900, 8)},
+            {"transformer.h.0.attn.c_attn.weight", {8, 24}, seq(0, 192)},
+            {"transformer.h.0.attn.c_proj.weight", {24, 8}, seq(400, 192)},
+            {"transformer.h.0.mlp.c_fc.weight", {8, 32}, seq(500, 256)},
+            {"transformer.h.0.mlp.c_proj.weight", {32, 8}, seq(600, 256)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_starcoder.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "starcoder"), "starcoder arch");
+    const auto* qkv = file.find_tensor("blk.0.attn_qkv.weight");
+    check(qkv != nullptr && read_f32(*qkv) == seq(0, 192), "starcoder c_attn NOT transposed");
+    check(meta_is_u32(file, "starcoder.context_length", 2048), "starcoder ctx from n_positions");
+    check(meta_is_u32(file, "starcoder.attention.head_count_kv", 1), "starcoder kv hardcoded 1");
+    check(meta_is_u32(file, "starcoder.feed_forward_length", 32), "starcoder ffn=4*n_embd");
+}
+
+void test_starcoder2() {
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.erase(std::remove_if(tensors.begin(), tensors.end(),
+                                 [](const FixtureTensor& t) {
+                                     return t.name.find(".mlp.") != std::string::npos;
+                                 }),
+                  tensors.end());
+    tensors.push_back({"model.layers.0.mlp.c_fc.weight", {16, 8}, seq(500, 128)});
+    tensors.push_back({"model.layers.0.mlp.c_proj.weight", {8, 16}, seq(600, 128)});
+    tensors.push_back({"model.layers.0.self_attn.rotary_emb.inv_freq", {2}, seq(3000, 2)});
+    char config[512];
+    std::snprintf(config, sizeof(config),
+                  "{\"architectures\":[\"Starcoder2ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+                  "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                  "\"vocab_size\":5,\"max_position_embeddings\":8192,\"rms_norm_eps\":1e-5}");
+    const auto dir = make_fixture_dir("fixture_starcoder2", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_starcoder2.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "starcoder2"), "starcoder2 arch");
+    const auto* up = file.find_tensor("blk.0.ffn_up.weight");
+    check(up != nullptr && read_f32(*up) == seq(500, 128), "starcoder2 mlp.c_fc -> ffn_up");
+    check(file.find_tensor("blk.0.ffn_down.weight") != nullptr, "starcoder2 mlp.c_proj -> ffn_down");
+    check(report.skipped_tensors.size() == 1, "starcoder2 inv_freq buffer skipped");
+}
+
+void test_dream() {
+    const auto dir = make_fixture_dir(
+        "fixture_dream",
+        "{\"architectures\":[\"DreamModel\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":4096,\"rms_norm_eps\":1e-5,\"mask_token_id\":42}",
+        llama_like_tensors());
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_dream.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "dream"), "dream arch");
+    check(meta_is_bool(file, "dream.attention.causal", false), "dream non-causal attention metadata");
+    check(meta_is_u32(file, "tokenizer.ggml.mask_token_id", 42), "dream mask token id");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && read_f32(*q) == seq(0, 64), "dream q NOT permuted");
+}
+
+void test_dots1() {
+    const auto dir = make_fixture_dir(
+        "fixture_dots1",
+        "{\"architectures\":[\"Dots1ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rms_norm_eps\":1e-5,"
+        "\"n_routed_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":8,"
+        "\"shared_expert_intermediate_size\":8,\"first_k_dense_replace\":1,\"n_shared_experts\":1,"
+        "\"routed_scaling_factor\":1.5,\"norm_topk_prob\":true}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)},
+            {"model.layers.0.mlp.gate.e_score_correction", {2}, seq(480, 2)},
+            {"model.layers.0.mlp.experts.0.gate_proj.weight", {8, 8}, seq(500, 64)},
+            {"model.layers.0.mlp.experts.1.gate_proj.weight", {8, 8}, seq(600, 64)},
+            {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 8}, seq(700, 64)},
+            {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 8}, seq(800, 64)},
+            {"model.layers.0.mlp.experts.0.up_proj.weight", {8, 8}, seq(900, 64)},
+            {"model.layers.0.mlp.experts.1.up_proj.weight", {8, 8}, seq(1000, 64)},
+            {"model.layers.0.mlp.shared_experts.gate_proj.weight", {8, 8}, seq(1100, 64)},
+            {"model.layers.0.mlp.shared_experts.down_proj.weight", {8, 8}, seq(1200, 64)},
+            {"model.layers.0.mlp.shared_experts.up_proj.weight", {8, 8}, seq(1300, 64)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(1400, 8)},
+            {"model.layers.0.post_attention_layernorm.weight", {8}, seq(1500, 8)},
+            {"model.norm.weight", {8}, seq(1600, 8)},
+            {"lm_head.weight", {5, 8}, seq(1700, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_dots1.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "dots1"), "dots1 arch");
+    check(file.find_tensor("blk.0.exp_probs_b") != nullptr, "dots1 e_score_correction -> exp_probs_b");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "dots1 shared_experts (plural) gate");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 8, 2}),
+          "dots1 experts stacked");
+    check(meta_is_u32(file, "dots1.leading_dense_block_count", 1), "dots1 leading dense from first_k_dense_replace");
+    check(meta_is_u32(file, "dots1.expert_shared_count", 1), "dots1 shared experts from n_shared_experts");
+    check(meta_is_f32(file, "dots1.expert_weights_scale", 1.5f), "dots1 routed scaling factor");
+    check(meta_is_bool(file, "dots1.expert_weights_norm", true), "dots1 norm_topk_prob");
+    check(meta_is_u32(file, "dots1.expert_count", 2), "dots1 expert count from n_routed_experts");
+}
+
+void test_maple() {
+    const auto dir = make_fixture_dir(
+        "fixture_maple",
+        "{\"architectures\":[\"MapleForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rms_norm_eps\":1e-5,"
+        "\"num_experts\":2,\"moe_intermediate_size\":8,\"sliding_window\":1024,"
+        "\"layer_types\":[\"sliding_attention\"],\"rope_scaling\":{\"partial_rotary_factor\":0.5}}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {8, 8}, seq(200, 64)},
+            {"model.layers.0.self_attn.v_proj.weight", {8, 8}, seq(300, 64)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.self_attn.q_norm.weight", {4}, seq(450, 4)},
+            {"model.layers.0.self_attn.k_norm.weight", {4}, seq(460, 4)},
+            {"model.layers.0.mlp.gate.weight", {2, 8}, seq(470, 16)},
+            {"model.layers.0.mlp.experts.0.gate_proj.weight", {8, 8}, seq(500, 64)},
+            {"model.layers.0.mlp.experts.1.gate_proj.weight", {8, 8}, seq(600, 64)},
+            {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 8}, seq(700, 64)},
+            {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 8}, seq(800, 64)},
+            {"model.layers.0.mlp.experts.0.up_proj.weight", {8, 8}, seq(900, 64)},
+            {"model.layers.0.mlp.experts.1.up_proj.weight", {8, 8}, seq(1000, 64)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(1400, 8)},
+            {"model.layers.0.post_attention_layernorm.weight", {8}, seq(1500, 8)},
+            {"model.norm.weight", {8}, seq(1600, 8)},
+            {"lm_head.weight", {5, 8}, seq(1700, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_maple.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "maple"), "maple arch");
+    check(file.find_tensor("blk.0.attn_q_norm.weight") != nullptr, "maple q_norm");
+    check(file.find_tensor("blk.0.ffn_gate_exps.weight") != nullptr, "maple experts stacked");
+    check(meta_is_u32(file, "maple.rope.dimension_count", 2), "maple rope dim int(head_dim*partial_rotary)");
+    check(meta_is_u32(file, "maple.attention.sliding_window", 1024), "maple sliding window");
+    const auto* pattern = file.find_metadata("maple.attention.sliding_window_pattern");
+    check(pattern != nullptr && pattern->array_value.size() == 1 && pattern->array_value[0].bool_value,
+          "maple sliding pattern from layer_types");
+    const auto* clamp = file.find_metadata("maple.swiglu_clamp_exp");
+    check(clamp != nullptr && clamp->array_value.size() == 1 && clamp->array_value[0].float_value == 7.0,
+          "maple swiglu clamp exp per layer");
+    check(meta_is_u32(file, "maple.expert_feed_forward_length", 8), "maple expert ff");
+}
+
+void test_flint() {
+    const auto dir = make_fixture_dir(
+        "fixture_flint",
+        "{\"architectures\":[\"FlintForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rms_norm_eps\":1e-5,"
+        "\"num_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":8,"
+        "\"shared_expert_intermediate_size\":16,\"mlp_only_layers\":[],\"norm_topk_prob\":true,"
+        "\"sliding_window\":512,\"layer_types\":[\"sliding_attention\"],\"no_rope_layer_indices\":[],"
+        "\"router_expert_bias\":true}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.self_attn.q_norm.weight", {4}, seq(450, 4)},
+            {"model.layers.0.self_attn.k_norm.weight", {4}, seq(460, 4)},
+            {"model.layers.0.self_attn.softmax_offset", {2}, seq(430, 2)},
+            {"model.layers.0.mlp.gate.weight", {2, 8}, seq(470, 16)},
+            {"model.layers.0.mlp.gate.expert_bias", {2}, seq(440, 2)},
+            {"model.layers.0.mlp.experts.0.gate_proj.weight", {8, 8}, seq(500, 64)},
+            {"model.layers.0.mlp.experts.1.gate_proj.weight", {8, 8}, seq(600, 64)},
+            {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 8}, seq(700, 64)},
+            {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 8}, seq(800, 64)},
+            {"model.layers.0.mlp.experts.0.up_proj.weight", {8, 8}, seq(900, 64)},
+            {"model.layers.0.mlp.experts.1.up_proj.weight", {8, 8}, seq(1000, 64)},
+            {"model.layers.0.mlp.shared_expert.gate_proj.weight", {8, 8}, seq(1100, 64)},
+            {"model.layers.0.mlp.shared_expert.down_proj.weight", {8, 8}, seq(1200, 64)},
+            {"model.layers.0.mlp.shared_expert.up_proj.weight", {8, 8}, seq(1300, 64)},
+            {"model.layers.0.input_layernorm.weight", {8}, seq(1400, 8)},
+            {"model.layers.0.post_attention_layernorm.weight", {8}, seq(1500, 8)},
+            {"model.norm.weight", {8}, seq(1600, 8)},
+            {"lm_head.weight", {5, 8}, seq(1700, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_flint.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "flint"), "flint arch");
+    const auto* sinks = file.find_tensor("blk.0.attn_sinks.weight");
+    check(sinks != nullptr && read_f32(*sinks) == seq(430, 2), "flint softmax_offset -> attn_sinks.weight");
+    check(file.find_tensor("blk.0.exp_probs_b.bias") != nullptr, "flint gate.expert_bias -> exp_probs_b.bias");
+    check(meta_is_u32(file, "flint.leading_dense_block_count", 0), "flint leading dense from mlp_only_layers");
+    check(meta_is_u32(file, "flint.expert_shared_count", 2), "flint shared count = shared_ff/moe_ff");
+    check(meta_is_f32(file, "flint.expert_weights_scale", 1.0f), "flint expert weights scale constant 1.0");
+    const auto* rope_pattern = file.find_metadata("flint.attention.rope_pattern");
+    check(rope_pattern != nullptr && rope_pattern->array_value.size() == 1 && rope_pattern->array_value[0].bool_value,
+          "flint rope pattern from no_rope_layer_indices");
+}
+
+void test_domynedge() {
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(9000, 8)},
+        {"lm_head.weight", {5, 8}, seq(9100, 40)},
+    };
+    for (uint64_t bid = 0; bid < 2; ++bid) {
+        const float base = bid == 0 ? 1000.0f : 2000.0f;
+        const std::string p = "model.layers." + std::to_string(bid) + ".";
+        tensors.push_back({p + "pre_attention_norm.weight", {8}, seq(base, 8)});
+        tensors.push_back({p + "attention.q_proj.weight", {8, 8}, seq(base + 100, 64)});
+        tensors.push_back({p + "attention.k_proj.weight", {4, 8}, seq(base + 200, 32)});
+        tensors.push_back({p + "attention.v_proj.weight", {4, 8}, seq(base + 300, 32)});
+        tensors.push_back({p + "attention.o_proj.weight", {8, 8}, seq(base + 400, 64)});
+        tensors.push_back({p + "attention.k_norm.weight", {4}, seq(base + 450, 4)});
+        tensors.push_back({p + "post_attention_norm.weight", {8}, seq(base + 480, 8)});
+        tensors.push_back({p + "pre_feedforward_norm.weight", {8}, seq(base + 490, 8)});
+        tensors.push_back({p + "post_feedforward_norm.weight", {8}, seq(base + 495, 8)});
+        tensors.push_back({p + "feedforward.gate_proj.weight", {16, 8}, seq(base + 500, 128)});
+        tensors.push_back({p + "feedforward.up_proj.weight", {16, 8}, seq(base + 600, 128)});
+        tensors.push_back({p + "feedforward.down_proj.weight", {8, 16}, seq(base + 700, 128)});
+    }
+    const auto dir = make_fixture_dir(
+        "fixture_domynedge",
+        "{\"architectures\":[\"DomynEdgeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":512,\"rms_norm_eps\":1e-5,"
+        "\"position_layers\":[\"rope\",\"nope\"],\"head_sizes\":[4,8],\"window_sizes\":[[511,0],[0,0]]}",
+        tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_domynedge.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "domynedge"), "domynedge arch");
+    check(file.find_tensor("blk.1.attn_norm.weight") != nullptr, "domynedge pre_attention_norm layer 1");
+    check(file.find_tensor("blk.0.attn_k_norm.weight") != nullptr, "domynedge attention.k_norm");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "domynedge feedforward.gate_proj");
+    const auto* rope_pattern = file.find_metadata("domynedge.attention.rope_pattern");
+    check(rope_pattern != nullptr && rope_pattern->array_value.size() == 2 &&
+              rope_pattern->array_value[0].bool_value && !rope_pattern->array_value[1].bool_value,
+          "domynedge rope pattern from position_layers");
+    check(meta_is_u32(file, "domynedge.attention.sliding_window", 512),
+          "domynedge sliding window = first rope left + 1");
+    check(meta_is_u32(file, "domynedge.attention.key_length", 8), "domynedge full-attention key length");
+    check(meta_is_u32(file, "domynedge.attention.key_length_swa", 4), "domynedge swa key length");
+    check(meta_is_u32(file, "domynedge.rope.dimension_count_swa", 4), "domynedge swa rope dimension");
+}
+
+void test_pangu() {
+    char config[512];
+    std::snprintf(config, sizeof(config),
+                  "{\"architectures\":[\"PanguEmbeddedForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+                  "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                  "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+                  "\"tie_word_embeddings\":true}");
+    const auto dir = make_fixture_dir("fixture_pangu", config, llama_like_tensors());
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_pangu.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "pangu-embedded"), "pangu arch");
+    check(file.find_tensor("output.weight") == nullptr, "pangu tied lm_head skipped");
+    check(report.skipped_tensors.size() == 1 && report.skipped_tensors[0] == "lm_head.weight",
+          "pangu lm_head skip recorded");
+    check(meta_is_u32(file, "pangu-embedded.rope.dimension_count", 4), "pangu rope dim hidden/heads");
+    check(meta_is_u32(file, "pangu-embedded.attention.key_length", 4),
+          "pangu key_length emitted when head_dim absent");
+}
+
+void test_olmo_v1() {
+    const auto dir = make_fixture_dir(
+        "fixture_olmo",
+        "{\"architectures\":[\"OlmoForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":4096,\"clip_qkv\":10.0}",
+        {
+            {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+            {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+            {"model.layers.0.mlp.gate_proj.weight", {16, 8}, seq(500, 128)},
+            {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)},
+            {"model.layers.0.mlp.up_proj.weight", {16, 8}, seq(700, 128)},
+            {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_olmo.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "olmo"), "olmo v1 arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "olmo v1 q permuted");
+    check(meta_is_f32(file, "olmo.attention.layer_norm_epsilon", 1e-5f), "olmo v1 layer norm eps");
+    check(meta_is_f32(file, "olmo.attention.clamp_kqv", 10.0f), "olmo v1 clamp_kqv from clip_qkv");
+}
+
+void test_seedoss() {
+    char config[512];
+    std::snprintf(config, sizeof(config),
+                  "{\"architectures\":[\"SeedOssForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+                  "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                  "\"vocab_size\":5,\"max_position_embeddings\":131072,\"rms_norm_eps\":1e-5}");
+    const auto dir = make_fixture_dir("fixture_seedoss", config, llama_like_tensors());
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_seedoss.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "seed_oss"), "seed_oss arch");
+    check(file.find_tensor("blk.0.post_attention_norm.weight") != nullptr,
+          "seed_oss post_attention_layernorm -> post_attention_norm (not ffn_norm)");
+    check(file.find_tensor("blk.0.ffn_norm.weight") == nullptr, "seed_oss has no ffn_norm wire tensor");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && read_f32(*q) == seq(0, 64), "seed_oss q NOT permuted (TextModel path)");
+}
+
+void test_rugpt3xl() {
+    const auto dir = make_fixture_dir(
+        "fixture_rugpt3xl",
+        "{\"architectures\":[\"RuGPT3XLForCausalLM\"],\"n_embd\":8,\"n_head\":2,\"n_layer\":1,"
+        "\"n_positions\":1024,\"n_inner\":16,\"intermediate_size\":16,\"vocab_size\":5}",
+        {
+            {"transformer.wte.weight", {5, 8}, seq(100, 40)},
+            {"model.embed_positions.weight", {16, 8}, seq(200, 128)},
+            {"transformer.ln_f.weight", {8}, seq(1000, 8)},
+            {"lm_head.weight", {5, 8}, seq(1100, 40)},
+            {"transformer.h.0.ln_1.weight", {8}, seq(800, 8)},
+            {"transformer.h.0.ln_2.weight", {8}, seq(900, 8)},
+            {"transformer.h.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+            {"transformer.h.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+            {"transformer.h.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+            {"transformer.h.0.self_attn.q_proj.bias", {8}, seq(2000, 8)},
+            {"transformer.h.0.self_attn.k_proj.bias", {4}, seq(2100, 4)},
+            {"transformer.h.0.self_attn.v_proj.bias", {4}, seq(2200, 4)},
+            {"transformer.h.0.attn.c_proj.weight", {8, 8}, seq(400, 64)},
+            {"transformer.h.0.mlp.c_fc.weight", {16, 8}, seq(500, 128)},
+            {"transformer.h.0.mlp.c_proj.weight", {8, 16}, seq(600, 128)},
+        });
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_rugpt3xl.gguf", report, file)) return;
+    check(report.architecture == "gpt2", "rugpt3xl wire arch gpt2");
+    const auto* qkv = file.find_tensor("blk.0.attn_qkv.weight");
+    std::vector<float> expected_qkv = seq(0, 64);
+    const std::vector<float> k_part = seq(200, 32);
+    const std::vector<float> v_part = seq(300, 32);
+    expected_qkv.insert(expected_qkv.end(), k_part.begin(), k_part.end());
+    expected_qkv.insert(expected_qkv.end(), v_part.begin(), v_part.end());
+    check(qkv != nullptr && qkv->dimensions == std::vector<uint64_t>({8, 16}) &&
+              read_f32(*qkv) == expected_qkv,
+          "rugpt3xl separate q/k/v fused in q,k,v order");
+    const auto* qkv_bias = file.find_tensor("blk.0.attn_qkv.bias");
+    std::vector<float> expected_bias = seq(2000, 8);
+    const std::vector<float> kb = seq(2100, 4);
+    const std::vector<float> vb = seq(2200, 4);
+    expected_bias.insert(expected_bias.end(), kb.begin(), kb.end());
+    expected_bias.insert(expected_bias.end(), vb.begin(), vb.end());
+    check(qkv_bias != nullptr && read_f32(*qkv_bias) == expected_bias, "rugpt3xl qkv biases fused");
+    check(file.find_tensor("position_embd.weight") != nullptr, "rugpt3xl embed_positions -> position_embd");
+    const auto* up = file.find_tensor("blk.0.ffn_up.weight");
+    check(up != nullptr && read_f32(*up) == seq(500, 128), "rugpt3xl c_fc NOT transposed");
+}
+
+void test_graniteswa() {
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.push_back({"model.layers.0.self_attn.sinks", {2}, seq(430, 2)});
+    char config[640];
+    std::snprintf(config, sizeof(config),
+                  "{\"architectures\":[\"GraniteSWAForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+                  "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                  "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+                  "\"sliding_window\":128,\"layer_types\":[\"sliding_attention\"]}");
+    const auto dir = make_fixture_dir("fixture_graniteswa", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_graniteswa.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "granite_swa"), "granite_swa arch");
+    const auto* sinks = file.find_tensor("blk.0.attn_sinks.weight");
+    check(sinks != nullptr && read_f32(*sinks) == seq(430, 2), "granite_swa sinks -> attn_sinks.weight");
+    check(meta_is_u32(file, "granite_swa.attention.sliding_window", 128), "granite_swa sliding window");
+    const auto* pattern = file.find_metadata("granite_swa.attention.sliding_window_pattern");
+    check(pattern != nullptr && pattern->array_value.size() == 1 && pattern->array_value[0].bool_value,
+          "granite_swa sliding pattern from layer_types");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "granite_swa q permuted");
+}
+
+void test_smollm3() {
+    char config[512];
+    std::snprintf(config, sizeof(config), kLlamaConfig, "SmolLM3ForCausalLM");
+    const auto dir = make_fixture_dir("fixture_smollm3", config, llama_like_tensors());
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_smollm3.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "smollm3"), "smollm3 arch");
+    check(meta_is_u32(file, "smollm3.vocab_size", 5), "smollm3 vocab_size");
+    check(meta_is_u32(file, "smollm3.rope.dimension_count", 4), "smollm3 rope dim");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "smollm3 q permuted");
+}
+
+void test_llama_embed() {
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.push_back({"model.layers.0.block_sparse_moe.gate.weight", {2, 8}, seq(450, 16)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.0.w1.weight", {8, 8}, seq(500, 64)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.1.w1.weight", {8, 8}, seq(600, 64)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.0.w2.weight", {8, 8}, seq(700, 64)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.1.w2.weight", {8, 8}, seq(800, 64)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.0.w3.weight", {8, 8}, seq(900, 64)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.1.w3.weight", {8, 8}, seq(1000, 64)});
+    char config[640];
+    std::snprintf(config, sizeof(config),
+                  "{\"architectures\":[\"LlamaBidirectionalModel\"],\"hidden_size\":8,\"intermediate_size\":16,"
+                  "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                  "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+                  "\"num_local_experts\":2}");
+    const auto dir = make_fixture_dir("fixture_llama_embed", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_llama_embed.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "llama-embed"), "llama-embed arch");
+    check(file.find_tensor("blk.0.ffn_gate_inp.weight") != nullptr, "llama-embed block_sparse_moe gate");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 8, 2}),
+          "llama-embed w1 experts stacked");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "llama-embed q permuted");
+}
+
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 33, "supported wire arch count is 33 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 50, "supported wire arch count is 50 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
     check(contains("llama") && contains("qwen3") && contains("gemma2") && contains("phi3") &&
-              contains("gptneox") && contains("openelm") && contains("mpt") && contains("refact"),
+              contains("gptneox") && contains("openelm") && contains("mpt") && contains("refact") &&
+              contains("apertus") && contains("afmoe") && contains("kolibri1") && contains("codeshell") &&
+              contains("starcoder") && contains("starcoder2") && contains("dream") && contains("dots1") &&
+              contains("maple") && contains("flint") && contains("domynedge") && contains("pangu-embedded") &&
+              contains("olmo") && contains("seed_oss") && contains("granite_swa") && contains("smollm3") &&
+              contains("llama-embed"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -1482,6 +2150,11 @@ void test_supported_registry() {
           "name mapping: phi2 has no llama-style mlp.gate_proj");
     check(!quant::adapters::map_hf_tensor_name("model.embed_tokens.weight", "nosucharch", wire),
           "name mapping: unknown wire arch rejected");
+    check(quant::adapters::map_hf_tensor_name("model.layers.3.post_attention_layernorm.weight", "seed_oss", wire) &&
+              wire == "blk.3.post_attention_norm.weight",
+          "name mapping: seed_oss post_attention_layernorm");
+    check(quant::adapters::map_hf_tensor_name("model.layers.3.mlp.act_fn.alpha_n", "apertus", wire) == false,
+          "name mapping: apertus xIELU scalars are not wire tensors");
 }
 
 } // namespace
@@ -1523,6 +2196,25 @@ int main() {
     test_mixtral();
     test_olmoe();
     test_phimoe();
+    test_apertus();
+    test_apertus1p5();
+    test_afmoe();
+    test_kolibri1();
+    test_codeshell();
+    test_starcoder();
+    test_starcoder2();
+    test_dream();
+    test_dots1();
+    test_maple();
+    test_flint();
+    test_domynedge();
+    test_pangu();
+    test_olmo_v1();
+    test_seedoss();
+    test_rugpt3xl();
+    test_graniteswa();
+    test_smollm3();
+    test_llama_embed();
     test_sharded_safetensors();
     test_supported_registry();
     test_unmapped_loud();
