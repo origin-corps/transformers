@@ -576,6 +576,7 @@ static bool quant_tensor_hrx_compute_node(quant_tensor_backend_hrx_context * ctx
         case QUANT_TENSOR_OP_DUP:
         case QUANT_TENSOR_OP_CONT:     return quant_tensor_hrx_op_cpy(ctx, node);
         case QUANT_TENSOR_OP_SET_ROWS: return quant_tensor_hrx_op_set_rows(ctx, node);
+        case QUANT_TENSOR_OP_GET_ROWS: return quant_tensor_hrx_op_get_rows(ctx, node);
         case QUANT_TENSOR_OP_MUL_MAT:  return quant_tensor_hrx_op_mul_mat(ctx, node);
         default:               return false;
     }
@@ -707,6 +708,7 @@ static bool quant_tensor_backend_hrx_device_supports_op(quant_tensor_backend_dev
         case QUANT_TENSOR_OP_DUP:
         case QUANT_TENSOR_OP_CONT:      return quant_tensor_hrx_supports_cpy(ctx, op);
         case QUANT_TENSOR_OP_SET_ROWS:  return quant_tensor_hrx_supports_set_rows(ctx, op);
+        case QUANT_TENSOR_OP_GET_ROWS:  return quant_tensor_hrx_supports_get_rows(ctx, op);
         case QUANT_TENSOR_OP_MUL_MAT:   return quant_tensor_hrx_supports_mul_mat(ctx, op);
         default:                return false;
     }

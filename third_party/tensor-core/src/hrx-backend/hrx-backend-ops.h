@@ -12,3 +12,8 @@ bool quant_tensor_hrx_op_set_rows(quant_tensor_backend_hrx_context * ctx, const 
 
 bool quant_tensor_hrx_supports_mul_mat(const quant_tensor_hrx_device_context * dev, const quant_tensor_tensor * op);
 bool quant_tensor_hrx_op_mul_mat(quant_tensor_backend_hrx_context * ctx, const quant_tensor_tensor * node);
+
+// EXPERIMENTAL (added this wave; no kernel has run on a device yet):
+// GET_ROWS gathers f32 rows of src[0] selected by the i32 ids in src[1].
+bool quant_tensor_hrx_supports_get_rows(const quant_tensor_hrx_device_context * dev, const quant_tensor_tensor * op);
+bool quant_tensor_hrx_op_get_rows(quant_tensor_backend_hrx_context * ctx, const quant_tensor_tensor * node);

@@ -15,6 +15,17 @@
   candidate assessment were added. See the final section
   *"Backends expansion"* below. Nothing below this note was upgraded to
   `verified` by that work.
+- **Update (2026-12-07, `slice/backends-complete`, base `ed940df`):** the
+  WebGPU WGSL generator was implemented in-tree (CMake script, no Python;
+  byte-identical to the upstream format) so WebGPU is now
+  `source-complete-host-blocked` instead of `incomplete-source`; HRX op
+  files grew 2 → 4 (set-rows split out, experimental GET_ROWS added:
+  kernel + op TU, syntax-checked, still unverified); 5 candidate-accelerator
+  registration stubs were added (Gaudi, Tenstorrent, Graphcore IPU,
+  Cerebras, SambaNova). Tensor-core dirs: 27 → **32**; union concepts:
+  28 → **33** (engine-only GPU_DIRECTX unchanged), zero unlisted. See
+  *"Backends completion"* at the end. Still nothing upgraded to
+  `verified`.
 
 ## Host and method
 
@@ -470,3 +481,192 @@ named above. DirectX: a scheduler-level D3D12 buffer path (then a thin
 `directx-backend` registration becomes honest). Until such runs exist, the
 8 new tensor dirs stay `stub-unverified` / `thin-stub` / host-blocked as
 tabulated, and the parity dirs above keep their prior honest statuses.
+
+## Backends completion (2026-12-07, `slice/backends-complete`, base `ed940df`)
+
+Pass 1 (audit), pass 2 (implement), pass 3 (gate + optimization fixes) on
+`slice/backends-complete`. Host: Windows x86_64, clang/clang++ 22.1.7
+(`C:\Program Files\LLVM\bin`), CMake 4.3.1-msvc1, Ninja. All builds `-j1`;
+targeted configures only; **no grammar tests and no `test_fusion_seams`
+were run**; `ctest` was not run. Changed shipped files (27) contain **0**
+occurrences of the upstream `ggml`/`llama` tokens (checked). The pinned
+reference tree `.ref/ggml` at `4b326040f9303c302abf1ab9703261be2286b167`
+was studied read-only (the vendored tree's `.wgsl` diffs vs. it are pure
+`ggml`→`quant_tensor` renames).
+
+### WebGPU — WGSL embedder implemented in-tree
+
+`webgpu-backend/CMakeLists.txt` previously ran a Python script
+(`wgsl-shaders/embed_wgsl.py`) that was never vendored, so generation
+could never succeed. It now runs `embed-wgsl.cmake` — a Fusion-native
+CMake-script generator (no Python required or shipped) shipped beside
+the backend — at **configure time** via `execute_process`, then again at
+build time via the existing `generate_shaders` custom command. The
+script reproduces the upstream embedder's output format exactly:
+sorted `*.wgsl` files; recursive `#include "..."` expansion with
+upstream's single-pass `re.sub` whitespace semantics; `const char*
+wgsl_<name> = R"<delim>(...)<delim>";` entries; >60000-char sources
+split into `wgsl_<name>_part<N>` chunks joined by `wgsl_<name>_str()`;
+the `wgsl`→`wgsl_x`… raw-delimiter rule. Two implementation bugs found
+by the golden diff and fixed: (1) a double sentinel strip when the
+include is a shader's very first line (`conv2d.wgsl` starts with
+`#include`); (2) re-scanning replaced text, which ate blank lines the
+single-pass upstream expansion creates (fixed by a true single-pass
+scan with a never-rescanned prefix).
+
+Proof (configure `.ztmp/build-backends3-webgpu`, `QUANT_TENSOR_WEBGPU=ON`,
+CPU OFF): log line 5 `-- Embedded WGSL shaders to
+quant-tensor-wgsl-shaders.hpp` (generation succeeded) **before** the
+Dawn detection fails cleanly (`find_package(Dawn REQUIRED)`,
+`webgpu-backend/CMakeLists.txt` Dawn branch; configure exit 1 is that
+expected missing-SDK failure, not a generation failure). The generated
+header hashes identically to a golden produced read-only by running the
+pinned upstream script on this tree's own `.wgsl` sources into the build
+dir (comparison only; the script is not shipped):
+SHA256 `31169A16D9ADA4B610CC7E7F0513746076F691B46226B603DBAE26698C4A19A3`,
+1,526,727 bytes, `git diff --no-index` empty. A TU including the
+generated header is `clang++ -fsyntax-only` clean (exit 0). **Verdict
+change: WebGPU `incomplete-source` → `source-complete-host-blocked`**
+(Dawn/Emscripten still absent on this host; no WebGPU compile claimed).
+
+### HRX — op files 2 → 4, experimental GET_ROWS added
+
+Parity audit (pass 1): `git diff --no-index` of Fusion
+`src/hrx-backend` vs. the pinned reference `src/ggml-hrx` shows only
+`ggml`→`quant_tensor` renames — **upstream pinned HRX also ships exactly
+2 op files** (`ops/copy.cpp` incl. SET_ROWS, `ops/mul-mat.cpp`) plus an
+inline FILL in the backend TU. Fusion already matched that surface;
+the expansion this wave is therefore (a) structural, (b) one genuinely
+new op, both honestly tagged experimental:
+
+- SET_ROWS split out of `ops/copy.cpp` into `ops/set-rows.cpp`; the
+  shared helpers (`cpy_dst_code`, `span`, `fits_i32`) moved to
+  `hrx-backend-common.h` as inlines. Semantics unchanged.
+- **New `GET_ROWS`** (f32 table + i32 ids, mirroring the CPU backend's
+  f32 path exactly): `ops/get-rows.cpp` plus
+  `kernels/rows/get_rows_f32.loom`, modelled line-by-line on
+  `rows/set_rows_f32.loom` with src/dst roles swapped; wired into
+  `supports_op` and `graph_compute` dispatch in `hrx-backend.cpp`.
+  Out-of-range ids skip their row (set-rows' defensive contract).
+
+Op files before/after: **2 → 4** (`copy.cpp`, `set-rows.cpp`,
+`get-rows.cpp`, `mul-mat.cpp`). Op surface before (incl. inline):
+FILL, CPY, DUP, CONT, SET_ROWS, MUL_MAT (+ no-op views). After: + GET_ROWS.
+
+Proof (host has no `hrx`/`loomc` SDK): targeted configure still
+clean-fails at `hrx-backend/CMakeLists.txt:1` `find_package(hrx
+CONFIG REQUIRED)` (exit 1, unchanged). All four op TUs are
+`clang++ -fsyntax-only` clean (exit 0) against the backend's own
+headers plus a **build-dir-only** stub `hrx_runtime.h` declaring just
+the opaque types the in-tree headers name (not shipped; no SDK surface
+invented into the tree). The `.loom` kernel has **not** been compiled
+by loomc and no device run exists: HRX stays `incomplete-source`
+(`experimental`, unverified), now with GET_ROWS included.
+
+### Candidate stubs — 5 new honest registrations
+
+Following the TPU/Groq stub pattern exactly (loud-fail by op name,
+`supports_op` rejects all compute ops, ACCEL device type so
+`init_best()` never auto-selects a stub, features
+`training=false inference=false stub=true verified=false`, SDK
+detection clean-fails when absent, builds only the stub even when
+detection points exist):
+
+| Backend | Dir / target | Detection points (provisional) | Configure on this host |
+|---|---|---|---|
+| Gaudi (`GAUDI`) | `gaudi-backend` / `quant-tensor-gaudi` | `QUANT_TENSOR_GAUDI_ROOT` / `GAUDI_SDK_ROOT` / `HABANA_SDK_ROOT` → `synapse_api.h`+lib | clean FAIL `gaudi-backend/CMakeLists.txt:33` |
+| Tenstorrent (`TENSTORRENT`) | `tenstorrent-backend` / `quant-tensor-tenstorrent` | `QUANT_TENSOR_TENSTORRENT_ROOT` / `TENSTORRENT_ROOT` / `TT_METAL_HOME` → `tt_metal.hpp`+lib | clean FAIL `tenstorrent-backend/CMakeLists.txt:34` |
+| Graphcore IPU (`IPU`) | `ipu-backend` / `quant-tensor-ipu` | `QUANT_TENSOR_IPU_ROOT` / `IPU_SDK_ROOT` / `POPLAR_SDK_DIR` → `poplar/Poplar.hpp`+lib | clean FAIL `ipu-backend/CMakeLists.txt:33` |
+| Cerebras (`CEREBRAS`) | `cerebras-backend` / `quant-tensor-cerebras` | `QUANT_TENSOR_CEREBRAS_ROOT` / `CEREBRAS_SDK_ROOT` → runtime header+lib | clean FAIL `cerebras-backend/CMakeLists.txt:31` |
+| SambaNova (`SAMBANOVA`) | `sambanova-backend` / `quant-tensor-sambanova` | `QUANT_TENSOR_SAMBANOVA_ROOT` / `SAMBANOVA_SDK_ROOT` / `SAMBAFLOW_ROOT` → runtime header+lib | clean FAIL `sambanova-backend/CMakeLists.txt:32` |
+
+Vendor caveats are stated in each `CMakeLists.txt`/TU: Gaudi = proprietary
+SynapseAI graph compilation (fits tensor-op dispatch poorly);
+Tenstorrent = TT-Metal device-kernel model (a kernel-porting project,
+not a registration); IPU = proprietary Poplar graph toolchain;
+Cerebras = whole-wafer compile-to-fabric appliance, not a host-attached
+backend; SambaNova = proprietary SambaFlow dataflow stack. All five TUs
+are `clang++ -fsyntax-only` clean (exit 0). GUIDs: 20 single-line
+16-byte GUID blocks in the tree, all distinct (each new GUID prefix
+occurs exactly once). Wiring: `QUANT_TENSOR_<NAME>` options (default
+OFF), `quant_tensor_add_backend(<Name>)`, reg include/register/
+dynamic-load entries — same three spots as TPU/Groq.
+
+### Full table (32 tensor dirs + DirectX disposition)
+
+`Inference`/`Training` describe the tensor-core registration unless a
+row says engine. Everything below that was host-blocked stays
+host-blocked; only WebGPU's source verdict changed (above).
+
+| Backend (tensor dir unless noted) | Origin | Status | Inference | Training |
+|---|---|---|---|---|
+| CPU (`cpu-backend`) | parity | `verified` (prior; rebuilt this wave, below) | verified | host-verified (CPU opt-step) |
+| Vulkan (`vulkan-backend`) | parity | `verified` (prior) | verified | unverified stub port |
+| RPC (`rpc-backend`) | parity | `verified` (prior) | verified (transport) | — (transport) |
+| CUDA (`cuda-backend`) | parity | `source-complete-host-blocked` | host-blocked | host-blocked |
+| HIP (`hip-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| SYCL (`sycl-backend`) | parity | `source-complete-host-blocked` | host-blocked | unverified stub port |
+| Metal (`metal-backend`) | parity | `source-complete-host-blocked` | host-blocked (needs macOS) | unverified stub port |
+| OpenCL (`opencl-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| WebGPU (`webgpu-backend`) | parity | `source-complete-host-blocked` (**gen. restored this wave**) | host-blocked (no Dawn) | unsupported |
+| BLAS (`blas-backend`) | parity | `source-complete-host-blocked` | host-blocked (narrow SGEMM scope) | unsupported |
+| CANN (`cann-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| ZenDNN (`zendnn-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| zDNN (`zdnn-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| ET (`et-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| Hexagon (`hexagon-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| HRX (`hrx-backend`) | parity | `incomplete-source` (`experimental`; GET_ROWS added) | blocked (no SDK) | unsupported |
+| OpenVINO (`openvino-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| VirtGPU (`virtgpu-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| MUSA (`musa-backend`) | parity | `source-complete-host-blocked` | host-blocked | unsupported → CPU fallback |
+| TPU (`tpu-backend`) | prior wave | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| Trainium (`trainium-backend`) | prior wave | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| Graviton (`graviton-backend`) | prior wave | `host-blocked` on x86 / `unverified` aarch64 delegation | delegated-cpu (unverified) | delegated-cpu (unverified) |
+| Nitro (`nitro-backend`) | prior wave | `stub-unverified`, **not a compute device** | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| Groq (`groq-backend`) | prior wave | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| IGPU_SHARED (`igpu-shared-backend`) | prior wave | `thin-stub` (engine real) | tensor-core: no; engine: native Vulkan zero-copy | tensor-core: no |
+| RAM_SWAP (`ram-swap-backend`) | prior wave | `thin-stub` strategy (engine real) | tensor-core: no; engine: native tiling strategy | tensor-core: no |
+| DISTRIBUTED (`distributed-backend`) | prior wave | `thin-stub` strategy (engine real) | tensor-core: no; engine: local sharding only after `init` | tensor-core: no |
+| Gaudi (`gaudi-backend`) | **new** | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| Tenstorrent (`tenstorrent-backend`) | **new** | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| Graphcore IPU (`ipu-backend`) | **new** | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| Cerebras (`cerebras-backend`) | **new** | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| SambaNova (`sambanova-backend`) | **new** | `stub-unverified` | **no — loud-fail by op name** | **no — loud-fail (`training=false`)** |
+| GPU_DIRECTX (no tensor dir) | engine-only | `native` (engine; not re-verified this wave) | engine `DirectXCompute` path present | engine `ComputeBackend` path present |
+
+**Union counts.** Tensor-core dirs: 27 + 5 = **32**. Engine
+`BackendType` entries: **24** (unchanged). Distinct backend concepts:
+**33** (32 tensor stems + `GPU_DIRECTX`, still the one engine-only
+concept). Tensor dirs with no engine `BackendType` entry, both
+directions listed, none silent: `blas-backend`, `et-backend`,
+`hrx-backend`, `tpu-backend`, `trainium-backend`, `graviton-backend`,
+`nitro-backend`, `groq-backend`, `gaudi-backend`, `tenstorrent-backend`,
+`ipu-backend`, `cerebras-backend`, `sambanova-backend`. **Zero
+unlisted names in the union.**
+
+### CPU regression (registry changes safe)
+
+Own build dir `.ztmp/build-backends3-cpu`, standalone tensor-core,
+tests/examples OFF: configure OK (`Adding CPU backend variant
+quant-tensor-cpu: -march=native`), `cmake --build --target
+quant-tensor-cpu quant-tensor -j1` exit 0 (`quant_tensor_backend_reg.cpp`
+with the new registration blocks compiled in). Throwaway registry
+program in the build dir (not shipped), linked against the built libs,
+printed `reg_name=CPU devs=1` / `cpu_init=<ptr> name=CPU`, exit 0. The
+one build warning is the pre-existing untouched `quants.c`
+keyword-macro warning from prior waves.
+
+### Hardware-gated remainder (operator hardware required)
+
+Verification of every SDK-blocked backend remains impossible on this
+host and no status above claims otherwise. Still required, per name:
+Dawn (WebGPU compile), `hrx`+`loomc` (HRX incl. the new GET_ROWS
+kernel), SynapseAI (Gaudi), TT-Metal (Tenstorrent), Poplar (IPU),
+Cerebras SDK (Cerebras), SambaFlow (SambaNova) — plus the prior wave's
+list (CUDA toolkit, ROCm/HIP, oneAPI/SYCL, macOS SDKs, OpenCL SDK,
+BLAS vendor lib, CANN toolkit, ZenDNN, zDNN, ET platform, Hexagon SDK,
+OpenVINO toolkit, libdrm/virglrenderer, MUSA toolkit, libtpu/PJRT,
+Neuron SDK, aarch64 Graviton host). Until a run exists on such a host,
+the 5 new dirs stay `stub-unverified`, HRX stays
+`experimental`/`unverified`, and WebGPU stays
+`source-complete-host-blocked`.
