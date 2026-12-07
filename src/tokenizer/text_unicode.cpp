@@ -301,9 +301,9 @@ static std::vector<size_t> unicode_regex_split_custom_gpt2(const std::string & t
                 continue;
             }
             // regex: <space>?[^\s\p{L}\p{N}]+
-            if (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_number()) && flags2.as_uint()) {
+            if (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_number()) && flags2.as_uint()) {
                 pos += (cpt == ' ');
-                while (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_number()) && flags2.as_uint()) {
+                while (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_number()) && flags2.as_uint()) {
                     flags2 = _get_flags(++pos);
                 }
                 _add_token(pos);
@@ -426,9 +426,9 @@ static std::vector<size_t> unicode_regex_split_custom_ref3(const std::string & t
 
             // regex: <space>?[^\s\p{L}\p{N}]+[\r\n]*
             auto flags2 = (cpt == ' ' ? _get_flags(pos+1) : flags);
-            if (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_number()) && flags.as_uint()) {
+            if (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_number()) && flags.as_uint()) {
                 pos += (cpt == ' ');
-                while (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_number()) && flags2.as_uint()) {
+                while (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_number()) && flags2.as_uint()) {
                     flags2 = _get_flags(++pos);
                 }
                 uint32_t cpt2 = _get_cpt(pos);
@@ -573,9 +573,9 @@ static std::vector<size_t> unicode_regex_split_custom_k2_horizon(const std::stri
 
             // regex: <space>?[^\s\p{L}\p{N}]+[\r\n]*
             auto flags2 = (cpt == ' ' ? _get_flags(pos+1) : flags);
-            if (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_number()) && flags.as_uint()) {
+            if (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_number()) && flags.as_uint()) {
                 pos += (cpt == ' ');
-                while (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_number()) && flags2.as_uint()) {
+                while (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_number()) && flags2.as_uint()) {
                     flags2 = _get_flags(++pos);
                 }
                 uint32_t cpt2 = _get_cpt(pos);
@@ -708,9 +708,9 @@ static std::vector<size_t> unicode_regex_split_custom_qwen2(const std::string & 
 
             // regex: <space>?[^\s\p{L}\p{N}]+[\r\n]*
             auto flags2 = (cpt == ' ' ? _get_flags(pos+1) : flags);
-            if (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_number()) && flags.as_uint()) {
+            if (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_number()) && flags.as_uint()) {
                 pos += (cpt == ' ');
-                while (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_number()) && flags2.as_uint()) {
+                while (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_number()) && flags2.as_uint()) {
                     flags2 = _get_flags(++pos);
                 }
                 uint32_t cpt2 = _get_cpt(pos);
@@ -838,9 +838,9 @@ static std::vector<size_t> unicode_regex_split_custom_qwen35(const std::string &
 
             // regex: <space>?[^\s\p{L}\p{M}\p{N}]+[\r\n]*
             auto flags2 = (cpt == ' ' ? _get_flags(pos+1) : flags);
-            if (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_accent_mark() | flags2.is_number()) && flags.as_uint()) {
+            if (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_accent_mark() || flags2.is_number()) && flags.as_uint()) {
                 pos += (cpt == ' ');
-                while (!(flags2.is_whitespace() | flags2.is_letter() | flags2.is_accent_mark() | flags2.is_number()) && flags2.as_uint()) {
+                while (!(flags2.is_whitespace() || flags2.is_letter() || flags2.is_accent_mark() || flags2.is_number()) && flags2.as_uint()) {
                     flags2 = _get_flags(++pos);
                 }
                 uint32_t cpt2 = _get_cpt(pos);
