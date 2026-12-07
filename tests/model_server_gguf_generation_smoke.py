@@ -23,6 +23,20 @@ the same bigram transitions as the FTINY001 smoke model
 (``:``->f, f->u, u->s, s->i, i->o, o->n, n->!, !->EOS). Greedy
 sampling must therefore produce exactly "fusion!" then stop.
 
+A second variant (``nonzero_history=True``) has NONZERO identity
+attention (q/k/v/output) and FFN (gate/up/down) weights and needs
+real cross-position attention: the first generated token 'f' is
+keyed (weight 16) to prompt token 'y' in the attention-averaged
+history, not to the current prompt-final ':' — a single-position
+decode that never folds prompt K/V cannot produce it. The remaining
+steps follow bigram rows keyed by the current token (weight 8,
+dominant via residual + self-attention + FFN), and ':' carries only a
+tiny EOS fallback (0.01). Control prompt "a:" (no 'y' in history)
+must therefore stop immediately with empty content. Expected
+sequences were verified against an independent Python simulation of
+the graph math (margins: first step 2x over the runner-up, later
+steps >100, control EOS uniquely positive).
+
 Negative paths prove unsupported containers/archs/tokenizer models
 fail loudly by name at startup (no fake generation):
   - tokenizer.ggml.model = "bogus-tokenizer-xyz"
@@ -168,7 +182,8 @@ def encode_payload(data: list, tensor_wire_type: int) -> bytes:
 def write_gguf_model(path: Path, arch_wire: str = "llama",
                      tokenizer_model: str = "llama",
                      n_embd: int = N_EMBD, n_head: int = N_HEAD, n_ff: int = N_FF,
-                     tensor_wire_type: int = 0) -> None:
+                     tensor_wire_type: int = 0,
+                     nonzero_history: bool = False) -> None:
     head_dim = n_embd // n_head
     assert n_embd % n_head == 0 and head_dim % 4 == 0
     tokens = [("<unk>", TOK_UNKNOWN), ("<bos>", TOK_CONTROL), ("<eos>", TOK_CONTROL)]
@@ -215,15 +230,45 @@ def write_gguf_model(path: Path, arch_wire: str = "llama",
             tok_embd[t * n_embd + t] = 1.0  # identity embeddings (padded width)
 
     out_w = zeros(N_VOCAB * n_embd)
-    for t in range(N_VOCAB):
-        if t == BOS:
-            nxt = BYTE0 + ord("f")
-        elif t >= BYTE0 and (t - BYTE0) in TRANSITIONS:
-            target = TRANSITIONS[t - BYTE0]
-            nxt = EOS if target < 0 else BYTE0 + target
-        else:
-            nxt = EOS
-        out_w[nxt * n_embd + t] = 8.0
+    if nonzero_history:
+        # History-keyed first token + current-token bigram chain + tiny
+        # ':'->EOS fallback (see module docstring). Row = target token,
+        # column = source coordinate (token id of the keying token).
+        def keyed(row_token: int, coord_token: int, weight: float) -> None:
+            out_w[row_token * n_embd + coord_token] = weight
+
+        keyed(BYTE0 + ord("f"), BYTE0 + ord("y"), 16.0)
+        for src, dst in [("f", "u"), ("u", "s"), ("s", "i"), ("i", "o"), ("o", "n")]:
+            keyed(BYTE0 + ord(dst), BYTE0 + ord(src), 8.0)
+        keyed(BYTE0 + ord("!"), BYTE0 + ord("n"), 8.0)
+        keyed(EOS, BYTE0 + ord("!"), 8.0)
+        keyed(EOS, BYTE0 + ord(":"), 0.01)
+    else:
+        for t in range(N_VOCAB):
+            if t == BOS:
+                nxt = BYTE0 + ord("f")
+            elif t >= BYTE0 and (t - BYTE0) in TRANSITIONS:
+                target = TRANSITIONS[t - BYTE0]
+                nxt = EOS if target < 0 else BYTE0 + target
+            else:
+                nxt = EOS
+            out_w[nxt * n_embd + t] = 8.0
+
+    def identity(n: int) -> list:
+        data = zeros(n * n)
+        for i in range(n):
+            data[i * n + i] = 1.0
+        return data
+
+    if nonzero_history:
+        assert head_dim * n_head == n_embd and n_ff == n_embd
+        attn_q = attn_k = attn_v = attn_o = identity(n_embd)
+        ffn_gate = ffn_up = ffn_down = identity(n_embd)
+    else:
+        attn_q = attn_k = attn_v = zeros(n_embd * head_dim * n_head)
+        attn_o = zeros(head_dim * n_head * n_embd)
+        ffn_gate = ffn_up = zeros(n_embd * n_ff)
+        ffn_down = zeros(n_ff * n_embd)
 
     # (name, fusion dims {ne0, ne1}, flat data in fusion order)
     tensors = [
@@ -231,14 +276,14 @@ def write_gguf_model(path: Path, arch_wire: str = "llama",
         ("output_norm.weight", [n_embd], ones(n_embd)),
         ("output.weight", [n_embd, N_VOCAB], out_w),
         ("blk.0.attn_norm.weight", [n_embd], ones(n_embd)),
-        ("blk.0.attn_q.weight", [n_embd, head_dim * n_head], zeros(n_embd * head_dim * n_head)),
-        ("blk.0.attn_k.weight", [n_embd, head_dim * n_head], zeros(n_embd * head_dim * n_head)),
-        ("blk.0.attn_v.weight", [n_embd, head_dim * n_head], zeros(n_embd * head_dim * n_head)),
-        ("blk.0.attn_output.weight", [head_dim * n_head, n_embd], zeros(head_dim * n_head * n_embd)),
+        ("blk.0.attn_q.weight", [n_embd, head_dim * n_head], attn_q),
+        ("blk.0.attn_k.weight", [n_embd, head_dim * n_head], attn_k),
+        ("blk.0.attn_v.weight", [n_embd, head_dim * n_head], attn_v),
+        ("blk.0.attn_output.weight", [head_dim * n_head, n_embd], attn_o),
         ("blk.0.ffn_norm.weight", [n_embd], ones(n_embd)),
-        ("blk.0.ffn_gate.weight", [n_embd, n_ff], zeros(n_embd * n_ff)),
-        ("blk.0.ffn_up.weight", [n_embd, n_ff], zeros(n_embd * n_ff)),
-        ("blk.0.ffn_down.weight", [n_ff, n_embd], zeros(n_ff * n_embd)),
+        ("blk.0.ffn_gate.weight", [n_embd, n_ff], ffn_gate),
+        ("blk.0.ffn_up.weight", [n_embd, n_ff], ffn_up),
+        ("blk.0.ffn_down.weight", [n_ff, n_embd], ffn_down),
     ]
     payloads = [encode_payload(data, tensor_wire_type) for _n, _d, data in tensors]
 
@@ -342,7 +387,8 @@ def check_loud_failure(exe: Path, model_path: Path, expect_text: str, label: str
             proc.terminate()
 
 
-def check_greedy_completion(exe: Path, model_path: Path, timeout: float, label: str) -> None:
+def check_greedy_completion(exe: Path, model_path: Path, timeout: float, label: str,
+                            prompt: str = "say:", expected: str = EXPECTED) -> None:
     port = free_port()
     proc = subprocess.Popen(
         server_args(exe, port, model_path),
@@ -367,11 +413,11 @@ def check_greedy_completion(exe: Path, model_path: Path, timeout: float, label: 
         check(f"{label}: /health 200", health is not None and health[0] == 200, f"-> {health}")
         status, body = request(
             port, "POST", "/completion",
-            json.dumps({"prompt": "say:", "n_predict": 16, "temperature": 0.0}).encode(),
+            json.dumps({"prompt": prompt, "n_predict": 16, "temperature": 0.0}).encode(),
         )
         check(f"{label}: /completion 200", status == 200, f"-> HTTP {status}: {body[:200]}")
         content = json.loads(body).get("content", "")
-        check(f"{label}: greedy content is exactly 'fusion!'", content == EXPECTED,
+        check(f"{label}: greedy content is exactly {expected!r}", content == expected,
               f"-> content={content!r}")
     finally:
         proc.terminate()
@@ -484,6 +530,21 @@ def main() -> int:
         write_gguf_model(q4k_model_path, n_embd=256, n_head=4, n_ff=256,
                          tensor_wire_type=12)
         check_greedy_completion(exe, q4k_model_path, args.timeout, "Q4_K GGUF")
+
+        # Nonzero attention/FFN variant: prompt ingestion must fold
+        # every prompt position into KV/state, or the history-keyed
+        # first token 'f' cannot be produced. Prompt "say:" (length
+        # > 1 incl. prefix bytes), then multi-step greedy generation.
+        nz_model_path = td_path / "tiny_nonzero.gguf"
+        write_gguf_model(nz_model_path, n_embd=260, n_head=5, n_ff=260,
+                         nonzero_history=True)
+        check_greedy_completion(exe, nz_model_path, args.timeout,
+                                "nonzero-attention GGUF")
+        # Control: without 'y' in the prompt history the trigger row
+        # scores zero and only the tiny ':'->EOS fallback fires.
+        check_greedy_completion(exe, nz_model_path, args.timeout,
+                                "nonzero-attention GGUF control (no history trigger)",
+                                prompt="a:", expected="")
 
         # Negative paths: unsupported tokenizer model / arch / container
         # must fail loudly by name at startup, never fake generation.

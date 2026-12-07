@@ -18,6 +18,26 @@
 // outside that scope fails loudly by op name; nothing is silently
 // skipped or faked. On success the caller feeds logits_out to
 // fusion_context_set_logits (see context/fusion_context.h).
+//
+// Cross-step state (FusionExecutorRunOptions): a recorded decode graph
+// is single-ubatch, so sequence history travels through two explicit
+// channels owned by the caller:
+//   - Named state tensors (FusionStateMap): builders write recurrent
+//     state back into named state inputs (state_store nodes and cpy
+//     destinations that are views of a named input). After a successful
+//     run the executor snapshots every named input tensor that was a
+//     cpy/state_store destination into state_out, keyed by input name.
+//     Feeding that map back as state_in on the next run (state_in wins
+//     over named_inputs for matching names) continues SSM/recurrent/
+//     conv sequences step by step.
+//   - KV cache (FusionKvCache): one layer per kAttn node, in recorded
+//     order. When kv_in/kv_out are supplied the executor prepends the
+//     cached K/V rows to the current run's K/V at every such node and
+//     appends the current rows to kv_out, so a single-position run
+//     attends over the whole prefix with absolute rope positions.
+//     kv_in and kv_out may alias (in-place threading); with distinct
+//     pointers kv_out receives kv_in plus the current rows. On failure
+//     neither map nor cache is modified.
 
 #include "quant/arch_graph.h"
 
@@ -35,6 +55,46 @@ struct FusionExecutorInput {
     // (positions / expert ids). When null, an I32 node's elements are
     // read through `data` reinterpreted as int32 storage.
     const int32_t * idata = nullptr;
+};
+
+// One named state tensor carried between executor runs. Exactly one of
+// f32/i32 holds the elements, matching `type`.
+struct FusionStateTensor {
+    ArchElemType type = ArchElemType::F32;
+    std::vector<float> f32;
+    std::vector<int32_t> i32;
+    int64_t n_elements() const {
+        return type == ArchElemType::I32 ? static_cast<int64_t>(i32.size())
+                                         : static_cast<int64_t>(f32.size());
+    }
+};
+
+using FusionStateMap = std::unordered_map<std::string, FusionStateTensor>;
+
+// Past K/V rows for one kAttn node, in ggml row-major layout
+// ([head_dim, n_head_kv, n_tokens], ne0 fastest), F32 elements.
+struct FusionKvLayerState {
+    int64_t head_dim = 0;
+    int64_t n_head_kv = 0;
+    int64_t n_tokens = 0;
+    std::vector<float> k;
+    std::vector<float> v;
+};
+
+using FusionKvCache = std::vector<FusionKvLayerState>;
+
+struct FusionExecutorRunOptions {
+    // Fed for matching named inputs, taking precedence over
+    // named_inputs. A name present here needs no named_inputs entry.
+    const FusionStateMap * state_in = nullptr;
+    // Mutated named inputs (cpy/state_store destinations) are copied
+    // here after a successful run, keyed by input name. May alias
+    // state_in (in-place threading).
+    FusionStateMap * state_out = nullptr;
+    // Past K/V rows per kAttn node (recorded order). Null = no past.
+    const FusionKvCache * kv_in = nullptr;
+    // Receives kv_in plus this run's K/V rows. May alias kv_in.
+    FusionKvCache * kv_out = nullptr;
 };
 
 class FusionExecutor {
@@ -56,6 +116,15 @@ public:
              std::vector<float> & logits_out,
              std::string * error = nullptr,
              std::vector<float> * embd_out = nullptr);
+
+    // Stateful overload: identical to the plain run() plus the options
+    // above (named state write-back and KV-cache threading).
+    bool run(const FusionArchGraphContext & graph,
+             const std::unordered_map<std::string, FusionExecutorInput> & named_inputs,
+             std::vector<float> & logits_out,
+             std::string * error,
+             std::vector<float> * embd_out,
+             const FusionExecutorRunOptions & options);
 
 private:
     void * ctx_ = nullptr;     // quant_tensor_context*

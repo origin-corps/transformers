@@ -1,4 +1,4 @@
-# Fusion model server — generation wiring (slice/server-generation + slice/server-loader)
+# Fusion model server — generation wiring (slice/server-generation + slice/server-loader + slice/kv-state)
 
 Status: **generation works end-to-end for tiny FTINY001 test models and
 for real GGUF text containers** through the general loader.
@@ -16,7 +16,8 @@ loudly by name; no logits are ever fabricated.
 | `fusion_model_load_gguf()` (`model_shim_runtime.cpp`) | GGUF wire reader (`src/adapters/src/model_wire.cpp`) → `FusionFileManifest` + `MetadataCapture`; arch resolved via catalog/registry (`make_arch_model`); `quant::Vocab::from_metadata`; tensor payloads decoded to F32/I32 at load |
 | `fusion_model_create_context()` GGUF | Landed arch builder graph recorded once with single-position ubatch (`n_tokens=1`); every named weight input validated against decoded buffers at startup |
 | `fusion_model_process()` DECODE (tiny) | Recorded tiny graph on `quant::FusionExecutor` (`src/model/arch_executor.cpp`): `logits = scale(silu(rms_norm(mul_mat(out_w, tok_embd[token]))))` |
-| `fusion_model_process()` DECODE (GGUF) | Single-position loop on `FusionExecutor`: per output token, `inp_tokens=[token]`, `inp_pos=[pos]`, prebuilt weight inputs; multi-sequence batches fail loudly by name |
+| `fusion_model_process()` DECODE (GGUF) | Sequential single-position loop on `FusionExecutor` (slice/kv-state): every position runs with `inp_tokens=[token]`, `inp_pos=[absolute pos]`, prebuilt weight inputs, and the context-owned KV cache + named state maps threaded in place; logits stored only for output-flagged positions; multi-sequence batches and position gaps/rewinds fail loudly by name |
+| Executor state (slice/kv-state) | `FusionExecutorRunOptions` (`include/quant/arch_executor.h`): `state_in`/`state_out` named F32/I32 tensors (mutated inputs snapshotted after compute) and `kv_in`/`kv_out` per-`kAttn`-node K/V rows prepended/appended inside the executor |
 | Executor → sampler feed | `fusion_context_set_logits()` (`include/context/fusion_context.h`, defined in `src/common/fusion_core_seam_bindings.cpp`) |
 | `fusion_common_sampler_*` (`model_shim_sampling.cpp`) | `fusion_sampler_*` (`src/common/fusion_sampling.cpp`) over `fusion_core_seam_sampler_ops()`; shim params converted to `fusion_params_sampling` once per slot task |
 | `fusion_common_tokenize/detokenize/token_to_piece` (`model_shim_common.cpp`) | `fusion_core_seam_vocab_ops()` (same bindings TU) over `quant::Vocab` |
@@ -94,19 +95,30 @@ anything else fails with `unsupported model container ... bad magic
    `tokenizer.chat_template` (plus `.<name>` variants) through
    `fusion_model_model_chat_template`.
 
-Decode honesty bound: the graph is recorded with
-`FusionUbatch{n_tokens=1, n_seq_tokens=1, n_seqs=1}` because the
-recorded-graph model has no KV-cache inputs. Each output position is
-one executor run (`inp_tokens`, `inp_pos` absolute position, prebuilt
-weight inputs); attention inside a run therefore sees only the
-current token's K/V. Non-output prompt positions cost no run (there
-is no KV/state for them to advance in this model). Multi-sequence
-batches fail loudly (`missing op: batched-sequence graph ubatch`),
-graph inputs the server cannot supply (e.g. recurrent state tensors)
-fail at context creation naming the input, and `state_store` nodes
-execute within a run where recorded — but cross-step recurrent state
-cannot persist because the executor copies only logits back to the
-caller (named blocker below).
+Decode honesty bound: the graph is still recorded with
+`FusionUbatch{n_tokens=1, n_seq_tokens=1, n_seqs=1}` (the IR has no
+KV-cache tensor), but since slice/kv-state each position is one
+executor run (`inp_tokens`, `inp_pos` absolute position, prebuilt
+weight inputs) with sequence history threaded explicitly: past K/V
+rows are prepended at every `kAttn` node from the context KV cache
+(appended back after the run), and named state inputs (zero-initialized
+at context creation) are snapshotted from mutated inputs
+(state_store/cpy write-backs) and fed back on the next run. Every
+prompt position runs — output-flagged or not — because prompt
+positions fold K/V and recurrent state into the sequence; only
+logits storage stays output-only. Numerics: executor tests prove
+step-loop == one-shot bitwise for SSM scan, gated delta net, conv
+state_store, and causal attention with RoPE (see Evidence).
+Multi-sequence batches fail loudly (`missing op:
+batched-sequence graph ubatch`), as do position gaps/rewinds that
+the threaded cache cannot continue (`missing op: KV/state rewind`),
+no-cache attn nodes in a single-position graph, and `kWeight`
+inputs with no decoded buffer. A suffix `seq_rm` truncates the KV
+prefix exactly and resets named state to its zero template (exact
+for attention graphs; recurrent rewind remains unsupported and
+`can_seq_rm` stays NO). The MTMD text glue keeps its full-history
+replay path unchanged (it records multi-token ubatches and passes
+no KV/state options).
 
 ## Optimization passes
 
@@ -137,6 +149,25 @@ caller (named blocker below).
   copies only the small input map and updates two scalar slots
   (`inp_tokens`, `inp_pos`); non-output prompt positions never touch
   the executor, same output-only rule as OPT-SRVGEN-2.
+  (Superseded for GGUF by OPT-KVSTATE-1 below; the FTINY001 tiny
+  graph keeps OPT-SRVGEN-2.)
+- **OPT-KVSTATE-1 (one recorded graph, per-position loop):** prompt
+  ingestion and generation share the single recorded single-position
+  graph and one executor per context; per position only the
+  `inp_tokens`/`inp_pos` scalar slots change. Logits for prompt
+  positions are computed by the run but discarded without seam/store
+  work when the output flag is clear.
+- **OPT-KVSTATE-2 (in-place aliased threading):** the context passes
+  the same KV-cache/state-map objects as both `kv_in`/`kv_out` and
+  `state_in`/`state_out`, so a step appends only the current
+  position's K/V rows and writes back only mutated state tensors —
+  no cache or state copies between tokens.
+- **OPT-KVSTATE-3 (dirty-only snapshot):** the executor snapshots
+  only named inputs that were actually cpy/state_store destinations
+  (destination-pointer containment), never the weight inputs, so
+  per-token state write-back costs proportional to state size, not
+  model size. The tensor-context size estimate grows only by the
+  past-K/V bytes actually threaded.
 
 ## Evidence
 
@@ -179,6 +210,37 @@ gguf generation smoke: all checks passed
 (`/completion` evidence: `"content":"fusion!"`, `tokens_predicted:8`
 = 7 chars + EOS, on both containers.)
 
+Executor KV/state proofs (`tests/test_arch_executor.cpp`, slice/kv-state;
+all comparisons bitwise `==`, tolerance 0):
+
+```
+case kvstate_ssm_scan_two_step ...      (two 1-token steps == one-shot 2-token scan; state_out == packed tail per step)
+case kvstate_gated_delta_two_step ...   (two steps == one-shot 2-token run {28,80,20}; final state 20)
+case kvstate_conv_state_store ...       (state_out snapshot == in-run state; step2 stores its last cols from fed-back state)
+case kvstate_attention_prompt_generate ...  (4-token prompt + 4 greedy-generated tokens, RoPE absolute pos)
+kvstate_attention generated sequence: 0 1 2 1 1 1 1 1
+case kvstate_attention_oneshot8 ...     (step rows == one-shot 8-token causal rows, all 24 logits bitwise)
+test_arch_executor: ALL OK
+```
+
+Nonzero-attention GGUF smoke (same script, `nonzero_history=True`
+variant appended): identity q/k/v/output attention and gate/up/down
+FFN; first generated token 'f' is keyed to prompt-history token 'y'
+(weight 16), bigram chain weight 8, ':'->EOS fallback 0.01.
+Expectations verified beforehand by an independent Python simulation
+of the graph math (first-step margin 2x, later steps >100, control
+EOS uniquely positive):
+
+```
+[PASS] nonzero-attention GGUF: greedy content is exactly 'fusion!'
+[PASS] nonzero-attention GGUF control (no history trigger): greedy content is exactly ''
+gguf generation smoke: all checks passed
+```
+
+MTMD glue regression (unchanged replay path): `fusion_mtmd_text_glue`
+115 checks, 0 failures; `fusion_mtmd_runtime_verify` 59 checks,
+0 failures (synthetic weights; real-weight probe env-gated/skipped).
+
 Router smoke (`python tests/model_server_smoke.py --exe <build>`) —
 9/9 PASS, unchanged behavior (`/health`, `/props`, `/models`, UI 404,
 `/sw.js`, `/tokenize` error-without-model).
@@ -194,20 +256,14 @@ fusion_model_load_gguf: GGUF arch '<wire>' in '<path>': unknown architecture wir
 
 ## Precise blockers (what is still NOT wired)
 
-1. **Multi-token graphs / KV cache (missing op).** GGUF decode is
-   single-position only (see the honesty bound above): the recorded
-   model has no KV-cache inputs, so there is no cross-position
-   attention history. Missing ops: multi-token ubatch recording and
-   KV-cache named inputs. Multi-sequence batches already fail loudly
-   (`missing op: batched-sequence graph ubatch`).
-2. **Recurrent state persistence (missing op).** `FusionExecutor::run`
-   copies inputs in and only logits out, so SSM/recurrent/conv state
-   (including `state_store` write-backs) cannot carry across decode
-   steps. Graphs needing named state inputs fail at context creation
-   (`missing op: named graph input '<name>'`); `state_store` nodes
-   still execute within a single run where recorded. Missing op:
-   executor state write-back to caller buffers.
-3. **Tensor wire types.** Every live GGUF wire type code decodes at
+Resolved (kv-state wave + runtime-blockers): executor state write-back
+(`FusionExecutorRunOptions` state map + KV cache), multi-token server
+decode (sequential per-position loop threading KV/state, prompt
+positions included), and per-sequence multi-seq decode with snapshot
+rewind are wired — see the honesty bound and Evidence above.
+Remaining blockers:
+
+1. **Tensor wire types.** Every live GGUF wire type code decodes at
    load through the shared `quant/wire_dequant.h` decoder (F32, F16,
    BF16, I32, I8, I16, I64, F64, F8_E4M3, Q1_0, Q2_0, Q4_0, Q4_1,
    Q5_0, Q5_1, Q8_0, Q8_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K, the
@@ -218,25 +274,25 @@ fusion_model_load_gguf: GGUF arch '<wire>' in '<path>': unknown architecture wir
    table) and out-of-range codes fail at load, naming the tensor and
    wire type code. Multimodal extra-tower tensors: TEXT models only
    through this loader regardless of wire type.
-4. **Executor op gaps.** Ops outside the subset documented in
+2. **Executor op gaps.** Ops outside the subset documented in
    `include/quant/arch_executor.h` fail loudly by name (`executor:
    unsupported op '<op name>' at node N`); recorded rope scaling,
    flash-attention head_dim alignment and state_store rollback
    replay (`n_rs_seq != 0`) likewise fail by name.
-5. **Embedding-input batches.** A decode batch carrying embeddings
+3. **Embedding-input batches.** A decode batch carrying embeddings
    instead of token ids fails loudly
    (`missing op: embd input to the executor graph`); multimodal
    chunks therefore cannot generate through this runtime yet.
-6. **ENCODE batches** fail loudly (`missing op: encode graph`).
-7. **Speculative decoding / checkpoints.** `can_seq_rm == NO` (no
+4. **ENCODE batches** fail loudly (`missing op: encode graph`).
+5. **Speculative decoding / checkpoints.** `can_seq_rm == NO` (no
    checkpointable state), so speculative decoding and prompt
    checkpoints stay disabled; slot state save/load files report
    unsupported by name instead of round-tripping state.
-8. **Chat templates.** GGUF `tokenizer.chat_template` is exposed via
+6. **Chat templates.** GGUF `tokenizer.chat_template` is exposed via
    `fusion_model_model_chat_template`, but rendering remains the
    shim's plain `role: content` transcript (`model_shim_chat.cpp`);
    template fidelity does not claim upstream parity.
-9. **Adapters.** LoRA application is unsupported by the recorded
+7. **Adapters.** LoRA application is unsupported by the recorded
    graphs and warns by name when requested.
 
 UI severance is untouched: `GET /` remains the 404 JSON error.
