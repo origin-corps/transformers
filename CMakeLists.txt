@@ -670,6 +670,12 @@ if(QUANT_BUILD_TOOLS)
   add_executable(model_wire_dump examples/model_wire_dump/model_wire_dump.cpp)
   target_link_libraries(model_wire_dump PRIVATE quant_model_wire)
   set_target_properties(model_wire_dump PROPERTIES CXX_STANDARD 20)
+
+  # GGUF-hash example (translated): per-tensor + chained model digests.
+  add_executable(gguf_hash examples/gguf_hash/gguf_hash.cpp)
+  target_link_libraries(gguf_hash PRIVATE quant_model_wire quant_format quant_core fusion_mtmd_hash)
+  target_include_directories(gguf_hash PRIVATE third_party/fusion_mtmd_hash)
+  set_target_properties(gguf_hash PROPERTIES CXX_STANDARD 20)
 endif()
 
 # ---- Fusion model server (src/model_server, exe fusion-model-server) ----
