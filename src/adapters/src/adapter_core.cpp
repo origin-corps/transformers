@@ -179,6 +179,14 @@ Format select_tensor_format(const std::string& name, int64_t numel, Format base)
         name.find("conv1d") != std::string::npos ||
         name.find("in_proj_a") != std::string::npos ||
         name.find("in_proj_b") != std::string::npos ||
+        // GDN/SSM precision-critical small tensors (qwen35 blk.* + linear_attn):
+        // ssm_a (=-exp(A_log) or raw A_log), ssm_alpha/ssm_beta projections,
+        // ssm_dt bias. Keep FP32 in `.quant`; tiny per-head scalars lose too
+        // much in low-bit blocks. (norm/conv1d already covered above.)
+        name.find("ssm_a") != std::string::npos ||
+        name.find("ssm_alpha") != std::string::npos ||
+        name.find("ssm_beta") != std::string::npos ||
+        name.find("ssm_dt") != std::string::npos ||
         (name.size() >= 5 && name.compare(name.size() - 5, 5, ".bias") == 0);
     if (critical && numel <= 262144) return Format::Q_32;
 
