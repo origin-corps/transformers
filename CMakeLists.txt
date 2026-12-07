@@ -210,6 +210,8 @@ target_link_libraries(quant_tokenizer PUBLIC quant_core)
 add_library(quant_model_wire
   src/adapters/src/model_wire.cpp
   src/adapters/src/hf_model_converter.cpp
+  src/adapters/src/hf_config.cpp
+  src/adapters/src/hf_tokenizer_spec.cpp
 )
 target_include_directories(quant_model_wire PUBLIC src/adapters/include)
 target_link_libraries(quant_model_wire PUBLIC quant_core)
