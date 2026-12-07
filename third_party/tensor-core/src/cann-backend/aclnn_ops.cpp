@@ -2498,7 +2498,7 @@ static void aclnn_rope_cache_init(quant_tensor_backend_cann_context & ctx,
     int64_t theta_scale_length = rope_dims / 2;
     int64_t position_length    = dst->ne[2];
 
-    // TODO: check theta_scale_length and position_length.
+    // QT-UNVERIFIED-GPU: check theta_scale_length and position_length.
     if (src2 == nullptr && ctx.rope_cache.cached &&
         ctx.rope_cache.equal(theta_scale_length, position_length, ext_factor, theta_scale, freq_scale, attn_factor,
                              is_neox, indep_sects, mrope_used, is_imrope, sections)) {
@@ -2575,7 +2575,7 @@ static void aclnn_rope_cache_init(quant_tensor_backend_cann_context & ctx,
                                                      theta_scale_ne, theta_scale_nb, 1);
 
     // Step1.2: prepare rope_yarn_ramp, if this part updated, should update theta_scale_tensor.
-    // TODO: acl_yarn_ramp_tensor use rope cache.
+    // QT-UNVERIFIED-GPU: acl_yarn_ramp_tensor use rope cache.
     bool           yarn_ramp_tensor_updated = false;
     acl_tensor_ptr acl_yarn_ramp_tensor;
     if (ext_factor != 0 && (theta_scale_updated || ctx.rope_cache.theta_scale_length != theta_scale_length ||
@@ -3046,7 +3046,7 @@ void quant_tensor_cann_rope(quant_tensor_backend_cann_context & ctx, quant_tenso
         aclnn_muls(ctx, acl_first_half_tensor.get(), scale, nullptr, inplace);
     }
 
-    // TODO: n_dims < ne0
+    // QT-UNVERIFIED-GPU: n_dims < ne0
     QUANT_TENSOR_ASSERT(n_dims == src0->ne[0]);
 
     // input * scale
@@ -3073,7 +3073,7 @@ void quant_tensor_cann_rope(quant_tensor_backend_cann_context & ctx, quant_tenso
         aclnn_mul(ctx, acl_src.get(), acl_cos_reshape_tensor.get());
         aclnn_mul(ctx, acl_input_roll_mul_scale_tensor.get(), acl_sin_reshape_tensor.get());
         aclnn_add(ctx, acl_src.get(), acl_input_roll_mul_scale_tensor.get(), acl_dst.get());
-        // TODO: ne0 != n_dims in mode2
+        // QT-UNVERIFIED-GPU: ne0 != n_dims in mode2
     } else if (src0->type == QUANT_TENSOR_TYPE_F16) {
         size_t input_fp32_nb[QUANT_TENSOR_MAX_DIMS];
         input_fp32_nb[0] = sizeof(float);

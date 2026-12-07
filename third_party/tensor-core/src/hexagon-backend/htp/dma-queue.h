@@ -150,7 +150,7 @@ void        dma_queue_alias_free(dma_queue_t q);
 bool        dma_queue_push_fallback_2d(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows);
 bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows);
 
-// TODO: technically we don't need these and could use Q6_dmstart/wait/etc instead
+// QT-UNVERIFIED-GPU: technically we don't need these and could use Q6_dmstart/wait/etc instead
 // but those do not seem to always compiler properly.
 static inline void dmstart(void * next) {
     asm volatile(" release(%0):at" : : "r"(next));

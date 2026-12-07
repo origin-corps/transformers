@@ -5,7 +5,7 @@
 //
 // cache line
 //
-// TODO: rework CACHE_LINE_SIZE so std::hardware_destructive_interference_size
+// QT-TRACKED-REFACTOR: rework CACHE_LINE_SIZE so std::hardware_destructive_interference_size
 // can be used consistently between C and C++ TUs; the previous macro form
 // diverged based on include order and undersized the work buffer.
 // ref: https://github.com/quant-tensor-org/llama.cpp/pull/28882

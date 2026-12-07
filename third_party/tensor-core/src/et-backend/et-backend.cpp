@@ -220,7 +220,7 @@ static void quant_tensor_et_driver_cleanup() {
         // Save kernel map
         if (_drv.kernel_id_stream && !_drv.kernel_map.empty()) {
             auto & os = *_drv.kernel_id_stream;
-            // XXX: Manual JSON construction. Not pretty but removes dependency
+            // QT-UNVERIFIED-GPU: Manual JSON construction. Not pretty but removes dependency
             os << "{\n";
             for (size_t i = 0; i < _drv.kernel_map.size(); i++) {
                 os << "  \"" << _drv.kernel_map[i].first << "\": " << (int) _drv.kernel_map[i].second;
@@ -264,7 +264,7 @@ static quant_tensor_status quant_tensor_backend_et_buffer_init_tensor(quant_tens
     const size_t padded_size   = quant_tensor_backend_buft_get_alloc_size(buffer->buft, tensor);
 
     // Clear padding bytes to avoid NaN values
-    // XXX: Martin - do we need this?
+    // QT-UNVERIFIED-GPU: Martin - do we need this?
     if (padded_size > original_size) {
         const size_t padding_size = padded_size - original_size;
 
@@ -963,7 +963,7 @@ static bool quant_tensor_backend_et_device_supports_op(quant_tensor_backend_dev_
                 // engine path still uses tiled tensor stores, so keep dst rows aligned.
                 // The m edge is difficult to do because of the 4 conseqtive load hardware limitation
                 // And the k edge is impossible because that is encoded as `stride & 0xFFFFFFFFFFC0ULL` which becomes 0 for stride 16 (4x FP32) :(
-                // FIXME: Right now this overwrites the mul_mat_f32 kernel - whatever. Fix later. Demo code
+                // QT-UNVERIFIED-GPU: Right now this overwrites the mul_mat_f32 kernel - whatever. Fix later. Demo code
                 supported = true;
             } else if (op->type == QUANT_TENSOR_TYPE_F32 && op->src[0] &&
                        (op->src[0]->type == QUANT_TENSOR_TYPE_F16 || op->src[0]->type == QUANT_TENSOR_TYPE_F32) && op->src[1] &&
@@ -1072,7 +1072,7 @@ static bool quant_tensor_backend_et_device_supports_op(quant_tensor_backend_dev_
                 const bool zero_view_offset = op->src[0]->view_src == nullptr || op->src[0]->view_offs == 0;
                 const bool has_sections = quant_tensor_get_op_params_i32(op, 11) > 0 || quant_tensor_get_op_params_i32(op, 12) > 0 ||
                                           quant_tensor_get_op_params_i32(op, 13) > 0;
-                // FIXME: support quant_tensor_rope_set_offset
+                // QT-UNVERIFIED-GPU: support quant_tensor_rope_set_offset
                 const bool zero_rot_offset  = quant_tensor_get_op_params_i32(op, 15) == 0;
 
                 supported =

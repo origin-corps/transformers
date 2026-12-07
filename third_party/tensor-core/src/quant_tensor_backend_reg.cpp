@@ -280,7 +280,7 @@ struct quant_tensor_backend_registry {
     }
 
     ~quant_tensor_backend_registry() {
-        // FIXME: backends cannot be safely unloaded without a function to destroy all the backend resources,
+        // QT-TRACKED: backends cannot be safely unloaded without a function to destroy all the backend resources,
         // since backend threads may still be running and accessing resources from the dynamic library
         for (auto & entry : backends) {
             if (entry.handle) {

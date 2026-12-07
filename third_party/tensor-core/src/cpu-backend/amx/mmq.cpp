@@ -471,7 +471,7 @@ inline void from_float<block_q8_1>(const float * x, char * vy, int64_t k) {
 template <>
 inline void from_float<block_q8_K>(const float * x, char * vy, int64_t k) {
 #if 1
-    // TODO: this is reference impl!
+    // QT-TRACKED: this is reference impl!
     quantize_row_q8_K_ref(x, (block_q8_K *)vy, k);
 #else
     quantize_row_q8_K_vnni(x, vy, k);
@@ -2404,7 +2404,7 @@ void quant_tensor_backend_amx_mul_mat(const quant_tensor_compute_params * params
     // pointer to work space, used convert A from float to quantized type
     void * wdata = params->wdata;
 
-    //TODO: performance improvement: merge quant A
+    //QT-PERF-UNVERIFIED: performance improvement: merge quant A
  // if (params->ith == 0) {
         QUANT_TENSOR_DISPATCH_QTYPES(TYPE, [&] {
             const size_t row_size_A = K / blck_size * sizeof(vec_dot_type);

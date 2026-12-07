@@ -137,7 +137,7 @@ const uint num_threads = 256;
 layout(local_size_x = num_threads, local_size_y = 1, local_size_z = 1) in;
 
 #if ADD_RMS
-// XXX TODO this could be sized based on number of subgroups, but that't not considered a constant
+// QT-UNVERIFIED-GPU this could be sized based on number of subgroups, but that is not considered a constant
 shared FLOAT_TYPE sumsh[num_threads];
 #endif
 

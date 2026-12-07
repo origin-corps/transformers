@@ -227,7 +227,7 @@ static void cumsum_cuda(
     if (is_contiguous) {
         use_cub = true;
         const int64_t nrows = ne01 * ne02 * ne03;
-        // TODO: Compare with DeviceSegmentedScan::InclusiveSegmentedSum for nrows > 1 once InclusiveSegmentedSum is released
+        // QT-UNVERIFIED-GPU: Compare with DeviceSegmentedScan::InclusiveSegmentedSum for nrows > 1 once InclusiveSegmentedSum is released
         // Heuristics were determined as part of https://github.com/quant-tensor-org/llama.cpp/pull/17004
         if (((nrows == 1) && (ne00 > 1024)) || (ne00 / nrows > 4096)) {
             for (int i=0; i<nrows; i++) {

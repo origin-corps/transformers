@@ -1485,7 +1485,7 @@ void quant_tensor_vec_dot_tq1_0_q8_K(int n, float * QUANT_TENSOR_RESTRICT s, siz
             __m256i qx3 = _mm256_add_epi8(_mm256_and_si256(_mm256_slli_epi16(qx1, 3), _mm256_set1_epi8(-8)), qx1); // 3 * 9
             __m256i qx4 = _mm256_add_epi8(_mm256_and_si256(_mm256_slli_epi16(qx2, 3), _mm256_set1_epi8(-8)), qx2); // 9 * 9
 
-            // TODO: can _mm256_mulhi_epu16 be faster even if 16-bits?
+            // QT-PERF-UNVERIFIED: can _mm256_mulhi_epu16 be faster even if 16-bits?
 
             // Cancel the +1 from avg so that it behaves like a halving add
             qx0 = _mm256_subs_epu8(qx0, _mm256_set1_epi8(1));

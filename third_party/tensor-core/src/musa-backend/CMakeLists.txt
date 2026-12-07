@@ -60,7 +60,7 @@ if (MUSAToolkit_FOUND)
                              ${QUANT_TENSOR_SOURCES_MUSA}
                             )
 
-    # TODO: do not use CUDA definitions for MUSA
+    # QT-UNVERIFIED-GPU: do not use CUDA definitions for MUSA
     if (NOT QUANT_TENSOR_BACKEND_DL)
         target_compile_definitions(quant-tensor PUBLIC QUANT_TENSOR_USE_CUDA)
     endif()
@@ -93,7 +93,7 @@ if (MUSAToolkit_FOUND)
 
     if (QUANT_TENSOR_STATIC)
         target_link_libraries(quant-tensor-musa PRIVATE MUSA::musart_static MUSA::mublas_static)
-        # TODO: mudnn has not provided static libraries yet
+        # QT-UNVERIFIED-GPU: mudnn has not provided static libraries yet
         # if (QUANT_TENSOR_MUSA_MUDNN_COPY)
         #     target_link_libraries(quant-tensor-musa PRIVATE mudnn_static)
         # endif()

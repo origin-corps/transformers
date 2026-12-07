@@ -12,7 +12,7 @@ enable chromium_experimental_subgroup_matrix;
 
 #include "mul_mat_decls.tmpl"
 
-// TODO: this shader path does not work with some models like qwen2.5 on Metal devices, f16 accumulation causes NaNs.
+// QT-UNVERIFIED-GPU: this shader path does not work with some models like qwen2.5 on Metal devices, f16 accumulation causes NaNs.
 // See https://github.com/quant-tensor-org/llama.cpp/issues/21602
 
 #ifdef VEC

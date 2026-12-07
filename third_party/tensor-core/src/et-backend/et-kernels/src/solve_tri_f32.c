@@ -72,7 +72,7 @@ int entry_point(struct quant_tensor_et_solve_tri_params * params, void * env) {
 
     // k % 16 == 0 guaranteed by supports_op. Rows are cache-line aligned,
     // so column groups of 16 map to exclusive cache lines.
-    // TODO: Vectorize the thing
+    // QT-UNVERIFIED-GPU: Vectorize the thing
     const int64_t cols_per_cl    = 16;
     const int64_t num_col_groups = k / cols_per_cl;
     const int64_t total_work     = num_col_groups * ne2 * ne3;

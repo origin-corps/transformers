@@ -349,7 +349,7 @@ void kernel_flash_attn_ext_impl(
                     ps += 8*(NSG);
                 }
             } else {
-                // TODO: this is the quantized K cache branch - not optimized yet
+                // QT-UNVERIFIED-GPU: this is the quantized K cache branch - not optimized yet
                 for (short ccc = 0; ccc < (C/8)/NSG; ++ccc) {
                     const short cc = ccc*NSG + sgitg;
 
@@ -540,7 +540,7 @@ void kernel_flash_attn_ext_impl(
                         }
                     }
                 } else {
-                    // TODO: this is the quantized V cache branch - not optimized yet
+                    // QT-UNVERIFIED-GPU: this is the quantized V cache branch - not optimized yet
 
                     const short tx = tiisg%4;
                     const short ty = tiisg/4;

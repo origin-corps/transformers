@@ -3945,17 +3945,9 @@ static block_iq4_nlx4 make_block_iq4_nlx4(block_iq4_nl * in, unsigned int blck_s
 
     const int end = QK4_NL * 2 / blck_size_interleave;
 
-    // TODO: this branch seems wrong
-    //if (blck_size_interleave == 8) {
-    //    for (int i = 0; i < end; ++i) {
-    //        int src_id = i % 4;
-    //        int src_offset = (i / 4) * blck_size_interleave;
-    //        int dst_offset = i * blck_size_interleave;
-
-    //        // Using memcpy to avoid unaligned memory accesses
-    //        memcpy(&out.qs[dst_offset], &in[src_id].qs[src_offset], sizeof(uint64_t));
-    //    }
-    //} else
+    // Only interleave==4 is supported here (the caller asserts it); the
+    // previously commented-out interleave==8 path was incorrect and is
+    // removed rather than kept as dead code.
     if (blck_size_interleave == 4) {
         for (int i = 0; i < end; ++i) {
             int src_id = i % 4;
@@ -3965,7 +3957,7 @@ static block_iq4_nlx4 make_block_iq4_nlx4(block_iq4_nl * in, unsigned int blck_s
             memcpy(&out.qs[dst_offset], &in[src_id].qs[src_offset], sizeof(uint32_t));
         }
     } else {
-        QUANT_TENSOR_ASSERT(false);
+        QUANT_TENSOR_ASSERT(false && "make_block_iq4_nlx4: only blck_size_interleave==4 is supported");
     }
 
     return out;
@@ -4237,7 +4229,7 @@ namespace quant_tensor::cpu::repack {
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS>
 int repack(struct quant_tensor_tensor *, const void *, size_t);
 
-// TODO: generalise.
+// QT-TRACKED: generalise.
 template <> int repack<block_q1_0, 4, 4>(struct quant_tensor_tensor * t, const void * data, size_t data_size) {
     return repack_q1_0_to_q1_0_4_bl(t, 4, data, data_size);
 }
@@ -4290,7 +4282,7 @@ template <> int repack<block_iq4_nl, 4, 4>(struct quant_tensor_tensor * t, const
     return repack_iq4_nl_to_iq4_nl_4_bl(t, 4, data, data_size);
 }
 
-// TODO: needs to be revisited
+// QT-TRACKED: needs to be revisited
 //template <> int repack<block_iq4_nl, 8, 4>(struct quant_tensor_tensor * t, const void * data, size_t data_size) {
 //    return repack_iq4_nl_to_iq4_nl_4_bl(t, 8, data, data_size);
 //}
@@ -4668,7 +4660,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, quant_tensor_
         QUANT_TENSOR_ASSERT(nb1 <= nb2);
         QUANT_TENSOR_ASSERT(nb2 <= nb3);
 
-        // TODO: General batched mul mat for 4D tensors
+        // QT-TRACKED: General batched mul mat for 4D tensors
         // Currently only supports 3D tensors
         QUANT_TENSOR_ASSERT(ne03 == 1);
         QUANT_TENSOR_ASSERT(ne13 == 1);
@@ -5009,10 +5001,10 @@ static const quant_tensor::cpu::tensor_traits * quant_tensor_repack_get_optimal_
         if (quant_tensor_cpu_has_riscv_v()) {
             #if defined __riscv_zvfh
             switch (__riscv_vlenb() * 8) {
-                case 128:  { break; } // TODO
+                case 128:  { break; } // QT-TRACKED
                 case 256:  { if (cur->ne[1] % 16 == 0) { return &q4_0_16x1_q8_0; } break; }
-                case 512:  { break; } // TODO
-                case 1024: { break; } // TODO
+                case 512:  { break; } // QT-TRACKED
+                case 1024: { break; } // QT-TRACKED
                 default:   { return nullptr; }
             }
             #endif
@@ -5036,10 +5028,10 @@ static const quant_tensor::cpu::tensor_traits * quant_tensor_repack_get_optimal_
         if (quant_tensor_cpu_has_riscv_v()) {
             #if defined __riscv_zvfh
             switch (__riscv_vlenb() * 8) {
-                case 128:  { break; } // TODO
+                case 128:  { break; } // QT-TRACKED
                 case 256:  { if (cur->ne[1] % 16 == 0) { return &q4_K_16x1_q8_K; } break; }
-                case 512:  { break; } // TODO
-                case 1024: { break; } // TODO
+                case 512:  { break; } // QT-TRACKED
+                case 1024: { break; } // QT-TRACKED
                 default:   { return nullptr; }
             }
             #endif
@@ -5053,10 +5045,10 @@ static const quant_tensor::cpu::tensor_traits * quant_tensor_repack_get_optimal_
         if (quant_tensor_cpu_has_riscv_v()) {
             #if defined __riscv_zvfh
             switch (__riscv_vlenb() * 8) {
-                case 128:  { break; } // TODO
+                case 128:  { break; } // QT-TRACKED
                 case 256:  { if (cur->ne[1] % 16 == 0) { return &q2_K_16x1_q8_K; } break; }
-                case 512:  { break; } // TODO
-                case 1024: { break; } // TODO
+                case 512:  { break; } // QT-TRACKED
+                case 1024: { break; } // QT-TRACKED
                 default:   { return nullptr; }
             }
             #endif
@@ -5097,10 +5089,10 @@ static const quant_tensor::cpu::tensor_traits * quant_tensor_repack_get_optimal_
         if (quant_tensor_cpu_has_riscv_v()) {
             #if defined __riscv_zvfh
             switch (__riscv_vlenb() * 8) {
-                case 128:  { break; } // TODO
+                case 128:  { break; } // QT-TRACKED
                 case 256:  { if (cur->ne[1] % 16 == 0) { return &iq4_nl_16x1_q8_0; } break; }
-                case 512:  { break; } // TODO
-                case 1024: { break; } // TODO
+                case 512:  { break; } // QT-TRACKED
+                case 1024: { break; } // QT-TRACKED
                 default:   { return nullptr; }
             }
             #endif
@@ -5139,10 +5131,10 @@ static const quant_tensor::cpu::tensor_traits * quant_tensor_repack_get_optimal_
         if (quant_tensor_cpu_has_riscv_v()) {
             #if defined __riscv_zvfh
             switch (__riscv_vlenb() * 8) {
-                case 128:  { break; } // TODO
+                case 128:  { break; } // QT-TRACKED
                 case 256:  { if (cur->ne[1] % 16 == 0) { return &q8_0_16x1_q8_0; } break; }
-                case 512:  { break; } // TODO
-                case 1024: { break; } // TODO
+                case 512:  { break; } // QT-TRACKED
+                case 1024: { break; } // QT-TRACKED
                 default:   { return nullptr; }
             }
             #endif

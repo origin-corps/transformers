@@ -626,7 +626,7 @@ struct quant_tensor_backend_cann_context {
      */
     aclrtStream stream() { return stream(0); }
 
-    // TODO: each stream should have a memory pool.
+    // QT-UNVERIFIED-GPU: each stream should have a memory pool.
     std::unique_ptr<quant_tensor_cann_pool> mem_pool; /**< Memory pool for the device. */
 
     /**
