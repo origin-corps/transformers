@@ -1,9 +1,10 @@
 #pragma once
 
 // Change notice: ported from the pinned reference implementation (4f96610e),
-// vocabulary core. Identifiers renamed to the quant namespace. Only the
-// SPM and BPE tokenizer sessions are implemented here (the complete field
-// for those two model families); other model families fail loudly in
+// vocabulary core. Identifiers renamed to the quant namespace. Implemented
+// session families: SPM, BPE, WPM ("bert"), UGM ("t5"), RWKV, PLaMo2/3,
+// and the BPE-family HybridDNA / Whitespace sessions (selected by
+// tokenizer_model, as upstream). Unsupported model families fail loudly in
 // from_metadata instead of silently mis-tokenizing.
 
 #include "quant/gguf_min.h"
@@ -49,7 +50,18 @@ constexpr bool has_attr(TokenAttr attrs, TokenAttr flag) {
     return static_cast<uint16_t>(attrs & flag) != 0;
 }
 
-enum class VocabType : uint8_t { None = 0, Spm = 1, Bpe = 2 };
+// HybridDNA and Whitespace are BPE-family sessions (type Bpe, selected by
+// tokenizer_model), matching upstream dispatch; they have no distinct type.
+enum class VocabType : uint8_t {
+    None = 0,
+    Spm = 1,
+    Bpe = 2,
+    Wpm = 3,    // "bert"
+    Ugm = 4,    // "t5": unigram Viterbi over SentencePiece scores
+    Rwkv = 5,   // "rwkv": longest match over escape-decoded token bytes
+    Plamo2 = 6, // "plamo2": DP over token scores + byte fallback, no pre-segmentation
+    Plamo3 = 7, // "plamo3": same DP plus tag/run pre-segmentation
+};
 
 // Pre-tokenizer families with an implemented regex set. Numeric values
 // follow the reference numbering for the implemented subset.
@@ -120,6 +132,11 @@ struct VocabConfig {
     bool ignore_merges = false;
     bool dna_auto_tags = false;
     MetaspacePrependScheme metaspace_prepend_scheme = MetaspacePrependScheme::Never;
+    // Upstream impl defaults: escape_whitespaces=true (BPE load clears it);
+    // treat_whitespace_as_suffix=false (UGM normalization appends the
+    // escaped space instead of prepending it when set).
+    bool escape_whitespaces = true;
+    bool treat_whitespace_as_suffix = false;
     NormalizerOptions normalizer;
 
     std::vector<TokenId> suppress_tokens;
@@ -128,6 +145,15 @@ struct VocabConfig {
                                             // would interpret it
     int token_type_count = 0;
     bool byte_encode = true; // BPE session: byte-level encoding on/off
+};
+
+// One node of the compact byte trie used by the UGM/RWKV sessions
+// (left-child/right-sibling links; node 0 is a trie root).
+struct ByteTrieNode {
+    uint8_t byte = 0;
+    int32_t first_child = -1;
+    int32_t next_sibling = -1;
+    TokenId value = kNoToken;
 };
 
 class Vocab {
@@ -191,6 +217,8 @@ public:
     bool get_add_sep() const { return cfg_.add_sep; }
     bool get_ignore_merges() const { return cfg_.ignore_merges; }
     bool get_clean_spaces() const { return cfg_.clean_spaces; }
+    bool get_escape_whitespaces() const { return cfg_.escape_whitespaces; }
+    bool get_treat_whitespace_as_suffix() const { return cfg_.treat_whitespace_as_suffix; }
     MetaspacePrependScheme get_metaspace_prepend_scheme() const { return cfg_.metaspace_prepend_scheme; }
     const NormalizerOptions & get_normalizer_opts() const { return cfg_.normalizer; }
     const std::vector<TokenId> & get_suppress_tokens() const { return cfg_.suppress_tokens; }
@@ -219,14 +247,44 @@ private:
     };
 
     void init_indexes();
+    TokenId text_to_token_view(std::string_view text) const;
     std::string piece_for_token(TokenId id) const;
     void tokenize_spm(const std::string & text, std::vector<TokenId> & output) const;
     void tokenize_bpe(const std::string & text, std::vector<TokenId> & output) const;
+    void tokenize_wpm(const std::string & text, std::vector<TokenId> & output) const;
+    void tokenize_ugm(const std::string & text, std::vector<TokenId> & output) const;
+    void tokenize_rwkv(const std::string & text, std::vector<TokenId> & output) const;
+    void tokenize_plamo(const std::string & text, std::vector<TokenId> & output) const;
+    void tokenize_hybriddna(const std::string & text, std::vector<TokenId> & output) const;
+    void tokenize_whitespace(const std::string & text, std::vector<TokenId> & output) const;
+    void plamo_encode_cpts(const std::vector<uint32_t> & cpts, std::vector<TokenId> & output) const;
     std::vector<std::string> bpe_regex_exprs() const;
+
+    // UGM normalization (SentencePiece precompiled charmap / XCDA).
+    struct UgMNormChunk {
+        const char * ptr = nullptr;
+        size_t len = 0;
+        size_t consumed = 0;
+    };
+    UgMNormChunk ugm_normalize_prefix(const std::string & input, size_t offset) const;
+    void ugm_normalize(const std::string & input, std::string * normalized) const;
 
     VocabConfig cfg_;
     int max_token_len_ = 0;
-    std::unordered_map<std::string, TokenId> token_to_id_;
+    // Transparent string_view hasher so substring searches can use
+    // heterogeneous find() without allocating (std::hash<std::string>
+    // is not transparent in the MSVC STL).
+    struct StrViewHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view v) const noexcept {
+            return std::hash<std::string_view>{}(v);
+        }
+    };
+    struct StrViewEqual {
+        using is_transparent = void;
+        bool operator()(std::string_view a, std::string_view b) const noexcept { return a == b; }
+    };
+    std::unordered_map<std::string, TokenId, StrViewHash, StrViewEqual> token_to_id_;
     std::vector<std::string> piece_cache_;
     std::deque<std::string> bpe_rank_strs_; // stable backing for rank keys
     std::unordered_map<BpeRankKey, int, BpeRankHash> bpe_ranks_;
@@ -234,6 +292,32 @@ private:
     // at init (longest first), bucketed by first byte, instead of
     // rescanning the whole vocabulary on every tokenize call.
     std::array<std::vector<std::pair<std::string, TokenId>>, 256> specials_by_first_byte_;
+
+    // Compact byte trie (left-child/right-sibling) for UGM token matching,
+    // UGM user-defined prefix matching, and RWKV longest match. Node 0 is
+    // the root. This replaces upstream's per-node std::map trie: one flat
+    // vector, no per-node allocation (performance pass).
+    using Trie = std::vector<ByteTrieNode>;
+    Trie ugm_trie_;
+    Trie ugm_user_trie_;
+    Trie rwkv_trie_;
+    float ugm_unknown_score_ = 0.0f;
+    // UGM precompiled charmap, decoded once at init (little-endian entries;
+    // no reinterpret_cast into cfg_.precompiled_charsmap).
+    std::vector<uint32_t> ugm_xcda_;
+    std::string ugm_replacements_;
+    // PLaMo byte-fallback tokens by byte value; built and fully validated
+    // at init for Plamo2/Plamo3 (upstream throws when any byte token is
+    // missing, and tokenization relies on all 256).
+    std::array<TokenId, 256> plamo_bytes_{};
+    int plamo_max_cpt_len_ = 0;
+    // HybridDNA: id of "<oov>" when present. K-mer tokens after it carry a
+    // reserved-marker suffix in their stored text so they stay distinct
+    // from identical base tokens in token_to_id_; detokenized pieces strip
+    // the marker (and any N padding). Tracked deferral: token_text() still
+    // returns the stored marker-suffixed form, where upstream erases the
+    // marker (and trailing Ns) from stored token text at load.
+    TokenId dna_oov_id_ = kNoToken;
 };
 
 } // namespace quant
