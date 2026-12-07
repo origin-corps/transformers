@@ -627,9 +627,13 @@ endif()
 
 # ---- Fusion model server (src/model_server, exe fusion-model-server) ----
 # The server implementation is self-contained (vendored cpp-httplib + JSON +
-# SHA-256 under third_party/); it does not link quant_core today because its
-# runtime surface is the declared fusion_common shim set (see
-# src/model_server/model_shim_*.h) that the common/model slices replace.
+# SHA-256 under third_party/). Generation wiring (slice/server-generation):
+# the runtime/sampling/common shims now call the real engines --
+# fusion-common (src/common sampler + seam bindings over quant::Vocab),
+# quant_inference (seam bindings TU), and quant_arch_models
+# (quant::FusionExecutor, needs QUANT_TENSOR_CORE; without it decode
+# fails loudly by name). The remaining model_shim_* files (arg/chat/log/
+# misc/mtmd) stay as the declared L3 surface for those subsystems.
 if(QUANT_BUILD_MODEL_SERVER)
   find_package(Threads REQUIRED)
 
@@ -680,6 +684,14 @@ if(QUANT_BUILD_MODEL_SERVER)
   target_compile_definitions(quant_model_server PRIVATE NOMINMAX)
   target_include_directories(quant_model_server PUBLIC include PRIVATE src/model_server third_party/fusion-json/include third_party/subprocess/include third_party/subprocess/include/sheredom third_party/fusion_mtmd_hash)
   target_link_libraries(quant_model_server PUBLIC quant_cpp_httplib fusion_json_vendor fusion_mtmd_hash Threads::Threads)
+  # Real generation engines (see section comment above). fusion-common is
+  # defined later in this file (same pattern as fusion_json_vendor above)
+  # and requires QUANT_BUILD_FUSION_COMMON=ON (default).
+  target_link_libraries(quant_model_server PRIVATE fusion-common quant_inference)
+  if(QUANT_TENSOR_CORE)
+    target_compile_definitions(quant_model_server PRIVATE FUSION_SERVER_HAS_EXECUTOR=1)
+    target_link_libraries(quant_model_server PRIVATE quant_arch_models)
+  endif()
 
   add_executable(fusion-model-server tools/model_server_main.cpp)
   target_link_libraries(fusion-model-server PRIVATE quant_model_server)

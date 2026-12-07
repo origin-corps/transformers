@@ -432,8 +432,16 @@ int32_t fusion_mtmd_helper_decode_image_chunk(fusion_mtmd_context *, fusion_mode
     return -1;
 }
 
-fusion_mtmd_helper_cap fusion_mtmd_helper_get_capabilities(const fusion_model *, const fusion_mtmd_context *) {
-    return {};
+fusion_mtmd_helper_cap fusion_mtmd_helper_get_capabilities(const fusion_model * model, const fusion_mtmd_context *) {
+    fusion_mtmd_helper_cap cap;
+    if (model != nullptr) {
+        // A loaded text model supports chat/completions and text
+        // generation in the tiny runtime; no multimodal capability is
+        // claimed (there is no mmproj wired into the server shim).
+        cap.chat = true;
+        cap.text_gen = true;
+    }
+    return cap;
 }
 
 void fusion_mtmd_helper_video_free(fusion_mtmd_helper_video * video) { delete video; }
