@@ -24,6 +24,83 @@ namespace quant {
 
 #define MAX_REPETITION_THRESHOLD 2000
 #define GRAMMAR_RECURSIVE_LIMIT 256
+
+// Memory budgets for the grammar engine (see
+// docs/grammar-integration-memory-method.md). Every bound below fails
+// loudly (throw / nullptr init) instead of materializing unbounded
+// stacks, rules, or candidate decodings:
+// - kGrammarMaxStacks: deduped parallel-stack frontier. Ambiguous
+//   grammars can otherwise grow the frontier multiplicatively
+//   (grammar_advance_stack expands every alternate of every nested
+//   rule reference), e.g. 2^depth stacks from a depth-sized grammar.
+// - kGrammarMaxStacksTransient: undeduped accumulation across the
+//   multiple advance calls that share one output vector; call sites
+//   dedupe with grammar_dedupe_stacks() and then enforce kGrammarMaxStacks.
+// - kGrammarMaxAdvanceSeen / todo work in a single advance call.
+// - kGrammarMaxRules / kGrammarMaxTotalElements: retained grammar size.
+//   GrammarElement is 8 bytes, so the element cap bounds the rule
+//   vectors to ~8 MiB (plus per-rule vector overhead).
+// - kGrammarMaxRepetitionElements: elements copied by one repetition
+//   expansion, prev_rule.size() * repetitions. The historical rule-count
+//   check alone misses this: a 100k-char literal with {2000} copies
+//   200M elements (1.6 GiB) while passing the rule-count check.
+// - kGrammarMaxLeftFactorPasses: passes of grammar_left_factor(), whose
+//   work is O(passes * rules * elements) if it ever failed to converge.
+// - kGrammarMaxTriggerBufferBytes: lazy-grammar trigger_buffer, which
+//   otherwise grows by one piece per accepted token, forever.
+// - kGrammarMaxCandidateCodepoints: total code points decoded by one
+//   grammar_apply() call (flat arena, see grammar_apply).
+// - kGrammarMaxRejectDepth / retained stacks: levels of
+//   grammar_reject_candidates() each retain a full stack frontier.
+static constexpr size_t kGrammarMaxStacks                 = 16384;
+static constexpr size_t kGrammarMaxStacksTransient        = kGrammarMaxStacks * 4;
+static constexpr size_t kGrammarMaxAdvanceSeen            = 65536;
+static constexpr size_t kGrammarMaxRules                  = 65536;
+static constexpr size_t kGrammarMaxTotalElements          = 1u << 20;
+static constexpr size_t kGrammarMaxRepetitionElements     = 1u << 20;
+static constexpr size_t kGrammarMaxLeftFactorPasses       = 256;
+static constexpr size_t kGrammarMaxTriggerBufferBytes     = 16384;
+static constexpr uint64_t kGrammarMaxCandidateCodepoints  = 1u << 24;
+static constexpr size_t kGrammarMaxRejectDepth            = 1024;
+static constexpr size_t kGrammarMaxRejectRetainedStacks   = 131072;
+
+// True iff the rule set fits the retained-size budgets. Prints to stderr
+// (the GRAMMAR_LOG_* macros above are compiled out) so failures are loud.
+static bool grammar_rules_within_budget(const GrammarRules & rules, const char * where) {
+    if (rules.size() > kGrammarMaxRules) {
+        fprintf(stderr, "grammar %s: %zu rules exceeds budget %zu\n", where, rules.size(), kGrammarMaxRules);
+        return false;
+    }
+    size_t total = 0;
+    for (const auto & rule : rules) {
+        total += rule.size();
+        if (total > kGrammarMaxTotalElements) {
+            fprintf(stderr, "grammar %s: %zu elements exceeds budget %zu\n", where, total, kGrammarMaxTotalElements);
+            return false;
+        }
+    }
+    return true;
+}
+
+// Sort + unique: replaces the former O(n^2) linear dedup scans against
+// the accumulated stack vector. Stack order is not observable (masking
+// and accepting are set operations over stacks), so ordering by the
+// lexicographic pointer sequence is safe.
+static void grammar_dedupe_stacks(GrammarStacks & stacks) {
+    if (stacks.size() < 2) {
+        return;
+    }
+    std::sort(stacks.begin(), stacks.end());
+    stacks.erase(std::unique(stacks.begin(), stacks.end()), stacks.end());
+}
+
+static void grammar_check_stack_budget(const GrammarStacks & stacks, const char * where) {
+    if (stacks.size() > kGrammarMaxStacks) {
+        throw std::runtime_error(std::string("grammar stack frontier budget exceeded in ") + where +
+                                 ": " + std::to_string(stacks.size()) + " stacks > " +
+                                 std::to_string(kGrammarMaxStacks));
+    }
+}
 //
 // helpers
 //
@@ -573,8 +650,18 @@ const char * GrammarParser::parse_sequence(
             total_rules = min_times;
         }
 
-        if (n_prev_rules * total_rules > MAX_REPETITION_THRESHOLD) {
+        // Overflow-checked form of n_prev_rules * total_rules > threshold:
+        // the unchecked product could wrap past the cap on crafted input.
+        if (total_rules > 0 && n_prev_rules > (uint64_t) MAX_REPETITION_THRESHOLD / total_rules) {
             throw std::runtime_error("number of rules that are going to be repeated multiplied by the new repetition exceeds sane defaults, please reduce the number of repetitions or rule complexity");
+        }
+        // Element-weighted budget: the copies below materialize
+        // prev_rule.size() elements per repetition (inline copies for the
+        // minimum, one generated rule of that size per optional step), so
+        // bound prev_rule.size() * total_rules before copying anything.
+        if (total_rules > 0 &&
+                (uint64_t) prev_rule.size() > kGrammarMaxRepetitionElements / total_rules) {
+            throw std::runtime_error("expanded repetition exceeds element budget, please reduce the number of repetitions or the size of the repeated item");
         }
 
         if (min_times == 0) {
@@ -735,6 +822,14 @@ const char * GrammarParser::parse_sequence(
                 throw std::runtime_error(std::string("number of repetitions exceeds sane defaults, please reduce the number of repetitions"));
             }
             if (max_times != UINT64_MAX && max_times > MAX_REPETITION_THRESHOLD) {
+                // Clamp to unbounded (existing semantics, relied on by
+                // test_grammar_parser for {0,5000} / {3,5000}), but say so
+                // loudly: the resulting grammar accepts more than the
+                // stated maximum. This is a semantic looseness, not a
+                // memory risk: the unbounded form generates one
+                // recursive rule instead of max_times optional rules.
+                fprintf(stderr, "grammar: repetition max %llu exceeds %d; treating as unbounded\n",
+                        (unsigned long long) max_times, MAX_REPETITION_THRESHOLD);
                 max_times = UINT64_MAX;
             }
             if (max_times < min_times) {
@@ -796,6 +891,12 @@ bool GrammarParser::parse(const char * src) {
                     }
                 }
             }
+        }
+        // Retained-size budget, checked after parsing so a grammar whose
+        // expansions (repetitions, synthesized group rules) retained more
+        // elements than the budgets allow fails here instead of in init.
+        if (!grammar_rules_within_budget(rules, "GrammarParser::parse")) {
+            throw std::runtime_error("grammar exceeds rule/element budget");
         }
     } catch (const std::exception & err) {
         fprintf(stderr, "%s: error parsing grammar: %s\n\n%s\n", __func__, err.what(), src);
@@ -1004,11 +1105,25 @@ static void grammar_advance_stack(
         if (!inserted) {
             continue;
         }
+        // Work budget: `seen` holds one heap-allocated stack copy per
+        // distinct intermediate stack; without a cap an ambiguous grammar
+        // grows it (and `todo`) without bound.
+        if (seen.size() > kGrammarMaxAdvanceSeen) {
+            throw std::runtime_error("grammar stack advance budget exceeded (seen stacks > " +
+                                     std::to_string(kGrammarMaxAdvanceSeen) + ")");
+        }
         const GrammarStack & curr_stack = *curr_stack_it;
 
         if (curr_stack.empty()) {
-            if (std::find(new_stacks.begin(), new_stacks.end(), curr_stack) == new_stacks.end()) {
-                new_stacks.emplace_back(curr_stack);
+            // No linear find against new_stacks: `seen` already guarantees
+            // this stack is popped at most once per advance call. Call
+            // sites that accumulate across several advance calls dedupe
+            // once with grammar_dedupe_stacks() (sort+unique) instead of
+            // the former O(n) scan per insertion here.
+            new_stacks.emplace_back(curr_stack);
+            if (new_stacks.size() > kGrammarMaxStacksTransient) {
+                throw std::runtime_error("grammar stack frontier budget exceeded (transient stacks > " +
+                                         std::to_string(kGrammarMaxStacksTransient) + ")");
             }
             continue;
         }
@@ -1030,6 +1145,10 @@ static void grammar_advance_stack(
                     // if alternate is nonempty, add to stack
                     next_stack.push_back(subpos);
                 }
+                if (todo.size() > kGrammarMaxAdvanceSeen) {
+                    throw std::runtime_error("grammar stack advance budget exceeded (pending stacks > " +
+                                             std::to_string(kGrammarMaxAdvanceSeen) + ")");
+                }
                 todo.push_back(std::move(next_stack));
                 while (!grammar_is_end_of_sequence(subpos)) {
                     // scan to end of alternate def
@@ -1049,9 +1168,13 @@ static void grammar_advance_stack(
         case GreType::kCharAny:
         case GreType::kToken:
         case GreType::kTokenNot:
-            if (std::find(new_stacks.begin(), new_stacks.end(), curr_stack) == new_stacks.end()) {
-                // only add the stack if it's not a duplicate of one we already have
-                new_stacks.emplace_back(curr_stack);
+            // Unique within this call by the `seen` guard above (see the
+            // empty-stack case); cross-call duplicates are deduped by
+            // call sites via grammar_dedupe_stacks().
+            new_stacks.emplace_back(curr_stack);
+            if (new_stacks.size() > kGrammarMaxStacksTransient) {
+                throw std::runtime_error("grammar stack frontier budget exceeded (transient stacks > " +
+                                         std::to_string(kGrammarMaxStacksTransient) + ")");
             }
             break;
         default:
@@ -1099,7 +1222,15 @@ static void grammar_left_factor(GrammarRules & rules) {
     // Original rules factor at most once; generated rules do not resolve references.
     // Each new suffix removes a non-empty prefix.
     bool changed = true;
+    uint32_t factor_passes = 0;
     while (changed) {
+        // Each factoring strictly reduces total elements, so this loop
+        // converges; the pass/rule caps are a loud backstop against a
+        // pathological rule set making it quadratic-to-unbounded before
+        // the post-factoring budget check in grammar_init ever runs.
+        if (++factor_passes > kGrammarMaxLeftFactorPasses || rules.size() > kGrammarMaxRules) {
+            throw std::runtime_error("grammar left-factoring budget exceeded (passes/rules), please simplify the grammar");
+        }
         changed = false;
         const size_t n_rules = rules.size();
 
@@ -1210,6 +1341,9 @@ static void grammar_left_factor(GrammarRules & rules) {
             new_rule.push_back({GreType::kEnd, 0});
 
             rules.push_back(std::move(suffix_choice));
+            if (rules.size() > kGrammarMaxRules) {
+                throw std::runtime_error("grammar left-factoring budget exceeded (rules), please simplify the grammar");
+            }
             rules[ri] = std::move(new_rule);
             changed = true;
         }
@@ -1315,6 +1449,10 @@ void grammar_accept_char(struct Grammar * grammar, uint32_t chr) {
         grammar_accept_chr(*grammar, stack, chr, stacks_new);
     }
 
+    // grammar_accept_chr accumulates into one vector across source stacks;
+    // dedupe once here (sort+unique) and enforce the frontier budget.
+    grammar_dedupe_stacks(stacks_new);
+    grammar_check_stack_budget(stacks_new, "grammar_accept_char");
     grammar->stacks = std::move(stacks_new);
 }
 
@@ -1397,7 +1535,7 @@ static bool grammar_reject_step(
 // no recursion: a level per code point, a token from the GGUF can be long
 static GrammarCandidates grammar_reject_candidates(
         const GrammarRules      & rules,
-        const GrammarStacks     & stacks,
+        GrammarStacks                 stacks,
         const GrammarCandidates & candidates) {
     assert(!stacks.empty()); // REVIEW
 
@@ -1413,7 +1551,10 @@ static GrammarCandidates grammar_reject_candidates(
     std::iota(all.begin(), all.end(), 0u);
 
     std::vector<level> levels;
-    levels.push_back({ stacks, 0, std::move(all), {} });
+    levels.push_back({ std::move(stacks), 0, std::move(all), {} });
+    // Every level retains its full frontier while deeper levels run, so
+    // bound the retained total (depth cap below bounds the level count).
+    size_t retained_stacks = levels.back().stacks.size();
 
     while (true) {
         level & lv = levels.back();
@@ -1425,6 +1566,7 @@ static GrammarCandidates grammar_reject_candidates(
             // the rejects at the next code point belong to stacks[i] of the parent level
             level & parent = levels[levels.size() - 2];
             parent.rejects.insert(parent.rejects.end(), lv.cur.begin(), lv.cur.end());
+            retained_stacks -= levels.back().stacks.size();
             levels.pop_back();
             parent.cur = std::move(parent.rejects);
             parent.rejects = {};
@@ -1443,6 +1585,15 @@ static GrammarCandidates grammar_reject_candidates(
         }
 
         assert(!next_stacks.empty());
+        if (levels.size() > kGrammarMaxRejectDepth) {
+            throw std::runtime_error("grammar candidate rejection depth budget exceeded (>" +
+                                     std::to_string(kGrammarMaxRejectDepth) + " code points)");
+        }
+        retained_stacks += next_stacks.size();
+        if (retained_stacks > kGrammarMaxRejectRetainedStacks) {
+            throw std::runtime_error("grammar candidate rejection stack budget exceeded (retained stacks > " +
+                                     std::to_string(kGrammarMaxRejectRetainedStacks) + ")");
+        }
         lv.rejects = std::move(rejects);
         levels.push_back({ std::move(next_stacks), 0, std::move(next), {} });
     }
@@ -1492,8 +1643,20 @@ std::unique_ptr<Grammar> grammar_init(
         }
     }
 
+    if (!grammar_rules_within_budget(vec_rules, "grammar_init")) {
+        return nullptr;
+    }
+
     // Left-factor rules to reduce redundant parallel stacks
-    grammar_left_factor(vec_rules);
+    try {
+        grammar_left_factor(vec_rules);
+    } catch (const std::exception & err) {
+        fprintf(stderr, "grammar_init: left-factoring failed: %s\n", err.what());
+        return nullptr;
+    }
+    if (!grammar_rules_within_budget(vec_rules, "grammar_init after left-factoring")) {
+        return nullptr;
+    }
 
     // Check for left recursion (use post-factoring rule count)
     const size_t n_rules_total = vec_rules.size();
@@ -1515,27 +1678,44 @@ std::unique_ptr<Grammar> grammar_init(
         return nullptr;
     }
 
+    if (start_rule_index >= vec_rules.size()) {
+        fprintf(stderr, "grammar_init: start rule index %zu out of range (%zu rules)\n",
+                start_rule_index, vec_rules.size());
+        return nullptr;
+    }
+
     // loop over alternates of start rule to build initial stacks
     GrammarStacks stacks;
-    pos = vec_rules[start_rule_index].data();
-    do {
-        GrammarStack stack;
-        if (!grammar_is_end_of_sequence(pos)) {
-            // if alternate is nonempty, add to stack
-            stack.push_back(pos);
-        }
-        grammar_advance_stack(vec_rules, stack, stacks);
-        while (!grammar_is_end_of_sequence(pos)) {
-            // scan to end of alternate def
-            pos++;
-        }
-        if (pos->type == GreType::kAlt) {
-            // there's another alternate def of this rule to process
-            pos++;
-        } else {
-            break;
-        }
-    } while (true);
+    try {
+        pos = vec_rules[start_rule_index].data();
+        do {
+            GrammarStack stack;
+            if (!grammar_is_end_of_sequence(pos)) {
+                // if alternate is nonempty, add to stack
+                stack.push_back(pos);
+            }
+            grammar_advance_stack(vec_rules, stack, stacks);
+            while (!grammar_is_end_of_sequence(pos)) {
+                // scan to end of alternate def
+                pos++;
+            }
+            if (pos->type == GreType::kAlt) {
+                // there's another alternate def of this rule to process
+                pos++;
+            } else {
+                break;
+            }
+        } while (true);
+        // Advance calls for distinct start alternates can converge on the
+        // same stack; dedupe once here, then enforce the frontier budget.
+        // Budget failures are loud init failures (nullptr), never a
+        // silently truncated stack set.
+        grammar_dedupe_stacks(stacks);
+        grammar_check_stack_budget(stacks, "grammar_init initial stacks");
+    } catch (const std::exception & err) {
+        fprintf(stderr, "grammar_init: initial stack construction failed: %s\n", err.what());
+        return nullptr;
+    }
 
     auto opaque_tokens = grammar_opaque_tokens(vec_rules);
 
@@ -1596,8 +1776,20 @@ std::unique_ptr<Grammar> grammar_init(
         vec_rules[i].push_back({GreType::kEnd, 0});
     }
 
+    if (!grammar_rules_within_budget(vec_rules, "grammar_init")) {
+        return nullptr;
+    }
+
     // Left-factor rules to reduce redundant parallel stacks
-    grammar_left_factor(vec_rules);
+    try {
+        grammar_left_factor(vec_rules);
+    } catch (const std::exception & err) {
+        fprintf(stderr, "grammar_init: left-factoring failed: %s\n", err.what());
+        return nullptr;
+    }
+    if (!grammar_rules_within_budget(vec_rules, "grammar_init after left-factoring")) {
+        return nullptr;
+    }
 
     // Check for left recursion (use post-factoring rule count)
     const size_t n_rules_total = vec_rules.size();
@@ -1621,25 +1813,36 @@ std::unique_ptr<Grammar> grammar_init(
 
     // loop over alternates of start rule to build initial stacks
     GrammarStacks stacks;
-    pos = vec_rules[start_rule_index].data();
-    do {
-        GrammarStack stack;
-        if (!grammar_is_end_of_sequence(pos)) {
-            // if alternate is nonempty, add to stack
-            stack.push_back(pos);
-        }
-        grammar_advance_stack(vec_rules, stack, stacks);
-        while (!grammar_is_end_of_sequence(pos)) {
-            // scan to end of alternate def
-            pos++;
-        }
-        if (pos->type == GreType::kAlt) {
-            // there's another alternate def of this rule to process
-            pos++;
-        } else {
-            break;
-        }
-    } while (true);
+    try {
+        pos = vec_rules[start_rule_index].data();
+        do {
+            GrammarStack stack;
+            if (!grammar_is_end_of_sequence(pos)) {
+                // if alternate is nonempty, add to stack
+                stack.push_back(pos);
+            }
+            grammar_advance_stack(vec_rules, stack, stacks);
+            while (!grammar_is_end_of_sequence(pos)) {
+                // scan to end of alternate def
+                pos++;
+            }
+            if (pos->type == GreType::kAlt) {
+                // there's another alternate def of this rule to process
+                pos++;
+            } else {
+                break;
+            }
+        } while (true);
+        // Advance calls for distinct start alternates can converge on the
+        // same stack; dedupe once here, then enforce the frontier budget.
+        // Budget failures are loud init failures (nullptr), never a
+        // silently truncated stack set.
+        grammar_dedupe_stacks(stacks);
+        grammar_check_stack_budget(stacks, "grammar_init initial stacks");
+    } catch (const std::exception & err) {
+        fprintf(stderr, "grammar_init: initial stack construction failed: %s\n", err.what());
+        return nullptr;
+    }
 
     std::vector<TokenId>    vec_trigger_tokens;
     std::vector<GrammarTriggerPattern> vec_trigger_patterns;
@@ -1692,8 +1895,32 @@ void grammar_apply(const struct Grammar & grammar, CandidateArray * cur_p) {
         }
     }
 
-    std::vector<std::pair<std::vector<uint32_t>, PartialUtf8>> candidates_decoded;
-    candidates_decoded.reserve(cur_p->size);
+    // Bounded flat-arena decoding. The previous form kept one heap
+    // vector<uint32_t> per candidate alive for the whole call (vocab-wide:
+    // ~256k allocations retained at once, plus the GrammarCandidates
+    // array). Now all code points live in one arena reserved up front to
+    // an exact upper bound -- sum(piece.size()+1), since decoding yields
+    // at most one code point per input byte plus the terminating 0 -- so
+    // the pointers stored in candidates_grammar stay valid (no arena
+    // reallocation), and the per-token decode temporary is freed each
+    // iteration. The total is budget-checked before anything is
+    // materialized; exceeding it is a loud failure, not an OOM.
+    uint64_t total_codepoints = 0;
+    for (size_t i = 0; i < cur_p->size; ++i) {
+        const TokenId id          = cur_p->data[i].id;
+        const std::string & piece = grammar.vocab->token_to_piece(id);
+        if (grammar.vocab->is_eog(id) || piece.empty() || piece[0] == 0) {
+            continue;
+        }
+        total_codepoints += (uint64_t) piece.size() + 1;
+        if (total_codepoints > kGrammarMaxCandidateCodepoints) {
+            throw std::runtime_error("grammar candidate decode budget exceeded (code points > " +
+                                     std::to_string(kGrammarMaxCandidateCodepoints) + ")");
+        }
+    }
+
+    std::vector<uint32_t> arena;
+    arena.reserve((size_t) total_codepoints);
 
     GrammarCandidates candidates_grammar;
     candidates_grammar.reserve(cur_p->size);
@@ -1709,8 +1936,10 @@ void grammar_apply(const struct Grammar & grammar, CandidateArray * cur_p) {
         } else if (piece.empty() || piece[0] == 0) {
             cur_p->data[i].logit = -INFINITY;
         } else {
-            candidates_decoded.push_back(grammar_decode_utf8(piece, grammar.partial_utf8));
-            candidates_grammar.push_back({ i, candidates_decoded.back().first.data(), candidates_decoded.back().second, id,
+            const auto decoded = grammar_decode_utf8(piece, grammar.partial_utf8);
+            const size_t offset = arena.size();
+            arena.insert(arena.end(), decoded.first.begin(), decoded.first.end());
+            candidates_grammar.push_back({ i, arena.data() + offset, decoded.second, id,
                                            grammar_is_opaque(grammar, id) });
         }
     }
@@ -1734,6 +1963,10 @@ void grammar_accept(struct Grammar & grammar, TokenId token) {
             GRAMMAR_LOG_DEBUG("Grammar triggered on token %u (`%s`)", token, piece.c_str());
             return;
         } else {
+            if (grammar.trigger_buffer.size() + piece.size() > kGrammarMaxTriggerBufferBytes) {
+                throw std::runtime_error("grammar trigger buffer budget exceeded (bytes > " +
+                                         std::to_string(kGrammarMaxTriggerBufferBytes) + ")");
+            }
             auto position = std::make_pair(grammar.trigger_buffer.size(), grammar.trigger_buffer.size() + piece.size());
             grammar.trigger_buffer_positions.push_back(std::make_pair(token, position));
             grammar.trigger_buffer += piece;
@@ -1837,19 +2070,26 @@ void grammar_accept_token(struct Grammar & grammar, TokenId token, const std::st
                 }
 
                 current_stacks = std::move(next_stacks);
+                // Dedupe between code points (streaming over the piece):
+                // converging sources must not multiply the frontier for
+                // the remaining code points of this token.
+                grammar_dedupe_stacks(current_stacks);
+                grammar_check_stack_budget(current_stacks, "grammar_accept_token");
                 if (current_stacks.empty()) {
                     break;
                 }
             }
 
             for (auto & surviving_stack : current_stacks) {
-                if (std::find(stacks_new.begin(), stacks_new.end(), surviving_stack) == stacks_new.end()) {
-                    stacks_new.emplace_back(surviving_stack);
-                }
+                // Deduped once after the loop (sort+unique below) instead
+                // of a linear scan per surviving stack.
+                stacks_new.emplace_back(std::move(surviving_stack));
             }
         }
     }
 
+    grammar_dedupe_stacks(stacks_new);
+    grammar_check_stack_budget(stacks_new, "grammar_accept_token");
     grammar.stacks = std::move(stacks_new);
     grammar.partial_utf8 = decoded.second;
 
