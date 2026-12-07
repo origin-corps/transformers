@@ -86,6 +86,8 @@ enum class FusionOp : int32_t {
     kRecurrentRead,
     kStateStore,
     kCpy,
+    kDiv,
+    kGelu,
 };
 
 const char* fusion_op_name(FusionOp op);
@@ -134,7 +136,7 @@ struct FusionArchCparams {
 };
 
 enum class FusionNormType : int32_t { kRms = 0, kLayer, kGroup };
-enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone };
+enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone, kReluSqr };
 enum class FusionGatingFunc : int32_t { kSoftmax = 0, kSigmoid, kNone };
 
 // Recurrent (state-space / linear-attention) state storage handed to the
@@ -200,6 +202,8 @@ public:
     FusionTensor add(FusionTensor a, FusionTensor b) const;
     FusionTensor sub(FusionTensor a, FusionTensor b) const;
     FusionTensor mul(FusionTensor a, FusionTensor b) const;
+    FusionTensor div(FusionTensor a, FusionTensor b) const;
+    FusionTensor gelu(FusionTensor a) const;
     FusionTensor neg(FusionTensor a) const;
     FusionTensor sqr(FusionTensor a) const;
     FusionTensor sigmoid(FusionTensor a) const;
