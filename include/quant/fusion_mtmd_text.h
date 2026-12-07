@@ -14,15 +14,24 @@
 //     of fusion_mtmd_text_batch_ext_init() and filled through the
 //     fusion_mtmd_text_batch_ext_* functions below.
 //
-// GAP-L4-TEXT-01: the real text-model implementation is owned by the L1/L2
-// slices and is not part of this slice. The accompanying stub implementation
-// (src/fusion_mtmd/fusion_mtmd_text_glue.cpp) therefore returns safe failure
-// values (null handles, -1, INT32_MIN for tokenize) instead of crashing, so
-// the multimodal library builds and its media paths work without a text
-// model. Callers must check for failure; tokenizing with a null vocab or
-// processing a batch through a stub context fails cleanly. When L1/L2 land,
-// replace the stub implementation with real backing storage behind these
-// exact declarations; the multimodal call sites do not change.
+// Real backend (GAP-L4-TEXT-01 closed for the landed scope; see
+// src/fusion_mtmd/fusion_mtmd_text_glue.cpp and docs/mtmd-runtime-verification.md):
+// model load parses a GGUF file (or a user gguf_context) through the
+// tensor-core GGUF reader, builds the arch model via the quant arch factory
+// (20 implemented architectures) and the vocab via quant::Vocab. Batch
+// processing records the arch graph and runs it on quant::FusionExecutor,
+// feeding the last logits row into the fusion_context seam. Honest limits,
+// all failing cleanly instead of faking results:
+//   - only F32/I32 tensors are materialized (executor named inputs are
+//     F32/I32); a file whose architecture tensors are quantized in other
+//     types fails to load. Dequantize-on-load is a named follow-up.
+//   - decode is full-replay per sequence (no KV cache in the landed graph
+//     IR): each process() re-runs the sequence history from position 0 and
+//     returns rows for the new positions. Correct, O(n^2) over a sequence.
+//   - positions use pos[0] only (the landed builders record single-section
+//     RoPE); ENCODE runs the same graph as DECODE.
+// Callers must still check for failure; a null vocab tokenizes to the
+// documented INT32_MIN signal and processing a null/invalid batch fails -1.
 //
 // Wire note: the architecture key helper
 // (fusion_mtmd_text_arch_kv_name) reproduces the exact GGUF key strings for
@@ -220,6 +229,13 @@ extern "C" {
                                      enum fusion_mtmd_text_process_type type,
                                      struct fusion_mtmd_text_batch_ext * batch);
 
+    // Output rows of the last successful fusion_mtmd_text_process() call.
+    // Embeddings: one row per processed position (index 0..n-1, -1 = last);
+    // null when the context was not created with embeddings enabled.
+    // Logits: rows for positions flagged output_logits (index among flagged
+    // positions, -1 = last flagged); when no position was flagged, -1 falls
+    // back to the last processed position (documented glue leniency).
+    // Returned pointers stay valid until the next process() call.
     float * fusion_mtmd_text_get_embeddings(struct fusion_mtmd_text_context * ctx);
     float * fusion_mtmd_text_get_embeddings_ith(struct fusion_mtmd_text_context * ctx, int32_t ith);
     float * fusion_mtmd_text_get_logits_ith(struct fusion_mtmd_text_context * ctx, int32_t ith);
@@ -300,6 +316,7 @@ struct fusion_mtmd_text_batch_ext {
         fusion_mtmd_text_token token = FUSION_MTMD_TEXT_TOKEN_NULL;
         bool has_embd = false;
         size_t embd_off = 0;
+        size_t n_rows = 0; // embedding rows held by this entry (0 for token entries)
         fusion_mtmd_text_seq_id seq_id = 0;
         fusion_mtmd_text_pos pos[4] = {0, 0, 0, 0};
         bool output_logits = false;

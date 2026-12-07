@@ -10,11 +10,14 @@
 // frame generation reusing the server's TTS loop shape.
 //
 // HONEST LIMITS (read before claiming speech output):
-//   * The text-model runtime behind fusion_mtmd_text is not landed at this
-//     base (GAP-L4-TEXT-01 in include/quant/fusion_mtmd_text.h): model and
-//     context creation fail cleanly, so this tool exits 2 with that exact
-//     reason instead of writing fake audio. Real-voice verification is
-//     PENDING that runtime plus real TTS weights; no speech claim is made.
+//   * The text-model glue behind fusion_mtmd_text is real (GAP-L4-TEXT-01
+//     backend landed: GGUF load via arch factory + vocab, graph decode via
+//     FusionExecutor), but only for F32/I32 tensor files in the 20
+//     implemented architectures -- quantized publisher checkpoints fail to
+//     load cleanly (dequantize-on-load is a named follow-up). This tool
+//     exits 2 on load failure and writes no fake audio. Real-voice
+//     verification additionally needs real TTS weights (backbone + mmproj);
+//     no speech claim is made without them.
 //   * There is no chat-template layer in the Fusion tools yet, so the -p
 //     text is passed to the pipeline verbatim. Models that require a
 //     rendered "tts" template prompt are rejected by the pipeline itself.
@@ -58,8 +61,8 @@ const char* kUsage =
     "  --synthetic               Smoke mode: synthetic tone through the audio APIs (NOT speech)\n"
     "  --caps <file>             Probe a projector file's capabilities (header only) and exit\n"
     "  --version                 Print version and exit\n"
-    "Real-voice output needs the text-model runtime (GAP-L4-TEXT-01) and TTS weights;\n"
-    "until then the real path fails cleanly with exit 2 and writes no audio.";
+    "Real-voice output needs a loadable backbone (F32/I32 GGUF, implemented arch)\n"
+    "plus TTS weights (mmproj); on load failure the real path exits 2 and writes no audio.";
 
 struct Params {
     std::string model;
@@ -284,7 +287,7 @@ int run_synthetic(const Params& p) {
                 "bitmap/meta/resampler(->16000 Hz: %lld samples) verified\n",
                 p.output.c_str(), n_samples, p.rate, p.freq, wav.size(), (long long)rs_n);
     std::printf("NOTE: synthetic tone only - NOT speech, NOT model output. Real-voice TTS "
-                "verification is pending the text-model runtime (GAP-L4-TEXT-01) and weights.\n");
+                "verification needs a loadable backbone plus real TTS weights.\n");
     return 0;
 }
 
@@ -336,19 +339,20 @@ int run_real(const Params& p) {
     fusion_mtmd_helper_log_set(nullptr, nullptr);
     quant_tensor_backend_load_all();
 
-    // Same clean-fail contract as the multimodal CLI: until the L1/L2
-    // text-model library lands behind fusion_mtmd_text, loading returns
-    // null (GAP-L4-TEXT-01) and real speech generation cannot run.
+    // Text load goes through the fusion_mtmd_text glue (real backend):
+    // a missing file, an unimplemented architecture, or non-F32/I32 tensors
+    // fail cleanly here; real speech generation additionally needs the
+    // mmproj weights loaded below.
     fusion_mtmd_text_model_params mparams = fusion_mtmd_text_model_default_params();
     fusion_mtmd_text_model_ptr model(
         fusion_mtmd_text_model_load_from_file(p.model.c_str(), mparams));
     if (!model) {
         std::fprintf(stderr,
-                     "error: text model loading is unavailable in this build\n"
-                     "       (fusion_mtmd_text_model_load_from_file failed through the\n"
-                     "        fusion_mtmd_text glue; GAP-L4-TEXT-01, L1/L2 slice-owned)\n"
-                     "note: real-voice verification pending that runtime plus TTS weights;\n"
-                     "      no audio was written. Use --synthetic for the audio-surface smoke.\n");
+                     "error: text model load failed for %s\n"
+                     "       (missing file, unsupported architecture, or non-F32/I32\n"
+                     "        tensors -- the glue materializes F32/I32 only)\n"
+                     "note: no audio was written. Use --synthetic for the audio-surface smoke.\n",
+                     p.model.c_str());
         return 2;
     }
 
@@ -356,7 +360,7 @@ int run_real(const Params& p) {
     cparams.embeddings = true;  // hidden states feed the audio pipeline
     fusion_mtmd_text_context_ptr lctx(fusion_mtmd_text_init_from_model(model.get(), cparams));
     if (!lctx) {
-        std::fprintf(stderr, "error: failed to create text context (GAP-L4-TEXT-01)\n");
+        std::fprintf(stderr, "error: failed to create text context\n");
         return 2;
     }
 

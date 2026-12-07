@@ -1,10 +1,12 @@
 # fusion_mtmd runtime verification
 
 Status: verification path built on `slice/mtmd-runtime` (base integrator
-`3d4b53d`). This document distinguishes, per area, what is **verified**,
-what is verified only with **synthetic weights**, and what is still
-**unverified**. No real-weight pass is claimed anywhere below: there are
-no mmproj weight files on this host, and none are committed.
+`3d4b53d`), with the GAP-L4-TEXT-01 text glue implemented on
+`slice/text-glue` (base `5c707c0`). This document distinguishes, per area,
+what is **verified**, what is verified only with **synthetic weights**, and
+what is still **unverified**. No real-weight pass is claimed anywhere
+below: there are no mmproj weight files on this host, and none are
+committed.
 
 ## Summary counts
 
@@ -15,7 +17,7 @@ no mmproj weight files on this host, and none are committed.
 | Projector types with token-count formula checked | 94 of 100 | **shape-verified** (formula level) |
 | Projector name-map entries round-tripped | 99 of 99 | **verified** |
 | Real mmproj weight files executed | 0 | **unverified** (blocked, see below) |
-| Text-model glue (`fusion_mtmd_text_*`) real backend | 0 | **unverified** (GAP-L4-TEXT-01, stub pinned) |
+| Text-model glue (`fusion_mtmd_text_*`) real backend | 1 tiny GGUF path | **synthetic-verified** (GAP-L4-TEXT-01 filled for F32/I32 files in the 20 implemented archs; see below) |
 
 Harness: `tests/test_fusion_mtmd_runtime_verify.cpp` ->
 exe `fusion_mtmd_runtime_verify` (CTest `fusion_mtmd_runtime_verify`),
@@ -112,36 +114,67 @@ name-map *strings*. It does not execute the other 94-5 types' graphs.
 73 projector TUs, single-TU vendored decoders, up-front batch reserve —
 are unchanged; see `docs/fusion-mtmd-port.md`.)
 
-## GAP-L4-TEXT-01: not fillable from landed L1/L2 APIs (evidence)
+## GAP-L4-TEXT-01: filled for the landed scope (wave 2, `slice/text-glue`)
 
-The text glue contract (`include/quant/fusion_mtmd_text.h`) needs, as one
-coherent runtime: load a text model (file or in-memory user tensors),
-expose its GGUF vocab (token texts, attrs, BOS/EOS, byte/control flags),
-tokenize/detokenize with specials, init a context, process token+embedding
-batches (incl. M-RoPE positions), and read embeddings/logits + KV memory
-state. Assessment at `3d4b53d` against what L1/L2 actually landed:
+The assessment below was made at `3d4b53d`, when the executor lacked
+attention/rope execution and the vocab had no GGUF loader. Both landed
+since: the executor runs attention/rope/SSM ops
+(`src/model/arch_executor.cpp`), vocab sessions load GGUF metadata
+(`src/tokenizer/vocab.cpp`, `quant::Vocab::from_metadata`), and the
+FusionContext seam path is proven (`tests/test_fusion_context_path.cpp`).
+`src/fusion_mtmd/fusion_mtmd_text_glue.cpp` now implements the contract:
 
-- **L1 arch models** (`include/quant/arch_model.h`): `FusionArchModelBase`
-  loads hyperparams/tensor *tables* from a parsed `FusionFileManifest`.
-  The manifest parser is the mock GGUF reader (`include/quant/mock_gguf.h`):
-  metadata + tensor infos only, payloads not materialized. There is no
-  file-backed weight loading behind it.
-- **L1 executor** (`include/quant/arch_executor.h`): F32 subset only;
-  attention, rope, SSM and recurrent ops fail loudly until mappings land.
-  It cannot run a text batch forward (which needs attention/RoPE/KV).
-- **L2 vocab** (`include/quant/bpe_tokenizer.h`): trainable
-  Unigram/WordPiece/ByteLevel-BPE tokenizer classes for training/export
-  flows. No GGUF tokenizer-key vocab loader, no token attr/BOS/EOS/
-  special-token semantics matching the glue contract.
+- **Load**: tensor-core GGUF reader -> `FusionFileManifest` for the arch
+  factory (20 implemented architectures) + `MetadataCapture` for
+  `quant::Vocab` + materialized F32/I32 payloads. `init_from_user` takes a
+  `gguf_context` and fills tensors through the caller callback (with a
+  synthesized zero `token_embd.weight` when the synthetic context omits
+  it, matching the callback neutral-fill convention). Other architectures,
+  missing files, and files whose architecture tensors are not F32/I32 fail
+  cleanly (null).
+- **Process**: per sequence the full position history is replayed through
+  the recorded arch graph on `quant::FusionExecutor` (replay stands in for
+  the KV cache the landed graph IR does not have; builders record
+  single-ubatch attention). Builders are recorded with the new
+  `cparams.inp_embd` mode, so token rows are gathered from the embedding
+  matrix in the glue and embedding rows pass through — mixed token+embd
+  batches run in one graph, bit-identical to the token-gather path for
+  token positions. The last logits row feeds `fusion_context_set_logits`.
+  Executor gained an optional embeddings output (same run, no second
+  pass) and a per-graph causal override (`cparams.causal_attn`) so
+  `fusion_mtmd_text_set_causal_attn` does not mutate shared model state.
+- **Memory/state**: sequence histories back `seq_rm` / `seq_pos_max` /
+  state get/set (documented host-endian scratch format).
 
-No landed API supplies the contract above, and bridging one inside the
-mtmd glue would mean implementing the L1/L2 runtime itself (weight
-loading, vocab, KV-cached forward) under mtmd ownership — out of scope
-for this slice and a fork of the owning slices' work. **The gap therefore
-stays open**; this slice pins the stub's exact current behavior in the
-harness (null load, `INT32_MIN` tokenize, `-1` process, real batch
-container round-trip, exact GGUF arch key strings) so any future real
-implementation must change behavior deliberately, through failing checks.
+Proof (`tests/test_fusion_mtmd_text_glue.cpp`, exe `fusion_mtmd_text_glue`,
+115 checks): synthetic tiny qwen3 GGUF built in-test (1 layer, F32
+payloads, SPM vocab incl. byte tokens) -> load + vocab queries +
+tokenize/token_to_piece sizing protocols -> finite logits/embeddings,
+bitwise-deterministic repeat, incremental decode == batched decode,
+perturbation propagation (changed embedding row moves logits; `output.weight`
+x2 doubles logits), multi-row embedding batches, mixed token+embd batch,
+state round-trip, embeddings-disabled gating, `init_from_user` parity with
+the file path, and clean-failure edges.
+
+Still **not** claimed (named limits, all clean-failing):
+- quantized tensor files (Q4_K/Q8_0/F16/...): payloads are not
+  materialized/dequantized; load fails. Dequantize-on-load is the named
+  follow-up — real publisher checkpoints are usually quantized, so
+  real-weight text paths remain blocked on that, not on the glue shape.
+- M-RoPE section positions beyond `pos[0]` (builders record
+  single-section rope; `rope_type` never reports M-RoPE for landed archs).
+- recurrent/SSM arch graphs beyond what the executor accepts, and
+  `init_from_user` contexts whose required tensors cannot be completed
+  from the manifest (partial owned-text contexts fail cleanly).
+- KV-cache efficiency: replay is O(n^2) per sequence by design here.
+
+Downstream re-check (this wave): `fusion-tts --synthetic` passes;
+`fusion-tts -m <tiny.gguf>` now gets past text load/context and fails at
+the missing mmproj (exit 1) — glue-fixed vs weights-missing are distinct;
+a missing backbone still exits 2 at load. `fusion_mtmd_cli` likewise
+loads the tiny text model and fails honestly at projector load (exit 1);
+its generation loop remains unimplemented in the front-end (named, not
+a glue gap).
 
 ## What real-mmproj verification still needs (exact)
 
@@ -159,16 +192,17 @@ Everything below is operator-supplied, outside the repo, never committed:
    the projector's output width (`n_mmproj_embd`).
 2. **A drop location outside the repo**, e.g. `C:\weights\<model>\`
    containing both files. Weights are never copied into the worktree.
-3. **A real text-glue backend** (GAP-L4-TEXT-01 above). Until then, even
-   with perfect files, `fusion_mtmd_text_model_load_from_file` returns
-   null.
+3. **A loadable text backbone**: the glue is real (above), but only
+   F32/I32 files in implemented architectures load. A typical quantized
+   publisher checkpoint still returns null at load until
+   dequantize-on-load lands — that, not the glue contract, is the
+   remaining text-side blocker for real files.
 
 The harness already has the env-gated probe for step 2/3:
 `FUSION_MTMD_TEST_MMPROJ=<mmproj path>` and
-`FUSION_MTMD_TEST_TEXT_MODEL=<text model path>`. Run today it reports
-`[blocked] ... (GAP-L4-TEXT-01)` and `REAL_WEIGHT_VERIFIED=0` (verified
-this session with dummy paths; the check does not fake a pass). Once the
-glue is real, the probe performs `fusion_mtmd_init_from_file` plus
+`FUSION_MTMD_TEST_TEXT_MODEL=<text model path>`. With dummy paths it
+reports the load failure honestly and `REAL_WEIGHT_VERIFIED=0`; with real
+loadable files the probe performs `fusion_mtmd_init_from_file` plus
 support/sample-rate queries. The remaining step after that is
 encode-level golden comparison: tokenize a fixed synthetic bitmap
 through the public API, encode it, and compare embeddings against
@@ -190,9 +224,11 @@ cmake -S <wt> -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_SHARED_LIBS=OFF -DQUANT_TENSOR_CORE=ON \
       -DQUANT_TENSOR_BUILD_TESTS=OFF -DQUANT_TENSOR_BUILD_EXAMPLES=OFF \
       -DQUANT_BUILD_ADAPTERS=ON -DQUANT_FUSION_MTMD=ON
-cmake --build <build> --target fusion_mtmd_runtime_verify -j1
+cmake --build <build> --target fusion_mtmd_runtime_verify fusion_mtmd_text_glue -j1
 ctest --test-dir <build> -C Release -R fusion_mtmd --output-on-failure
 ```
 
-Last run: both `fusion_mtmd_media_smoke` and
-`fusion_mtmd_runtime_verify` pass (2/2). No grammar tests were run.
+Last run (wave 2): `fusion_mtmd_media_smoke`, `fusion_mtmd_runtime_verify`
+(59 checks) and `fusion_mtmd_text_glue` (115 checks) pass (3/3), plus
+`test_arch_executor` / `test_arch_models` regressions for the shared
+executor/graph changes. No grammar tests were run.
