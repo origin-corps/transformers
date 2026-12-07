@@ -201,6 +201,9 @@ add_quant_test_full(test_model_wire test_model_wire.cpp quant_model_wire ${_defa
 set_tests_properties(test_model_wire PROPERTIES LABELS "core;wire")
 add_quant_test_full(test_hf_converter test_hf_converter.cpp quant_model_wire ${_default_timeout})
 set_tests_properties(test_hf_converter PROPERTIES LABELS "core;wire")
+# HF wave: config/tokenizer spec readers + GAP hparams mapping (mock graphs).
+add_quant_test_full(test_hf_config test_hf_config.cpp quant_model_wire quant_arch_models quant_tokenizer ${_default_timeout})
+set_tests_properties(test_hf_config PROPERTIES LABELS "core;wire")
 # L2 vocab+grammar field (ported upstream tests + new synthetic tests).
 add_quant_test_full(test_text_utf8 test_text_utf8.cpp quant_tokenizer ${_default_timeout})
 set_tests_properties(test_text_utf8 PROPERTIES LABELS "core")
