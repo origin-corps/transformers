@@ -94,6 +94,44 @@
 #include "quant_tensor_et.h"
 #endif
 
+// Fusion-native backends added this wave. TPU/Trainium/Groq/Nitro are
+// registration stubs whose operations loud-fail by name (and whose
+// supports_op rejects all compute work); Graviton delegates to the cpu
+// backend on aarch64 only (its CMakeLists refuses other processors).
+#ifdef QUANT_TENSOR_USE_TPU
+#include "quant_tensor_tpu.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_TRAINIUM
+#include "quant_tensor_trainium.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_GRAVITON
+#include "quant_tensor_graviton.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_NITRO
+#include "quant_tensor_nitro.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_GROQ
+#include "quant_tensor_groq.h"
+#endif
+
+// Fusion-native strategy registrations added this wave (thin stubs in
+// tensor-core; real implementations live in the quant engine).
+#ifdef QUANT_TENSOR_USE_IGPU_SHARED
+#include "quant_tensor_igpu_shared.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_RAM_SWAP
+#include "quant_tensor_ram_swap.h"
+#endif
+
+#ifdef QUANT_TENSOR_USE_DISTRIBUTED
+#include "quant_tensor_distributed.h"
+#endif
+
 namespace fs = std::filesystem;
 
 static std::string path_str(const fs::path & path) {
@@ -174,6 +212,30 @@ struct quant_tensor_backend_registry {
 #endif
 #ifdef QUANT_TENSOR_USE_ET
         register_backend(quant_tensor_backend_et_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_TPU
+        register_backend(quant_tensor_backend_tpu_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_TRAINIUM
+        register_backend(quant_tensor_backend_trainium_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_GRAVITON
+        register_backend(quant_tensor_backend_graviton_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_NITRO
+        register_backend(quant_tensor_backend_nitro_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_GROQ
+        register_backend(quant_tensor_backend_groq_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_IGPU_SHARED
+        register_backend(quant_tensor_backend_igpu_shared_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_RAM_SWAP
+        register_backend(quant_tensor_backend_ram_swap_reg());
+#endif
+#ifdef QUANT_TENSOR_USE_DISTRIBUTED
+        register_backend(quant_tensor_backend_distributed_reg());
 #endif
 #ifdef QUANT_TENSOR_USE_CPU
         register_backend(quant_tensor_backend_cpu_reg());
@@ -598,6 +660,17 @@ void quant_tensor_backend_load_all_from_path(const char * dir_path) {
     quant_tensor_backend_load_best("hexagon",  silent, dir_path);
     quant_tensor_backend_load_best("musa",     silent, dir_path);
     quant_tensor_backend_load_best("openvino", silent, dir_path);
+    // Fusion-native backends/registrations added this wave (stubs/delegation;
+    // see docs/backend-verification-matrix.md). Graviton only ever exists on
+    // aarch64 builds; the other names loud-fail by op name when used.
+    quant_tensor_backend_load_best("tpu",          silent, dir_path);
+    quant_tensor_backend_load_best("trainium",     silent, dir_path);
+    quant_tensor_backend_load_best("graviton",     silent, dir_path);
+    quant_tensor_backend_load_best("nitro",        silent, dir_path);
+    quant_tensor_backend_load_best("groq",         silent, dir_path);
+    quant_tensor_backend_load_best("igpu-shared",  silent, dir_path);
+    quant_tensor_backend_load_best("ram-swap",     silent, dir_path);
+    quant_tensor_backend_load_best("distributed",  silent, dir_path);
     quant_tensor_backend_load_best("cpu",      silent, dir_path);
     // check the environment variable QUANT_TENSOR_BACKEND_PATH to load an out-of-tree backend
     const char * backend_path = std::getenv("QUANT_TENSOR_BACKEND_PATH");

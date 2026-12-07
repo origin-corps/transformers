@@ -285,6 +285,24 @@ set   (QUANT_TENSOR_VULKAN_SHADERS_GEN_TOOLCHAIN "" CACHE FILEPATH "quant-tensor
 
 option(QUANT_TENSOR_ZENDNN                          "quant-tensor: use ZenDNN"                                OFF)
 option(ZENDNN_ROOT                          "quant-tensor: path to ZenDNN installation"               "")
+# Fusion-native backends added this wave (registration stubs / delegation; see
+# docs/backend-verification-matrix.md). All default OFF and none claims
+# verified compute: TPU/Trainium/Groq are stub-unverified (ops loud-fail by
+# name), Nitro is not a tensor compute device at all, and Graviton is an
+# aarch64-only cpu-backend delegation that refuses to configure elsewhere.
+option(QUANT_TENSOR_TPU                             "quant-tensor: use TPU (stub, unverified)"                OFF)
+option(QUANT_TENSOR_TRAINIUM                       "quant-tensor: use Trainium (stub, unverified)"           OFF)
+option(QUANT_TENSOR_GRAVITON                        "quant-tensor: use Graviton aarch64 CPU (unverified)"     OFF)
+option(QUANT_TENSOR_NITRO                           "quant-tensor: Nitro registration stub (not a compute device)" OFF)
+option(QUANT_TENSOR_GROQ                            "quant-tensor: use Groq LPU (stub, unverified)"           OFF)
+# Fusion-native strategy registrations added this wave (thin registration in
+# tensor-core; real implementations live in the quant engine, see
+# docs/backend-verification-matrix.md). These register listed names whose
+# tensor-core operations loud-fail by name; they claim no tensor-core
+# execution path.
+option(QUANT_TENSOR_IGPU_SHARED                     "quant-tensor: register IGPU_SHARED (thin stub)"          OFF)
+option(QUANT_TENSOR_RAM_SWAP                        "quant-tensor: register RAM_SWAP (thin stub)"              OFF)
+option(QUANT_TENSOR_DISTRIBUTED                     "quant-tensor: register DISTRIBUTED (thin stub)"           OFF)
 
 # extra artifacts
 option(QUANT_TENSOR_BUILD_TESTS    "quant-tensor: build tests"    ${QUANT_TENSOR_STANDALONE})
@@ -359,6 +377,14 @@ set(QUANT_TENSOR_PUBLIC_HEADERS
     include/quant_tensor_webgpu.h
     include/quant_tensor_zendnn.h
     include/quant_tensor_openvino.h
+    include/quant_tensor_tpu.h
+    include/quant_tensor_trainium.h
+    include/quant_tensor_graviton.h
+    include/quant_tensor_nitro.h
+    include/quant_tensor_groq.h
+    include/quant_tensor_igpu_shared.h
+    include/quant_tensor_ram_swap.h
+    include/quant_tensor_distributed.h
     include/quant_gguf.h)
 
 set_target_properties(quant-tensor PROPERTIES PUBLIC_HEADER "${QUANT_TENSOR_PUBLIC_HEADERS}")
