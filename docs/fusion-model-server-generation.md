@@ -207,12 +207,17 @@ fusion_model_load_gguf: GGUF arch '<wire>' in '<path>': unknown architecture wir
    (`missing op: named graph input '<name>'`); `state_store` nodes
    still execute within a single run where recorded. Missing op:
    executor state write-back to caller buffers.
-3. **Tensor wire types beyond the decoded set (missing op).** Wire
-   types other than F32/F16/BF16/I32/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q8_1/
-   Q2_K/Q6_K (e.g. Q3_K(11), Q4_K(12), Q5_K(13), Q8_K(15)) fail at
-   load naming the tensor and wire type code (`missing op:
-   server-loader dequantizer for wire type <code>`). This includes
-   multimodal extra-tower tensors: TEXT models only.
+3. **Tensor wire types.** Every live GGUF wire type code decodes at
+   load through the shared `quant/wire_dequant.h` decoder (F32, F16,
+   BF16, I32, I8, I16, I64, F64, F8_E4M3, Q1_0, Q2_0, Q4_0, Q4_1,
+   Q5_0, Q5_1, Q8_0, Q8_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K, the
+   IQ family, TQ1_0/TQ2_0, MXFP4, NVFP4), with arithmetic faithful to
+   the pinned dequantize kernels (cross-checked in
+   `tests/test_fusion_mtmd_text_glue.cpp`). Only the removed codes
+   (4, 5, 31, 32, 33, 36, 37, 38 — block size 0 in the pinned type
+   table) and out-of-range codes fail at load, naming the tensor and
+   wire type code. Multimodal extra-tower tensors: TEXT models only
+   through this loader regardless of wire type.
 4. **Executor op gaps.** Ops outside the subset documented in
    `include/quant/arch_executor.h` fail loudly by name (`executor:
    unsupported op '<op name>' at node N`); recorded rope scaling,

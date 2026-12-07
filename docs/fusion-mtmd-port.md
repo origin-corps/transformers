@@ -76,7 +76,7 @@ Per slice orders, no upstream `src/` files were copied. Instead:
   new `cparams.inp_embd` graph mode so mixed token+embd batches run in
   one graph; logits fed to the `fusion_context` seam; sequence memory +
   state serialization over the replay histories. Proof:
-  `tests/test_fusion_mtmd_text_glue.cpp` (115 checks, synthetic tiny
+  `tests/test_fusion_mtmd_text_glue.cpp` (310 checks, synthetic tiny
   qwen3 GGUF built in-test). Full evidence + limits:
   `docs/mtmd-runtime-verification.md`.
 - The one place real values are needed for wire correctness --
@@ -84,8 +84,9 @@ Per slice orders, no upstream `src/` files were copied. Instead:
   (`qwen3`, `tiny-voca`, `granite`) -- is implemented with the exact
   GGUF key strings (unchanged by wave 2).
 - Remaining honest limits (clean failures, named): quantized tensor
-  files do not load (F32/I32 payloads only; dequantize-on-load is the
-  follow-up); M-RoPE sections beyond `pos[0]` are not consumed by the
+  files load via the shared dequantize-on-load decoder
+  (`quant/wire_dequant.h`, synthetic-proven for the K-block types);
+  M-RoPE sections beyond `pos[0]` are not consumed by the
   landed builders; partial synthetic `init_from_user` contexts whose
   required tensors cannot be completed from the manifest fail cleanly.
   Real mmproj verification still needs operator files.
