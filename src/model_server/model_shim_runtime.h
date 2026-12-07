@@ -1,11 +1,22 @@
 #pragma once
 
-// FUSION-SERVER-SHIM (L3 debt): the model-runtime surface consumed by the
-// model server (opaque model/context/vocab/memory types, batch/token data,
-// and the fusion_model_* query/decode functions). Every function is a stub
-// returning a neutral failure value until the model slice (L1) lands; the
-// integrator repoints the server at the real runtime and deletes this file.
-// Signatures mirror the pinned upstream runtime header at 4f96610.
+// FUSION-SERVER-RUNTIME: the model-runtime surface consumed by the model
+// server (opaque model/context/vocab/memory types, batch/token data, and
+// the fusion_model_* query/decode functions).
+//
+// Generation wiring (slice/server-generation): this surface is backed by a
+// real tiny-model runtime. fusion_model_load_tiny() parses the FTINY001
+// test-model container (layout documented above the loader declaration),
+// fusion_model_process() executes a recorded tiny graph on
+// quant::FusionExecutor (src/model/arch_executor.cpp) for each output
+// token, feeds the resulting logits into the seam context through
+// fusion_context_set_logits() (include/context/fusion_context.h, defined
+// in src/common/fusion_core_seam_bindings.cpp), and the vocab queries are
+// served by quant::Vocab (src/tokenizer/vocab.cpp) wrapped for the seam
+// ops tables. Formats other than FTINY001 fail loudly by name in the
+// loader (the general container loader is still missing; see
+// docs/fusion-model-server-generation.md). Signatures mirror the pinned
+// upstream runtime header at 4f96610.
 
 #include <cassert>
 #include <cstddef>
@@ -117,6 +128,12 @@ struct fusion_model;
 struct fusion_model_context;
 struct fusion_model_vocab;
 struct fusion_model_sampler;
+// Seam-side twin types (include/fusion/common/fusion_core_seam.h and
+// include/context/fusion_context.h). Forward-declared here so server
+// translation units that only need the accessors below do not have to
+// include the seam headers; the layouts are owned by src/common.
+struct fusion_context;
+struct fusion_vocab;
 struct fusion_model_adapter_lora {
     int dummy = 0;
 };
@@ -131,6 +148,21 @@ struct fusion_model_batch_ext {
     int32_t * n_seq_id = nullptr;
     fusion_model_seq_id ** seq_id = nullptr;
     int8_t * logits = nullptr;
+
+    // Owned backing stores. fusion_common_batch::get_sub_batch() renders
+    // the token/pos/logits/seq arrays into these and repoints the raw
+    // fields above at them; the raw pointers are invalidated by the next
+    // render, never by unrelated mutation while a batch is being decoded.
+    std::vector<fusion_model_token> token_store;
+    std::vector<fusion_model_pos> pos_store;
+    std::vector<int8_t> logits_store;
+    std::vector<int32_t> n_seq_id_store;
+    std::vector<fusion_model_seq_id> seq_id_flat_store;
+    std::vector<fusion_model_seq_id *> seq_id_ptr_store;
+    // Per-position span/scope annotations written through the
+    // fusion_model_batch_ext_set_* setters below.
+    std::vector<int32_t> attn_scope_store;
+    std::vector<int32_t> pool_span_store;
 };
 struct fusion_model_batch_ext_deleter {
     void operator()(fusion_model_batch_ext * val);
@@ -317,7 +349,36 @@ struct fusion_model_model_kv_override {
     const char * value_str = nullptr;
 };
 
-// ---- stubbed runtime functions (all return neutral failure values) ----
+// ---- tiny-model lifecycle (real loader + context factory) ----
+//
+// FTINY001 container (all integers/floats little-endian, as written by
+// tests/model_server_generation_smoke.py):
+//   char[8]  magic "FTINY001"
+//   uint32   n_vocab, n_embd, n_ctx_train
+//   uint32   bos_id, eos_id, eot_id (0xFFFFFFFF = none)
+//   float    norm_eps, logits_scale
+//   per token: uint32 text_len, text bytes, uint32 attr_bits
+//   float[n_vocab * n_embd] tok_embd (row per token)
+//   float[n_vocab * n_embd] out_w    (row per output token)
+// The recorded tiny graph is: x = tok_embd[last_token];
+// y = mul_mat(out_w, x); z = rms_norm(y, norm_eps);
+// logits = scale(silu(z), logits_scale). It is executed by
+// quant::FusionExecutor, whose unsupported ops fail loudly by name.
+fusion_model * fusion_model_load_tiny(const char * path, std::string * error);
+fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_t n_ctx_total,
+                                                   uint32_t n_ctx_seq, uint32_t n_batch, uint32_t n_ubatch);
+void fusion_model_destroy(fusion_model * model);
+void fusion_model_context_destroy(fusion_model_context * ctx);
+// Seam bridges used by the sampling/common shims.
+fusion_context * fusion_model_context_seam(fusion_model_context * ctx);
+const fusion_vocab * fusion_model_vocab_seam(const fusion_model_vocab * vocab);
+void fusion_model_context_record_sampled(fusion_model_context * ctx, int32_t idx, fusion_model_token token);
+fusion_model_token fusion_model_context_sampled_at(const fusion_model_context * ctx, int32_t idx);
+// Header-only peek for router listings: true when path is an FTINY001 file
+// whose header parsed; n_ctx_train_out receives the stored value.
+bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out);
+
+// ---- runtime functions ----
 
 void fusion_model_backend_init();
 void fusion_model_backend_free();
@@ -398,6 +459,7 @@ const char * fusion_model_model_decision_label(const fusion_model * model, uint3
 
 bool fusion_model_memory_seq_rm(fusion_model_memory_t mem, fusion_model_seq_id seq_id, fusion_model_pos p0, fusion_model_pos p1);
 void fusion_model_memory_seq_add(fusion_model_memory_t mem, fusion_model_seq_id seq_id, fusion_model_pos p0, fusion_model_pos p1, fusion_model_pos delta);
+bool fusion_model_memory_seq_cp(fusion_model_memory_t mem, fusion_model_seq_id seq_id_src, fusion_model_seq_id seq_id_dst, fusion_model_pos p0, fusion_model_pos p1);
 fusion_model_pos fusion_model_memory_seq_pos_min(fusion_model_memory_t mem, fusion_model_seq_id seq_id);
 fusion_model_pos fusion_model_memory_seq_pos_max(fusion_model_memory_t mem, fusion_model_seq_id seq_id);
 bool fusion_model_memory_can_shift(fusion_model_memory_t mem);

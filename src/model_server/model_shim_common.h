@@ -916,6 +916,9 @@ struct fusion_common_init_result {
 
     fusion_model * model();
     fusion_model_context * context();
+    // Adopt a loaded model/context pair (owned by this result; destroyed
+    // with it). Either pointer may be null.
+    void adopt(fusion_model * model, fusion_model_context * ctx);
     fusion_common_sampler * sampler(fusion_model_seq_id seq_id);
     void reset_samplers();
     std::vector<fusion_model_adapter_lora_ptr> & lora();
