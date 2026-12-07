@@ -11,6 +11,8 @@
 // ============================================================================
 
 #include "adapters/hf_model_converter.h"
+#include "adapters/hf_config.h"
+#include "adapters/hf_tokenizer_spec.h"
 #include "adapters/model_wire.h"
 
 #include <algorithm>
@@ -29,198 +31,10 @@ namespace quant {
 namespace adapters {
 namespace {
 
-// ---- minimal JSON (order-preserving objects) -------------------------------
-
-struct Json {
-    enum class Type { Null, Bool, Number, String, Array, Object };
-    Type type = Type::Null;
-    bool boolean = false;
-    double number = 0.0;
-    std::string str;
-    std::vector<Json> array;
-    std::vector<std::pair<std::string, Json>> object;
-
-    [[nodiscard]] const Json* find(const std::string& key) const {
-        if (type != Type::Object) return nullptr;
-        for (const auto& entry : object) {
-            if (entry.first == key) return &entry.second;
-        }
-        return nullptr;
-    }
-};
-
-struct JsonParser {
-    const char* p = nullptr;
-    const char* end = nullptr;
-    bool ok = true;
-
-    void ws() { while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) ++p; }
-
-    Json value() {
-        ws();
-        Json out;
-        if (p >= end) { ok = false; return out; }
-        switch (*p) {
-            case '{': {
-                out.type = Json::Type::Object;
-                ++p;
-                ws();
-                if (p < end && *p == '}') { ++p; return out; }
-                while (true) {
-                    Json key = value();
-                    if (key.type != Json::Type::String) { ok = false; return out; }
-                    ws();
-                    if (p >= end || *p != ':') { ok = false; return out; }
-                    ++p;
-                    Json val = value();
-                    out.object.emplace_back(std::move(key.str), std::move(val));
-                    ws();
-                    if (p < end && *p == ',') { ++p; continue; }
-                    if (p < end && *p == '}') { ++p; return out; }
-                    ok = false;
-                    return out;
-                }
-            }
-            case '[': {
-                out.type = Json::Type::Array;
-                ++p;
-                ws();
-                if (p < end && *p == ']') { ++p; return out; }
-                while (true) {
-                    out.array.push_back(value());
-                    ws();
-                    if (p < end && *p == ',') { ++p; continue; }
-                    if (p < end && *p == ']') { ++p; return out; }
-                    ok = false;
-                    return out;
-                }
-            }
-            case '"': {
-                out.type = Json::Type::String;
-                ++p;
-                while (p < end && *p != '"') {
-                    if (*p == '\\' && p + 1 < end) {
-                        ++p;
-                        switch (*p) {
-                            case 'n': out.str.push_back('\n'); break;
-                            case 't': out.str.push_back('\t'); break;
-                            case 'r': out.str.push_back('\r'); break;
-                            case 'b': out.str.push_back('\b'); break;
-                            case 'f': out.str.push_back('\f'); break;
-                            case 'u': {
-                                if (p + 4 >= end) { ok = false; return out; }
-                                unsigned code = 0;
-                                for (int i = 1; i <= 4; ++i) {
-                                    char c = p[i];
-                                    code <<= 4;
-                                    if (c >= '0' && c <= '9') code += static_cast<unsigned>(c - '0');
-                                    else if (c >= 'a' && c <= 'f') code += static_cast<unsigned>(c - 'a' + 10);
-                                    else if (c >= 'A' && c <= 'F') code += static_cast<unsigned>(c - 'A' + 10);
-                                    else { ok = false; return out; }
-                                }
-                                p += 4;
-                                // Encode as UTF-8 (BMP only; surrogate pairs in
-                                // tokenizer strings are not expected in-scope).
-                                if (code < 0x80) {
-                                    out.str.push_back(static_cast<char>(code));
-                                } else if (code < 0x800) {
-                                    out.str.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                                    out.str.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                                } else {
-                                    out.str.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                                    out.str.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                                    out.str.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                                }
-                                break;
-                            }
-                            default: out.str.push_back(*p); break;
-                        }
-                        ++p;
-                    } else {
-                        out.str.push_back(*p);
-                        ++p;
-                    }
-                }
-                if (p >= end) { ok = false; return out; }
-                ++p;
-                return out;
-            }
-            case 't':
-                if (end - p >= 4 && std::strncmp(p, "true", 4) == 0) { p += 4; out.type = Json::Type::Bool; out.boolean = true; return out; }
-                ok = false;
-                return out;
-            case 'f':
-                if (end - p >= 5 && std::strncmp(p, "false", 5) == 0) { p += 5; out.type = Json::Type::Bool; out.boolean = false; return out; }
-                ok = false;
-                return out;
-            case 'n':
-                if (end - p >= 4 && std::strncmp(p, "null", 4) == 0) { p += 4; return out; }
-                ok = false;
-                return out;
-            default: {
-                // Copy only the number token (JSON number characters), never
-                // the rest of the document: copying the suffix per number made
-                // parsing a large tokenizer vocabulary quadratic.
-                const char* token_end = p;
-                while (token_end < end) {
-                    const char c = *token_end;
-                    if ((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') {
-                        ++token_end;
-                    } else {
-                        break;
-                    }
-                }
-                char buffer[64];
-                const size_t token_len = static_cast<size_t>(token_end - p);
-                if (token_len == 0 || token_len >= sizeof(buffer)) { ok = false; return out; }
-                std::memcpy(buffer, p, token_len);
-                buffer[token_len] = '\0';
-                char* stop = nullptr;
-                const double v = std::strtod(buffer, &stop);
-                if (stop != buffer + token_len) { ok = false; return out; }
-                p = token_end;
-                out.type = Json::Type::Number;
-                out.number = v;
-                return out;
-            }
-        }
-    }
-};
-
-std::optional<Json> parse_json_text(const std::string& text) {
-    JsonParser parser{text.data(), text.data() + text.size(), true};
-    Json value = parser.value();
-    parser.ws();
-    if (!parser.ok || parser.p != parser.end) return std::nullopt;
-    return value;
-}
-
-std::optional<std::string> read_text_file(const std::string& path) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return std::nullopt;
-    const std::streamoff size = in.tellg();
-    if (size < 0) return std::nullopt;
-    in.seekg(0, std::ios::beg);
-    std::string text(static_cast<size_t>(size), '\0');
-    if (size > 0 && !in.read(text.data(), size)) return std::nullopt;
-    return text;
-}
-
-bool file_exists(const std::string& path) {
-    std::error_code ec;
-    return std::filesystem::is_regular_file(path, ec);
-}
-
-std::optional<uint64_t> json_u64(const Json* value) {
-    if (value == nullptr || value->type != Json::Type::Number) return std::nullopt;
-    if (value->number < 0 || std::floor(value->number) != value->number) return std::nullopt;
-    return static_cast<uint64_t>(value->number);
-}
-
-std::optional<double> json_f64(const Json* value) {
-    if (value == nullptr || value->type != Json::Type::Number) return std::nullopt;
-    return value->number;
-}
+// ---- shared JSON (hf_json.h, included via hf_config.h) --------------------
+// The order-preserving Json DOM, parser, text-file reader and scalar
+// accessors formerly private to this file now live in adapters/hf_json.h
+// and are shared with the standalone HF config/tokenizer readers.
 
 std::string leaf_name(const std::string& path) {
     std::string trimmed = path;
@@ -265,88 +79,10 @@ std::optional<uint64_t> extract_block_id(const std::string& name) {
     return std::nullopt;
 }
 
-// ---- config view (top-level overlaid by text_config, as pinned TextModel) --
-
-std::optional<uint64_t> obj_u64(const Json* obj, std::initializer_list<const char*> keys) {
-    if (obj == nullptr) return std::nullopt;
-    for (const char* key : keys) {
-        if (auto v = json_u64(obj->find(key))) return v;
-    }
-    return std::nullopt;
-}
-
-std::optional<double> obj_f64(const Json* obj, std::initializer_list<const char*> keys) {
-    if (obj == nullptr) return std::nullopt;
-    for (const char* key : keys) {
-        if (auto v = json_f64(obj->find(key))) return v;
-    }
-    return std::nullopt;
-}
-
-struct Cfg {
-    const Json* root = nullptr;
-    const Json* text = nullptr; // text_config object, if any (merged over root)
-
-    [[nodiscard]] const Json* find(const std::string& key) const {
-        if (text != nullptr) {
-            if (const Json* value = text->find(key)) return value;
-        }
-        return root != nullptr ? root->find(key) : nullptr;
-    }
-    [[nodiscard]] std::optional<uint64_t> u64(std::initializer_list<const char*> keys) const {
-        for (const char* key : keys) {
-            if (auto v = json_u64(find(key))) return v;
-        }
-        return std::nullopt;
-    }
-    [[nodiscard]] std::optional<double> f64(std::initializer_list<const char*> keys) const {
-        for (const char* key : keys) {
-            if (auto v = json_f64(find(key))) return v;
-        }
-        return std::nullopt;
-    }
-    [[nodiscard]] std::optional<bool> boolean(const char* key) const {
-        const Json* value = find(key);
-        if (value != nullptr && value->type == Json::Type::Bool) return value->boolean;
-        return std::nullopt;
-    }
-    [[nodiscard]] const Json* rope_obj() const {
-        if (const Json* value = find("rope_parameters")) return value;
-        return find("rope_scaling");
-    }
-    // rope_parameters with the pinned full_attention sub-object selected.
-    [[nodiscard]] const Json* rope_params() const {
-        const Json* obj = rope_obj();
-        if (obj != nullptr && obj->type == Json::Type::Object) {
-            if (const Json* sub = obj->find("full_attention")) return sub;
-        }
-        return obj;
-    }
-    [[nodiscard]] std::optional<double> rope_f64(std::initializer_list<const char*> keys) const {
-        return obj_f64(rope_params(), keys);
-    }
-    [[nodiscard]] std::optional<uint64_t> rope_u64(std::initializer_list<const char*> keys) const {
-        return obj_u64(rope_params(), keys);
-    }
-    [[nodiscard]] std::optional<std::string> rope_str(const char* key) const {
-        const Json* obj = rope_obj();
-        const Json* value = obj != nullptr ? obj->find(key) : nullptr;
-        if (value != nullptr && value->type == Json::Type::String) return value->str;
-        return std::nullopt;
-    }
-    [[nodiscard]] std::optional<std::vector<double>> rope_f64_array(const char* key) const {
-        const Json* obj = rope_obj();
-        const Json* value = obj != nullptr ? obj->find(key) : nullptr;
-        if (value == nullptr || value->type != Json::Type::Array) return std::nullopt;
-        std::vector<double> out;
-        for (const Json& item : value->array) {
-            auto v = json_f64(&item);
-            if (!v) return std::nullopt;
-            out.push_back(*v);
-        }
-        return out;
-    }
-};
+// ---- config view: HfConfigView (hf_config.h) -------------------------------
+// Top-level object overlaid by text_config, as pinned TextModel. The
+// view type (formerly the converter-private Cfg) is shared with the
+// standalone HF PretrainedConfig reader so parsing is not forked.
 
 // ---- safetensors input ------------------------------------------------------
 
@@ -1828,7 +1564,7 @@ struct Geometry {
     std::optional<uint64_t> head_dim; // cfg head_dim or hidden/heads
 };
 
-Geometry read_geometry(const Cfg& cfg) {
+Geometry read_geometry(const HfConfigView& cfg) {
     Geometry geom;
     geom.hidden = cfg.u64({"hidden_size", "n_embd", "dim", "model_dim"});
     geom.layers = cfg.u64({"n_layers", "num_hidden_layers", "n_layer", "num_layers", "num_transformer_layers"});
@@ -1865,7 +1601,7 @@ std::string arch_key(const std::string& arch, const char* suffix) {
 // (with `error`) on an unsupported gating value.
 // NOTE: pinned set_gguf_parameters has no attention.bias emission; that key
 // is legacy llama/qwen2 only (see emit_legacy_metadata).
-bool emit_generic_metadata(const ArchSpec& spec, const Cfg& cfg, const Geometry& geom,
+bool emit_generic_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geometry& geom,
                            ModelWireFile& file, std::string& error) {
     const std::string arch = spec.wire_arch;
     if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
@@ -1955,7 +1691,7 @@ uint64_t openelm_make_divisible(double value, uint64_t divisor) {
     return static_cast<uint64_t>(rounded);
 }
 
-std::vector<uint64_t> openelm_ffn_dims(const Cfg& cfg) {
+std::vector<uint64_t> openelm_ffn_dims(const HfConfigView& cfg) {
     std::vector<uint64_t> dims;
     const Json* mults = cfg.find("ffn_multipliers");
     auto divisor = cfg.u64({"ffn_dim_divisor"});
@@ -1969,7 +1705,7 @@ std::vector<uint64_t> openelm_ffn_dims(const Cfg& cfg) {
     return dims;
 }
 
-std::optional<double> partial_rotary_factor(const Cfg& cfg) {
+std::optional<double> partial_rotary_factor(const HfConfigView& cfg) {
     if (auto v = cfg.f64({"partial_rotary_factor", "rope_pct", "rope_percent"})) return v;
     if (auto v = cfg.rope_f64({"partial_rotary_factor", "rope_pct", "rope_percent"})) return v;
     return std::nullopt;
@@ -1977,7 +1713,7 @@ std::optional<double> partial_rotary_factor(const Cfg& cfg) {
 
 // String-array config pattern, e.g. layer_types -> sliding_attention booleans.
 // Returns nullopt when the key is absent or not an array of strings.
-std::optional<std::vector<bool>> cfg_bool_pattern(const Cfg& cfg, const char* key, const char* positive) {
+std::optional<std::vector<bool>> cfg_bool_pattern(const HfConfigView& cfg, const char* key, const char* positive) {
     const Json* arr = cfg.find(key);
     if (arr == nullptr || arr->type != Json::Type::Array) return std::nullopt;
     std::vector<bool> out;
@@ -1992,7 +1728,7 @@ std::optional<std::vector<bool>> cfg_bool_pattern(const Cfg& cfg, const char* ke
 // For custom-only specs (generic_meta == false) this emits the full
 // architecture-specific set. `rope_attn_factor` is the phi3 long-context
 // factor computed by the caller (nullopt otherwise).
-void emit_arch_metadata(const ArchSpec& spec, const Cfg& cfg, const Geometry& geom,
+void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geometry& geom,
                         ModelWireFile& file, std::optional<double> rope_attn_factor) {
     const std::string arch = spec.wire_arch;
     switch (spec.id) {
@@ -2636,7 +2372,7 @@ void emit_arch_metadata(const ArchSpec& spec, const Cfg& cfg, const Geometry& ge
 }
 
 // Legacy L8 llama/qwen2 emission, preserved byte-for-byte in key set/order.
-void emit_legacy_metadata(const ArchSpec& spec, const Cfg& cfg, uint64_t hidden_size, uint64_t intermediate_size,
+void emit_legacy_metadata(const ArchSpec& spec, const HfConfigView& cfg, uint64_t hidden_size, uint64_t intermediate_size,
                           uint64_t block_count, uint64_t head_count, uint64_t head_count_kv, uint64_t head_dim,
                           bool has_attention_bias, ModelWireFile& file) {
     const std::string arch = spec.wire_arch;
@@ -2691,7 +2427,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     auto config = parse_json_text(*config_text);
     if (!config || config->type != Json::Type::Object) { fail("config.json is not a valid JSON object"); return; }
 
-    Cfg cfg;
+    HfConfigView cfg;
     cfg.root = &*config;
     cfg.text = config->find("text_config");
 
@@ -2830,64 +2566,28 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                                   : std::string(")")));
         return;
     }
-    auto tokenizer = parse_json_text(*tokenizer_text);
-    if (!tokenizer || tokenizer->type != Json::Type::Object) { fail("tokenizer.json is not a valid JSON object"); return; }
-    const Json* model_obj = tokenizer->find("model");
-    const Json* vocab_obj = model_obj != nullptr ? model_obj->find("vocab") : nullptr;
-    if (vocab_obj == nullptr || vocab_obj->type != Json::Type::Object) {
-        fail("tokenizer.json model.vocab is missing or not an object");
-        return;
-    }
-    std::vector<std::string> tokens(vocab_obj->object.size());
+    // tokenizer.json spec (shared loader, hf_tokenizer_spec.h): vocab
+    // by id, merges as strings, added-token ids. Error strings for the
+    // object-vocab form are unchanged from the previous inline parser.
+    HfTokenizerSpec tok_spec;
+    std::string tok_error;
+    if (!parse_hf_tokenizer_spec(*tokenizer_text, tok_spec, tok_error)) { fail(tok_error); return; }
+    std::vector<std::string> tokens = tok_spec.tokens_by_id;
     std::map<std::string, uint32_t> token_ids;
-    for (const auto& entry : vocab_obj->object) {
-        auto id = json_u64(&entry.second);
-        if (!id || *id >= tokens.size()) { fail("tokenizer.json vocab id out of range for token: " + entry.first); return; }
-        if (!tokens[static_cast<size_t>(*id)].empty()) { fail("tokenizer.json vocab has duplicate id for token: " + entry.first); return; }
-        tokens[static_cast<size_t>(*id)] = entry.first;
-        token_ids[entry.first] = static_cast<uint32_t>(*id);
-    }
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        if (tokens[i].empty()) { fail("tokenizer.json vocab ids are not contiguous from 0"); return; }
+    for (size_t token_i = 0; token_i < tokens.size(); ++token_i) {
+        token_ids[tokens[token_i]] = static_cast<uint32_t>(token_i);
     }
     const auto vocab_size_config = cfg.u64({"vocab_size"});
     if (vocab_size_config && *vocab_size_config != tokens.size()) {
         fail("config vocab_size disagrees with tokenizer.json vocab size");
         return;
     }
-
-    std::vector<std::string> merges;
-    if (model_obj != nullptr) {
-        if (const Json* merges_obj = model_obj->find("merges")) {
-            if (merges_obj->type != Json::Type::Array) { fail("tokenizer.json model.merges is not an array"); return; }
-            for (const Json& m : merges_obj->array) {
-                if (m.type == Json::Type::String) {
-                    merges.push_back(m.str);
-                } else if (m.type == Json::Type::Array && m.array.size() == 2 &&
-                           m.array[0].type == Json::Type::String && m.array[1].type == Json::Type::String) {
-                    merges.push_back(m.array[0].str + " " + m.array[1].str);
-                } else {
-                    fail("tokenizer.json model.merges entry is neither a string nor a pair");
-                    return;
-                }
-            }
-        }
-    }
+    std::vector<std::string> merges = tok_spec.merges_strings;
 
     // tokenizer.json added_tokens (apertus1p5 eot/eom lookup; ids may exceed vocab).
     std::map<std::string, uint64_t> added_token_ids;
-    if (const Json* added_obj = tokenizer->find("added_tokens")) {
-        if (added_obj->type != Json::Type::Array) { fail("tokenizer.json added_tokens is not an array"); return; }
-        for (const Json& entry : added_obj->array) {
-            if (entry.type != Json::Type::Object) { fail("tokenizer.json added_tokens entry is not an object"); return; }
-            const Json* content = entry.find("content");
-            const auto id = json_u64(entry.find("id"));
-            if (content == nullptr || content->type != Json::Type::String || !id) {
-                fail("tokenizer.json added_tokens entry lacks string content or integer id");
-                return;
-            }
-            added_token_ids[content->str] = *id;
-        }
+    for (const HfAddedToken& added : tok_spec.added_tokens) {
+        added_token_ids[added.content] = added.id;
     }
 
     std::optional<uint32_t> bos_id, eos_id, unknown_id;
