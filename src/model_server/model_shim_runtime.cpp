@@ -12,9 +12,11 @@
 //     from GGUF tokenizer metadata (quant::Vocab::from_metadata), and
 //     the graph recorded by the landed arch builder for the resolved
 //     arch with a single-position ubatch (n_tokens=1). Tensor payloads
-//     are decoded to F32 (or I32) at load because the executor's named
-//     inputs are F32/I32 only; unsupported wire tensor types fail
-//     loudly by tensor name and wire type code.
+//     are dequantized to F32 (or kept I32) at load because the
+//     executor's named inputs are F32/I32 only; every live GGUF wire
+//     type decodes through the shared quant/wire_dequant.h decoder,
+//     and removed/unknown wire codes fail loudly by tensor name and
+//     wire type code.
 // The graph is executed by quant::FusionExecutor (src/model/arch_executor.cpp)
 // for every output token of a decode batch (OPT-SRVGEN-1/2 +
 // OPT-SRVLOAD-1/2/3: the graph, executor and weight input map are
@@ -48,6 +50,7 @@
 #include "quant/arch_registry.h"
 #include "quant/gguf_min.h"
 #include "quant/vocab.h"
+#include "quant/wire_dequant.h"
 
 #ifdef FUSION_SERVER_HAS_EXECUTOR
 #    include "quant/arch_executor.h"
@@ -390,145 +393,13 @@ using quant::adapters::ModelWireTensor;
 using quant::adapters::ModelWireValue;
 using quant::adapters::ModelWireValueType;
 
-// --- GGUF tensor payload decoding (wire block layouts are format data) ---
-// The executor accepts F32/I32 named inputs only, so the loader decodes
-// every payload to F32 (or keeps I32) at load time. Supported wire
-// tensor type codes mirror the landed bridge set plus BF16/I32; any
-// other code fails loudly by tensor name in decode_wire_tensor below.
-
-float gguf_fp16_to_f32(uint16_t h) {
-    const int sign = (h >> 15) & 1;
-    const int exp = (h >> 10) & 0x1F;
-    const int mant = h & 0x3FF;
-    float v = 0.0f;
-    if (exp == 0) {
-        v = static_cast<float>(mant) * 5.9604644775390625e-08f; // 2^-24 subnormal
-    } else if (exp == 31) {
-        v = mant != 0 ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
-    } else {
-        v = std::ldexp(static_cast<float>(mant | 0x400) / 1024.0f, exp - 15);
-    }
-    return sign != 0 ? -v : v;
-}
-
-uint16_t rd_u16le(const uint8_t * p) {
-    uint16_t v = 0;
-    std::memcpy(&v, p, sizeof(v));
-    return v;
-}
-
-uint32_t rd_u32le(const uint8_t * p) {
-    uint32_t v = 0;
-    std::memcpy(&v, p, sizeof(v));
-    return v;
-}
-
-void dequant_block_q4_0(const uint8_t * block, float * out) {
-    const float d = gguf_fp16_to_f32(rd_u16le(block));
-    for (int j = 0; j < 16; ++j) {
-        out[j] = static_cast<float>(static_cast<int>(block[2 + j] & 0x0F) - 8) * d;
-        out[j + 16] = static_cast<float>(static_cast<int>(block[2 + j] >> 4) - 8) * d;
-    }
-}
-
-void dequant_block_q4_1(const uint8_t * block, float * out) {
-    const float d = gguf_fp16_to_f32(rd_u16le(block));
-    const float m = gguf_fp16_to_f32(rd_u16le(block + 2));
-    for (int j = 0; j < 16; ++j) {
-        out[j] = static_cast<float>(block[4 + j] & 0x0F) * d + m;
-        out[j + 16] = static_cast<float>(block[4 + j] >> 4) * d + m;
-    }
-}
-
-void dequant_block_q5_0(const uint8_t * block, float * out) {
-    const float d = gguf_fp16_to_f32(rd_u16le(block));
-    const uint32_t qh = rd_u32le(block + 2);
-    const uint8_t * qs = block + 6;
-    for (int j = 0; j < 16; ++j) {
-        const int xh0 = static_cast<int>(((qh >> j) << 4) & 0x10u);
-        const int xh1 = static_cast<int>((qh >> (j + 12)) & 0x10u);
-        out[j] = static_cast<float>(static_cast<int>((qs[j] & 0x0F) | xh0) - 16) * d;
-        out[j + 16] = static_cast<float>(static_cast<int>((qs[j] >> 4) | xh1) - 16) * d;
-    }
-}
-
-void dequant_block_q5_1(const uint8_t * block, float * out) {
-    const float d = gguf_fp16_to_f32(rd_u16le(block));
-    const float m = gguf_fp16_to_f32(rd_u16le(block + 2));
-    const uint32_t qh = rd_u32le(block + 4);
-    const uint8_t * qs = block + 8;
-    for (int j = 0; j < 16; ++j) {
-        const int xh0 = static_cast<int>(((qh >> j) << 4) & 0x10u);
-        const int xh1 = static_cast<int>((qh >> (j + 12)) & 0x10u);
-        out[j] = static_cast<float>((qs[j] & 0x0F) | xh0) * d + m;
-        out[j + 16] = static_cast<float>((qs[j] >> 4) | xh1) * d + m;
-    }
-}
-
-void dequant_block_q8_0(const uint8_t * block, float * out) {
-    const float d = gguf_fp16_to_f32(rd_u16le(block));
-    for (int j = 0; j < 32; ++j) {
-        out[j] = static_cast<float>(static_cast<int8_t>(block[2 + j])) * d;
-    }
-}
-
-void dequant_block_q8_1(const uint8_t * block, float * out) {
-    const float d = gguf_fp16_to_f32(rd_u16le(block));
-    const float s = gguf_fp16_to_f32(rd_u16le(block + 2));
-    for (int j = 0; j < 32; ++j) {
-        out[j] = static_cast<float>(static_cast<int8_t>(block[4 + j])) * d + s;
-    }
-}
-
-void dequant_block_q2_k(const uint8_t * block, float * out) {
-    const float d = gguf_fp16_to_f32(rd_u16le(block));
-    const float min = gguf_fp16_to_f32(rd_u16le(block + 2));
-    const uint8_t * scales = block + 4;
-    const uint8_t * q = block + 20;
-    int is = 0;
-    for (int n = 0; n < 256; n += 128) {
-        int shift = 0;
-        for (int j = 0; j < 4; ++j) {
-            uint8_t sc = scales[is++];
-            float dl = d * static_cast<float>(sc & 0xF);
-            float ml = min * static_cast<float>(sc >> 4);
-            for (int l = 0; l < 16; ++l) {
-                out[n + j * 32 + l] = dl * static_cast<float>(static_cast<int8_t>((q[l] >> shift) & 3)) - ml;
-            }
-            sc = scales[is++];
-            dl = d * static_cast<float>(sc & 0xF);
-            ml = min * static_cast<float>(sc >> 4);
-            for (int l = 0; l < 16; ++l) {
-                out[n + j * 32 + 16 + l] = dl * static_cast<float>(static_cast<int8_t>((q[l + 16] >> shift) & 3)) - ml;
-            }
-            shift += 2;
-        }
-        q += 32;
-    }
-}
-
-void dequant_block_q6_k(const uint8_t * block, float * out) {
-    const float d = gguf_fp16_to_f32(rd_u16le(block));
-    const uint8_t * ql = block + 2;
-    const uint8_t * qh = block + 130;
-    const int8_t * sc = reinterpret_cast<const int8_t *>(block + 194);
-    for (int n = 0; n < 256; n += 128) {
-        for (int l = 0; l < 32; ++l) {
-            const int is = l / 16;
-            const int q1 = static_cast<int>(static_cast<int8_t>((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4))) - 32;
-            const int q2 = static_cast<int>(static_cast<int8_t>((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4))) - 32;
-            const int q3 = static_cast<int>(static_cast<int8_t>((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4))) - 32;
-            const int q4 = static_cast<int>(static_cast<int8_t>((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4))) - 32;
-            out[n + l] = d * static_cast<float>(sc[is]) * static_cast<float>(q1);
-            out[n + l + 32] = d * static_cast<float>(sc[is + 2]) * static_cast<float>(q2);
-            out[n + l + 64] = d * static_cast<float>(sc[is + 4]) * static_cast<float>(q3);
-            out[n + l + 96] = d * static_cast<float>(sc[is + 6]) * static_cast<float>(q4);
-        }
-        ql += 64;
-        qh += 32;
-        sc += 8;
-    }
-}
+// --- GGUF tensor payload decoding (shared wire dequantizer) ---
+// One implementation (quant/wire_dequant.h, quant_wire_dequant) serves
+// this loader and the multimodal text glue: every live GGUF wire type
+// code the pinned tensor-core type table defines decodes to F32 here
+// (code 26 stays I32), with arithmetic faithful to the pinned
+// dequantize kernels. Removed codes (block size 0 in the pinned table)
+// fail loudly by wire type code in dequantize_wire_tensor.
 
 uint64_t wire_element_count(const ModelWireTensor & tensor, bool & ok) {
     ok = true;
@@ -548,106 +419,14 @@ uint64_t wire_element_count(const ModelWireTensor & tensor, bool & ok) {
 // block-divisibility violations and payload size mismatches.
 bool decode_wire_tensor(const ModelWireTensor & tensor, std::vector<float> & f32_out,
                         std::vector<int32_t> & i32_out, bool & is_i32, std::string & error) {
-    is_i32 = false;
-    f32_out.clear();
-    i32_out.clear();
     bool ok = true;
     const uint64_t elems = wire_element_count(tensor, ok);
     if (!ok) {
         error = "element count overflow from dims";
         return false;
     }
-    const uint8_t * bytes = tensor.bytes.data();
-    const uint64_t nbytes = tensor.bytes.size();
-    auto need_bytes = [&](uint64_t expect) {
-        if (nbytes != expect) {
-            error = "payload size mismatch (wire type " + std::to_string(tensor.data_type) + " expects " +
-                    std::to_string(expect) + " bytes for " + std::to_string(elems) + " elements, file carries " +
-                    std::to_string(nbytes) + ")";
-            return false;
-        }
-        return true;
-    };
-    switch (tensor.data_type) {
-        case 0: // F32
-            if (!need_bytes(elems * 4)) return false;
-            f32_out.resize(static_cast<size_t>(elems));
-            if (elems > 0) std::memcpy(f32_out.data(), bytes, elems * 4);
-            return true;
-        case 1: // F16
-            if (!need_bytes(elems * 2)) return false;
-            f32_out.resize(static_cast<size_t>(elems));
-            for (uint64_t i = 0; i < elems; ++i) {
-                f32_out[static_cast<size_t>(i)] = gguf_fp16_to_f32(rd_u16le(bytes + i * 2));
-            }
-            return true;
-        case 30: // BF16
-            if (!need_bytes(elems * 2)) return false;
-            f32_out.resize(static_cast<size_t>(elems));
-            for (uint64_t i = 0; i < elems; ++i) {
-                const uint32_t bits = static_cast<uint32_t>(rd_u16le(bytes + i * 2)) << 16;
-                std::memcpy(&f32_out[static_cast<size_t>(i)], &bits, sizeof(float));
-            }
-            return true;
-        case 26: // I32
-            if (!need_bytes(elems * 4)) return false;
-            is_i32 = true;
-            i32_out.resize(static_cast<size_t>(elems));
-            if (elems > 0) std::memcpy(i32_out.data(), bytes, elems * 4);
-            return true;
-        case 2: case 3: case 6: case 7: case 8: case 9: { // 32-elem blocks
-            const uint64_t block_bytes = tensor.data_type == 2 ? 18 : tensor.data_type == 3 ? 20
-                                         : tensor.data_type == 6 ? 22 : tensor.data_type == 7 ? 24
-                                         : tensor.data_type == 8 ? 34 : 36;
-            if (elems % 32 != 0) {
-                error = "element count " + std::to_string(elems) + " not divisible by block size 32 (wire type " +
-                        std::to_string(tensor.data_type) + ")";
-                return false;
-            }
-            if (!need_bytes((elems / 32) * block_bytes)) return false;
-            f32_out.resize(static_cast<size_t>(elems));
-            for (uint64_t base = 0; base < elems; base += 32) {
-                const uint8_t * block = bytes + (base / 32) * block_bytes;
-                float * out = f32_out.data() + base;
-                switch (tensor.data_type) {
-                    case 2: dequant_block_q4_0(block, out); break;
-                    case 3: dequant_block_q4_1(block, out); break;
-                    case 6: dequant_block_q5_0(block, out); break;
-                    case 7: dequant_block_q5_1(block, out); break;
-                    case 8: dequant_block_q8_0(block, out); break;
-                    default: dequant_block_q8_1(block, out); break;
-                }
-            }
-            return true;
-        }
-        case 10: case 14: { // 256-elem K blocks
-            const uint64_t block_bytes = tensor.data_type == 10 ? 84 : 210;
-            if (elems % 256 != 0) {
-                error = "element count " + std::to_string(elems) + " not divisible by block size 256 (wire type " +
-                        std::to_string(tensor.data_type) + ")";
-                return false;
-            }
-            if (!need_bytes((elems / 256) * block_bytes)) return false;
-            f32_out.resize(static_cast<size_t>(elems));
-            for (uint64_t base = 0; base < elems; base += 256) {
-                const uint8_t * block = bytes + (base / 256) * block_bytes;
-                float * out = f32_out.data() + base;
-                if (tensor.data_type == 10) {
-                    dequant_block_q2_k(block, out);
-                } else {
-                    dequant_block_q6_k(block, out);
-                }
-            }
-            return true;
-        }
-        default:
-            error = "unsupported GGUF tensor wire type " + std::to_string(tensor.data_type) +
-                    " (missing op: server-loader dequantizer for wire type " +
-                    std::to_string(tensor.data_type) +
-                    "; decoded wire types are F32(0) F16(1) Q4_0(2) Q4_1(3) Q5_0(6) Q5_1(7) Q8_0(8) Q8_1(9) "
-                    "Q2_K(10) Q6_K(14) I32(26) BF16(30))";
-            return false;
-    }
+    return quant::dequantize_wire_tensor(tensor.data_type, elems, tensor.bytes.data(), tensor.bytes.size(),
+                                         f32_out, i32_out, is_i32, error);
 }
 
 // Fusion-order dims {ne0..ne3} from wire-order dims (innermost first on

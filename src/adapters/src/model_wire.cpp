@@ -10,6 +10,8 @@
 
 #include "adapters/model_wire.h"
 
+#include "quant/wire_dequant.h"
+
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -188,39 +190,18 @@ struct Cursor {
 };
 
 // Exact payload byte length for the tensor types whose block layout this
-// library verifies (scalar types plus the block types the existing bridge
-// dequantizers already handle). Unknown types return nullopt and the reader
-// falls back to slicing to the next tensor offset.
+// library verifies. The layout table is the shared wire dequantizer's
+// (quant/wire_dequant.h): every live wire type code is exact there.
+// Removed/out-of-range codes return nullopt and the reader falls back to
+// slicing to the next tensor offset (downstream loaders then reject the
+// tensor by wire type name).
 std::optional<uint64_t> known_tensor_nbytes(const std::vector<uint64_t>& dims, uint32_t data_type) {
     uint64_t elems = 1;
     for (uint64_t dim : dims) {
         if (!checked_mul(elems, dim, elems)) return std::nullopt;
     }
-    struct Layout { uint64_t elems_per_block; uint64_t bytes_per_block; };
-    std::optional<Layout> layout;
-    switch (data_type) {
-        case 0: layout = Layout{1, 4}; break;    // F32
-        case 1: layout = Layout{1, 2}; break;    // F16
-        case 2: layout = Layout{32, 18}; break;  // Q4_0
-        case 3: layout = Layout{32, 20}; break;  // Q4_1
-        case 6: layout = Layout{32, 22}; break;  // Q5_0
-        case 7: layout = Layout{32, 24}; break;  // Q5_1
-        case 8: layout = Layout{32, 34}; break;  // Q8_0
-        case 9: layout = Layout{32, 36}; break;  // Q8_1
-        case 10: layout = Layout{256, 84}; break;  // Q2_K
-        case 14: layout = Layout{256, 210}; break; // Q6_K
-        case 24: layout = Layout{1, 1}; break;   // I8
-        case 25: layout = Layout{1, 2}; break;   // I16
-        case 26: layout = Layout{1, 4}; break;   // I32
-        case 27: layout = Layout{1, 8}; break;   // I64
-        case 28: layout = Layout{1, 8}; break;   // F64
-        case 30: layout = Layout{1, 2}; break;   // BF16
-        default: break;
-    }
-    if (!layout) return std::nullopt;
-    if (elems % layout->elems_per_block != 0) return std::nullopt;
     uint64_t bytes = 0;
-    if (!checked_mul(elems / layout->elems_per_block, layout->bytes_per_block, bytes)) return std::nullopt;
+    if (!quant::wire_tensor_expected_bytes(data_type, elems, bytes)) return std::nullopt;
     return bytes;
 }
 
