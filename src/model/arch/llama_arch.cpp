@@ -2,7 +2,7 @@
 //
 // Change notice: ported from pinned upstream src/models/llama.cpp
 // (pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843). Changed: Fusion naming
-// (FusionDenseLlamaModel); loaders use FusionArchLoader over a parsed
+// (FusionDenseArchModelOne); loaders use FusionArchLoader over a parsed
 // manifest; the graph records FusionArchGraphContext IR with throwing
 // checks instead of executor tensors; C++20 (constexpr embed branch kept
 // as the upstream template parameter).
@@ -26,7 +26,7 @@ bool rope_is_longrope(const FusionArchHyperparams& hp) {
 
 } // namespace
 
-void FusionDenseLlamaModel::load_arch_hparams(FusionArchLoader& ml) {
+void FusionDenseArchModelOne::load_arch_hparams(FusionArchLoader& ml) {
     auto& hp = hparams_;
     uint32_t n_vocab = 0;
     if (!ml.get_u32("vocab_size", n_vocab, false)) {
@@ -60,7 +60,7 @@ void FusionDenseLlamaModel::load_arch_hparams(FusionArchLoader& ml) {
     }
 }
 
-void FusionDenseLlamaModel::load_arch_tensors(FusionArchLoader& /*ml*/) {
+void FusionDenseArchModelOne::load_arch_tensors(FusionArchLoader& /*ml*/) {
     const auto& hp = hparams_;
     const int64_t n_embd = hp.n_embd;
     const int64_t n_vocab = hp.n_vocab;
@@ -125,9 +125,9 @@ void FusionDenseLlamaModel::load_arch_tensors(FusionArchLoader& /*ml*/) {
 }
 
 template <bool Embed>
-class FusionDenseLlamaModelGraph final : public FusionArchGraphContext {
+class FusionDenseArchModelOneGraph final : public FusionArchGraphContext {
 public:
-    explicit FusionDenseLlamaModelGraph(const FusionDenseLlamaModel& m, FusionUbatch ubatch, FusionArchCparams cparams)
+    explicit FusionDenseArchModelOneGraph(const FusionDenseArchModelOne& m, FusionUbatch ubatch, FusionArchCparams cparams)
         : FusionArchGraphContext(m, ubatch, cparams) {
         const auto& hp = m.hparams();
         const int64_t n_embd_head = hp.n_embd_head_v();
@@ -222,13 +222,13 @@ public:
     }
 };
 
-std::unique_ptr<FusionArchGraphContext> FusionDenseLlamaModel::build_arch_graph(FusionUbatch ubatch,
+std::unique_ptr<FusionArchGraphContext> FusionDenseArchModelOne::build_arch_graph(FusionUbatch ubatch,
                                                                                FusionArchCparams cparams) const {
-    return std::make_unique<FusionDenseLlamaModelGraph<false>>(*this, ubatch, cparams);
+    return std::make_unique<FusionDenseArchModelOneGraph<false>>(*this, ubatch, cparams);
 }
 
-template class FusionDenseLlamaModelGraph<false>;
-template class FusionDenseLlamaModelGraph<true>;
+template class FusionDenseArchModelOneGraph<false>;
+template class FusionDenseArchModelOneGraph<true>;
 
 } // namespace quant
 
