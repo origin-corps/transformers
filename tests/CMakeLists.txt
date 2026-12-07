@@ -217,7 +217,12 @@ set_tests_properties(test_fusion_sampler_numerics PROPERTIES LABELS "core")
 add_quant_test_full(test_grammar_parser test_grammar_parser.cpp quant_tokenizer ${_default_timeout})
 set_tests_properties(test_grammar_parser PROPERTIES LABELS "core")
 add_quant_test_full(test_grammar_integration test_grammar_integration.cpp quant_tokenizer ${_long_timeout})
-set_tests_properties(test_grammar_integration PROPERTIES LABELS "core")
+# Serialized by resource lock and a 300s TIMEOUT (above): this test is under
+# an operator execution ban until the final phase because it repeatedly
+# exhausted RAM (see docs/grammar-integration-memory-method.md). Do not run
+# it concurrently with other tests; RESOURCE_LOCK only serializes tests
+# sharing the lock, so final-phase runs must also use ctest -j1.
+set_tests_properties(test_grammar_integration PROPERTIES LABELS "core" RESOURCE_LOCK "grammar_mem")
 add_quant_test_full(test_json_schema test_json_schema.cpp quant_tokenizer ${_default_timeout})
 set_tests_properties(test_json_schema PROPERTIES LABELS "core")
 add_quant_test_full(test_json_schema_to_grammar test_json_schema_to_grammar.cpp quant_tokenizer ${_default_timeout})
