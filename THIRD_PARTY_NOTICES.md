@@ -67,7 +67,6 @@ Evidenced present in the pinned upstream tree (not present in this repo yet):
 | stb_image (`vendor/stb`) | Public domain (header) | Imported (L4): `third_party/stb_image/stb_image.h`, header retained verbatim |
 | sha256 (`vendor/hash/sha256`) | Public domain (2010-06-11 Igor Pavlov; `LICENSE` file) | Imported (L4): `third_party/fusion_mtmd_hash/sha256.{c,h}` + `LICENSE`, verbatim |
 | rotate-bits (`vendor/hash/rotate-bits`) | MIT (Copyright (c) 2021 William Casarin; `LICENSE.md`) | Imported (L4): `third_party/fusion_mtmd_hash/rotate-bits/`, verbatim incl. licence |
-| sheredom subprocess (`vendor/sheredom`) | Public-domain dedication (header, Unlicense text in file) | **Imported (L3 model-server slice)** — `third_party/sheredom/subprocess.h`; backs `fusion_common_subproc` in `src/model_server/model_shim_misc.{h,cpp}` |
 | stb_image (`vendor/stb`) | Public domain (header) | Pending per-file import slice |
 | sha256 (`vendor/hash/sha256`) | Public domain — `vendor/hash/sha256/LICENSE`: "2010-06-11 : Igor Pavlov : Public domain" (licence text read for this slice) | **Imported (L3 model-server slice)** — `third_party/hash/sha256/{sha256.h,sha256.c,LICENSE}` |
 | rotate-bits (`vendor/hash/rotate-bits`) | MIT, William Casarin (`vendor/hash/rotate-bits/LICENSE.md`, retained verbatim in `third_party/hash/rotate-bits/LICENSE.md`) | **Imported (L3 model-server slice)** — `third_party/hash/rotate-bits/rotate-bits.h` (sha256 dependency) |
