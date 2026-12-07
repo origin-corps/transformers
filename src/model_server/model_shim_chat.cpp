@@ -289,7 +289,24 @@ bool fusion_common_chat_templates_support_enable_thinking(const fusion_common_ch
 }
 
 fusion_common_json fusion_common_chat_templates_get_caps(const fusion_common_chat_templates *) {
-    return fusion_common_json::object();
+    // Honest capability set for the plain-transcript renderer: string
+    // content only, no tools/reasoning/preserve support. Every key the
+    // server reads with .at() must be present (context init, chat task
+    // conversion and reasoning-effort handling), so the full set is
+    // reported rather than an empty object.
+    return fusion_common_json{
+        {"supports_string_content", true},
+        {"supports_typed_content", false},
+        {"supports_tools", false},
+        {"supports_tool_calls", false},
+        {"supports_parallel_tool_calls", false},
+        {"supports_system_role", false},
+        {"supports_preserve_reasoning", false},
+        {"supports_reasoning_effort", false},
+        {"supports_object_arguments", false},
+        {"reasoning_effort_levels", fusion_common_json::array()},
+        {"reasoning_effort_rejected", fusion_common_json::array()},
+    };
 }
 
 // ---------------------------------------------------------------------------
