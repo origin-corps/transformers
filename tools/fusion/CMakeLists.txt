@@ -95,9 +95,10 @@ endif()
 fusion_tool(fusion-connect connect.cpp)
 
 # fusion-tts: needs the fusion_mtmd library (QUANT_FUSION_MTMD=ON). Real
-# speech generation additionally needs the text-model runtime behind
-# fusion_mtmd_text and real TTS weights; until then the real path exits 2
-# cleanly (GAP-L4-TEXT-01) and --synthetic covers the landed audio surface.
+# speech generation additionally needs a loadable backbone (the
+# fusion_mtmd_text glue is real but F32/I32-only) plus real TTS weights;
+# on load failure the real path exits 2 cleanly and --synthetic covers the
+# landed audio surface.
 if(QUANT_FUSION_MTMD AND TARGET fusion_mtmd)
   fusion_tool(fusion-tts tts.cpp)
   target_include_directories(fusion-tts PRIVATE ${CMAKE_SOURCE_DIR}/third_party/tensor-core/include)

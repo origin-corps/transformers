@@ -139,7 +139,8 @@ FusionExecutor::~FusionExecutor() {
 bool FusionExecutor::run(const FusionArchGraphContext & graph,
                          const std::unordered_map<std::string, FusionExecutorInput> & named_inputs,
                          std::vector<float> & logits_out,
-                         std::string * error) {
+                         std::string * error,
+                         std::vector<float> * embd_out) {
     auto fail = [&](const std::string & msg) {
         if (error) {
             *error = msg;
@@ -396,7 +397,11 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 const FusionTensor & kd = input_desc(st, node, 1);
                 const FusionTensor & vd = input_desc(st, node, 2);
                 const float scale = node.fparams[0];
-                const bool causal = graph.model().hparams().causal_attn;
+                // Per-graph cparams override wins over the file-level model
+                // hyperparameter (see FusionArchCparams::causal_attn).
+                const bool causal = graph.cparams().causal_attn >= 0
+                                        ? graph.cparams().causal_attn != 0
+                                        : graph.model().hparams().causal_attn;
                 if (qd.ne_dim(3) != 1 || kd.ne_dim(3) != 1 || vd.ne_dim(3) != 1 ||
                     qd.ne_dim(0) != kd.ne_dim(0) || kd.ne_dim(1) != vd.ne_dim(1) ||
                     kd.ne_dim(2) != vd.ne_dim(2) || qd.ne_dim(1) <= 0 ||
@@ -724,6 +729,18 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
     }
     quant_tensor_tensor * logits_tensor = st.by_node[static_cast<size_t>(logits_id)];
 
+    quant_tensor_tensor * embd_tensor = nullptr;
+    if (embd_out) {
+        const int32_t embd_id = graph.t_embd.id;
+        if (embd_id < 0 || static_cast<size_t>(embd_id) >= st.by_node.size() || !st.by_node[static_cast<size_t>(embd_id)]) {
+            return fail("executor: graph.t_embd is not a produced node (embeddings requested)");
+        }
+        embd_tensor = st.by_node[static_cast<size_t>(embd_id)];
+        if (embd_tensor->type != QUANT_TENSOR_TYPE_F32) {
+            return fail("executor: v1 embeddings must be F32");
+        }
+    }
+
     quant_tensor_cgraph * cgraph = quant_tensor_new_graph(ctx);
     // State write-backs first (recorded order), then the logits value:
     // a store that no live value depends on must still be computed.
@@ -731,6 +748,9 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
         quant_tensor_build_forward_expand(cgraph, side);
     }
     quant_tensor_build_forward_expand(cgraph, logits_tensor);
+    if (embd_tensor) {
+        quant_tensor_build_forward_expand(cgraph, embd_tensor);
+    }
 
     if (!quant_tensor_backend_alloc_ctx_tensors(ctx, backend)) {
         return fail("executor: backend tensor allocation failed");
@@ -760,6 +780,11 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
     const int64_t n = quant_tensor_nelements(logits_tensor);
     logits_out.assign(static_cast<const float *>(logits_tensor->data),
                       static_cast<const float *>(logits_tensor->data) + n);
+    if (embd_out) {
+        const int64_t m = quant_tensor_nelements(embd_tensor);
+        embd_out->assign(static_cast<const float *>(embd_tensor->data),
+                         static_cast<const float *>(embd_tensor->data) + m);
+    }
     return true;
 }
 

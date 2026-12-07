@@ -133,6 +133,18 @@ struct FusionUbatch {
 struct FusionArchCparams {
     int64_t n_rs_seq = 0;
     bool rs_replay = false;
+    // Embedding-input mode for build_inp_embd(): when true, builders record
+    // an "inp_embd" [n_embd, n_tokens] F32 input instead of gathering rows
+    // from the token-embedding weight via "inp_tokens". Callers that already
+    // hold embedding rows (multimodal text glue) use this so token and
+    // embedding positions can share one recorded graph. Default false keeps
+    // every existing builder/test on the token path.
+    bool inp_embd = false;
+    // Attention causality override: -1 = use the model hyperparameter,
+    // 0 = non-causal, 1 = causal. The executor reads this from the graph
+    // cparams so a runtime context can flip causality per batch (media
+    // chunks) without mutating shared model hyperparameters.
+    int32_t causal_attn = -1;
 };
 
 enum class FusionNormType : int32_t { kRms = 0, kLayer, kGroup };

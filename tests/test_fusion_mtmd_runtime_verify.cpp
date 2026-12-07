@@ -26,9 +26,10 @@
 //   - the projector name map round-trips (99 entries) and the one
 //     deliberately string-less type stays string-less.
 //
-// Text glue (GAP-L4-TEXT-01): the behavior checks below pin the current
-// stub contract (clean failures + exact GGUF arch key strings) so the gap
-// cannot silently change semantics. They do not close the gap.
+// Text glue (GAP-L4-TEXT-01, real backend landed): the checks below pin
+// the null/nonexistent clean-failure edges plus the exact GGUF arch key
+// strings. The full positive path (tiny GGUF -> logits/embeddings) is
+// proven in tests/test_fusion_mtmd_text_glue.cpp.
 
 #include "quant/fusion_mtmd.h"
 #include "quant/fusion_mtmd_text.h"
@@ -759,16 +760,17 @@ void check_name_map() {
 }
 
 // ---------------------------------------------------------------------------
-// Text glue behavior (GAP-L4-TEXT-01 pinned, not closed)
+// Text glue behavior (GAP-L4-TEXT-01 backend landed; positive path in
+// test_fusion_mtmd_text_glue.cpp, failure edges pinned here)
 // ---------------------------------------------------------------------------
 void check_text_glue() {
-    std::printf("text glue contract (GAP-L4-TEXT-01 stub behavior pinned):\n");
+    std::printf("text glue contract (failure edges + wire strings pinned):\n");
     check(fusion_mtmd_text_model_load_from_file("does-not-exist.gguf", fusion_mtmd_text_model_default_params()) == nullptr,
-          "text model load fails cleanly (null) while the gap is open");
+          "text model load fails cleanly (null) for a missing file");
     check(fusion_mtmd_text_tokenize(nullptr, "hi", 2, nullptr, 0, false, false) == INT32_MIN,
-          "tokenize returns the documented unavailable signal");
+          "tokenize with null vocab returns the documented unavailable signal");
     check(fusion_mtmd_text_process(nullptr, FUSION_MTMD_TEXT_PROCESS_TYPE_DECODE, nullptr) == -1,
-          "batch process returns -1 while the gap is open");
+          "batch process with null context/batch returns -1");
     check(fusion_mtmd_text_vocab_n_tokens(nullptr) == 0, "null vocab reports 0 tokens");
     // The batch container itself is real today: tokens/embeds/pos round-trip.
     auto * batch = fusion_mtmd_text_batch_ext_init(nullptr);
@@ -813,8 +815,9 @@ void probe_real_weights() {
     }
     auto * text_model = fusion_mtmd_text_model_load_from_file(textmf, fusion_mtmd_text_model_default_params());
     if (!text_model) {
-        std::printf("  [blocked] text model load returned null for '%s' (GAP-L4-TEXT-01);\n"
-                    "            real mmproj encode cannot be claimed until the glue is real.\n"
+        std::printf("  [blocked] text model load returned null for '%s'\n"
+                    "            (missing file, unsupported architecture, or non-F32/I32\n"
+                    "            tensors -- see docs/mtmd-runtime-verification.md).\n"
                     "            mmproj candidate was: '%s'\n"
                     "  REAL_WEIGHT_VERIFIED=0\n",
                     textmf, mmproj);

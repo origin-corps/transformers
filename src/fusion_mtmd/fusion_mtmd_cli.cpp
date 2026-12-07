@@ -10,12 +10,15 @@
  * arguments itself and talks to the text model only through the
  * fusion_mtmd_text_* glue (include/quant/fusion_mtmd_text.h).
  *
- * Until the L2 text-model library lands (GAP-L4-TEXT-01), loading a text
- * model through the glue fails cleanly and the tool says so. The
- * --probe-media mode is fully functional today: it loads a projector
- * file without a text model and decodes image/audio/video media through
- * the library helpers, which is also how the media paths are smoked in
- * tests/test_fusion_mtmd_media.cpp.
+ * Text-model loading goes through the real fusion_mtmd_text glue
+ * (GAP-L4-TEXT-01 backend landed: F32/I32 GGUF files in implemented
+ * architectures load; anything else fails cleanly and the tool says so).
+ * The generation loop itself is not implemented in this front-end yet --
+ * after loading model + projector it exits 2 naming that, instead of
+ * pretending to generate. The --probe-media mode is fully functional
+ * today: it loads a projector file without a text model and decodes
+ * image/audio/video media through the library helpers, which is also how
+ * the media paths are smoked in tests/test_fusion_mtmd_media.cpp.
  */
 
 #include "quant/fusion_mtmd.h"
@@ -206,14 +209,15 @@ int main(int argc, char ** argv) {
     fusion_mtmd_helper_log_set(nullptr, nullptr);
     quant_tensor_backend_load_all();
 
-    // Text-model loading goes through the L1/L2-owned glue; until that
-    // library lands it returns null and we fail cleanly (GAP-L4-TEXT-01).
+    // Text-model loading goes through the fusion_mtmd_text glue (real
+    // backend): missing files, unimplemented architectures and non-F32/I32
+    // tensor files fail cleanly here.
     fusion_mtmd_text_model_params mparams = fusion_mtmd_text_model_default_params();
     fusion_mtmd_text_model_ptr model(fusion_mtmd_text_model_load_from_file(params.model_path.c_str(), mparams));
     if (!model) {
         std::fprintf(stderr,
-            "error: text model loading is unavailable in this build\n"
-            "       (%s failed through the fusion_mtmd_text glue; GAP-L4-TEXT-01, L2 slice)\n",
+            "error: text model load failed for %s\n"
+            "       (missing file, unsupported architecture, or non-F32/I32 tensors)\n",
             params.model_path.c_str());
         return 2;
     }
@@ -223,7 +227,7 @@ int main(int argc, char ** argv) {
     cparams.n_threads_batch = params.n_threads;
     fusion_mtmd_text_context_ptr lctx(fusion_mtmd_text_init_from_model(model.get(), cparams));
     if (!lctx) {
-        std::fprintf(stderr, "error: failed to create text context (GAP-L4-TEXT-01)\n");
+        std::fprintf(stderr, "error: failed to create text context\n");
         return 2;
     }
 
@@ -232,6 +236,7 @@ int main(int argc, char ** argv) {
         return 1;
     }
     fusion_mtmd_free(ctx_vision);
-    std::fprintf(stderr, "error: generation loop is unavailable until the L2 text-model library lands (GAP-L4-TEXT-01)\n");
+    std::fprintf(stderr, "error: generation loop is not implemented in this front-end yet "
+                         "(text glue + projector load succeeded; media/prompt generation pending)\n");
     return 2;
 }
