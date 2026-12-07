@@ -138,6 +138,23 @@ add_library(quant_arch_models STATIC
   src/model/arch/qwen.cpp
   src/model/arch/qwen2.cpp
   src/model/arch/qwen3.cpp
+  src/model/arch/dense_backbone.cpp
+  src/model/arch/baichuan.cpp
+  src/model/arch/exaone.cpp
+  src/model/arch/internlm2.cpp
+  src/model/arch/smollm3.cpp
+  src/model/arch/arcee.cpp
+  src/model/arch/qwen2moe.cpp
+  src/model/arch/qwen3moe.cpp
+  src/model/arch/granite.cpp
+  src/model/arch/granite_moe.cpp
+  src/model/arch/minicpm.cpp
+  src/model/arch/olmo2.cpp
+  src/model/arch/olmoe.cpp
+  src/model/arch/xverse.cpp
+  src/model/arch/seed_oss.cpp
+  src/model/arch/plamo.cpp
+  src/model/arch/bailingmoe.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC include)

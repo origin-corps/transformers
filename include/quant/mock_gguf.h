@@ -69,6 +69,12 @@ struct MockArchSpec {
     uint32_t n_expert_used = 2;
     uint32_t n_ff_shexp = 0;
     bool include_output = false; // otherwise the tok_embd fallback is used
+    bool seq_ffn = false;        // dense FFN has up/down only (no gate tensor)
+    bool post_norms = false;     // attn/ffn post norms instead of pre norms
+    uint32_t qk_norm_q_dim = 0;  // attn_q_norm width when > 0
+    uint32_t qk_norm_k_dim = 0;  // attn_k_norm width when > 0
+    bool shexp_gate_inp = false; // ffn_gate_inp_shexp tensor in the MoE branch
+    bool attn_post_as_ffn_norm = false; // attn_post_norm tensor instead of ffn_norm
 };
 
 std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec);
