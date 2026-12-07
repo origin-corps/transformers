@@ -1,7 +1,7 @@
 # L8 TODO ledger — summary (generated)
 
 - Pinned upstream commit: `4f96610ea3b7f35e27e16664dd5f3ece21cde843`
-- Generator: `scripts/llama_todo_ledger.py` (rerun to regenerate; counts below are computed, not hand-written).
+- Generator: `scripts/llama_todo_ledger.py` (seed mode rescans the pinned tree; `--refresh-summary` regenerates from the existing JSONL preserving closures; `--check` is the read-only reconcile gate). Counts below are computed, not hand-written.
 - Ledger rows: 992 (`docs/llama-todo-ledger.jsonl`)
 - Vendor register rows: 50 (`docs/llama-vendor-register.jsonl`, separate file; vendor tree is excluded from the census scan, so 992 + 50 are disjoint populations)
 
@@ -45,9 +45,34 @@
 
 ## Triage state
 
-- Non-TODO rows (FIXME/XXX/HACK): `CONTEXT_READ` — the exact marker line is stored in the row `text` field as context evidence.
-- TODO rows: `UNTRIAGED` — no semantic class is claimed in this slice; class totals beyond the marker counts would be fabricated.
-- No row carries a closure claim (`closure: null` everywhere); closure requires evidence references added by later slices.
+- Seeded states: TODO rows `UNTRIAGED`; non-TODO rows (FIXME/XXX/HACK) `CONTEXT_READ` (exact marker line stored in row `text`). Closure waves replace these per row; `closure: null` means no closure wave has triaged the row yet.
+- Current triage_state counts: {'CLOSED_VERIFIED': 6, 'IMPLEMENTED_UNVERIFIED': 5, 'OPEN_PENDING': 974, 'WONTFIX': 7}
+
+## Closure execution (C1-C4)
+
+- C1 `closed_verified`: implemented in the Fusion tree AND verified (named test/commit evidence in the row `closure.evidence`). Never closed on assertion alone.
+- C2 `implemented_unverified`: tagged, still open (verification missing).
+- C3 `open_pending`: genuinely pending — carried TODO text found in the Fusion tree, or no Fusion equivalent landed; row `closure.reason` states which, with evidence pointer.
+- C4 `wontfix`: closed with recorded rationale (scope exclusion / not applicable / fixture string).
+- Grammar-related rows: static evidence only; grammar tests are never run by ledger waves.
+
+- closed_verified (C1): 6
+- implemented_unverified (C2, still open): 5
+- open_pending (C3): 974
+- wontfix (C4): 7
+- untriaged (closure null): 0
+- Closures executed (C1+C4): 13
+- Still open (C2+C3+untriaged): 979
+
+| batch | closed_verified | implemented_unverified | open_pending | wontfix | untriaged |
+|---|---|---|---|---|---|
+| W0 | 0 | 0 | 393 | 0 | 0 |
+| W1 | 2 | 3 | 217 | 0 | 0 |
+| W2 | 0 | 1 | 71 | 0 | 0 |
+| W3 | 4 | 1 | 146 | 0 | 0 |
+| W4 | 0 | 0 | 63 | 1 | 0 |
+| W5 | 0 | 0 | 76 | 3 | 0 |
+| W6 | 0 | 0 | 8 | 3 | 0 |
 
 ## Pattern-collapse candidates (exact-text grouping)
 
