@@ -84,6 +84,23 @@ std::optional<uint64_t> extract_block_id(const std::string& name) {
 // view type (formerly the converter-private Cfg) is shared with the
 // standalone HF PretrainedConfig reader so parsing is not forked.
 
+std::optional<uint64_t> obj_u64(const Json* obj, std::initializer_list<const char*> keys) {
+    if (obj == nullptr) return std::nullopt;
+    for (const char* key : keys) {
+        if (auto v = json_u64(obj->find(key))) return v;
+    }
+    return std::nullopt;
+}
+
+std::optional<double> obj_f64(const Json* obj, std::initializer_list<const char*> keys) {
+    if (obj == nullptr) return std::nullopt;
+    for (const char* key : keys) {
+        if (auto v = json_f64(obj->find(key))) return v;
+    }
+    return std::nullopt;
+}
+
+
 // ---- safetensors input ------------------------------------------------------
 
 struct SourceTensor {
@@ -230,6 +247,149 @@ bool read_safetensors_dir(const std::string& input_dir, std::vector<SourceTensor
     return true;
 }
 
+// ---- sentencepiece (.model) tokenizer: minimal protobuf reader ----------
+// The pinned converter reads tokenizer.model through the sentencepiece
+// library (IdToPiece/GetScore/IsUnknown/...). The binary is a ModelProto:
+// field 1 is the repeated SentencePiece message, whose field 1 is the piece
+// string, field 2 the float score and field 3 the type enum
+// (NORMAL=1 UNKNOWN=2 CONTROL=3 USER_DEFINED=4 UNUSED=5 BYTE=6). Only those
+// fields are consumed; every other field is skipped by wire type. This is a
+// read-only wire-format parser over the documented proto layout, written for
+// this converter (no protobuf dependency).
+
+struct SpmPiece {
+    std::string piece;
+    float score = 0.0f;
+    int32_t type = 1; // NORMAL
+};
+
+struct ProtoCursor {
+    const uint8_t* p = nullptr;
+    const uint8_t* end = nullptr;
+
+    bool varint(uint64_t& out) {
+        out = 0;
+        int shift = 0;
+        while (p < end && shift < 70) {
+            const uint8_t byte = *p++;
+            out |= static_cast<uint64_t>(byte & 0x7F) << shift;
+            if ((byte & 0x80) == 0) return true;
+            shift += 7;
+        }
+        return false;
+    }
+
+    bool length_delimited(const uint8_t*& data, size_t& len) {
+        uint64_t size = 0;
+        if (!varint(size) || size > static_cast<uint64_t>(end - p)) return false;
+        data = p;
+        len = static_cast<size_t>(size);
+        p += size;
+        return true;
+    }
+
+    bool skip(uint32_t wire_type) {
+        switch (wire_type) {
+            case 0: {
+                uint64_t ignored = 0;
+                return varint(ignored);
+            }
+            case 1:
+                if (static_cast<size_t>(end - p) < 8) return false;
+                p += 8;
+                return true;
+            case 2: {
+                const uint8_t* data = nullptr;
+                size_t len = 0;
+                return length_delimited(data, len);
+            }
+            case 5:
+                if (static_cast<size_t>(end - p) < 4) return false;
+                p += 4;
+                return true;
+            default:
+                return false;
+        }
+    }
+};
+
+bool parse_spm_piece(const uint8_t* data, size_t len, SpmPiece& piece, std::string& error) {
+    ProtoCursor cur{data, data + len};
+    while (cur.p < cur.end) {
+        uint64_t tag = 0;
+        if (!cur.varint(tag)) { error = "truncated sentencepiece piece message"; return false; }
+        const uint64_t field = tag >> 3;
+        const uint32_t wire = static_cast<uint32_t>(tag & 7U);
+        if (field == 0) { error = "sentencepiece piece message has field number 0"; return false; }
+        if (field == 1 && wire == 2) {
+            const uint8_t* bytes = nullptr;
+            size_t size = 0;
+            if (!cur.length_delimited(bytes, size)) { error = "truncated sentencepiece piece string"; return false; }
+            piece.piece.assign(reinterpret_cast<const char*>(bytes), size);
+        } else if (field == 2 && wire == 5) {
+            if (static_cast<size_t>(cur.end - cur.p) < 4) { error = "truncated sentencepiece piece score"; return false; }
+            uint32_t bits = 0;
+            std::memcpy(&bits, cur.p, sizeof(bits));
+            cur.p += 4;
+            std::memcpy(&piece.score, &bits, sizeof(piece.score));
+        } else if (field == 3 && wire == 0) {
+            uint64_t value = 0;
+            if (!cur.varint(value)) { error = "truncated sentencepiece piece type"; return false; }
+            piece.type = static_cast<int32_t>(static_cast<uint32_t>(value));
+        } else if (!cur.skip(wire)) {
+            error = "unsupported wire type in sentencepiece piece message";
+            return false;
+        }
+    }
+    return cur.p == cur.end;
+}
+
+bool parse_spm_model(const std::string& bytes, std::vector<SpmPiece>& pieces, std::string& error) {
+    ProtoCursor cur{reinterpret_cast<const uint8_t*>(bytes.data()),
+                    reinterpret_cast<const uint8_t*>(bytes.data() + bytes.size())};
+    while (cur.p < cur.end) {
+        uint64_t tag = 0;
+        if (!cur.varint(tag)) { error = "truncated sentencepiece model (bad field tag)"; return false; }
+        const uint64_t field = tag >> 3;
+        const uint32_t wire = static_cast<uint32_t>(tag & 7U);
+        if (field == 0) { error = "sentencepiece model has field number 0"; return false; }
+        if (field == 1 && wire == 2) {
+            const uint8_t* data = nullptr;
+            size_t len = 0;
+            if (!cur.length_delimited(data, len)) { error = "truncated sentencepiece piece entry"; return false; }
+            SpmPiece piece;
+            if (!parse_spm_piece(data, len, piece, error)) return false;
+            pieces.push_back(std::move(piece));
+        } else if (!cur.skip(wire)) {
+            error = "unsupported wire type in sentencepiece model";
+            return false;
+        }
+    }
+    if (pieces.empty()) { error = "sentencepiece model contains no pieces"; return false; }
+    return true;
+}
+
+// Pinned does_token_look_special: token texts that the
+// sentencepiece vocab builder promotes to CONTROL even when not flagged special.
+bool spm_token_looks_special(const std::string& token) {
+    if (token == "<pad>" || token == "<mask>" || token == "<2mass>" || token == "[@BOS@]") return true;
+    if (starts_with(token, "<|") && ends_with(token, "|>")) return true;
+    // U+FF5C fullwidth vertical bar, as in deepseek-coder style tokens.
+    if (starts_with(token, "<\xef\xbd\x9c") && ends_with(token, "\xef\xbd\x9c>")) return true;
+    if (starts_with(token, "<unused") && ends_with(token, ">")) return true;
+    return false;
+}
+
+std::string replace_all_bytes(std::string text, const std::string& from, const std::string& to) {
+    if (from.empty()) return text;
+    size_t pos = 0;
+    while ((pos = text.find(from, pos)) != std::string::npos) {
+        text.replace(pos, from.size(), to);
+        pos += to.size();
+    }
+    return text;
+}
+
 std::vector<float> to_floats(const SourceTensor& tensor) {
     std::vector<float> out(tensor.f32_bytes.size() / sizeof(float));
     if (!out.empty()) std::memcpy(out.data(), tensor.f32_bytes.data(), tensor.f32_bytes.size());
@@ -329,12 +489,21 @@ enum class SpecId {
     Apertus, Apertus1p5, Afmoe, Kolibri1, CodeShell, StarCoder, StarCoder2, Dream,
     Dots1, Maple, Flint, DomynEdge, PanguEmbed, Olmo, SeedOss, RuGpt3xl,
     GraniteSwa, SmolLm3, LlamaEmbedNemotron,
+    Arctic,
+    Llada, LladaMoe, SmallThinker, Mellum, GroveMoe, K2Horizon, Laguna,
+    BailingMoe, BailingMoe2, SarvamMoe,
+    Spark2_5, Ernie4_5, Ernie4_5_Moe, Plm, Ricursive, HrmText, Talkie, Jais, Jais2,
+    GraniteMoe, GraniteMoeSwa, Exaone4, ExaoneMoe, MiniCpm3, MiniCpm5Moe,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
 struct ExpertRule {
     const char* hf;
     const char* wire;
+    // Config keys for this family's expected expert count (empty = fall back
+    // to the shared num_local_experts/num_experts/n_routed_experts lookup).
+    std::vector<const char*> count_keys;
+    bool count_halved = false; // family count is half the routed count (grovemoe chunk experts)
 };
 
 struct NameRule {
@@ -362,7 +531,7 @@ struct ArchSpec {
     bool multimodal_skip = true;       // TextModel.filter_tensors multimodal skip
     bool gen_rope_freqs = false;       // llama3 rope_freqs generation
     bool rope_factors_extra = false;   // phi3/minicpm long/short rope factors
-    bool spm_tokenizer = false;        // upstream vocab is sentencepiece (deferred)
+    bool spm_tokenizer = false;        // upstream vocab is sentencepiece (tokenizer.model preferred when present)
     std::vector<ExpertRule> experts;   // per-expert tensors stacked into 3D wire tensors
     bool moe_gate_up_split = false;    // aggregated mlp.experts.gate_up_proj split (qwen moe)
     bool xielu_scalars = false;        // apertus per-layer act_fn scalars -> xielu.* arrays
@@ -1425,6 +1594,548 @@ const std::vector<ArchSpec>& specs() {
             spec.permute_qk = true;
             out.push_back(std::move(spec));
         }
+        {   // llada (dense diffusion LM; model.transformer.* names, q/k undo-permute)
+            ArchSpec spec;
+            spec.id = SpecId::Llada;
+            spec.wire_arch = "llada";
+            spec.hf_archs = {"LLaDAModelLM", "llada"};
+            spec.rules = {
+                {"model.transformer.wte", "token_embd"},
+                {"model.transformer.ff_out", "output"},
+                {"model.transformer.ln_f", "output_norm"},
+                {"model.transformer.blocks.{bid}.attn_norm", "blk.{bid}.attn_norm"},
+                {"model.transformer.blocks.{bid}.q_proj", "blk.{bid}.attn_q"},
+                {"model.transformer.blocks.{bid}.k_proj", "blk.{bid}.attn_k"},
+                {"model.transformer.blocks.{bid}.v_proj", "blk.{bid}.attn_v"},
+                {"model.transformer.blocks.{bid}.attn_out", "blk.{bid}.attn_output"},
+                {"model.transformer.blocks.{bid}.ff_norm", "blk.{bid}.ffn_norm"},
+                {"model.transformer.blocks.{bid}.up_proj", "blk.{bid}.ffn_up"},
+                {"model.transformer.blocks.{bid}.ff_proj", "blk.{bid}.ffn_gate"},
+                {"model.transformer.blocks.{bid}.ff_out", "blk.{bid}.ffn_down"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.permute_qk = true;
+            out.push_back(std::move(spec));
+        }
+        {   // llada-moe (LLaDAMoEModel; per-expert stacking, no q/k permute)
+            ArchSpec spec;
+            spec.id = SpecId::LladaMoe;
+            spec.wire_arch = "llada-moe";
+            spec.hf_archs = {"LLaDAMoEModel", "LLaDAMoEModelLM", "llada_moe"};
+            spec.rules = {
+                {"model.transformer.wte", "token_embd"},
+                {"model.transformer.ff_out", "output"},
+                {"model.transformer.ln_f", "output_norm"},
+                {"model.transformer.blocks.{bid}.attn_norm", "blk.{bid}.attn_norm"},
+                {"model.transformer.blocks.{bid}.q_proj", "blk.{bid}.attn_q"},
+                {"model.transformer.blocks.{bid}.k_proj", "blk.{bid}.attn_k"},
+                {"model.transformer.blocks.{bid}.v_proj", "blk.{bid}.attn_v"},
+                {"model.transformer.blocks.{bid}.attn_out", "blk.{bid}.attn_output"},
+                {"model.transformer.blocks.{bid}.ff_norm", "blk.{bid}.ffn_norm"},
+                {"model.transformer.blocks.{bid}.up_proj", "blk.{bid}.ffn_up"},
+                {"model.transformer.blocks.{bid}.ff_proj", "blk.{bid}.ffn_gate"},
+                {"model.transformer.blocks.{bid}.ff_out", "blk.{bid}.ffn_down"},
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.transformer.blocks.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.transformer.blocks.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.transformer.blocks.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.transformer.blocks.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.transformer.blocks.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.transformer.blocks.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // smallthinker (primary-expert MoE under block_sparse_moe)
+            ArchSpec spec;
+            spec.id = SpecId::SmallThinker;
+            spec.wire_arch = "smallthinker";
+            spec.hf_archs = {"SmallThinkerForCausalLM", "smallthinker"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.primary_router", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.up", "blk.{bid}.ffn_up"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.down", "blk.{bid}.ffn_down"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.gate", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.down", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.up", "blk.{bid}.ffn_up_exps"});
+            spec.experts = {
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.gate", "blk.{bid}.ffn_gate_exps", {"moe_num_primary_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.down", "blk.{bid}.ffn_down_exps", {"moe_num_primary_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.up", "blk.{bid}.ffn_up_exps", {"moe_num_primary_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // mellum (Qwen3-style MoE + optional MTP blocks remapped to nextn)
+            ArchSpec spec;
+            spec.id = SpecId::Mellum;
+            spec.wire_arch = "mellum";
+            spec.hf_archs = {"MellumForCausalLM", "mellum"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"});
+            spec.rules.push_back({"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"});
+            spec.rules.push_back({"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // grovemoe (routed experts + chunk experts, two stacking families)
+            ArchSpec spec;
+            spec.id = SpecId::GroveMoe;
+            spec.wire_arch = "grovemoe";
+            spec.hf_archs = {"GroveMoeForCausalLM", "modeling_grove_moe.GroveMoeForCausalLM", "grovemoe"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.chunk_experts.gate_proj", "blk.{bid}.ffn_gate_chexps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.chunk_experts.down_proj", "blk.{bid}.ffn_down_chexps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.chunk_experts.up_proj", "blk.{bid}.ffn_up_chexps"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.mlp.chunk_experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_chexps", {}, true},
+                {"model.layers.{bid}.mlp.chunk_experts.{eid}.down_proj", "blk.{bid}.ffn_down_chexps", {}, true},
+                {"model.layers.{bid}.mlp.chunk_experts.{eid}.up_proj", "blk.{bid}.ffn_up_chexps", {}, true},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // k2-horizon (MoE + MoVA value experts + gate correction bias)
+            ArchSpec spec;
+            spec.id = SpecId::K2Horizon;
+            spec.wire_arch = "k2-horizon";
+            spec.hf_archs = {"K2HorizonForCausalLM", "k2_horizon"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.attn_gate_proj", "blk.{bid}.attn_gate"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.v_router", "blk.{bid}.attn_v_gate"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.v_experts", "blk.{bid}.attn_v_exps"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.self_attn.v_experts.{eid}", "blk.{bid}.attn_v_exps", {"mova_num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // laguna (MoE with attention-output gate, per-layer head counts)
+            ArchSpec spec;
+            spec.id = SpecId::Laguna;
+            spec.wire_arch = "laguna";
+            spec.hf_archs = {"LagunaForCausalLM", "laguna"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.self_attn.g_proj", "blk.{bid}.attn_gate"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.e_score_correction", "blk.{bid}.exp_probs_b"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // bailingmoe v1 (fused query_key_value split + permute, Ling-lite layout)
+            ArchSpec spec;
+            spec.id = SpecId::BailingMoe;
+            spec.wire_arch = "bailingmoe";
+            spec.hf_archs = {"BailingMoeForCausalLM", "bailingmoe"};
+            spec.rules = {
+                {"model.word_embeddings", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.attention.dense", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        // bailingmoe2 / sarvam share rules and wire arch (sarvam differs in
+        // rope dim handling and expert-bias normalization, handled per-spec).
+        const std::vector<NameRule> bailingmoe2_rules = {
+            {"model.word_embeddings", "token_embd"},
+            {"model.norm", "output_norm"},
+            {"lm_head", "output"},
+            {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+            {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+            {"model.layers.{bid}.attention.query_key_value", "blk.{bid}.attn_qkv"},
+            {"model.layers.{bid}.attention.dense", "blk.{bid}.attn_output"},
+            {"model.layers.{bid}.attention.query_layernorm", "blk.{bid}.attn_q_norm"},
+            {"model.layers.{bid}.attention.key_layernorm", "blk.{bid}.attn_k_norm"},
+            {"model.layers.{bid}.final_layernorm", "blk.{bid}.layer_output_norm"},
+            {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+            {"model.layers.{bid}.mlp.gate.expert_bias", "blk.{bid}.exp_probs_b"},
+            {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+            {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+            {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+            {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+            {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+            {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+            {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+            {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+            {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+        };
+        const std::vector<ExpertRule> bailingmoe2_experts = {
+            {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+            {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+            {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+        };
+        {   // bailingmoe2 (Ling-mini; fused query_key_value kept fused)
+            ArchSpec spec;
+            spec.id = SpecId::BailingMoe2;
+            spec.wire_arch = "bailingmoe2";
+            spec.hf_archs = {"BailingMoeV2ForCausalLM", "bailingmoe2"};
+            spec.rules = bailingmoe2_rules;
+            spec.experts = bailingmoe2_experts;
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // sarvam-moe (shares the bailingmoe2 wire arch; see above)
+            ArchSpec spec;
+            spec.id = SpecId::SarvamMoe;
+            spec.wire_arch = "bailingmoe2";
+            spec.hf_archs = {"SarvamMoEForCausalLM", "modeling_sarvam_moe.SarvamMoEForCausalLM", "sarvam_moe"};
+            spec.rules = bailingmoe2_rules;
+            spec.experts = bailingmoe2_experts;
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // spark2_5 (fused q_k_v_proj + per-head attention gate g_proj)
+            ArchSpec spec;
+            spec.id = SpecId::Spark2_5;
+            spec.wire_arch = "spark2_5";
+            spec.hf_archs = {"Spark2_5ForCausalLM", "spark2_5"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.rules.push_back({"model.layers.{bid}.self_attn.q_k_v_proj", "blk.{bid}.attn_qkv"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.g_proj", "blk.{bid}.attn_gate"});
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // arctic (sentencepiece vocab, permuted q/k, w1/w2/w3 experts)
+            ArchSpec spec;
+            spec.id = SpecId::Arctic;
+            spec.wire_arch = "arctic";
+            spec.hf_archs = {"ArcticForCausalLM", "arctic"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.residual_mlp.w1", "blk.{bid}.ffn_gate"});
+            spec.rules.push_back({"model.layers.{bid}.residual_mlp.w2", "blk.{bid}.ffn_down"});
+            spec.rules.push_back({"model.layers.{bid}.residual_mlp.w3", "blk.{bid}.ffn_up"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w1", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w2", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w3", "blk.{bid}.ffn_up_exps"});
+            spec.experts = {
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w2", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w3", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.tokenizer_model = "llama";
+            spec.permute_qk = true;
+            spec.spm_tokenizer = true;
+            out.push_back(std::move(spec));
+        }
+        {   // ernie4_5 dense (sentencepiece vocab; fused qkv/up_gate splits)
+            ArchSpec spec;
+            spec.id = SpecId::Ernie4_5;
+            spec.wire_arch = "ernie4_5";
+            spec.hf_archs = {"Ernie4_5_ForCausalLM", "Ernie4_5ForCausalLM", "ernie4_5"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.tokenizer_model = "llama";
+            spec.spm_tokenizer = true;
+            out.push_back(std::move(spec));
+        }
+        {   // ernie4_5-moe (dense splits + per-expert stacking, MTP skipped)
+            ArchSpec spec;
+            spec.id = SpecId::Ernie4_5_Moe;
+            spec.wire_arch = "ernie4_5-moe";
+            spec.hf_archs = {"Ernie4_5_MoeForCausalLM", "ernie4_5_moe"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.mlp.moe_statics.e_score_correction", "blk.{bid}.exp_probs_b"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"moe_num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"moe_num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"moe_num_experts"}},
+            };
+            spec.tokenizer_model = "llama";
+            spec.spm_tokenizer = true;
+            out.push_back(std::move(spec));
+        }
+        {   // plm (MLA latent attention, deepseek2-style tensor names)
+            ArchSpec spec;
+            spec.id = SpecId::Plm;
+            spec.wire_arch = "plm";
+            spec.hf_archs = {"PLMForCausalLM", "plm"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // ricursive (hybrid sliding/full attention, value-residual lambda)
+            ArchSpec spec;
+            spec.id = SpecId::Ricursive;
+            spec.wire_arch = "ricursive";
+            spec.hf_archs = {"RicursiveForCausalLM", "ricursive"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.self_attn.g_proj", "blk.{bid}.attn_gate"});
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // hrm_text (dual-stack recurrent blocks; renamed in a pre-pass)
+            ArchSpec spec;
+            spec.id = SpecId::HrmText;
+            spec.wire_arch = "hrm_text";
+            spec.hf_archs = {"HrmTextForCausalLM", "hrm_text"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // talkie (gain tensors instead of norms; sign-flipped q/k halves)
+            ArchSpec spec;
+            spec.id = SpecId::Talkie;
+            spec.wire_arch = "talkie";
+            spec.hf_archs = {"TalkieForCausalLM", "talkie"};
+            spec.rules = {
+                {"model.embed", "token_embd"},
+                {"lm_head", "output"},
+                {"model.blocks.{bid}.attn.attn_query", "blk.{bid}.attn_q"},
+                {"model.blocks.{bid}.attn.attn_key", "blk.{bid}.attn_k"},
+                {"model.blocks.{bid}.attn.attn_value", "blk.{bid}.attn_v"},
+                {"model.blocks.{bid}.attn.attn_resid", "blk.{bid}.attn_output"},
+                {"model.blocks.{bid}.mlp.mlp_linear", "blk.{bid}.ffn_up"},
+                {"model.blocks.{bid}.mlp.mlp_gate", "blk.{bid}.ffn_gate"},
+                {"model.blocks.{bid}.mlp.mlp_resid", "blk.{bid}.ffn_down"},
+                {"model.blocks.{bid}.embed_skip.a_g", "blk.{bid}.layer_output_scale"},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // jais (gpt2-style names, ALiBi slopes, embed/output scaling)
+            ArchSpec spec;
+            spec.id = SpecId::Jais;
+            spec.wire_arch = "jais";
+            spec.hf_archs = {"JAISLMHeadModel", "jais"};
+            spec.rules = {
+                {"transformer.wte", "token_embd"},
+                {"transformer.ln_f", "output_norm"},
+                {"lm_head", "output"},
+                {"transformer.h.{bid}.ln_1", "blk.{bid}.attn_norm"},
+                {"transformer.h.{bid}.attn.c_attn", "blk.{bid}.attn_qkv"},
+                {"transformer.h.{bid}.attn.c_proj", "blk.{bid}.attn_output"},
+                {"transformer.h.{bid}.ln_2", "blk.{bid}.ffn_norm"},
+                {"transformer.h.{bid}.mlp.c_fc", "blk.{bid}.ffn_up"},
+                {"transformer.h.{bid}.mlp.c_fc2", "blk.{bid}.ffn_gate"},
+                {"transformer.h.{bid}.mlp.c_proj", "blk.{bid}.ffn_down"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.generic_meta = false;
+            spec.transpose_conv1d = true;
+            out.push_back(std::move(spec));
+        }
+        {   // jais2 (LayerNorm-with-bias llama-style layout, simple MLP)
+            ArchSpec spec;
+            spec.id = SpecId::Jais2;
+            spec.wire_arch = "jais2";
+            spec.hf_archs = {"Jais2ForCausalLM", "jais2"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.mlp.dense_h_to_4h", "blk.{bid}.ffn_up"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.dense_4h_to_h", "blk.{bid}.ffn_down"});
+            spec.rules.push_back({"transformer.h.{bid}.mlp.dense_h_to_4h", "blk.{bid}.ffn_up"});
+            spec.rules.push_back({"transformer.h.{bid}.mlp.dense_4h_to_h", "blk.{bid}.ffn_down"});
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // granitemoe (GraniteModel + JetMoe aggregated expert tensors)
+            ArchSpec spec;
+            spec.id = SpecId::GraniteMoe;
+            spec.wire_arch = "granitemoe";
+            spec.hf_archs = {"GraniteMoeForCausalLM", "GraniteMoeSharedForCausalLM", "granitemoe"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.router.layer", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.output_linear", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.shared_mlp.output_linear", "blk.{bid}.ffn_down_shexp"});
+            spec.tokenizer_model = "llama";
+            spec.permute_qk = true;
+            spec.gen_rope_freqs = true;
+            out.push_back(std::move(spec));
+        }
+        {   // granitemoe-swa (wire arch granite_swa; fused gate_up experts kept fused)
+            ArchSpec spec;
+            spec.id = SpecId::GraniteMoeSwa;
+            spec.wire_arch = "granite_swa";
+            spec.hf_archs = {"GraniteMoeSWAForCausalLM", "granitemoe_swa"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.router", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.output_linear", "blk.{bid}.ffn_down_exps"});
+            spec.tokenizer_model = "llama";
+            spec.permute_qk = true;
+            spec.gen_rope_freqs = true;
+            out.push_back(std::move(spec));
+        }
+        {   // exaone4 (llama-style names, sliding window pattern variants)
+            ArchSpec spec;
+            spec.id = SpecId::Exaone4;
+            spec.wire_arch = "exaone4";
+            spec.hf_archs = {"Exaone4ForCausalLM", "exaone4"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.tokenizer_model = "gpt2";
+            spec.gen_rope_freqs = true;
+            out.push_back(std::move(spec));
+        }
+        {   // exaone-moe (exaone4 + routed experts + MTP nextn remapping)
+            ArchSpec spec;
+            spec.id = SpecId::ExaoneMoe;
+            spec.wire_arch = "exaone-moe";
+            spec.hf_archs = {"ExaoneMoEForCausalLM", "ExaoneMoeForCausalLM", "exaone_moe"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"});
+            spec.rules.push_back({"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"});
+            spec.rules.push_back({"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.gen_rope_freqs = true;
+            out.push_back(std::move(spec));
+        }
+        {   // minicpm3 (MLA latent attention, sentencepiece vocab, custom metadata)
+            ArchSpec spec;
+            spec.id = SpecId::MiniCpm3;
+            spec.wire_arch = "minicpm3";
+            spec.hf_archs = {"MiniCPM3ForCausalLM", "minicpm3"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+            };
+            spec.tokenizer_model = "llama";
+            spec.generic_meta = false;
+            spec.rope_factors_extra = true;
+            spec.spm_tokenizer = true;
+            out.push_back(std::move(spec));
+        }
+        {   // minicpm5_moe (per-head query+gate fused q_proj, routed experts)
+            ArchSpec spec;
+            spec.id = SpecId::MiniCpm5Moe;
+            spec.wire_arch = "minicpm5_moe";
+            spec.hf_archs = {"MiniCPM5MoEForCausalLM", "minicpm5_moe"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -1566,7 +2277,7 @@ struct Geometry {
 
 Geometry read_geometry(const HfConfigView& cfg) {
     Geometry geom;
-    geom.hidden = cfg.u64({"hidden_size", "n_embd", "dim", "model_dim"});
+    geom.hidden = cfg.u64({"hidden_size", "n_embd", "dim", "model_dim", "d_model"});
     geom.layers = cfg.u64({"n_layers", "num_hidden_layers", "n_layer", "num_layers", "num_transformer_layers"});
     geom.heads = cfg.u64({"num_attention_heads", "n_head", "n_heads"});
     geom.kv_heads = cfg.u64({"num_key_value_heads", "n_kv_heads", "n_head_kv"});
@@ -1579,17 +2290,41 @@ Geometry read_geometry(const HfConfigView& cfg) {
     return geom;
 }
 
+// The pinned writer is a key->value map: re-adding a key (a per-class
+// override after the TextModel base emission) replaces the earlier value.
+// Mirror that here so arch overrides win instead of emitting duplicates.
+void erase_meta_key(ModelWireFile& file, const std::string& key) {
+    file.metadata.erase(std::remove_if(file.metadata.begin(), file.metadata.end(),
+                                       [&key](const auto& entry) { return entry.first == key; }),
+                        file.metadata.end());
+}
 void meta_u32(ModelWireFile& file, const std::string& key, uint64_t value) {
+    erase_meta_key(file, key);
     file.metadata.emplace_back(key, ModelWireValue::make_uint32(static_cast<uint32_t>(value)));
 }
 void meta_f32(ModelWireFile& file, const std::string& key, double value) {
+    erase_meta_key(file, key);
     file.metadata.emplace_back(key, ModelWireValue::make_float32(static_cast<float>(value)));
 }
 void meta_bool(ModelWireFile& file, const std::string& key, bool value) {
+    erase_meta_key(file, key);
     file.metadata.emplace_back(key, ModelWireValue::make_bool(value));
 }
 void meta_str(ModelWireFile& file, const std::string& key, const std::string& value) {
+    erase_meta_key(file, key);
     file.metadata.emplace_back(key, ModelWireValue::make_string(value));
+}
+void meta_u32_array(ModelWireFile& file, const std::string& key, const std::vector<uint32_t>& values) {
+    erase_meta_key(file, key);
+    file.metadata.emplace_back(key, ModelWireValue::make_uint32_array(values));
+}
+void meta_f32_array(ModelWireFile& file, const std::string& key, const std::vector<float>& values) {
+    erase_meta_key(file, key);
+    file.metadata.emplace_back(key, ModelWireValue::make_float32_array(values));
+}
+void meta_bool_array(ModelWireFile& file, const std::string& key, const std::vector<bool>& values) {
+    erase_meta_key(file, key);
+    file.metadata.emplace_back(key, ModelWireValue::make_bool_array(values));
 }
 
 std::string arch_key(const std::string& arch, const char* suffix) {
@@ -1734,6 +2469,8 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
     switch (spec.id) {
         case SpecId::Granite:
         case SpecId::GraniteSwa:
+        case SpecId::GraniteMoe:
+        case SpecId::GraniteMoeSwa:
         case SpecId::Nanbeige:
         case SpecId::Arcee:
         case SpecId::InternLm3:
@@ -1744,13 +2481,15 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
         case SpecId::LlamaEmbedNemotron: {
             if (auto vocab = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *vocab);
             std::optional<uint64_t> rope_dim;
-            if (spec.id == SpecId::Granite || spec.id == SpecId::GraniteSwa) {
+            if (spec.id == SpecId::Granite || spec.id == SpecId::GraniteSwa ||
+                spec.id == SpecId::GraniteMoe || spec.id == SpecId::GraniteMoeSwa) {
                 if (geom.hidden && geom.heads && *geom.heads != 0) rope_dim = *geom.hidden / *geom.heads;
             } else {
                 rope_dim = geom.head_dim;
             }
             if (rope_dim) meta_u32(file, arch_key(arch, ".rope.dimension_count"), *rope_dim);
-            if (spec.id == SpecId::Granite || spec.id == SpecId::GraniteSwa) {
+            if (spec.id == SpecId::Granite || spec.id == SpecId::GraniteSwa ||
+                spec.id == SpecId::GraniteMoe || spec.id == SpecId::GraniteMoeSwa) {
                 if (auto v = cfg.f64({"attention_multiplier"})) meta_f32(file, arch_key(arch, ".attention.scale"), *v);
                 if (auto v = cfg.f64({"embedding_multiplier"})) meta_f32(file, arch_key(arch, ".embedding_scale"), *v);
                 if (auto v = cfg.f64({"residual_multiplier"})) meta_f32(file, arch_key(arch, ".residual_scale"), *v);
@@ -1761,7 +2500,12 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                 meta_bool(file, arch_key(arch, ".skip_loop_final_norm"),
                           cfg.boolean("skip_loop_final_norm").value_or(false));
             }
-            if (spec.id == SpecId::GraniteSwa) {
+            if (spec.id == SpecId::GraniteMoe || spec.id == SpecId::GraniteMoeSwa) {
+                if (auto v = cfg.u64({"shared_intermediate_size"})) {
+                    meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *v);
+                }
+            }
+            if (spec.id == SpecId::GraniteSwa || spec.id == SpecId::GraniteMoeSwa) {
                 meta_u32(file, arch_key(arch, ".attention.sliding_window"),
                          cfg.u64({"sliding_window"}).value_or(128));
                 std::vector<bool> pattern;
@@ -2366,6 +3110,501 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             if (auto v = cfg.f64({"clip_qkv"})) meta_f32(file, arch_key(arch, ".attention.clamp_kqv"), *v);
             break;
         }
+        case SpecId::Llada: {
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (geom.head_dim) meta_u32(file, arch_key(arch, ".rope.dimension_count"), *geom.head_dim);
+            // Pinned LLaDAModel overrides the base emission with config
+            // fallbacks (max_sequence_length/d_model/mlp_hidden_size).
+            meta_u32(file, arch_key(arch, ".context_length"),
+                     cfg.u64({"max_sequence_length"}).value_or(4096));
+            meta_u32(file, arch_key(arch, ".embedding_length"),
+                     cfg.u64({"d_model"}).value_or(4096));
+            meta_u32(file, arch_key(arch, ".feed_forward_length"),
+                     cfg.u64({"mlp_hidden_size"}).value_or(12288));
+            meta_bool(file, arch_key(arch, ".attention.causal"), false);
+            meta_bool(file, "diffusion.shift_logits", false);
+            meta_bool(file, "tokenizer.ggml.add_bos_token", true);
+            break;
+        }
+        case SpecId::LladaMoe: {
+            if (auto v = cfg.u64({"expert_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            meta_u32(file, "tokenizer.ggml.mask_token_id", 156895);
+            meta_bool(file, arch_key(arch, ".attention.causal"), false);
+            meta_bool(file, "diffusion.shift_logits", false);
+            break;
+        }
+        case SpecId::SmallThinker: {
+            if (auto v = cfg.u64({"moe_num_primary_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            }
+            if (auto v = cfg.u64({"moe_num_active_primary_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_used_count"), *v);
+            }
+            if (auto v = cfg.u64({"moe_ffn_hidden_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+                meta_u32(file, arch_key(arch, ".feed_forward_length"), *v);
+            }
+            meta_u32(file, arch_key(arch, ".expert_gating_func"),
+                     cfg.boolean("moe_primary_router_apply_softmax").value_or(false) ? 1 : 2);
+            const Json* layout = cfg.find("sliding_window_layout");
+            bool any_nonzero = false;
+            if (layout != nullptr && layout->type == Json::Type::Array) {
+                for (const Json& item : layout->array) {
+                    if (auto n = json_f64(&item); n && *n != 0.0) any_nonzero = true;
+                }
+            }
+            if (any_nonzero) {
+                if (auto v = cfg.u64({"sliding_window_size"})) {
+                    meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+                }
+            }
+            break;
+        }
+        case SpecId::Mellum: {
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers", "num_mtp_layers"}).value_or(0);
+            const bool use_swa = cfg.boolean("use_sliding_window").value_or(true);
+            if (use_swa) {
+                if (auto window = cfg.u64({"sliding_window"})) {
+                    meta_u32(file, arch_key(arch, ".attention.sliding_window"), *window);
+                    if (auto pattern = cfg_bool_pattern(cfg, "layer_types", "sliding_attention")) {
+                        std::vector<bool> full = *pattern;
+                        if (n_nextn > 0) {
+                            if (auto mtp_pattern = cfg_bool_pattern(cfg, "mtp_layer_types", "sliding_attention")) {
+                                full.insert(full.end(), mtp_pattern->begin(), mtp_pattern->end());
+                            } else {
+                                for (uint64_t i = 0; i < n_nextn; ++i) full.push_back(true);
+                            }
+                        }
+                        meta_bool_array(file, arch_key(arch, ".attention.sliding_window_pattern"), full);
+                    }
+                }
+            }
+            if (auto v = cfg.boolean("norm_topk_prob")) {
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"), *v);
+            }
+            if (n_nextn > 0) {
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+                if (geom.layers) {
+                    meta_u32(file, arch_key(arch, ".block_count"), *geom.layers + n_nextn);
+                }
+            }
+            break;
+        }
+        case SpecId::GroveMoe: {
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            meta_u32(file, arch_key(arch, ".expert_chunk_feed_forward_length"),
+                     cfg.u64({"head_dim"}).value_or(128));
+            meta_u32(file, arch_key(arch, ".experts_per_group"), 2);
+            meta_f32(file, arch_key(arch, ".expert_group_scale"), 0.05);
+            break;
+        }
+        case SpecId::K2Horizon: {
+            meta_u32(file, arch_key(arch, ".attention.group_norm_groups"),
+                     cfg.u64({"layernorm_num_groups"}).value_or(1));
+            if (auto v = cfg.u64({"rope_head_dim"})) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"), *v);
+            }
+            if (cfg.u64({"num_experts"}).value_or(0) > 0) {
+                const uint64_t ff_exp = cfg.u64({"moe_intermediate_size"}).value_or(0);
+                if (ff_exp != 0) meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), ff_exp);
+                uint64_t n_dense = 0;
+                if (auto explicit_dense = cfg.u64({"num_dense_layers"})) {
+                    n_dense = *explicit_dense;
+                } else if (const Json* only = cfg.find("mlp_only_layers");
+                           only != nullptr && only->type == Json::Type::Array) {
+                    std::set<uint64_t> only_set;
+                    for (const Json& item : only->array) {
+                        if (auto n = json_u64(&item)) only_set.insert(*n);
+                    }
+                    while (only_set.count(n_dense) != 0) ++n_dense;
+                }
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), n_dense);
+                meta_u32(file, arch_key(arch, ".moe_every_n_layers"),
+                         cfg.u64({"decoder_sparse_step"}).value_or(1));
+                const uint64_t n_shared = cfg.u64({"num_shared_experts"}).value_or(0);
+                meta_u32(file, arch_key(arch, ".expert_shared_count"), n_shared);
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"),
+                          cfg.boolean("norm_topk_prob").value_or(false));
+                if (n_shared > 0 && ff_exp != 0) {
+                    meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), ff_exp * n_shared);
+                }
+                if (auto v = cfg.f64({"router_scaling_factor"})) {
+                    meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+                }
+            }
+            const uint64_t mova = cfg.u64({"mova_num_experts"}).value_or(0);
+            const uint64_t mova_used = cfg.u64({"mova_num_experts_per_tok"}).value_or(0);
+            if (mova > 0 && mova_used > 0) {
+                meta_u32(file, arch_key(arch, ".attention.value_expert_count"), mova);
+                meta_u32(file, arch_key(arch, ".attention.value_expert_used_count"), mova_used);
+            }
+            break;
+        }
+        case SpecId::Laguna: {
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            const uint64_t layers = geom.layers.value_or(0);
+            std::vector<uint32_t> heads_per_layer;
+            if (const Json* arr = cfg.find("num_attention_heads_per_layer");
+                arr != nullptr && arr->type == Json::Type::Array && arr->array.size() == layers) {
+                for (const Json& item : arr->array) {
+                    auto n = json_u64(&item);
+                    heads_per_layer.push_back(n ? static_cast<uint32_t>(*n) : 0);
+                }
+            } else {
+                heads_per_layer.assign(static_cast<size_t>(layers),
+                                       static_cast<uint32_t>(geom.heads.value_or(0)));
+            }
+            if (!heads_per_layer.empty()) {
+                meta_u32_array(file, arch_key(arch, ".attention.head_count"), heads_per_layer);
+            }
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"shared_expert_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *v);
+            }
+            meta_bool(file, arch_key(arch, ".expert_weights_norm"), true);
+            if (auto v = cfg.f64({"moe_routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            meta_u32(file, arch_key(arch, ".expert_gating_func"), 2); // SIGMOID
+            if (const Json* types = cfg.find("mlp_layer_types");
+                types != nullptr && types->type == Json::Type::Array) {
+                uint32_t leading = 0;
+                for (const Json& item : types->array) {
+                    if (item.type == Json::Type::String && item.str == "dense") ++leading;
+                    else break;
+                }
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), leading);
+            }
+            const uint64_t head_dim = geom.head_dim.value_or(0);
+            if (head_dim != 0) {
+                const double full_factor = cfg.rope_f64({"partial_rotary_factor"}).value_or(1.0);
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"),
+                         static_cast<uint64_t>(static_cast<double>(head_dim) * full_factor));
+                const Json* rope = cfg.rope_obj();
+                if (rope != nullptr && rope->type == Json::Type::Object) {
+                    if (const Json* swa = rope->find("sliding_attention");
+                        swa != nullptr && swa->type == Json::Type::Object) {
+                        const double swa_factor = json_f64(swa->find("partial_rotary_factor")).value_or(1.0);
+                        meta_u32(file, arch_key(arch, ".rope.dimension_count_swa"),
+                                 static_cast<uint64_t>(static_cast<double>(head_dim) * swa_factor));
+                    }
+                }
+            }
+            if (auto v = cfg.u64({"sliding_window"}); v && *v > 0) {
+                meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            }
+            break;
+        }
+        case SpecId::BailingMoe: {
+            if (geom.head_dim) meta_u32(file, arch_key(arch, ".rope.dimension_count"), *geom.head_dim);
+            if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), *v);
+            }
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            meta_f32(file, arch_key(arch, ".expert_weights_scale"), 1.0);
+            if (auto v = cfg.u64({"num_shared_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+            }
+            if (auto v = cfg.boolean("norm_topk_prob")) {
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"), *v);
+            }
+            break;
+        }
+        case SpecId::BailingMoe2:
+        case SpecId::SarvamMoe: {
+            if (geom.head_dim) {
+                uint64_t rope_dim = *geom.head_dim;
+                if (spec.id == SpecId::BailingMoe2) {
+                    const double factor = cfg.rope_f64({"partial_rotary_factor"})
+                                              .value_or(partial_rotary_factor(cfg).value_or(0.5));
+                    rope_dim = static_cast<uint64_t>(static_cast<double>(*geom.head_dim) * factor);
+                }
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"), rope_dim);
+            }
+            if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), *v);
+            }
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            const auto moe_ff = cfg.u64({"moe_intermediate_size"});
+            if (moe_ff) meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *moe_ff);
+            std::optional<uint64_t> shared_ff = cfg.u64({"moe_shared_expert_intermediate_size"});
+            if (!shared_ff && moe_ff) {
+                if (auto n_shared = cfg.u64({"num_shared_experts"})) shared_ff = *moe_ff * *n_shared;
+            }
+            if (shared_ff) meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *shared_ff);
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            if (auto v = cfg.u64({"num_shared_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+            }
+            if (auto v = cfg.boolean("norm_topk_prob")) {
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"), *v);
+            }
+            if (cfg.find("num_nextn_predict_layers") != nullptr) {
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"),
+                         cfg.u64({"num_nextn_predict_layers"}).value_or(0));
+            }
+            break;
+        }
+        case SpecId::Spark2_5: {
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto v = cfg.u64({"sliding_window"})) {
+                meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            }
+            if (auto pattern = cfg_bool_pattern(cfg, "layer_types", "sliding_attention")) {
+                meta_bool_array(file, arch_key(arch, ".attention.sliding_window_pattern"), *pattern);
+            }
+            const uint64_t head_dim = geom.head_dim.value_or(0);
+            if (head_dim != 0) {
+                const double full_factor = cfg.rope_f64({"partial_rotary_factor"}).value_or(1.0);
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"),
+                         static_cast<uint64_t>(static_cast<double>(head_dim) * full_factor));
+                const Json* rope = cfg.rope_obj();
+                if (rope != nullptr && rope->type == Json::Type::Object) {
+                    if (const Json* swa = rope->find("sliding_attention");
+                        swa != nullptr && swa->type == Json::Type::Object) {
+                        const double swa_factor = json_f64(swa->find("partial_rotary_factor")).value_or(1.0);
+                        meta_u32(file, arch_key(arch, ".rope.dimension_count_swa"),
+                                 static_cast<uint64_t>(static_cast<double>(head_dim) * swa_factor));
+                    }
+                }
+            }
+            break;
+        }
+        case SpecId::Arctic: {
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (geom.hidden && geom.heads && *geom.heads != 0) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"), *geom.hidden / *geom.heads);
+            }
+            break;
+        }
+        case SpecId::Ernie4_5_Moe: {
+            if (auto v = cfg.u64({"moe_num_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            if (auto v = cfg.u64({"moe_k"})) meta_u32(file, arch_key(arch, ".expert_used_count"), *v);
+            if (auto v = cfg.u64({"moe_layer_interval"})) {
+                meta_u32(file, arch_key(arch, ".interleave_moe_layer_step"), *v);
+            }
+            if (auto v = cfg.u64({"moe_layer_start_index"})) {
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), *v);
+            }
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"moe_num_shared_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+                if (*v > 0) {
+                    const auto inter = cfg.u64({"intermediate_size"});
+                    const auto kv = cfg.u64({"num_key_value_heads"});
+                    if (inter && kv && *kv != 0) {
+                        meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *inter / *kv);
+                    }
+                }
+            }
+            break;
+        }
+        case SpecId::Plm: {
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto v = cfg.u64({"kv_lora_rank"})) {
+                meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), *v);
+            }
+            const auto qk_nope = cfg.u64({"qk_nope_head_dim"});
+            const auto qk_rope = cfg.u64({"qk_rope_head_dim"});
+            if (qk_nope && qk_rope) {
+                meta_u32(file, arch_key(arch, ".attention.key_length"), *qk_nope + *qk_rope);
+            }
+            if (auto v = cfg.u64({"v_head_dim"})) {
+                meta_u32(file, arch_key(arch, ".attention.value_length"), *v);
+            }
+            if (qk_rope) meta_u32(file, arch_key(arch, ".rope.dimension_count"), *qk_rope);
+            break;
+        }
+        case SpecId::Ricursive: {
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto v = cfg.u64({"head_dim"})) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"), *v);
+            }
+            if (auto v = cfg.u64({"sliding_window"})) {
+                meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            }
+            std::vector<bool> pattern;
+            const uint64_t layers = geom.layers.value_or(0);
+            if (auto from_cfg = cfg_bool_pattern(cfg, "layer_types", "sliding_attention")) {
+                pattern = *from_cfg;
+            } else {
+                for (uint64_t i = 0; i < layers; ++i) pattern.push_back(i % 5 != 4);
+            }
+            if (!pattern.empty()) {
+                meta_bool_array(file, arch_key(arch, ".attention.sliding_window_pattern"), pattern);
+                meta_bool_array(file, arch_key(arch, ".attention.rope_pattern"), pattern);
+            }
+            if (auto v = cfg.f64({"embed_scale"})) {
+                meta_f32(file, arch_key(arch, ".embedding_scale"), *v);
+            }
+            if (auto clamp = cfg.f64({"ffn_clamp_threshold"})) {
+                meta_f32_array(file, arch_key(arch, ".swiglu_clamp"),
+                               std::vector<float>(static_cast<size_t>(layers), static_cast<float>(*clamp)));
+            }
+            break;
+        }
+        case SpecId::HrmText: {
+            if (geom.head_dim) meta_u32(file, arch_key(arch, ".rope.dimension_count"), *geom.head_dim);
+            if (auto v = cfg.f64({"embedding_scale"})) {
+                meta_f32(file, arch_key(arch, ".embedding_scale"), *v);
+            }
+            const uint64_t layers_per_stack =
+                cfg.u64({"num_layers_per_stack"}).value_or(geom.layers.value_or(0));
+            const auto h_cycles = cfg.u64({"H_cycles"});
+            const auto l_cycles = cfg.u64({"L_cycles"});
+            if (layers_per_stack != 0) {
+                meta_u32(file, arch_key(arch, ".hrm.layers_per_stack"), layers_per_stack);
+            }
+            if (h_cycles) meta_u32(file, arch_key(arch, ".hrm.h_cycles"), *h_cycles);
+            if (l_cycles) meta_u32(file, arch_key(arch, ".hrm.l_cycles"), *l_cycles);
+            meta_bool(file, arch_key(arch, ".hrm.prefix_lm"),
+                      cfg.boolean("prefix_lm").value_or(false));
+            if (h_cycles && l_cycles && layers_per_stack != 0) {
+                meta_u32(file, arch_key(arch, ".block_count"),
+                         layers_per_stack * *h_cycles * (*l_cycles + 1));
+            }
+            break;
+        }
+        case SpecId::Talkie: {
+            // torch.finfo(torch.float32).eps (pinned rms eps override).
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     static_cast<double>(1.1920928955078125e-07));
+            break;
+        }
+        case SpecId::Jais: {
+            if (auto ctx = cfg.u64({"n_positions"})) meta_u32(file, arch_key(arch, ".context_length"), *ctx);
+            if (geom.hidden) meta_u32(file, arch_key(arch, ".embedding_length"), *geom.hidden);
+            if (auto v = cfg.u64({"n_inner", "intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".feed_forward_length"), *v);
+            }
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            if (geom.heads) meta_u32(file, arch_key(arch, ".attention.head_count"), *geom.heads);
+            if (auto v = cfg.f64({"layer_norm_epsilon"})) {
+                meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"), *v);
+            }
+            break;
+        }
+        case SpecId::Jais2: {
+            if (geom.head_dim) meta_u32(file, arch_key(arch, ".rope.dimension_count"), *geom.head_dim);
+            break;
+        }
+        case SpecId::Exaone4:
+        case SpecId::ExaoneMoe: {
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto window = cfg.u64({"sliding_window"})) {
+                meta_u32(file, arch_key(arch, ".attention.sliding_window"), *window);
+                std::optional<std::vector<bool>> pattern;
+                if (auto from_types = cfg_bool_pattern(cfg, "layer_types", "sliding_attention")) {
+                    pattern = *from_types;
+                } else if (const Json* pat = cfg.find("sliding_window_pattern")) {
+                    const uint64_t layers = geom.layers.value_or(0);
+                    if (pat->type == Json::Type::String && !pat->str.empty()) {
+                        std::vector<bool> out;
+                        for (uint64_t i = 0; i < layers; ++i) {
+                            out.push_back(pat->str[static_cast<size_t>(i % pat->str.size())] == 'L');
+                        }
+                        pattern = out;
+                    } else if (auto period = json_u64(pat); period && *period != 0) {
+                        std::vector<bool> out;
+                        for (uint64_t i = 0; i < layers; ++i) out.push_back(((i + 1) % *period) != 0);
+                        pattern = out;
+                    }
+                }
+                if (pattern) {
+                    meta_bool_array(file, arch_key(arch, ".attention.sliding_window_pattern"), *pattern);
+                }
+            }
+            if (spec.id == SpecId::ExaoneMoe) {
+                const auto moe_ff = cfg.u64({"moe_intermediate_size"});
+                const uint64_t n_shared = cfg.u64({"num_shared_experts"}).value_or(0);
+                if (moe_ff) meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *moe_ff);
+                meta_u32(file, arch_key(arch, ".expert_shared_count"), n_shared);
+                if (moe_ff && n_shared != 0) {
+                    meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *moe_ff * n_shared);
+                }
+                if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                    meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+                }
+                if (auto v = cfg.boolean("norm_topk_prob")) {
+                    meta_bool(file, arch_key(arch, ".expert_weights_norm"), *v);
+                }
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"),
+                         cfg.u64({"first_k_dense_replace", "first_last_k_dense_replace"}).value_or(0));
+                const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+                if (geom.layers) {
+                    meta_u32(file, arch_key(arch, ".block_count"), *geom.layers + n_nextn);
+                }
+                meta_str(file, arch_key(arch, ".rope.scaling.type"), "none");
+            }
+            break;
+        }
+        case SpecId::MiniCpm3: {
+            // Full pinned set (MiniCPM3Model.set_gguf_parameters does not
+            // call the TextModel base implementation).
+            if (auto v = cfg.u64({"max_position_embeddings"})) {
+                meta_u32(file, arch_key(arch, ".context_length"), *v);
+            }
+            if (geom.hidden) meta_u32(file, arch_key(arch, ".embedding_length"), *geom.hidden);
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            if (auto v = cfg.u64({"intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".feed_forward_length"), *v);
+            }
+            if (geom.heads) meta_u32(file, arch_key(arch, ".attention.head_count"), *geom.heads);
+            if (geom.kv_heads) meta_u32(file, arch_key(arch, ".attention.head_count_kv"), *geom.kv_heads);
+            if (auto v = cfg.f64({"rms_norm_eps"})) {
+                meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"), *v);
+            }
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto v = cfg.u64({"q_lora_rank"})) {
+                meta_u32(file, arch_key(arch, ".attention.q_lora_rank"), *v);
+            }
+            if (auto v = cfg.u64({"kv_lora_rank"})) {
+                meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), *v);
+            }
+            const auto qk_nope = cfg.u64({"qk_nope_head_dim"});
+            const auto qk_rope = cfg.u64({"qk_rope_head_dim"});
+            if (qk_nope && qk_rope) {
+                meta_u32(file, arch_key(arch, ".attention.key_length"), *qk_nope + *qk_rope);
+            }
+            if (qk_rope) meta_u32(file, arch_key(arch, ".rope.dimension_count"), *qk_rope);
+            break;
+        }
+        case SpecId::MiniCpm5Moe: {
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (geom.head_dim) meta_u32(file, arch_key(arch, ".rope.dimension_count"), *geom.head_dim);
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"n_shared_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+            }
+            if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), *v);
+            }
+            meta_bool(file, arch_key(arch, ".expert_weights_norm"),
+                      cfg.boolean("norm_topk_prob").value_or(true));
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -2557,15 +3796,103 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
 
-    // Tokenizer first: vocab determines token count and special ids.
-    auto tokenizer_text = read_text_file(input_dir + "/tokenizer.json");
-    if (!tokenizer_text) {
-        fail(std::string("missing tokenizer.json in input directory (sentencepiece .model export is a tracked follow-up") +
-             (spec->spm_tokenizer ? std::string("; architecture '") + spec->wire_arch +
-                                         "' normally ships tokenizer.model, which is not yet supported here)"
-                                  : std::string(")")));
+    // Per-class config validation that the pinned __init__ performs eagerly.
+    if (spec->id == SpecId::K2Horizon) {
+        const Json* gate_func = cfg.find("attention_gate_func");
+        if (gate_func != nullptr &&
+            !(gate_func->type == Json::Type::String && gate_func->str == "softplus")) {
+            fail("k2-horizon: unsupported attention_gate_func (only 'softplus' is supported)");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Mellum) {
+        const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers", "num_mtp_layers"}).value_or(0);
+        if (n_nextn > 0) {
+            if (const Json* types = cfg.find("mtp_mlp_layer_types");
+                types != nullptr && types->type == Json::Type::Array) {
+                for (const Json& item : types->array) {
+                    if (item.type != Json::Type::String || item.str != "sparse") {
+                        fail("mellum: MTP layers with dense MLP are not supported");
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    if (spec->id == SpecId::Spark2_5) {
+        const Json* layer_types = cfg.find("layer_types");
+        const uint64_t layers = geom.layers.value_or(0);
+        bool types_ok = layer_types != nullptr && layer_types->type == Json::Type::Array &&
+                        layer_types->array.size() == layers;
+        if (types_ok) {
+            for (const Json& item : layer_types->array) {
+                if (item.type != Json::Type::String ||
+                    (item.str != "sliding_attention" && item.str != "full_attention")) {
+                    types_ok = false;
+                    break;
+                }
+            }
+        }
+        if (!types_ok) { fail("spark2_5: layer_types length/values disagree with num_hidden_layers"); return; }
+        const Json* act_mode = cfg.find("gate_attn_act_mode");
+        if (act_mode == nullptr || act_mode->type != Json::Type::String || act_mode->str != "sigmoid" ||
+            !cfg.boolean("headwise_attn_output_gate").value_or(false)) {
+            fail("spark2_5: conversion requires head-wise sigmoid attention gates");
+            return;
+        }
+        const Json* hidden_act = cfg.find("hidden_act");
+        if (hidden_act == nullptr || hidden_act->type != Json::Type::String || hidden_act->str != "gelu") {
+            fail("spark2_5: conversion requires GELU hidden activation");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Ricursive) {
+        const Json* act = cfg.find("hidden_act");
+        if (act != nullptr && act->type == Json::Type::String && act->str != "silu") {
+            fail("ricursive: unsupported hidden_act '" + act->str + "' (only 'silu')");
+            return;
+        }
+        const uint64_t layers = geom.layers.value_or(0);
+        std::vector<bool> pattern;
+        if (auto from_cfg = cfg_bool_pattern(cfg, "layer_types", "sliding_attention")) {
+            pattern = *from_cfg;
+        } else {
+            for (uint64_t i = 0; i < layers; ++i) pattern.push_back(i % 5 != 4);
+        }
+        const Json* layer_types = cfg.find("layer_types");
+        if (layer_types != nullptr && layer_types->type == Json::Type::Array &&
+            layer_types->array.size() != layers) {
+            fail("ricursive: layer_types length != num_hidden_layers");
+            return;
+        }
+        bool any_swa = false;
+        for (bool b : pattern) any_swa = any_swa || b;
+        if (!any_swa) { fail("ricursive: layer_types has no sliding_attention layer"); return; }
+        if (auto embed_scale = cfg.f64({"embed_scale"}); embed_scale && *embed_scale == 0.0) {
+            fail("ricursive: unsupported embed_scale 0");
+            return;
+        }
+        if (auto clamp = cfg.f64({"ffn_clamp_threshold"}); clamp && (*clamp < 0 || !std::isfinite(*clamp))) {
+            fail("ricursive: unsupported ffn_clamp_threshold");
+            return;
+        }
+    }
+    if (spec->id == SpecId::MiniCpm5Moe &&
+        !cfg.boolean("use_gated_attention").value_or(false)) {
+        fail("minicpm5_moe: gated attention is required (use_gated_attention must be true)");
         return;
     }
+    if (spec->id == SpecId::Jais) {
+        const Json* act = cfg.find("activation_function");
+        if (act != nullptr && (act->type != Json::Type::String || act->str != "swiglu")) {
+            fail("jais: activation_function must be 'swiglu'");
+            return;
+        }
+        const Json* pos = cfg.find("position_embedding_type");
+        if (pos != nullptr && (pos->type != Json::Type::String || pos->str != "alibi")) {
+            fail("jais: position_embedding_type must be 'alibi'");
+            return;
+        }
     // tokenizer.json spec (shared loader, hf_tokenizer_spec.h): vocab
     // by id, merges as strings, added-token ids. Error strings for the
     // object-vocab form are unchanged from the previous inline parser.
@@ -2590,14 +3917,209 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         added_token_ids[added.content] = added.id;
     }
 
-    std::optional<uint32_t> bos_id, eos_id, unknown_id;
+    // Tokenizer first: vocab determines token count and special ids.
+    // Two pinned vocab paths: tokenizer.json (BPE export) and sentencepiece
+    // tokenizer.model (pinned _set_vocab_sentencepiece). The sentencepiece
+    // path is taken when tokenizer.model is present and the architecture's
+    // pinned vocab is sentencepiece (or gemma3, which picks sentencepiece
+    // whenever the file exists), or when no tokenizer.json is present at all.
+    std::vector<std::string> tokens;
+    std::vector<float> spm_scores;
+    std::vector<int32_t> spm_types;
+    std::vector<std::string> merges;
+    std::map<std::string, uint64_t> added_token_ids;
+    std::map<std::string, uint32_t> token_ids;
+    auto tokenizer_text = read_text_file(input_dir + "/tokenizer.json");
+    const bool have_spm_file = file_exists(input_dir + "/tokenizer.model");
+    const bool use_spm = have_spm_file &&
+                         (spec->spm_tokenizer || spec->id == SpecId::Gemma3 || !tokenizer_text);
+    if (use_spm) {
+        auto spm_bytes = read_text_file(input_dir + "/tokenizer.model");
+        if (!spm_bytes) { fail("cannot read tokenizer.model in input directory"); return; }
+        std::vector<SpmPiece> pieces;
+        std::string spm_error;
+        if (!parse_spm_model(*spm_bytes, pieces, spm_error)) { fail("tokenizer.model: " + spm_error); return; }
+        const uint64_t vocab_size = cfg.u64({"vocab_size_per_layer_input"})
+                                        .value_or(cfg.u64({"vocab_size"}).value_or(pieces.size()));
+        tokens.resize(static_cast<size_t>(vocab_size));
+        spm_scores.assign(static_cast<size_t>(vocab_size), -10000.0f);
+        spm_types.assign(static_cast<size_t>(vocab_size), 5); // UNUSED
+        for (uint64_t i = 0; i < vocab_size; ++i) {
+            tokens[static_cast<size_t>(i)] = "[PAD" + std::to_string(i) + "]";
+        }
+        for (size_t id = 0; id < pieces.size() && id < vocab_size; ++id) {
+            tokens[id] = pieces[id].piece;
+            spm_scores[id] = pieces[id].score;
+            // Pinned elif chain: UNKNOWN/CONTROL/UNUSED/BYTE keep their type,
+            // everything else (incl. USER_DEFINED pieces) becomes NORMAL.
+            spm_types[id] = pieces[id].type == 2 ? 2
+                            : pieces[id].type == 3 ? 3
+                            : pieces[id].type == 5 ? 5
+                            : pieces[id].type == 6 ? 6
+                                                   : 1;
+        }
+        // added_tokens.json: text -> id overrides (pinned base sentencepiece).
+        if (auto added_text = read_text_file(input_dir + "/added_tokens.json")) {
+            auto added = parse_json_text(*added_text);
+            if (!added || added->type != Json::Type::Object) { fail("added_tokens.json is not a valid JSON object"); return; }
+            for (const auto& entry : added->object) {
+                auto id = json_u64(&entry.second);
+                if (!id) { fail("added_tokens.json entry id is not an integer: " + entry.first); return; }
+                added_token_ids[entry.first] = *id;
+                if (*id < vocab_size) {
+                    tokens[static_cast<size_t>(*id)] = entry.first;
+                    spm_scores[static_cast<size_t>(*id)] = -1000.0f;
+                    spm_types[static_cast<size_t>(*id)] = 4; // USER_DEFINED
+                }
+            }
+        }
+        // tokenizer_config.json added_tokens_decoder overrides (pinned base).
+        std::string tc_unk_token;
+        bool have_tc_unk = false;
+        if (auto tc_text2 = read_text_file(input_dir + "/tokenizer_config.json")) {
+            auto tc2 = parse_json_text(*tc_text2);
+            if (tc2 && tc2->type == Json::Type::Object) {
+                if (const Json* unk = tc2->find("unk_token");
+                    unk != nullptr && unk->type == Json::Type::String) {
+                    tc_unk_token = unk->str;
+                    have_tc_unk = true;
+                }
+                if (const Json* dec = tc2->find("added_tokens_decoder")) {
+                    if (dec->type != Json::Type::Object) { fail("tokenizer_config.json added_tokens_decoder is not an object"); return; }
+                    for (const auto& entry : dec->object) {
+                        uint64_t id = 0;
+                        bool digits = !entry.first.empty();
+                        for (char c : entry.first) {
+                            if (c < '0' || c > '9') { digits = false; break; }
+                            id = id * 10 + static_cast<uint64_t>(c - '0');
+                        }
+                        if (!digits) { fail("added_tokens_decoder key is not a decimal id: " + entry.first); return; }
+                        if (entry.second.type != Json::Type::Object) { fail("added_tokens_decoder entry is not an object for id: " + entry.first); return; }
+                        const Json* content = entry.second.find("content");
+                        if (content == nullptr || content->type != Json::Type::String) {
+                            fail("added_tokens_decoder entry lacks string content for id: " + entry.first);
+                            return;
+                        }
+                        added_token_ids[content->str] = id;
+                        if (id >= vocab_size) continue;
+                        bool special = false;
+                        if (const Json* sp = entry.second.find("special");
+                            sp != nullptr && sp->type == Json::Type::Bool) {
+                            special = sp->boolean;
+                        }
+                        if (spec->id == SpecId::Arctic) {
+                            // Pinned ArcticModel.set_vocab decoder semantics:
+                            // non-special added tokens are USER_DEFINED with
+                            // score -10000; special ones are CONTROL (or
+                            // UNKNOWN for the unk token) with score 0.0.
+                            int32_t tok_type = 4;
+                            float tok_score = -10000.0f;
+                            if (special) {
+                                tok_type = (have_tc_unk && content->str == tc_unk_token) ? 2 : 3;
+                                tok_score = 0.0f;
+                            }
+                            tokens[static_cast<size_t>(id)] = content->str;
+                            spm_types[static_cast<size_t>(id)] = tok_type;
+                            spm_scores[static_cast<size_t>(id)] = tok_score;
+                        } else if (special || spm_token_looks_special(content->str)) {
+                            tokens[static_cast<size_t>(id)] = content->str;
+                            spm_types[static_cast<size_t>(id)] = 3; // CONTROL
+                            spm_scores[static_cast<size_t>(id)] = -1000.0f;
+                        } else {
+                            // Pre-normalize user-defined spaces (U+2581 -> space).
+                            tokens[static_cast<size_t>(id)] = replace_all_bytes(content->str, "\xe2\x96\x81", " ");
+                            spm_types[static_cast<size_t>(id)] = 4; // USER_DEFINED
+                            spm_scores[static_cast<size_t>(id)] = -1000.0f;
+                        }
+                    }
+                }
+            }
+        }
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            token_ids.emplace(tokens[i], static_cast<uint32_t>(i));
+        }
+    } else {
+        if (!tokenizer_text) {
+            std::string message = "missing tokenizer.json in input directory";
+            if (spec->spm_tokenizer) {
+                message += std::string(" (architecture '") + spec->wire_arch +
+                           "' normally ships tokenizer.model, which is also absent)";
+            }
+            fail(message);
+            return;
+        }
+        auto tokenizer = parse_json_text(*tokenizer_text);
+        if (!tokenizer || tokenizer->type != Json::Type::Object) { fail("tokenizer.json is not a valid JSON object"); return; }
+        const Json* model_obj = tokenizer->find("model");
+        const Json* vocab_obj = model_obj != nullptr ? model_obj->find("vocab") : nullptr;
+        if (vocab_obj == nullptr || vocab_obj->type != Json::Type::Object) {
+            fail("tokenizer.json model.vocab is missing or not an object");
+            return;
+        }
+        tokens.assign(vocab_obj->object.size(), "");
+        for (const auto& entry : vocab_obj->object) {
+            auto id = json_u64(&entry.second);
+            if (!id || *id >= tokens.size()) { fail("tokenizer.json vocab id out of range for token: " + entry.first); return; }
+            if (!tokens[static_cast<size_t>(*id)].empty()) { fail("tokenizer.json vocab has duplicate id for token: " + entry.first); return; }
+            tokens[static_cast<size_t>(*id)] = entry.first;
+            token_ids[entry.first] = static_cast<uint32_t>(*id);
+        }
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (tokens[i].empty()) { fail("tokenizer.json vocab ids are not contiguous from 0"); return; }
+        }
+        const auto vocab_size_config = cfg.u64({"vocab_size"});
+        if (vocab_size_config && *vocab_size_config != tokens.size()) {
+            fail("config vocab_size disagrees with tokenizer.json vocab size");
+            return;
+        }
+
+        if (model_obj != nullptr) {
+            if (const Json* merges_obj = model_obj->find("merges")) {
+                if (merges_obj->type != Json::Type::Array) { fail("tokenizer.json model.merges is not an array"); return; }
+                for (const Json& m : merges_obj->array) {
+                    if (m.type == Json::Type::String) {
+                        merges.push_back(m.str);
+                    } else if (m.type == Json::Type::Array && m.array.size() == 2 &&
+                               m.array[0].type == Json::Type::String && m.array[1].type == Json::Type::String) {
+                        merges.push_back(m.array[0].str + " " + m.array[1].str);
+                    } else {
+                        fail("tokenizer.json model.merges entry is neither a string nor a pair");
+                        return;
+                    }
+                }
+            }
+        }
+
+        // tokenizer.json added_tokens (apertus1p5 eot/eom lookup; ids may exceed vocab).
+        if (const Json* added_obj = tokenizer->find("added_tokens")) {
+            if (added_obj->type != Json::Type::Array) { fail("tokenizer.json added_tokens is not an array"); return; }
+            for (const Json& entry : added_obj->array) {
+                if (entry.type != Json::Type::Object) { fail("tokenizer.json added_tokens entry is not an object"); return; }
+                const Json* content = entry.find("content");
+                const auto id = json_u64(entry.find("id"));
+                if (content == nullptr || content->type != Json::Type::String || !id) {
+                    fail("tokenizer.json added_tokens entry lacks string content or integer id");
+                    return;
+                }
+                added_token_ids[content->str] = *id;
+            }
+        }
+    }
+
+    std::optional<uint32_t> bos_id, eos_id, unknown_id, sep_id, pad_id, mask_id;
     if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
         auto tc = parse_json_text(*tc_text);
         if (tc && tc->type == Json::Type::Object) {
-            auto special_id = [&token_ids, &fail](const Json* obj, const char* key) -> std::optional<uint32_t> {
+            // Pinned SpecialVocab resolves tokenizer_config strings through
+            // tokenizer.json added_tokens only; on the sentencepiece path
+            // without tokenizer.json those lookups miss and the numeric
+            // config.json ids below are used instead (never a hard failure).
+            const bool lookup_strings = !use_spm || tokenizer_text.has_value();
+            auto special_id = [&token_ids, &fail, lookup_strings](const Json* obj, const char* key) -> std::optional<uint32_t> {
                 const Json* v = obj->find(key);
                 if (v == nullptr) return std::nullopt;
                 if (v->type == Json::Type::String) {
+                    if (!lookup_strings) return std::nullopt;
                     auto it = token_ids.find(v->str);
                     if (it == token_ids.end()) { fail(std::string("tokenizer_config.json special token not in vocab: ") + key); return std::nullopt; }
                     return it->second;
@@ -2612,7 +4134,26 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             if (!report.errors.empty()) return;
             unknown_id = special_id(&*tc, "unk_token");
             if (!report.errors.empty()) return;
+            sep_id = special_id(&*tc, "sep_token");
+            if (!report.errors.empty()) return;
+            pad_id = special_id(&*tc, "pad_token");
+            if (!report.errors.empty()) return;
+            mask_id = special_id(&*tc, "mask_token");
+            if (!report.errors.empty()) return;
         }
+    }
+    // Fallback to numeric ids in config.json (pinned SpecialVocab also reads
+    // config.json; tokenizer_config.json above wins when it provides a value).
+    if (!bos_id) {
+        if (auto v = cfg.u64({"bos_token_id"})) bos_id = static_cast<uint32_t>(*v);
+    }
+    if (!eos_id) {
+        const Json* e = cfg.find("eos_token_id");
+        if (e != nullptr && e->type == Json::Type::Array && !e->array.empty()) e = &e->array[0];
+        if (auto v = json_u64(e)) eos_id = static_cast<uint32_t>(*v);
+    }
+    if (!unknown_id) {
+        if (auto v = cfg.u64({"unk_token_id"})) unknown_id = static_cast<uint32_t>(*v);
     }
 
     // Phi3: GPT2Tokenizer checkpoints use the gpt2 vocab export instead of SPM.
@@ -2625,7 +4166,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
             if (auto tc = parse_json_text(*tc_text)) {
                 if (const Json* tc_class = tc->find("tokenizer_class")) {
-                    if (tc_class->type == Json::Type::String && tc_class->str == "GPT2Tokenizer") {
+                    if (!use_spm && tc_class->type == Json::Type::String && tc_class->str == "GPT2Tokenizer") {
                         tokenizer_model = "gpt2";
                     }
                 }
@@ -2650,12 +4191,15 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         auto long_factors = cfg.rope_f64_array("long_factor");
         auto short_factors = cfg.rope_f64_array("short_factor");
         if (long_factors || short_factors) {
-            const uint64_t rope_dims = (spec->id == SpecId::Phi3 || spec->id == SpecId::PhiMoe)
-                ? (geom.hidden && geom.heads && *geom.heads != 0
-                       ? static_cast<uint64_t>(cfg.rope_f64({"partial_rotary_factor"}).value_or(partial_rotary_factor(cfg).value_or(1.0)) *
-                                               static_cast<double>(*geom.hidden)) / *geom.heads
-                       : 0)
-                : geom.head_dim.value_or(0);
+            uint64_t rope_dims = geom.head_dim.value_or(0);
+            if (spec->id == SpecId::Phi3 || spec->id == SpecId::PhiMoe) {
+                rope_dims = (geom.hidden && geom.heads && *geom.heads != 0
+                                 ? static_cast<uint64_t>(cfg.rope_f64({"partial_rotary_factor"}).value_or(partial_rotary_factor(cfg).value_or(1.0)) *
+                                                         static_cast<double>(*geom.hidden)) / *geom.heads
+                                 : 0);
+            } else if (spec->id == SpecId::MiniCpm3) {
+                rope_dims = cfg.u64({"qk_rope_head_dim"}).value_or(0);
+            }
             if (!long_factors || !short_factors || long_factors->size() != short_factors->size() ||
                 rope_dims == 0 || long_factors->size() * 2 != rope_dims) {
                 extra_error("rope_scaling long_factor/short_factor are missing or have the wrong length");
@@ -2700,6 +4244,167 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
 
     // Apertus xIELU scalars are collected here and emitted as xielu.* arrays.
     std::map<uint64_t, float> xielu_alpha_n, xielu_alpha_p, xielu_beta, xielu_eps;
+
+    // Ernie: checkpoint tensors use an "ernie." prefix segment where the
+    // pinned filter rewrites every occurrence to "model.".
+    if (spec->id == SpecId::Ernie4_5 || spec->id == SpecId::Ernie4_5_Moe) {
+        for (SourceTensor& tensor : source_tensors) {
+            tensor.name = replace_all_bytes(tensor.name, "ernie.", "model.");
+        }
+    }
+
+    // HRM: rename dual-stack block tensors onto flat block indices
+    // (pinned HrmTextModel.modify_tensors): L stack blocks [0, per_stack),
+    // H stack follows; "attn." sub-names become "self_attn.".
+    if (spec->id == SpecId::HrmText) {
+        const uint64_t layers_per_stack =
+            cfg.u64({"num_layers_per_stack"}).value_or(geom.layers.value_or(0));
+        for (SourceTensor& tensor : source_tensors) {
+            const std::string& name = tensor.name;
+            if (name == "model.embed_tokens.weight" || name == "lm_head.weight" ||
+                name == "model.z_L_init") {
+                continue;
+            }
+            const bool is_l = starts_with(name, "model.L_module.layers.");
+            const bool is_h = starts_with(name, "model.H_module.layers.");
+            if (!is_l && !is_h) {
+                fail("hrm_text: cannot map tensor: " + name);
+                return;
+            }
+            std::string rest = name.substr(is_l ? std::string("model.L_module.layers.").size()
+                                                : std::string("model.H_module.layers.").size());
+            const size_t dot = rest.find('.');
+            if (dot == std::string::npos ||
+                !std::all_of(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(dot),
+                             [](char c) { return c >= '0' && c <= '9'; })) {
+                fail("hrm_text: cannot map tensor: " + name);
+                return;
+            }
+            const uint64_t layer_idx =
+                std::stoull(rest.substr(0, dot)) + (is_h ? layers_per_stack : 0);
+            std::string tail = rest.substr(dot + 1);
+            if (starts_with(tail, "attn.")) tail = "self_attn." + tail.substr(5);
+            tensor.name = "model.layers." + std::to_string(layer_idx) + "." + tail;
+        }
+    }
+
+    // Talkie: lm_head_gain.w_g is a scalar consumed into logit_scale metadata.
+    std::optional<float> talkie_logit_scale;
+    if (spec->id == SpecId::Talkie) {
+        for (const SourceTensor& tensor : source_tensors) {
+            if (ends_with(tensor.name, "lm_head_gain.w_g") && tensor.f32_bytes.size() >= sizeof(float)) {
+                std::memcpy(&talkie_logit_scale.emplace(), tensor.f32_bytes.data(), sizeof(float));
+                break;
+            }
+        }
+    }
+
+    // Jais: relative_pe.slopes is consumed into max_alibi_bias metadata;
+    // embed/output scales come from config (pinned JaisModel.__init__).
+    std::optional<double> jais_max_alibi_bias;
+    double jais_embed_scale = 1.0;
+    double jais_output_scale = 1.0;
+    if (spec->id == SpecId::Jais) {
+        if (auto v = cfg.f64({"mup_embeddings_scale"})) jais_embed_scale = *v;
+        else if (auto v = cfg.f64({"embeddings_scale"})) jais_embed_scale = *v;
+        if (auto alpha = cfg.f64({"mup_output_alpha"}); alpha) {
+            if (auto w = cfg.f64({"mup_width_scale"})) jais_output_scale = *alpha * *w;
+        } else if (auto v = cfg.f64({"width_scale"})) {
+            jais_output_scale = *v;
+        }
+        for (const SourceTensor& tensor : source_tensors) {
+            if (ends_with(tensor.name, "relative_pe.slopes") && !tensor.f32_bytes.empty()) {
+                float first = 0.0f;
+                std::memcpy(&first, tensor.f32_bytes.data(), sizeof(first));
+                const uint64_t n_head = geom.heads.value_or(0);
+                if (first > 0 && n_head != 0) {
+                    const double closest = std::pow(2.0, std::floor(std::log2(static_cast<double>(n_head))));
+                    jais_max_alibi_bias = -std::round(std::log2(static_cast<double>(first)) * closest);
+                }
+                break;
+            }
+        }
+    }
+
+    // Mellum MTP: remap mtp.* checkpoint tensors onto trunk block indices
+    // (pinned MellumModel.filter_tensors): mtp.layers.{i}.* becomes
+    // model.layers.{n_main+i}.*, mtp.{fc,norm,...} becomes the first MTP
+    // block's nextn tensors.
+    if (spec->id == SpecId::Mellum) {
+        const uint64_t n_main = geom.layers.value_or(0);
+        const std::map<std::string, std::string> remapper = {
+            {"fc", "eh_proj"},
+            {"pre_fc_norm_embedding", "enorm"},
+            {"pre_fc_norm_hidden", "hnorm"},
+            {"norm", "shared_head.norm"},
+        };
+        for (SourceTensor& tensor : source_tensors) {
+            if (!starts_with(tensor.name, "mtp.")) continue;
+            std::vector<std::string> parts;
+            size_t begin = 0;
+            while (parts.size() < 3) {
+                const size_t dot = tensor.name.find('.', begin);
+                if (dot == std::string::npos) break;
+                parts.push_back(tensor.name.substr(begin, dot - begin));
+                begin = dot + 1;
+            }
+            parts.push_back(tensor.name.substr(begin));
+            bool digits = parts.size() == 4 && parts[1] == "layers" && !parts[2].empty() &&
+                          std::all_of(parts[2].begin(), parts[2].end(),
+                                      [](char c) { return c >= '0' && c <= '9'; });
+            if (digits) {
+                const uint64_t idx = std::stoull(parts[2]);
+                tensor.name = "model.layers." + std::to_string(n_main + idx) + "." + parts[3];
+            } else if (parts.size() == 3) {
+                auto it = remapper.find(parts[1]);
+                if (it != remapper.end()) {
+                    tensor.name = "model.layers." + std::to_string(n_main) + "." + it->second + "." + parts[2];
+                }
+            }
+        }
+    }
+
+    // ExaoneMoE MTP: remap mtp.* tensors like Mellum, except the shared
+    // fc/norm tensors are emitted once per MTP block (pinned loop over
+    // nextn bids), so they are duplicated here.
+    if (spec->id == SpecId::ExaoneMoe) {
+        const uint64_t n_main = geom.layers.value_or(0);
+        const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+        const std::map<std::string, std::string> remapper = {
+            {"fc", "eh_proj"},
+            {"pre_fc_norm_embedding", "enorm"},
+            {"pre_fc_norm_hidden", "hnorm"},
+            {"norm", "shared_head.norm"},
+        };
+        std::vector<SourceTensor> appended;
+        for (SourceTensor& tensor : source_tensors) {
+            if (!starts_with(tensor.name, "mtp.")) continue;
+            if (starts_with(tensor.name, "mtp.layers.")) {
+                const std::string rest = tensor.name.substr(std::string("mtp.layers.").size());
+                const size_t dot = rest.find('.');
+                if (dot != std::string::npos &&
+                    std::all_of(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(dot),
+                                [](char c) { return c >= '0' && c <= '9'; })) {
+                    const uint64_t idx = std::stoull(rest.substr(0, dot));
+                    tensor.name = "model.layers." + std::to_string(n_main + idx) + "." + rest.substr(dot + 1);
+                }
+                continue;
+            }
+            const std::string tail = tensor.name.substr(4); // after "mtp."
+            const size_t dot = tail.find('.');
+            if (dot == std::string::npos) continue;
+            auto it = remapper.find(tail.substr(0, dot));
+            if (it == remapper.end() || n_nextn == 0) continue;
+            const std::string suffix = tail.substr(dot + 1);
+            tensor.name = "model.layers." + std::to_string(n_main) + "." + it->second + "." + suffix;
+            for (uint64_t i = 1; i < n_nextn; ++i) {
+                SourceTensor copy = tensor;
+                copy.name = "model.layers." + std::to_string(n_main + i) + "." + it->second + "." + suffix;
+                appended.push_back(std::move(copy));
+            }
+        }
+        for (SourceTensor& tensor : appended) source_tensors.push_back(std::move(tensor));
+    }
 
     // StableLM: stack per-head q/k layernorms before the main mapping pass.
     std::set<size_t> consumed;
@@ -2936,10 +4641,17 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                          " are not a contiguous 0..n-1 set: " + entry.first.second);
                     return;
                 }
-                if (expected_experts && group.members.size() != *expected_experts) {
+                std::optional<uint64_t> group_expected = expected_experts;
+                if (group.rule != nullptr && !group.rule->count_keys.empty()) {
+                    group_expected = cfg.u64v(group.rule->count_keys);
+                }
+                if (group_expected && group.rule != nullptr && group.rule->count_halved) {
+                    *group_expected /= 2;
+                }
+                if (group_expected && group.members.size() != *group_expected) {
                     fail("expert count for layer " + std::to_string(entry.first.first) + " (" +
                          std::to_string(group.members.size()) + ") disagrees with config (" +
-                         std::to_string(*expected_experts) + "): " + entry.first.second);
+                         std::to_string(*group_expected) + "): " + entry.first.second);
                     return;
                 }
                 const std::vector<uint64_t>& first_shape = source_tensors[group.members.front().second].shape;
@@ -3024,6 +4736,26 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 report.skipped_tensors.push_back(name);
                 continue;
             }
+        }
+        if (spec->id == SpecId::GroveMoe && ends_with(name, ".expert_bias")) {
+            // Pinned GroveMoeModel.modify_tensors drops expert_bias unused.
+            report.skipped_tensors.push_back(name);
+            continue;
+        }
+        if (spec->id == SpecId::Ernie4_5_Moe &&
+            (starts_with(name, "model.mtp_block.") || starts_with(name, "model.mtp_emb_norm.") ||
+             starts_with(name, "model.mtp_hidden_norm.") || starts_with(name, "model.mtp_linear_proj."))) {
+            // Pinned Ernie4_5MoeModel.filter_tensors skips MTP tensors.
+            report.skipped_tensors.push_back(name);
+            continue;
+        }
+        if (spec->id == SpecId::Jais && ends_with(name, ".attn.bias")) {
+            report.skipped_tensors.push_back(name);
+            continue;
+        }
+        if (spec->id == SpecId::Ricursive && ends_with(name, "bias")) {
+            fail("ricursive: bias tensors are not supported: " + name);
+            return;
         }
 
         // --- per-class fused splits (pinned modify_tensors) ---
@@ -3176,7 +4908,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 return;
             }
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn.act.scales", tensor.shape, emitted);
-        } else if (spec->id == SpecId::GraniteSwa && ends_with(name, ".self_attn.sinks")) {
+        } else if ((spec->id == SpecId::GraniteSwa || spec->id == SpecId::GraniteMoeSwa) &&
+                   ends_with(name, ".self_attn.sinks")) {
             // Pinned filter appends ".weight" to sinks before name mapping.
             split_handled = true;
             auto bid = extract_block_id(name);
@@ -3194,6 +4927,348 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             auto bid = extract_block_id(name);
             if (!bid) { fail("flint expert_bias tensor has an unparseable block id: " + name); return; }
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".exp_probs_b.bias", tensor.shape, emitted);
+        } else if (spec->id == SpecId::K2Horizon && ends_with(name, ".mlp.gate.bias")) {
+            // Pinned K2HorizonModel routes mlp.gate.bias to exp_probs_b.bias.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("k2-horizon gate.bias tensor has an unparseable block id: " + name); return; }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".exp_probs_b.bias", tensor.shape, emitted);
+        } else if (spec->id == SpecId::BailingMoe &&
+                   name.find(".attention.query_key_value.weight") != std::string::npos) {
+            // Pinned BailingMoeModel splits query_key_value into q/k/v and
+            // permutes q/k rows (LlamaModel.permute semantics).
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t head_dim = geom.head_dim.value_or(0);
+            if (!bid || tensor.shape.size() != 2 || heads == 0 || kv == 0 || head_dim == 0) {
+                fail("bailingmoe query_key_value tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t rows = tensor.shape[0];
+            const uint64_t cols = tensor.shape[1];
+            const uint64_t q_rows = heads * head_dim;
+            const uint64_t kv_rows = kv * head_dim;
+            if (rows != q_rows + 2 * kv_rows) {
+                fail("bailingmoe query_key_value row count disagrees with config geometry: " + name);
+                return;
+            }
+            std::vector<float> floats = to_floats(tensor);
+            auto part = [&](uint64_t begin, uint64_t count) {
+                return std::vector<float>(floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                                          floats.begin() + static_cast<std::ptrdiff_t>((begin + count) * cols));
+            };
+            std::vector<float> q_part = part(0, q_rows);
+            std::vector<float> k_part = part(q_rows, kv_rows);
+            std::vector<float> v_part = part(q_rows + kv_rows, kv_rows);
+            if (!permute_attention_rows(q_part, q_rows, cols, heads) ||
+                !permute_attention_rows(k_part, kv_rows, cols, kv)) {
+                fail("bailingmoe query_key_value permutation failed for tensor: " + name);
+                return;
+            }
+            auto emit_part = [&](const std::vector<float>& values, const char* wire_suffix, uint64_t part_rows) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                store_floats(part_tensor, values);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + wire_suffix, {part_rows, cols}, emitted);
+            };
+            emit_part(q_part, ".attn_q.weight", q_rows);
+            emit_part(k_part, ".attn_k.weight", kv_rows);
+            emit_part(v_part, ".attn_v.weight", kv_rows);
+        } else if ((spec->id == SpecId::Ernie4_5 || spec->id == SpecId::Ernie4_5_Moe) &&
+                   name.find(".self_attn.qkv_proj.weight") != std::string::npos) {
+            // Pinned Ernie4_5Model splits fused qkv_proj into q/k/v (no permute).
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t head_dim = geom.head_dim.value_or(0);
+            if (!bid || tensor.shape.size() != 2 || heads == 0 || kv == 0 || head_dim == 0) {
+                fail("ernie qkv_proj tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t rows = tensor.shape[0];
+            const uint64_t cols = tensor.shape[1];
+            const uint64_t q_rows = heads * head_dim;
+            const uint64_t kv_rows = kv * head_dim;
+            if (rows != q_rows + 2 * kv_rows) {
+                fail("ernie qkv_proj row count disagrees with config geometry: " + name);
+                return;
+            }
+            std::vector<float> floats = to_floats(tensor);
+            auto emit_part = [&](uint64_t begin, uint64_t count, const char* wire_suffix) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                std::vector<float> part(floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                                        floats.begin() + static_cast<std::ptrdiff_t>((begin + count) * cols));
+                store_floats(part_tensor, part);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + wire_suffix, {count, cols}, emitted);
+            };
+            emit_part(0, q_rows, ".attn_q.weight");
+            emit_part(q_rows, kv_rows, ".attn_k.weight");
+            emit_part(q_rows + kv_rows, kv_rows, ".attn_v.weight");
+        } else if ((spec->id == SpecId::Ernie4_5 || spec->id == SpecId::Ernie4_5_Moe) &&
+                   name.find(".mlp.up_gate_proj.weight") != std::string::npos) {
+            // Pinned Ernie4_5Model splits up_gate_proj into gate (first) / up.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid || tensor.shape.size() != 2 || tensor.shape[0] % 2 != 0) {
+                fail("ernie up_gate_proj tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t rows = tensor.shape[0];
+            const uint64_t cols = tensor.shape[1];
+            const uint64_t half = rows / 2;
+            std::vector<float> floats = to_floats(tensor);
+            auto emit_part = [&](uint64_t begin, const char* wire_suffix) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                std::vector<float> part(floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                                        floats.begin() + static_cast<std::ptrdiff_t>((begin + half) * cols));
+                store_floats(part_tensor, part);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + wire_suffix, {half, cols}, emitted);
+            };
+            emit_part(0, ".ffn_gate.weight");
+            emit_part(half, ".ffn_up.weight");
+        } else if (spec->id == SpecId::HrmText && name == "model.z_L_init") {
+            split_handled = true;
+            emit_wire(tensor, "hrm.z_l_init", tensor.shape, emitted);
+        } else if (spec->id == SpecId::HrmText &&
+                   name.find(".self_attn.gqkv_proj.weight") != std::string::npos) {
+            // Pinned HrmTextModel chunks gqkv_proj into gate/q/k/v quarters.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid || tensor.shape.size() != 2 || tensor.shape[0] % 4 != 0) {
+                fail("hrm_text gqkv_proj tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t rows = tensor.shape[0];
+            const uint64_t cols = tensor.shape[1];
+            const uint64_t quarter = rows / 4;
+            std::vector<float> floats = to_floats(tensor);
+            const char* suffixes[] = {".attn_gate.weight", ".attn_q.weight", ".attn_k.weight", ".attn_v.weight"};
+            for (uint64_t part_index = 0; part_index < 4; ++part_index) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                const uint64_t begin = part_index * quarter;
+                std::vector<float> part(floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                                        floats.begin() + static_cast<std::ptrdiff_t>((begin + quarter) * cols));
+                store_floats(part_tensor, part);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + suffixes[part_index],
+                          {quarter, cols}, emitted);
+            }
+        } else if (spec->id == SpecId::HrmText &&
+                   name.find(".mlp.gate_up_proj.weight") != std::string::npos) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid || tensor.shape.size() != 2 || tensor.shape[0] % 2 != 0) {
+                fail("hrm_text gate_up_proj tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t half = tensor.shape[0] / 2;
+            const uint64_t cols = tensor.shape[1];
+            std::vector<float> floats = to_floats(tensor);
+            auto emit_part = [&](uint64_t begin, const char* wire_suffix) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                std::vector<float> part(floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                                        floats.begin() + static_cast<std::ptrdiff_t>((begin + half) * cols));
+                store_floats(part_tensor, part);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + wire_suffix, {half, cols}, emitted);
+            };
+            emit_part(0, ".ffn_gate.weight");
+            emit_part(half, ".ffn_up.weight");
+        } else if (spec->id == SpecId::Talkie && name.find(".attn_gain.a_g") != std::string::npos) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("talkie attn_gain tensor has an unparseable block id: " + name); return; }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".attn_output.scale", tensor.shape, emitted);
+        } else if (spec->id == SpecId::Talkie && name.find(".mlp_gain.a_g") != std::string::npos) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("talkie mlp_gain tensor has an unparseable block id: " + name); return; }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down.scale", tensor.shape, emitted);
+        } else if (spec->id == SpecId::Talkie && ends_with(name, "lm_head_gain.w_g")) {
+            // Consumed into the logit_scale metadata (captured pre-loop).
+            split_handled = true;
+            continue;
+        } else if (spec->id == SpecId::Talkie &&
+                   name.find(".attn.head_gain.head_g") != std::string::npos) {
+            // Pinned TalkieModel unsqueezes head_g by one trailing dim.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("talkie head_gain tensor has an unparseable block id: " + name); return; }
+            std::vector<uint64_t> shape = tensor.shape;
+            shape.push_back(1);
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".attn_q_norm.weight", shape, emitted);
+        } else if (spec->id == SpecId::Jais && ends_with(name, "relative_pe.slopes")) {
+            // Consumed into max_alibi_bias metadata (captured pre-loop).
+            split_handled = true;
+            continue;
+        } else if (spec->id == SpecId::Ricursive && ends_with(name, ".self_attn.value_res_lambda")) {
+            // Pinned RicursiveModel appends .weight (or drops when disabled).
+            split_handled = true;
+            if (!cfg.boolean("use_valres").value_or(false)) {
+                report.skipped_tensors.push_back(name);
+                continue;
+            }
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("ricursive value_res_lambda tensor has an unparseable block id: " + name); return; }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".attn_vres_lambda.weight", tensor.shape, emitted);
+        } else if (spec->id == SpecId::Ricursive &&
+                   name.find(".self_attn.g_proj.weight") != std::string::npos &&
+                   !cfg.boolean("use_gated_attention").value_or(true)) {
+            split_handled = true;
+            report.skipped_tensors.push_back(name);
+            continue;
+        } else if (spec->id == SpecId::GraniteMoe &&
+                   ends_with(name, "block_sparse_moe.input_linear.weight")) {
+            // Pinned GraniteMoeModel splits the merged JetMoe input_linear
+            // [n_expert, 2*ff, hidden] into stacked gate/up expert tensors.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t ff_dim = cfg.u64({"intermediate_size"}).value_or(0);
+            if (!bid || tensor.shape.size() != 3 || ff_dim == 0 || tensor.shape[1] != 2 * ff_dim) {
+                fail("granitemoe input_linear tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t n_exp = tensor.shape[0];
+            const uint64_t cols = tensor.shape[2];
+            std::vector<float> floats = to_floats(tensor);
+            auto collect = [&](bool up_part) {
+                std::vector<float> out;
+                out.reserve(floats.size() / 2);
+                for (uint64_t e = 0; e < n_exp; ++e) {
+                    const uint64_t begin = e * 2 * ff_dim + (up_part ? ff_dim : 0);
+                    out.insert(out.end(),
+                               floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                               floats.begin() + static_cast<std::ptrdiff_t>((begin + ff_dim) * cols));
+                }
+                return out;
+            };
+            auto emit_experts = [&](const std::vector<float>& values, const char* wire_suffix) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                store_floats(part_tensor, values);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + wire_suffix,
+                          {n_exp, ff_dim, cols}, emitted);
+            };
+            emit_experts(collect(false), ".ffn_gate_exps.weight");
+            emit_experts(collect(true), ".ffn_up_exps.weight");
+        } else if (spec->id == SpecId::GraniteMoe &&
+                   ends_with(name, "shared_mlp.input_linear.weight")) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t shared_ff = cfg.u64({"shared_intermediate_size"}).value_or(0);
+            if (!bid || tensor.shape.size() != 2 || shared_ff == 0 || tensor.shape[0] != 2 * shared_ff) {
+                fail("granitemoe shared input_linear tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t cols = tensor.shape[1];
+            const bool has_experts = cfg.u64({"num_local_experts"}).value_or(0) > 0;
+            std::vector<float> floats = to_floats(tensor);
+            auto emit_part = [&](uint64_t begin, const char* shexp_suffix, const char* dense_suffix) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                std::vector<float> part(floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                                        floats.begin() + static_cast<std::ptrdiff_t>((begin + shared_ff) * cols));
+                store_floats(part_tensor, part);
+                emit_wire(part_tensor,
+                          "blk." + std::to_string(*bid) + (has_experts ? shexp_suffix : dense_suffix),
+                          {shared_ff, cols}, emitted);
+            };
+            emit_part(0, ".ffn_gate_shexp.weight", ".ffn_gate.weight");
+            emit_part(shared_ff, ".ffn_up_shexp.weight", ".ffn_up.weight");
+        } else if (spec->id == SpecId::GraniteMoe &&
+                   ends_with(name, "shared_mlp.output_linear.weight") &&
+                   cfg.u64({"num_local_experts"}).value_or(0) == 0) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("granitemoe shared output_linear tensor has an unparseable block id: " + name); return; }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down.weight", tensor.shape, emitted);
+        } else if (spec->id == SpecId::GraniteMoeSwa &&
+                   (ends_with(name, "block_sparse_moe.experts.gate_up_proj") ||
+                    ends_with(name, "block_sparse_moe.input_linear.weight"))) {
+            // Kept fused: inference reads a single ffn_gate_up_exps tensor.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t ff_dim = cfg.u64({"intermediate_size"}).value_or(0);
+            if (!bid || tensor.shape.size() != 3 || ff_dim == 0 || tensor.shape[1] != 2 * ff_dim) {
+                fail("granitemoe-swa fused gate_up tensor is malformed: " + name);
+                return;
+            }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_gate_up_exps.weight", tensor.shape, emitted);
+        } else if (spec->id == SpecId::GraniteMoeSwa &&
+                   ends_with(name, "block_sparse_moe.experts.down_proj")) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("granitemoe-swa down_proj tensor has an unparseable block id: " + name); return; }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down_exps.weight", tensor.shape, emitted);
+        } else if (spec->id == SpecId::GraniteMoeSwa &&
+                   ends_with(name, "shared_mlp.input_linear.weight")) {
+            // Kept fused as the single ffn_up_shexp tensor.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t shared_ff = cfg.u64({"shared_intermediate_size", "intermediate_size"}).value_or(0);
+            if (!bid || tensor.shape.empty() || shared_ff == 0 ||
+                tensor.shape[tensor.shape.size() - 2] != 2 * shared_ff) {
+                fail("granitemoe-swa shared input_linear tensor is malformed: " + name);
+                return;
+            }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_up_shexp.weight", tensor.shape, emitted);
+        } else if (spec->id == SpecId::GraniteMoeSwa &&
+                   ends_with(name, "shared_mlp.output_linear.weight")) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("granitemoe-swa shared output_linear tensor has an unparseable block id: " + name); return; }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down_shexp.weight", tensor.shape, emitted);
+        } else if (spec->id == SpecId::MiniCpm5Moe &&
+                   name.find(".self_attn.q_proj.weight") != std::string::npos) {
+            // Pinned MiniCPM5MoEModel: each HF head stores query rows then
+            // gate rows; split per head into attn_q / attn_gate.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t head_dim = geom.head_dim.value_or(0);
+            if (!bid || tensor.shape.size() != 2 || heads == 0 || head_dim == 0 ||
+                tensor.shape[0] != 2 * heads * head_dim) {
+                fail("minicpm5_moe q_proj tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t cols = tensor.shape[1];
+            std::vector<float> floats = to_floats(tensor);
+            auto collect = [&](bool gate_part) {
+                std::vector<float> out;
+                out.reserve(static_cast<size_t>(heads * head_dim * cols));
+                for (uint64_t h = 0; h < heads; ++h) {
+                    const uint64_t begin = h * 2 * head_dim + (gate_part ? head_dim : 0);
+                    out.insert(out.end(),
+                               floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                               floats.begin() + static_cast<std::ptrdiff_t>((begin + head_dim) * cols));
+                }
+                return out;
+            };
+            auto emit_part = [&](const std::vector<float>& values, const char* wire_suffix) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                store_floats(part_tensor, values);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + wire_suffix,
+                          {heads * head_dim, cols}, emitted);
+            };
+            emit_part(collect(false), ".attn_q.weight");
+            emit_part(collect(true), ".attn_gate.weight");
+        } else if ((spec->id == SpecId::BailingMoe2 || spec->id == SpecId::SarvamMoe) &&
+                   ends_with(name, ".expert_bias") && !ends_with(name, ".expert_bias.bias")) {
+            // Pinned filter appends ".bias" to expert_bias before mapping;
+            // sarvam additionally zero-mean normalizes the bias here.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("bailingmoe2 expert_bias tensor has an unparseable block id: " + name); return; }
+            if (spec->id == SpecId::SarvamMoe) {
+                std::vector<float> floats = to_floats(tensor);
+                double mean = 0.0;
+                for (float v : floats) mean += static_cast<double>(v);
+                if (!floats.empty()) mean /= static_cast<double>(floats.size());
+                for (float& v : floats) v = static_cast<float>(static_cast<double>(v) - mean);
+                store_floats(tensor, floats);
+            }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".exp_probs_b.bias", tensor.shape, emitted);
         } else if ((spec->id == SpecId::Afmoe || spec->id == SpecId::Kolibri1) &&
                    ends_with(name, ".expert_bias")) {
             // Pinned AfmoeModel.filter_tensors appends ".bias" before mapping.
@@ -3208,6 +5283,74 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (!map_with_rules(name, spec->rules, wire_name)) {
             report.unmapped_tensors.push_back(name);
             continue;
+        }
+
+        // Laguna: cross-check the attention gate width against the declared
+        // gate type (pinned _attn_gate_types + modify_tensors guard).
+        if (spec->id == SpecId::Laguna &&
+            name.find(".self_attn.g_proj.") != std::string::npos && ends_with(name, ".weight")) {
+            auto bid = extract_block_id(name);
+            std::vector<std::string> gate_types;
+            std::string gate_error;
+            auto normalize_gate = [&gate_error](const std::string& raw) -> std::string {
+                std::string value = raw;
+                for (char& c : value) if (c == '-') c = '_';
+                if (value == "per_element" || value == "per_head") return value;
+                gate_error = "laguna: unrecognised attention gate type '" + raw + "'";
+                return "";
+            };
+            const Json* gating = cfg.find("gating");
+            const Json* gating_types = cfg.find("gating_types");
+            const uint64_t lag_layers = geom.layers.value_or(0);
+            if (gating_types != nullptr && gating_types->type == Json::Type::Array && !gating_types->array.empty()) {
+                if (gating_types->array.size() != lag_layers) gate_error = "laguna gating_types length != num_hidden_layers";
+                for (const Json& item : gating_types->array) {
+                    gate_types.push_back(item.type == Json::Type::String ? normalize_gate(item.str) : "");
+                    if (item.type != Json::Type::String) gate_error = "laguna gating_types entry is not a string";
+                }
+            } else if (gating != nullptr && gating->type == Json::Type::String) {
+                gate_types.assign(static_cast<size_t>(lag_layers), normalize_gate(gating->str));
+            } else if (gating != nullptr && gating->type == Json::Type::Bool && gating->boolean) {
+                gate_types.assign(static_cast<size_t>(lag_layers), "per_head");
+            } else {
+                gate_error = "laguna: cannot determine attention gate type";
+            }
+            bool any_per_element = false;
+            for (const std::string& t : gate_types) any_per_element = any_per_element || t == "per_element";
+            if (gate_error.empty() && any_per_element &&
+                !(gating != nullptr && gating->type == Json::Type::String && normalize_gate(gating->str) == "per_element")) {
+                gate_error = "laguna config declares a per-element attention gate without gating=\"per-element\"";
+            }
+            if (!gate_error.empty()) { fail(gate_error); return; }
+            if (!bid || *bid >= gate_types.size() || tensor.shape.empty()) {
+                fail("laguna g_proj tensor is malformed: " + name);
+                return;
+            }
+            uint64_t layer_heads = heads;
+            if (const Json* arr = cfg.find("num_attention_heads_per_layer");
+                arr != nullptr && arr->type == Json::Type::Array && *bid < arr->array.size()) {
+                if (auto n = json_u64(&arr->array[static_cast<size_t>(*bid)])) layer_heads = *n;
+            }
+            const uint64_t expected = gate_types[static_cast<size_t>(*bid)] == "per_element"
+                                          ? layer_heads * geom.head_dim.value_or(0)
+                                          : layer_heads;
+            if (tensor.shape[0] != expected) {
+                fail("laguna layer " + std::to_string(*bid) + ": g_proj output width " +
+                     std::to_string(tensor.shape[0]) + " contradicts the declared " +
+                     gate_types[static_cast<size_t>(*bid)] + " gate (expected " +
+                     std::to_string(expected) + "): " + name);
+                return;
+            }
+        }
+
+        // Spark2_5: attention gate width must equal the head count (pinned
+        // Spark2_5Model.modify_tensors guard).
+        if (spec->id == SpecId::Spark2_5 &&
+            name.find(".self_attn.g_proj.") != std::string::npos && ends_with(name, ".weight")) {
+            if (tensor.shape.empty() || tensor.shape[0] != heads) {
+                fail("spark2_5 attention gate width != num_attention_heads: " + name);
+                return;
+            }
         }
 
         // --- pinned per-class value transforms ---
@@ -3254,10 +5397,66 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             store_floats(tensor, floats);
         }
 
+        // Talkie: absorb inverse rope into q/k by negating the second half
+        // of each head's rows (pinned TalkieModel.modify_tensors).
+        if (spec->id == SpecId::Talkie && tensor.shape.size() == 2 &&
+            (name.find(".attn.attn_query.") != std::string::npos ||
+             name.find(".attn.attn_key.") != std::string::npos)) {
+            const uint64_t head_dim = cfg.u64({"head_dim"}).value_or(geom.head_dim.value_or(0));
+            const uint64_t rows = tensor.shape[0];
+            const uint64_t cols = tensor.shape[1];
+            if (head_dim == 0 || rows % head_dim != 0) {
+                fail("talkie q/k tensor row count is not a multiple of head_dim: " + name);
+                return;
+            }
+            std::vector<float> floats = to_floats(tensor);
+            for (uint64_t head = 0; head < rows / head_dim; ++head) {
+                for (uint64_t r = head * head_dim + head_dim / 2; r < (head + 1) * head_dim; ++r) {
+                    for (uint64_t c = 0; c < cols; ++c) {
+                        floats[static_cast<size_t>(r * cols + c)] =
+                            -floats[static_cast<size_t>(r * cols + c)];
+                    }
+                }
+            }
+            store_floats(tensor, floats);
+        }
+        // Jais: muP embed/output scaling (pinned JaisModel.modify_tensors).
+        if (spec->id == SpecId::Jais &&
+            (wire_name == "token_embd.weight" || wire_name == "output.weight")) {
+            const double scale = wire_name == "token_embd.weight" ? jais_embed_scale : jais_output_scale;
+            if (scale != 1.0) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = static_cast<float>(static_cast<double>(v) * scale);
+                store_floats(tensor, floats);
+            }
+        }
+        // BailingMoE v1 norm_head: output rows normalized per column (pinned
+        // modify_tensors norm_head branch).
+        if (spec->id == SpecId::BailingMoe && wire_name == "output.weight" &&
+            cfg.boolean("norm_head").value_or(false) && tensor.shape.size() == 2 &&
+            tensor.shape[0] != 0 && tensor.shape[1] != 0) {
+            std::vector<float> floats = to_floats(tensor);
+            const uint64_t rows = tensor.shape[0];
+            const uint64_t cols = tensor.shape[1];
+            for (uint64_t c = 0; c < cols; ++c) {
+                double sum = 0.0;
+                for (uint64_t r = 0; r < rows; ++r) {
+                    const double v = floats[static_cast<size_t>(r * cols + c)];
+                    sum += v * v;
+                }
+                const double denom = std::sqrt(sum) + 1e-7;
+                for (uint64_t r = 0; r < rows; ++r) {
+                    float& v = floats[static_cast<size_t>(r * cols + c)];
+                    v = static_cast<float>(static_cast<double>(v) / denom);
+                }
+            }
+            store_floats(tensor, floats);
+        }
+
         std::vector<uint64_t> hf_shape = tensor.shape;
         if (spec->transpose_conv1d && tensor.shape.size() == 2 &&
             (ends_with(name, ".c_attn.weight") || ends_with(name, ".c_proj.weight") ||
-             ends_with(name, ".c_fc.weight"))) {
+             ends_with(name, ".c_fc.weight") || ends_with(name, ".c_fc2.weight"))) {
             std::vector<float> floats = to_floats(tensor);
             std::vector<float> transposed = transpose_floats(floats, tensor.shape[0], tensor.shape[1]);
             store_floats(tensor, transposed);
@@ -3318,7 +5517,11 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 return;
             }
             const double base = cfg.rope_f64({"rope_theta"}).value_or(cfg.f64({"rope_theta"}).value_or(10000.0));
-            const double factor = cfg.rope_f64({"factor"}).value_or(8.0);
+            const double factor = cfg.rope_f64({"factor"})
+                                      .value_or(spec->id == SpecId::Exaone || spec->id == SpecId::Exaone4 ||
+                                                        spec->id == SpecId::ExaoneMoe
+                                                    ? 16.0
+                                                    : 8.0);
             const double low_freq_factor = cfg.rope_f64({"low_freq_factor"}).value_or(1.0);
             const double high_freq_factor = cfg.rope_f64({"high_freq_factor"}).value_or(4.0);
             const double old_context = static_cast<double>(cfg.rope_u64({"original_max_position_embeddings"}).value_or(8192));
@@ -3396,8 +5599,54 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         out_file.metadata.emplace_back("tokenizer.ggml.eom_token_id",
                                        ModelWireValue::make_uint32(static_cast<uint32_t>(eom->second)));
     }
+    if (spec->id == SpecId::Talkie && talkie_logit_scale) {
+        out_file.metadata.emplace_back(spec->wire_arch + std::string(".logit_scale"),
+                                       ModelWireValue::make_float32(*talkie_logit_scale));
+    }
+    if (spec->id == SpecId::Jais && jais_max_alibi_bias) {
+        out_file.metadata.emplace_back(spec->wire_arch + std::string(".attention.max_alibi_bias"),
+                                       ModelWireValue::make_float32(static_cast<float>(*jais_max_alibi_bias)));
+    }
+    if ((spec->id == SpecId::Ernie4_5 || spec->id == SpecId::Ernie4_5_Moe) && use_spm) {
+        // Pinned Ernie4_5Model.set_vocab forwards add_prefix_space from
+        // tokenizer_config.json after the sentencepiece vocab.
+        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+            if (auto tc = parse_json_text(*tc_text); tc && tc->type == Json::Type::Object) {
+                if (const Json* flag = tc->find("add_prefix_space");
+                    flag != nullptr && flag->type == Json::Type::Bool) {
+                    out_file.metadata.emplace_back("tokenizer.ggml.add_space_prefix",
+                                                   ModelWireValue::make_bool(flag->boolean));
+                }
+            }
+        }
+    }
+    if (spec->id == SpecId::Laguna || spec->id == SpecId::Ricursive) {
+        // Pinned LagunaModel.set_vocab registers the non-bos eos list entry
+        // (</assistant>) as eot.
+        const Json* eos_list = cfg.find("eos_token_id");
+        if (eos_list != nullptr && eos_list->type == Json::Type::Array) {
+            const auto bos_cfg = cfg.u64({"bos_token_id"});
+            for (const Json& item : eos_list->array) {
+                auto id = json_u64(&item);
+                if (id && (!bos_cfg || *id != *bos_cfg)) {
+                    out_file.metadata.emplace_back("tokenizer.ggml.eot_token_id",
+                                                   ModelWireValue::make_uint32(static_cast<uint32_t>(*id)));
+                    break;
+                }
+            }
+        }
+    }
     out_file.metadata.emplace_back("tokenizer.ggml.model", ModelWireValue::make_string(tokenizer_model));
+    if (use_spm) {
+        // Pinned _set_vocab_sentencepiece emission order: model, pre, tokens,
+        // scores, token_type, then special token ids.
+        out_file.metadata.emplace_back("tokenizer.ggml.pre", ModelWireValue::make_string("default"));
+    }
     out_file.metadata.emplace_back("tokenizer.ggml.tokens", ModelWireValue::make_string_array(tokens));
+    if (use_spm) {
+        out_file.metadata.emplace_back("tokenizer.ggml.scores", ModelWireValue::make_float32_array(spm_scores));
+        out_file.metadata.emplace_back("tokenizer.ggml.token_type", ModelWireValue::make_int32_array(spm_types));
+    }
     if (!merges.empty()) {
         out_file.metadata.emplace_back("tokenizer.ggml.merges", ModelWireValue::make_string_array(std::move(merges)));
     }
@@ -3407,6 +5656,15 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if (bos_id) add_u32_meta("tokenizer.ggml.bos_token_id", *bos_id);
     if (eos_id) add_u32_meta("tokenizer.ggml.eos_token_id", *eos_id);
     if (unknown_id) add_u32_meta("tokenizer.ggml.unknown_token_id", *unknown_id);
+    if (sep_id) add_u32_meta("tokenizer.ggml.seperator_token_id", *sep_id);
+    if (pad_id) add_u32_meta("tokenizer.ggml.padding_token_id", *pad_id);
+    if (mask_id) add_u32_meta("tokenizer.ggml.mask_token_id", *mask_id);
+    if (use_spm && spec->id == SpecId::Gemma2) {
+        // Pinned Gemma2Model.set_vocab registers eot=107 (the prefix/suffix/
+        // middle/fsep registrations have no writer handler and are dropped
+        // by the pinned writer with a warning, so they are not emitted here).
+        add_u32_meta("tokenizer.ggml.eot_token_id", 107);
+    }
 
     ModelWireIoResult io;
     write_model_wire_file(output_path, out_file, io);
