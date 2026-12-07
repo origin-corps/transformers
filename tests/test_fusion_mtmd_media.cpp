@@ -17,14 +17,18 @@
 // Exit code 0 iff every hard check passed. Prints FUSION_MTMD_SMOKE_OK
 // on success.
 
+#include "fusion_mtmd_synth_files.h"
+
 #include "quant/fusion_mtmd.h"
 #include "quant/fusion_mtmd_helper.h"
+#include "quant/fusion_mtmd_text.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -213,6 +217,167 @@ int main() {
         }
     } else {
         std::printf("  (set FUSION_MTMD_TEST_VIDEO_MP4=<file> for real ffprobe evidence)\n");
+    }
+
+    // ------------------------------------------------------------------
+    // Audio embeddings: WAV -> helper bitmap (miniaudio decode + resample
+    // via a synthetic VOXTRAL-audio mmproj context) -> tokenize -> encode.
+    // SYNTHETIC weights only (tests/fusion_mtmd_synth_files.h); the check
+    // is finiteness + bitwise determinism of the embeddings, exactly like
+    // the projector runtime harness. No real mmproj is claimed.
+    // ------------------------------------------------------------------
+    std::printf("audio embeddings (WAV -> synthetic VOXTRAL mmproj -> encode):\n");
+    {
+        namespace fs = std::filesystem;
+        const fs::path work = fs::temp_directory_path() / "fusion_mtmd_media_smoke_synth";
+        std::error_code ec;
+        fs::remove_all(work, ec);
+        fs::create_directories(work, ec);
+        const std::string text_path = (work / "tiny-text.gguf").string();
+        const std::string voxtral_path = (work / "tiny-voxtral-mmproj.gguf").string();
+        const std::string wav_path = (work / "tiny.wav").string();
+        check(fusion_mtmd_synth::build_tiny_text_gguf(text_path), "tiny text GGUF written (audio section)");
+        check(fusion_mtmd_synth::build_tiny_voxtral_mmproj(voxtral_path), "tiny VOXTRAL mmproj GGUF written");
+        check(fusion_mtmd_synth::write_bytes(wav_path, fusion_mtmd_synth::make_wav(16000, 16000)), "1 s WAV written");
+
+        fusion_mtmd_text_model_ptr text_model(
+            fusion_mtmd_text_model_load_from_file(text_path.c_str(), fusion_mtmd_text_model_default_params()));
+        check(text_model != nullptr, "tiny text model loads (audio section)");
+        fusion_mtmd_context * actx = nullptr;
+        if (text_model) {
+            auto mp = fusion_mtmd_context_params_default();
+            mp.use_gpu = false;
+            mp.n_threads = 1;
+            actx = fusion_mtmd_init_from_file(voxtral_path.c_str(), text_model.get(), mp);
+        }
+        check(actx != nullptr, "synthetic VOXTRAL mmproj loads");
+        if (actx) {
+            check(fusion_mtmd_support_audio(actx), "synthetic VOXTRAL ctx supports audio");
+            check(fusion_mtmd_get_audio_sample_rate(actx) == 16000, "audio sample rate is 16000 Hz");
+            auto ares2 = fusion_mtmd_helper_bitmap_init_from_file(actx, wav_path.c_str(), false, opt);
+            check(ares2.bitmap != nullptr, "WAV decoded to audio bitmap through helper (miniaudio)");
+            if (ares2.bitmap) {
+                check(fusion_mtmd_bitmap_is_audio(ares2.bitmap), "bitmap is marked audio");
+                fusion_mtmd_input_part part{nullptr, ares2.bitmap};
+                const fusion_mtmd_input_part * parts[] = {&part};
+                fusion_mtmd::input_chunks_ptr chunks(fusion_mtmd_input_chunks_init());
+                const int32_t tres = fusion_mtmd_tokenize_from_parts(actx, chunks.get(), parts, 1, false);
+                check(tres == 0, "audio bitmap tokenizes (mel preprocessing in-library)");
+                const fusion_mtmd_input_chunk * achunk = nullptr;
+                const size_t nc = fusion_mtmd_input_chunks_size(chunks.get());
+                for (size_t i = 0; i < nc; i++) {
+                    const auto * c = fusion_mtmd_input_chunks_get(chunks.get(), i);
+                    if (fusion_mtmd_input_chunk_get_type(c) == FUSION_MTMD_INPUT_CHUNK_TYPE_AUDIO) {
+                        achunk = c;
+                        break;
+                    }
+                }
+                check(achunk != nullptr, "an audio chunk was produced");
+                if (achunk) {
+                    const size_t n_tok = fusion_mtmd_input_chunk_get_n_tokens(achunk);
+                    std::printf("  audio tokens: %zu\n", n_tok);
+                    check(n_tok > 0, "audio token count is positive");
+                    const size_t n_embd_w = (size_t) fusion_mtmd_text_model_n_embd_inp(text_model.get());
+                    std::vector<float> e1, e2;
+                    check(fusion_mtmd_encode_chunk(actx, achunk) == 0, "audio encode pass 1 succeeds");
+                    if (float * o = fusion_mtmd_get_output_embd(actx)) e1.assign(o, o + n_tok * n_embd_w);
+                    check(fusion_mtmd_encode_chunk(actx, achunk) == 0, "audio encode pass 2 succeeds");
+                    if (float * o = fusion_mtmd_get_output_embd(actx)) e2.assign(o, o + n_tok * n_embd_w);
+                    bool finite = !e1.empty();
+                    for (float v : e1) finite = finite && std::isfinite(v);
+                    check(finite, "audio embeddings are finite");
+                    check(e1 == e2, "audio encode is bitwise deterministic");
+                }
+                fusion_mtmd_bitmap_free(ares2.bitmap);
+            }
+            fusion_mtmd_free(actx);
+        }
+        fs::remove_all(work, ec);
+    }
+
+    // ------------------------------------------------------------------
+    // Video frames: two mergeable video-frame bitmaps (the frame-level
+    // path a real video decoder feeds) -> tokenize -> encode through the
+    // synthetic MLP mmproj. Finite + deterministic per chunk. The lazy
+    // ffmpeg-backed video decoder itself is covered by the gate evidence
+    // above (missing file must fail cleanly, never fake a decode).
+    // ------------------------------------------------------------------
+    std::printf("video frames (mergeable frame bitmaps -> encode):\n");
+    {
+        namespace fs = std::filesystem;
+        const fs::path work = fs::temp_directory_path() / "fusion_mtmd_media_smoke_synth_video";
+        std::error_code ec;
+        fs::remove_all(work, ec);
+        fs::create_directories(work, ec);
+        const std::string text_path = (work / "tiny-text.gguf").string();
+        const std::string mlp_path = (work / "tiny-mlp-mmproj.gguf").string();
+        check(fusion_mtmd_synth::build_tiny_text_gguf(text_path), "tiny text GGUF written (video section)");
+        check(fusion_mtmd_synth::build_tiny_mlp_mmproj(mlp_path), "tiny MLP mmproj GGUF written (video section)");
+
+        fusion_mtmd_text_model_ptr text_model(
+            fusion_mtmd_text_model_load_from_file(text_path.c_str(), fusion_mtmd_text_model_default_params()));
+        check(text_model != nullptr, "tiny text model loads (video section)");
+        fusion_mtmd_context * vctx = nullptr;
+        if (text_model) {
+            auto mp = fusion_mtmd_context_params_default();
+            mp.use_gpu = false;
+            mp.n_threads = 1;
+            vctx = fusion_mtmd_init_from_file(mlp_path.c_str(), text_model.get(), mp);
+        }
+        check(vctx != nullptr, "synthetic MLP mmproj loads (video section)");
+        if (vctx) {
+            const auto frame_a = fusion_mtmd_synth::make_bmp(64, 64);
+            const auto frame_b = fusion_mtmd_synth::make_bmp(64, 64);
+            auto fres_a = fusion_mtmd_helper_bitmap_init_from_buf(vctx, frame_a.data(), frame_a.size(), false, opt);
+            auto fres_b = fusion_mtmd_helper_bitmap_init_from_buf(vctx, frame_b.data(), frame_b.size(), false, opt);
+            check(fres_a.bitmap != nullptr && fres_b.bitmap != nullptr, "two video-frame bitmaps decoded");
+            if (fres_a.bitmap && fres_b.bitmap) {
+                fusion_mtmd_bitmap_set_mergeable(fres_a.bitmap, true);
+                fusion_mtmd_bitmap_set_mergeable(fres_b.bitmap, true);
+                fusion_mtmd_bitmap_set_is_video(fres_a.bitmap, true);
+                fusion_mtmd_bitmap_set_is_video(fres_b.bitmap, true);
+                fusion_mtmd_input_part pa{nullptr, fres_a.bitmap};
+                fusion_mtmd_input_part pb{nullptr, fres_b.bitmap};
+                const fusion_mtmd_input_part * parts[] = {&pa, &pb};
+                fusion_mtmd::input_chunks_ptr chunks(fusion_mtmd_input_chunks_init());
+                const int32_t tres = fusion_mtmd_tokenize_from_parts(vctx, chunks.get(), parts, 2, false);
+                check(tres == 0, "video-frame bitmaps tokenize");
+                const size_t nc = fusion_mtmd_input_chunks_size(chunks.get());
+                int n_media_chunks = 0;
+                bool all_finite_det = true;
+                for (size_t i = 0; i < nc; i++) {
+                    const auto * c = fusion_mtmd_input_chunks_get(chunks.get(), i);
+                    if (fusion_mtmd_input_chunk_get_type(c) != FUSION_MTMD_INPUT_CHUNK_TYPE_IMAGE) {
+                        continue;
+                    }
+                    n_media_chunks++;
+                    const size_t n_tok = fusion_mtmd_input_chunk_get_n_tokens(c);
+                    const size_t n_embd_w = (size_t) fusion_mtmd_text_model_n_embd_inp(text_model.get());
+                    std::vector<float> e1, e2;
+                    if (fusion_mtmd_encode_chunk(vctx, c) != 0) { all_finite_det = false; break; }
+                    if (float * o = fusion_mtmd_get_output_embd(vctx)) e1.assign(o, o + n_tok * n_embd_w);
+                    if (fusion_mtmd_encode_chunk(vctx, c) != 0) { all_finite_det = false; break; }
+                    if (float * o = fusion_mtmd_get_output_embd(vctx)) e2.assign(o, o + n_tok * n_embd_w);
+                    for (float v : e1) all_finite_det = all_finite_det && std::isfinite(v);
+                    all_finite_det = all_finite_det && (e1 == e2) && !e1.empty();
+                }
+                check(n_media_chunks >= 1, "at least one media chunk from the frames");
+                check(all_finite_det, "frame embeddings finite + bitwise deterministic");
+            }
+            if (fres_a.bitmap) fusion_mtmd_bitmap_free(fres_a.bitmap);
+            if (fres_b.bitmap) fusion_mtmd_bitmap_free(fres_b.bitmap);
+            // honest gate: a missing video file must fail cleanly (nullptr),
+            // whether or not ffmpeg exists on this host
+            auto vparams = fusion_mtmd_helper_video_init_params_default();
+            fusion_mtmd_helper_video * missing =
+                fusion_mtmd_helper_video_init(vctx, "does-not-exist-video.mp4", vparams);
+            check(missing == nullptr, "video init on a missing file fails cleanly (no fake decode)");
+            if (missing) {
+                fusion_mtmd_helper_video_free(missing);
+            }
+            fusion_mtmd_free(vctx);
+        }
+        fs::remove_all(work, ec);
     }
 
     if (g_failures) {
