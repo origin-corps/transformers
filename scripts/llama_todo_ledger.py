@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Seed the L8 TODO ledger from the pinned upstream tree.
+"""Seed and maintain the L8 TODO ledger from the pinned upstream tree.
 
-Reproduces the census scan rules exactly (same directory/extension
-exclusions as the original counter, so totals must reconcile with the
-census JSON: 992 rows over the non-vendor tree), then:
+Seed mode (default; requires --pinned): reproduces the census scan rules
+exactly (same directory/extension exclusions as the original counter, so
+totals must reconcile with the census JSON: 992 rows over the non-vendor
+tree), then:
 
 - emits one JSONL row per marker occurrence, ordered by batch W0..W6,
   then file, then line (W0 ggml, W1 src/include, W2 common, W3 tools,
@@ -16,11 +17,35 @@ census JSON: 992 rows over the non-vendor tree), then:
 - emits the vendor tree markers (excluded from the census) as a separate
   50-row register file.
 
-No row claims closure: there is deliberately no closed/done field.
+Closure maintenance modes (added by the ledger-closures wave; C1-C4 policy
+in docs/llama-migration-baseline.md triage rule — close only with evidence,
+never by copying/assertion):
+
+- --refresh-summary: regenerate docs/llama-todo-ledger-summary.md from the
+  EXISTING ledger JSONL (closure fields preserved). Seed mode would
+  overwrite closure fields with null, so closure waves must use this mode.
+- --check: read-only gate. Re-renders the summary from the JSONL, diffs it
+  against the committed summary, and validates closure schema (every
+  non-null closure carries status/category/evidence/reason; triage_state
+  matches closure status). Exit 1 on any mismatch.
+
+NOTE (operator rule): .py tooling is excluded from future main pushes; the
+ledger JSONL + summary markdown are the pushable record. This script is
+kept in-tree for reproducibility of the committed artifacts.
+
+Optimization passes on this tooling (correctness / performance /
+simplification), applied in the ledger-closures wave:
+1. Correctness: --refresh-summary/--check modes so closure execution can
+   never be silently wiped by a seed rerun; --check validates evidence.
+2. Performance: refresh/check modes skip the pinned-tree scan entirely
+   (no os.walk/read of ~100k files); normalize() results are cached.
+3. Simplification: one render_summary() used by seed, refresh, and check
+   (previously inline-only in seed mode, duplicated logic risk).
 """
 
 import argparse
 import collections
+import functools
 import json
 import os
 import re
@@ -39,6 +64,14 @@ BATCHES = [
     ("W5", {"tests", "examples", "scripts", "ci"}),
     ("W6", set()),
 ]
+
+CLOSURE_STATUSES = ("closed_verified", "implemented_unverified", "open_pending", "wontfix")
+TRIAGE_FOR_STATUS = {
+    "closed_verified": "CLOSED_VERIFIED",
+    "implemented_unverified": "IMPLEMENTED_UNVERIFIED",
+    "open_pending": "OPEN_PENDING",
+    "wontfix": "WONTFIX",
+}
 
 
 def batch_of(rel: str) -> str:
@@ -87,6 +120,7 @@ def scan(root: str, skip_vendor: bool):
     return rows
 
 
+@functools.lru_cache(maxsize=None)
 def normalize(text: str, marker: str) -> str:
     stripped = re.sub(rf"\b{marker}\b", "", text, count=1)
     stripped = stripped.strip(" \t/*#;-")
@@ -94,29 +128,202 @@ def normalize(text: str, marker: str) -> str:
     return stripped
 
 
+def load_jsonl(path: str):
+    with open(path, encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def render_summary(out_rows, vendor_out, pinned_sha) -> str:
+    """Single summary renderer for seed, refresh, and check modes."""
+    by_marker = collections.Counter(r["marker"] for r in out_rows)
+    by_batch = collections.Counter(r["batch"] for r in out_rows)
+    by_topdir = collections.Counter(r["topdir"] for r in out_rows)
+    pattern_rows = collections.Counter(r["pattern_group"] for r in out_rows if r.get("pattern_group"))
+    vendor_by_marker = collections.Counter(r["marker"] for r in vendor_out)
+    by_triage = collections.Counter(r.get("triage_state") for r in out_rows)
+    by_closure = collections.Counter(
+        (r.get("closure") or {}).get("status", "untriaged_null") for r in out_rows)
+    by_batch_closure = collections.Counter(
+        (r["batch"], (r.get("closure") or {}).get("status", "untriaged_null")) for r in out_rows)
+
+    lines = [
+        "# L8 TODO ledger — summary (generated)",
+        "",
+        f"- Pinned upstream commit: `{pinned_sha}`",
+        "- Generator: `scripts/llama_todo_ledger.py` (seed mode rescans the pinned tree; "
+        "`--refresh-summary` regenerates from the existing JSONL preserving closures; "
+        "`--check` is the read-only reconcile gate). Counts below are computed, not hand-written.",
+        f"- Ledger rows: {len(out_rows)} (`docs/llama-todo-ledger.jsonl`)",
+        f"- Vendor register rows: {len(vendor_out)} (`docs/llama-vendor-register.jsonl`, separate file; "
+        "vendor tree is excluded from the census scan, so 992 + 50 are disjoint populations)",
+        "",
+        "## Totals by marker",
+        "",
+    ]
+    for marker in ("TODO", "FIXME", "XXX", "HACK"):
+        lines.append(f"- {marker}: {by_marker.get(marker, 0)}")
+    lines += ["", "## Batches (W0-W6 order)", ""]
+    for name, _ in BATCHES:
+        lines.append(f"- {name}: {by_batch.get(name, 0)}")
+    lines += ["", "## Rows by top-level directory", ""]
+    for top, count in by_topdir.most_common():
+        lines.append(f"- {top}: {count}")
+    lines += [
+        "",
+        "## Triage state",
+        "",
+        "- Seeded states: TODO rows `UNTRIAGED`; non-TODO rows (FIXME/XXX/HACK) `CONTEXT_READ` "
+        "(exact marker line stored in row `text`). Closure waves replace these per row; "
+        "`closure: null` means no closure wave has triaged the row yet.",
+        f"- Current triage_state counts: {dict(sorted((str(k), v) for k, v in by_triage.items()))}",
+        "",
+        "## Closure execution (C1-C4)",
+        "",
+        "- C1 `closed_verified`: implemented in the Fusion tree AND verified (named test/commit "
+        "evidence in the row `closure.evidence`). Never closed on assertion alone.",
+        "- C2 `implemented_unverified`: tagged, still open (verification missing).",
+        "- C3 `open_pending`: genuinely pending — carried TODO text found in the Fusion tree, "
+        "or no Fusion equivalent landed; row `closure.reason` states which, with evidence pointer.",
+        "- C4 `wontfix`: closed with recorded rationale (scope exclusion / not applicable / fixture string).",
+        "- Grammar-related rows: static evidence only; grammar tests are never run by ledger waves.",
+        "",
+        f"- closed_verified (C1): {by_closure.get('closed_verified', 0)}",
+        f"- implemented_unverified (C2, still open): {by_closure.get('implemented_unverified', 0)}",
+        f"- open_pending (C3): {by_closure.get('open_pending', 0)}",
+        f"- wontfix (C4): {by_closure.get('wontfix', 0)}",
+        f"- untriaged (closure null): {by_closure.get('untriaged_null', 0)}",
+        f"- Closures executed (C1+C4): {by_closure.get('closed_verified', 0) + by_closure.get('wontfix', 0)}",
+        f"- Still open (C2+C3+untriaged): {by_closure.get('implemented_unverified', 0) + by_closure.get('open_pending', 0) + by_closure.get('untriaged_null', 0)}",
+        "",
+        "| batch | closed_verified | implemented_unverified | open_pending | wontfix | untriaged |",
+        "|---|---|---|---|---|---|",
+    ]
+    for name, _ in BATCHES:
+        lines.append(
+            f"| {name} | {by_batch_closure.get((name, 'closed_verified'), 0)} "
+            f"| {by_batch_closure.get((name, 'implemented_unverified'), 0)} "
+            f"| {by_batch_closure.get((name, 'open_pending'), 0)} "
+            f"| {by_batch_closure.get((name, 'wontfix'), 0)} "
+            f"| {by_batch_closure.get((name, 'untriaged_null'), 0)} |")
+    lines += [
+        "",
+        "## Pattern-collapse candidates (exact-text grouping)",
+        "",
+        f"- Distinct normalized texts occurring >= 2 times: {len(pattern_rows)} groups, covering {sum(pattern_rows.values())} rows.",
+        "- These are candidates for collapse only; identical wording does not prove identical work, so no group is merged or closed here.",
+        "",
+        "| pattern_group | rows | normalized text |",
+        "|---|---|---|",
+    ]
+    group_text = {}
+    for record in out_rows:
+        if record.get("pattern_group"):
+            group_text[record["pattern_group"]] = normalize(record["text"], record["marker"])[:120]
+    for group, count in pattern_rows.most_common(15):
+        lines.append(f"| {group} | {count} | {group_text.get(group, '')} |")
+    lines += [
+        "",
+        "## Vendor register",
+        "",
+        f"- Rows: {len(vendor_out)} in `docs/llama-vendor-register.jsonl` (separate population, excluded from the 992 census).",
+        f"- By marker: {dict(sorted(vendor_by_marker.items()))}",
+        "- All vendor rows are `UNTRIAGED`; vendored code is tracked for provenance, not fixed in place.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def pinned_sha_of(rows, pinned_root) -> str:
+    if pinned_root:
+        git_head = os.path.join(pinned_root, ".git")
+        if os.path.exists(git_head):
+            try:
+                with open(os.path.join(pinned_root, ".git", "HEAD"), encoding="utf-8") as handle:
+                    head = handle.read().strip()
+                if head.startswith("ref:"):
+                    with open(os.path.join(pinned_root, ".git", head.split()[1]), encoding="utf-8") as handle:
+                        return handle.read().strip()
+                return head
+            except OSError:
+                return ""
+        return ""
+    for row in rows:
+        if row.get("pinned_commit"):
+            return row["pinned_commit"]
+    return ""
+
+
+def check_ledger(rows, vendor_rows) -> list:
+    problems = []
+    seen = set()
+    for row in rows:
+        rid = row.get("id")
+        if rid in seen:
+            problems.append(f"duplicate id {rid}")
+        seen.add(rid)
+        cl = row.get("closure")
+        if cl is None:
+            continue
+        if not isinstance(cl, dict):
+            problems.append(f"{rid}: closure is not an object")
+            continue
+        status = cl.get("status")
+        if status not in CLOSURE_STATUSES:
+            problems.append(f"{rid}: closure.status {status!r} not in {CLOSURE_STATUSES}")
+            continue
+        if not cl.get("evidence") or not cl.get("reason") or not cl.get("category"):
+            problems.append(f"{rid}: closure missing evidence/reason/category (no assertion-only closures)")
+        if row.get("triage_state") != TRIAGE_FOR_STATUS[status]:
+            problems.append(f"{rid}: triage_state {row.get('triage_state')!r} != {TRIAGE_FOR_STATUS[status]!r} for status {status}")
+    _ = vendor_rows
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pinned", required=True, help="pinned upstream tree root")
+    parser.add_argument("--pinned", help="pinned upstream tree root (seed mode only)")
     parser.add_argument("--census", help="census JSON to reconcile against (total/by_marker)")
     parser.add_argument("--ledger", default="docs/llama-todo-ledger.jsonl")
     parser.add_argument("--vendor", default="docs/llama-vendor-register.jsonl")
     parser.add_argument("--summary", default="docs/llama-todo-ledger-summary.md")
+    parser.add_argument("--refresh-summary", action="store_true",
+                        help="regenerate summary from existing JSONL; do not rescan (preserves closures)")
+    parser.add_argument("--check", action="store_true",
+                        help="read-only: validate closures and diff rendered summary vs committed summary")
     args = parser.parse_args()
 
-    pinned_sha = ""
-    git_head = os.path.join(args.pinned, ".git")
-    if os.path.exists(git_head):
-        try:
-            with open(os.path.join(args.pinned, ".git", "HEAD"), encoding="utf-8") as handle:
-                head = handle.read().strip()
-            if head.startswith("ref:"):
-                with open(os.path.join(args.pinned, ".git", head.split()[1]), encoding="utf-8") as handle:
-                    pinned_sha = handle.read().strip()
+    if args.check or args.refresh_summary:
+        rows = load_jsonl(args.ledger)
+        vendor_rows = load_jsonl(args.vendor) if os.path.exists(args.vendor) else []
+        problems = check_ledger(rows, vendor_rows)
+        rendered = render_summary(rows, vendor_rows, pinned_sha_of(rows, None))
+        if args.check:
+            if os.path.exists(args.summary):
+                with open(args.summary, encoding="utf-8") as handle:
+                    committed = handle.read()
+                if committed != rendered:
+                    problems.append("summary does not reconcile with ledger JSONL (rerun --refresh-summary)")
             else:
-                pinned_sha = head
-        except OSError:
-            pinned_sha = ""
+                problems.append(f"summary file missing: {args.summary}")
+        if problems:
+            for p in problems:
+                print(f"CHECK FAIL: {p}", file=sys.stderr)
+            return 1
+        by_closure = collections.Counter(
+            (r.get("closure") or {}).get("status", "untriaged_null") for r in rows)
+        print(f"ledger rows: {len(rows)}  vendor rows: {len(vendor_rows)}  closures: {dict(sorted(by_closure.items()))}")
+        if args.check:
+            print("check OK: summary reconciles with JSONL; every closure carries evidence+reason")
+        else:
+            with open(args.summary, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(rendered)
+            print(f"summary refreshed: {args.summary}")
+        return 0
 
+    if not args.pinned:
+        parser.error("--pinned is required for seed mode (or use --refresh-summary/--check)")
+
+    pinned_sha = pinned_sha_of([], args.pinned)
     rows = scan(args.pinned, skip_vendor=False)
     vendor_rows = scan(args.pinned, skip_vendor=True)
 
@@ -182,65 +389,10 @@ def main() -> int:
             for record in records:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    by_marker = collections.Counter(r["marker"] for r in out_rows)
-    by_batch = collections.Counter(r["batch"] for r in out_rows)
-    by_topdir = collections.Counter(r["topdir"] for r in out_rows)
-    pattern_rows = collections.Counter(r["pattern_group"] for r in out_rows if r["pattern_group"])
-    vendor_by_marker = collections.Counter(r["marker"] for r in vendor_out)
-
-    lines = [
-        "# L8 TODO ledger — summary (generated)",
-        "",
-        f"- Pinned upstream commit: `{pinned_sha}`",
-        "- Generator: `scripts/llama_todo_ledger.py` (rerun to regenerate; counts below are computed, not hand-written).",
-        f"- Ledger rows: {len(out_rows)} (`docs/llama-todo-ledger.jsonl`)",
-        f"- Vendor register rows: {len(vendor_out)} (`docs/llama-vendor-register.jsonl`, separate file; vendor tree is excluded from the census scan, so 992 + 50 are disjoint populations)",
-        "",
-        "## Totals by marker",
-        "",
-    ]
-    for marker in ("TODO", "FIXME", "XXX", "HACK"):
-        lines.append(f"- {marker}: {by_marker.get(marker, 0)}")
-    lines += ["", "## Batches (W0-W6 order)", ""]
-    for name, _ in BATCHES:
-        lines.append(f"- {name}: {by_batch.get(name, 0)}")
-    lines += ["", "## Rows by top-level directory", ""]
-    for top, count in by_topdir.most_common():
-        lines.append(f"- {top}: {count}")
-    lines += [
-        "",
-        "## Triage state",
-        "",
-        "- Non-TODO rows (FIXME/XXX/HACK): `CONTEXT_READ` — the exact marker line is stored in the row `text` field as context evidence.",
-        "- TODO rows: `UNTRIAGED` — no semantic class is claimed in this slice; class totals beyond the marker counts would be fabricated.",
-        "- No row carries a closure claim (`closure: null` everywhere); closure requires evidence references added by later slices.",
-        "",
-        "## Pattern-collapse candidates (exact-text grouping)",
-        "",
-        f"- Distinct normalized texts occurring >= 2 times: {len(pattern_rows)} groups, covering {sum(pattern_rows.values())} rows.",
-        "- These are candidates for collapse only; identical wording does not prove identical work, so no group is merged or closed here.",
-        "",
-        "| pattern_group | rows | normalized text |",
-        "|---|---|---|",
-    ]
-    group_text = {}
-    for record in out_rows:
-        if record["pattern_group"]:
-            group_text[record["pattern_group"]] = normalize(record["text"], record["marker"])[:120]
-    for group, count in pattern_rows.most_common(15):
-        lines.append(f"| {group} | {count} | {group_text.get(group, '')} |")
-    lines += [
-        "",
-        "## Vendor register",
-        "",
-        f"- Rows: {len(vendor_out)} in `docs/llama-vendor-register.jsonl` (separate population, excluded from the 992 census).",
-        f"- By marker: {dict(sorted(vendor_by_marker.items()))}",
-        "- All vendor rows are `UNTRIAGED`; vendored code is tracked for provenance, not fixed in place.",
-        "",
-    ]
     with open(args.summary, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write("\n".join(lines))
+        handle.write(render_summary(out_rows, vendor_out, pinned_sha))
 
+    pattern_rows = collections.Counter(r["pattern_group"] for r in out_rows if r["pattern_group"])
     print(f"ledger rows: {len(out_rows)}  vendor rows: {len(vendor_out)}  pattern groups: {len(pattern_rows)}")
     return 0
 
