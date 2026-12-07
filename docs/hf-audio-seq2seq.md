@@ -1,0 +1,250 @@
+# FINAL WAVE hf-audio — HF audio (GAP-AUDIO 36) + seq2seq (GAP-SEQ2SEQ 18)
+
+Slice `slice/hf-audio`, base `080aa72`. Synthetic-verified additions only; no
+real checkpoint is loaded, no wire format is changed, no projector type is
+registered. The inventory rows classified `GAP-AUDIO` / `GAP-SEQ2SEQ` in
+`docs/hf-transformers-inventory.md` are reclassified per family below against
+what this tree actually contains (**live code wins over inventory**).
+
+Status values:
+- `VERIFIED_GENERIC_BUILDER` — this slice's real graph builder was executed
+  synthetically (seeded fill, tiny dims, 2 layers) with output **finite**,
+  **bitwise deterministic**, shape checks, and **perturbation** checks
+  (input sensitivity + score-bias injection); per-family HF configuration
+  mapping (norm kind / activation / relative-position source) is noted but
+  checkpoint-specific wire provisioning is not claimed.
+- `VERIFIED_EXISTING_GRAPH` — an already-landed graph builder for the family's
+  projector head + shared trunk was executed synthetically by
+  `fusion_mtmd_runtime_verify` (incl. `check_case_common`:
+  finite + bitwise-deterministic + perturbation + shape; which trunk and what
+  remains uncovered is noted in the "evidence / blocker" column).
+- `FORMULA_NAME_ONLY` — token-shape formula + HF tensor-name mapping is in
+  place and unit-tested; the graph trunk or wire provisioning named in the
+  blocker column is still missing.
+- `BLOCKED_OP` — proven blocker: the exact missing tensor op (or bounded
+  extension) named in the blocker column; implementing it would change
+  shared executor territory ("executor-gaps") or is unbounded; flagged to
+  integrator. Nothing is silently dropped.
+
+## What was implemented (this slice)
+
+New bounded module `src/fusion_mtmd/fusion_mtmd_hf_audio_seq2seq.{h,cpp}`:
+
+1. **Family registry** — every GAP-AUDIO (36) + GAP-SEQ2SEQ (18) HF dir with
+   category, covering graph path, status, exact blocker. Counts pinned in
+   tests (54 rows; per-status split printed by the test).
+2. **Token-shape formulas** (pure, unit-tested incl. invalid inputs):
+   - `fusion_mtmd_hf_conv1d_out_len(in, k, stride, pad)` = floor((in+2p-k)/s)+1;
+   - `fusion_mtmd_hf_whisper_tokens(n_mel_frames)` = `(n + 1) / 2`
+     (whisper-enc.cpp `conv_1d_ph(...,2,1)`, kernel 3, pad 1, stride 2);
+   - `fusion_mtmd_hf_wav2vec2_frames(n_samples)` — HF Wav2Vec2 7 conv layers
+     kernel [10,3,3,3,3,2,2], stride [5,2,2,2,2,2,2], pad 0 (same shape as
+     HuBERT/WavLM/SEW/UniSpeech feature extractor); 16000 samples -> 49
+     frames, 160000 -> 499 (independently checked);
+   - `fusion_mtmd_hf_conformer_tokens(n_frames)` = `n_frames / 2`
+     (conformer.cpp `n_pos`);
+   - `fusion_mtmd_hf_ast_tokens(n_mel, n_frames, patch)` — AST patch grid,
+     `(n_mel/patch)*(n_frames/patch)`, `cls`/distill token counted separately
+     by the checkpoint, not in this formula;
+   - `fusion_mtmd_hf_seq2seq_{src,tgt}_tokens` passthrough.
+3. **HF name -> role map** `fusion_mtmd_hf_tensor_role` (case-insensitive):
+   embed tokens / shared / `lm_head`, learned + absolute pos embd, T5
+   `block.*.layer.*.{SelfAttention,EncDecAttention,DenseReluDense}`,
+   BART `layers.*.{self_attn,encoder_attn,fc1,fc2}`, `q/k/v/o_proj`,
+   `out_proj`, `wi_0`/`wi_1`(gated) + `wo`, `relative_attention_bias`, norms.
+   Canonical outputs e.g. `encoder.layer.self_attn.q`,
+   `decoder.layer.cross_attn.k`, `decoder.layer.ffn.up`, `relative_bias`.
+4. **Generic seq2seq graph builder** (existing tensor ops only; no new op):
+   - `fusion_mtmd_hf_build_attention(q_in, kv_in)` — Q from `q_in`,
+     K/V from `kv_in` (`n_q != n_kv` is cross-attention); optional additive
+     `score_bias`/mask tensor passed to `quant_tensor_soft_max_ext`
+     (layout `[n_kv, n_q, n_head]`, broadcast per tensor-core rules; relative
+     position bias / causal mask / padding mask are caller-owned);
+     `mask == nullptr` = bidirectional. Scale `1/sqrt(d_head)`.
+   - `fusion_mtmd_hf_build_encoder_layer` / `..._stack` — self-attention +
+     FFN; `LN_POST` (BART/mBART/PLBart...), `LN_PRE` (Pegasus...),
+     `RMS_PRE` (T5/mT5/uMT5/ByT5...); FFN ReLU / GELU-ERF / SiLU + optional
+     gating (`gate_w`); optional `pos_embd` add; optional final norm.
+   - `fusion_mtmd_hf_build_decoder_layer` / `..._stack` — masked (causal
+     mask passed in `score_bias`) self-attention, then cross-attention to
+     encoder output, then FFN; same norm kinds; `pos_embd` add; final norm.
+   - Bias-free and bias variants both; MHA (n_head == n_head_kv; GQA is a
+     caller-side K/V repeat, no op needed) — see blocked notes per family.
+5. **Audio front-end reuse** (tests prove; no reimplementation):
+   `fusion_mtmd_audio_cache::fill_hann_window`, `fill_mel_filterbank_matrix`
+   (slaney-norm mel filterbank, `n_mel x (n_fft/2+1)`, monotonic argmax,
+   sr/fmax/fmin args), `fill_sin_cos_table`, `fusion_mtmd_audio_log_mel_frame`
+   (power-mel + `log10(max(sum,1e-10))`, correct frequency ordering,
+   deterministic; synthetic 1 kHz vs 4 kHz placement checks), and the real
+   `fusion_mtmd_audio_preprocessor_whisper::process` shape-only path
+   (1 s 16 kHz -> padded `n_mel=80 x n_frames=3000`, tokens
+   `n_output_tokens = 1500`, matching `fusion_mtmd_hf_whisper_tokens(3000)`).
+   Existing full mel variants in `fusion_mtmd_audio.{h,cpp}` (conformer,
+   granite_speech, qwen3a, parakeet, ...) are reused where a family row says
+   so; mel tokenization itself was NOT re-implemented.
+   Additional audio graph trunks already landed: `whisper-enc.cpp`
+   (encoder + projectors), `models/conformer.cpp`, `models/granite-speech.cpp`
+   (registered `FUSION_MTMD_PROJECTOR_TYPE_GRANITE_SPEECH`), `models/parakeet.cpp`,
+   `models/moshi.cpp`, `models/pockettts-seanet.cpp`, `models/mimo-audio.cpp`,
+   `models/chatterbox-spkenc.cpp`, `models/qwen3tts-spkenc.cpp`, etc.
+   **NOTE:** the inventory `GAP-AUDIO` label means "no catalog wire /
+   converter spec", not "no graph file"; live code has projector types for
+   some GAP rows (e.g. `granite_speech`, `moshi`, `parakeet`, `mimo_audio`)
+   whose name-normalization matching in the inventory missed them. See
+   "Method limits" in `docs/hf-transformers-inventory.md`.
+
+## What was NOT implemented (exact op requirements, flagged to integrator)
+
+No new tensor-core op was added. The following proven blockers need ops in
+shared executor territory ("executor-gaps"); per instructions they are named
+precisely rather than half-built:
+
+- `RVQ nearest-codebook lookup` (argmax over codebook rows per RVQ stage;
+  per-stage codebook tensors) — EnCodec, HiggsAudioV2Tokenizer, WavTokenizer,
+  MusicGen(+Melody; plus delay-pattern per-codebook embeddings + chroma
+  conditioning for Melody), Bark token conditioning. Moshi/Mimi
+  paths in landed `moshi`/`pockettts` graphs keep RVQ host-side.
+- `attention-logit softcap` (tanh clamp `cap * tanh(scores / cap)` applied
+  to kq before softmax, optionally with per-layer scale) — T5Gemma, T5Gemma2;
+  plus sliding-window (local) decoder attention masks, which are
+  caller-constructible masks IF local attention can be expressed as additive
+  masks; HF uses ring-local buffers — verify against tensor-core `fattn`
+  capabilities at integrator.
+- `sparse attention` routing: BigBirdPegasus (block/random/sliding +
+  first/last-global block index tables), LED + LongT5 (Longformer-style
+  local windows + global-token routing / transient local+global scores) —
+  NOT expressible with additive masks when windowed K/V must skip loading;
+  even a purely additive-mask approximation would be dense attention, not
+  the family. 
+- `T5 relative-position bucketing` — NOT a blocked op: pure integer
+  bucketing (`relative_position_bucket`); caller computes `rel_pos` +
+  `score_bias = emb(bucketed_rel_pos)` per layer/head and passes it in.
+  Named here because no builder in this slice computes buckets. UMT5 keeps
+  per-layer (not shared) relative embeddings.
+- `length regulator` + `variance adaptor` (duration predictor + `expand`
+  repetition + pitch/energy prediction/injection) — FastSpeech2; bounded
+  data-dependent repeat/upsample op + conv predictors.
+- `vocoder` stacks: HiFiGAN (SpeechT5, VITS, FastSpeech2 tail),
+  conv-transpose + weight-norm conv + leaky-ReLU + MRF / NSF vocoder heads;
+  `fusion_mtmd_audio_streaming_istft` + `fusion_mtmd_audio_zonos3_synth`
+  cover bounded ISTFT cases, not these; Bark spectrogram decoder + coarse/
+  fine autoregressive sampling; SpeechT5 speaker-embedding conditioning.
+- `flow / stochastic-duration` modules (VITS stochastic duration posterior +
+  normalizing-flow decoder; SpeechT5? no; FastSpeech2 variance adaptor
+  covered above); `Dia`-style? n/a.
+- `ProphetNet future-ngram` decoder prediction head + relative-position bias
+  stream; `n-gram` contiguous token rolls + shared ngram embeddings.
+- `MusicGen delay pattern` per-codebook shifted embedding + per-codebook
+  autoregressive sampling; EnCodec codes inside MusicGen.
+- `FastConformer subsampling` (Canary, AudioFlamingo3, NemotronTranscribe
+  variants): conv2d stride stack differs from `models/conformer.cpp`
+  parakeet-style provisioning; ops exist (`conv_2d`, `conv_2d_dw_direct`,
+  `conv_2d_direct`) but bounded provisioning for the family's layout + the
+  required conv-bn rewrite is integrator work.
+- `Mimi/DAC tokenizer` conv codec (SEANet + RVQ); partial SEANet exists
+  (`pockettts-seanet`, `snake-vae`, `pockettts`) but not this provisioning.
+
+## Synthetic verification evidence (this slice's test)
+
+`tests/test_fusion_mtmd_hf_audio_seq2seq.cpp`
+(`fusion_mtmd_hf_audio_seq2seq` ctest): 79 checks, 0 failures in-tree.
+
+Family registry counts; formula tables incl. invalid inputs; name-map cases;
+mel checks; **case A BART-style `LN_POST` + GELU + biases + learned pos**;
+**case B T5-style `RMS_PRE` + ReLU + score_bias relative-bias surrogate**;
+**case C uMT5-style `RMS_PRE` + gated-GELU**; per case: build+compute,
+shape `[n_embd, n_tgt]`, outputs finite, repeat **bitwise** deterministic;
+**causal** — perturbing last target token leaves earlier decoder outputs
+bitwise unchanged (max diff 0) while the perturbed position moves;
+**bidirectional** — perturbing first source token moves last encoder output;
+**cross-attention** — source-token perturbation moves decoder outputs;
+**score-bias injection** — zero vs injected additive bias in cross-attention
+and encoder (relative-position surrogate) moves outputs; separate probes for
+`score_bias`, `causal` mask presence, `score_bias == nullptr` bidirectional.
+
+Existing suites re-run in this slice (all pass, `-j1`):
+`fusion_mtmd_media_smoke`, `fusion_mtmd_runtime_verify`,
+`fusion_mtmd_text_glue`, `fusion_mtmd_cli_smoke`, plus this test
+(`ctest -R fusion_mtmd -j1`, 5/5).
+
+## Verified vs inferred
+
+- **Verified (executed here):** everything listed above; no real weights.
+- **Inferred (from live code reading, not re-run):** per-family HF config
+  claims (norm kind / activation / relative-position details) for the
+  `VERIFIED_GENERIC_BUILDER` rows are checked against installed
+  `transformers` modeling sources where available; exact checkpoint-specific
+  wire names in `fusion_mtmd_hf_tensor_role` cover T5+BART spellings tested;
+  untested HF name variants return `"unknown"` rather than a guess.
+- **Not done:** no `hf_streamer`/converter wiring, no GGUF tensor provisioning,
+  no projector type registration, no CLI exposure, no real checkpoint
+  inference; no grammar / `seams`; no pushed commits, no PR.
+
+## Per-family verdicts — GAP-AUDIO (36)
+
+Columns: family | status | covering graph / verification | evidence / blocker.
+
+| HF family | Status | Covering graph / verification | Evidence / blocker |
+|---|---|---|---|
+| `audio_spectrogram_transformer` | FORMULA_NAME_ONLY | fusion_mtmd_graph::build_vit (mel patch ViT) | AST wire provisioning: patch-embed conv tensor names + cls/distill token layout not yet mapped to a projector type |
+| `audioflamingo3` | BLOCKED_OP | generic seq2seq decoder stack (encoder side pending) | AF3 audio encoder variant: FastConformer-family subsampling + adapter synthetic provisioning absent |
+| `bark` | BLOCKED_OP | fusion_mtmd_audio_streaming_istft (vocoder primitive only) | bark coarse/fine autoregressive token conditioning graph + spectrogram decoder head; no bark wire |
+| `canary` | FORMULA_NAME_ONLY | conformer.cpp (parakeet layout) + generic decoder stack | FastConformer 8x-subsampling provisioning for the Canary wire (conformer.cpp covers the parakeet layout, not Canary) |
+| `encodec` | BLOCKED_OP | none | RVQ nearest-codebook lookup op (argmax over codebook rows) + SEANet encoder/decoder conv stack |
+| `fastspeech2_conformer` | BLOCKED_OP | generic encoder stack (frontend only) | length regulator (duration predictor + expand) and variance adaptor (pitch/energy) ops |
+| `gradium_phonon_tts` | BLOCKED_OP | none | phoneme-input TTS decoder + vocoder head graph |
+| `granite_speech` | FORMULA_NAME_ONLY | models/granite-speech.cpp (FUSION_MTMD_PROJECTOR_TYPE_GRANITE_SPEECH registered, name 'granite_speech') | synthetic provisioning case absent (Shaw-RPE Conformer + QFormer provisioning, attn_dists/attn_mask inputs, inventory name-norm miss in docs); wire pending |
+| `granite_speech5` | FORMULA_NAME_ONLY | models/granite-speech.cpp | synthetic provisioning case for granite-speech.cpp absent from fusion_mtmd_runtime_verify (graph file exists) |
+| `granite_speech_plus` | FORMULA_NAME_ONLY | models/granite-speech.cpp | synthetic provisioning case for granite-speech.cpp absent from fusion_mtmd_runtime_verify (graph file exists) |
+| `higgs_audio_v2` | VERIFIED_EXISTING_GRAPH | whisper-enc.cpp HIGGS_AUDIO projector head | audio tokenizer codec (DAC-style RVQ) not covered by the projector head verification |
+| `higgs_audio_v2_tokenizer` | BLOCKED_OP | none | RVQ nearest-codebook lookup op + DAC-style conv codec stack |
+| `hubert` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | CNN feature-extractor wire provisioning (conv1d stride stack + group norm); ops exist, wire pending |
+| `kyutai_speech_to_text` | FORMULA_NAME_ONLY | models/moshi.cpp (streaming trunk exists) | streaming Mimi-codec + Depformer synthetic provisioning absent from fusion_mtmd_runtime_verify |
+| `musicgen` | BLOCKED_OP | generic seq2seq stack (T5 encoder side only) | EnCodec RVQ codes + delay-pattern autoregressive decoder (per-codebook delay embedding) op |
+| `musicgen_melody` | BLOCKED_OP | generic seq2seq stack (T5 encoder side only) | EnCodec RVQ codes + delay-pattern decoder + chroma conditioning input |
+| `pe_audio` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack | PerceptionEncoder audio-variant wire provisioning (patch frontend + encoder names) |
+| `pe_audio_video` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack | PerceptionEncoder audio-video variant wire provisioning |
+| `pocket_tts_audio_tokenizer` | FORMULA_NAME_ONLY | models/pockettts-seanet.cpp | Mimi/SEANet synthetic provisioning absent from fusion_mtmd_runtime_verify (graph file exists); RVQ lookup stays host-side |
+| `qwen2_audio` | VERIFIED_EXISTING_GRAPH | whisper-enc.cpp QWEN2A projector head | - |
+| `sew` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | squeezed feature-extractor (reduced stride stack) wire provisioning; ops exist, wire pending |
+| `sew_d` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | SEW-D sliced-frontend wire provisioning; ops exist, wire pending |
+| `speech_encoder_decoder` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack | generic encoder/decoder pair fits the builder; concrete frontend (mel or waveform) wire provisioning pending |
+| `speech_to_text` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack | wav2vec2-style CNN frontend provisioning for the concrete checkpoint; builder side verified generically |
+| `speecht5` | BLOCKED_OP | generic seq2seq stack (encoder side only) | HiFiGAN vocoder conv-transpose decoder head + speaker-embedding conditioning graph |
+| `unispeech` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | CNN feature-extractor wire provisioning; ops exist, wire pending |
+| `unispeech_sat` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | CNN feature-extractor wire provisioning; ops exist, wire pending |
+| `vits` | BLOCKED_OP | none | flow-based decoder + stochastic duration posterior encoder + HiFiGAN vocoder ops |
+| `wav2vec2` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | CNN feature-extractor wire provisioning (group-norm conv stack); ops exist, wire pending |
+| `wav2vec2_bert` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + shared CNN frontend formula | shared CNN frontend + BERT-style encoder wire provisioning; ops exist, wire pending |
+| `wav2vec2_conformer` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack (bidirectional) + conformer.cpp layout reference | conformer-block wire provisioning (relative-position attention per conformer.cpp); generic encoder verified, wire pending |
+| `wav2vec2_phoneme` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | CNN frontend + phoneme CTC head provisioning; ops exist, wire pending |
+| `wav2vec2_with_lm` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | host-side CTC + n-gram LM beam-search decoding (not a graph op); encoder wire provisioning pending |
+| `wavlm` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | CNN feature-extractor wire provisioning; ops exist, wire pending |
+| `wavtokenizer` | BLOCKED_OP | none | RVQ nearest-codebook lookup op + ISTFT decoder conditioning graph |
+| `whisper` | VERIFIED_GENERIC_BUILDER | whisper-enc.cpp encoder trunk (VERIFIED_EXISTING_GRAPH) + fusion_mtmd_hf_build_decoder_stack | clip-whisper wire provisioning (tensor-name mapping into GGUF) pending at integrator; both graph halves synthetic-verified |
+
+## Per-family verdicts — GAP-SEQ2SEQ (18)
+
+Columns: family | status | covering graph / verification | evidence / blocker.
+
+| HF family | Status | Covering graph / verification | Evidence / blocker |
+|---|---|---|---|
+| `bart` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config) | wire provisioning pending at integrator (learned positional embeddings are caller-added inputs) |
+| `barthez` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config) | wire provisioning pending at integrator (learned positional embeddings are caller-added inputs) |
+| `bartpho` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config) | wire provisioning pending at integrator (learned positional embeddings are caller-added inputs) |
+| `bigbird_pegasus` | BLOCKED_OP | generic seq2seq stack (dense-attention approximation only) | block-sparse attention op (block/random/sliding/first-last block index routing) -- executor-gaps territory, flagged to integrator |
+| `byt5` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/ReLU config) | T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); wire provisioning pending |
+| `led` | BLOCKED_OP | generic seq2seq stack (dense-attention approximation only) | Longformer local-window sparse attention + global-token routing op -- executor-gaps territory, flagged to integrator |
+| `longt5` | BLOCKED_OP | generic seq2seq stack (dense-attention approximation only) | LongT5 transient local+global attention op (local scores + global-token broadcast) -- executor-gaps territory, flagged to integrator |
+| `mbart` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config) | wire provisioning pending at integrator (learned positional embeddings are caller-added inputs) |
+| `mbart50` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config) | wire provisioning pending at integrator (learned positional embeddings are caller-added inputs) |
+| `mt5` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/ReLU config) | T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); wire provisioning pending |
+| `myt5` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/ReLU config) | T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); wire provisioning pending |
+| `pegasus` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_PRE/GELU config) | learned-position provisioning pending at integrator; pos_embd caller-added input |
+| `pegasus_x` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_PRE/GELU config) | learned-position provisioning pending at integrator; pos_embd caller-added input; extra attention blocks per checkpoint |
+| `plbart` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config) | wire provisioning pending at integrator (learned positional embeddings are caller-added inputs) |
+| `prophetnet` | BLOCKED_OP | generic seq2seq stack (decoder core only) | relative-position bias stream + future-ngram (n-gram) decoder prediction head ops |
+| `t5gemma` | BLOCKED_OP | generic seq2seq stack (core blocks fit; softcap does not) | attention-logit softcap op (tanh(clip) on scores before softmax) + sliding-window decoder attention -- flagged to executor-gaps/integrator |
+| `t5gemma2` | BLOCKED_OP | generic seq2seq stack (core blocks fit; softcap does not) | attention-logit softcap op (tanh(clip) on scores before softmax) + sliding-window decoder attention -- flagged to executor-gaps/integrator |
+| `umt5` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU config) | T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); per-layer bias in UMT5; wire provisioning pending |
+
