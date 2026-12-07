@@ -1,8 +1,17 @@
 #pragma once
 
-// FUSION-SERVER-SHIM (L3 debt): sampling surface consumed by the model
-// server. The sampler is a stub chain (empty candidate set); the common
-// slice (L5) owns the real sampler and replaces this header.
+// FUSION-SERVER-SAMPLING: sampling surface consumed by the model server.
+//
+// Generation wiring (slice/server-generation): the stub chain is gone.
+// fusion_common_sampler now wraps the real fusion-common sampler
+// (struct fusion_sampler, src/common/fusion_sampling.cpp) built over the
+// seam ops tables (src/common/fusion_core_seam_bindings.cpp). Sampling
+// reads executor logits that the runtime pushed into the seam context
+// with fusion_context_set_logits(); this header's params type is the
+// server shim's fusion_common_params_sampling, converted field-by-field
+// to fusion_params_sampling at sampler creation. The wrapper struct
+// keeps the server-visible fields (params, prev history, last candidate
+// snapshot) that the slot machine reads through the accessors below.
 
 #include "model_shim_common.h"
 
@@ -10,12 +19,15 @@
 #include <string>
 #include <vector>
 
+struct fusion_sampler; // fusion-common sampler (fusion_sampler.h)
+
 struct fusion_common_sampler {
     fusion_common_params_sampling params;
     std::vector<fusion_model_token_data> candidates_storage;
     fusion_model_token_data_array candidates {nullptr, 0, -1, false};
     std::vector<fusion_model_token> prev;
     uint32_t seed = 0;
+    fusion_sampler * real = nullptr; // owned fusion-common sampler
 };
 
 fusion_common_sampler * fusion_common_sampler_init(const fusion_model * model, fusion_common_params_sampling & params);
