@@ -97,9 +97,16 @@ public:
     void clear();
 private:
     int64_t max_seq_, n_layers_, head_dim_;
-    int64_t seq_len_ = 0;
+    int64_t seq_len_ = 0;  // max per-layer position (kept for size())
+    // KV completion fix: positions are PER LAYER. The previous single
+    // seq_len_ counter incremented on every append regardless of layer,
+    // so lockstep multi-layer appends wrote layer 1's first token into
+    // slot 1. block_len_ records the exact element count per token so
+    // get_k/get_v return the appended length, not a padded multiple of 4.
+    std::vector<int64_t> layer_pos_;
     struct CompressedBlock { std::vector<uint8_t> k_data; std::vector<uint8_t> v_data; };
     std::vector<std::vector<CompressedBlock>> k_blocks_, v_blocks_;
+    std::vector<std::vector<int64_t>> block_len_;
 };
 
 // D5: Prefix caching — share KV cache across requests with common prefix

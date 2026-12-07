@@ -6,6 +6,7 @@
 #include <cassert>
 #include <thread>
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <filesystem>
 #include <limits>
@@ -115,7 +116,25 @@ int main() {
     }
     std::cout << "S5" << std::endl;
     j5_mem_strong(cache, "S5");
-    assert(cache.verify_retrieval(0, pos0, k0, v0));
+    // verify_retrieval compares ONE token (get_range(pos, pos+1)) against
+    // the expected tensor's leading h*d values, so the expected value must
+    // be token pos0 across heads ({1,H,1,D}), not the whole input block.
+    // (Under the pre-fix token-major flat layout the block tensor happened
+    // to compare equal; with correct head-major layout the token slice is
+    // the honest expectation.)
+    {
+        quant::Tensor k_tok({1, num_heads, 1, head_dim}, quant::DType::F32);
+        quant::Tensor v_tok({1, num_heads, 1, head_dim}, quant::DType::F32);
+        float* ktd = k_tok.data<float>();
+        float* vtd = v_tok.data<float>();
+        for (int64_t hh = 0; hh < num_heads; hh++) {
+            std::memcpy(ktd + hh * head_dim, kd + hh * block_size * head_dim,
+                        (size_t)head_dim * sizeof(float));
+            std::memcpy(vtd + hh * head_dim, vd + hh * block_size * head_dim,
+                        (size_t)head_dim * sizeof(float));
+        }
+        assert(cache.verify_retrieval(0, pos0, k_tok, v_tok));
+    }
     std::cout << "S6" << std::endl;
     j5_mem_strong(cache, "S6");
     assert(cache.num_physical_blocks() == 1);

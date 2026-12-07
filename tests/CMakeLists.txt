@@ -459,6 +459,15 @@ add_quant_test_full(test_sampler test_sampler.cpp quant_inference ${_default_tim
 set_tests_properties(test_sampler PROPERTIES LABELS "inference")
 add_quant_test_full(test_kv_cache_quant4 test_kv_cache_quant4.cpp quant_model ${_default_timeout})
 set_tests_properties(test_kv_cache_quant4 PROPERTIES LABELS "inference")
+# KV completion slice (slice/kv-cache-full): KVCache/Q4/Paged/Compressed
+# units + DenseModel stepwise==full equivalence + multi-seq + bounds.
+add_quant_test_full(test_kv_cache_full test_kv_cache_full.cpp quant_inference_opt quant_model quant_inference ${_default_timeout})
+set_tests_properties(test_kv_cache_full PROPERTIES LABELS "inference")
+# KV completion slice: server slot lifecycle over the model_shim runtime
+# (needs the shim header dir, which the shared macro does not add).
+add_quant_test_full(test_kv_server_lifecycle test_kv_server_lifecycle.cpp quant_model_server ${_default_timeout})
+target_include_directories(test_kv_server_lifecycle PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server)
+set_tests_properties(test_kv_server_lifecycle PROPERTIES LABELS "inference")
 
 # ── Phase 11 missing tests B (J7) ──
 add_quant_test_full(test_autograd test_autograd.cpp quant_model ${_long_timeout})

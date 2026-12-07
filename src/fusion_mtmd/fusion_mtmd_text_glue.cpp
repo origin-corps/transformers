@@ -1162,6 +1162,34 @@ int32_t fusion_mtmd_text_process(struct fusion_mtmd_text_context * ctx,
         if (it != ctx->memory.seqs.end()) {
             hist = it->second;
         }
+        // KV completion validation: positions must be non-negative and
+        // monotone within the batch, and the first fresh position must be
+        // strictly past the stored history tail. Re-processing an already
+        // stored position without seq_rm would silently duplicate history
+        // (and corrupt RoPE absolutes); fail cleanly instead. Equal
+        // positions INSIDE one batch stay legal (multi-row embedding
+        // entries share one pos by construction).
+        {
+            bool have_prev = !hist.empty();
+            fusion_mtmd_text_pos prev = have_prev ? hist.back().pos[0]
+                                                  : std::numeric_limits<fusion_mtmd_text_pos>::min();
+            bool first_fresh = true;
+            for (int32_t gi : by_seq[seq_id]) {
+                const fusion_mtmd_text_pos p = fresh[(size_t) gi].hist.pos[0];
+                if (p < 0) {
+                    return -1;
+                }
+                if (first_fresh && have_prev && p <= prev) {
+                    return -1;
+                }
+                if (p < prev) {
+                    return -1;
+                }
+                prev = p;
+                have_prev = true;
+                first_fresh = false;
+            }
+        }
         for (int32_t gi : by_seq[seq_id]) {
             hist.push_back(fresh[(size_t) gi].hist);
         }
@@ -1178,8 +1206,10 @@ int32_t fusion_mtmd_text_process(struct fusion_mtmd_text_context * ctx,
     for (auto seq_id : seq_order) {
         const auto & hist = new_hist[seq_id];
         const int64_t n_tokens = (int64_t) hist.size();
-        ctx->scratch_embd.assign((size_t) n_tokens * (size_t) n_embd, 0.0f);
-        ctx->scratch_pos.assign((size_t) n_tokens, 0.0f);
+        // resize (not assign+zero): every element is written by the loop
+        // below before the executor reads it.
+        ctx->scratch_embd.resize((size_t) n_tokens * (size_t) n_embd);
+        ctx->scratch_pos.resize((size_t) n_tokens);
         for (int64_t t = 0; t < n_tokens; ++t) {
             const auto & h = hist[(size_t) t];
             float * dst = ctx->scratch_embd.data() + (size_t) t * (size_t) n_embd;
@@ -1384,6 +1414,11 @@ static bool deserialize_seq(const uint8_t * src, size_t size, std::vector<hist_e
         return v;
     };
     const uint32_t count = rd_u32();
+    // Bound the reserve by the actual buffer size (each entry is >= 24
+    // bytes on the wire) so a corrupt count cannot force a huge allocation.
+    if (count > (size - off) / 24) {
+        return false;
+    }
     hist.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
         if (!need(4 + 4 + 16)) return false;
