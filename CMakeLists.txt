@@ -651,6 +651,7 @@ target_link_libraries(quant_continual PUBLIC quant_format quant_inferno)
 # Speculative decoding engine
 add_library(quant_speculative STATIC
   src/inference/speculative_decoder.cpp
+  src/inference/mtp_draft_model.cpp
 )
 target_include_directories(quant_speculative PUBLIC include)
 target_link_libraries(quant_speculative PUBLIC quant_model quant_inferno)

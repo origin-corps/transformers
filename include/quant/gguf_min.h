@@ -1,0 +1,207 @@
+#pragma once
+// ============================================================================
+// gguf_min.h — minimal self-contained GGUF v2/v3 reader (no external deps).
+//
+// Reads header, metadata KVs, tensor infos; keeps the whole file in `blob`.
+// Dequantizes GGML F32 / F16 / Q2_0(type-42) blocks to FP32 on demand.
+//
+// Q2_0 (GGML type id 42, NOT "PQ2_0"): block 64 elems / 18 bytes =
+//   fp16 scale `d` + 16 packed bytes (2 bits/elem LSB-first, codes 0..3);
+//   dequant y = (code-1)*d ; code 0=-d,1=0,2=+d,3=+2*d.
+// (Matches src/adapters gguf_bridge.cpp + src/inference/mtp_draft_model.cpp.)
+//
+// HONEST LIMITS: other GGML quant types are reported via `type` but NOT
+// decoded here (caller must check `is_q2_0_or_plain` / use gguf_bridge).
+// ============================================================================
+#include <cstdint>
+#include <cstring>
+#include <cmath>
+#include <string>
+#include <vector>
+#include <unordered_map>
+#include <fstream>
+
+namespace quant {
+namespace gguf {
+
+constexpr uint32_t kGgmlF32 = 0;
+constexpr uint32_t kGgmlF16 = 1;
+constexpr uint32_t kGgmlQ2_0 = 42;   // PrismML stock 2-bit; NOT "PQ2_0"
+
+inline float fp16_to_f32(uint16_t h) {
+    int sign = (h >> 15) & 1, exp = (h >> 10) & 0x1F, mant = h & 0x3FF;
+    float v;
+    if (exp == 0) v = (float)mant * 5.9604644775390625e-08f;
+    else if (exp == 31) v = mant ? NAN : INFINITY;
+    else { v = (float)(mant | 0x400) / 1024.0f; v = std::ldexp(v, exp - 15); }
+    return sign ? -v : v;
+}
+
+// Q2_0 block-64 dequant (one block -> 64 floats).
+inline void dequant_q2_0_block(const uint8_t* blk, float* out) {
+    uint16_t dh; std::memcpy(&dh, blk, 2);
+    float d = fp16_to_f32(dh);
+    const uint8_t* qs = blk + 2;
+    for (int j = 0; j < 64; j++) {
+        int code = (qs[j / 4] >> ((j % 4) * 2)) & 0x3;
+        out[j] = (float)(code - 1) * d;
+    }
+}
+
+// blocks per element-count for supported types; 0 if unsupported.
+inline uint32_t block_elems(uint32_t type) {
+    switch (type) {
+        case kGgmlF32: case kGgmlF16: return 1;
+        case kGgmlQ2_0: return 64;
+        default: return 0;
+    }
+}
+inline uint32_t block_bytes(uint32_t type) {
+    switch (type) {
+        case kGgmlF32: return 4; case kGgmlF16: return 2; case kGgmlQ2_0: return 18; default: return 0;
+    }
+}
+
+struct Tensor {
+    std::string name;
+    std::vector<uint64_t> dims;
+    uint32_t type = 0;
+    uint64_t offset = 0;   // relative to data_start
+    uint64_t numel = 1;
+};
+
+struct File {
+    uint32_t version = 0;
+    uint32_t alignment = 32;
+    uint64_t data_start = 0;
+    std::vector<uint8_t> blob;                         // whole file bytes
+    std::vector<Tensor> tensors;                       // order preserved
+    std::unordered_map<std::string, size_t> by_name;
+    std::unordered_map<std::string, std::string> kv_str;
+    std::unordered_map<std::string, uint64_t> kv_u64;
+    std::unordered_map<std::string, double> kv_f64;
+    std::vector<std::string> tokens;                   // tokenizer.ggml.tokens
+    std::vector<int32_t> token_type;                   // tokenizer.ggml.token_type
+    std::vector<std::string> merges;                   // tokenizer.ggml.merges
+
+    bool has(const std::string& n) const { return by_name.count(n) != 0; }
+    const Tensor* find(const std::string& n) const {
+        auto it = by_name.find(n); return it == by_name.end() ? nullptr : &tensors[it->second];
+    }
+    // pointer to first raw byte of tensor data (nullptr if out of range)
+    const uint8_t* raw(const Tensor& t) const {
+        uint64_t off = data_start + t.offset;
+        if (off >= blob.size()) return nullptr;
+        return blob.data() + off;
+    }
+    // raw byte count for tensor
+    uint64_t raw_bytes(const Tensor& t) const {
+        uint32_t be = block_bytes(t.type), bp = block_elems(t.type);
+        if (be == 0 || bp == 0) return 0;
+        if (t.numel % bp != 0) return 0;
+        return (t.numel / bp) * be;
+    }
+    uint64_t kv_u64_get(const std::string& k, uint64_t dflt) const {
+        auto it = kv_u64.find(k); return it == kv_u64.end() ? dflt : it->second;
+    }
+    double kv_f64_get(const std::string& k, double dflt) const {
+        auto it = kv_f64.find(k); return it == kv_f64.end() ? dflt : it->second;
+    }
+};
+
+namespace detail {
+struct Reader {
+    const std::vector<uint8_t>& b; size_t pos = 0; bool ok = true;
+    explicit Reader(const std::vector<uint8_t>& bb) : b(bb) {}
+    bool need(size_t n) { if (pos + n > b.size()) { ok = false; return false; } return true; }
+    uint8_t u8() { if (!need(1)) return 0; return b[pos++]; }
+    uint16_t u16() { if (!need(2)) return 0; uint16_t v; std::memcpy(&v, &b[pos], 2); pos += 2; return v; }
+    uint32_t u32() { if (!need(4)) return 0; uint32_t v; std::memcpy(&v, &b[pos], 4); pos += 4; return v; }
+    uint64_t u64() { if (!need(8)) return 0; uint64_t v; std::memcpy(&v, &b[pos], 8); pos += 8; return v; }
+    float f32() { uint32_t v = u32(); float f; std::memcpy(&f, &v, 4); return f; }
+    int32_t i32() { return (int32_t)u32(); }
+    std::string str() { uint64_t n = u64(); if (!need((size_t)n)) { ok = false; return {}; } std::string s((const char*)&b[pos], (size_t)n); pos += (size_t)n; return s; }
+};
+
+// skip / capture one metadata value of GGUF type `t`.
+inline bool read_value(Reader& r, uint32_t t, const std::string& key, File& out) {
+    switch (t) {
+        case 0: r.u8(); return r.ok;                                  // uint8
+        case 1: r.u8(); return r.ok;                                  // int8
+        case 2: r.u16(); return r.ok;                                 // uint16
+        case 3: r.u16(); return r.ok;                                 // int16
+        case 4: { uint32_t v = r.u32(); if (t==4) out.kv_u64[key]=v; return r.ok; } // uint32
+        case 5: { int32_t v = r.i32(); out.kv_u64[key]=(uint64_t)(int64_t)v; return r.ok; } // int32
+        case 6: { float v = r.f32(); out.kv_f64[key]=v; return r.ok; } // float32
+        case 7: r.u8(); return r.ok;                                  // bool
+        case 8: { std::string s = r.str(); out.kv_str[key]=s; return r.ok; } // string
+        case 10: { uint64_t v = r.u64(); out.kv_u64[key]=v; return r.ok; }   // uint64
+        case 11: { int64_t v = (int64_t)r.u64(); out.kv_u64[key]=(uint64_t)v; return r.ok; } // int64
+        case 12: { uint64_t bits = r.u64(); double d; std::memcpy(&d,&bits,8); out.kv_f64[key]=d; return r.ok; } // float64
+        case 9: { // array
+            uint32_t et = r.u32(); uint64_t n = r.u64();
+            if (!r.ok) return false;
+            // capture known tokenizer arrays
+            bool cap_str = (key == "tokenizer.ggml.tokens" || key == "tokenizer.ggml.merges");
+            bool cap_i32 = (key == "tokenizer.ggml.token_type");
+            for (uint64_t i = 0; i < n; i++) {
+                if (et == 8) { std::string s = r.str(); if (!r.ok) return false;
+                    if (cap_str) { if (key=="tokenizer.ggml.tokens") out.tokens.push_back(s); else out.merges.push_back(s); } }
+                else {
+                    // recurse skipping scalar; capture int32 for token_type
+                    if (cap_i32 && et == 5) { int32_t v = r.i32(); out.token_type.push_back(v); }
+                    else {
+                        // skip one scalar of type et
+                        File dummy;
+                        if (!read_value(r, et, std::string(), dummy)) return false;
+                    }
+                }
+            }
+            return r.ok;
+        }
+        default: return false;
+    }
+}
+} // namespace detail
+
+inline bool load_file(const std::string& path, File& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.seekg(0, std::ios::end); std::streamoff sz = f.tellg(); if (sz < 24) return false; f.seekg(0, std::ios::beg);
+    out.blob.assign((size_t)sz, 0);
+    f.read((char*)out.blob.data(), sz); if (!f) return false;
+
+    detail::Reader r(out.blob);
+    char magic[4]; magic[0]=r.u8(); magic[1]=r.u8(); magic[2]=r.u8(); magic[3]=r.u8();
+    if (std::memcmp(magic, "GGUF", 4) != 0) return false;
+    out.version = r.u32(); if (out.version < 2 || out.version > 3) return false;
+    uint64_t n_tensors = r.u64(); uint64_t n_kv = r.u64(); if (!r.ok) return false;
+
+    out.alignment = 32;
+    for (uint64_t i = 0; i < n_kv; i++) {
+        std::string key = r.str(); uint32_t vt = r.u32(); if (!r.ok) return false;
+        // general.alignment is uint32 key 4
+        if (key == "general.alignment" && vt == 4) { uint32_t a = r.u32(); out.alignment = a ? a : 32; continue; }
+        if (!detail::read_value(r, vt, key, out)) return false;
+    }
+    // re-read alignment if it was captured into kv_u64 (it isn't, handled above)
+
+    out.tensors.reserve((size_t)n_tensors);
+    for (uint64_t i = 0; i < n_tensors; i++) {
+        Tensor t; t.name = r.str(); uint32_t nd = r.u32(); if (!r.ok) return false;
+        if (nd > 8) return false;
+        t.dims.resize(nd); t.numel = 1;
+        for (uint32_t d = 0; d < nd; d++) { uint64_t v = r.u64(); t.dims[d]=v; t.numel *= v; }
+        t.type = r.u32(); t.offset = r.u64(); if (!r.ok) return false;
+        out.by_name[t.name] = out.tensors.size();
+        out.tensors.push_back(std::move(t));
+    }
+    uint64_t after = (uint64_t)r.pos;
+    uint64_t al = out.alignment ? out.alignment : 32;
+    out.data_start = (after + al - 1) / al * al;
+    if (out.data_start > out.blob.size()) return false;
+    return r.ok;
+}
+
+} // namespace gguf
+} // namespace quant
