@@ -12,7 +12,8 @@ loader (slice/server-loader):
   GET  /                                   -> UI-severed 404 (unchanged)
 
 A second model with the same weights Q8_0-encoded (block-exact for
-these integer weights) proves the loader's dequantize path.
+these integer weights) proves the loader's dequantize path, and a
+third Q4_K-encoded model proves the shared K-super-block path.
 
 Weights are chosen so the executed single-position graph is exact:
 attention output and FFN down projections are zero, so each layer is
@@ -139,6 +140,28 @@ def encode_payload(data: list, tensor_wire_type: int) -> bytes:
             out += struct.pack("<H", 0x3C00)  # f16 1.0
             out += struct.pack("<32b", *[round(v) for v in block])
         return bytes(out)
+    if tensor_wire_type == 12:  # Q4_K: exact for integer weights 0..15
+        # Super-block scale d=1.0, dmin=0.0, every 32-element sub-block
+        # scale code 1 / min code 0, so dequantized value == code.
+        # Scales packing (12 bytes): sub 0..3 in bytes 0..3, mins 0..3
+        # in bytes 4..7, subs 4..7 packed in bytes 8..11 (low nibble =
+        # scale low 4 bits, high bits of bytes 0..3 hold scale bits 4-5).
+        assert len(data) % 256 == 0, "Q4_K needs element count divisible by 256"
+        out = bytearray()
+        scales = bytes([1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1])
+        for base in range(0, len(data), 256):
+            block = data[base:base + 256]
+            for v in block:
+                assert v == round(v) and 0 <= v <= 15, f"Q4_K exactness: {v}"
+            out += struct.pack("<H", 0x3C00)  # f16 d = 1.0
+            out += struct.pack("<H", 0x0000)  # f16 dmin = 0.0
+            out += scales
+            for g in range(4):
+                for l in range(32):
+                    lo = round(block[g * 64 + l])
+                    hi = round(block[g * 64 + l + 32])
+                    out.append(lo | (hi << 4))
+        return bytes(out)
     raise ValueError(f"unsupported tensor wire type {tensor_wire_type}")
 
 
@@ -188,7 +211,8 @@ def write_gguf_model(path: Path, arch_wire: str = "llama",
 
     tok_embd = zeros(N_VOCAB * n_embd)
     for t in range(N_VOCAB):
-        tok_embd[t * n_embd + t] = 1.0  # identity embeddings (padded width)
+        if t < n_embd:
+            tok_embd[t * n_embd + t] = 1.0  # identity embeddings (padded width)
 
     out_w = zeros(N_VOCAB * n_embd)
     for t in range(N_VOCAB):
@@ -452,6 +476,14 @@ def main() -> int:
         write_gguf_model(q8_model_path, n_embd=288, n_head=6, n_ff=96,
                          tensor_wire_type=8)
         check_greedy_completion(exe, q8_model_path, args.timeout, "Q8_0 GGUF")
+
+        # Q4_K variant: same exact integer weights K-encoded (dims are
+        # multiples of 256 here), proving the shared dequantizer's
+        # Q4_K path end-to-end through the executor.
+        q4k_model_path = td_path / "tiny_q4_k.gguf"
+        write_gguf_model(q4k_model_path, n_embd=256, n_head=4, n_ff=256,
+                         tensor_wire_type=12)
+        check_greedy_completion(exe, q4k_model_path, args.timeout, "Q4_K GGUF")
 
         # Negative paths: unsupported tokenizer model / arch / container
         # must fail loudly by name at startup, never fake generation.

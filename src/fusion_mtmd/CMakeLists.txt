@@ -90,7 +90,8 @@ target_link_libraries(fusion_mtmd PRIVATE
     # this directory is added, so no cycle arises.
     quant_arch_models
     quant_tokenizer
-    quant_inference)
+    quant_inference
+    quant_wire_dequant)
 set_target_properties(fusion_mtmd PROPERTIES CXX_STANDARD 20)
 
 # OPTIMIZATION PASS 1 (build time): unity-batch the 73 projector graph
