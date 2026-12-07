@@ -39,7 +39,7 @@ extern "C" {
 // user-code should use only these functions
 //
 
-// TODO: remove in the future
+// QT-TRACKED-REFACTOR: remove in the future
 QUANT_TENSOR_BACKEND_API quant_tensor_backend_t quant_tensor_backend_metal_init(void);
 
 QUANT_TENSOR_BACKEND_API bool quant_tensor_backend_is_metal(quant_tensor_backend_t backend);

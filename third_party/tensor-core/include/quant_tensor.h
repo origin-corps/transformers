@@ -14,7 +14,7 @@
 #    define QUANT_TENSOR_API extern
 #endif
 
-// TODO: support for clang
+// QT-UNSUPPORTED-VARIANT: support for clang
 #ifdef __GNUC__
 #    define QUANT_TENSOR_DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
 #elif defined(_MSC_VER)
@@ -73,7 +73,7 @@
 #define QUANT_TENSOR_EXIT_SUCCESS 0
 #define QUANT_TENSOR_EXIT_ABORTED 1
 
-// TODO: convert to enum https://github.com/quant-tensor-org/llama.cpp/pull/16187#discussion_r2388538726
+// QT-TRACKED: convert to enum https://github.com/quant-tensor-org/llama.cpp/pull/16187#discussion_r2388538726
 #define QUANT_TENSOR_ROPE_TYPE_NORMAL 0
 #define QUANT_TENSOR_ROPE_TYPE_NEOX   2
 #define QUANT_TENSOR_ROPE_TYPE_MROPE  8
@@ -609,7 +609,7 @@ extern "C" {
     QUANT_TENSOR_API bool    quant_tensor_is_quantized(enum quant_tensor_type type);
     QUANT_TENSOR_API bool    quant_tensor_needs_scale(enum quant_tensor_type type);
 
-    // TODO: temporary until model loading of quant_tensor examples is refactored
+    // QT-TRACKED-REFACTOR: temporary until model loading of quant_tensor examples is refactored
     QUANT_TENSOR_API enum quant_tensor_type quant_tensor_ftype_to_quant_tensor_type(enum quant_tensor_ftype ftype);
 
     QUANT_TENSOR_API bool quant_tensor_is_transposed(const struct quant_tensor_tensor * tensor);
@@ -1487,14 +1487,14 @@ extern "C" {
             int64_t               ne3);
 
     // return view(a), b specifies the new shape
-    // TODO: when we start computing gradient, make a copy instead of view
+    // QT-TRACKED: when we start computing gradient, make a copy instead of view
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_reshape(
             struct quant_tensor_context * ctx,
             struct quant_tensor_tensor  * a,
             struct quant_tensor_tensor  * b);
 
     // return view(a)
-    // TODO: when we start computing gradient, make a copy instead of view
+    // QT-TRACKED: when we start computing gradient, make a copy instead of view
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_reshape_1d(
             struct quant_tensor_context * ctx,
             struct quant_tensor_tensor  * a,
@@ -1507,7 +1507,7 @@ extern "C" {
             int64_t               ne1);
 
     // return view(a)
-    // TODO: when we start computing gradient, make a copy instead of view
+    // QT-TRACKED: when we start computing gradient, make a copy instead of view
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_reshape_3d(
             struct quant_tensor_context * ctx,
             struct quant_tensor_tensor  * a,
@@ -1916,7 +1916,7 @@ extern "C" {
             int                   d); // dilation
 
     // depthwise
-    // TODO: this is very likely wrong for some cases! - needs more testing
+    // QT-TRACKED: this is very likely wrong for some cases! - needs more testing
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_conv_1d_dw(
             struct quant_tensor_context * ctx,
             struct quant_tensor_tensor  * a,   // convolution kernel
@@ -2338,7 +2338,7 @@ extern "C" {
             struct quant_tensor_tensor * bias_idxs),
             "use quant_tensor_flash_attn_ext_set_bias instead");
 
-    // TODO: needs to be adapted to quant_tensor_flash_attn_ext
+    // QT-TRACKED: needs to be adapted to quant_tensor_flash_attn_ext
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_flash_attn_back(
             struct quant_tensor_context * ctx,
             struct quant_tensor_tensor  * q,
@@ -2452,7 +2452,7 @@ extern "C" {
     *  If lower = false, assumes upper triangular instead
     *  If uni = true, assumes diagonal of A to be all ones (will override actual values)
     *
-    *  TODO: currently only lower, right, non-unitriangular variant is implemented
+    *  QT-UNSUPPORTED-VARIANT: currently only lower, right, non-unitriangular variant is implemented
     */
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_solve_tri(
             struct quant_tensor_context * ctx,
@@ -2462,7 +2462,7 @@ extern "C" {
             bool                  lower,
             bool                  uni);
 
-    // TODO: add quant_tensor_gated_delta_net_set_bcast() to be able to configure Q, K broadcast type: tiled vs interleaved [TAG_QUANT_TENSOR_GDN_BCAST]
+    // QT-TRACKED: add quant_tensor_gated_delta_net_set_bcast() to be able to configure Q, K broadcast type: tiled vs interleaved [TAG_QUANT_TENSOR_GDN_BCAST]
     // ref: https://github.com/quant-tensor-org/llama.cpp/pull/19468#discussion_r2786394306
     //
     // tensor shapes (S_k == S_v, H_v % H_k == 0):
@@ -2801,7 +2801,7 @@ extern "C" {
     // dump the graph into a file using the dot format
     QUANT_TENSOR_API void quant_tensor_graph_dump_dot(const struct quant_tensor_cgraph * gb, const struct quant_tensor_cgraph * cgraph, const char * filename);
 
-    // TODO these functions were sandwiched in the old optimization interface, is there a better place for them?
+    // QT-PERF-UNVERIFIED these functions were sandwiched in the old optimization interface, is there a better place for them?
     typedef void (*quant_tensor_log_callback)(enum quant_tensor_log_level level, const char * text, void * user_data);
 
     // Set callback for all future logging events.
@@ -2861,7 +2861,7 @@ extern "C" {
     typedef void (*quant_tensor_to_float_t)  (const void  * QUANT_TENSOR_RESTRICT x, float * QUANT_TENSOR_RESTRICT y, int64_t k);
     typedef void (*quant_tensor_from_float_t)(const float * QUANT_TENSOR_RESTRICT x, void  * QUANT_TENSOR_RESTRICT y, int64_t k);
 
-    // TODO: deprecate struct definition from the public API, replace with functions [TAG_QUANT_TENSOR_AVOID_PUBLIC_STRUCTS]
+    // QT-TRACKED-REFACTOR: deprecate struct definition from the public API, replace with functions [TAG_QUANT_TENSOR_AVOID_PUBLIC_STRUCTS]
     struct quant_tensor_type_traits {
         const char             * type_name;
         int64_t                  blck_size;
@@ -2876,7 +2876,7 @@ extern "C" {
     QUANT_TENSOR_API const struct quant_tensor_type_traits * quant_tensor_get_type_traits(enum quant_tensor_type type);
 
     // quant_tensor threadpool
-    // TODO: currently, only a few functions are in the base quant_tensor API, while the rest are in the CPU backend
+    // QT-TRACKED: currently, only a few functions are in the base quant_tensor API, while the rest are in the CPU backend
     // the goal should be to create an API that other backends can use move everything to the quant_tensor base
 
     // scheduling priorities
@@ -2890,7 +2890,7 @@ extern "C" {
 
     // threadpool params
     // Use quant_tensor_threadpool_params_default() or quant_tensor_threadpool_params_init() to populate the defaults
-    // TODO: deprecate struct definition from the public API, replace with functions [TAG_QUANT_TENSOR_AVOID_PUBLIC_STRUCTS]
+    // QT-TRACKED-REFACTOR: deprecate struct definition from the public API, replace with functions [TAG_QUANT_TENSOR_AVOID_PUBLIC_STRUCTS]
     struct quant_tensor_threadpool_params {
         bool                cpumask[QUANT_TENSOR_MAX_N_THREADS]; // mask of cpu cores (all-zeros means use default affinity settings)
         int                 n_threads;                   // number of threads

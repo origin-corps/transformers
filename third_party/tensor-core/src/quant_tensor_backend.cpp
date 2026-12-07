@@ -277,7 +277,7 @@ void * quant_tensor_backend_buffer_get_base(quant_tensor_backend_buffer_t buffer
         return NULL;
     }
 
-    // FIXME JG: a multi_buffer has a non-zero size, according to the above comment get_base is not optional,
+    // QT-TRACKED JG: a multi_buffer has a non-zero size, according to the above comment get_base is not optional,
     //     I don't know whether the above comment is correct
     if (!buffer->iface.get_base) {
         return NULL;
@@ -329,7 +329,7 @@ void quant_tensor_backend_buffer_set_usage(quant_tensor_backend_buffer_t buffer,
     QUANT_TENSOR_ASSERT(buffer);
     buffer->usage = usage;
 
-    // FIXME: add a generic callback to the buffer interface
+    // QT-TRACKED: add a generic callback to the buffer interface
     if (quant_tensor_backend_buffer_is_multi_buffer(buffer)) {
         quant_tensor_backend_multi_buffer_set_usage(buffer, usage);
     } else if (quant_tensor_backend_buffer_is_meta(buffer)) {
@@ -1380,7 +1380,7 @@ static int quant_tensor_backend_sched_backend_id_from_cur(quant_tensor_backend_s
     }
 
     // operations with weights are preferably run on the same backend as the weights
-    // TODO: there are exceptions (see below) - not an ideal solution
+    // QT-TRACKED: there are exceptions (see below) - not an ideal solution
     bool allow = true;
 
     // skip ROPE since the rope freqs tensor is too small to choose a backend based on it
@@ -1896,7 +1896,7 @@ void quant_tensor_backend_sched_split_graph(quant_tensor_backend_sched_t sched, 
 
     // optimize the split graphs and collect the allocation dependencies and scratch tensors added by the backends
     // this needs to happen before we make graph_copy, so they are in sync
-    // TODO: this may create many small allocations in the scheduler, restructure to use a flat array
+    // QT-TRACKED: this may create many small allocations in the scheduler, restructure to use a flat array
     struct optimize_state {
         quant_tensor_context * ctx;
         // node -> tensors kept allocated until the node has been computed
@@ -2206,7 +2206,7 @@ static bool quant_tensor_backend_sched_copy_input(quant_tensor_backend_sched_t s
     }
 
     // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
-    // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
+    // QT-TRACKED: add public function to facilitate this, since applications do not have direct access to the backend interface
     if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
         quant_tensor_backend_synchronize(input_backend);
         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -2352,7 +2352,7 @@ static enum quant_tensor_status quant_tensor_backend_sched_compute_splits(quant_
                     return ec;
                 }
 
-                // TODO: pass backend to the callback, then the user can decide if they want to synchronize
+                // QT-TRACKED: pass backend to the callback, then the user can decide if they want to synchronize
                 quant_tensor_backend_synchronize(split_backend);
 
                 if (need && !sched->callback_eval(t, false, sched->callback_eval_user_data)) {
@@ -2401,7 +2401,7 @@ quant_tensor_backend_sched_t quant_tensor_backend_sched_new(
     sched->n_copies = parallel ? QUANT_TENSOR_SCHED_MAX_COPIES : 1;
 
     // initialize hash table
-    // FIXME: needs to be size*2 to account for leafs (do it in graph_split instead)
+    // QT-TRACKED: needs to be size*2 to account for leafs (do it in graph_split instead)
     sched->hash_set    = quant_tensor_hash_set_new(graph_size);
     sched->hv_tensor_backend_ids   = (int *) malloc(sched->hash_set.size * sizeof(sched->hv_tensor_backend_ids[0]));
     sched->hv_tensor_copies        = (quant_tensor_tensor **) malloc(sched->hash_set.size * sched->n_backends * sched->n_copies * sizeof(struct quant_tensor_tensor *));
@@ -3036,7 +3036,7 @@ quant_tensor_backend_buffer_type_t quant_tensor_backend_cpu_buffer_type(void) {
             /* .get_alloc_size_n    = */ NULL,
             /* .is_host             = */ quant_tensor_backend_cpu_buffer_type_is_host,
         },
-        /* .device  = */ NULL, // FIXME quant_tensor_backend_reg_dev_get(quant_tensor_backend_cpu_reg(), 0),
+        /* .device  = */ NULL, // QT-TRACKED quant_tensor_backend_reg_dev_get(quant_tensor_backend_cpu_reg(), 0),
         /* .context = */ NULL,
     };
 
@@ -3061,7 +3061,7 @@ static quant_tensor_backend_buffer_type_t quant_tensor_backend_cpu_buffer_from_p
             /* .get_alloc_size_n    = */ NULL,
             /* .is_host             = */ quant_tensor_backend_cpu_buffer_type_is_host,
         },
-        /* .device  = */ NULL, // FIXME quant_tensor_backend_reg_dev_get(quant_tensor_backend_cpu_reg(), 0),
+        /* .device  = */ NULL, // QT-TRACKED quant_tensor_backend_reg_dev_get(quant_tensor_backend_cpu_reg(), 0),
         /* .context = */ NULL,
     };
 

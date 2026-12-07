@@ -629,7 +629,7 @@ inline static void quant_tensor_vec_mad_f32_unroll(const int n, const int xs, co
 
 #if defined(QUANT_TENSOR_SIMD)
     #if defined(__ARM_FEATURE_SVE)
-        // scalar Route to scalar implementation       //TODO: Write SVE code
+        // scalar Route to scalar implementation       //QT-HW-GATED: Write SVE code
         for (int k = 0; k < QUANT_TENSOR_VEC_MAD_UNROLL; ++k) {
             for (int i = 0; i < n; ++i) {
                 y[i] += x[k][i]*v[k][0];
@@ -692,7 +692,7 @@ inline static void quant_tensor_vec_mad1_f32(const int n, float * y, const float
     vDSP_vsmsa(x, 1, &s, &b, y, 1, n);
 #elif defined(QUANT_TENSOR_SIMD)
     #if defined(__ARM_FEATURE_SVE)
-        // scalar ; TODO: Write SVE code
+        // scalar ; QT-HW-GATED: Write SVE code
         for (int i = 0; i < n; ++i) {
             y[i] = x[i]*s + b;
         }
@@ -968,7 +968,7 @@ inline static void quant_tensor_vec_sigmoid_f16 (const int n, quant_tensor_fp16_
         y[i] = QUANT_TENSOR_CPU_FP32_TO_FP16(1.f / (1.f + expf(-QUANT_TENSOR_CPU_FP16_TO_FP32(x[i]))));
     }
 }
-// TODO: optimize performance
+// QT-PERF-UNVERIFIED: optimize performance
 inline static void quant_tensor_vec_hardswish_f32 (const int n, float * y, const float * x) { for (int i = 0; i < n; ++i) y[i] = x[i] * fminf(1.0f, fmaxf(0.0f, (x[i] + 3.0f) / 6.0f)); }
 inline static void quant_tensor_vec_hardswish_f16 (const int n, quant_tensor_fp16_t * y, const quant_tensor_fp16_t * x) {
     for (int i = 0; i < n; ++i) {

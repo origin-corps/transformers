@@ -136,7 +136,7 @@ static constexpr __host__ __device__ fattn_mma_config quant_tensor_cuda_fattn_mm
     QUANT_TENSOR_CUDA_FATTN_MMA_CONFIG_CASE(256, 256, 32, 128, 2, 32, 128, 128, 64, 1, false);
     QUANT_TENSOR_CUDA_FATTN_MMA_CONFIG_CASE(256, 256, 64, 128, 2, 32, 128, 64, 128, 2, false);
 
-    // TODO tune specifically for Volta
+    // QT-UNVERIFIED-GPU tune specifically for Volta
     return quant_tensor_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols);
 }
 
@@ -544,7 +544,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
     constexpr bool Q_in_reg        = quant_tensor_cuda_fattn_mma_get_Q_in_reg (DKQ, DV, ncols);
     constexpr int  nstages         = quant_tensor_cuda_fattn_mma_get_nstages  (DKQ, DV, ncols1, ncols2, use_sparse);
 
-    // FIXME this is causing performance regressions on AMD/V100.
+    // QT-UNVERIFIED-GPU this is causing performance regressions on AMD/V100.
 #ifdef TURING_MMA_AVAILABLE
     constexpr bool KV_indirection = true;
 #else
@@ -1208,7 +1208,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
     constexpr bool Q_in_reg        = quant_tensor_cuda_fattn_mma_get_Q_in_reg      (DKQ, DV, ncols);
     constexpr int  nstages         = quant_tensor_cuda_fattn_mma_get_nstages       (DKQ, DV, ncols1, ncols2, use_sparse);
 
-    // FIXME this is causing performance regressions on AMD/V100.
+    // QT-UNVERIFIED-GPU this is causing performance regressions on AMD/V100.
 #ifdef TURING_MMA_AVAILABLE
     constexpr bool KV_indirection = true;
 #else
@@ -1868,7 +1868,7 @@ static __global__ void flash_attn_ext_f16(
                             const int32_t s31,  const int64_t s32,  const int64_t s33,
         const fattn_bias_indexed bias) {
     QUANT_TENSOR_UNUSED(bias); // biased ops are never dispatched to the mma kernel
-    quant_tensor_cuda_pdl_sync(); // TODO optimize placement
+    quant_tensor_cuda_pdl_sync(); // QT-UNVERIFIED-GPU optimize placement
 #if defined(FLASH_ATTN_AVAILABLE) && (defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE))
     using T_K = decltype(quant_tensor_cuda_fattn_kv_dtype<type_K>());
     using T_V = decltype(quant_tensor_cuda_fattn_kv_dtype<type_V>());

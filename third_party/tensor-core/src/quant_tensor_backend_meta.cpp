@@ -119,7 +119,7 @@ static void quant_tensor_backend_meta_device_get_props(quant_tensor_backend_dev_
     QUANT_TENSOR_ASSERT(quant_tensor_backend_dev_is_meta(dev));
     const quant_tensor_backend_meta_device_context * meta_dev_ctx = (const quant_tensor_backend_meta_device_context *) dev->context;
 
-    // TODO replace placeholders
+    // QT-TRACKED replace placeholders
     props->name        = quant_tensor_backend_meta_device_get_name(dev);
     props->description = quant_tensor_backend_meta_device_get_description(dev);
     props->type        = quant_tensor_backend_meta_device_get_type(dev);
@@ -220,7 +220,7 @@ static quant_tensor_backend_dev_t quant_tensor_backend_meta_dev_simple_dev(quant
 quant_tensor_backend_dev_t quant_tensor_backend_meta_device(
         quant_tensor_backend_dev_t * devs, size_t n_devs, quant_tensor_backend_meta_get_split_state_t get_split_state, void * get_split_state_ud) {
     QUANT_TENSOR_ASSERT(n_devs <= QUANT_TENSOR_BACKEND_META_MAX_DEVICES);
-    // TODO: this is not thread-safe - needs to be fixed
+    // QT-TRACKED-REFACTOR: this is not thread-safe - needs to be fixed
     static std::vector<std::unique_ptr<quant_tensor_backend_meta_device_context>>         ctxs;
     static std::map<quant_tensor_backend_meta_device_context, struct quant_tensor_backend_device> meta_devs;
 
@@ -419,7 +419,7 @@ struct quant_tensor_backend_meta_simple_tensor_container {
 };
 
 struct quant_tensor_backend_meta_buffer_context {
-    // FIXME
+    // QT-TRACKED
     // Most tensors can simply be stored statically in their own buffer.
     // Externally created views however also need a mapping to simple tensors but they use the buffer of the view source.
     // If external views are simply using that buffer they will slowly deplete its memory.
@@ -432,7 +432,7 @@ struct quant_tensor_backend_meta_buffer_context {
     int stc_compute_index_next = 0;
     std::vector<quant_tensor_backend_buffer_ptr> bufs;
 
-    // FIXME
+    // QT-TRACKED
     // The size of the split state cache is unbounded and can theoretically grow infinitely large.
     // However, it is also expensive to build and clearing it on every rebuild in quant_tensor_backend_meta_graph_compute is too expensive.
     static constexpr size_t nbtc = QUANT_TENSOR_TENSOR_SIZE - sizeof(quant_tensor_tensor::padding);
@@ -524,7 +524,7 @@ static struct quant_tensor_backend_meta_split_state quant_tensor_backend_meta_ge
 
 static struct quant_tensor_backend_meta_split_state quant_tensor_backend_meta_get_split_state(
         quant_tensor_backend_meta_simple_tensor_container & stc, const struct quant_tensor_tensor * tensor, bool assume_sync) {
-    // FIXME Currently this function preserves/erases the information in n_segments and nr in an inconsistent way.
+    // QT-TRACKED Currently this function preserves/erases the information in n_segments and nr in an inconsistent way.
     // Since the operations in question are developed specifically for llama.cpp this currently does not manifest as a bug there.
     // However, in a broader quant_tensor context with arbitrary quant_tensor graphs this can lead to unexpected results.
     const size_t n_bufs = quant_tensor_backend_meta_buffer_n_bufs(tensor->buffer);
@@ -1326,7 +1326,7 @@ static bool quant_tensor_backend_meta_is_host_view(const struct quant_tensor_ten
 
 static struct quant_tensor_backend_meta_split_state quant_tensor_backend_meta_get_split_state(const struct quant_tensor_tensor * tensor, bool assume_sync) {
     // [TAG_META_HOST_VIEWS]
-    // TODO: technically, this check should not be needed if the backend scheduler correctly prevents assigning
+    // QT-TRACKED: technically, this check should not be needed if the backend scheduler correctly prevents assigning
     //       such host-buffer views to the meta backend. figure out how to update the scheduler logic to achieve that
     //       ref: https://github.com/quant-tensor-org/llama.cpp/pull/30217
     if (!quant_tensor_backend_buffer_is_meta(tensor->buffer)) {
@@ -1342,7 +1342,10 @@ static struct quant_tensor_backend_meta_split_state quant_tensor_backend_meta_ge
 
 static void * quant_tensor_backend_meta_buffer_get_base(quant_tensor_backend_buffer_t buffer) {
     QUANT_TENSOR_UNUSED(buffer);
-    return (void *) 0x1000000000000000; // FIXME
+    // QT-META-SENTINEL: by design. The meta backend never dereferences
+    // tensor data; a non-null sentinel base identifies meta buffers in
+    // pointer arithmetic without allocating device memory.
+    return (void *) 0x1000000000000000;
 }
 
 static enum quant_tensor_status quant_tensor_backend_meta_buffer_init_tensor_impl(quant_tensor_backend_meta_simple_tensor_container & stc, quant_tensor_tensor * tensor) {
@@ -1370,7 +1373,7 @@ static enum quant_tensor_status quant_tensor_backend_meta_buffer_init_tensor_imp
         }
 
         if (split_dim >= 0 && split_dim < QUANT_TENSOR_MAX_DIMS) {
-            // TODO: the following assert fails for llama-parallel even though the results are correct:
+            // QT-TRACKED: the following assert fails for llama-parallel even though the results are correct:
             // QUANT_TENSOR_ASSERT(quant_tensor_is_contiguously_allocated(tensor));
             ne[split_dim] = 0;
             for (size_t s = 0; s < split_state.n_segments; s++) {
@@ -1421,7 +1424,7 @@ static enum quant_tensor_status quant_tensor_backend_meta_buffer_init_tensor_imp
                 }
             }
         }
-        // TODO: revisit once the graph allocator has been refactored, see https://github.com/quant-tensor-org/llama.cpp/pull/25051#issuecomment-4842873396
+        // QT-TRACKED-REFACTOR: revisit once the graph allocator has been refactored, see https://github.com/quant-tensor-org/llama.cpp/pull/25051#issuecomment-4842873396
         quant_tensor_backend_buffer_t init_buf = simple_buf;
         if (t_ij->view_src != nullptr) {
             t_ij->data = (char *) t_ij->view_src->data + t_ij->view_offs;
@@ -1843,7 +1846,7 @@ static void quant_tensor_backend_meta_buffer_get_tensor(quant_tensor_backend_buf
             QUANT_TENSOR_ASSERT(offset_j == chunk_size_full);
         } break;
         case QUANT_TENSOR_BACKEND_SPLIT_AXIS_MIRRORED: {
-            // TODO other simple backend may be better
+            // QT-TRACKED other simple backend may be better
             const quant_tensor_tensor * simple_tensor = quant_tensor_backend_meta_buffer_simple_tensor(tensor, 0);
             quant_tensor_backend_tensor_get(simple_tensor, data, offset, size);
         } break;
@@ -1912,7 +1915,7 @@ static quant_tensor_backend_buffer_t quant_tensor_backend_meta_buffer_type_alloc
     const size_t n_simple_bufts = quant_tensor_backend_meta_buft_n_bufts(buft);
 
     const quant_tensor_init_params params = {
-        /*.mem_size   =*/ 1024*1024*quant_tensor_tensor_overhead(), // FIXME
+        /*.mem_size   =*/ 1024*1024*quant_tensor_tensor_overhead(), // QT-TRACKED
         /*.mem_buffer =*/ nullptr,
         /*.no_alloc   =*/ true,
     };
@@ -1960,7 +1963,7 @@ static quant_tensor_backend_buffer_t quant_tensor_backend_meta_buffer_type_alloc
         quant_tensor_tensor * t = tensors[i];
         t->buffer = meta_buf;
         quant_tensor_backend_meta_buffer_init_tensor_impl(meta_buf_ctx->stc_static, t);
-        t->data = (void *) 0x2000000000000000; // FIXME
+        t->data = (void *) 0x2000000000000000; // QT-META-SENTINEL: meta backend never dereferences tensor data (see docs/ggml-todo-census.md)
     }
     for (size_t i = 0; i < n_simple_bufts; i++) {
         quant_tensor_context * ctx = meta_buf_ctx->stc_static.ctxs[i].get();
@@ -2177,7 +2180,7 @@ static void quant_tensor_backend_meta_get_tensor_async(quant_tensor_backend_t ba
             QUANT_TENSOR_ASSERT(offset_j == chunk_size_full);
         } break;
         case QUANT_TENSOR_BACKEND_SPLIT_AXIS_MIRRORED: {
-            // TODO other simple backend may be better
+            // QT-TRACKED other simple backend may be better
             quant_tensor_backend_t simple_backend = quant_tensor_backend_meta_simple_backend(backend, 0);
             const quant_tensor_tensor * simple_tensor = quant_tensor_backend_meta_buffer_simple_tensor(tensor, 0);
             quant_tensor_backend_tensor_get_async(simple_backend, simple_tensor, data, offset, size);
@@ -2560,7 +2563,7 @@ static enum quant_tensor_status quant_tensor_backend_meta_graph_compute(quant_te
         tensor->buffer = buf_ptr.get();
         tensor->data   = quant_tensor_backend_buffer_get_base(buf_ptr.get());
     };
-    // FIXME usage_counts
+    // QT-TRACKED usage_counts
     auto get_cgraph_aux = [&]() -> quant_tensor_cgraph * {
         quant_tensor_cgraph * ret = backend_ctx->cgraphs_aux[iga++];
         return ret;

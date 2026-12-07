@@ -75,7 +75,7 @@ mudnn::Tensor::Type quant_tensor_type_to_mudnn_type(quant_tensor_type type) {
         case QUANT_TENSOR_TYPE_F16:
             return mudnn::Tensor::Type::HALF;
 
-        // TODO: Add support for other types
+        // QT-UNVERIFIED-GPU: Add support for other types
 
         default:
             MUDNN_CHECK(mudnn::Status::NOT_SUPPORTED);

@@ -263,7 +263,7 @@ static __global__ void mul_mat_vec_f(
         }
     } else if constexpr (std::is_same_v<T, nv_bfloat16>) {
         const T_y2 * y2 = (const T_y2 *) y;
-//TODO: add support for quant_tensor_cuda_mad for hip_bfloat162
+//QT-UNVERIFIED-GPU: add support for quant_tensor_cuda_mad for hip_bfloat162
 #if defined(QUANT_TENSOR_USE_HIP)
         const int * x2 = (const int *) x;
         const int * gate_x2 = nullptr;

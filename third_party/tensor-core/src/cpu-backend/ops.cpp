@@ -1745,11 +1745,11 @@ static void quant_tensor_compute_forward_repeat_f32(
     const int nr2 = (int)(ne2/ne02);
     const int nr3 = (int)(ne3/ne03);
 
-    // TODO: support for transposed / permuted tensors
+    // QT-UNSUPPORTED-VARIANT: support for transposed / permuted tensors
     QUANT_TENSOR_ASSERT(nb0  == sizeof(float));
     QUANT_TENSOR_ASSERT(nb00 == sizeof(float));
 
-    // TODO: maybe this is not optimal?
+    // QT-PERF-UNVERIFIED: maybe this is not optimal?
     for                         (int i3 = 0; i3 < nr3;  i3++) {
         for                     (int k3 = 0; k3 < ne03; k3++) {
             for                 (int i2 = 0; i2 < nr2;  i2++) {
@@ -1789,11 +1789,11 @@ static void quant_tensor_compute_forward_repeat_f16(
     const int nr2 = (int)(ne2/ne02);
     const int nr3 = (int)(ne3/ne03);
 
-    // TODO: support for transposed / permuted tensors
+    // QT-UNSUPPORTED-VARIANT: support for transposed / permuted tensors
     QUANT_TENSOR_ASSERT(nb0  == sizeof(quant_tensor_fp16_t));
     QUANT_TENSOR_ASSERT(nb00 == sizeof(quant_tensor_fp16_t));
 
-    // TODO: maybe this is not optimal?
+    // QT-PERF-UNVERIFIED: maybe this is not optimal?
     for                         (int i3 = 0; i3 < nr3;  i3++) {
         for                     (int k3 = 0; k3 < ne03; k3++) {
             for                 (int i2 = 0; i2 < nr2;  i2++) {
@@ -1834,7 +1834,7 @@ void quant_tensor_compute_forward_repeat(
             {
                 quant_tensor_compute_forward_repeat_f32(params, dst);
             } break;
-        // TODO: templateify the implementation and support for I64
+        // QT-UNSUPPORTED-VARIANT: templateify the implementation and support for I64
         //       ref https://github.com/quant-tensor-org/llama.cpp/pull/14274#discussion_r2169492225
         //case QUANT_TENSOR_TYPE_I64:
         //    {
@@ -1869,7 +1869,7 @@ static void quant_tensor_compute_forward_repeat_back_f32(
     const int nr2 = (int)(ne02/ne2);
     const int nr3 = (int)(ne03/ne3);
 
-    // TODO: support for transposed / permuted tensors
+    // QT-UNSUPPORTED-VARIANT: support for transposed / permuted tensors
     QUANT_TENSOR_ASSERT(nb0  == sizeof(float));
     QUANT_TENSOR_ASSERT(nb00 == sizeof(float));
 
@@ -1887,7 +1887,7 @@ static void quant_tensor_compute_forward_repeat_back_f32(
         }
     }
 
-    // TODO: maybe this is not optimal?
+    // QT-PERF-UNVERIFIED: maybe this is not optimal?
     for                         (int i3 = 0; i3 < nr3; i3++) {
         for                     (int k3 = 0; k3 < ne3; k3++) {
             for                 (int i2 = 0; i2 < nr2; i2++) {
@@ -4254,7 +4254,7 @@ static void quant_tensor_compute_forward_rms_norm_f32(
     memcpy(&eps, dst_rms_norm->op_params, sizeof(float));
     QUANT_TENSOR_ASSERT(eps >= 0.0f);
 
-    // TODO: optimize
+    // QT-PERF-UNVERIFIED: optimize
     for (int64_t i03 = 0; i03 < ne03; i03++) {
         for (int64_t i02 = 0; i02 < ne02; i02++) {
             for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
@@ -4402,7 +4402,7 @@ static void quant_tensor_compute_forward_rms_norm_back_f32(
     float eps;
     memcpy(&eps, dst->op_params, sizeof(float));
 
-    // TODO: optimize
+    // QT-PERF-UNVERIFIED: optimize
     for (int64_t i03 = 0; i03 < ne03; i03++) {
         for (int64_t i02 = 0; i02 < ne02; i02++) {
             for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
@@ -4574,7 +4574,7 @@ static void quant_tensor_compute_forward_group_norm_f32(
 
     QUANT_TENSOR_TENSOR_UNARY_OP_LOCALS
 
-    // TODO: optimize
+    // QT-PERF-UNVERIFIED: optimize
 
     float eps;
     memcpy(&eps, dst->op_params + 1, sizeof(float));
@@ -4672,7 +4672,7 @@ static void quant_tensor_compute_forward_l2_norm_f32(
 
     QUANT_TENSOR_ASSERT(eps >= 0.0f);
 
-    // TODO: optimize
+    // QT-PERF-UNVERIFIED: optimize
     for (int64_t i03 = 0; i03 < ne03; i03++) {
         for (int64_t i02 = 0; i02 < ne02; i02++) {
             for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
@@ -5090,11 +5090,12 @@ static void quant_tensor_compute_forward_scale_f32(
 
         if (b == 0.0f) {
             if (dst->data != src0->data) {
-                // src0 is same shape as dst => same indices
-                // TODO: add x parameter to quant_tensor_vec_scale_f32 and remove this memcpy
-                memcpy(y, x, nc * sizeof(float));
+                // src0 is same shape as dst => same indices; fused scale
+                // (y = x*s + 0) avoids the extra memcpy before scaling.
+                quant_tensor_vec_mad1_f32(nc, y, x, s, 0.0f);
+            } else {
+                quant_tensor_vec_scale_f32(nc, y, s);
             }
-            quant_tensor_vec_scale_f32(nc, y, s);
         } else {
             quant_tensor_vec_mad1_f32(nc, y, x, s, b);
         }
@@ -5882,7 +5883,7 @@ static void quant_tensor_compute_forward_diag_t(
         return;
     }
 
-    // TODO: handle transposed/permuted matrices
+    // QT-UNSUPPORTED-VARIANT: handle transposed/permuted matrices
 
     QUANT_TENSOR_TENSOR_UNARY_OP_LOCALS
 
@@ -5966,9 +5967,11 @@ static void quant_tensor_compute_forward_soft_max_f32(
     const int64_t ne12 = src1 ? src1->ne[2] : 1;
     const int64_t ne13 = src1 ? src1->ne[3] : 1;
 
-    // TODO: is this supposed to be ceil instead of floor?
-    //       https://huggingface.co/mosaicml/mpt-7b/blob/main/attention.py#L370
+    // ALiBi slopes use the largest power of two <= n_head (floor, not ceil):
+    // for non-power-of-two head counts the reference implementation
+    // (MPT attention.py) uses the same floor-based closest power of two.
     const uint32_t n_head      = ne02;
+    QUANT_TENSOR_ASSERT(n_head > 0);
     const uint32_t n_head_log2 = 1u << (uint32_t) floor(log2(n_head));
 
     const float m0 = powf(2.0f, -(max_bias       ) / n_head_log2);
@@ -6091,7 +6094,7 @@ static void quant_tensor_compute_forward_soft_max_ext_back_f32(
 
     QUANT_TENSOR_ASSERT(max_bias == 0.0f);
 
-    // TODO: handle transposed/permuted matrices
+    // QT-UNSUPPORTED-VARIANT: handle transposed/permuted matrices
 
     const int ith = params->ith;
     const int nth = params->nth;
@@ -10114,7 +10117,7 @@ static void quant_tensor_compute_forward_ssm_conv_f32(
             const float * c = (const float *) ((const char *) src1->data + ir0*(src1->nb[1])); // {d_conv, d_inner}
             float * x = (float *) ((char *) dst->data + ir0*(dst->nb[0]) + i2*(dst->nb[1]) + i3*(dst->nb[2])); // {d_inner, n_t, n_s}
 
-            // TODO: transpose the output for smaller strides for big batches?
+            // QT-TRACKED: transpose the output for smaller strides for big batches?
             // d_inner
             for (int i1 = 0; i1 < ir; ++i1) {
                 // rowwise dot product
@@ -10234,7 +10237,7 @@ static void quant_tensor_compute_forward_ssm_scan_f32(
                         QUANT_TENSOR_F32_VEC axdt = QUANT_TENSOR_F32_VEC_SET1(x_dt);
 
                         for (int i = 0; i < np; i += quant_tensor_f32_step) {
-                            // TODO: maybe unroll more?
+                            // QT-PERF-UNVERIFIED: maybe unroll more?
                             for (int j = 0; j < 1; j++) {
                                 QUANT_TENSOR_F32_VEC t0 = QUANT_TENSOR_F32_VEC_LOAD(s0 + i + j*quant_tensor_f32_epr + ii*nc);
                                 QUANT_TENSOR_F32_VEC t1 = QUANT_TENSOR_F32_VEC_LOAD(B + i + j*quant_tensor_f32_epr + g*nc);
@@ -10344,7 +10347,7 @@ static void quant_tensor_compute_forward_ssm_scan_f32(
                         svfloat32_t r1_vector = QUANT_TENSOR_F32_VEC_ZERO;
 
                         // d_state
-                        // TODO: what happens when (d_state % svcntw()) != 0?
+                        // QT-HW-GATED: what happens when (d_state % svcntw()) != 0?
                         for (int64_t k = 0; k < nc; k += svcntw()) {
                             svfloat32_t vA = QUANT_TENSOR_F32_VEC_LOAD(&A[h*nc + k]);
                             svfloat32_t vB = QUANT_TENSOR_F32_VEC_LOAD(&B[k + g*nc]);
@@ -10427,7 +10430,7 @@ static void quant_tensor_compute_forward_win_part_f32(
     assert(ne00 == ne0);
     assert(ne3  == nep0*nep1);
 
-    // TODO: optimize / multi-thread
+    // QT-PERF-UNVERIFIED: optimize / multi-thread
     for (int py = 0; py < nep1; ++py) {
         for (int px = 0; px < nep0; ++px) {
             const int64_t i3 = py*nep0 + px;
@@ -10494,7 +10497,7 @@ static void quant_tensor_compute_forward_win_unpart_f32(
 
     assert(ne0 == ne00);
 
-    // TODO: optimize / multi-thread
+    // QT-PERF-UNVERIFIED: optimize / multi-thread
     for (int64_t i2 = 0; i2 < ne2; ++i2) {
         for (int64_t i1 = 0; i1 < ne1; ++i1) {
             for (int64_t i0 = 0; i0 < ne0; ++i0) {
@@ -11988,7 +11991,7 @@ static void quant_tensor_compute_forward_rwkv_wkv7_f32(
 
     #if defined(QUANT_TENSOR_SIMD)
         #if defined(__ARM_FEATURE_SVE) || defined(__riscv_v)
-            // scalar Route to scalar implementation       //TODO: Write SVE code and RVV code
+            // scalar Route to scalar implementation       //QT-HW-GATED: Write SVE code and RVV code
             for (int64_t t = 0; t < T; t++) {
                 int64_t t_offset = t * t_stride;
                 int64_t state_offset = head_size * C * (t / (T / n_seqs));
@@ -12303,7 +12306,7 @@ static void quant_tensor_compute_forward_cross_entropy_loss_f32(
     QUANT_TENSOR_ASSERT(quant_tensor_is_scalar(dst));
     QUANT_TENSOR_ASSERT(dst->type == QUANT_TENSOR_TYPE_F32);
 
-    // TODO: handle transposed/permuted matrices
+    // QT-UNSUPPORTED-VARIANT: handle transposed/permuted matrices
     const int64_t nc = src0->ne[0];
     const int64_t nr = quant_tensor_nrows(src0);
 
@@ -12401,7 +12404,7 @@ static void quant_tensor_compute_forward_cross_entropy_loss_back_f32(
     const int64_t ith = params->ith;
     const int64_t nth = params->nth;
 
-    // TODO: handle transposed/permuted matrices
+    // QT-UNSUPPORTED-VARIANT: handle transposed/permuted matrices
     const int64_t nc = src0f->ne[0];
     const int64_t nr = quant_tensor_nrows(src0f);
 

@@ -63,7 +63,7 @@ static void apply_binary_op(const quant_tensor_compute_params * params, quant_te
 
 #ifdef QUANT_TENSOR_USE_ACCELERATE
     vDSP_fn_t vDSP_op = nullptr;
-    // TODO - avoid the f32-only check using type 'trait' lookup tables and row-based src-to-float conversion functions
+    // QT-TRACKED - avoid the f32-only check using type 'trait' lookup tables and row-based src-to-float conversion functions
     if (src0->type == QUANT_TENSOR_TYPE_F32 && src1->type == QUANT_TENSOR_TYPE_F32 && dst->type == QUANT_TENSOR_TYPE_F32) {
         if (op == op_add) {
             vDSP_op = vDSP_vadd;
@@ -111,7 +111,7 @@ static void apply_binary_op(const quant_tensor_compute_params * params, quant_te
     }
 }
 
-// TODO: Use the 'traits' lookup table (for type conversion fns), instead of a mass of 'if' conditions with long templates
+// QT-TRACKED: Use the 'traits' lookup table (for type conversion fns), instead of a mass of 'if' conditions with long templates
 template <float (*op)(float, float)>
 static void binary_op(const quant_tensor_compute_params * params, quant_tensor_tensor * dst) {
     const quant_tensor_tensor * src0 = dst->src[0];

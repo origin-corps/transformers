@@ -182,7 +182,7 @@ static __global__ void lightning_indexer_kernel_mma(
     }
 }
 
-// TODO there is one ugly assumption used in this kernel - that WARP_SIZE is equal to 32
+// QT-UNVERIFIED-GPU there is one ugly assumption used in this kernel - that WARP_SIZE is equal to 32
 // thanks to that one warp operating on float4 processes whole indexer K/Q vectors
 // 32 * 4 = 128 (N_EMBD)
 

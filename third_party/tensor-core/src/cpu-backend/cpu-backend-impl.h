@@ -167,7 +167,7 @@ inline static uint8x8_t vzip2_u8(uint8x8_t a, uint8x8_t b) {
 // vld1q_u8_x4
 // vld1q_s8_x2
 // vld1q_s8_x4
-// TODO: double-check these work correctly
+// QT-TRACKED-REFACTOR: double-check these work correctly
 
 typedef struct quant_tensor_int16x8x2_t {
     int16x8_t val[2];
@@ -534,7 +534,7 @@ static __m256 __lasx_xvreplfr2vr_s(const float val) {
 }
 #endif
 
-// TODO: move to quant-tensor-threading
+// QT-TRACKED-REFACTOR: move to quant-tensor-threading
 void quant_tensor_barrier(struct quant_tensor_threadpool * tp);
 
 void quant_tensor_threadpool_chunk_set(struct quant_tensor_threadpool * tp, int value);

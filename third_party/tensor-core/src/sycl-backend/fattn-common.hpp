@@ -1148,7 +1148,7 @@ void launch_fattn(
     const float m0 = powf(2.0f, -(max_bias       ) / n_head_log2);
     const float m1 = powf(2.0f, -(max_bias / 2.0f) / n_head_log2);
 
-    // TODO other tensor dimensions after removal of WMMA kernel:
+    // QT-UNVERIFIED-GPU other tensor dimensions after removal of WMMA kernel:
     const sycl::uint3 ne01 = init_fastdiv_values(Q->ne[1]);
 
     QUANT_TENSOR_ASSERT(block_dim.x % warp_size == 0);

@@ -104,7 +104,7 @@ quant_tensor_metal_t quant_tensor_metal_init(quant_tensor_metal_device_t dev) {
 
         QUANT_TENSOR_LOG_INFO("%s: picking default device: %s\n", __func__, [[device name] UTF8String]);
 
-        // TODO: would it be better to have one queue for the backend and one queue for the device?
+        // QT-UNVERIFIED-GPU: would it be better to have one queue for the backend and one queue for the device?
         //       the graph encoders and async ops would use the backend queue while the sync ops would use the device queue?
         //res->queue = [device newCommandQueue]; [TAG_QUEUE_PER_BACKEND]
         id<MTLCommandQueue> queue = quant_tensor_metal_device_get_queue(dev);

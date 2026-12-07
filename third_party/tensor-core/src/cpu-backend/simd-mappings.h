@@ -499,7 +499,7 @@ do {                                                                  \
     res = (quant_tensor_float) _mm512_reduce_add_ps(x[0]);                    \
 } while (0)
 
-// TODO: is this optimal ?
+// QT-PERF-UNVERIFIED: is this optimal ?
 
 #define QUANT_TENSOR_F32_VEC        QUANT_TENSOR_F32x16
 #define QUANT_TENSOR_F32_VEC_ZERO   QUANT_TENSOR_F32x16_ZERO
@@ -639,7 +639,7 @@ do {                                                              \
     const __m128 t1 = _mm_hadd_ps(t0, t0);                        \
     res = (quant_tensor_float) _mm_cvtss_f32(_mm_hadd_ps(t1, t1));        \
 } while (0)
-// TODO: is this optimal ?
+// QT-PERF-UNVERIFIED: is this optimal ?
 
 #define QUANT_TENSOR_F32_VEC        QUANT_TENSOR_F32x8
 #define QUANT_TENSOR_F32_VEC_ZERO   QUANT_TENSOR_F32x8_ZERO
@@ -933,7 +933,7 @@ inline static void __wasm_f16x4_store(quant_tensor_fp16_t * p, v128_t x) {
 #define QUANT_TENSOR_F32x4_LOAD    _mm_loadu_ps
 #define QUANT_TENSOR_F32x4_STORE   _mm_storeu_ps
 #if defined(__FMA__)
-    // TODO: Does this work?
+    // QT-TRACKED: Does this work?
     #define QUANT_TENSOR_F32x4_FMA(a, b, c) _mm_fmadd_ps(b, c, a)
 #else
     #define QUANT_TENSOR_F32x4_FMA(a, b, c) _mm_add_ps(_mm_mul_ps(b, c), a)
@@ -957,7 +957,7 @@ inline static void __wasm_f16x4_store(quant_tensor_fp16_t * p, v128_t x) {
     const __m128 t0 = _mm_hadd_ps(x[0], x[0]);                    \
     res = (quant_tensor_float) _mm_cvtss_f32(_mm_hadd_ps(t0, t0));        \
 }
-// TODO: is this optimal ?
+// QT-PERF-UNVERIFIED: is this optimal ?
 
 #define QUANT_TENSOR_F32_VEC        QUANT_TENSOR_F32x4
 #define QUANT_TENSOR_F32_VEC_ZERO   QUANT_TENSOR_F32x4_ZERO
@@ -1049,7 +1049,7 @@ do {                                                              \
     float *tmp_p = (float *)&x[0]; \
     res = tmp_p[0] + tmp_p[1] + tmp_p[2] + tmp_p[3] + tmp_p[4] + tmp_p[5] + tmp_p[6] + tmp_p[7];  \
 } while (0)
-// TODO: is this optimal ?
+// QT-PERF-UNVERIFIED: is this optimal ?
 
 #define QUANT_TENSOR_F32_VEC        QUANT_TENSOR_F32x8
 #define QUANT_TENSOR_F32_VEC_ZERO   QUANT_TENSOR_F32x8_ZERO
