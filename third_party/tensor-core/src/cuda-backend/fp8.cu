@@ -183,7 +183,7 @@ bool quant_tensor_cuda_mul_mat_fp8(
         fp8_set_batch(d_desc, batch_count, ne0*n);
     }
 
-    // TODO: Allow workspace in the heuristic search for potential performance gains.
+    // QT-UNVERIFIED-GPU: Allow workspace in the heuristic search for potential performance gains.
     // cuBLASLt takes caller-owned workspace per matmul call.
     cublasLtMatmulPreference_t preference;
     CUBLAS_CHECK(cublasLtMatmulPreferenceCreate(&preference));

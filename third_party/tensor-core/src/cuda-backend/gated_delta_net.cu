@@ -284,7 +284,7 @@ static void launch_gated_delta_net(
         int64_t sb1,   int64_t sb2, int64_t sb3,
         int64_t neqk1, int64_t rq3,
         float scale, int64_t state_slot_stride, int K, const gdn_replay_args & rep, cudaStream_t stream) {
-    //TODO: Add chunked kernel for even faster pre-fill
+    //QT-UNVERIFIED-GPU: Add chunked kernel for even faster pre-fill
     const int warp_size = quant_tensor_cuda_info().devices[quant_tensor_cuda_get_device()].warp_size;
     // four columns per warp (see the kernel); shrink the CTA when the wider CTA would leave
     // SMs without a CTA, so small head counts keep the device filled

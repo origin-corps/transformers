@@ -16,7 +16,7 @@ to_bf16_cuda_t quant_tensor_get_to_bf16_cuda(quant_tensor_type type);
 
 to_fp32_cuda_t quant_tensor_get_to_fp32_cuda(quant_tensor_type type);
 
-// TODO more general support for non-contiguous inputs
+// QT-UNVERIFIED-GPU more general support for non-contiguous inputs
 
 template<typename T>
 using to_t_nc_cuda_t = void (*)(const void * x, T * y,

@@ -64,7 +64,7 @@ static void soft_max_f32(const float *         x,
     const int64_t i02 = item_ct1.get_group(1);
     const int64_t i01 = item_ct1.get_group(2);
 
-    //TODO: noncontigous inputs/outputs
+    //QT-UNVERIFIED-GPU: noncontigous inputs/outputs
     const int rowx = item_ct1.get_group(2) +
                      item_ct1.get_group(1) * item_ct1.get_group_range(2) +
                      item_ct1.get_group(0) * item_ct1.get_group_range(2) *

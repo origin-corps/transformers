@@ -132,7 +132,7 @@ static void apply_unary_op(const quant_tensor_compute_params * params, quant_ten
     }
 }
 
-// TODO: Use the 'traits' lookup table (for type conversion fns), instead of a mass of 'if' conditions with long templates
+// QT-TRACKED: Use the 'traits' lookup table (for type conversion fns), instead of a mass of 'if' conditions with long templates
 template <float (*op)(float)>
 static void unary_op(const quant_tensor_compute_params * params, quant_tensor_tensor * dst) {
     const quant_tensor_tensor * src0 = dst->src[0];

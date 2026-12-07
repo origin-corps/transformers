@@ -461,7 +461,7 @@ static quant_tensor_cuda_device_info quant_tensor_cuda_init() {
 
         // Temporary performance fix:
         // Setting device scheduling strategy for iGPUs with cc121 to "spinning" to avoid delays in cuda synchronize calls.
-        // TODO: Check for future drivers the default scheduling strategy and
+        // QT-UNVERIFIED-GPU: Check for future drivers the default scheduling strategy and
         // remove this call again when cudaDeviceScheduleSpin is default.
         if (prop.major == 12 && prop.minor == 1) {
             CUDA_CHECK(cudaSetDevice(physical_id));
@@ -1415,7 +1415,7 @@ struct quant_tensor_backend_cuda_comm_context {
 static bool quant_tensor_backend_cuda_comm_allreduce_nccl(
         quant_tensor_backend_cuda_comm_context * comm_ctx, struct quant_tensor_tensor ** tensors) {
     const int64_t ne = quant_tensor_nelements(tensors[0]);
-    // FIXME the input of llm_graph_context::build_in_out_ids can produce a tensor with 0 elements if n_outputs == 0
+    // QT-UNVERIFIED-GPU the input of llm_graph_context::build_in_out_ids can produce a tensor with 0 elements if n_outputs == 0
     // This then causes a crash in this function
     if (ne == 0) {
         return true;
@@ -2429,7 +2429,7 @@ static bool quant_tensor_cuda_mul_mat_id(quant_tensor_backend_cuda_context & ctx
                     ids_from_sorted_host[i12*n_expert_used + iex] = ids_to_sorted_host.size();
                     ids_to_sorted_host.push_back(i12*ne11 + iex % ne11);
                     tokens_per_expert[i02]++;
-                    // TODO: removing the break here was done to make duplicate IDs work but this caused a ~10% performance regression, better solution needed.
+                    // QT-UNVERIFIED-GPU: removing the break here was done to make duplicate IDs work but this caused a ~10% performance regression, better solution needed.
                     // break;
                 }
             }
@@ -3183,7 +3183,7 @@ static std::vector<quant_tensor_cuda_graph_cluster> quant_tensor_cuda_graph_get_
     static const bool runtime_affected = [] {
         int version = 0;
         CUDA_CHECK(cudaRuntimeGetVersion(&version));
-        // TODO: upper bound once fixed in the CUDA runtime
+        // QT-UNVERIFIED-GPU: upper bound once fixed in the CUDA runtime
         return version >= 11080;
     }();
     if (!runtime_affected || quant_tensor_cuda_info().devices[device].cc < QUANT_TENSOR_CUDA_CC_HOPPER) {
@@ -3621,7 +3621,7 @@ static void quant_tensor_backend_cuda_graph_optimize(quant_tensor_backend_t back
 
     if (!quant_tensor_cuda_fusion_disabled()) {
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
-        // TODO: consolidate fusion paths in graph_optimize and graph_compute
+        // QT-UNVERIFIED-GPU: consolidate fusion paths in graph_optimize and graph_compute
         quant_tensor_cuda_fusion_add_alloc_deps(cuda_ctx, cgraph, params);
     }
 
@@ -3686,7 +3686,7 @@ static void quant_tensor_backend_cuda_graph_optimize(quant_tensor_backend_t back
         }
         for (int src_idx = 0; src_idx < QUANT_TENSOR_MAX_SRC; ++src_idx) {
             const quant_tensor_tensor * src = cgraph->nodes[node_idx]->src[src_idx];
-            //TODO: check why nrows > 1 fails
+            //QT-UNVERIFIED-GPU: check why nrows > 1 fails
             if (node && !is_noop(node) && quant_tensor_nrows(node) <= 1) {
                 fan_out[src] += 1;
             }
@@ -3713,7 +3713,7 @@ static void quant_tensor_backend_cuda_graph_optimize(quant_tensor_backend_t back
             const int root_node_idx = node_indices[root_node];
 
             // only optimize for attn_norm
-            // TODO: make this more generic
+            // QT-UNVERIFIED-GPU: make this more generic
             if (!strstr(root_node->name, "attn_norm")) {
                 continue;
             }
@@ -4154,7 +4154,7 @@ static quant_tensor_backend_buffer_type_t quant_tensor_backend_cuda_device_get_h
     return quant_tensor_backend_cuda_host_buffer_type();
 }
 
-// TODO: move these functions here
+// QT-UNVERIFIED-GPU: move these functions here
 static bool quant_tensor_backend_cuda_device_supports_op(quant_tensor_backend_dev_t dev, const quant_tensor_tensor * op) {
     quant_tensor_backend_cuda_device_context * dev_ctx = (quant_tensor_backend_cuda_device_context *) dev->context;
 
@@ -4227,7 +4227,7 @@ static bool quant_tensor_backend_cuda_device_supports_op(quant_tensor_backend_de
                 struct quant_tensor_tensor * a = op->src[0];
                 struct quant_tensor_tensor * b = op->src[1];
                 if (a->nb[0] != quant_tensor_element_size(a) || b->nb[0] != quant_tensor_element_size(b)) {
-                    return false; // TODO this could in principle be implemented though currently there is no use case.
+                    return false; // QT-UNVERIFIED-GPU this could in principle be implemented though currently there is no use case.
                 }
                 if (b->type == QUANT_TENSOR_TYPE_F16 && a->type != QUANT_TENSOR_TYPE_F16 && !quant_tensor_cuda_op_mul_mat_use_fwht(op)) {
                     return false;
@@ -4597,7 +4597,7 @@ static bool quant_tensor_backend_cuda_device_supports_op(quant_tensor_backend_de
         case QUANT_TENSOR_OP_POOL_2D:
             return op->src[0]->type == QUANT_TENSOR_TYPE_F32;
         case QUANT_TENSOR_OP_ACC:
-            // TODO: extend support like so:
+            // QT-UNVERIFIED-GPU: extend support like so:
             //return quant_tensor_is_contiguous_rows(op->src[0]) && quant_tensor_is_contiguous_rows(op->src[1]);
             return quant_tensor_is_contiguous(op->src[0]) && quant_tensor_is_contiguous(op->src[1]);
         case QUANT_TENSOR_OP_SUM:

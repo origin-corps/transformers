@@ -1856,7 +1856,7 @@ quant_tensor_backend_buffer_type_t quant_tensor_backend_sycl_split_buffer_type(i
     std::lock_guard<std::mutex> lock(mutex);
 
     quant_tensor_check_sycl();
-    // FIXME: this is not thread safe
+    // QT-UNVERIFIED-GPU: this is not thread safe
     static std::map<std::array<float, QUANT_TENSOR_SYCL_MAX_DEVICES>, struct quant_tensor_backend_buffer_type> buft_map;
 
     std::array<float, QUANT_TENSOR_SYCL_MAX_DEVICES> tensor_split_arr = {};
@@ -1951,7 +1951,7 @@ static quant_tensor_backend_buffer_t quant_tensor_backend_sycl_host_buffer_type_
         return quant_tensor_backend_buft_alloc_buffer(quant_tensor_backend_cpu_buffer_type(), size);
     }
 
-    // FIXME: this is a hack to avoid having to implement a new buffer type
+    // QT-UNVERIFIED-GPU: this is a hack to avoid having to implement a new buffer type
     quant_tensor_backend_buffer_t buffer = quant_tensor_backend_cpu_buffer_from_ptr(ptr, size);
     buffer->buft = buft;
     buffer->iface.free_buffer = quant_tensor_backend_sycl_host_buffer_free_buffer;
@@ -2004,7 +2004,7 @@ static quant_tensor_backend_buffer_type_t quant_tensor_backend_sycl_host_buffer_
     return &buffer_types_host[device];
 }
 
-// TODO: this function is unused and is a temporary hack to avoid breaking changes
+// QT-UNVERIFIED-GPU: this function is unused and is a temporary hack to avoid breaking changes
 quant_tensor_backend_buffer_type_t quant_tensor_backend_sycl_host_buffer_type() {
     return quant_tensor_backend_sycl_host_buffer_type_for_device(0);
 }
@@ -3304,7 +3304,7 @@ inline void quant_tensor_sycl_op_mul_mat_sycl(
     int ldc = id == ctx.device ? ne0 : row_diff; // used by MKL only
 
 #ifdef QUANT_TENSOR_SYCL_F16
-    bool use_fp16 = true;  // TODO(Yu) SYCL capability check
+    bool use_fp16 = true;  // QT-UNVERIFIED-GPU(Yu) SYCL capability check
 #else
     bool use_fp16 = false;
 #endif
@@ -3741,7 +3741,7 @@ static void quant_tensor_sycl_op_mul_mat(quant_tensor_backend_sycl_context & ctx
 
     std::array<float, QUANT_TENSOR_SYCL_MAX_DEVICES> tensor_split;
     if (split) {
-        // TODO: check that src0->buffer->buft is a split buffer type, replace QUANT_TENSOR_BACKEND_TYPE_GPU_SPLIT check
+        // QT-UNVERIFIED-GPU: check that src0->buffer->buft is a split buffer type, replace QUANT_TENSOR_BACKEND_TYPE_GPU_SPLIT check
         // QUANT_TENSOR_ASSERT(src0->buffer != nullptr && src0->buffer->buft == ...);
         quant_tensor_backend_sycl_split_buffer_type_context * buft_ctx = (quant_tensor_backend_sycl_split_buffer_type_context *) src0->buffer->buft->context;
         tensor_split = buft_ctx->tensor_split;
@@ -4153,7 +4153,7 @@ static void quant_tensor_sycl_mul_mat_batched_sycl(quant_tensor_backend_sycl_con
 
     QUANT_TENSOR_TENSOR_BINARY_OP_LOCALS
 
-    // TODO: see https://github.com/quant-tensor-org/llama.cpp/pull/13155
+    // QT-UNVERIFIED-GPU: see https://github.com/quant-tensor-org/llama.cpp/pull/13155
     // Batched mul_mat requires a rewrite to support both oneDNN and non-contiguous dst
     QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(dst));
 
@@ -4360,7 +4360,7 @@ enum class mul_mat_algo {
 };
 
 inline bool quant_tensor_sycl_supports_mmq(enum quant_tensor_type type) {
-    // TODO: accuracy issues in MMQ
+    // QT-UNVERIFIED-GPU: accuracy issues in MMQ
     QUANT_TENSOR_UNUSED(type);
     return false;
 }
@@ -5253,7 +5253,7 @@ static void quant_tensor_sycl_mul_mat(quant_tensor_backend_sycl_context & ctx, c
     }
 
     if (!split && src0->type == QUANT_TENSOR_TYPE_F16 && quant_tensor_is_permuted(src0) && quant_tensor_is_permuted(src1) && src1->ne[1] == 1) {
-        // TODO: Refactor and cleanup of mul mat dispatching.
+        // QT-UNVERIFIED-GPU: Refactor and cleanup of mul mat dispatching.
         if (src0->ne[3] == 1 && src1->ne[3] == 1) {
             // KQ single-batch
             // mmv p021 was specific for these dimensions
@@ -7308,7 +7308,7 @@ static quant_tensor_backend_i quant_tensor_backend_sycl_interface = {
     /* .set_tensor_2d_async     = */ NULL,
     /* .get_tensor_2d_async     = */ NULL,
     /* .cpy_tensor_async        = */ NULL, // quant_tensor_backend_sycl_cpy_tensor_async,
-                                           // // TODO: update for the new
+                                           // // QT-UNVERIFIED-GPU: update for the new
                                            // interface
     /* .synchronize             = */ quant_tensor_backend_sycl_synchronize,
     /* .graph_plan_create       = */ NULL,
@@ -7496,13 +7496,13 @@ static bool do_quant_tensor_backend_sycl_device_supports_op(quant_tensor_backend
 
                 quant_tensor_type src0_type = op->src[0]->type;
 
-                // TODO: The configuration below needs more work to be supported with oneDNN
+                // QT-UNVERIFIED-GPU: The configuration below needs more work to be supported with oneDNN
                 if (quant_tensor_is_permuted(a) && !quant_tensor_is_contiguous(a) &&
                     a->ne[2] > 1 && a->ne[3] > 1 && src0_type == QUANT_TENSOR_TYPE_F16) {
                   return false;
                 }
 
-                // TODO: This specific configuration can fail with oneDNN and needs more debugging
+                // QT-UNVERIFIED-GPU: This specific configuration can fail with oneDNN and needs more debugging
                 if (!quant_tensor_is_permuted(a) && quant_tensor_is_permuted(b) && b->ne[2] > 1 && b->ne[3] > 1 &&
                     a->ne[0] > 128 && a->ne[2] == 1 && src0_type == QUANT_TENSOR_TYPE_F16) {
                     return false;
@@ -7845,7 +7845,7 @@ static bool do_quant_tensor_backend_sycl_device_supports_op(quant_tensor_backend
                 // (kernel only supports (d_state == 128 || d_state == 256) && d_head % WARP_SIZE == 0)
                 return (op->src[0]->ne[0] == 128 || op->src[0]->ne[0] == 256) && op->src[0]->ne[1] % WARP_SIZE == 0;
             } else {
-                // TODO Mamba-1 not yet ported to SYCL
+                // QT-UNVERIFIED-GPU Mamba-1 not yet ported to SYCL
                 return false;
             }
         case QUANT_TENSOR_OP_FILL:

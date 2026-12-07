@@ -10,7 +10,7 @@
 static constexpr size_t quant_tensor_vk_comm_f16_min_size = 1024 * 1024;
 
 // follows ops quant-tensor-backend-meta may delay a reduction across
-// TODO: the required precision should come from the meta backend instead.
+// QT-UNVERIFIED-GPU: the required precision should come from the meta backend instead.
 static bool quant_tensor_vk_comm_needs_f32(const quant_tensor_tensor * t, int depth = 0) {
     if (t == nullptr || depth > 64) {
         return false;

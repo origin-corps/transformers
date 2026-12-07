@@ -1319,7 +1319,7 @@ static bool quant_tensor_cuda_can_fuse(const struct quant_tensor_cgraph *       
             return false;
         }
 
-        // TODO: make the fused softcap kernel stride aware, it reads src and writes dst as dense
+        // QT-UNVERIFIED-GPU: make the fused softcap kernel stride aware, it reads src and writes dst as dense
         if (!quant_tensor_is_contiguous(scale->src[0]) || !quant_tensor_is_contiguous(scale2)) {
             return false;
         }

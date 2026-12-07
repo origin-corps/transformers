@@ -449,7 +449,7 @@ extern "C" {
     typedef struct quant_tensor_backend_meta_split_state(*quant_tensor_backend_meta_get_split_state_t)(const struct quant_tensor_tensor * tensor, void * userdata);
 
     // create a new meta device from "simple" devices, meta buffer type/buffer/backend is then derived from this:
-    // TODO: this looks a bit strange - a backend API creates a device. I think we should try
+    // QT-TRACKED: this looks a bit strange - a backend API creates a device. I think we should try
     //       express this as a backend registry functionality instead
     QUANT_TENSOR_API quant_tensor_backend_dev_t quant_tensor_backend_meta_device(
         quant_tensor_backend_dev_t * devs, size_t n_devs, quant_tensor_backend_meta_get_split_state_t get_split_state, void * get_split_state_ud);

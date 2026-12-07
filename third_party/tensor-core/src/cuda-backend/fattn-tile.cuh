@@ -4,8 +4,8 @@
 // nbatch_fa == number of KQ rows to process per iteration
 // nbatch_K == number of K columns to load in parallel for KQ calculation
 
-// TODO optimize kernel parameters for FP16 NVIDIA (P100)
-// TODO optimize kernel parameters for head sizes 40, 72, 80, 96, 112
+// QT-UNVERIFIED-GPU optimize kernel parameters for FP16 NVIDIA (P100)
+// QT-UNVERIFIED-GPU optimize kernel parameters for head sizes 40, 72, 80, 96, 112
 
 // The ROCm compiler cannot handle templating in __launch_bounds__.
 // As a workaround, define a macro to package the kernel parameters as uint32_t:
@@ -1114,7 +1114,7 @@ static void launch_fattn_tile_switch_ncols1(quant_tensor_backend_cuda_context & 
     }
 
     // Limit indexed bias tile widths to avoid spilling registers on AMD.
-    // TODO: select the tile width in one function.
+    // QT-UNVERIFIED-GPU: select the tile width in one function.
     constexpr int max_cols = !bias_indexed ? 64 : DKQ == 64 ? 32 : use_kv_rows ? 16 : 8;
     if constexpr (DKQ <= 128 && max_cols >= 64) {
         if (!(amd_mfma_available(cc) && ncols2 == 1) && Q->ne[1] > 32/ncols2) {

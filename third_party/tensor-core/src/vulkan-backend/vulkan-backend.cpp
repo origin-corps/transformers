@@ -6975,7 +6975,7 @@ static uint32_t quant_tensor_vk_guess_stream_k_groups(
     if (ctx->device->disable_stream_k) {
         return 0;
     }
-    // TODO: Tune the CM1 and scalar workgroup counts before enabling Stream-K.
+    // QT-UNVERIFIED-GPU: Tune the CM1 and scalar workgroup counts before enabling Stream-K.
     if (!ctx->device->coopmat2) {
         return 0;
     }
@@ -14862,7 +14862,7 @@ bool quant_tensor_vk_build_graph(quant_tensor_backend_vk_context * ctx, quant_te
     if (submit || last_node) {
         quant_tensor_vk_ctx_end(compute_ctx);
 
-        // TODO probably it'd be better to pass a exit_node flag to quant_tensor_vk_compute_forward
+        // QT-UNVERIFIED-GPU probably it'd be better to pass a exit_node flag to quant_tensor_vk_compute_forward
         if (last_node) {
             compute_ctx->exit_tensor_idx = node_idx_begin;
         }

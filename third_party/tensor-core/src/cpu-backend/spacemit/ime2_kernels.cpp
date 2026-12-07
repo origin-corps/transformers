@@ -1216,7 +1216,7 @@ void gemm_kernel_i8i2k_m4(size_t          blk_len,
             "addi           t2, %[B], 512           \n\t"  // B data addr
             "addi           t3, %[A], 128           \n\t"  // A data addr
             "addi           s4, t2, 1024            \n\t"  // scale16 addr
-            "addi           s4, s4, 1024            \n\t"  // TODO
+            "addi           s4, s4, 1024            \n\t"  // QT-TRACKED
             "addi           s3, %[B], 0             \n\t"
 
             "vsetvli        t0, x0, e16, mf2        \n\t"

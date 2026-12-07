@@ -260,11 +260,27 @@ void test_x86_is() {
 }
 #endif
 
-static int quant_tensor_backend_cpu_x86_score() {
-    // FIXME: this does not check for OS support
+static uint64_t quant_tensor_xcr0() {
+#ifdef _MSC_VER
+    return _xcrget(0);
+#else
+    uint32_t lo, hi;
+    __asm__ __volatile__("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    return ((uint64_t) hi << 32) | lo;
+#endif
+}
 
+static int quant_tensor_backend_cpu_x86_score() {
     int score = 1;
     cpuid_x86 is;
+
+    // OS support: the OS must save/restore the extended register state a
+    // variant uses (XCR0 bits: 1=XMM, 2=YMM, 5=opmask, 6=ZMM_hi256,
+    // 7=hi16_ZMM, 17/18=AMX tile data). CPUID alone is not sufficient.
+    const uint64_t xcr0      = is.OSXSAVE() ? quant_tensor_xcr0() : 0;
+    const bool     os_ymm    = (xcr0 & 0x6) == 0x6;
+    const bool     os_avx512 = (xcr0 & 0xE6) == 0xE6;
+    const bool     os_amx    = (xcr0 & 0x60000) == 0x60000;
 
 #ifdef QUANT_TENSOR_FMA
     if (!is.FMA()) { return 0; }
@@ -283,19 +299,19 @@ static int quant_tensor_backend_cpu_x86_score() {
     score += 1<<3;
 #endif
 #ifdef QUANT_TENSOR_AVX
-    if (!is.AVX()) { return 0; }
+    if (!is.AVX() || !os_ymm) { return 0; }
     score += 1<<4;
 #endif
 #ifdef QUANT_TENSOR_AVX2
-    if (!is.AVX2()) { return 0; }
+    if (!is.AVX2() || !os_ymm) { return 0; }
     score += 1<<5;
 #endif
 #ifdef QUANT_TENSOR_AVX_VNNI
-    if (!is.AVX_VNNI()) { return 0; }
+    if (!is.AVX_VNNI() || !os_ymm) { return 0; }
     score += 1<<6;
 #endif
 #ifdef QUANT_TENSOR_AVX512
-    if (!is.AVX512F()) { return 0; }
+    if (!is.AVX512F() || !os_avx512) { return 0; }
     if (!is.AVX512CD()) { return 0; }
     if (!is.AVX512VL()) { return 0; }
     if (!is.AVX512DQ()) { return 0; }
@@ -303,19 +319,19 @@ static int quant_tensor_backend_cpu_x86_score() {
     score += 1<<7;
 #endif
 #ifdef QUANT_TENSOR_AVX512_VBMI
-    if (!is.AVX512_VBMI()) { return 0; }
+    if (!is.AVX512_VBMI() || !os_avx512) { return 0; }
     score += 1<<8;
 #endif
 #ifdef QUANT_TENSOR_AVX512_BF16
-    if (!is.AVX512_BF16()) { return 0; }
+    if (!is.AVX512_BF16() || !os_avx512) { return 0; }
     score += 1<<9;
 #endif
 #ifdef QUANT_TENSOR_AVX512_VNNI
-    if (!is.AVX512_VNNI()) { return 0; }
+    if (!is.AVX512_VNNI() || !os_avx512) { return 0; }
     score += 1<<10;
 #endif
 #ifdef QUANT_TENSOR_AMX_INT8
-    if (!is.AMX_INT8()) { return 0; }
+    if (!is.AMX_INT8() || !os_amx) { return 0; }
     score += 1<<11;
 #endif
 
