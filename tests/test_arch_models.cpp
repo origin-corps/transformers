@@ -401,11 +401,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 20, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 27, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 137, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 130, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Unknown)) == "(unknown)", "wire name unknown sentinel");
@@ -709,6 +709,177 @@ int main() {
                 auto graph = res.model->build_arch_graph(ub, {});
                 check(graph->node_count(FusionOp::kMulMatId) == 2, "bailingmoe expert nodes");
                 check(graph->t_logits.ne_dim(0) == 50, "bailingmoe logits dims");
+            }
+        }
+
+        // ---- W4 sequential-GELU / layer-norm cluster ----
+        {
+            // codeshell: layer norms with bias, seq gelu
+            MockArchSpec spec;
+            spec.wire = "codeshell";
+            spec.seq_ffn = true;
+            spec.norm_bias = true;
+            spec.wo_bias = true;
+            spec.ff_bias = true;
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "codeshell factory");
+            if (res.model) {
+                check(res.model->hparams().rope_mode == 2, "codeshell rope mode offset-half");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kNorm) == 5, "codeshell layer-norm nodes (attn/ffn/output)");
+                check(graph->node_count(FusionOp::kRmsNorm) == 0, "codeshell has no rms-norm nodes");
+                check(graph->node_count(FusionOp::kGelu) == 2, "codeshell gelu nodes");
+                check(graph->node_count(FusionOp::kRope) == 4, "codeshell rope nodes");
+                check(graph->node_count(FusionOp::kAdd) == 15, "codeshell add nodes (norm/wo/ff biases + residuals)");
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "codeshell logits dims");
+            }
+        }
+        {
+            // falcon: no ffn norm, ffn reads first attn norm, parallel sum;
+            // the second-attn-norm variant adds one norm per layer
+            MockArchSpec spec;
+            spec.wire = "falcon";
+            spec.seq_ffn = true;
+            spec.norm_bias = true;
+            spec.fused_qkv = true;
+            spec.omit_ffn_norm = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "falcon factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kNorm) == 3, "falcon layer-norm nodes (attn + output, no ffn norm)");
+                check(graph->node_count(FusionOp::kGelu) == 2, "falcon gelu nodes");
+                check(graph->node_count(FusionOp::kAdd) == 7, "falcon add nodes (parallel sums)");
+                check(graph->t_logits.ne_dim(0) == 50, "falcon logits dims");
+            }
+            spec.second_attn_norm = true;
+            auto res2 = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res2.model != nullptr, "falcon second-norm factory");
+            if (res2.model) {
+                auto graph2 = res2.model->build_arch_graph(ub, {});
+                check(graph2->node_count(FusionOp::kNorm) == 5, "falcon second attn norm nodes");
+                check(graph2->node_count(FusionOp::kAdd) == 9, "falcon second-norm add nodes");
+            }
+        }
+        {
+            // gptneox: metadata selects serial vs parallel residual; the
+            // serial graph carries an ffn_inp node label, parallel does not
+            auto has_label = [](const FusionArchGraphContext& g, const std::string& label) {
+                for (const auto& n : g.nodes()) {
+                    if (n.label == label) return true;
+                }
+                return false;
+            };
+            MockArchSpec spec;
+            spec.wire = "gptneox";
+            spec.seq_ffn = true;
+            spec.norm_bias = true;
+            spec.wo_bias = true;
+            spec.ff_bias = true;
+            spec.fused_qkv = true;
+            spec.fused_qkv_bias = true;
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "gptneox factory");
+            if (res.model) {
+                check(!res.model->hparams().parallel_residual, "gptneox serial by default");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kNorm) == 5, "gptneox layer-norm nodes");
+                check(graph->node_count(FusionOp::kGelu) == 2, "gptneox gelu nodes");
+                check(graph->node_count(FusionOp::kAdd) == 17, "gptneox serial add nodes");
+                check(has_label(*graph, "ffn_inp@0"), "gptneox serial has ffn_inp residual node");
+            }
+            spec.parallel_residual = true;
+            auto res2 = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res2.model != nullptr, "gptneox parallel factory");
+            if (res2.model) {
+                check(res2.model->hparams().parallel_residual, "gptneox parallel_residual metadata read");
+                auto graph2 = res2.model->build_arch_graph(ub, {});
+                check(graph2->node_count(FusionOp::kGelu) == 2, "gptneox parallel gelu nodes");
+                check(!has_label(*graph2, "ffn_inp@0"), "gptneox parallel has no ffn_inp node");
+                check(graph2->t_logits.ne_dim(0) == 50, "gptneox parallel logits dims");
+            }
+        }
+        {
+            MockArchSpec spec;
+            spec.wire = "starcoder2";
+            spec.seq_ffn = true;
+            spec.norm_bias = true;
+            spec.wo_bias = true;
+            spec.ff_bias = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "starcoder2 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kNorm) == 5, "starcoder2 layer-norm nodes");
+                check(graph->node_count(FusionOp::kGelu) == 2, "starcoder2 gelu nodes");
+                check(graph->node_count(FusionOp::kRope) == 4, "starcoder2 rope nodes");
+                check(graph->node_count(FusionOp::kAdd) == 15, "starcoder2 add nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "starcoder2 logits dims");
+            }
+        }
+        {
+            // bloom: embedding-output norm, no rope nodes at all
+            MockArchSpec spec;
+            spec.wire = "bloom";
+            spec.seq_ffn = true;
+            spec.norm_bias = true;
+            spec.wo_bias = true;
+            spec.ff_bias = true;
+            spec.fused_qkv = true;
+            spec.fused_qkv_bias = true;
+            spec.tok_norm = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "bloom factory");
+            if (res.model) {
+                check(!res.model->hparams().rope_enabled, "bloom rope disabled");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kNorm) == 6, "bloom layer-norm nodes (incl token norm)");
+                check(graph->node_count(FusionOp::kGelu) == 2, "bloom gelu nodes");
+                check(graph->node_count(FusionOp::kRope) == 0, "bloom has no rope nodes");
+                check(graph->node_count(FusionOp::kAdd) == 18, "bloom add nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "bloom logits dims");
+            }
+        }
+        {
+            // phi2: scaled Q (scale nodes), parallel FFN off the attn
+            // norm, output bias add
+            MockArchSpec spec;
+            spec.wire = "phi2";
+            spec.seq_ffn = true;
+            spec.norm_bias = true;
+            spec.wo_bias = true;
+            spec.ff_bias = true;
+            spec.omit_ffn_norm = true;
+            spec.output_bias = true;
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "phi2 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kNorm) == 3, "phi2 layer-norm nodes (attn + output)");
+                check(graph->node_count(FusionOp::kGelu) == 2, "phi2 gelu nodes");
+                check(graph->node_count(FusionOp::kScale) == 2, "phi2 q-scale nodes");
+                check(graph->node_count(FusionOp::kAdd) == 14, "phi2 add nodes (incl output bias)");
+                check(graph->t_logits.ne_dim(0) == 50, "phi2 logits dims");
+            }
+        }
+        {
+            // orion: gated silu sibling on the same layer-norm backbone
+            MockArchSpec spec;
+            spec.wire = "orion";
+            spec.norm_bias = true;
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res.model != nullptr, "orion factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->node_count(FusionOp::kNorm) == 5, "orion layer-norm nodes");
+                check(graph->node_count(FusionOp::kSilu) == 2, "orion silu nodes");
+                check(graph->node_count(FusionOp::kGelu) == 0, "orion has no gelu nodes");
+                check(graph->node_count(FusionOp::kAdd) == 9, "orion add nodes");
+                check(graph->t_logits.ne_dim(0) == 50, "orion logits dims");
             }
         }
 

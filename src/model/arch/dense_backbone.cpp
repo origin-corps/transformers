@@ -6,6 +6,13 @@
 // throwing checks; per-arch variation enters through
 // FusionDenseArchOptions plus hyperparameter fields (scales, rope
 // enable) that the arch loaders fill from file metadata. C++20.
+//
+// W4 extension: the options gained a norm kind + optional norm biases,
+// an optional second attention norm, a selectable parallel-FFN input,
+// an optional pre-attention Q scale, an embedding-output norm and an
+// output bias. Every new option defaults to the W3 behaviour, so the
+// W3 cluster graphs are unchanged; the sequential-GELU layer-norm
+// cluster (and its gated sibling) opts in per arch.
 
 #include <quant/arch_models.h>
 
@@ -63,11 +70,24 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
         ARCH_REQUIRE(n_embd_head == static_cast<int64_t>(hp.n_rot()), "dense backbone graph: head/rot mismatch");
     }
 
-    const float kq_scale = (opt.use_hp_attn_scale && hp.f_attention_scale != 0.0f)
-                               ? hp.f_attention_scale
-                               : 1.0f / std::sqrt(static_cast<float>(n_embd_head));
+    // Norm bias tensor for a role, or absent when this arch's norms carry
+    // no bias. Single-sourced so norm_type/norm_bias cannot drift per site.
+    auto norm_bias_of = [&opt](const FusionArchLayer& layer, const char* role) {
+        return opt.norm_bias ? layer.t(role) : FusionTensor::absent();
+    };
+
+    const float kq_scale = opt.scale_q_before_attn
+                               ? 1.0f
+                               : ((opt.use_hp_attn_scale && hp.f_attention_scale != 0.0f)
+                                      ? hp.f_attention_scale
+                                      : 1.0f / std::sqrt(static_cast<float>(n_embd_head)));
 
     FusionTensor inpL = build_inp_embd(model.tok_embd());
+    if (opt.tok_embd_norm) {
+        inpL = build_norm(inpL, model.tok_embd_norm(),
+                          opt.norm_bias ? model.tok_embd_norm_b() : FusionTensor::absent(), opt.norm_type, 0);
+        cb(inpL, "inp_norm", 0);
+    }
     if (hp.f_embedding_scale != 0.0f) {
         inpL = scale(inpL, hp.f_embedding_scale);
     }
@@ -80,28 +100,38 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
         const auto& layer = model.layer(il);
         const int64_t n_head_kv = hp.n_head_kv(static_cast<uint32_t>(il));
 
+        // First attention norm (also the parallel-FFN source for archs
+        // whose FFN reads it while attention reads a second norm).
+        FusionTensor attn_norm_first = inpL;
         FusionTensor cur = inpL;
         if (opt.pre_attn_norm) {
-            cur = build_norm(inpL, layer.t("attn_norm"), FusionTensor::absent(), FusionNormType::kRms, il);
-            cb(cur, "attn_norm", il);
+            attn_norm_first = build_norm(inpL, layer.t("attn_norm"), norm_bias_of(layer, "attn_norm_b"),
+                                         opt.norm_type, il);
+            cb(attn_norm_first, "attn_norm", il);
+            cur = attn_norm_first;
+            if (opt.second_attn_norm && layer.has("attn_norm_2")) {
+                cur = build_norm(inpL, layer.t("attn_norm_2"), norm_bias_of(layer, "attn_norm_2_b"),
+                                 opt.norm_type, il);
+                cb(cur, "attn_norm_2", il);
+            }
         }
-        const FusionTensor attn_normed = cur;
+        FusionTensor attn_normed = cur;
 
         {
             FusionTensor q;
             FusionTensor k;
             FusionTensor v;
             if (opt.qk_norm == FusionDenseArchOptions::QkNorm::kFullBeforeReshape) {
-                build_qkv_full_norm(*this, layer, cur, hp, n_head, n_head_kv, FusionNormType::kRms, il, q, k, v);
+                build_qkv_full_norm(*this, layer, cur, hp, n_head, n_head_kv, opt.norm_type, il, q, k, v);
             } else {
                 auto qkv = build_qkv(layer, cur, n_embd_head, n_head, n_head_kv, il);
                 q = qkv.q;
                 k = qkv.k;
                 v = qkv.v;
                 if (opt.qk_norm == FusionDenseArchOptions::QkNorm::kPerHeadBeforeRope) {
-                    q = build_norm(q, layer.t("attn_q_norm"), FusionTensor::absent(), FusionNormType::kRms, il);
+                    q = build_norm(q, layer.t("attn_q_norm"), FusionTensor::absent(), opt.norm_type, il);
                     cb(q, "Qcur_normed", il);
-                    k = build_norm(k, layer.t("attn_k_norm"), FusionTensor::absent(), FusionNormType::kRms, il);
+                    k = build_norm(k, layer.t("attn_k_norm"), FusionTensor::absent(), opt.norm_type, il);
                     cb(k, "Kcur_normed", il);
                 }
             }
@@ -116,17 +146,33 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
             cb(q, "Qcur", il);
             cb(k, "Kcur", il);
             cb(v, "Vcur", il);
+            if (opt.scale_q_before_attn) {
+                q = scale(q, 1.0f / std::sqrt(static_cast<float>(n_embd_head)));
+            }
 
             cur = build_attn(layer.t("wo"), layer.t("wo_b"), q, k, v, kq_scale, il, true);
             cb(cur, "attn_out", il);
         }
         if (il == n_layer - 1 && inp_out_ids.present) {
             cur = get_rows(cur, inp_out_ids);
+            // Parallel-FFN archs read an attn-norm output in the FFN, so
+            // that specific tensor must be row-selected too (the W3 code
+            // missed this for the parallel cluster). Serial archs and the
+            // ffn-norm-on-input parallel form consume no norm output here,
+            // so they record no extra node.
+            if (opt.parallel_ffn &&
+                opt.parallel_ffn_input == FusionDenseArchOptions::ParallelFfnInput::kFirstAttnNorm) {
+                attn_norm_first = get_rows(attn_norm_first, inp_out_ids);
+            } else if (opt.parallel_ffn &&
+                       opt.parallel_ffn_input == FusionDenseArchOptions::ParallelFfnInput::kAttnNormed) {
+                attn_normed = get_rows(attn_normed, inp_out_ids);
+            }
             inpSA = get_rows(inpSA, inp_out_ids);
         }
         const FusionTensor attn_out = cur;
         if (opt.post_attn_norm) {
-            cur = build_norm(cur, layer.t("attn_post_norm"), FusionTensor::absent(), FusionNormType::kRms, il);
+            cur = build_norm(cur, layer.t("attn_post_norm"), norm_bias_of(layer, "attn_post_norm_b"),
+                             opt.norm_type, il);
             cb(cur, "attn_post_norm", il);
         }
         if (hp.f_residual_scale != 0.0f) {
@@ -138,9 +184,29 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
             cb(ffn_inp, "ffn_inp", il);
         }
 
-        FusionTensor ffn_cur = opt.parallel_ffn ? attn_normed : ffn_inp;
-        if (opt.pre_ffn_norm && !opt.parallel_ffn) {
-            ffn_cur = build_norm(ffn_inp, layer.t("ffn_norm"), FusionTensor::absent(), FusionNormType::kRms, il);
+        FusionTensor ffn_cur = ffn_inp;
+        if (opt.parallel_ffn) {
+            switch (opt.parallel_ffn_input) {
+                case FusionDenseArchOptions::ParallelFfnInput::kFirstAttnNorm:
+                    ffn_cur = attn_norm_first;
+                    break;
+                case FusionDenseArchOptions::ParallelFfnInput::kFfnNormOnInput:
+                    ffn_cur = opt.pre_ffn_norm
+                                  ? build_norm(inpSA, layer.t("ffn_norm"), norm_bias_of(layer, "ffn_norm_b"),
+                                               opt.norm_type, il)
+                                  : inpSA;
+                    if (opt.pre_ffn_norm) {
+                        cb(ffn_cur, "ffn_norm", il);
+                    }
+                    break;
+                case FusionDenseArchOptions::ParallelFfnInput::kAttnNormed:
+                default:
+                    ffn_cur = attn_normed;
+                    break;
+            }
+        } else if (opt.pre_ffn_norm) {
+            ffn_cur = build_norm(ffn_inp, layer.t("ffn_norm"), norm_bias_of(layer, "ffn_norm_b"),
+                                 opt.norm_type, il);
             cb(ffn_cur, "ffn_norm", il);
         }
 
@@ -184,7 +250,8 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
         }
 
         if (opt.post_ffn_norm) {
-            cur = build_norm(cur, layer.t("ffn_post_norm"), FusionTensor::absent(), FusionNormType::kRms, -1);
+            cur = build_norm(cur, layer.t("ffn_post_norm"), norm_bias_of(layer, "ffn_post_norm_b"),
+                             opt.norm_type, -1);
             cb(cur, "ffn_post_norm", -1);
         }
         if (hp.f_residual_scale != 0.0f) {
@@ -198,11 +265,15 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
         inpL = cur;
     }
 
-    FusionTensor cur = build_norm(inpL, model.output_norm(), FusionTensor::absent(), FusionNormType::kRms, -1);
+    FusionTensor cur = build_norm(inpL, model.output_norm(),
+                                  opt.norm_bias ? model.output_norm_b() : FusionTensor::absent(), opt.norm_type, -1);
     cb(cur, "result_norm", -1);
     t_embd = cur;
 
     cur = build_lora_mm(model.output(), cur);
+    if (opt.output_bias && model.output_b().present) {
+        cur = add(cur, model.output_b());
+    }
     if (hp.f_logit_scale != 0.0f) {
         cur = scale(cur, 1.0f / hp.f_logit_scale);
     }

@@ -75,6 +75,17 @@ struct MockArchSpec {
     uint32_t qk_norm_k_dim = 0;  // attn_k_norm width when > 0
     bool shexp_gate_inp = false; // ffn_gate_inp_shexp tensor in the MoE branch
     bool attn_post_as_ffn_norm = false; // attn_post_norm tensor instead of ffn_norm
+    // Layer-norm cluster extensions (all default off; W3 specs unchanged).
+    bool norm_bias = false;       // *_norm bias tensors (attn/ffn/output/tok)
+    bool wo_bias = false;         // attn_output bias tensor
+    bool ff_bias = false;         // ffn_up / ffn_down bias tensors
+    bool fused_qkv = false;       // one attn_qkv tensor instead of q/k/v
+    bool fused_qkv_bias = false;  // attn_qkv bias tensor (fused path only)
+    bool second_attn_norm = false; // attn_norm_2 weight (+bias when norm_bias)
+    bool tok_norm = false;        // token_embd_norm weight (+bias when norm_bias)
+    bool output_bias = false;     // output bias tensor
+    bool omit_ffn_norm = false;   // no ffn_norm tensor (parallel-residual archs)
+    bool parallel_residual = false; // use_parallel_residual metadata bool
 };
 
 std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec);
