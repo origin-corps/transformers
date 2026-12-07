@@ -208,6 +208,8 @@ add_quant_test_full(test_text_unicode test_text_unicode.cpp quant_tokenizer ${_d
 set_tests_properties(test_text_unicode PROPERTIES LABELS "core")
 add_quant_test_full(test_vocab_synthetic test_vocab_synthetic.cpp quant_tokenizer ${_default_timeout})
 set_tests_properties(test_vocab_synthetic PROPERTIES LABELS "core")
+add_quant_test_full(test_vocab_sessions test_vocab_sessions.cpp quant_tokenizer ${_default_timeout})
+set_tests_properties(test_vocab_sessions PROPERTIES LABELS "core")
 add_quant_test_full(test_fusion_seams test_fusion_seams.cpp quant_inference fusion-common ${_default_timeout})
 set_tests_properties(test_fusion_seams PROPERTIES LABELS "core")
 add_quant_test_full(test_fusion_sampler_numerics test_fusion_sampler_numerics.cpp quant_inference fusion-common ${_default_timeout})
