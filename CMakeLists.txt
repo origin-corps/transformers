@@ -134,7 +134,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/lfm_base.cpp
   src/model/arch/rwkv6_base.cpp
   src/model/arch/rwkv7_base.cpp
-  src/model/arch/llama.cpp
+  src/model/arch/llama_arch.cpp
   src/model/arch/qwen.cpp
   src/model/arch/qwen2.cpp
   src/model/arch/qwen3.cpp
