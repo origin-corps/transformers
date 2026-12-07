@@ -7,6 +7,7 @@
 #include "loom-jit.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -106,6 +107,24 @@ bool quant_tensor_hrx_dispatch(quant_tensor_backend_hrx_context *         ctx,
                        const std::vector<int64_t> &       workload,
                        const std::vector<int64_t> &       scalars,
                        const std::vector<const quant_tensor_tensor *> & buffers);
+
+// Must match the dst type codes in copy/cpy_f32.loom and rows/set_rows_f32.loom.
+inline int quant_tensor_hrx_cpy_dst_code(quant_tensor_type type) {
+    switch (type) {
+        case QUANT_TENSOR_TYPE_F32: return 0;
+        case QUANT_TENSOR_TYPE_F16: return 1;
+        default:            return -1;
+    }
+}
+
+inline int64_t quant_tensor_hrx_span(const quant_tensor_tensor * t) {
+    return (int64_t) (quant_tensor_nbytes(t) / quant_tensor_type_size(t->type));
+}
+
+// Indices and spans are 32-bit launch scalars.
+inline bool quant_tensor_hrx_fits_i32(const quant_tensor_tensor * t) {
+    return quant_tensor_nelements(t) < INT_MAX && quant_tensor_hrx_span(t) < INT_MAX;
+}
 
 inline bool quant_tensor_hrx_elem_strides(const quant_tensor_tensor * t, int64_t s[QUANT_TENSOR_MAX_DIMS]) {
     const size_t ts = quant_tensor_type_size(t->type);
