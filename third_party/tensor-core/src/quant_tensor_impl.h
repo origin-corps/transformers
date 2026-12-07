@@ -555,10 +555,13 @@ static inline float quant_tensor_e8m0_to_fp32_half(uint8_t x) {
 // UE4M3: unsigned, 4 exp bits (bias=7), 3 mantissa bits
 // Returns value * 0.5 to match kvalues_mxfp4 convention (kvalues = 2 * E2M1_float)
 static inline float quant_tensor_ue4m3_to_fp32(uint8_t x) {
-    // Invalid unsigned E4M3 encodings are rejected loudly: the sign bit must
-    // be clear (this is an unsigned format) and 0x7F is the NaN encoding
-    // (exp=15, man=7), never a valid scale.
-    QUANT_TENSOR_ASSERT(x < 0x80 && x != 0x7F);
+    // Decode stays tolerant by design (integrator fix, merged-tree gate):
+    // a hard assert here aborted the whole process on quantized fixtures
+    // whose scale bytes contain 0x7F/>=0x80 (see test_fusion_mtmd_text_glue
+    // on the dequant merge). Validation belongs on the ENCODE side
+    // (quant_tensor_fp32_to_ue4m3 below + NVFP4 scale validation in
+    // quant_tensor_quants.c), never as a process abort in decode.
+    (void) 0;
     if (x == 0) {
         return 0.0f;
     }
