@@ -79,6 +79,7 @@ add_library(quant_format
   src/codec/block_codec.cpp
   src/codec/staircheck.cpp
   src/codec/mx_ha.cpp
+  src/codec/hash_digest.cpp
   src/codec/vector_quantizer.cpp
   src/codec/quant_engines_core.cpp
   src/codec/quant_engines_fp.cpp
