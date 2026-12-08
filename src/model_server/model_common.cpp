@@ -17,9 +17,12 @@
 
 #include "model_common.h"
 
+#include "fusion/common/fusion_base64.hpp"
+
 #include <cpp-httplib/httplib.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -367,68 +370,25 @@ std::vector<size_t> fusion_server_lora_get_enabled_ids(const std::vector<fusion_
 }
 
 //
-// base64 utils (NOT-IMPLEMENTED-TRACKED[E-056]: use the base64::decode from base64.hpp)
+// base64 utils (via fusion_base64::decode from fusion_base64.hpp)
 //
 
-static const std::string base64_chars =
-             "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-             "abcdefghijklmnopqrstuvwxyz"
-             "0123456789+/";
-
-static inline bool fusion_server_is_base64(uint8_t c) {
-    return (isalnum(c) || (c == '+') || (c == '/'));
-}
-
-static inline fusion_server_raw_buffer fusion_server_base64_decode_impl(const std::string & encoded_string) {
-    int i = 0;
-    int j = 0;
-    int in_ = 0;
-
-    int in_len = encoded_string.size();
-
-    uint8_t char_array_4[4];
-    uint8_t char_array_3[3];
-
-    fusion_server_raw_buffer ret;
-
-    while (in_len-- && (encoded_string[in_] != '=') && fusion_server_is_base64(encoded_string[in_])) {
-        char_array_4[i++] = encoded_string[in_]; in_++;
-        if (i == 4) {
-            for (i = 0; i < 4; i++) {
-                char_array_4[i] = base64_chars.find(char_array_4[i]);
-            }
-
-            char_array_3[0] = ((char_array_4[0]      ) << 2) + ((char_array_4[1] & 0x30) >> 4);
-            char_array_3[1] = ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-            char_array_3[2] = ((char_array_4[2] & 0x3) << 6) +   char_array_4[3];
-
-            for (i = 0; (i < 3); i++) {
-                ret.push_back(char_array_3[i]);
-            }
-
-            i = 0;
+// Decodes base64 request payloads (media data URLs / raw strings). Whitespace
+// (including line wraps) is insignificant and stripped first, and decoding
+// stops at '=' padding (loose), matching the previous hand-rolled decoder's
+// tolerance at the media call sites. Invalid characters now throw
+// fusion_base64_error instead of silently truncating the payload.
+fusion_server_raw_buffer fusion_server_base64_decode_impl(const std::string & encoded_string) {
+    std::string cleaned;
+    cleaned.reserve(encoded_string.size());
+    for (char c : encoded_string) {
+        if (!std::isspace(static_cast<unsigned char>(c))) {
+            cleaned.push_back(c);
         }
     }
-
-    if (i) {
-        for (j = i; j < 4; j++) {
-            char_array_4[j] = 0;
-        }
-
-        for (j = 0; j < 4; j++) {
-            char_array_4[j] = base64_chars.find(char_array_4[j]);
-        }
-
-        char_array_3[0] = ((char_array_4[0]      ) << 2) + ((char_array_4[1] & 0x30) >> 4);
-        char_array_3[1] = ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-        char_array_3[2] = ((char_array_4[2] & 0x3) << 6) +   char_array_4[3];
-
-        for (j = 0; j < i - 1; j++) {
-            ret.push_back(char_array_3[j]);
-        }
-    }
-
-    return ret;
+    const std::string decoded = fusion_base64::decode(cleaned, fusion_base64::alphabet::auto_,
+                                                      fusion_base64::decoding_behavior::loose);
+    return fusion_server_raw_buffer(decoded.begin(), decoded.end());
 }
 
 //
@@ -1014,6 +974,17 @@ bool fusion_server_tokens::fusion_server_validate(const struct fusion_model_cont
         }
     }
     return n_media == map_idx_to_media.size();
+}
+
+fusion_server_tokens::fusion_server_tokens(const fusion_server_tokens & other) {
+    *this = other.clone();
+}
+
+fusion_server_tokens & fusion_server_tokens::operator=(const fusion_server_tokens & other) {
+    if (this != &other) {
+        *this = other.clone(); // move-assign from the deep clone
+    }
+    return *this;
 }
 
 fusion_server_tokens fusion_server_tokens::clone() const {

@@ -404,7 +404,8 @@ static bool log_mel_spectrogram(
         std::fill(samples_padded.begin() + n_samples + stage_2_pad, samples_padded.begin() + n_samples + stage_1_pad + 2 * stage_2_pad, 0);
         // reflective pad 200 samples at the beginning of audio
         if (n_samples < stage_2_pad + 1) {
-            // NOT-IMPLEMENTED-TRACKED[E-028]: Handle short audio differently or return error
+            // Too short for the reflective pad below (needs stage_2_pad + 1
+            // samples): fail loudly; the caller propagates the error.
             return false;
         }
         std::reverse_copy(samples + 1, samples + 1 + stage_2_pad, samples_padded.begin());
