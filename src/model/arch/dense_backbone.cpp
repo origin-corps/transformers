@@ -364,6 +364,10 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 moe_out = add(moe_out, mul(shexp, gate));
                 cb(moe_out, "ffn_out", il);
             }
+            if (opt.moe_shared_sum_scale != 1.0f && layer.has("ffn_gate_shexp")) {
+                moe_out = scale(moe_out, opt.moe_shared_sum_scale);
+                cb(moe_out, "ffn_moe_scaled", il);
+            }
             cur = moe_out;
         } else if (opt.seq_ffn && opt.seq_swiglu_split) {
             // The up tensor packs gate rows first, then value rows; split
