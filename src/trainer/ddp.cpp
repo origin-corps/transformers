@@ -66,6 +66,9 @@ void DistributedDataParallel::build_buckets() {
         int64_t p_numel = p->numel();
         if (current_numel + p_numel > bucket_numel_ && current_numel > 0) {
             current.size = current_numel;
+            // allreduce_bucket reads .numel (not .size); leaving it 0 made
+            // every allreduce a no-op. Keep both fields in sync.
+            current.numel = current_numel;
             current.buffer = Tensor({current_numel});
             buckets_.push_back(std::move(current));
             current = Bucket();
@@ -77,6 +80,7 @@ void DistributedDataParallel::build_buckets() {
 
     if (current_numel > 0) {
         current.size = current_numel;
+        current.numel = current_numel;
         current.buffer = Tensor({current_numel});
         buckets_.push_back(std::move(current));
     }
@@ -350,7 +354,9 @@ void DistributedDataParallel::async_sync_loop() {
     while (async_running_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (!async_running_.load()) break;
-        std::lock_guard<std::mutex> lock(async_mutex_);
+        // Do NOT lock async_mutex_ here: sync_gradients() locks it in ASYNC
+        // mode, and std::mutex is non-recursive — locking in both places
+        // self-deadlocked the worker thread forever.
         sync_gradients();
     }
 }
