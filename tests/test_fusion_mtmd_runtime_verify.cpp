@@ -1470,6 +1470,184 @@ void case_yasa2(fusion_mtmd_backends & backends) {
     run_case_tail("YASA2", backends, m, img, false, 64, m.mm_2_b, PERTURB_BIAS_DELTA);
 }
 
+void case_qwen3a(fusion_mtmd_backends & backends) {
+    if (!want_case("QWEN3A")) return;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_QWEN3A);
+    m.hparams.n_mel_bins = 8;
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], "qwen3a.blk0", false, false);
+    // 3 stride-2 conv2d blocks on [100 frames, 8 mel, 1]:
+    // 100x8 -> 50x4 -> 25x2 -> 13x1, out channels 4 throughout.
+    m.conv2d_1_w = s.make("qwen3a.conv1.w", FillKind::Mat, {3, 3, 1, 4});
+    m.conv2d_1_b = s.make("qwen3a.conv1.b", FillKind::Bias, {4});
+    m.conv2d_2_w = s.make("qwen3a.conv2.w", FillKind::Mat, {3, 3, 4, 4});
+    m.conv2d_2_b = s.make("qwen3a.conv2.b", FillKind::Bias, {4});
+    m.conv2d_3_w = s.make("qwen3a.conv3.w", FillKind::Mat, {3, 3, 4, 4});
+    m.conv2d_3_b = s.make("qwen3a.conv3.b", FillKind::Bias, {4});
+    // flattened features OH*OC = 1*4 -> d_model
+    m.conv_out_w = s.make("qwen3a.conv_out.w", FillKind::Mat, {4, kEmbd});
+    m.position_embeddings = s.make("qwen3a.pos_embd", FillKind::Pos, {kEmbd, 16});
+    m.mm_1_w = s.make("qwen3a.mm1.w", FillKind::Mat, {kEmbd, kFF});
+    m.mm_1_b = s.make("qwen3a.mm1.b", FillKind::Bias, {kFF});
+    m.mm_2_w = s.make("qwen3a.mm2.w", FillKind::Mat, {kFF, kText});
+    m.mm_2_b = s.make("qwen3a.mm2.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(100, 8, true);
+    run_case_tail("QWEN3A", backends, m, img, true, 13, m.mm_2_b, PERTURB_BIAS_DELTA);
+}
+
+void case_muse_spark_audio(fusion_mtmd_backends & backends) {
+    if (!want_case("MUSE_SPARK_AUDIO")) return;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MUSE_SPARK_AUDIO);
+    m.hparams.n_mel_bins = 1;
+    m.hparams.audio_conv_kernel_size = 3;
+    m.hparams.audio_patch_sizes = {2, 2};
+    m.hparams.audio_hidden_sizes = {kEmbd, kEmbd};
+    m.hparams.audio_depths = {1, 1};
+    m.hparams.n_layer = 2;
+
+    m.a_patches.resize(2);
+    m.a_patches[0].proj_w = s.make("muse_spark.patch0.w", FillKind::Mat, {2, kEmbd});
+    m.a_patches[0].proj_b = s.make("muse_spark.patch0.b", FillKind::Bias, {kEmbd});
+    m.a_patches[0].norm_w = s.make("muse_spark.patch0.norm.w", FillKind::NormW, {kEmbd});
+    m.a_patches[1].proj_w = s.make("muse_spark.patch1.w", FillKind::Mat, {kEmbd * 2, kEmbd});
+    m.a_patches[1].proj_b = s.make("muse_spark.patch1.b", FillKind::Bias, {kEmbd});
+    m.a_patches[1].norm_w = s.make("muse_spark.patch1.norm.w", FillKind::NormW, {kEmbd});
+
+    m.layers.resize(2);
+    for (int i = 0; i < 2; i++) {
+        char tag[96];
+        std::snprintf(tag, sizeof(tag), "muse_spark.blk%d", i);
+        auto & L = m.layers[i];
+        L.conv_w = s.make((std::string(tag) + ".conv.w").c_str(), FillKind::Mat, {3, 1, kEmbd});
+        L.conv_b = s.make((std::string(tag) + ".conv.b").c_str(), FillKind::Bias, {kEmbd});
+        L.conv_norm_w = s.make((std::string(tag) + ".conv_norm.w").c_str(), FillKind::NormW, {kEmbd});
+        L.ff_up_w = s.make((std::string(tag) + ".ff_up.w").c_str(), FillKind::Mat, {kEmbd, kFF});
+        L.ff_up_b = s.make((std::string(tag) + ".ff_up.b").c_str(), FillKind::Bias, {kFF});
+        L.ff_down_w = s.make((std::string(tag) + ".ff_down.w").c_str(), FillKind::Mat, {kFF, kEmbd});
+        L.ff_down_b = s.make((std::string(tag) + ".ff_down.b").c_str(), FillKind::Bias, {kEmbd});
+    }
+    m.pre_ln_w = s.make("muse_spark.pre_ln.w", FillKind::NormW, {kEmbd});
+    m.mm_fc_w = s.make("muse_spark.mm_fc.w", FillKind::Mat, {kEmbd, kText});
+    m.mm_fc_b = s.make("muse_spark.mm_fc.b", FillKind::Bias, {kText});
+    m.post_ln_w = s.make("muse_spark.post_ln.w", FillKind::NormW, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(16, 1, true);
+    run_case_tail("MUSE_SPARK_AUDIO", backends, m, img, true, 4, nullptr, PERTURB_NONE);
+}
+
+void case_vibevoice_asr(fusion_mtmd_backends & backends) {
+    if (!want_case("VIBEVOICE_ASR")) return;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_VIBEVOICE_ASR);
+    m.hparams.n_mel_bins = 1;
+    m.hparams.audio_conv_kernel_size = 3;
+    m.hparams.audio_patch_sizes = {2};
+    m.hparams.audio_depths = {1};
+    m.hparams.n_layer = 1;
+
+    for (int e = 0; e < 2; e++) {
+        char etag[32];
+        std::snprintf(etag, sizeof(etag), "vibevoice.e%d", e);
+        auto & enc = m.cnx_enc[e];
+        enc.conv_w.resize(2);
+        enc.conv_b.resize(2);
+        enc.conv_w[0] = s.make((std::string(etag) + ".conv0.w").c_str(), FillKind::Mat, {3, 1, kEmbd});
+        enc.conv_b[0] = s.make((std::string(etag) + ".conv0.b").c_str(), FillKind::Bias, {kEmbd});
+        enc.conv_w[1] = s.make((std::string(etag) + ".conv1.w").c_str(), FillKind::Mat, {3, kEmbd, kEmbd});
+        enc.conv_b[1] = s.make((std::string(etag) + ".conv1.b").c_str(), FillKind::Bias, {kEmbd});
+        enc.blocks.resize(1);
+        auto & L = enc.blocks[0];
+        L.ln_1_w = s.make((std::string(etag) + ".ln1.w").c_str(), FillKind::NormW, {kEmbd});
+        L.conv_w = s.make((std::string(etag) + ".dw.w").c_str(), FillKind::Mat, {3, kEmbd});
+        L.conv_b = s.make((std::string(etag) + ".dw.b").c_str(), FillKind::Bias, {kEmbd});
+        L.ls_1_w = s.make((std::string(etag) + ".ls1.w").c_str(), FillKind::NormW, {kEmbd});
+        L.ln_2_w = s.make((std::string(etag) + ".ln2.w").c_str(), FillKind::NormW, {kEmbd});
+        L.ff_up_w = s.make((std::string(etag) + ".ff_up.w").c_str(), FillKind::Mat, {kEmbd, kFF});
+        L.ff_up_b = s.make((std::string(etag) + ".ff_up.b").c_str(), FillKind::Bias, {kFF});
+        L.ff_down_w = s.make((std::string(etag) + ".ff_down.w").c_str(), FillKind::Mat, {kFF, kEmbd});
+        L.ff_down_b = s.make((std::string(etag) + ".ff_down.b").c_str(), FillKind::Bias, {kEmbd});
+        L.ls_2_w = s.make((std::string(etag) + ".ls2.w").c_str(), FillKind::NormW, {kEmbd});
+    }
+    m.mm_0_w = s.make("vibevoice.mm0.w", FillKind::Mat, {kEmbd, kEmbd});
+    m.mm_0_b = s.make("vibevoice.mm0.b", FillKind::Bias, {kEmbd});
+    m.mm_norm_pre_w = s.make("vibevoice.mm_norm_pre.w", FillKind::NormW, {kEmbd});
+    m.mm_1_w = s.make("vibevoice.mm1.w", FillKind::Mat, {kEmbd, kText});
+    m.mm_1_b = s.make("vibevoice.mm1.b", FillKind::Bias, {kText});
+    m.mm_2_w = s.make("vibevoice.mm2.w", FillKind::Mat, {kEmbd, kEmbd});
+    m.mm_2_b = s.make("vibevoice.mm2.b", FillKind::Bias, {kEmbd});
+    m.mm_norm_mid_w = s.make("vibevoice.mm_norm_mid.w", FillKind::NormW, {kEmbd});
+    m.mm_3_w = s.make("vibevoice.mm3.w", FillKind::Mat, {kEmbd, kText});
+    m.mm_3_b = s.make("vibevoice.mm3.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(16, 1, true);
+    run_case_tail("VIBEVOICE_ASR", backends, m, img, true, 8, nullptr, PERTURB_NONE);
+}
+
+void case_mimo_audio(fusion_mtmd_backends & backends) {
+    if (!want_case("MIMO_AUDIO")) return;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MIMO_AUDIO);
+    m.hparams.n_mel_bins = 8;
+    m.hparams.rope_theta = 10000.0f;
+    m.hparams.n_layer = 3;
+    m.hparams.wa_pattern_mode = {-1, 0, -1}; // layer 1 windowed so window_mask is consumed
+    m.hparams.attn_window_size = 4;
+    m.hparams.audio_local_group_size = 2;
+    m.hparams.audio_local_n_layer = 1;
+    m.hparams.rvq_codebook_size = {2};
+
+    m.conv1d_1_w = s.make("mimo_audio.conv1.w", FillKind::Mat, {3, 8, kEmbd});
+    m.conv1d_1_b = s.make("mimo_audio.conv1.b", FillKind::Bias, {1, kEmbd});
+    m.conv1d_2_w = s.make("mimo_audio.conv2.w", FillKind::Mat, {3, kEmbd, kEmbd});
+    m.conv1d_2_b = s.make("mimo_audio.conv2.b", FillKind::Bias, {1, kEmbd});
+
+    m.layers.resize(3);
+    for (int i = 0; i < 3; i++) {
+        char tag[96];
+        std::snprintf(tag, sizeof(tag), "mimo_audio.blk%d", i);
+        provision_layer(s, m.layers[i], tag, false, false);
+    }
+    m.post_ln_w = s.make("mimo_audio.post_ln.w", FillKind::NormW, {kEmbd});
+    m.post_ln_b = s.make("mimo_audio.post_ln.b", FillKind::Bias, {kEmbd});
+    m.downsample_conv_w = s.make("mimo_audio.downsample_conv.w", FillKind::Mat, {2, kEmbd, kEmbd});
+    m.downsample_norm_w = s.make("mimo_audio.downsample_norm.w", FillKind::NormW, {kEmbd});
+    m.downsample_norm_b = s.make("mimo_audio.downsample_norm.b", FillKind::Bias, {kEmbd});
+
+    m.rvq_codebook = s.make("mimo_audio.rvq_codebook", FillKind::Mat, {kEmbd, 2, 1});
+    m.mm_a_code_embd = s.make("mimo_audio.code_embd", FillKind::Mat, {kEmbd, 4, 1});
+
+    m.mm_a_local_layers.resize(1);
+    {
+        auto & L = m.mm_a_local_layers[0];
+        L.ln_1_w = s.make("mimo_audio.local0.ln1.w", FillKind::NormW, {kEmbd});
+        L.q_w = s.make("mimo_audio.local0.q.w", FillKind::Mat, {kEmbd, kEmbd});
+        L.k_w = s.make("mimo_audio.local0.k.w", FillKind::Mat, {kEmbd, kEmbd});
+        L.v_w = s.make("mimo_audio.local0.v.w", FillKind::Mat, {kEmbd, kEmbd});
+        L.o_w = s.make("mimo_audio.local0.o.w", FillKind::Mat, {kEmbd, kEmbd});
+        L.ln_2_w = s.make("mimo_audio.local0.ln2.w", FillKind::NormW, {kEmbd});
+        L.ff_up_w = s.make("mimo_audio.local0.ff_up.w", FillKind::Mat, {kEmbd, kFF});
+        L.ff_gate_w = s.make("mimo_audio.local0.ff_gate.w", FillKind::Mat, {kEmbd, kFF});
+        L.ff_down_w = s.make("mimo_audio.local0.ff_down.w", FillKind::Mat, {kFF, kEmbd});
+    }
+    m.mm_a_local_norm_w = s.make("mimo_audio.local_norm.w", FillKind::NormW, {kEmbd});
+    m.mm_1_w = s.make("mimo_audio.mm1.w", FillKind::Mat, {kEmbd * 2, kFF});
+    m.mm_2_w = s.make("mimo_audio.mm2.w", FillKind::Mat, {kFF, kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(16, 8, true);
+    run_case_tail("MIMO_AUDIO", backends, m, img, true, 2, nullptr, PERTURB_NONE);
+}
+
 void case_deepseekocr(fusion_mtmd_backends & backends) {
     if (!want_case("DEEPSEEKOCR")) return;
     SynthModel s; s.init_ctx();
@@ -2085,41 +2263,6 @@ void probe_real_weights() {
 
 
 
-void case_qwen3a(fusion_mtmd_backends & backends) {
-    if (!want_case("QWEN3A")) return;
-    SynthModel s; s.init_ctx();
-    auto & m = s.model;
-    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_QWEN3A);
-    m.modality = FUSION_MTMD_MODALITY_AUDIO;
-    const int ne = kEmbd;
-    const int c  = 4;  // conv channels (real model 480; numerics size-agnostic)
-    const int n_mel = m.hparams.n_mel_bins; // 8 in harness; halves 3x to 1
-    (void) n_mel;
-    m.hparams.n_embd = ne;
-    m.hparams.n_head = kHead;
-    m.hparams.n_head_kv = kHead;
-    m.hparams.n_layer = 1;
-    m.layers.resize(1);
-    provision_layer(s, m.layers[0], "qwen3a.blk0", true, true);
-    m.conv2d_1_w = s.make("qwen3a.conv1.w", FillKind::Mat, {3, 3, 1, c});
-    m.conv2d_1_b = s.make("qwen3a.conv1.b", FillKind::Bias, {c});
-    m.conv2d_2_w = s.make("qwen3a.conv2.w", FillKind::Mat, {3, 3, c, c});
-    m.conv2d_2_b = s.make("qwen3a.conv2.b", FillKind::Bias, {c});
-    m.conv2d_3_w = s.make("qwen3a.conv3.w", FillKind::Mat, {3, 3, c, c});
-    m.conv2d_3_b = s.make("qwen3a.conv3.b", FillKind::Bias, {c});
-    // conv output per chunk: OW=13, OH=n_mel/8=1, OC=c
-    const int oh_out = n_mel / 8 > 0 ? n_mel / 8 : 1; // OH after 3 stride-2 convs
-    m.conv_out_w = s.make("qwen3a.conv_out.w", FillKind::Mat, {oh_out * c, ne});
-    m.conv_out_b = s.make("qwen3a.conv_out.b", FillKind::Bias, {ne});
-    m.position_embeddings = s.make("qwen3a.pos_embd", FillKind::Pos, {ne, 13});
-    m.mm_1_w = s.make("qwen3a.mm1.w", FillKind::Mat, {ne, kFF}); m.mm_1_b = s.make("qwen3a.mm1.b", FillKind::Bias, {kFF});
-    m.mm_2_w = s.make("qwen3a.mm2.w", FillKind::Mat, {kFF, kText}); m.mm_2_b = s.make("qwen3a.mm2.b", FillKind::Bias, {kText});
-    s.finish(backends.backend_cpu);
-    const auto img = make_image(100, n_mel, true); // one full 100-frame chunk
-    const int n_out = m.n_output_tokens(&img);
-    run_case_tail("QWEN3A", backends, m, img, true, n_out, m.mm_2_b, PERTURB_BIAS_DELTA);
-}
-
 
 void case_voxtral_rt(fusion_mtmd_backends & backends) {
     if (!want_case("VOXTRAL_RT")) return;
@@ -2456,6 +2599,10 @@ int main() {
     case_minimax_m3(backends);
     case_gemma3nv(backends);
     case_yasa2(backends);
+    case_qwen3a(backends);
+    case_muse_spark_audio(backends);
+    case_vibevoice_asr(backends);
+    case_mimo_audio(backends);
     case_deepseekocr(backends);
     case_deepseekocr2(backends);
     case_granite4v(backends);
@@ -2473,7 +2620,6 @@ int main() {
     // Pass E (mtmd-47): newly provisioned builders.
     case_conformer(backends);
     case_parakeet(backends);
-    case_qwen3a(backends);
     case_voxtral_rt(backends);
     case_gemma4ua(backends);
     case_kimik25(backends);
