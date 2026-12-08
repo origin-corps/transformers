@@ -5,11 +5,13 @@
 //
 // Change notice: new Fusion-authored executor. It consumes the IR recorded
 // by the arch builders (quant/arch_graph.h) and evaluates it with
-// quant_tensor_* tensor-core ops. Supported scope: F32 named inputs
-// (weights/inputs supplied as float buffers; I32 via idata) and the
-// elementwise/norm/matmul/view/reshape/permute/cont/softmax/get_rows/
-// sum_rows/clamp/swiglu-split/cpy ops, plus rope (normal/neox, no
-// recorded scaling factors), scaled dot-product attention via the
+// quant_tensor_* tensor-core ops. Supported scope: named inputs in
+// F32 (float buffers), I32 (via idata), F16/BF16 (converted from F32
+// buffers), and quantized packed bytes (Q8_0/Q4_0/Q4_K/Q5_K/Q6_K/Q8_K),
+// plus the elementwise/norm/matmul/view/reshape/permute/cont/softmax/
+// get_rows/sum_rows/clamp/swiglu-split/cpy ops, plus rope
+// (normal/neox/mrope/vision/imrope with recorded scaling), scaled
+// dot-product attention via the
 // flash-attention tensor-core op (causal mask generated from the IR
 // shapes when the model is causal), concat/repeat/pad_ext, mul_mat_id
 // decomposed into top-k ids + three indexed matmuls, and the recurrent
@@ -49,7 +51,11 @@
 namespace quant {
 
 struct FusionExecutorInput {
-    const float * data = nullptr; // F32 elements, ggml row-major layout
+    // F32 elements (ggml row-major) for F32/F16/BF16 nodes (F16/BF16 are
+    // converted from these F32 values); packed block bytes for quantized
+    // nodes (Q8_0/Q4_0/Q4_K/Q5_K/Q6_K/Q8_K), byte count derived from the
+    // target tensor. n_elements always counts elements, not bytes.
+    const float * data = nullptr;
     int64_t n_elements = 0;
     // Optional int32 view of the same buffer for I32-typed nodes
     // (positions / expert ids). When null, an I32 node's elements are
@@ -57,15 +63,18 @@ struct FusionExecutorInput {
     const int32_t * idata = nullptr;
 };
 
-// One named state tensor carried between executor runs. Exactly one of
-// f32/i32 holds the elements, matching `type`.
+// One named state tensor carried between executor runs. Exactly one
+// payload holds the elements, matching `type`: f32 (F32), i32 (I32),
+// h16 (raw 16-bit words for F16/BF16).
 struct FusionStateTensor {
     ArchElemType type = ArchElemType::F32;
     std::vector<float> f32;
     std::vector<int32_t> i32;
+    std::vector<uint16_t> h16;
     int64_t n_elements() const {
-        return type == ArchElemType::I32 ? static_cast<int64_t>(i32.size())
-                                         : static_cast<int64_t>(f32.size());
+        if (type == ArchElemType::I32) return static_cast<int64_t>(i32.size());
+        if (type == ArchElemType::F16 || type == ArchElemType::BF16) return static_cast<int64_t>(h16.size());
+        return static_cast<int64_t>(f32.size());
     }
 };
 
