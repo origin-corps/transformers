@@ -81,6 +81,8 @@ struct MockArchSpec {
     bool ff_bias = false;         // ffn_up / ffn_down bias tensors
     bool ff_gate_bias = false;    // ffn_gate bias tensor (additional)
     bool ffn_act_scales = false;  // sequential-FFN activation scales tensor
+    bool attn_gate = false;       // per-head attention gate tensor (attn_gate.weight)
+    bool layer_out_scale = false; // per-layer output scale tensor (layer_output_scale)
     bool fused_qkv = false;       // one attn_qkv tensor instead of q/k/v
     bool fused_qkv_bias = false;  // attn_qkv bias tensor (fused path only)
     bool second_attn_norm = false; // attn_norm_2 weight (+bias when norm_bias)
