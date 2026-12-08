@@ -10,10 +10,14 @@
 // classes and cannot be included together.
 #undef NDEBUG   // keep assert() live in Release
 #include "quant/inference_opt.h"
+#include "quant/qwen35_tokenizer.h"
+#include "inference.h"
 
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <cstdio>
 #include <stdexcept>
@@ -236,6 +240,75 @@ static void test_dynamic_batcher_and_reranker_tokenizer() {
     assert(std::isfinite(s));
 }
 
+// DEFECTS I-2: InferenceEngine::load resolves tokenizer.json (model dir)
+// first, then the legacy <model>.vocab, and fails naming both when absent.
+static void test_inference_engine_tokenizer_resolution() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "quant_engine_tok_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 1000;
+    cfg.hidden_size = 32;
+    cfg.num_layers = 1;
+    cfg.num_heads = 4;
+    cfg.num_kv_heads = 2;
+    cfg.head_dim = 8;
+    cfg.ffn_hidden_size = 64;
+    cfg.max_seq_len = 64;
+    quant::DenseModel model(cfg);
+    model.init_weights();
+
+    auto write_model = [&](const fs::path& dir) {
+        fs::create_directories(dir, ec);
+        const std::string path = (dir / "model.quant").string();
+        model.save(path);
+        return path;
+    };
+
+    // 1) tokenizer.json present -> loads via Qwen35Tokenizer path.
+    {
+        const fs::path dir = root / "json";
+        const std::string path = write_model(dir);
+        {
+            std::ofstream f(dir / "tokenizer.json");
+            f << "{\"added_tokens\":[{\"id\":0,\"content\":\"<unk>\",\"special\":true},"
+                 "{\"id\":1,\"content\":\"<eos>\",\"special\":true}],"
+                 "\"model\":{\"type\":\"BPE\",\"vocab\":{\"<unk>\":0,\"<eos>\":1,"
+                 "\"a\":2,\"b\":3,\"ab\":4},\"merges\":[\"a b\"]}}";
+        }
+        quant::engine::InferenceEngine engine;
+        quant::Status st = engine.load(path);
+        if (!st) std::fprintf(stderr, "engine load (json) failed: %s\n", st.msg.c_str());
+        assert(st);
+    }
+
+    // 2) No tokenizer.json, legacy <model>.vocab present -> BPETokenizer path.
+    {
+        const fs::path dir = root / "vocab";
+        const std::string path = write_model(dir);
+        quant::BPETokenizer tok;
+        tok.train({"hello world", "hello quant world"}, 128);
+        tok.save((dir / "model.vocab").string());
+        quant::engine::InferenceEngine engine;
+        quant::Status st = engine.load(path);
+        assert(st);
+    }
+
+    // 3) Neither present -> fails, naming both candidate locations.
+    {
+        const fs::path dir = root / "bare";
+        const std::string path = write_model(dir);
+        quant::engine::InferenceEngine engine;
+        quant::Status st = engine.load(path);
+        assert(!st);
+        assert(st.msg.find("tokenizer.json") != std::string::npos);
+    }
+
+    fs::remove_all(root, ec);
+}
+
 int main() {
     try {
         test_mqa_shared_kv_and_validation();
@@ -245,6 +318,7 @@ int main() {
         test_mqa_cache_equivalence();
         test_embedding_tokenizer_wiring();
         test_dynamic_batcher_and_reranker_tokenizer();
+        test_inference_engine_tokenizer_resolution();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "EXCEPTION: %s\n", e.what());
         return 2;
