@@ -5385,8 +5385,10 @@ static void fusion_mtmd_debug_encode_impl(fusion_mtmd_context * ctx, fusion_mtmd
     int n_mmproj_embd = sctx->model.n_mmproj_embd();
     int n_tokens = sctx->model.n_output_tokens(&image);
     std::vector<float> embd_output(n_tokens * n_mmproj_embd, 0.0f);
-    bool ok = sctx->encode_image(ctx->n_threads,
-        &image,
+    fusion_mtmd_image_f32_batch imgs;
+    imgs.entries.push_back(image);
+    bool ok = sctx->encode_batch(ctx->n_threads,
+        &imgs,
         embd_output);
     if (!ok) {
         LOG_ERR("%s: failed to encode image\n", __func__);
