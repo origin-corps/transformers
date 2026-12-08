@@ -565,6 +565,7 @@ void quant_tensor_cuda_lightning_indexer(quant_tensor_backend_cuda_context & ctx
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 64, k, QUANT_TENSOR_TYPE_Q5_0)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 64, k, QUANT_TENSOR_TYPE_Q5_1)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 64, k, QUANT_TENSOR_TYPE_Q8_0)
+            LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 64, k, QUANT_TENSOR_TYPE_F8_E4M3)
             QUANT_TENSOR_ABORT("fatal error");
         } else {
             // use vector kernel
@@ -582,6 +583,7 @@ void quant_tensor_cuda_lightning_indexer(quant_tensor_backend_cuda_context & ctx
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 64, k, QUANT_TENSOR_TYPE_Q5_0)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 64, k, QUANT_TENSOR_TYPE_Q5_1)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 64, k, QUANT_TENSOR_TYPE_Q8_0)
+            LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 64, k, QUANT_TENSOR_TYPE_F8_E4M3)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 64, k, QUANT_TENSOR_TYPE_BF16)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 64, k, QUANT_TENSOR_TYPE_F32)
             QUANT_TENSOR_ABORT("fatal error");
@@ -601,6 +603,7 @@ void quant_tensor_cuda_lightning_indexer(quant_tensor_backend_cuda_context & ctx
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 32, k, QUANT_TENSOR_TYPE_Q5_0)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 32, k, QUANT_TENSOR_TYPE_Q5_1)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 32, k, QUANT_TENSOR_TYPE_Q8_0)
+            LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 32, k, QUANT_TENSOR_TYPE_F8_E4M3)
             QUANT_TENSOR_ABORT("fatal error");
         } else {
             // use vector kernel
@@ -618,6 +621,7 @@ void quant_tensor_cuda_lightning_indexer(quant_tensor_backend_cuda_context & ctx
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 32, k, QUANT_TENSOR_TYPE_Q5_0)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 32, k, QUANT_TENSOR_TYPE_Q5_1)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 32, k, QUANT_TENSOR_TYPE_Q8_0)
+            LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 32, k, QUANT_TENSOR_TYPE_F8_E4M3)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 32, k, QUANT_TENSOR_TYPE_BF16)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 32, k, QUANT_TENSOR_TYPE_F32)
             QUANT_TENSOR_ABORT("fatal error");
@@ -637,6 +641,7 @@ void quant_tensor_cuda_lightning_indexer(quant_tensor_backend_cuda_context & ctx
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 16, k, QUANT_TENSOR_TYPE_Q5_0)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 16, k, QUANT_TENSOR_TYPE_Q5_1)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 16, k, QUANT_TENSOR_TYPE_Q8_0)
+            LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 16, k, QUANT_TENSOR_TYPE_F8_E4M3)
             QUANT_TENSOR_ABORT("fatal error");
         } else {
             // use vector kernel
@@ -654,6 +659,7 @@ void quant_tensor_cuda_lightning_indexer(quant_tensor_backend_cuda_context & ctx
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 16, k, QUANT_TENSOR_TYPE_Q5_0)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 16, k, QUANT_TENSOR_TYPE_Q5_1)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 16, k, QUANT_TENSOR_TYPE_Q8_0)
+            LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 16, k, QUANT_TENSOR_TYPE_F8_E4M3)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 16, k, QUANT_TENSOR_TYPE_BF16)
             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 16, k, QUANT_TENSOR_TYPE_F32)
             QUANT_TENSOR_ABORT("fatal error");
@@ -674,6 +680,7 @@ void quant_tensor_cuda_lightning_indexer(quant_tensor_backend_cuda_context & ctx
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, QUANT_TENSOR_TYPE_Q5_0)
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, QUANT_TENSOR_TYPE_Q5_1)
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, QUANT_TENSOR_TYPE_Q8_0)
+        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, QUANT_TENSOR_TYPE_F8_E4M3)
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, QUANT_TENSOR_TYPE_BF16)
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, QUANT_TENSOR_TYPE_F32)
         QUANT_TENSOR_ABORT("fatal error");
@@ -693,6 +700,7 @@ void quant_tensor_cuda_lightning_indexer(quant_tensor_backend_cuda_context & ctx
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, QUANT_TENSOR_TYPE_Q5_0)
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, QUANT_TENSOR_TYPE_Q5_1)
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, QUANT_TENSOR_TYPE_Q8_0)
+        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, QUANT_TENSOR_TYPE_F8_E4M3)
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, QUANT_TENSOR_TYPE_BF16)
         LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, QUANT_TENSOR_TYPE_F32)
         QUANT_TENSOR_ABORT("fatal error");
@@ -745,6 +753,7 @@ bool quant_tensor_cuda_lightning_indexer_supported(int device, const quant_tenso
         case QUANT_TENSOR_TYPE_BF16:
         case QUANT_TENSOR_TYPE_F16:
         case QUANT_TENSOR_TYPE_Q8_0:
+        case QUANT_TENSOR_TYPE_F8_E4M3:
         case QUANT_TENSOR_TYPE_Q5_1:
         case QUANT_TENSOR_TYPE_Q5_0:
         case QUANT_TENSOR_TYPE_Q4_1:
