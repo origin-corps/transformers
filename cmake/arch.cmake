@@ -112,6 +112,10 @@ int main() {
            unconditionally under QUANT_AVX2. */
         if (avx2 && fma && f16c && os_ok_ymm()) probe |= 1;
         if (os_ok_zmm() && os_ok_ymm()) probe |= 2;
+        /* Bit4: FMA3 alone. AVX-512 enable gates on this (not bit1, which
+           bundles F16C): kernels use FMA intrinsics under __AVX2__ in
+           AVX-512 builds, so FMA3 execution is the hard requirement. */
+        if (fma && os_ok_ymm()) probe |= 4;
     }
     std::printf("%d\n", probe);
     return probe;
@@ -200,9 +204,11 @@ function(_arch_detect_cpu)
   if(probe_rc GREATER 0)
     math(EXPR _avx2_bit "${probe_rc} & 1")
     math(EXPR _avx512_bit "${probe_rc} & 2")
+    math(EXPR _fma_bit "${probe_rc} & 4")
   else()
     set(_avx2_bit 0)
     set(_avx512_bit 0)
+    set(_fma_bit 0)
   endif()
 
   set(_tool_avx2 TRUE)
@@ -252,10 +258,10 @@ function(_arch_detect_cpu)
     endif()
   endif()
 
-  # AVX512 also requires the AVX2+FMA bit: kernel AVX2/FMA paths compile
+  # AVX512 also requires the FMA3 bit: kernel AVX2/FMA paths compile
   # under __AVX2__ (defined by -mavx512* flags) and would SIGILL/mismatch
   # on a hypothetical AVX-512-without-FMA3 CPU.
-  if(_avx512_bit AND _avx2_bit AND _tool_avx512 AND NOT CMAKE_CROSSCOMPILING)
+  if(_avx512_bit AND _fma_bit AND _tool_avx512 AND NOT CMAKE_CROSSCOMPILING)
     set(QUANT_AVX512 ON CACHE INTERNAL "AVX-512F/BW/VL: compile support AND live CPUID probe both passed")
     message(STATUS "ARCH: AVX-512F/BW/VL enabled (CPUID probe passed, toolchain accepts the flags)")
   else()
@@ -268,7 +274,7 @@ function(_arch_detect_cpu)
       message(STATUS "ARCH: AVX-512 disabled — this CPU does not execute F+BW+VL (scalar/AVX2 path)")
     endif()
   endif()
-  message(STATUS "ARCH: probe exit=${probe_rc} (1=AVX2, 2=AVX-512) -> AVX2=${QUANT_AVX2} AVX512=${QUANT_AVX512}")
+  message(STATUS "ARCH: probe exit=${probe_rc} (1=AVX2, 2=AVX-512, 4=FMA) -> AVX2=${QUANT_AVX2} AVX512=${QUANT_AVX512}")
 endfunction()
 
 # ---------------------------------------------------------------------------
