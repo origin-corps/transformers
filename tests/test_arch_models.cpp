@@ -519,6 +519,77 @@ int main() {
                 check(graph->node_count(FusionOp::kCpy) == 2, "mamba2 ssm write-backs");
             }
         }
+        // falcon-h1 (parallel mamba2 + attention + FFN hybrid)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 2;
+            const int64_t d_conv = 4, d_inner = 32, d_state = 16, dt_rank = 8;
+            const int64_t n_group = 1, conv_dim = d_inner + 2 * n_group * d_state;
+            const int64_t d_in_proj = conv_dim + d_inner + dt_rank;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64;
+
+            quant::MockGgufWriter w;
+            const std::string a = "falcon-h1";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-" + a);
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", static_cast<uint32_t>(n_embd));
+            w.add_u32(a + ".block_count", static_cast<uint32_t>(n_layer));
+            w.add_u32(a + ".feed_forward_length", static_cast<uint32_t>(n_ff));
+            w.add_u32(a + ".attention.head_count", static_cast<uint32_t>(n_head));
+            w.add_u32(a + ".attention.head_count_kv", static_cast<uint32_t>(n_head_kv));
+            w.add_u32(a + ".attention.key_length", static_cast<uint32_t>(n_embd_head));
+            w.add_u32(a + ".attention.value_length", static_cast<uint32_t>(n_embd_head));
+            w.add_u32(a + ".vocab_size", static_cast<uint32_t>(n_vocab));
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_f32(a + ".attention.layer_norm_epsilon", 1e-5f);
+            w.add_u32(a + ".ssm.conv_kernel", static_cast<uint32_t>(d_conv));
+            w.add_u32(a + ".ssm.inner_size", static_cast<uint32_t>(d_inner));
+            w.add_u32(a + ".ssm.state_size", static_cast<uint32_t>(d_state));
+            w.add_u32(a + ".ssm.time_step_rank", static_cast<uint32_t>(dt_rank));
+            w.add_u32(a + ".ssm.group_count", static_cast<uint32_t>(n_group));
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                w.add_tensor(b + "ssm_in.weight", {n_embd, d_in_proj});
+                w.add_tensor(b + "ssm_conv1d.weight", {d_conv, conv_dim});
+                w.add_tensor(b + "ssm_conv1d.bias", {conv_dim});
+                w.add_tensor(b + "ssm_dt.bias", {dt_rank});
+                w.add_tensor(b + "ssm_a", {1, dt_rank});
+                w.add_tensor(b + "ssm_d", {1, dt_rank});
+                w.add_tensor(b + "ssm_norm.weight", {d_inner / n_group, n_group});
+                w.add_tensor(b + "ssm_out.weight", {d_inner, n_embd});
+                w.add_tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head});
+                w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_head * n_head_kv});
+                w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_head * n_head_kv});
+                w.add_tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd});
+                w.add_tensor(b + "ffn_gate.weight", {n_embd, n_ff});
+                w.add_tensor(b + "ffn_down.weight", {n_ff, n_embd});
+                w.add_tensor(b + "ffn_up.weight", {n_embd, n_ff});
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("falcon-h1 factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "falcon-h1 factory creates model");
+            check(std::string(arch_wire_name(QuantArch::FalconH1)) == "falcon-h1", "wire name falcon-h1");
+            if (res.model) {
+                check(res.model->hparams().n_layer() == 2, "falcon-h1 mock n_layer");
+                check(res.model->hparams().ssm_d_inner == 32, "falcon-h1 ssm_d_inner");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "falcon-h1 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "falcon-h1 attention nodes");
+                check(graph->node_count(FusionOp::kSsmScan) == 2, "falcon-h1 scan nodes");
+                check(graph->node_count(FusionOp::kSsmConv) == 2, "falcon-h1 conv nodes");
+                check(graph->node_count(FusionOp::kRecurrentRead) == 2, "falcon-h1 conv reads");
+                check(graph->node_count(FusionOp::kRope) == 4, "falcon-h1 rope nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 0, "falcon-h1 dense (no moe)");
+            }
+        }
 
         // llama (dense, tok_embd output fallback)
         {
