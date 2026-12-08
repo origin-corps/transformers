@@ -133,6 +133,8 @@ set_tests_properties(test_native_weight PROPERTIES LABELS "training")
 
 # ── inference ─────────────────────────────────────────────────────
 add_quant_test_full(test_inference_opt test_inference_opt.cpp quant_inference_opt quant_speculative quant_model quant_inference ${_default_timeout})
+add_quant_test_full(test_inference_pool test_inference_pool.cpp quant_inference_opt ${_default_timeout})
+set_tests_properties(test_inference_pool PROPERTIES LABELS "inference")
 add_quant_test_full(test_mtp_draft_model test_mtp_draft_model.cpp quant_speculative quant_model quant_inference quant_inferno ${_default_timeout})
 set_tests_properties(test_mtp_draft_model PROPERTIES LABELS "inference")
 set_tests_properties(test_inference_opt PROPERTIES LABELS "inference")

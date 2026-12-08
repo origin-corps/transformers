@@ -7,6 +7,7 @@
 #include <iostream>
 #include <cassert>
 #include <cmath>
+#include <stdexcept>
 #include <vector>
 #include <stdexcept>
 
@@ -162,10 +163,46 @@ void test_rotary_apply_finite() {
     assert(all_finite(x));
 }
 
+void test_gqa_non_divisible_throws() {
+    // A1 HIGH regression: num_heads=6 with num_kv_heads=4 has no integer group
+    // size; the old expansion computed kh = h / 1 and read past 4 head planes.
+    quant::TransformerConfig cfg = tiny_cfg();
+    cfg.num_heads = 6;
+    cfg.num_kv_heads = 4;
+    cfg.head_dim = 4;
+    bool threw = false;
+    try {
+        quant::DenseModel model(cfg);
+        (void)model;
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    assert(threw);
+}
+
+void test_kv_append_head_mismatch_throws() {
+    // A1 HIGH regression: a cache sized with num_heads (2) must reject a GQA
+    // append with 4 KV heads instead of reading past the source buffer.
+    quant::KVCache cache;
+    cache.init(1, 16, 2, 4);
+    quant::Tensor k(quant::Shape{1, 4, 1, 4}, quant::DType::F32);
+    quant::Tensor v(quant::Shape{1, 4, 1, 4}, quant::DType::F32);
+    bool threw = false;
+    try {
+        cache.append(0, k, v);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    assert(threw);
+    assert(cache.context_len(0) == 0);
+}
+
 int main() {
     std::cout << "[Test] Running Transformer test..." << std::endl;
     test_forward_shape_finite();
     test_gqa_forward();
+    test_gqa_non_divisible_throws();
+    test_kv_append_head_mismatch_throws();
     test_gqa_rejects_non_divisible_heads();
     test_rope_linear_flag();
     test_rope_ntk_flag();
