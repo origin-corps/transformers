@@ -10,8 +10,11 @@
 //   (5) chat template: Jinja render numeric equality
 //   (6) speculative bound: documented proven bound (see docs)
 #undef NDEBUG
+#include "model_shim_chat.h"
 #include "model_shim_common.h"
 #include "model_shim_runtime.h"
+
+#include "fusion/common/fusion_chat.h"
 
 #include <cstdint>
 #include <cmath>
@@ -137,7 +140,8 @@ namespace {
 // first = reversed), payloads are contiguous Fusion row-major.
 bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_embd_out = nullptr,
                            std::vector<float> * output_weight_out = nullptr,
-                           const std::vector<float> * output_weight_override = nullptr) {
+                           const std::vector<float> * output_weight_override = nullptr,
+                           const std::string * chat_template = nullptr) {
     using namespace fusion_mtmd_synth;
     const int64_t E = N_EMBD, V = N_VOCAB, FF = 32, HD = 4, NH = 4, NHKV = 2;
     const int64_t HQ = HD * NH, GQA = HD * NHKV;
@@ -229,7 +233,11 @@ bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_em
     kv_bool(kv, "tokenizer.ggml.add_bos_token", true);
     kv_bool(kv, "tokenizer.ggml.add_eos_token", false);
     kv_bool(kv, "tokenizer.ggml.add_space_prefix", true);
-    const uint64_t n_kv = 23;
+    uint64_t n_kv = 23;
+    if (chat_template != nullptr) {
+        kv_str(kv, "tokenizer.chat_template", *chat_template);
+        ++n_kv;
+    }
     return write_gguf(path, kv, n_kv, tensors);
 }
 
@@ -609,6 +617,82 @@ int main() {
 
         fusion_model_context_destroy(ctx);
         fusion_model_destroy(m);
+    }
+
+    // =============== (5) chat template via Jinja ===============
+    {
+        const std::string tmpl =
+            "{% for message in messages %}<|im_start|>{{ message.role }}\n{{ message.content }}<|im_end|>\n{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}";
+        const std::string expected =
+            "<|im_start|>system\nYou are helpful.<|im_end|>\n"
+            "<|im_start|>user\nHello<|im_end|>\n"
+            "<|im_start|>assistant\n";
+        const std::string tmpl_model_path = tmp + "\\tiny_qwen3_tmpl.gguf";
+        CHECK(build_tiny_qwen3_gguf(tmpl_model_path, nullptr, nullptr, nullptr, &tmpl));
+
+        auto make_inputs = [&]() {
+            fusion_common_chat_templates_inputs in;
+            fusion_common_chat_msg s; s.role = "system"; s.content = "You are helpful.";
+            fusion_common_chat_msg u; u.role = "user"; u.content = "Hello";
+            in.messages = {s, u};
+            in.add_generation_prompt = true;
+            in.use_jinja = true;
+            return in;
+        };
+
+        CHECK(fusion_common_chat_verify_template(tmpl, true));
+
+        // override-template path (no model)
+        {
+            auto shim_t = fusion_common_chat_templates_init(nullptr, tmpl);
+            CHECK(shim_t != nullptr);
+            auto got = fusion_common_chat_templates_apply(shim_t.get(), make_inputs());
+            CHECK(got.prompt.str() == expected);
+            if (got.prompt.str() != expected) std::printf(" shim prompt: %s\n", got.prompt.str().c_str());
+            CHECK(got.generation_prompt.find("<|im_start|>assistant") != std::string::npos);
+
+            // direct fusion-common render must match exactly
+            auto real_t = fusion_chat_templates_init(tmpl);
+            fusion_chat_templates_inputs ci;
+            fusion_chat_msg s; s.role = "system"; s.content = "You are helpful.";
+            fusion_chat_msg u; u.role = "user"; u.content = "Hello";
+            ci.messages = {s, u};
+            ci.add_generation_prompt = true;
+            ci.use_jinja = true;
+            auto want = fusion_chat_templates_apply(real_t.get(), ci);
+            CHECK(want.prompt.str() == expected);
+            CHECK(got.prompt.str() == want.prompt.str());
+
+            // caps converted + required keys present
+            auto caps = fusion_common_chat_templates_get_caps(shim_t.get());
+            CHECK(caps.contains("supports_preserve_reasoning"));
+            CHECK(caps.contains("reasoning_effort_levels"));
+
+            // format_example delegates to Jinja
+            std::string ex = fusion_common_chat_format_example(shim_t.get(), true, {});
+            CHECK(ex.find("<|im_start|>") != std::string::npos);
+        }
+
+        // model-shipped template path (tokenizer.chat_template GGUF kv)
+        {
+            std::string err;
+            fusion_model * m = fusion_model_load_gguf(tmpl_model_path.c_str(), &err);
+            CHECK(m != nullptr);
+            auto shim_t = fusion_common_chat_templates_init(m, "");
+            CHECK(shim_t != nullptr);
+            CHECK(fusion_common_chat_templates_source(shim_t.get(), "") == tmpl);
+            auto got = fusion_common_chat_templates_apply(shim_t.get(), make_inputs());
+            CHECK(got.prompt.str() == expected);
+            fusion_model_destroy(m);
+        }
+
+        // plain fallback unchanged for template-less models
+        {
+            auto shim_t = fusion_common_chat_templates_init(nullptr, "");
+            auto got = fusion_common_chat_templates_apply(shim_t.get(), make_inputs());
+            CHECK(got.prompt.str() == "system: You are helpful.\nuser: Hello\nassistant:");
+        }
     }
 
     std::printf("[runtime-blockers] %d checks, %d failures\n", checks, failures);

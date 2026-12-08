@@ -1978,6 +1978,11 @@ bool fusion_model_set_lora_adapters(fusion_model_context * ctx, const std::vecto
         }
     }
 
+    // The server re-asserts the slot's adapter list before every batch
+    // (including the common empty list); an unchanged set must not
+    // invalidate per-seq KV/recurrent state.
+    if (patched == ctx->lora_patched) return true;
+
     ctx->lora_patched = std::move(patched);
     ctx->gguf_seqs.clear();
     ctx->seq_ranges.clear();
@@ -1986,11 +1991,17 @@ bool fusion_model_set_lora_adapters(fusion_model_context * ctx, const std::vecto
     ctx->output_positions.clear();
     return true;
 }
+
+bool fusion_model_context_has_lora_patched(const fusion_model_context * ctx) {
+    return ctx != nullptr && !ctx->lora_patched.empty();
+}
 #else
 bool fusion_model_set_lora_adapters(fusion_model_context *, const std::vector<fusion_model_adapter_lora> &, std::string * error) {
     if (error != nullptr) *error = "LoRA adapters require FUSION_SERVER_HAS_EXECUTOR";
     return false;
 }
+
+bool fusion_model_context_has_lora_patched(const fusion_model_context *) { return false; }
 #endif
 
 int32_t fusion_model_decode(fusion_model_context * ctx, fusion_model_batch batch) {
