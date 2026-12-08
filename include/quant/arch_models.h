@@ -117,6 +117,10 @@ struct FusionDenseArchOptions {
     bool seq_ffn = false;        // dense FFN has no gate branch (act on up)
     bool parallel_ffn = false;   // FFN reads the attn-normed input; outputs sum
     uint32_t no_rope_layer_step = 0; // skip rope when (il+1) % step == 0
+    // Sliding-window attention per-layer windows come from hparams
+    // (n_swa + is_swa_impl). Attn logit soft-capping / ALiBi read hparams.
+    bool attn_alibi = false;      // pass hparams.f_max_alibi_bias to attention
+    bool rope_swa_base_from_hp = false; // SWA layers use rope_freq_base_train_swa
     // Layer-norm cluster extensions (defaults keep the RMS cluster graphs
     // byte-identical: no bias adds, no extra norm branch, no Q scaling).
     FusionNormType norm_type = FusionNormType::kRms;
@@ -189,6 +193,14 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+class FusionExaone4Model final : public FusionArchModelBase {
+public:
+    FusionExaone4Model() : FusionArchModelBase(QuantArch::Exaone4) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionInternlm2Model final : public FusionArchModelBase {
 public:
     FusionInternlm2Model() : FusionArchModelBase(QuantArch::Internlm2) {}
@@ -237,6 +249,14 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+class FusionGraniteSwaModel final : public FusionArchModelBase {
+public:
+    FusionGraniteSwaModel() : FusionArchModelBase(QuantArch::GraniteSwa) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionGraniteMoeModel final : public FusionArchModelBase {
 public:
     FusionGraniteMoeModel() : FusionArchModelBase(QuantArch::GraniteMoe) {}
@@ -248,6 +268,14 @@ public:
 class FusionMiniCpmModel final : public FusionArchModelBase {
 public:
     FusionMiniCpmModel() : FusionArchModelBase(QuantArch::Minicpm) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionOlmoModel final : public FusionArchModelBase {
+public:
+    FusionOlmoModel() : FusionArchModelBase(QuantArch::Olmo) {}
     void load_arch_hparams(FusionArchLoader& ml) override;
     void load_arch_tensors(FusionArchLoader& ml) override;
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
@@ -288,6 +316,14 @@ public:
 class FusionPlamoModel final : public FusionArchModelBase {
 public:
     FusionPlamoModel() : FusionArchModelBase(QuantArch::Plamo) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionPlamo3Model final : public FusionArchModelBase {
+public:
+    FusionPlamo3Model() : FusionArchModelBase(QuantArch::Plamo3) {}
     void load_arch_hparams(FusionArchLoader& ml) override;
     void load_arch_tensors(FusionArchLoader& ml) override;
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
@@ -393,6 +429,14 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+class FusionCohere2Model final : public FusionArchModelBase {
+public:
+    FusionCohere2Model() : FusionArchModelBase(QuantArch::Cohere2) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionCommandRModel final : public FusionArchModelBase {
 public:
     FusionCommandRModel() : FusionArchModelBase(QuantArch::CommandR) {}
@@ -420,6 +464,30 @@ public:
 class FusionOpenelmModel final : public FusionArchModelBase {
 public:
     FusionOpenelmModel() : FusionArchModelBase(QuantArch::Openelm) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionGemma2Model final : public FusionArchModelBase {
+public:
+    FusionGemma2Model() : FusionArchModelBase(QuantArch::Gemma2) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionMellumModel final : public FusionArchModelBase {
+public:
+    FusionMellumModel() : FusionArchModelBase(QuantArch::Mellum) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionJaisModel final : public FusionArchModelBase {
+public:
+    FusionJaisModel() : FusionArchModelBase(QuantArch::Jais) {}
     void load_arch_hparams(FusionArchLoader& ml) override;
     void load_arch_tensors(FusionArchLoader& ml) override;
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
