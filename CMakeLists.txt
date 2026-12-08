@@ -430,7 +430,7 @@ if(QUANT_BUILD_TOOLS)
     src/server/json_parser.cpp
   )
   target_include_directories(quant_infer PRIVATE engines/inference)
-  target_link_libraries(quant_infer PRIVATE quant_engine quant_tokenizer quant_adapter)
+  target_link_libraries(quant_infer PRIVATE quant_engine quant_tokenizer)
 
   # ============================================================================
   # transformers-cli — ONE CLI exposing ALL Transformers-Fusion repo
@@ -531,7 +531,7 @@ if(QUANT_BUILD_TOOLS)
   target_link_libraries(quant_format_list PRIVATE quant_format)
 
   add_executable(quant_serve tools/serve.cpp)
-  target_link_libraries(quant_serve PRIVATE quant_production quant_model quant_tokenizer quant_adapter)
+  target_link_libraries(quant_serve PRIVATE quant_production quant_model quant_tokenizer)
 
   add_executable(quant_quantize tools/quantize.cpp)
   target_link_libraries(quant_quantize PRIVATE quant_format quant_kernel)
@@ -540,7 +540,7 @@ if(QUANT_BUILD_TOOLS)
     src/tokenizer/qwen35_tokenizer.cpp
     src/server/json_parser.cpp
   )
-  target_link_libraries(quant_server PRIVATE quant_model quant_tokenizer quant_adapter)
+  target_link_libraries(quant_server PRIVATE quant_model quant_tokenizer)
 
   add_executable(quant_evaluate tools/evaluate.cpp
     src/tokenizer/qwen35_tokenizer.cpp
@@ -709,6 +709,15 @@ if(QUANT_BUILD_ADAPTERS)
   if(TARGET quant_adapter)
     target_link_libraries(quant_engine PRIVATE quant_adapter)
     target_compile_definitions(quant_engine PRIVATE QUANT_ENGINE_GGUF_RUNTIME)
+    # Tools dispatch GGUF through the same optional runtime; adapters-off
+    # configs (build.yml, macos.yml, XCFramework slices) compile them
+    # .quant-only instead of failing on the adapters include path.
+    foreach(_quant_tool quant_infer quant_server quant_serve)
+      if(TARGET ${_quant_tool})
+        target_link_libraries(${_quant_tool} PRIVATE quant_adapter)
+        target_compile_definitions(${_quant_tool} PRIVATE QUANT_TOOLS_GGUF_RUNTIME)
+      endif()
+    endforeach()
   endif()
 endif()
 

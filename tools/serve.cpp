@@ -1,5 +1,7 @@
 #include "quant/production.h"
+#if defined(QUANT_TOOLS_GGUF_RUNTIME)
 #include "adapters/gguf_runtime.h"
+#endif
 #include "quant/model.h"
 #include "quant/tokenizer.h"
 #include "quant/generator.h"
@@ -79,9 +81,13 @@ int main(int argc, char** argv) {
 
     quant::DenseModel model;
     try {
+#if defined(QUANT_TOOLS_GGUF_RUNTIME)
         std::string load_err;
         if (!quant::adapters::load_model_any(args.model_path, model, &load_err))
             throw std::runtime_error(load_err);
+#else
+        model.load(args.model_path);
+#endif
     } catch (const std::exception& e) {
         std::cerr << "Error loading model: " << e.what() << std::endl;
         return 1;
