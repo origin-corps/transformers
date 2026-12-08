@@ -22,6 +22,7 @@
 #include "quant/format_registry.h"
 #include "quant/block_codec.h"
 
+#include <cfloat>
 #include <cstdio>
 #include <cstring>
 #include <cmath>
