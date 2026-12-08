@@ -298,19 +298,37 @@ Remaining blockers:
    embd batches) and gathered `tok_embd` token rows both feed the
    executor, bitwise equal. The tiny FTINY001 runtime still rejects
    embd batches by name.
-4. **ENCODE batches** fail loudly (`missing op: encode graph`).
-5. **Speculative decoding / checkpoints (proven bound).** State
-   prerequisites now exist and are proven bitwise (per-seq snapshot
-   suffix rewind; FSQ1 `state_seq_get/set_data_ext` round trip), but
-   the speculative engine itself is DEFERRED-CORE in fusion-common
+4. **ENCODE batches (proven bound, rechecked on integrator tip
+   `d56c944`).** Fail loudly (`missing op: encode graph`). No server
+   route issues ENCODE batches in this tree, and there is no encode
+   recording surface in the server runtime: graphs record as
+   single-position *causal* decode (`FusionArchCparams` has no encode
+   mode; builders do set `t_embd`, and the MTMD glue records
+   multi-token non-causal graphs for media chunks, but the server
+   ENCODE contract — non-causal multi-token recording plus pooling
+   (`fusion_model_get_pooling_type` is NONE here) and embedding
+   storage — has no implementation or consumer to wire to. A
+   causal single-position pass relabelled ENCODE would fake the
+   semantics, so it is not shipped.
+5. **Speculative decoding / checkpoints (proven bound, rechecked on
+   `d56c944`).** State prerequisites now exist and are proven bitwise
+   (per-seq snapshot suffix rewind; FSQ1 `state_seq_get/set_data_ext`
+   round trip; slot state *files* below), but the speculative engine
+   itself is still DEFERRED-CORE in fusion-common
    (`include/fusion/common/fusion_speculative.h`,
-   `src/common/fusion_speculative.cpp`): `fusion_common_speculative_process`
-   returns false in the shim, so advertising PART/FULL from
-   `fusion_common_context_can_seq_rm` would create a spec context whose
-   every decode throws `failed to process speculative batch`. It stays
-   honest NO (warns and runs non-speculatively) until the core engine
-   lands; slot state save/load *files* likewise remain unsupported by
-   name (in-memory get/set above is real).
+   `src/common/fusion_speculative.cpp` — `fusion_speculative_process`
+   is not implemented there at all): the shim's
+   `fusion_common_speculative_process` returns false, so advertising
+   PART/FULL from `fusion_common_context_can_seq_rm` would create a
+   spec context whose every decode throws
+   `failed to process speculative batch`. It stays honest NO (warns
+   and runs non-speculatively) until the core engine lands.
+   Slot state save/load *files* are implemented (GGUF): FSQF header +
+   packed tokens + FSQ1 blob, returning the payload end offset the
+   server uses to seek checkpoint appendices; continuation after a
+   file restore is bitwise equal to the original run
+   (`tests/test_runtime_blockers.cpp` §6). Tiny/other runtimes still
+   report unsupported by name.
 6. **Chat templates (resolved for Jinja, slice/runtime-blockers).**
    When the model ships `tokenizer.chat_template` or an explicit
    override is given, `model_shim_chat.cpp` renders through the real
