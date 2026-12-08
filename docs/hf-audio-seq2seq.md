@@ -147,12 +147,17 @@ precisely rather than half-built:
 ## Synthetic verification evidence (this slice's test)
 
 `tests/test_fusion_mtmd_hf_audio_seq2seq.cpp`
-(`fusion_mtmd_hf_audio_seq2seq` ctest): 79 checks, 0 failures in-tree.
+(`fusion_mtmd_hf_audio_seq2seq` ctest): 79 checks, 0 failures at `bd65406`;
+89 checks, 0 failures after the `LN_PRE` case-D follow-up (`slice/hf-audio`
+post-merge patch).
 
 Family registry counts; formula tables incl. invalid inputs; name-map cases;
 mel checks; **case A BART-style `LN_POST` + GELU + biases + learned pos**;
 **case B T5-style `RMS_PRE` + ReLU + score_bias relative-bias surrogate**;
-**case C uMT5-style `RMS_PRE` + gated-GELU**; per case: build+compute,
+**case C uMT5-style `RMS_PRE` + gated-GELU**;
+**case D Pegasus-style `LN_PRE` + GELU + biases + learned pos** (added after
+`bd65406` merge at integrator `13151e4` to execute the `LN_PRE` branch the
+`pegasus`/`pegasus_x` registry rows claim); per case: build+compute,
 shape `[n_embd, n_tgt]`, outputs finite, repeat **bitwise** deterministic;
 **causal** — perturbing last target token leaves earlier decoder outputs
 bitwise unchanged (max diff 0) while the perturbed position moves;
