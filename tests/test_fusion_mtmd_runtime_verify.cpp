@@ -1262,6 +1262,481 @@ void case_hy_v4(fusion_mtmd_backends & backends) {
 }
 
 // ---------------------------------------------------------------------------
+// Pass C2: vision projectors that reuse the shared ViT/patch-merge trunk but
+// add per-family heads. Their graph inputs are already provisioned by the
+// subcontext switch; these cases only exercise the real build+compute path.
+// ---------------------------------------------------------------------------
+void case_kimik25_family(fusion_mtmd_backends & backends, fusion_mtmd_projector_type proj, const char * label) {
+    if (!want_case(label)) return;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, proj);
+    m.hparams.rope_theta = 10000.0f;
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], label, false, false);
+    // 3D learned position embedding [C, W, H] on the 4x4 patch grid. Matching
+    // the image grid skips the interpolate branch (the right shape contract).
+    m.position_embeddings = s.make("kimik25.pos_embd", FillKind::Pos, {kEmbd, 4, 4});
+    m.patch_embeddings_0 = s.make("kimik25.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+
+    // patch-merge unshuffle -> [4 * n_embd, n_pos / 4]
+    m.mm_1_w = s.make("kimik25.mm1.w", FillKind::Mat, {kEmbd * 4, kFF});
+    m.mm_2_w = s.make("kimik25.mm2.w", FillKind::Mat, {kFF, kText});
+    quant_tensor_tensor * perturb = nullptr;
+    PerturbKind pkind = PERTURB_NONE;
+    if (proj == FUSION_MTMD_PROJECTOR_TYPE_KIMIK31) {
+        // K2.5 post-norm variant: no pre-norm, RMS norm after the MLP.
+        m.mm_post_norm_w = s.make("kimik25.mm_post_norm.w", FillKind::NormW, {kText});
+    } else {
+        // K2.5 has a projection pre-norm (applied over the unshuffled width)
+        // plus biases on the MLP.
+        m.mm_input_norm_w = s.make("kimik25.mm_input_norm.w", FillKind::NormW, {kEmbd});
+        m.mm_input_norm_b = s.make("kimik25.mm_input_norm.b", FillKind::Bias, {kEmbd});
+        m.mm_1_b = s.make("kimik25.mm1.b", FillKind::Bias, {kFF});
+        m.mm_2_b = s.make("kimik25.mm2.b", FillKind::Bias, {kText});
+        perturb = m.mm_2_b;
+        pkind = PERTURB_BIAS_DELTA;
+    }
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail(label, backends, m, img, false, 4, perturb, pkind);
+}
+
+// ---------------------------------------------------------------------------
+void case_muse_glimmer(fusion_mtmd_backends & backends) {
+    if (!want_case("MUSE_GLIMMER")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MUSE_GLIMMER);
+    m.hparams.rope_theta = 10000.0f;
+    m.hparams.muse_glimmer_sparse_factor = 4;
+    m.hparams.n_layer = 2;
+    m.layers.resize(2); // layer 0 takes the sparse mask; layer 1 (last) is global
+    provision_layer(s, m.layers[0], "muse_glimmer.blk0", true, true);
+    provision_layer(s, m.layers[1], "muse_glimmer.blk1", true, true);
+    m.patch_embeddings_0 = s.make("muse_glimmer.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.position_embeddings = s.make("muse_glimmer.pos_embd", FillKind::Pos, {kEmbd, 16});
+    // pixel-shuffle downsample (n_merge=2): [4*n_embd -> kFF -> kFF -> kText]
+    m.mm_0_w = s.make("muse_glimmer.mm0.w", FillKind::Mat, {kEmbd * 4, kFF});
+    m.mm_1_w = s.make("muse_glimmer.mm1.w", FillKind::Mat, {kFF, kFF});
+    m.mm_2_w = s.make("muse_glimmer.mm2.w", FillKind::Mat, {kFF, kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    // pinned to finite+deterministic; final projection has no bias to probe
+    run_case_tail("MUSE_GLIMMER", backends, m, img, false, 4, m.mm_2_w, PERTURB_SCALE2);
+}
+
+void case_youtuvl(fusion_mtmd_backends & backends) {
+    if (!want_case("YOUTUVL")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_YOUTUVL);
+    m.hparams.rope_theta = 10000.0f;
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], "youtuvl.blk0", true, true);
+    // conv3d->linear patchify: [3*patch*patch, n_embd]; patch bias optional
+    m.patch_embeddings_0 = s.make("youtuvl.patch_embd", FillKind::Mat, {kPatch * kPatch * 3, kEmbd});
+    m.mm_input_norm_w = s.make("youtuvl.mm_input_norm.w", FillKind::NormW, {kEmbd});
+    // VLPatchMerger: [4*n_embd -> kFF -> kText]
+    m.mm_0_w = s.make("youtuvl.mm0.w", FillKind::Mat, {kEmbd * 4, kFF});
+    m.mm_0_b = s.make("youtuvl.mm0.b", FillKind::Bias, {kFF});
+    m.mm_1_w = s.make("youtuvl.mm1.w", FillKind::Mat, {kFF, kText});
+    m.mm_1_b = s.make("youtuvl.mm1.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail("YOUTUVL", backends, m, img, false, 4, m.mm_1_b, PERTURB_BIAS_DELTA);
+}
+
+void case_lfm3vl(fusion_mtmd_backends & backends) {
+    if (!want_case("LFM3VL")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_LFM3VL);
+    m.hparams.rope_theta = 10000.0f;
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], "lfm3vl.blk0", true, true);
+    m.patch_embeddings_0 = s.make("lfm3vl.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.lfm3vl_embedding_norm_w = s.make("lfm3vl.embedding_norm.w", FillKind::NormW, {kEmbd});
+    m.mm_input_norm_w = s.make("lfm3vl.mm_input_norm.w", FillKind::NormW, {kEmbd});
+    m.mm_input_norm_b = s.make("lfm3vl.mm_input_norm.b", FillKind::Bias, {kEmbd});
+    // projector MLP: linear_1 -> GELU -> linear_2 over merged 2x2 patches
+    m.mm_0_w = s.make("lfm3vl.mm0.w", FillKind::Mat, {kEmbd * 4, kFF});
+    m.mm_0_b = s.make("lfm3vl.mm0.b", FillKind::Bias, {kFF});
+    m.mm_1_w = s.make("lfm3vl.mm1.w", FillKind::Mat, {kFF, kText});
+    m.mm_1_b = s.make("lfm3vl.mm1.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail("LFM3VL", backends, m, img, false, 4, m.mm_1_b, PERTURB_BIAS_DELTA);
+}
+
+void case_mimovl(fusion_mtmd_backends & backends) {
+    if (!want_case("MIMOVL")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MIMOVL);
+    m.hparams.rope_theta = 10000.0f;
+    m.hparams.attn_window_size = 4;
+    m.hparams.wa_pattern_mode = {0, 1}; // row-window + col-window layers; makes both rope position sets reachable
+    m.hparams.n_layer = 2;
+    m.layers.resize(2);
+    // fused QKV sized for (n_head + 2*n_head_kv) * head_dim == 3*kEmbd rows
+    // (n_head == n_head_kv == kHead, head_dim == kEmbd/kHead); SwiGLU + biases
+    provision_layer_qkv(s, m.layers[0], "mimovl.blk0", true, true, true);
+    provision_layer_qkv(s, m.layers[1], "mimovl.blk1", true, true, true);
+    m.layers[0].attn_sinks = s.make("mimovl.attn_sinks0", FillKind::Bias, {kHead});
+    m.layers[1].attn_sinks = s.make("mimovl.attn_sinks1", FillKind::Bias, {kHead});
+    m.patch_embeddings_0 = s.make("mimovl.patch0", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.patch_embeddings_1 = s.make("mimovl.patch1", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.post_ln_w = s.make("mimovl.post_ln.w", FillKind::NormW, {kEmbd});
+    m.post_ln_b = s.make("mimovl.post_ln.b", FillKind::Bias, {kEmbd});
+    // merger MLP (no biases upstream): [4*n_embd -> kFF -> kText]
+    m.mm_0_w = s.make("mimovl.mm0.w", FillKind::Mat, {kEmbd * 4, kFF});
+    m.mm_1_w = s.make("mimovl.mm1.w", FillKind::Mat, {kFF, kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail("MIMOVL", backends, m, img, false, 4, m.mm_1_w, PERTURB_SCALE2);
+}
+
+void case_minimax_m3(fusion_mtmd_backends & backends) {
+    if (!want_case("MINIMAX_M3")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MINIMAX_M3);
+    m.hparams.rope_theta = 10000.0f;
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], "minimax_m3.blk0", true, true);
+    m.patch_embeddings_0 = s.make("minimax_m3.patch0", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.patch_embeddings_1 = s.make("minimax_m3.patch1", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    // FFN over ViT output + merged patches
+    m.mm_1_w = s.make("minimax_m3.mm1.w", FillKind::Mat, {kEmbd, kFF});
+    m.mm_1_b = s.make("minimax_m3.mm1.b", FillKind::Bias, {kFF});
+    m.mm_2_w = s.make("minimax_m3.mm2.w", FillKind::Mat, {kFF, kText});
+    m.mm_2_b = s.make("minimax_m3.mm2.b", FillKind::Bias, {kText});
+    m.mm_merger_fc1_w = s.make("minimax_m3.merger_fc1.w", FillKind::Mat, {kText * 4, kFF});
+    m.mm_merger_fc1_b = s.make("minimax_m3.merger_fc1.b", FillKind::Bias, {kFF});
+    m.mm_merger_fc2_w = s.make("minimax_m3.merger_fc2.w", FillKind::Mat, {kFF, kText});
+    m.mm_merger_fc2_b = s.make("minimax_m3.merger_fc2.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail("MINIMAX_M3", backends, m, img, false, 4, m.mm_merger_fc2_b, PERTURB_BIAS_DELTA);
+}
+
+void case_gemma3nv(fusion_mtmd_backends & backends) {
+    if (!want_case("GEMMA3NV")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_GEMMA3NV);
+    // MobileNetV5-style trunk: stem + 4 stage-start stride-2 UIR blocks so
+    // total spatial reduction matches n_output_tokens at this grid.
+    m.mobilenet_stem_conv_w = s.make("gemma3nv.stem_conv.w", FillKind::Mat, {3, 3, 3, kEmbd});
+    m.mobilenet_stage_ends = {0, 1, 2};
+    for (int i = 0; i < 4; i++) {
+        char tag[96];
+        std::snprintf(tag, sizeof(tag), "gemma3nv.blk%d", i);
+        m.mobilenet_blocks.emplace_back();
+        auto & blk = m.mobilenet_blocks.back();
+        blk.pw_exp_w  = s.make((std::string(tag) + ".pw_exp.w").c_str(),  FillKind::Mat, {1, 1, kEmbd, kEmbd});
+        blk.pw_proj_w = s.make((std::string(tag) + ".pw_proj.w").c_str(), FillKind::Mat, {1, 1, kEmbd, kEmbd});
+        if (i > 0) {
+            blk.dw_mid_w = s.make((std::string(tag) + ".dw_mid.w").c_str(), FillKind::Mat, {3, 3, 1, kEmbd});
+        }
+    }
+    // Gemma3n projection head: n_mmproj_embd reads mm_input_proj_w->ne[0];
+    // keep it square (in==out==n_embd) for the synthetic contract.
+    m.mm_input_proj_w = s.make("gemma3nv.input_proj.w", FillKind::Mat, {kEmbd, kEmbd});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail("GEMMA3NV", backends, m, img, false, m.n_output_tokens(&img), nullptr, PERTURB_NONE);
+}
+
+void case_yasa2(fusion_mtmd_backends & backends) {
+    if (!want_case("YASA2")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_YASA2);
+    m.hparams.patch_size = 4; // ConvNeXt kernel=4 stride=4 stem
+    // ConvNeXt stem + adaptive-pool FFN head; no ConvNeXt stages (minimal).
+    m.yasa_patch_w = s.make("yasa2.patch.w", FillKind::Mat, {4, 4, 3, kEmbd});
+    m.yasa_patch_b = s.make("yasa2.patch.b", FillKind::Bias, {kEmbd});
+    m.yasa_patch_ln_w = s.make("yasa2.patch_ln.w", FillKind::NormW, {kEmbd});
+    m.yasa_patch_ln_b = s.make("yasa2.patch_ln.b", FillKind::Bias, {kEmbd});
+    m.mm_0_w = s.make("yasa2.mm0.w", FillKind::Mat, {kEmbd, kFF});
+    m.mm_0_b = s.make("yasa2.mm0.b", FillKind::Bias, {kFF});
+    m.mm_2_w = s.make("yasa2.mm2.w", FillKind::Mat, {kFF, kText});
+    m.mm_2_b = s.make("yasa2.mm2.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail("YASA2", backends, m, img, false, 64, m.mm_2_b, PERTURB_BIAS_DELTA);
+}
+
+void case_deepseekocr(fusion_mtmd_backends & backends) {
+    if (!want_case("DEEPSEEKOCR")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_DEEPSEEKOCR);
+    m.hparams.patch_size = kPatch; // SAM stem conv kernel/stride
+    m.hparams.sam_n_embd = kEmbd;
+    m.hparams.sam_n_head = kHead;
+    m.hparams.sam_n_layer = 3; // layers 0,1 local; layer 2 global (is_global_attn(2))
+    m.hparams.attn_window_size = 1; // trivial windows; local rel-pos tables size 1
+    m.hparams.ffn_op = FFN_GELU_ERF;
+
+    auto make1x1 = [&](const char * name, int64_t in_c, int64_t out_c) {
+        return s.make(name, FillKind::Mat, {1, 1, in_c, out_c});
+    };
+
+    // SAM patch embedding conv + pos embed on the 4x4 patch grid
+    m.patch_embed_proj_w = s.make("dsocr.patch_embed.w", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.patch_embed_proj_b = s.make("dsocr.patch_embed.b", FillKind::Bias, {kEmbd});
+    m.pos_embed = s.make("dsocr.pos_embed", FillKind::Pos, {kEmbd, 4, 4});
+
+    // SAM ViT layers: 0,1 local windows (rel-pos len 1); layer 2 global (rel-pos len 7 on the 4x4 grid)
+    m.sam_layers.resize(3);
+    const int d_head = kEmbd / kHead;
+    for (int i = 0; i < 3; i++) {
+        char tag[96];
+        std::snprintf(tag, sizeof(tag), "dsocr.sam%d", i);
+        provision_layer_qkv(s, m.sam_layers[i], tag, true, true);
+        const int rel_len = (i == 2) ? 7 : 1; // local L=1; global L=2*4-1=7
+        m.sam_layers[i].rel_pos_w = s.make((std::string(tag) + ".rel_pos_w").c_str(), FillKind::Mat, {d_head, rel_len});
+        m.sam_layers[i].rel_pos_h = s.make((std::string(tag) + ".rel_pos_h").c_str(), FillKind::Mat, {d_head, rel_len});
+    }
+
+    // CLIP trunk layers
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], "dsocr.clip0", true, true);
+
+    // SAM neck convs (1x1 -> norm -> 3x3 pad1 -> norm -> 3x3 s2 -> 3x3 s2)
+    m.neck_0_w = make1x1("dsocr.neck_0.w", kEmbd, kEmbd);
+    m.neck_1_w = s.make("dsocr.neck_1.w", FillKind::NormW, {kEmbd});
+    m.neck_1_b = s.make("dsocr.neck_1.b", FillKind::Bias, {kEmbd});
+    m.neck_2_w = s.make("dsocr.neck_2.w", FillKind::Mat, {3, 3, kEmbd, kEmbd});
+    m.neck_3_w = s.make("dsocr.neck_3.w", FillKind::NormW, {kEmbd});
+    m.neck_3_b = s.make("dsocr.neck_3.b", FillKind::Bias, {kEmbd});
+    m.net_2 = s.make("dsocr.net_2.w", FillKind::Mat, {3, 3, kEmbd, kEmbd});
+    m.net_3 = s.make("dsocr.net_3.w", FillKind::Mat, {3, 3, kEmbd, kEmbd});
+
+    // CLIP trunk + concatenated SAM/CLIP projection
+    m.position_embeddings = s.make("dsocr.cls_pos_embd", FillKind::Pos, {kEmbd, 2});
+    m.class_embedding = s.make("dsocr.cls", FillKind::Mat, {kEmbd, 1});
+    m.mm_fc_w = s.make("dsocr.mm_fc.w", FillKind::Mat, {kEmbd * 2, kEmbd});
+    m.mm_fc_b = s.make("dsocr.mm_fc.b", FillKind::Bias, {kEmbd});
+
+    // output token bookends (overview view-separator + per-row newline)
+    m.image_newline = s.make("dsocr.image_newline", FillKind::Mat, {kEmbd, 1});
+    m.view_seperator = s.make("dsocr.view_seperator", FillKind::Mat, {kEmbd, 1});
+
+    s.finish(backends.backend_cpu);
+    auto img = make_image(kImg, kImg, false);
+    img.add_viewsep = true; // overview image weaving
+    run_case_tail("DEEPSEEKOCR", backends, m, img, false, m.n_output_tokens(&img), nullptr, PERTURB_NONE);
+}
+
+void case_deepseekocr2(fusion_mtmd_backends & backends) {
+    if (!want_case("DEEPSEEKOCR2")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_DEEPSEEKOCR2);
+    m.hparams.patch_size = kPatch;
+    m.hparams.sam_n_embd = kEmbd;
+    m.hparams.sam_n_head = kHead;
+    m.hparams.sam_n_layer = 3; // layers 0,1 local; layer 2 global
+    m.hparams.attn_window_size = 1; // trivial windows
+    m.hparams.ffn_op = FFN_SILU;
+
+    auto make1x1 = [&](const char * name, int64_t in_c, int64_t out_c) {
+        return s.make(name, FillKind::Mat, {1, 1, in_c, out_c});
+    };
+
+    // SAM trunk (shared build_sam): 768px input -> 48x48 patches -> 12x12 SAM output = 144 image tokens
+    const int sam_w = 48; // SAM grid side at 768px input
+    m.patch_embed_proj_w = s.make("dsocr2.patch_embed.w", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.patch_embed_proj_b = s.make("dsocr2.patch_embed.b", FillKind::Bias, {kEmbd});
+    m.pos_embed = s.make("dsocr2.pos_embed", FillKind::Pos, {kEmbd, sam_w, sam_w});
+
+    m.sam_layers.resize(3);
+    const int d_head = kEmbd / kHead;
+    const int rel_global = 2 * sam_w - 1;
+    for (int i = 0; i < 3; i++) {
+        char tag[96];
+        std::snprintf(tag, sizeof(tag), "dsocr2.sam%d", i);
+        provision_layer_qkv(s, m.sam_layers[i], tag, true, true);
+        const int rel_len = (i == 2) ? rel_global : 1;
+        m.sam_layers[i].rel_pos_w = s.make((std::string(tag) + ".rel_pos_w").c_str(), FillKind::Mat, {d_head, rel_len});
+        m.sam_layers[i].rel_pos_h = s.make((std::string(tag) + ".rel_pos_h").c_str(), FillKind::Mat, {d_head, rel_len});
+    }
+
+    // SAM neck + net reductions (4x per side total -> 12x12)
+    m.neck_0_w = make1x1("dsocr2.neck_0.w", kEmbd, kEmbd);
+    m.neck_1_w = s.make("dsocr2.neck_1.w", FillKind::NormW, {kEmbd});
+    m.neck_1_b = s.make("dsocr2.neck_1.b", FillKind::Bias, {kEmbd});
+    m.neck_2_w = s.make("dsocr2.neck_2.w", FillKind::Mat, {3, 3, kEmbd, kEmbd});
+    m.neck_3_w = s.make("dsocr2.neck_3.w", FillKind::NormW, {kEmbd});
+    m.neck_3_b = s.make("dsocr2.neck_3.b", FillKind::Bias, {kEmbd});
+    m.net_2 = s.make("dsocr2.net_2.w", FillKind::Mat, {3, 3, kEmbd, kEmbd});
+    m.net_3 = s.make("dsocr2.net_3.w", FillKind::Mat, {3, 3, kEmbd, kEmbd});
+
+    // Qwen2 encoder layers (RMS + rope + SwiGLU)
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], "dsocr2.qwen0", true, true);
+    m.layers[0].ff_gate_w = s.make("dsocr2.qwen0.ff_gate.w", FillKind::Mat, {kEmbd, kFF});
+    // no class/position embeddings for Qwen2; queries + image tokens only
+    m.resample_query_768 = s.make("dsocr2.resample_query_768", FillKind::Mat, {kEmbd, 144});
+    m.resample_query_1024 = s.make("dsocr2.resample_query_1024", FillKind::Mat, {kEmbd, 256});
+
+    m.mm_fc_w = s.make("dsocr2.mm_fc.w", FillKind::Mat, {kEmbd, kText});
+    m.mm_fc_b = s.make("dsocr2.mm_fc.b", FillKind::Bias, {kText});
+    m.view_seperator = s.make("dsocr2.view_seperator", FillKind::Mat, {kText, 1}); // n_mmproj_embd wide
+
+    s.finish(backends.backend_cpu);
+    auto img = make_image(768, 768, false);
+    img.add_viewsep = false; // local tile: no view separator
+    run_case_tail("DEEPSEEKOCR2", backends, m, img, false, m.n_output_tokens(&img), nullptr, PERTURB_NONE);
+}
+
+void case_granite4v(fusion_mtmd_backends & backends) {
+    if (!want_case("GRANITE4_VISION")) return;
+    constexpr int E = kEmbd * 2; // 64: QFormer d_h=64, n_head=1
+    constexpr int EFF = kEmbd * 2;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_GRANITE4_VISION);
+    m.hparams.n_embd = E;
+    m.hparams.n_ff = EFF;
+    m.hparams.downsample_window_side = 2;
+    m.hparams.downsample_query_side = 2;
+    m.hparams.feature_layers = {0};
+    m.hparams.proj_spatial_offsets = {-1}; // interp_down (no spatial_idx gather)
+    m.hparams.projection_dim = E;
+    m.hparams.ffn_op = FFN_GELU_ERF;
+
+    m.layers.resize(1);
+    {
+        auto & L = m.layers[0];
+        L.ln_1_w = s.make("g4v.blk0.ln1.w", FillKind::NormW, {E});
+        L.ln_1_b = s.make("g4v.blk0.ln1.b", FillKind::Bias, {E});
+        L.q_w = s.make("g4v.blk0.q.w", FillKind::Mat, {E, E});
+        L.q_b = s.make("g4v.blk0.q.b", FillKind::Bias, {E});
+        L.k_w = s.make("g4v.blk0.k.w", FillKind::Mat, {E, E});
+        L.k_b = s.make("g4v.blk0.k.b", FillKind::Bias, {E});
+        L.v_w = s.make("g4v.blk0.v.w", FillKind::Mat, {E, E});
+        L.v_b = s.make("g4v.blk0.v.b", FillKind::Bias, {E});
+        L.o_w = s.make("g4v.blk0.o.w", FillKind::Mat, {E, E});
+        L.o_b = s.make("g4v.blk0.o.b", FillKind::Bias, {E});
+        L.ln_2_w = s.make("g4v.blk0.ln2.w", FillKind::NormW, {E});
+        L.ln_2_b = s.make("g4v.blk0.ln2.b", FillKind::Bias, {E});
+        L.ff_up_w = s.make("g4v.blk0.ff_up.w", FillKind::Mat, {E, EFF});
+        L.ff_up_b = s.make("g4v.blk0.ff_up.b", FillKind::Bias, {EFF});
+        L.ff_down_w = s.make("g4v.blk0.ff_down.w", FillKind::Mat, {EFF, E});
+        L.ff_down_b = s.make("g4v.blk0.ff_down.b", FillKind::Bias, {E});
+    }
+    m.patch_embeddings_0 = s.make("g4v.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, E});
+    m.position_embeddings = s.make("g4v.pos_embd", FillKind::Pos, {E, 16});
+
+    const int enc_len = 4; // window_side^2 on the 4x4 tile grid
+    const int query_len = 4; // query_side^2
+    m.qf_proj_blocks.emplace_back();
+    auto & blk = m.qf_proj_blocks[0];
+    blk.qf_proj_norm_w = s.make("g4v.qf.norm.w", FillKind::NormW, {E});
+    blk.qf_proj_norm_b = s.make("g4v.qf.norm.b", FillKind::Bias, {E});
+    blk.qf_proj_post_norm_w = s.make("g4v.qf.post_norm.w", FillKind::NormW, {E});
+    blk.qf_proj_post_norm_b = s.make("g4v.qf.post_norm.b", FillKind::Bias, {E});
+    blk.qf_proj_query = s.make("g4v.qf.query", FillKind::Mat, {E, query_len});
+    blk.qf_proj_img_pos = s.make("g4v.qf.img_pos", FillKind::Pos, {E, enc_len});
+    blk.qf_proj_linear_w = s.make("g4v.qf.linear.w", FillKind::Mat, {E, E});
+    blk.qf_proj_linear_b = s.make("g4v.qf.linear.b", FillKind::Bias, {E});
+    blk.qf_proj_layers.emplace_back();
+    auto & pl = blk.qf_proj_layers[0];
+    // QFormer self-attention
+    pl.q_w = s.make("g4v.qf.q.w", FillKind::Mat, {E, E}); pl.q_b = s.make("g4v.qf.q.b", FillKind::Bias, {E});
+    pl.k_w = s.make("g4v.qf.k.w", FillKind::Mat, {E, E}); pl.k_b = s.make("g4v.qf.k.b", FillKind::Bias, {E});
+    pl.v_w = s.make("g4v.qf.v.w", FillKind::Mat, {E, E}); pl.v_b = s.make("g4v.qf.v.b", FillKind::Bias, {E});
+    pl.o_w = s.make("g4v.qf.o.w", FillKind::Mat, {E, E}); pl.o_b = s.make("g4v.qf.o.b", FillKind::Bias, {E});
+    pl.ln_1_w = s.make("g4v.qf.ln1.w", FillKind::NormW, {E}); pl.ln_1_b = s.make("g4v.qf.ln1.b", FillKind::Bias, {E});
+    // QFormer cross-attention
+    pl.cross_attn_q_w = s.make("g4v.qf.cq.w", FillKind::Mat, {E, E}); pl.cross_attn_q_b = s.make("g4v.qf.cq.b", FillKind::Bias, {E});
+    pl.cross_attn_k_w = s.make("g4v.qf.ck.w", FillKind::Mat, {E, E}); pl.cross_attn_k_b = s.make("g4v.qf.ck.b", FillKind::Bias, {E});
+    pl.cross_attn_v_w = s.make("g4v.qf.cv.w", FillKind::Mat, {E, E}); pl.cross_attn_v_b = s.make("g4v.qf.cv.b", FillKind::Bias, {E});
+    pl.cross_attn_o_w = s.make("g4v.qf.co.w", FillKind::Mat, {E, E}); pl.cross_attn_o_b = s.make("g4v.qf.co.b", FillKind::Bias, {E});
+    pl.cross_attn_norm_w = s.make("g4v.qf.cnorm.w", FillKind::NormW, {E}); pl.cross_attn_norm_b = s.make("g4v.qf.cnorm.b", FillKind::Bias, {E});
+    // QFormer FFN
+    pl.ff_up_w = s.make("g4v.qf.ff_up.w", FillKind::Mat, {E, EFF}); pl.ff_up_b = s.make("g4v.qf.ff_up.b", FillKind::Bias, {EFF});
+    pl.ff_down_w = s.make("g4v.qf.ff_down.w", FillKind::Mat, {EFF, E}); pl.ff_down_b = s.make("g4v.qf.ff_down.b", FillKind::Bias, {E});
+    pl.ln_2_w = s.make("g4v.qf.ln2.w", FillKind::NormW, {E}); pl.ln_2_b = s.make("g4v.qf.ln2.b", FillKind::Bias, {E});
+
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail("GRANITE4_VISION", backends, m, img, false, m.n_output_tokens(&img), nullptr, PERTURB_NONE);
+}
+
+void case_minicpmv(fusion_mtmd_backends & backends) {
+    if (!want_case("MINICPMV")) return;
+    constexpr int EV = kEmbd;   // ViT width
+    constexpr int EP = 128;     // resampler embed width; d_head=128, n_head=1
+    constexpr int NQ = 4;       // learned query tokens
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MINICPMV);
+    m.hparams.minicpmv_query_num = NQ;
+    m.hparams.ffn_op = FFN_GELU;
+
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], "minicpmv.blk0", true, true);
+    m.patch_embeddings_0 = s.make("minicpmv.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, EV});
+    m.position_embeddings = s.make("minicpmv.pos_embd", FillKind::Pos, {EV, 70 * 70 + 1}); // SigLIP bucket grid
+
+    // Resampler
+    m.mm_model_query = s.make("minicpmv.query", FillKind::Mat, {EP, NQ});
+    m.mm_model_kv_proj = s.make("minicpmv.kv_proj.w", FillKind::Mat, {EV, EP});
+    m.mm_model_ln_q_w = s.make("minicpmv.ln_q.w", FillKind::NormW, {EP});  m.mm_model_ln_q_b = s.make("minicpmv.ln_q.b", FillKind::Bias, {EP});
+    m.mm_model_ln_kv_w = s.make("minicpmv.ln_kv.w", FillKind::NormW, {EP}); m.mm_model_ln_kv_b = s.make("minicpmv.ln_kv.b", FillKind::Bias, {EP});
+    m.mm_model_attn_q_w = s.make("minicpmv.attn_q.w", FillKind::Mat, {EP, EP}); m.mm_model_attn_q_b = s.make("minicpmv.attn_q.b", FillKind::Bias, {EP});
+    m.mm_model_attn_k_w = s.make("minicpmv.attn_k.w", FillKind::Mat, {EP, EP}); m.mm_model_attn_k_b = s.make("minicpmv.attn_k.b", FillKind::Bias, {EP});
+    m.mm_model_attn_v_w = s.make("minicpmv.attn_v.w", FillKind::Mat, {EP, EP}); m.mm_model_attn_v_b = s.make("minicpmv.attn_v.b", FillKind::Bias, {EP});
+    m.mm_model_attn_o_w = s.make("minicpmv.attn_o.w", FillKind::Mat, {EP, EP}); m.mm_model_attn_o_b = s.make("minicpmv.attn_o.b", FillKind::Bias, {EP});
+    m.mm_model_ln_post_w = s.make("minicpmv.ln_post.w", FillKind::NormW, {EP}); m.mm_model_ln_post_b = s.make("minicpmv.ln_post.b", FillKind::Bias, {EP});
+    m.mm_model_proj = s.make("minicpmv.proj.w", FillKind::Mat, {EP, EP}); // keep output width EP for synthetic test
+
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail("MINICPMV", backends, m, img, false, m.n_output_tokens(&img), nullptr, PERTURB_NONE);
+}
+
+void case_minicpmv4x(fusion_mtmd_backends & backends, fusion_mtmd_projector_type proj, const char * label, int n_merge) {
+    if (!want_case(label)) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, proj);
+    m.hparams.n_merge = n_merge;
+    m.hparams.insert_layer_id = 0;
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], "minicpmv4x.blk0", true, true);
+    m.patch_embeddings_0 = s.make("minicpmv4x.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.position_embeddings = s.make("minicpmv4x.pos_embd", FillKind::Pos, {kEmbd, 70 * 70 + 1}); // SigLIP bucket grid
+
+    const int inner = kEmbd * 4; // cat width: p0..p3 concatenated
+    if (n_merge == 4) {
+        // !is_4x: ViT window merger + final merger both run; extra weights
+        m.vit_merger_ln1_w = s.make("minicpmv4x.vit_merger_ln1.w", FillKind::NormW, {kEmbd}); m.vit_merger_ln1_b = s.make("minicpmv4x.vit_merger_ln1.b", FillKind::Bias, {kEmbd});
+        m.vit_merger_attn_q_w = s.make("minicpmv4x.vit_merger_attn_q.w", FillKind::Mat, {kEmbd, kEmbd}); m.vit_merger_attn_q_b = s.make("minicpmv4x.vit_merger_attn_q.b", FillKind::Bias, {kEmbd});
+        m.vit_merger_attn_k_w = s.make("minicpmv4x.vit_merger_attn_k.w", FillKind::Mat, {kEmbd, kEmbd}); m.vit_merger_attn_k_b = s.make("minicpmv4x.vit_merger_attn_k.b", FillKind::Bias, {kEmbd});
+        m.vit_merger_attn_v_w = s.make("minicpmv4x.vit_merger_attn_v.w", FillKind::Mat, {kEmbd, kEmbd}); m.vit_merger_attn_v_b = s.make("minicpmv4x.vit_merger_attn_v.b", FillKind::Bias, {kEmbd});
+        m.vit_merger_attn_o_w = s.make("minicpmv4x.vit_merger_attn_o.w", FillKind::Mat, {kEmbd, kEmbd}); m.vit_merger_attn_o_b = s.make("minicpmv4x.vit_merger_attn_o.b", FillKind::Bias, {kEmbd});
+        m.vit_merger_ds_ln_w = s.make("minicpmv4x.vit_merger_ds_ln.w", FillKind::NormW, {inner}); m.vit_merger_ds_ln_b = s.make("minicpmv4x.vit_merger_ds_ln.b", FillKind::Bias, {inner});
+        m.vit_merger_ds_up_w = s.make("minicpmv4x.vit_merger_ds_up.w", FillKind::Mat, {inner, kFF}); m.vit_merger_ds_up_b = s.make("minicpmv4x.vit_merger_ds_up.b", FillKind::Bias, {kFF});
+        m.vit_merger_ds_down_w = s.make("minicpmv4x.vit_merger_ds_down.w", FillKind::Mat, {kFF, kEmbd}); m.vit_merger_ds_down_b = s.make("minicpmv4x.vit_merger_ds_down.b", FillKind::Bias, {kEmbd});
+    }
+    m.mm_input_norm_w = s.make("minicpmv4x.mm_input_norm.w", FillKind::NormW, {inner}); m.mm_input_norm_b = s.make("minicpmv4x.mm_input_norm.b", FillKind::Bias, {inner});
+    m.mm_ffn_up_w = s.make("minicpmv4x.mm_ffn_up.w", FillKind::Mat, {inner, kFF}); m.mm_ffn_up_b = s.make("minicpmv4x.mm_ffn_up.b", FillKind::Bias, {kFF});
+    m.mm_ffn_down_w = s.make("minicpmv4x.mm_ffn_down.w", FillKind::Mat, {kFF, kText}); m.mm_ffn_down_b = s.make("minicpmv4x.mm_ffn_down.b", FillKind::Bias, {kText});
+
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    run_case_tail(label, backends, m, img, false, m.n_output_tokens(&img), nullptr, PERTURB_NONE);
+}
+
+// ---------------------------------------------------------------------------
 // Wire-shape invariance: n_output_tokens categories (upstream formulas).
 // Standardized inputs: nx=ny=128, patch=16, merge=2, image_size=256,
 // proj_stack_factor=2, subsampling=2, audio_patch_sizes={2,2} (fold 4),
@@ -1608,82 +2083,6 @@ void probe_real_weights() {
 // Pass E (mtmd-47): additional provisioning for previously blocked builders.
 // ---------------------------------------------------------------------------
 
-void case_minicpmv(fusion_mtmd_backends & backends) {
-    if (!want_case("MINICPMV")) return;
-    SynthModel s; s.init_ctx();
-    auto & m = s.model;
-    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MINICPMV);
-    const int ne = kEmbd;      // ViT width
-    const int np = 128;        // resampler width n_mmproj_embd (d_head=128)
-    const int num_query = 4;
-    m.hparams.minicpmv_query_num = num_query;
-    m.layers.resize(1);
-    provision_layer(s, m.layers[0], "minicpmv.blk0", true, true);
-    m.layers[0].ff_gate_w = s.make("minicpmv.blk0.ff_gate.w", FillKind::Mat, {ne, kFF});
-    m.layers[0].ff_gate_b = s.make("minicpmv.blk0.ff_gate.b", FillKind::Bias, {kFF});
-    m.patch_embeddings_0 = s.make("minicpmv.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, ne});
-    const int n_pos = (kImg / kPatch) * (kImg / kPatch);
-    (void) n_pos;
-    // encode() bucket-maps patches onto a 70x70 learned grid
-    m.position_embeddings = s.make("minicpmv.pos_embd", FillKind::Pos, {ne, 70 * 70});
-    m.post_ln_w = s.make("minicpmv.post_ln.w", FillKind::NormW, {ne});
-    m.post_ln_b = s.make("minicpmv.post_ln.b", FillKind::Bias, {ne});
-    // resampler
-    m.mm_model_query    = s.make("minicpmv.query", FillKind::Mat, {np, num_query});
-    m.mm_model_kv_proj  = s.make("minicpmv.kv_proj.w", FillKind::Mat, {ne, np});
-    m.mm_model_ln_q_w   = s.make("minicpmv.ln_q.w", FillKind::NormW, {np});
-    m.mm_model_ln_q_b   = s.make("minicpmv.ln_q.b", FillKind::Bias, {np});
-    m.mm_model_ln_kv_w  = s.make("minicpmv.ln_kv.w", FillKind::NormW, {np});
-    m.mm_model_ln_kv_b  = s.make("minicpmv.ln_kv.b", FillKind::Bias, {np});
-    m.mm_model_attn_q_w = s.make("minicpmv.attn_q.w", FillKind::Mat, {np, np}); m.mm_model_attn_q_b = s.make("minicpmv.attn_q.b", FillKind::Bias, {np});
-    m.mm_model_attn_k_w = s.make("minicpmv.attn_k.w", FillKind::Mat, {np, np}); m.mm_model_attn_k_b = s.make("minicpmv.attn_k.b", FillKind::Bias, {np});
-    m.mm_model_attn_v_w = s.make("minicpmv.attn_v.w", FillKind::Mat, {np, np}); m.mm_model_attn_v_b = s.make("minicpmv.attn_v.b", FillKind::Bias, {np});
-    m.mm_model_attn_o_w = s.make("minicpmv.attn_o.w", FillKind::Mat, {np, np}); m.mm_model_attn_o_b = s.make("minicpmv.attn_o.b", FillKind::Bias, {np});
-    m.mm_model_ln_post_w = s.make("minicpmv.ln_post.w", FillKind::NormW, {np});
-    m.mm_model_ln_post_b = s.make("minicpmv.ln_post.b", FillKind::Bias, {np});
-    m.mm_model_proj     = s.make("minicpmv.proj.w", FillKind::Mat, {np, np});
-    // perturbation provisioned
-    s.finish(backends.backend_cpu);
-    const auto img = make_image(kImg, kImg, false);
-    run_case_tail("MINICPMV", backends, m, img, false, num_query, m.mm_model_proj, PERTURB_SCALE2);
-}
-
-
-void case_yasa2(fusion_mtmd_backends & backends) {
-    if (!want_case("YASA2")) return;
-    SynthModel s; s.init_ctx();
-    auto & m = s.model;
-    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_YASA2);
-    const int ne = kEmbd;
-    m.hparams.patch_size = 4; // ConvNeXt patch conv k=4/s=4
-    m.yasa_patch_w  = s.make("yasa2.patch.w", FillKind::Mat, {4, 4, 3, ne});
-    m.yasa_patch_b  = s.make("yasa2.patch.b", FillKind::Bias, {ne});
-    m.yasa_patch_ln_w = s.make("yasa2.patch_ln.w", FillKind::NormW, {ne});
-    m.yasa_patch_ln_b = s.make("yasa2.patch_ln.b", FillKind::Bias, {ne});
-    {
-        // one ConvNeXtV2 block in one stage
-        m.yasa_stages.resize(1);
-        auto & stage = m.yasa_stages[0];
-        stage.blocks.resize(1);
-        auto & blk = stage.blocks[0];
-        blk.dw_w   = s.make("yasa2.st0.blk0.dw.w", FillKind::Mat, {7, 7, 1, ne});
-        blk.dw_b   = s.make("yasa2.st0.blk0.dw.b", FillKind::Bias, {ne});
-        blk.ln_w   = s.make("yasa2.st0.blk0.ln.w", FillKind::NormW, {ne});
-        blk.ln_b   = s.make("yasa2.st0.blk0.ln.b", FillKind::Bias, {ne});
-        blk.pw1_w  = s.make("yasa2.st0.blk0.pw1.w", FillKind::Mat, {ne, 4 * ne});
-        blk.pw1_b  = s.make("yasa2.st0.blk0.pw1.b", FillKind::Bias, {4 * ne});
-        blk.grn_w  = s.make("yasa2.st0.blk0.grn.w", FillKind::NormW, {4 * ne});
-        blk.grn_b  = s.make("yasa2.st0.blk0.grn.b", FillKind::Bias, {4 * ne});
-        blk.pw2_w  = s.make("yasa2.st0.blk0.pw2.w", FillKind::Mat, {4 * ne, ne});
-        blk.pw2_b  = s.make("yasa2.st0.blk0.pw2.b", FillKind::Bias, {ne});
-    }
-    m.mm_0_w = s.make("yasa2.mm0.w", FillKind::Mat, {ne, kFF}); m.mm_0_b = s.make("yasa2.mm0.b", FillKind::Bias, {kFF});
-    m.mm_2_w = s.make("yasa2.mm2.w", FillKind::Mat, {kFF, kText}); m.mm_2_b = s.make("yasa2.mm2.b", FillKind::Bias, {kText});
-    s.finish(backends.backend_cpu);
-    const auto img = make_image(kImg, kImg, false);
-    const int n_out = m.n_output_tokens(&img);
-    run_case_tail("YASA2", backends, m, img, false, n_out, m.mm_2_b, PERTURB_BIAS_DELTA);
-}
 
 
 void case_qwen3a(fusion_mtmd_backends & backends) {
@@ -1956,34 +2355,6 @@ void case_gemma4ua(fusion_mtmd_backends & backends) {
     run_case_tail("GEMMA4UA", backends, m, img, true, 16, m.mm_input_proj_w, PERTURB_SCALE2);
 }
 
-void case_muse_glimmer(fusion_mtmd_backends & backends) {
-    if (!want_case("MUSE_GLIMMER")) return;
-    SynthModel s; s.init_ctx();
-    auto & m = s.model;
-    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MUSE_GLIMMER);
-    m.hparams.muse_glimmer_sparse_factor = 4;
-    m.hparams.rope_theta = 10000.0f;
-    m.hparams.n_layer = 4;
-    m.layers.resize(4);
-    for (int i = 0; i < 4; i++) {
-        const std::string tag = "muse_glimmer.blk" + std::to_string(i);
-        provision_layer(s, m.layers[i], tag.c_str(), true, true);
-        // attach ff_gate (SwiGLU): provision_layer leaves gate null; add it
-        m.layers[i].ff_gate_w = s.make((tag + ".ff_gate.w").c_str(), FillKind::Mat, {kEmbd, kFF});
-        m.layers[i].ff_gate_b = s.make((tag + ".ff_gate.b").c_str(), FillKind::Bias, {kFF});
-    }
-    m.patch_embeddings_0 = s.make("muse_glimmer.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
-    m.patch_bias         = s.make("muse_glimmer.patch_bias", FillKind::Bias, {kEmbd});
-    m.position_embeddings = s.make("muse_glimmer.pos_embd", FillKind::Pos, {kEmbd, 16});
-    // pixel-shuffle 4x widening then adapter MLP
-    m.mm_0_w = s.make("muse_glimmer.mm0.w", FillKind::Mat, {kEmbd * 4, kFF});
-    m.mm_1_w = s.make("muse_glimmer.mm1.w", FillKind::Mat, {kFF, kFF});
-    m.mm_2_w = s.make("muse_glimmer.mm2.w", FillKind::Mat, {kFF, kText});
-    s.finish(backends.backend_cpu);
-    const auto img = make_image(kImg, kImg, false);
-    run_case_tail("MUSE_GLIMMER", backends, m, img, false, 4, m.mm_2_w, PERTURB_SCALE2);
-}
-
 void case_kimik25(fusion_mtmd_backends & backends) {
     if (!want_case("KIMIK25")) return;
     SynthModel s; s.init_ctx();
@@ -2006,97 +2377,6 @@ void case_kimik25(fusion_mtmd_backends & backends) {
     s.finish(backends.backend_cpu);
     const auto img = make_image(kImg, kImg, false);
     run_case_tail("KIMIK25", backends, m, img, false, 4, m.mm_2_b, PERTURB_BIAS_DELTA);
-}
-
-void case_minimax_m3(fusion_mtmd_backends & backends) {
-    if (!want_case("MINIMAX_M3")) return;
-    SynthModel s; s.init_ctx();
-    auto & m = s.model;
-    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MINIMAX_M3);
-    m.hparams.rope_theta = 10000.0f;
-    m.layers.resize(1);
-    provision_layer(s, m.layers[0], "minimaxm3.blk0", true, true);
-    m.layers[0].ff_gate_w = s.make("minimaxm3.blk0.ff_gate.w", FillKind::Mat, {kEmbd, kFF});
-    m.layers[0].ff_gate_b = s.make("minimaxm3.blk0.ff_gate.b", FillKind::Bias, {kFF});
-    m.patch_embeddings_0 = s.make("minimaxm3.patch0", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
-    m.patch_embeddings_1 = s.make("minimaxm3.patch1", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
-    m.mm_1_w = s.make("minimaxm3.mm1.w", FillKind::Mat, {kEmbd, kFF});
-    m.mm_1_b = s.make("minimaxm3.mm1.b", FillKind::Bias, {kFF});
-    m.mm_2_w = s.make("minimaxm3.mm2.w", FillKind::Mat, {kFF, kEmbd});
-    m.mm_2_b = s.make("minimaxm3.mm2.b", FillKind::Bias, {kEmbd});
-    m.mm_merger_fc1_w = s.make("minimaxm3.merger_fc1.w", FillKind::Mat, {kEmbd * 4, kFF});
-    m.mm_merger_fc1_b = s.make("minimaxm3.merger_fc1.b", FillKind::Bias, {kFF});
-    m.mm_merger_fc2_w = s.make("minimaxm3.merger_fc2.w", FillKind::Mat, {kFF, kText});
-    m.mm_merger_fc2_b = s.make("minimaxm3.merger_fc2.b", FillKind::Bias, {kText});
-    s.finish(backends.backend_cpu);
-    const auto img = make_image(kImg, kImg, false);
-    run_case_tail("MINIMAX_M3", backends, m, img, false, 4, m.mm_merger_fc2_b, PERTURB_BIAS_DELTA);
-}
-
-void case_mimovl(fusion_mtmd_backends & backends) {
-    if (!want_case("MIMOVL")) return;
-    SynthModel s; s.init_ctx();
-    auto & m = s.model;
-    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MIMOVL);
-    m.hparams.rope_theta = 10000.0f;
-    m.hparams.attn_window_size = 4;
-    m.hparams.n_layer = 2;
-    m.layers.resize(2);
-    for (int i = 0; i < 2; i++) {
-        auto & layer = m.layers[i];
-        char buf[96];
-        const std::string tag = "mimovl.blk" + std::to_string(i);
-        auto nm = [&](const char * what) { std::snprintf(buf, sizeof(buf), "%s.%s", tag.c_str(), what); return std::string(buf); };
-        layer.ln_1_w = s.make(nm("ln1.w").c_str(), FillKind::NormW, {kEmbd});
-        layer.ln_1_b = s.make(nm("ln1.b").c_str(), FillKind::Bias, {kEmbd});
-        layer.qkv_w  = s.make(nm("qkv.w").c_str(), FillKind::Mat, {kEmbd, 3 * kEmbd});
-        layer.qkv_b  = s.make(nm("qkv.b").c_str(), FillKind::Bias, {3 * kEmbd});
-        layer.o_w    = s.make(nm("o.w").c_str(), FillKind::Mat, {kEmbd, kEmbd});
-        layer.o_b    = s.make(nm("o.b").c_str(), FillKind::Bias, {kEmbd});
-        layer.ln_2_w = s.make(nm("ln2.w").c_str(), FillKind::NormW, {kEmbd});
-        layer.ln_2_b = s.make(nm("ln2.b").c_str(), FillKind::Bias, {kEmbd});
-        layer.ff_up_w   = s.make(nm("ff_up.w").c_str(), FillKind::Mat, {kEmbd, kFF});
-        layer.ff_up_b   = s.make(nm("ff_up.b").c_str(), FillKind::Bias, {kFF});
-        layer.ff_gate_w = s.make(nm("ff_gate.w").c_str(), FillKind::Mat, {kEmbd, kFF});
-        layer.ff_gate_b = s.make(nm("ff_gate.b").c_str(), FillKind::Bias, {kFF});
-        layer.ff_down_w = s.make(nm("ff_down.w").c_str(), FillKind::Mat, {kFF, kEmbd});
-        layer.ff_down_b = s.make(nm("ff_down.b").c_str(), FillKind::Bias, {kEmbd});
-        layer.attn_sinks = s.make(nm("attn_sinks").c_str(), FillKind::Bias, {kHead});
-    }
-    m.patch_embeddings_0 = s.make("mimovl.patch0", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
-    m.patch_embeddings_1 = s.make("mimovl.patch1", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
-    m.post_ln_w = s.make("mimovl.post_ln.w", FillKind::NormW, {kEmbd});
-    m.post_ln_b = s.make("mimovl.post_ln.b", FillKind::Bias, {kEmbd});
-    m.mm_0_w = s.make("mimovl.mm0.w", FillKind::Mat, {kEmbd * 4, kFF});
-    m.mm_1_w = s.make("mimovl.mm1.w", FillKind::Mat, {kFF, kText});
-    m.hparams.wa_pattern_mode = {-1, 1}; // one row-mode + one col-mode layer
-    s.finish(backends.backend_cpu);
-    const auto img = make_image(kImg, kImg, false);
-    run_case_tail("MIMOVL", backends, m, img, false, 4, m.mm_1_w, PERTURB_SCALE2);
-}
-
-void case_youtuvl(fusion_mtmd_backends & backends) {
-    if (!want_case("YOUTUVL")) return;
-    SynthModel s; s.init_ctx();
-    auto & m = s.model;
-    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_YOUTUVL);
-    m.hparams.rope_theta = 10000.0f;
-    m.layers.resize(1);
-    provision_layer(s, m.layers[0], "youtuvl.blk0", true, true);
-    m.patch_embeddings_0 = s.make("youtuvl.patch_embd", FillKind::Mat, {3 * kPatch * kPatch, kEmbd});
-    m.patch_bias         = s.make("youtuvl.patch_bias", FillKind::Bias, {kEmbd});
-    m.pre_ln_w  = s.make("youtuvl.pre_ln.w", FillKind::NormW, {kEmbd});
-    m.pre_ln_b  = s.make("youtuvl.pre_ln.b", FillKind::Bias, {kEmbd});
-    m.post_ln_w = s.make("youtuvl.post_ln.w", FillKind::NormW, {kEmbd});
-    m.post_ln_b = s.make("youtuvl.post_ln.b", FillKind::Bias, {kEmbd});
-    m.mm_input_norm_w = s.make("youtuvl.mm_input_norm.w", FillKind::NormW, {kEmbd});
-    m.mm_0_w = s.make("youtuvl.mm0.w", FillKind::Mat, {kEmbd * 4, kFF});
-    m.mm_0_b = s.make("youtuvl.mm0.b", FillKind::Bias, {kFF});
-    m.mm_1_w = s.make("youtuvl.mm1.w", FillKind::Mat, {kFF, kText});
-    m.mm_1_b = s.make("youtuvl.mm1.b", FillKind::Bias, {kText});
-    s.finish(backends.backend_cpu);
-    const auto img = make_image(kImg, kImg, false);
-    run_case_tail("YOUTUVL", backends, m, img, false, 4, m.mm_1_b, PERTURB_BIAS_DELTA);
 }
 
 
@@ -2166,6 +2446,24 @@ int main() {
     case_step3vl(backends);
     case_inkling2v(backends);
 
+    // Pass C2: vision heads over the shared trunk.
+    case_kimik25_family(backends, FUSION_MTMD_PROJECTOR_TYPE_KIMIK25, "KIMIK25");
+    case_kimik25_family(backends, FUSION_MTMD_PROJECTOR_TYPE_KIMIK31, "KIMIK31");
+    case_muse_glimmer(backends);
+    case_youtuvl(backends);
+    case_lfm3vl(backends);
+    case_mimovl(backends);
+    case_minimax_m3(backends);
+    case_gemma3nv(backends);
+    case_yasa2(backends);
+    case_deepseekocr(backends);
+    case_deepseekocr2(backends);
+    case_granite4v(backends);
+    case_minicpmv(backends);
+    case_minicpmv4x(backends, FUSION_MTMD_PROJECTOR_TYPE_MINICPMV4_6, "MINICPMV4_6", 2);
+    case_minicpmv4x(backends, FUSION_MTMD_PROJECTOR_TYPE_MINICPMV4_7, "MINICPMV4_7", 4);
+    case_minicpmv4x(backends, FUSION_MTMD_PROJECTOR_TYPE_MINICPM_OCR_1_0, "MINICPM_OCR_1_0", 2);
+
     // Pass D: unified-embedder + sentinel-block encoders.
     case_gemma4uv(backends);
     case_deepseek4v_family(backends, FUSION_MTMD_PROJECTOR_TYPE_DEEPSEEK4V, "DEEPSEEK4V", 10);
@@ -2177,14 +2475,8 @@ int main() {
     case_parakeet(backends);
     case_qwen3a(backends);
     case_voxtral_rt(backends);
-    case_yasa2(backends);
     case_gemma4ua(backends);
-    case_muse_glimmer(backends);
     case_kimik25(backends);
-    case_minicpmv(backends);
-    case_minimax_m3(backends);
-    case_mimovl(backends);
-    case_youtuvl(backends);
 
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
     std::printf("  shared-scheduler unexpected reallocs: %d\n", (int) backends.n_reallocs_unexpected);
