@@ -583,6 +583,202 @@ void test_fp8_decoders_and_scales() {
           "fp8 wrong scale count rejected");
 }
 
+bool near_f(float a, float b, float eps = 1e-4f) {
+    return std::fabs(a - b) <= eps * (1.0f + std::fabs(b));
+}
+
+void test_awq_gemv_adapter() {
+    namespace qa = quant_format_adapters;
+    // out=4, in=16, pack=8, group=8 (2 groups), identity slot packing.
+    const uint64_t O = 4, I = 16;
+    std::vector<uint32_t> codes(O * I), zeros(O * 2);
+    for (uint64_t o = 0; o < O; ++o) {
+        for (uint64_t i = 0; i < I; ++i)
+            codes[static_cast<size_t>(o * I + i)] = static_cast<uint32_t>((o * 3 + i * 5) % 16);
+        zeros[static_cast<size_t>(o * 2 + 0)] = static_cast<uint32_t>(2 + o);
+        zeros[static_cast<size_t>(o * 2 + 1)] = static_cast<uint32_t>(9 - o);
+    }
+    qa::AwqGemvInput in;
+    in.bits = 4;
+    in.group_size = 8;
+    in.in_features = I;
+    in.out_features = O;
+    in.qweight.shape = {O, I / 8};
+    in.qweight.words.assign(O * (I / 8), 0);
+    for (uint64_t o = 0; o < O; ++o)
+        for (uint64_t i = 0; i < I; ++i)
+            in.qweight.words[static_cast<size_t>(o * (I / 8) + i / 8)] |=
+                codes[static_cast<size_t>(o * I + i)] << ((i % 8) * 4);
+    in.qzeros.shape = {O, 1};
+    in.qzeros.words.assign(O, 0);
+    for (uint64_t o = 0; o < O; ++o)
+        in.qzeros.words[static_cast<size_t>(o)] =
+            zeros[static_cast<size_t>(o * 2 + 0)] | (zeros[static_cast<size_t>(o * 2 + 1)] << 4);
+    in.has_qzeros = true;
+    // scales_width=4 (padded beyond groups=2; padding must be ignored).
+    in.scales_width = 4;
+    in.scales.assign(O * 4, 999.0f);
+    for (uint64_t o = 0; o < O; ++o) {
+        in.scales[static_cast<size_t>(o * 4 + 0)] = 0.5f;
+        in.scales[static_cast<size_t>(o * 4 + 1)] = 2.0f;
+    }
+    std::vector<float> expected(O * I);
+    for (uint64_t o = 0; o < O; ++o) {
+        for (uint64_t i = 0; i < I; ++i) {
+            const uint64_t g = i / 8;
+            expected[static_cast<size_t>(o * I + i)] =
+                (static_cast<float>(codes[static_cast<size_t>(o * I + i)]) -
+                 static_cast<float>(zeros[static_cast<size_t>(o * 2 + g)])) *
+                (g == 0 ? 0.5f : 2.0f);
+        }
+    }
+    std::vector<float> out;
+    std::string err;
+    check(qa::dequant_awq_gemv(in, out, err), "awq gemv adapter succeeds: " + err);
+    check(vec_eq(out, expected), "awq gemv identity packing exact values");
+
+    // Symmetric: no qzeros -> fixed zero 8.
+    qa::AwqGemvInput sym = in;
+    sym.has_qzeros = false;
+    sym.qzeros = qa::Int32Words{};
+    check(qa::dequant_awq_gemv(sym, out, err), "awq gemv symmetric succeeds: " + err);
+    bool sym_ok = out.size() == expected.size();
+    for (uint64_t o = 0; o < O && sym_ok; ++o) {
+        for (uint64_t i = 0; i < I; ++i) {
+            const uint64_t g = i / 8;
+            const float want = (static_cast<float>(codes[static_cast<size_t>(o * I + i)]) - 8.0f) *
+                               (g == 0 ? 0.5f : 2.0f);
+            if (out[static_cast<size_t>(o * I + i)] != want) sym_ok = false;
+        }
+    }
+    check(sym_ok, "awq gemv symmetric fixed-zero exact values");
+
+    qa::AwqGemvInput bad = in;
+    bad.bits = 3;
+    bad.in_features = 15; // not a multiple of pack
+    check(!qa::dequant_awq_gemv(bad, out, err), "awq gemv bad geometry rejected");
+}
+
+void test_bnb8_adapter() {
+    namespace qa = quant_format_adapters;
+    qa::Bnb8Input in;
+    in.rows = 2;
+    in.cols = 4;
+    in.codes = {-127, -64, 0, 127, 32, -32, 64, -1};
+    in.row_scales = {127.0f, 63.5f};
+    std::vector<float> out;
+    std::string err;
+    check(qa::dequant_bnb_8bit(in, out, err), "bnb 8bit adapter succeeds: " + err);
+    check(vec_eq(out, {-127.0f, -64.0f, 0.0f, 127.0f, 16.0f, -16.0f, 32.0f, -0.5f}),
+          "bnb 8bit row-absmax/127 exact values");
+    qa::Bnb8Input bad = in;
+    bad.row_scales = {127.0f};
+    check(!qa::dequant_bnb_8bit(bad, out, err), "bnb 8bit wrong scale count rejected");
+}
+
+void test_exl3_adapter() {
+    namespace qa = quant_format_adapters;
+    // Codebook constants computed from the spec formulas (testlib decode()):
+    // window 0x0000 / 0xFFFF for each codebook.
+    check(qa::exl3_decode_window(0x0000, qa::Exl3Codebook::ThreeInst) == 0.76806640625f,
+          "exl3 3inst decode(0)");
+    check(qa::exl3_decode_window(0xFFFF, qa::Exl3Codebook::ThreeInst) == -0.158203125f,
+          "exl3 3inst decode(0xFFFF)");
+    check(qa::exl3_decode_window(0x0000, qa::Exl3Codebook::Mcg) == 1.84375f,
+          "exl3 mcg decode(0)");
+    check(qa::exl3_decode_window(0xFFFF, qa::Exl3Codebook::Mcg) == 0.85009765625f,
+          "exl3 mcg decode(0xFFFF)");
+    check(qa::exl3_decode_window(0x0000, qa::Exl3Codebook::Mul1) == -3.453125f,
+          "exl3 mul1 decode(0)");
+    check(qa::exl3_decode_window(0xFFFF, qa::Exl3Codebook::Mul1) == -0.6513671875f,
+          "exl3 mul1 decode(0xFFFF)");
+
+    std::vector<float> bf;
+    check(qa::unpack_exl3_bf({0x0000, 0xFFFF, 0x00F0}, bf) && bf.size() == 48 &&
+              bf[0] == 1.0f && bf[16] == -1.0f && bf[32] == 1.0f && bf[35] == 1.0f &&
+              bf[36] == -1.0f && bf[40] == 1.0f,
+          "exl3 unpack_bf sign expansion");
+
+    // All-zero trellis, K=1 (W=16), 8x8 tiles (k=n=128), unit scales.
+    // Every window is 0 -> W_hat constant c -> Hadamards concentrate the
+    // energy at (0,0) with value 128*c; everything else 0.
+    auto make_zero_case = [](qa::Exl3Codebook cb, uint64_t W) {
+        qa::Exl3Input in;
+        in.tiles_k = 8;
+        in.tiles_n = 8;
+        in.tile_words = W;
+        in.trellis.assign(static_cast<size_t>(64 * W), 0);
+        in.suh.assign(128, 1.0f);
+        in.svh.assign(128, 1.0f);
+        in.codebook = cb;
+        return in;
+    };
+    std::vector<float> out;
+    std::string err;
+    {
+        const auto in = make_zero_case(qa::Exl3Codebook::ThreeInst, 16);
+        check(qa::dequant_exl3(in, out, err), "exl3 zero-trellis dequant succeeds: " + err);
+        bool ok = out.size() == 128 * 128 && near_f(out[0], 128.0f * 0.76806640625f, 1e-5f);
+        for (size_t i = 1; i < out.size() && ok; ++i) ok = near_f(out[i], 0.0f, 1e-5f);
+        check(ok, "exl3 zero-trellis Hadamard concentrates at (0,0) = 128*decode(0)");
+    }
+    {
+        // Half-integer K=1.5 (W=24) with mul1: same concentration law.
+        const auto in = make_zero_case(qa::Exl3Codebook::Mul1, 24);
+        check(qa::dequant_exl3(in, out, err), "exl3 half-rate mul1 dequant succeeds: " + err);
+        check(out.size() == 128 * 128 && near_f(out[0], 128.0f * -3.453125f, 1e-5f),
+              "exl3 half-rate mul1 zero-trellis value");
+        auto bad = in;
+        bad.codebook = qa::Exl3Codebook::ThreeInst;
+        check(!qa::dequant_exl3(bad, out, err), "exl3 half-rate without mul1 rejected");
+    }
+    {
+        // Mixed tiles + non-unit svh, checked against an independent naive
+        // reference (explicit Sylvester matrix product in double).
+        qa::Exl3Input in = make_zero_case(qa::Exl3Codebook::Mcg, 16);
+        // Tile (0,1): all-ones ring bits -> every window 0xFFFF.
+        for (uint64_t w = 0; w < 16; ++w) in.trellis[static_cast<size_t>(1 * 16 + w)] = 0xFFFF;
+        for (uint64_t i = 0; i < 128; ++i) in.svh[static_cast<size_t>(i)] = (i < 16) ? 2.0f : 1.0f;
+        check(qa::dequant_exl3(in, out, err), "exl3 mixed-tile dequant succeeds: " + err);
+        // Reference: W_hat[128,128] (k,n); mcg decode(0)=1.84375, decode(FFFF)=0.85009765625.
+        std::vector<double> ref(128 * 128, 1.84375);
+        for (uint64_t r = 0; r < 16; ++r)
+            for (uint64_t c = 16; c < 32; ++c) ref[static_cast<size_t>(r * 128 + c)] = 0.85009765625;
+        auto sign = [](int i, int j) {
+            int v = i & j, p = 0;
+            while (v) { p += v & 1; v >>= 1; }
+            return (p % 2 == 0) ? 1.0 : -1.0;
+        };
+        const double sc = 1.0 / std::sqrt(128.0);
+        std::vector<double> tmp(128 * 128);
+        for (uint64_t i = 0; i < 128; ++i)
+            for (uint64_t c = 0; c < 128; ++c) {
+                double s = 0;
+                for (uint64_t j = 0; j < 128; ++j) s += sign(static_cast<int>(i), static_cast<int>(j)) * ref[static_cast<size_t>(j * 128 + c)];
+                tmp[static_cast<size_t>(i * 128 + c)] = s * sc;
+            }
+        bool ok = out.size() == 128 * 128;
+        for (uint64_t r = 0; r < 128 && ok; ++r) {
+            for (uint64_t c = 0; c < 128; ++c) {
+                double s = 0;
+                for (uint64_t i = 0; i < 128; ++i) s += sign(static_cast<int>(i), static_cast<int>(c)) * tmp[static_cast<size_t>(r * 128 + i)];
+                const double want = s * sc * static_cast<double>(in.svh[static_cast<size_t>(c)]);
+                if (!near_f(out[static_cast<size_t>(c * 128 + r)], static_cast<float>(want), 1e-4f)) ok = false;
+            }
+        }
+        check(ok, "exl3 mixed-tile matches naive Sylvester reference");
+    }
+    {
+        qa::Exl3Input bad = make_zero_case(qa::Exl3Codebook::ThreeInst, 16);
+        bad.tiles_k = 1;
+        bad.tiles_n = 1;
+        bad.trellis.assign(16, 0);
+        bad.suh.assign(16, 1.0f);
+        bad.svh.assign(16, 1.0f);
+        check(!qa::dequant_exl3(bad, out, err), "exl3 non-128 dims rejected");
+    }
+}
+
 void test_exl3_detection() {
     namespace qa = quant_format_adapters;
     check(qa::is_exl3_trellis_tensor_name("model.layers.0.self_attn.q_proj.trellis"),
@@ -631,6 +827,28 @@ RawFixture raw_u8(const std::string& name, std::vector<uint64_t> shape,
     t.shape = std::move(shape);
     t.dtype = "U8";
     t.bytes = values;
+    return t;
+}
+
+RawFixture raw_i16(const std::string& name, std::vector<uint64_t> shape,
+                   const std::vector<uint16_t>& values) {
+    RawFixture t;
+    t.name = name;
+    t.shape = std::move(shape);
+    t.dtype = "I16";
+    t.bytes.resize(values.size() * sizeof(uint16_t));
+    if (!values.empty()) std::memcpy(t.bytes.data(), values.data(), t.bytes.size());
+    return t;
+}
+
+RawFixture raw_i8(const std::string& name, std::vector<uint64_t> shape,
+                  const std::vector<int8_t>& values) {
+    RawFixture t;
+    t.name = name;
+    t.shape = std::move(shape);
+    t.dtype = "I8";
+    t.bytes.resize(values.size());
+    if (!values.empty()) std::memcpy(t.bytes.data(), values.data(), values.size());
     return t;
 }
 
@@ -1016,6 +1234,143 @@ void test_fp8_e2e_qwen2() {
           "fp8 e2e ffn_gate exact (direct E5M2)");
 }
 
+void test_awq_gemv_e2e_llama() {
+    // gate_proj: in=8 out=16, pack=8 (one qweight word per row), groups=2 (gs=4).
+    const uint64_t O = 16, I = 8;
+    std::vector<uint32_t> codes(O * I), zeros(O * 2);
+    for (uint64_t o = 0; o < O; ++o) {
+        for (uint64_t i = 0; i < I; ++i)
+            codes[static_cast<size_t>(o * I + i)] = static_cast<uint32_t>((o * 3 + i * 5) % 16);
+        zeros[static_cast<size_t>(o * 2 + 0)] = static_cast<uint32_t>((o + 1) % 16);
+        zeros[static_cast<size_t>(o * 2 + 1)] = static_cast<uint32_t>((o * 2 + 3) % 16);
+    }
+    std::vector<RawFixture> tensors;
+    append_llama_plain(tensors, false, true);
+    std::vector<int32_t> qweight(O, 0), qzeros(O, 0);
+    for (uint64_t o = 0; o < O; ++o) {
+        for (uint64_t i = 0; i < I; ++i)
+            qweight[static_cast<size_t>(o)] |=
+                static_cast<int32_t>(codes[static_cast<size_t>(o * I + i)] << (i * 4));
+        qzeros[static_cast<size_t>(o)] =
+            static_cast<int32_t>(zeros[static_cast<size_t>(o * 2 + 0)] |
+                                 (zeros[static_cast<size_t>(o * 2 + 1)] << 4));
+    }
+    tensors.push_back(raw_i32("model.layers.0.mlp.gate_proj.qweight", {O, 1}, qweight));
+    tensors.push_back(raw_i32("model.layers.0.mlp.gate_proj.qzeros", {O, 1}, qzeros));
+    std::vector<float> scales(O * 4, 999.0f);
+    for (uint64_t o = 0; o < O; ++o) {
+        scales[static_cast<size_t>(o * 4 + 0)] = 0.5f;
+        scales[static_cast<size_t>(o * 4 + 1)] = 2.0f;
+    }
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate_proj.scales", {O, 4}, scales));
+    const auto dir = make_case("fixture_awq_gemv_e2e",
+                               "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,"
+                               "\"intermediate_size\":16,\"num_hidden_layers\":1,"
+                               "\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                               "\"vocab_size\":5,\"max_position_embeddings\":128,"
+                               "\"rms_norm_eps\":1e-5,\"quantization_config\":"
+                               "{\"quant_method\":\"awq\",\"bits\":4,\"group_size\":4,"
+                               "\"zero_point\":true,\"version\":\"gemv\"}}",
+                               tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_ok(dir, "fixture_awq_gemv_e2e.gguf", report, file)) return;
+    check(report.quant_adapter == "awq-gemv", "awq gemv adapter recorded in report");
+    std::vector<float> expected(O * I);
+    for (uint64_t o = 0; o < O; ++o) {
+        for (uint64_t i = 0; i < I; ++i) {
+            const uint64_t g = i / 4;
+            expected[static_cast<size_t>(o * I + i)] =
+                (static_cast<float>(codes[static_cast<size_t>(o * I + i)]) -
+                 static_cast<float>(zeros[static_cast<size_t>(o * 2 + g)])) *
+                (g == 0 ? 0.5f : 2.0f);
+        }
+    }
+    const auto* gate = file.find_tensor("blk.0.ffn_gate.weight");
+    check(gate != nullptr && vec_eq(read_wire_f32(*gate), expected),
+          "awq gemv gate_proj exact dequant values on wire");
+}
+
+void test_bnb8_e2e_llama() {
+    // gate_proj: in=8 out=16 int8 row-wise with SCB row absmax.
+    const uint64_t O = 16, I = 8;
+    std::vector<int8_t> codes(O * I);
+    std::vector<float> scb(O);
+    std::vector<float> expected(O * I);
+    for (uint64_t o = 0; o < O; ++o) {
+        const float mult = (o % 3 == 0) ? 1.0f : (o % 3 == 1 ? 0.5f : 0.25f);
+        scb[static_cast<size_t>(o)] = 127.0f * mult;
+        for (uint64_t i = 0; i < I; ++i) {
+            const int c = static_cast<int>((o * 13 + i * 7) % 17) - 8;
+            codes[static_cast<size_t>(o * I + i)] = static_cast<int8_t>(c * 8);
+            expected[static_cast<size_t>(o * I + i)] = static_cast<float>(c * 8) * mult;
+        }
+    }
+    std::vector<RawFixture> tensors;
+    append_llama_plain(tensors, false, true);
+    tensors.push_back(raw_i8("model.layers.0.mlp.gate_proj.weight", {O, I}, codes));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate_proj.SCB", {O}, scb));
+    tensors.push_back(raw_u8("model.layers.0.mlp.gate_proj.weight_format", {}, {0}));
+    const auto dir = make_case("fixture_bnb8_e2e",
+                               "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,"
+                               "\"intermediate_size\":16,\"num_hidden_layers\":1,"
+                               "\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                               "\"vocab_size\":5,\"max_position_embeddings\":128,"
+                               "\"rms_norm_eps\":1e-5,\"quantization_config\":"
+                               "{\"quant_method\":\"bitsandbytes\",\"load_in_8bit\":true}}",
+                               tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_ok(dir, "fixture_bnb8_e2e.gguf", report, file)) return;
+    check(report.quant_adapter == "bitsandbytes-8bit", "bnb 8bit adapter recorded in report");
+    const auto* gate = file.find_tensor("blk.0.ffn_gate.weight");
+    check(gate != nullptr && vec_eq(read_wire_f32(*gate), expected),
+          "bnb 8bit gate_proj exact dequant values on wire");
+}
+
+void test_exl3_e2e_llama() {
+    // hidden=128 so the EXL3 Hadamard block constraint holds. q_proj is the
+    // all-zero mcg trellis: dense value concentrates at [0][0] = 128*decode(0).
+    std::vector<RawFixture> tensors;
+    tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 128}, seq(100, 640)));
+    tensors.push_back(raw_i16("model.layers.0.self_attn.q_proj.trellis", {8, 8, 16},
+                              std::vector<uint16_t>(8 * 8 * 16, 0)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.suh", {128},
+                              std::vector<float>(128, 1.0f)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.svh", {128},
+                              std::vector<float>(128, 1.0f)));
+    tensors.push_back(raw_i32("model.layers.0.self_attn.q_proj.mcg", {},
+                              {static_cast<int32_t>(0xCBAC1FEDu)}));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.weight", {64, 128}, seq(200, 64 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.weight", {64, 128}, seq(300, 64 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.weight", {128, 128}, seq(400, 128 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate_proj.weight", {256, 128}, seq(500, 256 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.down_proj.weight", {128, 256}, seq(600, 128 * 256)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.up_proj.weight", {256, 128}, seq(700, 256 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.input_layernorm.weight", {128}, seq(800, 128)));
+    tensors.push_back(raw_f32("model.layers.0.post_attention_layernorm.weight", {128}, seq(900, 128)));
+    tensors.push_back(raw_f32("model.norm.weight", {128}, seq(1000, 128)));
+    tensors.push_back(raw_f32("lm_head.weight", {5, 128}, seq(1100, 640)));
+    const auto dir = make_case("fixture_exl3_e2e",
+                               "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":128,"
+                               "\"intermediate_size\":256,\"num_hidden_layers\":1,"
+                               "\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                               "\"head_dim\":64,\"vocab_size\":5,"
+                               "\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+                               "\"quantization_config\":{\"quant_method\":\"exl3\"}}",
+                               tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_ok(dir, "fixture_exl3_e2e.gguf", report, file)) return;
+    check(report.quant_adapter == "exl3", "exl3 adapter recorded in report");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    const std::vector<float> w = q != nullptr ? read_wire_f32(*q) : std::vector<float>{};
+    // mcg decode(0) = 1.84375; concentrated value 128 * 1.84375 = 236.
+    check(w.size() == 128 * 128 && near_f(w[0], 236.0f, 1e-4f) && near_f(w[1], 0.0f, 1e-4f) &&
+              near_f(w[128], 0.0f, 1e-4f),
+          "exl3 q_proj mcg zero-trellis wire values");
+}
+
 void test_loud_failures() {
     auto expect_fail = [](const char* dir_name, const std::string& config,
                              const std::vector<RawFixture>& tensors, const char* needle,
@@ -1058,8 +1413,8 @@ void test_loud_failures() {
                 "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
                 "\"vocab_size\":5,\"max_position_embeddings\":128,"
                 "\"quantization_config\":{\"quant_method\":\"awq\",\"bits\":4,\"group_size\":128,"
-                "\"version\":\"gemv\"}}",
-                plain, "gemv", "awq gemv config");
+                "\"version\":\"gemv_fast\"}}",
+                plain, "gemv_fast", "awq gemv_fast config");
 
     expect_fail("fixture_bnb8_fail",
                 "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
@@ -1090,11 +1445,17 @@ int main() {
     test_bnb_nf4_custom_map_and_builtin();
     test_bnb_double_quant();
     test_fp8_decoders_and_scales();
+    test_awq_gemv_adapter();
+    test_bnb8_adapter();
+    test_exl3_adapter();
     test_exl3_detection();
     test_gptq_e2e_llama();
     test_awq_e2e_qwen2();
     test_bnb_e2e_llama();
     test_fp8_e2e_qwen2();
+    test_awq_gemv_e2e_llama();
+    test_bnb8_e2e_llama();
+    test_exl3_e2e_llama();
     test_loud_failures();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
