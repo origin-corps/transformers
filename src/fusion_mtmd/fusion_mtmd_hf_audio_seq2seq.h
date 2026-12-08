@@ -245,3 +245,59 @@ quant_tensor_tensor * fusion_mtmd_hf_rvq_lookup(
 quant_tensor_tensor * fusion_mtmd_hf_expand_by_indices(
         quant_tensor_context * ctx,
         quant_tensor_tensor * x, quant_tensor_tensor * idx_i32);
+
+// ---------------------------------------------------------------------------
+// Batch-2 bounded builders (existing ops only; see registry for what part
+// of each family they do and do not cover)
+// ---------------------------------------------------------------------------
+
+struct fusion_mtmd_hf_wav2vec_layer {
+    quant_tensor_tensor * conv_w = nullptr;  // [kernel, in_ch, out_ch]
+    quant_tensor_tensor * conv_b = nullptr;  // [out_ch, 1] or nullptr
+    quant_tensor_tensor * norm_w = nullptr;  // [out_ch, 1] or nullptr
+    quant_tensor_tensor * norm_b = nullptr;
+    int64_t stride   = 1;
+    int64_t n_groups = 0;  // 0 -> skip group-norm
+    float   eps      = 1e-5f;
+};
+
+// Wav2Vec2/HuBERT/WavLM/UniSpeech/SEW feature extractor: per layer
+// conv1d(pad 0, stride) [+ bias] -> group-norm(n_groups) [+ affine] ->
+// GELU-erf. Input [n_samples, in_ch] -> [n_frames, out_ch] with
+// n_frames == fusion_mtmd_hf_wav2vec2_frames(n_samples) for the HF
+// 7-layer kernel/stride stack. eps per layer from the layer struct.
+quant_tensor_tensor * fusion_mtmd_hf_build_wav2vec_frontend(
+        quant_tensor_context * ctx,
+        const std::vector<fusion_mtmd_hf_wav2vec_layer> & layers,
+        quant_tensor_tensor * waveform);
+
+// AST patch embedding: mel [n_frames, n_mel] (2-D, ne0 = frames) ->
+// conv2d(patch x patch, stride = patch, pad 0) -> [out_ch, n_tokens].
+// Optional cls/distill tokens [out_ch, 1] are concat-prefixed in that
+// order. Token count (excl. cls/distill) matches
+// fusion_mtmd_hf_ast_tokens(n_mel, n_frames, patch).
+quant_tensor_tensor * fusion_mtmd_hf_build_ast_patch(
+        quant_tensor_context * ctx,
+        quant_tensor_tensor * mel, quant_tensor_tensor * conv_w,
+        int64_t patch, quant_tensor_tensor * cls_token,
+        quant_tensor_tensor * distill_token);
+
+// ProphetNet future-ngram shift head primitive: gather hidden states at
+// caller I32 indices (shift s: idx[t] = min(t + s, T - 1), host-built),
+// then project with lm_w. Returns [vocab_or_d, T].
+quant_tensor_tensor * fusion_mtmd_hf_ngram_shift_head(
+        quant_tensor_context * ctx,
+        quant_tensor_tensor * hidden, quant_tensor_tensor * lm_w,
+        quant_tensor_tensor * idx_i32);
+
+// HiFiGAN upsample primitive: conv_transpose_1d(stride, pad, dilation 1)
+// [+ bias [1, out_ch]] + leaky-relu(negative_slope). Data layout
+// [len, in_ch], kernel [k, out_ch, in_ch] (tensor-core conv layout).
+// NOTE: tensor-core conv_transpose_1d asserts pad == 0 (no padding crop
+// support), so callers must pass pad 0 — a named limitation vs HF
+// HiFiGAN ConvTranspose1d(padding=...). One primitive of a vocoder stack;
+// ResBlock/MRF/weight-norm provisioning remains blocked.
+quant_tensor_tensor * fusion_mtmd_hf_conv_transpose1d(
+        quant_tensor_context * ctx,
+        quant_tensor_tensor * x, quant_tensor_tensor * conv_w,
+        quant_tensor_tensor * bias, int stride, int pad, float negative_slope);

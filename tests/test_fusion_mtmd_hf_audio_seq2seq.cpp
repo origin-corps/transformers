@@ -364,6 +364,28 @@ struct SynthTensors {
     quant_tensor_tensor * vec(int64_t n, float scale, float offset, uint64_t seed) {
         return make(n, 1, scale, offset, seed);
     }
+    quant_tensor_tensor * make3(int64_t ne0, int64_t ne1, int64_t ne2, float scale, float offset, uint64_t seed) {
+        quant_tensor_tensor * t = quant_tensor_new_tensor_3d(ctx, QUANT_TENSOR_TYPE_F32, ne0, ne1, ne2);
+        std::vector<float> vals((size_t) ne0 * (size_t) ne1 * (size_t) ne2);
+        FillRng rng(seed);
+        for (auto & v : vals) {
+            v = rng.next(scale) + offset;
+        }
+        pending.push_back({t, std::move(vals)});
+        all.push_back(t);
+        return t;
+    }
+    quant_tensor_tensor * make4(int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3, float scale, float offset, uint64_t seed) {
+        quant_tensor_tensor * t = quant_tensor_new_tensor_4d(ctx, QUANT_TENSOR_TYPE_F32, ne0, ne1, ne2, ne3);
+        std::vector<float> vals((size_t) ne0 * (size_t) ne1 * (size_t) ne2 * (size_t) ne3);
+        FillRng rng(seed);
+        for (auto & v : vals) {
+            v = rng.next(scale) + offset;
+        }
+        pending.push_back({t, std::move(vals)});
+        all.push_back(t);
+        return t;
+    }
     // Snapshot of tensor contents (pending value if not yet uploaded).
     std::vector<float> host(quant_tensor_tensor * t) {
         for (auto & p : pending) {
@@ -579,6 +601,157 @@ SeqCase make_case(fusion_mtmd_backends & backends, int norm_kind, int act, bool 
     // One allocation pass now that every tensor of the case exists.
     c.synth.alloc();
     return c;
+}
+
+void check_batch2_frontends(fusion_mtmd_backends & backends) {
+    std::printf("batch-2 frontends (wav2vec2 CNN, AST patch, ngram shift, HiFiGAN primitive):\n");
+    char msg[192];
+
+    // --- Wav2Vec2 feature extractor (3 of the 7 HF layers, tiny channels) ---
+    {
+        SynthTensors synth;
+        synth.init(backends.backend_cpu);
+        // conv_1d layout: data [n_samples, in_ch], kernel [k, in_ch, out_ch].
+        auto * wave = synth.make(1600, 1, 0.5f, 0.0f, 11);
+        std::vector<fusion_mtmd_hf_wav2vec_layer> layers;
+        const int64_t kernels[3] = {10, 3, 3};
+        const int64_t strides[3] = {5, 2, 2};
+        const int64_t chans[4]   = {1, 4, 4, 4};
+        for (int i = 0; i < 3; i++) {
+            fusion_mtmd_hf_wav2vec_layer L{};
+            L.conv_w   = synth.make3(kernels[i], chans[i], chans[i + 1], 0.05f, 0.0f, 100 + i);
+            L.conv_b   = synth.make(1, chans[i + 1], 0.01f, 0.0f, 200 + i);
+            L.norm_w   = synth.make(1, chans[i + 1], 0.01f, 1.0f, 300 + i);
+            L.norm_b   = synth.make(1, chans[i + 1], 0.01f, 0.0f, 400 + i);
+            L.stride   = strides[i];
+            L.n_groups = chans[i + 1];
+            layers.push_back(L);
+        }
+        synth.alloc();
+        std::vector<float> o1;
+        check(run_graph(backends,
+                        [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                            return fusion_mtmd_hf_build_wav2vec_frontend(ctx, layers, wave);
+                        },
+                        o1),
+              "wav2vec frontend builds + computes");
+        int64_t expect_len = 1600;
+        for (int i = 0; i < 3; i++) {
+            expect_len = fusion_mtmd_hf_conv1d_out_len(expect_len, kernels[i], strides[i], 0);
+        }
+        std::snprintf(msg, sizeof(msg), "wav2vec frontend output len == conv formula (%lld)", (long long) expect_len);
+        check((int64_t) o1.size() == 4 * expect_len, msg);
+        check(all_finite(o1), "wav2vec frontend outputs finite");
+        std::vector<float> o2;
+        check(run_graph(backends,
+                        [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                            return fusion_mtmd_hf_build_wav2vec_frontend(ctx, layers, wave);
+                        },
+                        o2) &&
+                  o1 == o2,
+              "wav2vec frontend deterministic");
+        auto host = read_tensor(wave);
+        host[0] += 5.0f;
+        write_tensor(wave, host);
+        std::vector<float> o3;
+        check(run_graph(backends,
+                        [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                            return fusion_mtmd_hf_build_wav2vec_frontend(ctx, layers, wave);
+                        },
+                        o3) &&
+                  max_abs_diff(o1, o3, 0, o1.size()) > 1e-3f,
+              "wav2vec frontend propagates input perturbation");
+    }
+
+    // --- AST patch embed + cls/distill ---
+    {
+        SynthTensors synth;
+        synth.init(backends.backend_cpu);
+        auto * mel = synth.make(16, 8, 0.3f, 0.0f, 21); // [frames=16, mel=8]
+        auto * convw = synth.make4(4, 4, 1, 6, 0.05f, 0.0f, 22);
+        auto * cls = synth.make(6, 1, 0.05f, 0.0f, 23);
+        auto * distill = synth.make(6, 1, 0.05f, 0.0f, 24);
+        synth.alloc();
+        std::vector<float> o1;
+        check(run_graph(backends,
+                        [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                            return fusion_mtmd_hf_build_ast_patch(ctx, mel, convw, 4, cls, distill);
+                        },
+                        o1),
+              "AST patch graph builds + computes");
+        const int64_t toks = fusion_mtmd_hf_ast_tokens(8, 16, 4); // (8/4)*(16/4)=8
+        std::snprintf(msg, sizeof(msg), "AST tokens == formula+cls+distill (%lld+2)", (long long) toks);
+        check((int64_t) o1.size() == 6 * (toks + 2) && all_finite(o1), msg);
+        std::vector<float> o2;
+        check(run_graph(backends,
+                        [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                            return fusion_mtmd_hf_build_ast_patch(ctx, mel, convw, 4, cls, distill);
+                        },
+                        o2) &&
+                  o1 == o2,
+              "AST patch deterministic");
+    }
+
+    // --- ProphetNet ngram shift head (identity lm head) ---
+    {
+        SynthTensors synth;
+        synth.init(backends.backend_cpu);
+        auto * hidden = synth.make(4, 4, 0.0f, 0.0f, 31);
+        synth.stage(hidden, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+        auto * lm = synth.make(4, 4, 0.0f, 0.0f, 32);
+        synth.stage(lm, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+        auto * idx = quant_tensor_new_tensor_1d(synth.ctx, QUANT_TENSOR_TYPE_I32, 4);
+        synth.alloc();
+        const int32_t shift1[4] = {1, 2, 3, 3};
+        quant_tensor_backend_tensor_set(idx, shift1, 0, quant_tensor_nbytes(idx));
+        std::vector<float> o1;
+        check(run_graph(backends,
+                        [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                            return fusion_mtmd_hf_ngram_shift_head(ctx, hidden, lm, idx);
+                        },
+                        o1),
+              "ngram shift head builds + computes");
+        const std::vector<float> expect = {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 13, 14, 15, 16};
+        check(o1 == expect, "ngram shift-1 output == head(hidden[t+1] clamped)");
+    }
+
+    // --- HiFiGAN conv-transpose upsample primitive ---
+    {
+        SynthTensors synth;
+        synth.init(backends.backend_cpu);
+        auto * x = synth.make(5, 2, 0.3f, 0.0f, 41); // [len=5, in=2]
+        auto * convw = synth.make3(4, 3, 2, 0.3f, 0.0f, 42); // [k=4, out=3, in=2]
+        auto * bias = synth.make(1, 3, 0.01f, 0.0f, 43);
+        synth.alloc();
+        std::vector<float> o1;
+        check(run_graph(backends,
+                        [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                            return fusion_mtmd_hf_conv_transpose1d(ctx, x, convw, bias, 2, 0, 0.1f);
+                        },
+                        o1),
+              "conv_transpose1d primitive builds + computes");
+        // out_len = (in-1)*stride + kernel = 4*2+4 = 12 (pad must be 0); channels 3.
+        check(o1.size() == 36 && all_finite(o1), "conv_transpose1d output shape [12, 3] finite");
+        std::vector<float> o2;
+        check(run_graph(backends,
+                        [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                            return fusion_mtmd_hf_conv_transpose1d(ctx, x, convw, bias, 2, 0, 0.1f);
+                        },
+                        o2) &&
+                  o1 == o2,
+              "conv_transpose1d deterministic");
+        auto host = read_tensor(x);
+        host[0] += 2.0f;
+        write_tensor(x, host);
+        std::vector<float> o3;
+        check(run_graph(backends,
+                        [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                            return fusion_mtmd_hf_conv_transpose1d(ctx, x, convw, bias, 2, 0, 0.1f);
+                        },
+                        o3) &&
+                  max_abs_diff(o1, o3, 0, o1.size()) > 1e-3f,
+              "conv_transpose1d propagates perturbation");
+    }
 }
 
 void check_rvq_expand(fusion_mtmd_backends & backends) {
@@ -880,6 +1053,44 @@ int main() {
         write_tensor(c.tgt_emb, saved);
         c.tgt_host = saved;
     }
+    // Case F: encoder local-window (band +-1) dense-mask semantics
+    // (LED/LongT5/BigBird-style locality; sparse execution NOT claimed).
+    // 2 layers reach at most 2 positions, so token 0 must not move
+    // encoder position 4, but must move position 1.
+    {
+        auto c = make_case(backends, FUSION_MTMD_HF_NORM_RMS_PRE, FUSION_MTMD_HF_ACT_RELU,
+                           false, false, false, false, true);
+        std::vector<float> band((size_t) kSrc * (size_t) kSrc, 0.0f);
+        for (int64_t q = 0; q < kSrc; q++) {
+            for (int64_t kv = 0; kv < kSrc; kv++) {
+                const bool allowed = (kv >= q - 1) && (kv <= q + 1);
+                band[(size_t) q * (size_t) kSrc + (size_t) kv] = allowed ? 0.0f : -1e9f;
+            }
+        }
+        write_tensor(c.enc_rel_bias, band);
+        // Band must apply at BOTH encoder layers (make_case only attaches
+        // the bias tensor at layer 0); with a full-attention layer 1 the
+        // last position would still see token 0 via position 1.
+        c.enc_layers[1].attn.score_bias = c.enc_rel_bias;
+        std::printf("case F encoder band-mask semantics (synthetic weights):\n");
+        std::vector<float> ebase;
+        check(run_encoder_only(backends, c, ebase) && all_finite(ebase), "encoder band-mask computes (base)");
+        auto saved = c.src_host;
+        std::vector<float> junk;
+        perturb_token(c, true, 0, 5.0f, junk);
+        std::vector<float> epert;
+        check(run_encoder_only(backends, c, epert), "encoder band-mask computes (perturbed)");
+        const float d4 = max_abs_diff(ebase, epert, (size_t) (kSrc - 1) * (size_t) kEmbd, ebase.size());
+        const float d1 = max_abs_diff(ebase, epert, (size_t) kEmbd, (size_t) 2 * (size_t) kEmbd);
+        char msg[192];
+        std::snprintf(msg, sizeof(msg), "encoder band: position 4 untouched by token 0 (max diff %.3g)", (double) d4);
+        check(d4 == 0.0f, msg);
+        std::snprintf(msg, sizeof(msg), "encoder band: position 1 moves with token 0 (max diff %.3g)", (double) d1);
+        check(d1 > 1e-3f, msg);
+        write_tensor(c.src_emb, saved);
+        c.src_host = saved;
+    }
+    check_batch2_frontends(backends);
     check_rvq_expand(backends);
 
     std::printf("summary: %d checks, %d failures\n", g_checks, g_failures);
