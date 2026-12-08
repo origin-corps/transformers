@@ -325,6 +325,36 @@ void test_arch_mapping() {
     check(helium.hp.f_norm_rms_eps == 1e-8f, "helium rms norm eps passthrough");
     check_mock_graph(helium, "helium mock graph (llama backbone)", false);
 
+    // GAP family: granitemoeshared -> granitemoe backbone (hparams-level;
+    // generic mock bytes lack the wire's logit_scale/qk metadata, so no
+    // mock-graph claim is made here; converter+builder covered elsewhere).
+    const auto granitemoeshared = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "granitemoeshared", "architectures": ["GraniteMoeSharedForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "num_local_experts": 4, "num_experts_per_tok": 2,
+        "shared_intermediate_size": 16,
+        "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
+    })", "granitemoeshared"));
+    check(granitemoeshared.ok && granitemoeshared.wire_arch == "granitemoe",
+          "granitemoeshared (GAP) maps to granitemoe");
+    check(granitemoeshared.hp.n_expert == 4 && granitemoeshared.hp.n_expert_used == 2 &&
+              granitemoeshared.hp.n_ff_shexp == 16 && granitemoeshared.hp.n_head_kv_ == 2,
+          "granitemoeshared expert geometry");
+
+    // GAP family: sarvam_moe -> bailingmoe2 wire (hparams-level; same mock
+    // limitation as above).
+    const auto sarvam = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "sarvam_moe", "architectures": ["SarvamMoEForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 1, "intermediate_size": 64, "vocab_size": 50,
+        "n_routed_experts": 4, "num_experts_per_tok": 6,
+        "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
+    })", "sarvam_moe"));
+    check(sarvam.ok && sarvam.wire_arch == "bailingmoe2", "sarvam_moe (GAP) maps to bailingmoe2");
+    check(sarvam.hp.n_expert == 4 && sarvam.hp.n_expert_used == 6 && sarvam.hp.n_head_kv_ == 1,
+          "sarvam_moe expert geometry");
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,

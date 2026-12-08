@@ -6,7 +6,7 @@ submodule). This register enumerates every modeling family directory in
 the pinned reference checkout and maps it against Fusion's arch catalog
 (186 entries in `include/quant/arch_catalog.h`, incl. the `Unknown`
 sentinel) and the HF converter specs in
-`src/adapters/src/hf_model_converter.cpp` (82 spec blocks, **75 unique
+`src/adapters/src/hf_model_converter.cpp` (86 spec blocks, **79 unique
 wire architectures**).
 
 ## Provenance / pin evidence
@@ -49,20 +49,20 @@ below and are not counted as mapped HF families.
 
 | Category | HF family dirs |
 |---|---:|
-| CONVERTER (wire has HF->wire converter spec) | 42 |
+| CONVERTER (wire has HF->wire converter spec) | 44 |
 | CATALOG-BUILDER (implemented builder, no converter spec) | 1 |
 | CATALOG-PENDING (catalog wire only) | 65 |
-| **Mapped subtotal** | **108** |
-| GAP-TEXT | 319 |
+| **Mapped subtotal** | **110** |
+| GAP-TEXT | 317 |
 | GAP-VISION/MM | 88 |
 | GAP-AUDIO | 36 |
 | GAP-SEQ2SEQ | 18 |
-| **GAP subtotal** | **461** |
+| **GAP subtotal** | **459** |
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
-Wire-level (distinct from dir-level): 50 unique converter wires (of 54
-spec blocks; `llama` carries mistral/internlm3/mixtral specs); 27
+Wire-level (distinct from dir-level): 79 unique converter wires (of 86
+spec blocks; `llama` carries mistral/internlm3/mixtral specs); 73
 implemented-builder wires; 99
 distinct catalog wires are matched by at least one HF directory.
 
@@ -82,7 +82,8 @@ converter's former private parser/view/tokenizer blocks:
   `olmo3`->olmo2, `phi`->phi2, `gpt_bigcode`->starcoder2 (plus the
   already-converted text families through the same generic extraction);
   this slice adds `cohere`->command-r, `ministral`->qwen2,
-  `helium`->llama.
+  `helium`->llama; the hf-text-gap continuation adds
+  `granitemoeshared`->granitemoe, `sarvam_moe`->bailingmoe2.
   Sliding-window/weight-tying values with no Fusion hyperparameter slot
   are reported in the mapping result, not dropped.
 - `adapters/hf_tokenizer_spec.h/.cpp` - `tokenizer.json` loader
@@ -381,7 +382,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `git` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glm46v` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `glm4_moe_lite` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `glm4_moe_lite` | GAP-TEXT | `-` | proven blocker: MLA attention (`q_a/q_b/kv_a_with_mqa`, `qk_nope/qk_rope` split dims, `v_head_dim`) in the DeepSeekV2 lineage (pinned llama.cpp `Glm4MoeLiteModel(DeepseekV2Model)` -> DEEPSEEK2), not the standard-attention `glm4moe` builder |
 | `glm4v` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glm4v_moe` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glm_moe_dsa` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -394,9 +395,9 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `gpt_neox_japanese` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `gpt_sw3` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `granite_docling` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `granitemoe_swa` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `granitemoehybrid` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `granitemoeshared` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `granitemoe_swa` | GAP-TEXT | `-` | proven blocker: converter spec emits MoE tensors to wire `granite_swa`, but the implemented `FusionGraniteSwaModel` builder is dense-only (no experts/shared); needs MoE+sinks+shared handling in that builder (or a granitemoe-swa wire) before field-identical mapping |
+| `granitemoehybrid` | GAP-TEXT | `-` | proven blocker: per-layer Mamba2/attention hybrid (mixer tensors + recurrent pattern) on the `granitehybrid` builder; no converter spec exists (needs mamba2 mixer rules + `attention.recurrent_layers` metadata + fused shared-expert splits) |
+| `granitemoeshared` | CONVERTER | `granitemoe` | converter `GraniteMoeSharedForCausalLM` on `granitemoe`; current-HF fused `experts.gate_up_proj` split + `experts.down_proj` + `router.weight` + shared_mlp handlers; hf_config `granitemoeshared`->granitemoe (`shared_intermediate_size`); older JetMoe `input_linear` naming also supported |
 | `grounding_dino` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `gte` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `helium` | CONVERTER | `llama` | converter `HeliumForCausalLM` + converter-side SpecId `Helium`; plain llama backbone, checkpoint q/k already interleaved-rope ordered (no permute_qk), RMSNorm no +1, untied output, no biases, silu |
@@ -547,14 +548,14 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `sam_hq` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `sapiens2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `sarvam_mla` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `sarvam_moe` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `sarvam_moe` | CONVERTER | `bailingmoe2` | converter `SarvamMoEForCausalLM`/`sarvam_moe` shares `bailingmoe2` wire (pinned llama.cpp `SarvamMoEModel(BailingMoeV2Model)`); full rotary (no partial factor) + expert-bias zero-mean normalization handled per-spec in converter; hf_config `sarvam_moe`->bailingmoe2 (`n_routed_experts`) |
 | `seamless_m4t` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `seamless_m4t_v2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `seggpt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `shieldgemma2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `slanet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `slanext` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `solar_open` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `solar_open` | GAP-TEXT | `-` | proven blocker: llama.cpp `SolarOpenModel(Glm4MoeModel)` tensor-identical to GLM4_MOE, but Fusion `glm4moe` builder records `rope_mode=0` (interleaved) vs pinned GLM4_MOE NEOX rope + no-permute conversion, and excludes rope dimension sections / NextN-MTP trunk layers; needs builder rope-mode/sections fix first |
 | `splinter` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `squeezebert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `step3p7` | GAP-TEXT | `-` | no catalog wire / no converter spec |
