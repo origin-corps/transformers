@@ -119,12 +119,14 @@ struct FusionArchNode {
     // Integer op parameters. Eight slots so pad_ext can record all eight
     // (left/right x 4 dims) pads instead of silently dropping dims 2-3.
     std::array<int64_t, 8> iparams{};
-    std::array<float, 2> fparams{0.0f, 0.0f};
+    std::array<float, 4> fparams{0.0f, 0.0f, 0.0f, 0.0f};
     // Additive extra float parameters (kRope scaling, kAttn bias knobs,
     // kMulMatId extras). Nodes recorded before this field existed read
     // back zeros; executor call sites substitute documented defaults.
     // Callers must treat an all-zero block as "unset", not as explicit
-    // zeros, matching fparams back-compatibility.
+    // zeros, matching fparams back-compatibility. For kAttn nodes,
+    // fparams_ext[0]/[1] mirror the ALiBi max_bias / logit_softcap also
+    // recorded in fparams[2]/[1] (older nodes may carry only one set).
     std::array<float, 8> fparams_ext{};
     // Additive per-head attention parameters. kAttn/kAttnNoCache nodes
     // record per query-head additive position-bias slopes here (Bloom
@@ -306,19 +308,24 @@ public:
     };
     Qkv build_qkv(const FusionArchLayer& layer, FusionTensor x,
                   int64_t n_embd_head, int64_t n_head, int64_t n_head_kv, int il) const;
-    FusionTensor build_rope(FusionTensor x, FusionTensor pos, int il) const;
+    FusionTensor build_rope(FusionTensor x, FusionTensor pos, int il, float freq_base_override = 0.0f) const;
     // Optional per-head attention sink logits ([n_head]) appended as a
     // fourth node input when present; absent keeps the three-input node.
-    // Optional additive per-query/key/head bias tensor ([n_kv, n_q,
-    // n_head_kv, 1] F32) recorded as a further input; absent records no
-    // bias. fparams_ext[0] = max_alibi_bias, fparams_ext[1] =
-    // logit_softcap are recorded from hyperparameters; per-head
-    // additive slopes (Bloom ALiBi) are recorded in attn_slopes when
-    // the arch requests them. Existing three/four-input callers are
-    // unaffected.
+    // Optional per-head attention sink logits ([n_head]) and additive
+    // per-query/key bias tensor ([n_kv, n_q] or [n_kv, n_q, n_head] F32)
+    // are appended as further node inputs when present; absent keeps the
+    // three-input node. iparams layout: [0]=sliding window (0 = none),
+    // [1]=has_sinks, [2]=has_bias. logit_softcap/max_bias are explicit
+    // attention knobs; a zero value falls back to the model
+    // hyperparameter (attn_logit_softcap / max_alibi_bias). Effective
+    // values are recorded in fparams[1]/[2] and mirrored into
+    // fparams_ext[1]/[0]; Bloom archs also record per-head slopes.
     FusionTensor build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k, FusionTensor v,
                             float kq_scale, int il, bool use_cache,
                             FusionTensor attn_sinks = FusionTensor::absent(),
+                            int64_t window = 0,
+                            float logit_softcap = 0.0f,
+                            float max_bias = 0.0f,
                             FusionTensor attn_bias = FusionTensor::absent()) const;
     FusionTensor build_inp_embd(FusionTensor tok_embd) const;
     FusionTensor build_inp_pos() const;
@@ -337,7 +344,7 @@ public:
 
     // append a node; public so builder-local helpers can record raw ops
     int32_t push_node(FusionOp op, std::vector<int32_t> inputs, FusionTensor output,
-                      std::array<int64_t, 8> iparams = {}, std::array<float, 2> fparams = {}) const;
+                      std::array<int64_t, 8> iparams = {}, std::array<float, 4> fparams = {}) const;
 
 protected:
 

@@ -141,23 +141,29 @@ add_library(quant_arch_models STATIC
   src/model/arch/dense_backbone.cpp
   src/model/arch/baichuan.cpp
   src/model/arch/exaone.cpp
+  src/model/arch/exaone4.cpp
   src/model/arch/internlm2.cpp
   src/model/arch/smollm3.cpp
   src/model/arch/arcee.cpp
   src/model/arch/qwen2moe.cpp
   src/model/arch/qwen3moe.cpp
   src/model/arch/granite.cpp
+  src/model/arch/granite_swa.cpp
   src/model/arch/granite_moe.cpp
   src/model/arch/minicpm.cpp
+  src/model/arch/olmo.cpp
   src/model/arch/olmo2.cpp
   src/model/arch/olmoe.cpp
   src/model/arch/xverse.cpp
   src/model/arch/seed_oss.cpp
   src/model/arch/plamo.cpp
+  src/model/arch/plamo3.cpp
   src/model/arch/bailingmoe.cpp
   src/model/arch/codeshell.cpp
   src/model/arch/falcon.cpp
   src/model/arch/gptneox.cpp
+  src/model/arch/gemma2.cpp
+  src/model/arch/cohere2.cpp
   src/model/arch/starcoder2.cpp
   src/model/arch/bloom.cpp
   src/model/arch/phi2.cpp
@@ -168,7 +174,9 @@ add_library(quant_arch_models STATIC
   src/model/arch/stablelm.cpp
   src/model/arch/maincoder.cpp
   src/model/arch/openelm.cpp
+  src/model/arch/jais.cpp
   src/model/arch/jais2.cpp
+  src/model/arch/mellum.cpp
   src/model/arch/nemotron.cpp
   src/model/arch/gpt2.cpp
   src/model/arch/starcoder.cpp

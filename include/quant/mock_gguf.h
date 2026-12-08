@@ -79,6 +79,7 @@ struct MockArchSpec {
     bool norm_bias = false;       // *_norm bias tensors (attn/ffn/output/tok)
     bool wo_bias = false;         // attn_output bias tensor
     bool ff_bias = false;         // ffn_up / ffn_down bias tensors
+    bool ff_gate_bias = false;    // ffn_gate bias tensor (additional)
     bool fused_qkv = false;       // one attn_qkv tensor instead of q/k/v
     bool fused_qkv_bias = false;  // attn_qkv bias tensor (fused path only)
     bool second_attn_norm = false; // attn_norm_2 weight (+bias when norm_bias)
@@ -99,6 +100,7 @@ struct MockArchSpec {
     bool expert_weights_norm = false; // expert_weights_norm metadata bool
     bool ffn_up_fused = false;    // dense branch: ffn_up packs gate+up halves
     uint32_t rot_dim = 0;         // rope dimension override when > 0 (partial rope)
+    bool extra_post_norms = false; // add attn_post_norm + ffn_post_norm on top of pre norms
 };
 
 std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec);
