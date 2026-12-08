@@ -2134,6 +2134,212 @@ int main() {
         run_recurrent_arch(Q::QuantArch::Mamba2, "mamba2", true, "mamba2");
     }
 
+    // FalconH1 hybrid numeric check: conv + SSM recurrent states and
+    // attention KV cache; attention output projection zeroed to isolate
+    // the recurrent stream; two single-token steps equal one-shot.
+    {
+        namespace Q = quant;
+        std::printf("case falconh1_two_step_vs_oneshot ...\n");
+
+        constexpr int64_t n_embd = 32;
+        constexpr int64_t n_vocab = 50;
+        constexpr int64_t d_inner = 32;
+        constexpr int64_t d_state = 16;
+        constexpr int64_t dt_rank = 8;
+        constexpr int64_t d_conv = 4;
+        constexpr int64_t n_group = 1;
+        constexpr int64_t conv_dim = d_inner + 2 * n_group * d_state;
+        constexpr int64_t conv_state_n = (d_conv - 1) * conv_dim;
+        constexpr int64_t ssm_state_n = d_state * d_inner;
+        constexpr int64_t d_in_proj = conv_dim + d_inner + dt_rank;
+        constexpr int64_t n_head = 4;
+        constexpr int64_t n_head_kv = 4;
+        constexpr int64_t n_embd_head = n_embd / n_head;
+        constexpr int64_t n_ff = 64;
+
+        Q::FusionFileManifest fm;
+        const std::string a = "falcon-h1";
+        auto put_kv_u32 = [&](const std::string & k, uint32_t v) { fm.kv[k] = Q::FusionKvValue::make_u32(v); };
+        auto put_kv_f32 = [&](const std::string & k, float v) { fm.kv[k] = Q::FusionKvValue::make_f32(v); };
+        auto put_kv_str = [&](const std::string & k, const std::string & v) { fm.kv[k] = Q::FusionKvValue::make_str(v); };
+        put_kv_str("general.architecture", a);
+        put_kv_str("general.name", "numeric-falconh1");
+        put_kv_u32(a + ".context_length", 128);
+        put_kv_u32(a + ".embedding_length", n_embd);
+        put_kv_u32(a + ".block_count", 1);
+        put_kv_u32(a + ".feed_forward_length", n_ff);
+        put_kv_u32(a + ".attention.head_count", n_head);
+        put_kv_u32(a + ".attention.head_count_kv", n_head_kv);
+        put_kv_u32(a + ".attention.key_length", n_embd_head);
+        put_kv_u32(a + ".attention.value_length", n_embd_head);
+        put_kv_u32(a + ".vocab_size", n_vocab);
+        put_kv_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+        put_kv_u32(a + ".ssm.conv_kernel", d_conv);
+        put_kv_u32(a + ".ssm.inner_size", d_inner);
+        put_kv_u32(a + ".ssm.state_size", d_state);
+        put_kv_u32(a + ".ssm.time_step_rank", dt_rank);
+        put_kv_u32(a + ".ssm.group_count", n_group);
+
+        auto tensor = [&](const std::string & n, std::array<int64_t, 4> d) { fm.tensors[n] = d; };
+        tensor("token_embd.weight", {n_embd, n_vocab, 1, 1});
+        tensor("output_norm.weight", {n_embd, 1, 1, 1});
+        tensor("output.weight", {n_embd, n_vocab, 1, 1});
+        const std::string b = "blk.0.";
+        tensor(b + "attn_norm.weight", {n_embd, 1, 1, 1});
+        tensor(b + "ffn_norm.weight", {n_embd, 1, 1, 1});
+        tensor(b + "ssm_in.weight", {n_embd, d_in_proj, 1, 1});
+        tensor(b + "ssm_conv1d.weight", {d_conv, conv_dim, 1, 1});
+        tensor(b + "ssm_conv1d.bias", {conv_dim, 1, 1, 1});
+        tensor(b + "ssm_dt.bias", {dt_rank, 1, 1, 1});
+        tensor(b + "ssm_a", {1, dt_rank, 1, 1});
+        tensor(b + "ssm_d", {1, dt_rank, 1, 1});
+        tensor(b + "ssm_norm.weight", {d_inner / n_group, n_group, 1, 1});
+        tensor(b + "ssm_out.weight", {d_inner, n_embd, 1, 1});
+        tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head, 1, 1});
+        tensor(b + "attn_k.weight", {n_embd, n_embd_head * n_head_kv, 1, 1});
+        tensor(b + "attn_v.weight", {n_embd, n_embd_head * n_head_kv, 1, 1});
+        tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd, 1, 1});
+        tensor(b + "ffn_gate.weight", {n_embd, n_ff, 1, 1});
+        tensor(b + "ffn_down.weight", {n_ff, n_embd, 1, 1});
+        tensor(b + "ffn_up.weight", {n_embd, n_ff, 1, 1});
+
+        auto res = Q::make_arch_model(Q::QuantArch::FalconH1, fm);
+        if (!res.model) {
+            std::printf("FAIL falconh1 model load: %s\n", res.error.c_str());
+            ++failures;
+        } else {
+            auto fill_rand = [](std::vector<float> & v, float scale, int seed) {
+                for (size_t i = 0; i < v.size(); ++i) {
+                    v[i] = scale * std::sin(0.7f * static_cast<float>(i + 1) + static_cast<float>(seed));
+                }
+            };
+            std::unordered_map<std::string, std::vector<float>> weights;
+            auto add_weight = [&](const std::string & name, size_t n, float scale, int seed, float constant = 0.0f) {
+                auto & v = weights[name];
+                v.assign(n, constant);
+                if (constant == 0.0f) fill_rand(v, scale, seed);
+            };
+
+            add_weight("token_embd.weight", n_embd * n_vocab, 0.1f, 1);
+            add_weight("output.weight", n_embd * n_vocab, 0.1f, 2);
+            add_weight("output_norm.weight", n_embd, 0.0f, 0, 1.0f);
+            add_weight(b + "attn_norm.weight", n_embd, 0.0f, 0, 1.0f);
+            add_weight(b + "ffn_norm.weight", n_embd, 0.0f, 0, 1.0f);
+            add_weight(b + "ssm_in.weight", n_embd * d_in_proj, 0.1f, 3);
+            add_weight(b + "ssm_conv1d.weight", d_conv * conv_dim, 0.1f, 4);
+            add_weight(b + "ssm_conv1d.bias", conv_dim, 0.01f, 5); // constant==0 check: use fill_rand
+            fill_rand(weights[b + "ssm_conv1d.bias"], 0.01f, 5);
+            add_weight(b + "ssm_dt.bias", dt_rank, 0.01f, 6);
+            fill_rand(weights[b + "ssm_dt.bias"], 0.01f, 6);
+            add_weight(b + "ssm_a", dt_rank, 0.0f, 0, -1.0f); // explicit negative constant
+            add_weight(b + "ssm_d", dt_rank, 0.0f, 0, 1.0f);
+            add_weight(b + "ssm_norm.weight", d_inner, 0.0f, 0, 1.0f);
+            add_weight(b + "ssm_out.weight", d_inner * n_embd, 0.1f, 7);
+            add_weight(b + "attn_q.weight", n_embd * n_embd_head * n_head, 0.1f, 8);
+            add_weight(b + "attn_k.weight", n_embd * n_embd_head * n_head_kv, 0.1f, 9);
+            add_weight(b + "attn_v.weight", n_embd * n_embd_head * n_head_kv, 0.1f, 10);
+            weights[b + "attn_output.weight"].assign(n_embd_head * n_head * n_embd, 0.0f); // isolate recurrent stream
+            add_weight(b + "ffn_gate.weight", n_embd * n_ff, 0.1f, 11);
+            add_weight(b + "ffn_down.weight", n_ff * n_embd, 0.1f, 12);
+            add_weight(b + "ffn_up.weight", n_embd * n_ff, 0.1f, 13);
+            // fix ssm_a to -1 after add_weight's constant path already set it
+
+            auto base_inputs = [&]() {
+                Inputs in;
+                for (const auto & [name, v] : weights) {
+                    in[name] = Q::FusionExecutorInput{v.data(), static_cast<int64_t>(v.size())};
+                }
+                return in;
+            };
+
+            const std::string conv_key = "falconh1_conv_0";
+            const std::string ssm_key = "falconh1_ssm_0";
+            const float rs_ids[1] = {0.0f};
+
+            std::vector<float> oneshot;
+            {
+                std::vector<float> tokens = {0.0f, 1.0f};
+                std::vector<float> pos = {0.0f, 1.0f};
+                auto in = base_inputs();
+                in["inp_tokens"] = Q::FusionExecutorInput{tokens.data(), 2};
+                in["inp_pos"] = Q::FusionExecutorInput{pos.data(), 2};
+                in["rs_ids"] = Q::FusionExecutorInput{rs_ids, 1};
+                Q::FusionStateMap st;
+                st[conv_key].f32.assign(conv_state_n, 0.0f);
+                st[ssm_key].f32.assign(ssm_state_n, 0.0f);
+                Q::FusionKvCache kv;
+                Q::FusionExecutorRunOptions opts;
+                opts.state_in = &st;
+                opts.state_out = &st;
+                opts.kv_in = &kv;
+                opts.kv_out = &kv;
+                Q::FusionExecutor exec;
+                std::string error;
+                if (!exec.run(*res.model->build_arch_graph(Q::FusionUbatch{2, 2, 1}, {}), in, oneshot, &error, nullptr, opts)) {
+                    std::printf("FAIL falconh1 one-shot: %s\n", error.c_str());
+                    ++failures;
+                } else {
+                    std::vector<float> stepped;
+                    Q::FusionStateMap st2;
+                    st2[conv_key].f32.assign(conv_state_n, 0.0f);
+                    st2[ssm_key].f32.assign(ssm_state_n, 0.0f);
+                    Q::FusionKvCache kv2;
+                    Q::FusionExecutor exec2;
+                    bool ok = true;
+                    for (int step = 0; step < 2; ++step) {
+                        const float token = step == 0 ? 0.0f : 1.0f;
+                        const float pos_v = step == 0 ? 0.0f : 1.0f;
+                        auto in2 = base_inputs();
+                        in2["inp_tokens"] = Q::FusionExecutorInput{&token, 1};
+                        in2["inp_pos"] = Q::FusionExecutorInput{&pos_v, 1};
+                        in2["rs_ids"] = Q::FusionExecutorInput{rs_ids, 1};
+                        Q::FusionExecutorRunOptions opts2;
+                        opts2.state_in = &st2;
+                        opts2.state_out = &st2;
+                        opts2.kv_in = &kv2;
+                        opts2.kv_out = &kv2;
+                        std::vector<float> logits;
+                        std::string err2;
+                        if (!exec2.run(*res.model->build_arch_graph(Q::FusionUbatch{1, 1, 1}, {}), in2, logits, &err2, nullptr, opts2)) {
+                            std::printf("FAIL falconh1 step %d: %s\n", step, err2.c_str());
+                            ++failures;
+                            ok = false;
+                            break;
+                        }
+                        stepped.insert(stepped.end(), logits.begin(), logits.end());
+                    }
+                    if (ok) {
+                        if (oneshot.size() != stepped.size() || oneshot.empty()) {
+                            std::printf("FAIL falconh1_two_step_vs_oneshot: size got=%zu want=%zu\n", stepped.size(), oneshot.size());
+                            ++failures;
+                        } else {
+                            size_t mismatches = 0;
+                            double max_diff = 0.0;
+                            for (size_t i = 0; i < oneshot.size(); ++i) {
+                                if (oneshot[i] != stepped[i]) {
+                                    ++mismatches;
+                                    double d = std::abs(static_cast<double>(oneshot[i]) - static_cast<double>(stepped[i]));
+                                    if (d > max_diff) max_diff = d;
+                                    if (mismatches <= 5) {
+                                        std::printf("DIFF falconh1[%zu] got=%.9g want=%.9g\n", i, static_cast<double>(stepped[i]),
+                                                    static_cast<double>(oneshot[i]));
+                                    }
+                                }
+                            }
+                            if (mismatches != 0) {
+                                std::printf("FAIL falconh1_two_step_vs_oneshot: %zu/%zu mismatches max_diff=%g\n", mismatches,
+                                            oneshot.size(), max_diff);
+                                ++failures;
+                            } else {
+                                std::printf("ok: falconh1_two_step_vs_oneshot (%zu values bitwise)\n", oneshot.size());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;
