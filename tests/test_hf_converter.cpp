@@ -2239,7 +2239,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 79, "supported wire arch count is 79 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 80, "supported wire arch count is 80 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2254,7 +2254,7 @@ void test_supported_registry() {
               contains("bailingmoe") && contains("bailingmoe2") && contains("spark2_5") && contains("arctic") &&
               contains("ernie4_5") && contains("ernie4_5-moe") && contains("plm") && contains("ricursive") &&
               contains("hrm_text") && contains("talkie") && contains("jais") && contains("jais2") &&
-              contains("granitemoe") && contains("exaone4") && contains("exaone-moe") && contains("minicpm3") &&
+              contains("granitemoe") && contains("granitehybrid") && contains("exaone4") && contains("exaone-moe") && contains("minicpm3") &&
               contains("minicpm5_moe") && contains("command-r") && contains("dbrx") && contains("chameleon") && contains("grok") &&
               contains("nemotron"),
           "supported registry contains expected archs");
@@ -3443,12 +3443,103 @@ void test_granitemoe_shared() {
     check(meta_is_u32(file, "granitemoe.expert_shared_feed_forward_length", 8), "granitemoe-shared shared ff");
 }
 
+// GraniteMoeHybrid (GAP-TEXT): per-layer Mamba2/attention hybrid on the
+// granitehybrid wire. Layer 0 is recurrent (mamba.* tensors), layer 1 is
+// attention (granite permute_qk); both carry the shared-expert MoE block.
+void test_granitemoe_hybrid() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"GraniteMoeHybridForCausalLM\"],\"model_type\":\"granitemoehybrid\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":2,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-6,"
+        "\"num_local_experts\":2,\"num_experts_per_tok\":1,\"shared_intermediate_size\":8,"
+        "\"layer_types\":[\"mamba\",\"attention\"],"
+        "\"mamba_expand\":2,\"mamba_n_heads\":2,\"mamba_d_state\":2,\"mamba_d_conv\":4,\"mamba_n_groups\":1,"
+        "\"mamba_conv_bias\":true,\"mamba_proj_bias\":false,\"attention_bias\":false,"
+        "\"embedding_multiplier\":1.0,\"residual_multiplier\":1.0,\"logits_scaling\":1.0,\"attention_multiplier\":1.0}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(9900, 8)},
+        {"lm_head.weight", {5, 8}, seq(10000, 40)},
+        // layer 0: mamba (recurrent)
+        {"model.layers.0.mamba.in_proj.weight", {38, 8}, seq(5000, 304)},
+        {"model.layers.0.mamba.conv1d.weight", {20, 1, 4}, seq(6000, 80)},
+        {"model.layers.0.mamba.conv1d.bias", {20}, seq(6100, 20)},
+        {"model.layers.0.mamba.A_log", {2}, seq(6200, 2)},
+        {"model.layers.0.mamba.D", {2}, seq(6300, 2)},
+        {"model.layers.0.mamba.dt_bias", {2}, seq(6400, 2)},
+        {"model.layers.0.mamba.norm.weight", {16}, seq(6500, 16)},
+        {"model.layers.0.mamba.out_proj.weight", {8, 16}, seq(6600, 128)},
+        // layer 1: attention
+        {"model.layers.1.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.1.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"model.layers.1.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.1.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+    };
+    for (int il = 0; il < 2; ++il) {
+        const std::string p = "model.layers." + std::to_string(il) + ".";
+        tensors.push_back({p + "input_layernorm.weight", {8}, seq(static_cast<float>(800 + il * 100), 8)});
+        tensors.push_back({p + "post_attention_layernorm.weight", {8}, seq(static_cast<float>(1000 + il * 100), 8)});
+        tensors.push_back({p + "block_sparse_moe.router.weight", {2, 8}, seq(static_cast<float>(1200 + il * 100), 16)});
+        tensors.push_back({p + "block_sparse_moe.experts.gate_up_proj", {2, 32, 8},
+                           seq(static_cast<float>(500 + il * 6500), 512)});
+        tensors.push_back({p + "block_sparse_moe.experts.down_proj", {2, 8, 16},
+                           seq(static_cast<float>(1500 + il * 6500), 256)});
+        tensors.push_back({p + "shared_mlp.input_linear.weight", {16, 8},
+                           seq(static_cast<float>(2000 + il * 7000), 128)});
+        tensors.push_back({p + "shared_mlp.output_linear.weight", {8, 8},
+                           seq(static_cast<float>(2100 + il * 7100), 64)});
+    }
+    const auto dir = make_fixture_dir("fixture_granitemoe_hybrid", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_granitemoe_hybrid.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "granitehybrid"), "granitemoe-hybrid wire arch");
+    const auto* ssm_in = file.find_tensor("blk.0.ssm_in.weight");
+    check(ssm_in != nullptr && ssm_in->dimensions == std::vector<uint64_t>({8, 38}), "granitehybrid ssm_in dims");
+    const auto* conv = file.find_tensor("blk.0.ssm_conv1d.weight");
+    check(conv != nullptr && conv->dimensions == std::vector<uint64_t>({4, 20}), "granitehybrid conv1d dims");
+    check(file.find_tensor("blk.0.ssm_conv1d.bias") != nullptr, "granitehybrid conv1d bias");
+    const auto* ssm_a = file.find_tensor("blk.0.ssm_a.weight");
+    check(ssm_a != nullptr && ssm_a->dimensions == std::vector<uint64_t>({1, 2}), "granitehybrid ssm_a dims");
+    const auto* ssm_d = file.find_tensor("blk.0.ssm_d.weight");
+    check(ssm_d != nullptr && ssm_d->dimensions == std::vector<uint64_t>({1, 2}), "granitehybrid ssm_d dims");
+    check(file.find_tensor("blk.0.ssm_dt.bias") != nullptr, "granitehybrid dt bias");
+    const auto* ssm_norm = file.find_tensor("blk.0.ssm_norm.weight");
+    check(ssm_norm != nullptr && ssm_norm->dimensions == std::vector<uint64_t>({16, 1}), "granitehybrid ssm_norm dims");
+    const auto* ssm_out = file.find_tensor("blk.0.ssm_out.weight");
+    check(ssm_out != nullptr && ssm_out->dimensions == std::vector<uint64_t>({16, 8}), "granitehybrid ssm_out dims");
+    check(file.find_tensor("blk.0.attn_q.weight") == nullptr, "granitehybrid layer0 has no attention");
+    check(file.find_tensor("blk.1.ssm_in.weight") == nullptr, "granitehybrid layer1 has no mamba");
+    const auto* q = file.find_tensor("blk.1.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "granitemoe-hybrid q permuted (granite layout)");
+    const auto* gate_exps = file.find_tensor("blk.1.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}) &&
+              rows_match(read_f32(*gate_exps), 8, 0, seq(7000, 8)),
+          "granitemoe-hybrid gate_up_proj split gate experts");
+    check(file.find_tensor("blk.1.ffn_down_exps.weight") != nullptr, "granitemoe-hybrid down experts");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "granitemoe-hybrid shared gate shexp");
+    check(file.find_tensor("blk.0.ffn_down_shexp.weight") != nullptr, "granitemoe-hybrid shared down shexp");
+    check(meta_is_u32(file, "granitehybrid.ssm.conv_kernel", 4), "granitehybrid ssm conv kernel");
+    check(meta_is_u32(file, "granitehybrid.ssm.inner_size", 16), "granitehybrid ssm inner size");
+    check(meta_is_u32(file, "granitehybrid.ssm.state_size", 2), "granitehybrid ssm state size");
+    check(meta_is_u32(file, "granitehybrid.ssm.time_step_rank", 2), "granitehybrid ssm dt rank");
+    check(meta_is_u32(file, "granitehybrid.ssm.group_count", 1), "granitehybrid ssm group count");
+    const auto* rec = file.find_metadata("granitehybrid.attention.recurrent_layers");
+    check(rec != nullptr && rec->array_value.size() == 2 &&
+              rec->array_value[0].as_unsigned().value_or(99) == 1 &&
+              rec->array_value[1].as_unsigned().value_or(99) == 0,
+          "granitehybrid recurrent_layers metadata");
+    check(meta_is_u32(file, "granitehybrid.expert_shared_feed_forward_length", 8), "granitehybrid shared ff");
+    check(meta_is_u32(file, "granitehybrid.feed_forward_length_shexp", 8), "granitehybrid shared ff (builder key)");
+}
+
 void test_granitemoe_swa() {
     char config[1024];
     std::snprintf(config, sizeof(config),
                   "{\"architectures\":[\"GraniteMoeSWAForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
                   "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
                   "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+                  "\"num_local_experts\":2,\"num_experts_per_tok\":1,"
                   "\"shared_intermediate_size\":8,\"sliding_window\":64,\"layer_types\":[\"sliding_attention\"]}");
     std::vector<FixtureTensor> tensors = {
         {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
@@ -3472,19 +3563,29 @@ void test_granitemoe_swa() {
     quant::adapters::ModelWireFile file;
     if (!convert_and_read(dir, "fixture_granitemoe_swa.gguf", report, file)) return;
     check(meta_is_str(file, "general.architecture", "granite_swa"), "granitemoe-swa wire arch granite_swa");
-    const auto* gate_up = file.find_tensor("blk.0.ffn_gate_up_exps.weight");
-    check(gate_up != nullptr && gate_up->dimensions == std::vector<uint64_t>({8, 32, 2}) &&
-              rows_match(read_f32(*gate_up), 8, 0, seq(500, 8)),
-          "granitemoe-swa gate_up kept fused");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}) &&
+              rows_match(read_f32(*gate_exps), 8, 0, seq(500, 8)) &&
+              rows_match(read_f32(*gate_exps), 8, 16, seq(756, 8)),
+          "granitemoe-swa gate_up_proj split gate experts");
+    const auto* up_exps = file.find_tensor("blk.0.ffn_up_exps.weight");
+    check(up_exps != nullptr && rows_match(read_f32(*up_exps), 8, 0, seq(628, 8)),
+          "granitemoe-swa gate_up_proj split up experts");
     const auto* down_exps = file.find_tensor("blk.0.ffn_down_exps.weight");
     check(down_exps != nullptr && down_exps->dimensions == std::vector<uint64_t>({16, 8, 2}),
           "granitemoe-swa down_proj fused");
+    const auto* gate_shexp = file.find_tensor("blk.0.ffn_gate_shexp.weight");
+    check(gate_shexp != nullptr && gate_shexp->dimensions == std::vector<uint64_t>({8, 8}) &&
+              rows_match(read_f32(*gate_shexp), 8, 0, seq(2000, 8)),
+          "granitemoe-swa shared input split gate shexp");
     const auto* up_shexp = file.find_tensor("blk.0.ffn_up_shexp.weight");
-    check(up_shexp != nullptr && up_shexp->dimensions == std::vector<uint64_t>({8, 16}),
-          "granitemoe-swa shared input kept fused as up_shexp");
+    check(up_shexp != nullptr && up_shexp->dimensions == std::vector<uint64_t>({8, 8}) &&
+              rows_match(read_f32(*up_shexp), 8, 0, seq(2064, 8)),
+          "granitemoe-swa shared input split up shexp");
     check(file.find_tensor("blk.0.attn_sinks.weight") != nullptr, "granitemoe-swa sinks mapped");
     check(meta_is_u32(file, "granite_swa.attention.sliding_window", 64), "granitemoe-swa sliding window");
     check(meta_is_u32(file, "granite_swa.expert_shared_feed_forward_length", 8), "granitemoe-swa shared ff");
+    check(meta_is_u32(file, "granite_swa.feed_forward_length_shexp", 8), "granitemoe-swa shared ff (builder key)");
 }
 
 void test_exaone4() {
@@ -4293,6 +4394,7 @@ int main() {
     test_jais2();
     test_granitemoe();
     test_granitemoe_shared();
+    test_granitemoe_hybrid();
     test_granitemoe_swa();
     test_exaone4();
     test_exaone_moe();

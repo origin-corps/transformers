@@ -2889,6 +2889,28 @@ int main() {
             }
         }
         {
+            // granite_swa MoE variant (GraniteMoeSWA): expert_count > 0
+            // takes the routed-expert branch with shared expert + sinks.
+            MockArchSpec spec;
+            spec.wire = "granite_swa";
+            spec.n_layer = 2;
+            spec.attn_sinks = true;
+            spec.n_expert = 2;
+            spec.n_expert_used = 1;
+            spec.n_ff_shexp = 8;
+            auto base = parse_mock_gguf(build_mock_dense_bytes(spec));
+            base.kv["granite_swa.attention.sliding_window"] = FusionKvValue::make_u32(16);
+            auto res = make_arch_model(QuantArch::GraniteSwa, base);
+            if (!res.model) std::printf("granite_swa moe error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "granite_swa moe factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "granite_swa moe logits dims");
+                check(graph->node_count(FusionOp::kMulMatId) >= 2, "granite_swa moe expert nodes");
+                check(graph->node_count(FusionOp::kAttn) == 2, "granite_swa moe attn nodes");
+            }
+        }
+        {
             // olmo: norm-without-scale dense + no rope-scale clamps
             MockArchSpec spec;
             spec.wire = "olmo";
