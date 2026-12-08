@@ -85,6 +85,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Mamba2:
         case QuantArch::FalconH1:
         case QuantArch::Bailingmoe2:
+        case QuantArch::Dbrx:
             return true;
         default:
             return false;
@@ -197,6 +198,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Mamba2:
             case QuantArch::FalconH1:
             case QuantArch::Bailingmoe2:
+            case QuantArch::Dbrx:
                 e.wave = 5;
                 break;
             case QuantArch::GraniteSwa:
@@ -308,6 +310,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Mamba2: return std::make_unique<FusionMamba2Model>();
         case QuantArch::FalconH1: return std::make_unique<FusionFalconH1Model>();
         case QuantArch::Bailingmoe2: return std::make_unique<FusionBailingmoe2Model>();
+        case QuantArch::Dbrx: return std::make_unique<FusionDbrxModel>();
         default: return nullptr;
     }
 }

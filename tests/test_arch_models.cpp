@@ -625,6 +625,64 @@ int main() {
             }
         }
 
+        // dbrx (LayerNorm + fused QKV + clamp + attn_out_norm + pure MoE)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 2;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_expert = 4;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "dbrx";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-dbrx");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_f32(a + ".attention.layer_norm_epsilon", 1e-5f);
+            w.add_f32(a + ".attention.clamp_kqv", 8.0f);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32(a + ".expert_feed_forward_length", n_ff);
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "attn_qkv.weight", {n_embd, n_embd + 2 * n_embd_gqa});
+                w.add_tensor(b + "attn_output.weight", {n_embd, n_embd});
+                w.add_tensor(b + "attn_out_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                w.add_tensor(b + "ffn_gate_exps.weight", {n_embd, n_ff, n_expert});
+                w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+                w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("dbrx factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "dbrx factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Dbrx)) == "dbrx", "wire name dbrx");
+            if (res.model) {
+                check(res.model->hparams().n_expert == 4, "dbrx n_expert");
+                check(res.model->hparams().f_norm_eps == 1e-5f, "dbrx f_norm_eps");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "dbrx logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "dbrx attn nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "dbrx moe nodes");
+                check(graph->node_count(FusionOp::kClamp) == 6, "dbrx clamp nodes (q/k/v per layer)");
+                check(graph->node_count(FusionOp::kRope) == 4, "dbrx rope nodes");
+                check(graph->node_count(FusionOp::kNorm) == 5, "dbrx layernorm nodes (attn+ffn per layer + output)");
+            }
+        }
+
         // llama (dense, tok_embd output fallback)
         {
             MockArchSpec spec;
