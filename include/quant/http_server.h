@@ -94,6 +94,9 @@ public:
     // All three default to permissive (empty/64KB/0=unlimited) so existing
     // callers and tests keep working; quant_serve sets strict values.
     void set_auth_token(const std::string& token);
+    // Bind address (IPv4 literal). Defaults to loopback: servers must opt
+    // in explicitly to listening on all interfaces (DEFECTS A2).
+    void set_bind_host(const std::string& host);
     void set_max_header_bytes(int64_t bytes);
     void set_max_concurrent(int n);
     const std::string& auth_token() const {
@@ -147,6 +150,7 @@ private:
     // current_requests_ stays atomic (CAS-loop admission in try_acquire_slot).
     mutable std::mutex config_mtx_;
     std::string auth_token_;
+    std::string bind_host_ = "127.0.0.1";
     int64_t max_header_bytes_ = 64 * 1024;
     int max_concurrent_ = 0;
     std::atomic<int64_t> current_requests_{0};
