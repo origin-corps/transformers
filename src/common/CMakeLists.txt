@@ -71,8 +71,9 @@ if(BUILD_SHARED_LIBS)
 endif()
 
 target_include_directories(fusion-common PUBLIC
-  ${CMAKE_SOURCE_DIR}/include
-  ${CMAKE_CURRENT_BINARY_DIR})
+  $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_include_directories(fusion-common PRIVATE
   ${CMAKE_SOURCE_DIR}/include/fusion/common)
 
