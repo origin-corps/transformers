@@ -2088,9 +2088,23 @@ public:
             for (int64_t i = 0; i < C.numel(); ++i) c[i] = t[i];
         }
     }
-    void gemv(float, const Tensor&, const Tensor&, float, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_HIP", "gemv", "no HIP/ROCm runtime on this host");
-        throw_unavailable("GPU_HIP", "gemv", "no launch_gemv in GpuComputeHip (gemm/relu/silu/gelu/softmax/rmsnorm/add/mul only)");
+    void gemv(float alpha, const Tensor& A, const Tensor& x, float beta, Tensor& y) override {
+        // No dedicated GEMV kernel: the hiprtc GEMM kernel is generic in
+        // N, and N=1 is exactly a matrix-vector product.
+        require_available(avail_, "GPU_HIP", "gemv", "no HIP/ROCm runtime on this host");
+        int64_t N = A.dim(A.rank() - 1);
+        int64_t M = A.numel() / N;
+        Tensor tmp(Shape{M});
+        hip_->launch_gemm((int)M, 1, (int)N, A.data<float>(), x.data<float>(), tmp.data<float>());
+        const float* t = tmp.data<float>();
+        float* c = y.data<float>();
+        if (beta != 0.0f) {
+            for (int64_t i = 0; i < y.numel(); ++i) c[i] = alpha * t[i] + beta * c[i];
+        } else if (alpha != 1.0f) {
+            for (int64_t i = 0; i < y.numel(); ++i) c[i] = alpha * t[i];
+        } else {
+            for (int64_t i = 0; i < y.numel(); ++i) c[i] = t[i];
+        }
     }
     void softmax(const Tensor& x, Tensor& y, int axis) override {
         require_available(avail_, "GPU_HIP", "softmax", "no HIP/ROCm runtime on this host");
@@ -2100,9 +2114,11 @@ public:
         int rows = (int)x.dim(0), cols = (int)(x.numel() / x.dim(0));
         hip_->launch_softmax(y.data<float>(), rows, cols);
     }
-    void layer_norm(const Tensor&, const Tensor&, const Tensor&, float, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_HIP", "layer_norm", "no HIP/ROCm runtime on this host");
-        throw_unavailable("GPU_HIP", "layer_norm", "no layernorm kernel in GpuComputeHip (PARTIAL gap)");
+    void layer_norm(const Tensor& x, const Tensor& gamma, const Tensor& beta, float eps, Tensor& y) override {
+        require_available(avail_, "GPU_HIP", "layer_norm", "no HIP/ROCm runtime on this host");
+        y.copy_from(x);
+        int rows = (int)x.dim(0), cols = (int)(x.numel() / x.dim(0));
+        hip_->launch_layernorm(y.data<float>(), gamma.data<float>(), beta.data<float>(), rows, cols, eps);
     }
     void rms_norm(const Tensor& x, const Tensor& gamma, float eps, Tensor& y) override {
         require_available(avail_, "GPU_HIP", "rms_norm", "no HIP/ROCm runtime on this host");

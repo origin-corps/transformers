@@ -152,6 +152,36 @@ extern "C" __global__ void rmsnorm_kernel(float* d, const float* w, int rows, in
     float rs = rsqrtf(acc[0] / (float)cols + eps);
     for (int c = tid; c < cols; c += bd) d[r * cols + c] *= rs * w[c];
 }
+extern "C" __global__ void layernorm_kernel(float* d, const float* g, const float* b, int rows, int cols, float eps) {
+    int r = (int)blockIdx.x;
+    if (r >= rows) return;
+    extern __shared__ float acc[];
+    int tid = (int)threadIdx.x;
+    int bd = (int)blockDim.x;
+    float sum = 0.0f;
+    for (int c = tid; c < cols; c += bd) sum += d[r * cols + c];
+    acc[tid] = sum;
+    __syncthreads();
+    for (unsigned s = blockDim.x >> 1; s > 0; s >>= 1) {
+        if (tid < (int)s) acc[tid] += acc[tid + s];
+        __syncthreads();
+    }
+    float mean = acc[0] / (float)cols;
+    float ss = 0.0f;
+    for (int c = tid; c < cols; c += bd) {
+        float diff = d[r * cols + c] - mean;
+        ss += diff * diff;
+    }
+    acc[tid] = ss;
+    __syncthreads();
+    for (unsigned s = blockDim.x >> 1; s > 0; s >>= 1) {
+        if (tid < (int)s) acc[tid] += acc[tid + s];
+        __syncthreads();
+    }
+    float iv = rsqrtf(acc[0] / (float)cols + eps);
+    for (int c = tid; c < cols; c += bd)
+        d[r * cols + c] = (d[r * cols + c] - mean) * iv * g[c] + b[c];
+}
 extern "C" __global__ void gemm_kernel(const float* A, const float* B, float* C, int M, int N, int K) {
     int row = (int)(blockIdx.y * blockDim.y + threadIdx.y);
     int col = (int)(blockIdx.x * blockDim.x + threadIdx.x);
@@ -606,6 +636,35 @@ void GpuComputeHip::launch_rmsnorm(float* data, const float* weight, int rows, i
     if (ok) copy_to_host(data, d_data, sz);
     if (hip_free_) { hip_free_(d_data); hip_free_(d_w); }
     if (!ok) throw_hip_unavailable("rmsnorm", "kernel launch failed");
+}
+
+void GpuComputeHip::launch_layernorm(float* data, const float* gamma, const float* beta,
+                                     int rows, int cols, float eps) {
+    if (!data || !gamma || !beta || rows <= 0 || cols <= 0)
+        throw_hip_unavailable("layernorm", "null/empty input");
+    void* module = compile_kernel_module("layernorm_kernel");
+    if (!module) throw_hip_unavailable("layernorm", "hiprtc compile/module load failed");
+    size_t sz = (size_t)rows * (size_t)cols * sizeof(float);
+    void* d_data = nullptr; void* d_g = nullptr; void* d_b = nullptr;
+    auto free_all = [&]() {
+        if (hip_free_) { if (d_data) hip_free_(d_data); if (d_g) hip_free_(d_g); if (d_b) hip_free_(d_b); }
+    };
+    if (!hip_malloc_ || hip_malloc_(&d_data, sz) != 0 || !d_data ||
+        hip_malloc_(&d_g, (size_t)cols * sizeof(float)) != 0 || !d_g ||
+        hip_malloc_(&d_b, (size_t)cols * sizeof(float)) != 0 || !d_b) {
+        free_all();
+        throw_hip_unavailable("layernorm", "hipMalloc failed");
+    }
+    copy_to_device(d_data, data, sz);
+    copy_to_device(d_g, gamma, (size_t)cols * sizeof(float));
+    copy_to_device(d_b, beta, (size_t)cols * sizeof(float));
+    constexpr unsigned int block = 256;
+    void* args[] = {&d_data, &d_g, &d_b, &rows, &cols, &eps};
+    bool ok = launch_named_kernel(module, "layernorm_kernel", (unsigned int)rows, 1, 1,
+                                  block, 1, 1, block * (unsigned int)sizeof(float), args);
+    if (ok) copy_to_host(data, d_data, sz);
+    free_all();
+    if (!ok) throw_hip_unavailable("layernorm", "kernel launch failed");
 }
 
 // Out-of-place binary elementwise launch helper (add/mul). Throws on failure.

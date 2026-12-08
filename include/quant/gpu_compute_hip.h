@@ -27,6 +27,8 @@ public:
     void launch_gelu(float* data, size_t size);
     void launch_softmax(float* data, int rows, int cols);
     void launch_rmsnorm(float* data, const float* weight, int rows, int cols, float eps);
+    void launch_layernorm(float* data, const float* gamma, const float* beta,
+                          int rows, int cols, float eps);
     void launch_add(const float* a, const float* b, float* c, size_t size);
     void launch_mul(const float* a, const float* b, float* c, size_t size);
     void launch_scale(float* data, float scale, size_t size);
