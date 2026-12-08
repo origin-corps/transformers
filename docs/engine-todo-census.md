@@ -351,3 +351,65 @@ remainder still tagged). Tests run `-j1`: new `test_preset_env`,
 `test_ggmltodo_fixes` (44), `test_speculative_eagle3` (3),
 `fusion_mtmd_runtime_verify` (538), `fusion_mtmd_media_smoke` — all pass.
 Never built/ran: `test_grammar*`, `test_fusion_seams`. No push/PR.
+
+## Round 3 (rebase onto `698df31`; tracked 104 -> 94, bare 0 -> 0)
+
+Branch reset onto integrator tip `698df31` (round-2 already integrated
+there; old tip kept as local `slice/ggml-todos-pre-698-backup`). Live rescan
+at tip confirmed the starting point: bare 0, tracked 104.
+
+Implemented (4) — tags removed, code + test evidence:
+
+- **E-013** `strftime_now` (`src/common/jinja/value.cpp`): output buffer now
+  grows on demand (was a fixed 100-byte buffer rejecting long formats);
+  empty format returns empty; null `localtime` throws. Documented limit:
+  specifier coverage follows the platform CRT (as with CPython on the same
+  platform; `%`-flag extensions not emulated). Proof: fixed-epoch checks in
+  `tests/test_jinja_fixes.cpp` (36 checks total).
+- **E-050** removed `fusion_mtmd_subcontext::encode_image()` (single-image
+  wrapper); sole caller (debug encode in `fusion_mtmd.cpp`) now builds a
+  one-entry batch and calls `encode_batch()`. Proof: full build +
+  `fusion_mtmd_runtime_verify` (611 checks, 0 failures) + media smoke OK.
+- **E-029** Hann window padding for mel spectrograms is precomputed into
+  `fusion_mtmd_audio_cache::hann_window_padded` at preprocessor init
+  (8 init sites; `fill_hann_window_padded(audio_n_fft)`) and reused by
+  `log_mel_spectrogram`, with the previous local-padding path kept as
+  fallback when no precomputed window matches. Numerics unchanged.
+- **E-100** infill endpoint now rejects multimodal prompts loudly
+  (`FUSION_SERVER_ERROR_TYPE_NOT_SUPPORTED`) instead of splicing media
+  placeholder tokens into the FIM prompt (`model_context.cpp` post_infill).
+
+Removed-justified (6) — deliberate/documented decisions, tags removed:
+
+- **E-097** dead commented-out prompt log line deleted (prompt logging to
+  file behind `path_prompts_log_dir` already exists in the same handler).
+- **E-036** non-causal scope preconditions verified enforced by construction:
+  sole caller processes one chunk and sub-batches by `n_batch`; comment now
+  states the contract (`fusion_mtmd_helper.cpp`).
+- **E-058** OAI logprobs shape already implemented downstream
+  (`{content: [{token, bytes, logprob, top_logprobs}]}` in the oaicompat
+  final/partial/chat builders, `model_task.cpp`); request-side note updated.
+- **E-012** falsey preset flag without a negative arg is deliberately
+  skipped silently (shared presets; throwing would reject valid presets);
+  behavior pinned by new checks in `tests/test_preset_env.cpp` (7 checks).
+- **E-003** C++20 `<=>` deliberately not provided: `==` (equivalent) and
+  `!=` (strict nonequal) are asymmetric by design and cross-kind ordering
+  is undefined in Jinja semantics; ordering stays with `value_compare()`
+  (`include/fusion/common/jinja/value.h`).
+- **E-089** draft/target `n_embd_inp` mismatch in speculative embedding
+  batches is deliberately rejected loudly; comment now states the
+  limitation instead of a wish (`model_context.cpp`).
+
+Deliberately kept tracked this round (genuinely blocked / unsafe blind):
+E-077 (SWA checkpoint range semantics), E-072 (multi-aLoRA activation
+semantics), E-090/E-091 (slot termination/state on decode errors),
+E-094 (speculative-process error handling design), E-106 (GGUF metadata
+extension through shim parser+meta+JSON), E-057 (media download limits
+need params plumbing), E-114 (common-header split cascade, round 2).
+
+Round-3 counts: bare **0 -> 0**; tracked **104 -> 94** (4 implemented +
+6 removed-justified). Tests run `-j1`: `test_jinja_fixes` (36),
+`test_preset_env` (7), `test_model_schema_specfields` (10),
+`test_server_base64_tokens` (10), `fusion_mtmd_runtime_verify` (611),
+`fusion_mtmd_media_smoke` — all pass; full project build clean. Never
+built/ran: `test_grammar*`, `test_fusion_seams`. No push/PR.
