@@ -3622,7 +3622,13 @@ static webgpu_encoded_op quant_tensor_webgpu_argsort(webgpu_context & ctx, quant
 static webgpu_encoded_op quant_tensor_webgpu_cumsum(webgpu_context & ctx, quant_tensor_tensor * src, quant_tensor_tensor * dst) {
     std::vector<uint32_t> params = { (uint32_t) (quant_tensor_webgpu_tensor_misalignment(ctx, src) / quant_tensor_type_size(src->type)),
                                      (uint32_t) (quant_tensor_webgpu_tensor_misalignment(ctx, dst) / quant_tensor_type_size(dst->type)),
-                                     (uint32_t) src->ne[0] };
+                                     (uint32_t) (src->nb[1] / quant_tensor_type_size(src->type)),
+                                     (uint32_t) (src->nb[2] / quant_tensor_type_size(src->type)),
+                                     (uint32_t) (src->nb[3] / quant_tensor_type_size(src->type)),
+                                     (uint32_t) src->ne[0],
+                                     (uint32_t) src->ne[1],
+                                     (uint32_t) src->ne[2],
+                                     (uint32_t) quant_tensor_nrows(dst) };
 
     std::vector<wgpu::BindGroupEntry> entries = { quant_tensor_webgpu_make_tensor_bind_group_entry(ctx, 0, src),
                                                   quant_tensor_webgpu_make_tensor_bind_group_entry(ctx, 1, dst) };
@@ -5541,7 +5547,7 @@ static bool quant_tensor_backend_webgpu_device_supports_op(quant_tensor_backend_
             supports_op = op->type == QUANT_TENSOR_TYPE_I32 && src0->type == QUANT_TENSOR_TYPE_F32 && quant_tensor_is_contiguous_rows(src0);
             break;
         case QUANT_TENSOR_OP_CUMSUM:
-            supports_op = op->type == QUANT_TENSOR_TYPE_F32 && src0->type == op->type;
+            supports_op = op->type == QUANT_TENSOR_TYPE_F32 && src0->type == op->type && quant_tensor_is_contiguous_rows(src0);
             break;
         case QUANT_TENSOR_OP_TIMESTEP_EMBEDDING:
             supports_op = src0->type == QUANT_TENSOR_TYPE_F32 && quant_tensor_is_contiguous(src0);
