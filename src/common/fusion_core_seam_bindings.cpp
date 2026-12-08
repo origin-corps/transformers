@@ -732,7 +732,13 @@ void apply_dry_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
 }
 
 void apply_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
-    if (!s || !cur || cur->size == 0) {
+    if (!s || !cur) {
+        return;
+    }
+    if (cur->size == 0) {
+        if (s->kind == fusion_core_sampler::Kind::Dist) {
+            cur->selected = -1;   // pinned llama_sampler_dist size==0
+        }
         return;
     }
     const float ninf = -std::numeric_limits<float>::infinity();
