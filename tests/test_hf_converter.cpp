@@ -2239,7 +2239,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 83, "supported wire arch count is 83 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 87, "supported wire arch count is 87 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2256,7 +2256,8 @@ void test_supported_registry() {
               contains("hrm_text") && contains("talkie") && contains("jais") && contains("jais2") &&
               contains("granitemoe") && contains("granitehybrid") && contains("exaone4") && contains("exaone-moe") && contains("minicpm3") &&
               contains("minicpm5_moe") && contains("command-r") && contains("dbrx") && contains("chameleon") && contains("grok") &&
-              contains("nemotron") && contains("deci") && contains("jamba") && contains("cohere2") && contains("limite"),
+              contains("nemotron") && contains("deci") && contains("jamba") && contains("cohere2") && contains("limite") &&
+              contains("gpt-oss") && contains("ergo") && contains("cohere2moe") && contains("chatglm"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -4439,6 +4440,487 @@ void write_raw_parts(const std::filesystem::path& path, const std::vector<RawPar
     }
 }
 
+RawPart raw_part_u8(const std::string& name, std::vector<uint64_t> shape,
+                    const std::vector<uint8_t>& values) {
+    RawPart t;
+    t.name = name;
+    t.shape = std::move(shape);
+    t.dtype = "U8";
+    t.bytes = values;
+    return t;
+}
+
+std::vector<uint8_t> byte_seq(uint8_t start, size_t count) {
+    std::vector<uint8_t> out(count);
+    for (size_t i = 0; i < count; ++i) out[i] = static_cast<uint8_t>(start + i);
+    return out;
+}
+
+void test_gpt_oss_mxfp4() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"GptOssForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":4,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":1,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,\"sliding_window\":128}";
+    const fs::path dir = "fixture_gpt_oss_mxfp4";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    write_common_tokenizer(dir);
+    std::vector<RawPart> parts = {
+        raw_part_f32("model.embed_tokens.weight", {5, 4}, seq(100, 20)),
+        raw_part_f32("model.norm.weight", {4}, seq(50, 4)),
+        raw_part_f32("lm_head.weight", {5, 4}, seq(1100, 20)),
+        raw_part_f32("model.layers.0.input_layernorm.weight", {4}, seq(60, 4)),
+        raw_part_f32("model.layers.0.post_attention_layernorm.weight", {4}, seq(70, 4)),
+        raw_part_f32("model.layers.0.self_attn.q_proj.weight", {4, 4}, seq(0, 16)),
+        raw_part_f32("model.layers.0.self_attn.k_proj.weight", {4, 4}, seq(200, 16)),
+        raw_part_f32("model.layers.0.self_attn.v_proj.weight", {4, 4}, seq(300, 16)),
+        raw_part_f32("model.layers.0.self_attn.o_proj.weight", {4, 4}, seq(400, 16)),
+        raw_part_f32("model.layers.0.self_attn.sinks", {1}, {0.5f}),
+        raw_part_f32("model.layers.0.mlp.gate.weight", {1, 4}, seq(450, 4)),
+        raw_part_f32("model.layers.0.mlp.experts.down_proj_bias", {1, 4}, seq(300, 4)),
+        raw_part_f32("model.layers.0.mlp.experts.gate_up_proj_bias", {1, 4}, {310.0f, 311.0f, 312.0f, 313.0f}),
+        raw_part_u8("model.layers.0.mlp.experts.down_proj_blocks", {1, 1, 1, 16}, byte_seq(0x20, 16)),
+        raw_part_u8("model.layers.0.mlp.experts.down_proj_scales", {1, 1, 1}, {0xEE}),
+        raw_part_u8("model.layers.0.mlp.experts.gate_up_proj_blocks", {1, 2, 1, 16},
+                    [&] { std::vector<uint8_t> v = byte_seq(0x10, 16); auto u = byte_seq(0x30, 16); v.insert(v.end(), u.begin(), u.end()); return v; }()),
+        raw_part_u8("model.layers.0.mlp.experts.gate_up_proj_scales", {1, 2, 1}, {0xAA, 0xBB}),
+    };
+    write_raw_parts(dir / "model.safetensors", parts);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_gpt_oss_mxfp4.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "gpt-oss"), "gpt-oss arch");
+    check(meta_is_u32(file, "gpt-oss.attention.sliding_window", 128), "gpt-oss sliding_window");
+    check(meta_is_u32(file, "gpt-oss.expert_feed_forward_length", 4), "gpt-oss expert ff length");
+    check(file.find_tensor("blk.0.attn_sinks.weight") != nullptr, "gpt-oss sinks mapped");
+    const auto* down_bias = file.find_tensor("blk.0.ffn_down_exps.bias");
+    check(down_bias != nullptr && rows_match(read_f32(*down_bias), 4, 0, seq(300, 4)), "gpt-oss down bias");
+    const auto* gate_bias = file.find_tensor("blk.0.ffn_gate_exps.bias");
+    check(gate_bias != nullptr && read_f32(*gate_bias) == std::vector<float>({310.0f, 312.0f}), "gpt-oss gate bias split");
+    const auto* up_bias = file.find_tensor("blk.0.ffn_up_exps.bias");
+    check(up_bias != nullptr && read_f32(*up_bias) == std::vector<float>({311.0f, 313.0f}), "gpt-oss up bias split");
+    const auto* down = file.find_tensor("blk.0.ffn_down_exps.weight");
+    check(down != nullptr && down->data_type == 39, "gpt-oss down MXFP4 wire type 39");
+    if (down != nullptr) {
+        check(down->dimensions == std::vector<uint64_t>({32, 1, 1}), "gpt-oss down MXFP4 dims");
+        const std::vector<uint8_t> expected = {0xEE, 0x80, 0x22, 0x91, 0x22, 0xA2, 0x22, 0xB3, 0x22,
+                                               0xC4, 0x22, 0xD5, 0x22, 0xE6, 0x22, 0xF7, 0x22};
+        check(down->bytes == expected, "gpt-oss down MXFP4 nibble repack bytes");
+    }
+    const auto* gate = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate != nullptr && gate->data_type == 39, "gpt-oss gate MXFP4 present");
+    if (gate != nullptr) {
+        const std::vector<uint8_t> expected = {0xAA, 0x80, 0x11, 0x91, 0x11, 0xA2, 0x11, 0xB3, 0x11,
+                                               0xC4, 0x11, 0xD5, 0x11, 0xE6, 0x11, 0xF7, 0x11};
+        check(gate->bytes == expected, "gpt-oss gate slice MXFP4 bytes");
+    }
+    const auto* up = file.find_tensor("blk.0.ffn_up_exps.weight");
+    check(up != nullptr && up->data_type == 39, "gpt-oss up MXFP4 present");
+    if (up != nullptr) {
+        const std::vector<uint8_t> expected = {0xBB, 128, 51, 145, 51, 162, 51, 179, 51,
+                                               196, 51, 213, 51, 230, 51, 247, 51};
+        check(up->bytes == expected, "gpt-oss up slice MXFP4 bytes");
+    }
+}
+
+void test_gpt_oss_dense() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"GptOssForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":2,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":1,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,\"sliding_window\":128}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 4}, seq(100, 20)},
+        {"model.norm.weight", {4}, seq(50, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"model.layers.0.input_layernorm.weight", {4}, seq(60, 4)},
+        {"model.layers.0.post_attention_layernorm.weight", {4}, seq(70, 4)},
+        {"model.layers.0.self_attn.q_proj.weight", {4, 4}, seq(0, 16)},
+        {"model.layers.0.self_attn.k_proj.weight", {4, 4}, seq(200, 16)},
+        {"model.layers.0.self_attn.v_proj.weight", {4, 4}, seq(300, 16)},
+        {"model.layers.0.self_attn.o_proj.weight", {4, 4}, seq(400, 16)},
+        {"model.layers.0.mlp.gate.weight", {1, 4}, seq(450, 4)},
+        {"model.layers.0.mlp.experts.down_proj", {1, 4, 2}, seq(0, 8)},
+        {"model.layers.0.mlp.experts.gate_up_proj", {1, 4, 2}, seq(100, 8)},
+    };
+    const auto dir = make_fixture_dir("fixture_gpt_oss_dense", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_gpt_oss_dense.gguf", report, file)) return;
+    const auto* down = file.find_tensor("blk.0.ffn_down_exps.weight");
+    check(down != nullptr && down->data_type == 0, "gpt-oss dense down F32");
+    if (down != nullptr) {
+        check(rows_match(read_f32(*down), 4, 0, {0.0f, 2.0f, 4.0f, 6.0f}), "gpt-oss dense down transpose rows");
+    }
+    const auto* gate = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate != nullptr && rows_match(read_f32(*gate), 4, 0, {100.0f, 102.0f, 104.0f, 106.0f}),
+          "gpt-oss dense gate transpose+split");
+    const auto* up = file.find_tensor("blk.0.ffn_up_exps.weight");
+    check(up != nullptr && rows_match(read_f32(*up), 4, 0, {101.0f, 103.0f, 105.0f, 107.0f}),
+          "gpt-oss dense up transpose+split");
+}
+
+void test_ergo() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"ErgoForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":1,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"first_dense_intermediate_size\":2,\"num_dense_blocks\":1,"
+        "\"moe_intermediate_size\":2,\"shared_intermediate_size\":2,\"moe_routed_scaling_factor\":1.5,"
+        "\"global_attention_every_n_layers\":2,\"sliding_window\":64}";
+    const fs::path dir = "fixture_ergo";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    std::string spm;
+    append_spm_piece(spm, "<unk>", 0.0f, 2);
+    append_spm_piece(spm, "<bos>", 0.0f, 3);
+    append_spm_piece(spm, "a", -1.0f, 1);
+    append_spm_piece(spm, "b", -2.0f, 1);
+    append_spm_piece(spm, "<eos>", 0.0f, 3);
+    spm.push_back(static_cast<char>(0x1A));  // field 3 (normalizer_spec), LEN
+    spm.push_back(static_cast<char>(2));     // inner length 2
+    spm.push_back(static_cast<char>(0x18));  // inner field 3 (add_dummy_prefix), varint
+    spm.push_back(static_cast<char>(0));     // false
+    write_binary(dir / "tokenizer.model", spm);
+    write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<bos>\",\"eos_token\":\"<eos>\"}");
+    std::vector<RawPart> parts = {
+        raw_part_f32("embed_tokens.weight", {5, 4}, seq(100, 20)),
+        raw_part_f32("norm.weight", {4}, seq(50, 4)),
+        raw_part_f32("lm_head.weight", {5, 4}, seq(1100, 20)),
+        raw_part_f32("layers.0.input_layernorm.weight", {4}, seq(60, 4)),
+        raw_part_f32("layers.0.ffn_norm.weight", {4}, seq(70, 4)),
+        raw_part_f32("layers.0.post_attention_norm", {4}, seq(80, 4)),
+        raw_part_f32("layers.0.post_attention_residual", {4}, {0.0f, 0.0f, 0.0f, 0.0f}),
+        raw_part_f32("layers.0.post_ffn_norm", {4}, seq(90, 4)),
+        raw_part_f32("layers.0.post_ffn_residual", {4}, {0.0f, 0.0f, 0.0f, 0.0f}),
+        raw_part_f32("layers.0.feed_forward.gate_kernel", {4, 2}, seq(0, 8)),
+        raw_part_f32("layers.0.feed_forward.up", {2, 4}, seq(100, 8)),
+        raw_part_f32("layers.0.feed_forward.down", {4, 2}, seq(200, 8)),
+        raw_part_f32("layers.1.input_layernorm.weight", {4}, seq(160, 4)),
+        raw_part_f32("layers.1.attention.wqkv.weight", {12, 4}, seq(0, 48)),
+        raw_part_f32("layers.1.attention.wo.weight", {4, 4}, seq(300, 16)),
+        raw_part_f32("layers.1.attention.q_norm.weight", {4}, seq(170, 4)),
+        raw_part_f32("layers.1.attention.k_norm.weight", {4}, seq(180, 4)),
+        raw_part_f32("layers.1.ffn_norm.weight", {4}, seq(190, 4)),
+        raw_part_f32("layers.1.post_attention_norm", {4}, seq(200, 4)),
+        raw_part_f32("layers.1.post_attention_residual", {4}, {0.0f, 0.0f, 0.0f, 0.0f}),
+        raw_part_f32("layers.1.post_ffn_norm", {4}, seq(210, 4)),
+        raw_part_f32("layers.1.post_ffn_residual", {4}, {0.0f, 0.0f, 0.0f, 0.0f}),
+        raw_part_f32("layers.1.feed_forward.gate_kernel", {4, 2}, seq(400, 8)),
+        raw_part_f32("layers.1.feed_forward.router_bias", {2}, seq(450, 2)),
+        raw_part_u8("layers.1.feed_forward.up_proj", {1, 2, 32},
+                    [&] { std::vector<uint8_t> v = byte_seq(0, 32); auto u = byte_seq(32, 32); v.insert(v.end(), u.begin(), u.end()); return v; }()),
+        raw_part_u8("layers.1.feed_forward.up_proj_scale", {1, 2, 2}, {200, 201, 202, 203}),
+        raw_part_u8("layers.1.feed_forward.down_proj", {1, 2, 16},
+                    [&] { std::vector<uint8_t> v = byte_seq(0, 16); auto u = byte_seq(16, 16); v.insert(v.end(), u.begin(), u.end()); return v; }()),
+        raw_part_u8("layers.1.feed_forward.down_proj_scale", {1, 2, 1}, {210, 211}),
+        raw_part_f32("layers.1.feed_forward.shared_up_proj", {4, 2}, seq(500, 8)),
+        raw_part_f32("layers.1.feed_forward.shared_down_proj", {2, 4}, seq(600, 8)),
+        raw_part_f32("layers.1.feed_forward.expert_output_norm.weight", {4}, seq(700, 4)),
+        raw_part_f32("layers.1.feed_forward.shared_expert_output_norm.weight", {4}, seq(710, 4)),
+    };
+    write_raw_parts(dir / "model.safetensors", parts);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_ergo.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "ergo"), "ergo arch");
+    check(meta_is_str(file, "tokenizer.ggml.model", "llama"), "ergo tokenizer model llama");
+    check(meta_is_bool(file, "tokenizer.ggml.add_space_prefix", false), "ergo add_space_prefix from proto");
+    check(meta_is_u32(file, "ergo.feed_forward_length", 2), "ergo feed_forward_length first_dense override");
+    check(meta_is_u32(file, "ergo.leading_dense_block_count", 1), "ergo leading_dense_block_count");
+    check(meta_is_u32(file, "ergo.expert_feed_forward_length", 2), "ergo expert ff length");
+    check(meta_is_u32(file, "ergo.expert_shared_feed_forward_length", 2), "ergo shared ff length");
+    check(meta_is_u32(file, "ergo.expert_shared_count", 1), "ergo shared count 1");
+    check(meta_is_u32(file, "ergo.expert_gating_func", 2), "ergo gating sigmoid");
+    check(meta_is_bool(file, "ergo.expert_weights_norm", true), "ergo weights norm true");
+    check(meta_is_f32(file, "ergo.expert_weights_scale", 1.5f), "ergo weights scale");
+    check(meta_is_u32(file, "ergo.attention.sliding_window", 64), "ergo sliding window");
+    const auto* pattern = file.find_metadata("ergo.attention.sliding_window_pattern");
+    check(pattern != nullptr && pattern->array_value.size() == 2 && pattern->array_value[0].bool_value &&
+              !pattern->array_value[1].bool_value,
+          "ergo sliding pattern [true,false]");
+    check(meta_is_bool(file, "tokenizer.ggml.add_space_prefix", false), "ergo add_space_prefix false (proto)");
+    const auto* gate_inp = file.find_tensor("blk.0.ffn_gate_inp.weight");
+    check(gate_inp != nullptr && rows_match(read_f32(*gate_inp), 4, 0, {0.0f, 2.0f, 4.0f, 6.0f}),
+          "ergo gate_kernel transpose");
+    const auto* post_norm = file.find_tensor("blk.0.post_attention_norm.weight");
+    check(post_norm != nullptr && rows_match(read_f32(*post_norm), 4, 0, {40.0f, 40.5f, 41.0f, 41.5f}),
+          "ergo residual gate merged post norm (sigmoid 0.5 at w=0)");
+    const auto* resid = file.find_tensor("blk.0.attn_resid_scale.weight");
+    check(resid != nullptr && read_f32(*resid).size() == 4 &&
+              std::abs(read_f32(*resid)[0] - 0.8660254f) < 1e-6f &&
+              std::abs(read_f32(*resid)[3] - 0.8660254f) < 1e-6f,
+          "ergo attn resid scale sqrt(1.5)*exp(-0.5*log2)");
+    check(file.find_tensor("blk.1.ffn_post_norm.weight") == nullptr, "ergo ffn post norm wire name is post_ffw_norm");
+    check(file.find_tensor("blk.1.post_ffw_norm.weight") != nullptr, "ergo ffn post norm present");
+    check(file.find_tensor("blk.1.exp_probs_b.bias") != nullptr, "ergo router_bias -> exp_probs_b.bias");
+    check(file.find_tensor("blk.1.attn_qkv.weight") != nullptr, "ergo fused wqkv");
+    check(file.find_tensor("blk.1.attn_q_norm.weight") != nullptr, "ergo q_norm");
+    const auto* up_exps = file.find_tensor("blk.1.ffn_up_exps.weight");
+    check(up_exps != nullptr && up_exps->data_type == 39, "ergo up MXFP4 wire type 39");
+    if (up_exps != nullptr) {
+        check(up_exps->dimensions == std::vector<uint64_t>({64, 2, 1}), "ergo up MXFP4 dims");
+        const std::vector<uint8_t> expected_head = {200, 128, 0, 145, 0, 162, 0, 179, 0, 196, 0, 213,
+                                                    0, 230, 0, 247, 0, 201, 128, 17, 145, 17, 162, 17,
+                                                    179, 17, 196, 17, 213, 17, 230, 17, 247, 17};
+        bool head_ok = up_exps->bytes.size() >= expected_head.size();
+        for (size_t i = 0; i < expected_head.size() && head_ok; ++i) head_ok = up_exps->bytes[i] == expected_head[i];
+        check(head_ok, "ergo up MXFP4 repack bytes row0");
+    }
+    const auto* shexp = file.find_tensor("blk.1.ffn_up_shexp.weight");
+    check(shexp != nullptr && rows_match(read_f32(*shexp), 4, 0, {500.0f, 502.0f, 504.0f, 506.0f}),
+          "ergo shared_up transpose");
+    check(file.find_tensor("blk.1.ffn_post_exp_norm.weight") != nullptr, "ergo expert_output_norm mapped");
+    check(file.find_tensor("blk.1.ffn_post_shexp_norm.weight") != nullptr, "ergo shared_expert_output_norm mapped");
+}
+
+void test_ergo_bf16() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"ErgoForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":1,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"first_dense_intermediate_size\":2,\"num_dense_blocks\":0,"
+        "\"moe_intermediate_size\":2,\"shared_intermediate_size\":2,\"moe_routed_scaling_factor\":1.5,"
+        "\"global_attention_every_n_layers\":2,\"sliding_window\":64}";
+    const fs::path dir = "fixture_ergo_bf16";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    std::string spm;
+    append_spm_piece(spm, "<unk>", 0.0f, 2);
+    append_spm_piece(spm, "<bos>", 0.0f, 3);
+    append_spm_piece(spm, "a", -1.0f, 1);
+    append_spm_piece(spm, "b", -2.0f, 1);
+    append_spm_piece(spm, "<eos>", 0.0f, 3);
+    write_binary(dir / "tokenizer.model", spm);
+    write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<bos>\",\"eos_token\":\"<eos>\"}");
+    std::vector<RawPart> parts = {
+        raw_part_f32("embed_tokens.weight", {5, 4}, seq(100, 20)),
+        raw_part_f32("norm.weight", {4}, seq(50, 4)),
+        raw_part_f32("lm_head.weight", {5, 4}, seq(1100, 20)),
+        raw_part_f32("layers.0.input_layernorm.weight", {4}, seq(60, 4)),
+        raw_part_f32("layers.0.attention.wqkv.weight", {12, 4}, seq(0, 48)),
+        raw_part_f32("layers.0.attention.wo.weight", {4, 4}, seq(300, 16)),
+        raw_part_f32("layers.0.ffn_norm.weight", {4}, seq(70, 4)),
+        raw_part_f32("layers.0.post_attention_norm", {4}, seq(80, 4)),
+        raw_part_f32("layers.0.post_attention_residual", {4}, {0.0f, 0.0f, 0.0f, 0.0f}),
+        raw_part_f32("layers.0.post_ffn_norm", {4}, seq(90, 4)),
+        raw_part_f32("layers.0.post_ffn_residual", {4}, {0.0f, 0.0f, 0.0f, 0.0f}),
+        raw_part_f32("layers.0.feed_forward.gate_kernel", {4, 2}, seq(400, 8)),
+        raw_part_f32("layers.0.feed_forward.router_bias", {2}, seq(450, 2)),
+        raw_part_f32("layers.0.feed_forward.up_proj", {1, 2, 4}, seq(0, 8)),
+        raw_part_f32("layers.0.feed_forward.down_proj", {1, 4, 2}, seq(100, 8)),
+        raw_part_f32("layers.0.feed_forward.shared_up_proj", {4, 2}, seq(500, 8)),
+        raw_part_f32("layers.0.feed_forward.shared_down_proj", {2, 4}, seq(600, 8)),
+        raw_part_f32("layers.0.feed_forward.expert_output_norm.weight", {4}, seq(700, 4)),
+        raw_part_f32("layers.0.feed_forward.shared_expert_output_norm.weight", {4}, seq(710, 4)),
+    };
+    write_raw_parts(dir / "model.safetensors", parts);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_ergo_bf16.gguf", report, file)) return;
+    check(meta_is_bool(file, "tokenizer.ggml.add_space_prefix", true), "ergo BF16 no proto field defaults true");
+    const auto* up = file.find_tensor("blk.0.ffn_up_exps.weight");
+    check(up != nullptr && up->data_type == 0, "ergo BF16 up F32");
+    if (up != nullptr) {
+        check(rows_match(read_f32(*up), 2, 0, {0.0f, 4.0f}) && rows_match(read_f32(*up), 2, 1, {1.0f, 5.0f}),
+              "ergo BF16 up_proj transpose(1,2)");
+    }
+    const auto* down = file.find_tensor("blk.0.ffn_down_exps.weight");
+    check(down != nullptr && rows_match(read_f32(*down), 4, 0, {100.0f, 102.0f, 104.0f, 106.0f}),
+          "ergo BF16 down_proj transpose(1,2)");
+}
+
+void test_cohere2moe() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Cohere2MoeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"logit_scale\":1.5,\"sliding_window\":4096,"
+        "\"layer_types\":[\"sliding_attention\",\"full_attention\"],"
+        "\"mlp_layer_types\":[\"dense\",\"sparse\"],\"num_experts\":2,\"num_shared_experts\":1,"
+        "\"num_nextn_predict_layers\":1}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        // layer 0: dense
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.mlp.gate_proj.weight", {16, 8}, seq(500, 128)},
+        {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)},
+        {"model.layers.0.mlp.up_proj.weight", {16, 8}, seq(700, 128)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        // layer 1: MoE + shared expert
+        {"model.layers.1.input_layernorm.weight", {8}, seq(1800, 8)},
+        {"model.layers.1.self_attn.q_proj.weight", {8, 8}, seq(1200, 64)},
+        {"model.layers.1.self_attn.k_proj.weight", {4, 8}, seq(1300, 32)},
+        {"model.layers.1.self_attn.v_proj.weight", {4, 8}, seq(1400, 32)},
+        {"model.layers.1.self_attn.o_proj.weight", {8, 8}, seq(1500, 64)},
+        {"model.layers.1.post_attention_layernorm.weight", {8}, seq(1900, 8)},
+        {"model.layers.1.mlp.gate.weight", {2, 8}, seq(450, 16)},
+        {"model.layers.1.mlp.experts.0.gate_proj.weight", {16, 8}, seq(2000, 128)},
+        {"model.layers.1.mlp.experts.0.up_proj.weight", {16, 8}, seq(2100, 128)},
+        {"model.layers.1.mlp.experts.0.down_proj.weight", {8, 16}, seq(2200, 128)},
+        {"model.layers.1.mlp.experts.1.gate_proj.weight", {16, 8}, seq(2300, 128)},
+        {"model.layers.1.mlp.experts.1.up_proj.weight", {16, 8}, seq(2400, 128)},
+        {"model.layers.1.mlp.experts.1.down_proj.weight", {8, 16}, seq(2500, 128)},
+        {"model.layers.1.mlp.shared_experts.gate_proj.weight", {16, 8}, seq(2600, 128)},
+        {"model.layers.1.mlp.shared_experts.up_proj.weight", {16, 8}, seq(2700, 128)},
+        {"model.layers.1.mlp.shared_experts.down_proj.weight", {8, 16}, seq(2800, 128)},
+        // layer 2: MTP nextn block
+        {"model.layers.2.input_layernorm.weight", {8}, seq(2900, 8)},
+        {"model.layers.2.self_attn.q_proj.weight", {8, 8}, seq(3000, 64)},
+        {"model.layers.2.self_attn.k_proj.weight", {4, 8}, seq(3100, 32)},
+        {"model.layers.2.self_attn.v_proj.weight", {4, 8}, seq(3200, 32)},
+        {"model.layers.2.self_attn.o_proj.weight", {8, 8}, seq(3300, 64)},
+        {"model.layers.2.post_attention_layernorm.weight", {8}, seq(3400, 8)},
+        {"model.layers.2.mlp.gate_proj.weight", {16, 8}, seq(3500, 128)},
+        {"model.layers.2.mlp.down_proj.weight", {8, 16}, seq(3600, 128)},
+        {"model.layers.2.mlp.up_proj.weight", {16, 8}, seq(3700, 128)},
+        {"model.layers.2.eh_proj.weight", {8, 8}, seq(3800, 64)},
+        {"model.layers.2.enorm.weight", {8}, seq(3900, 8)},
+        {"model.layers.2.hnorm.weight", {8}, seq(3950, 8)},
+        {"model.layers.2.shared_head.norm.weight", {8}, seq(3980, 8)},
+    };
+    const auto dir = make_fixture_dir("fixture_cohere2moe", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_cohere2moe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "cohere2moe"), "cohere2moe arch");
+    check(meta_is_u32(file, "cohere2moe.block_count", 3), "cohere2moe block_count includes nextn");
+    check(meta_is_u32(file, "cohere2moe.nextn_predict_layers", 1), "cohere2moe nextn layers");
+    check(meta_is_u32(file, "cohere2moe.leading_dense_block_count", 1), "cohere2moe leading dense from mlp_layer_types");
+    check(meta_is_u32(file, "cohere2moe.expert_feed_forward_length", 16), "cohere2moe expert ff length");
+    check(meta_is_u32(file, "cohere2moe.expert_shared_count", 1), "cohere2moe shared count");
+    check(meta_is_u32(file, "cohere2moe.expert_shared_feed_forward_length", 16), "cohere2moe shared ff length");
+    check(meta_is_bool(file, "cohere2moe.expert_weights_norm", false), "cohere2moe weights norm default false");
+    check(meta_is_f32(file, "cohere2moe.logit_scale", 1.5f), "cohere2moe logit_scale");
+    check(meta_is_u32(file, "cohere2moe.rope.dimension_count", 4), "cohere2moe rope dimension count head_dim");
+    check(meta_is_str(file, "cohere2moe.rope.scaling.type", "none"), "cohere2moe rope scaling none");
+    const auto* pattern = file.find_metadata("cohere2moe.attention.sliding_window_pattern");
+    check(pattern != nullptr && pattern->array_value.size() == 2 && pattern->array_value[0].bool_value &&
+              !pattern->array_value[1].bool_value,
+          "cohere2moe sliding pattern");
+    const auto* gate_exps = file.find_tensor("blk.1.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "cohere2moe experts stacked");
+    check(file.find_tensor("blk.1.ffn_gate_shexp.weight") != nullptr, "cohere2moe shared gate present");
+    check(file.find_tensor("blk.2.nextn.eh_proj.weight") != nullptr, "cohere2moe nextn eh_proj present");
+    check(file.find_tensor("blk.2.nextn.shared_head_norm.weight") != nullptr, "cohere2moe nextn shared_head_norm present");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "cohere2moe dense layer0 gate present");
+}
+
+void test_chatglm() {
+    namespace fs = std::filesystem;
+    auto chatglm_tensors = [] {
+        return std::vector<FixtureTensor>{
+            {"transformer.embedding.word_embeddings.weight", {5, 8}, seq(100, 40)},
+            {"transformer.final_layer_norm.weight", {8}, seq(1000, 8)},
+            {"transformer.output_layer.weight", {5, 8}, seq(1100, 40)},
+            {"transformer.encoder.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+            {"transformer.encoder.layers.0.attention.query_key_value.weight", {16, 8}, seq(0, 128)},
+            {"transformer.encoder.layers.0.attention.dense.weight", {8, 8}, seq(400, 64)},
+            {"transformer.encoder.layers.0.attention.rotary_pos_emb.inv_freq", {2}, seq(2000, 2)},
+            {"transformer.encoder.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+            {"transformer.encoder.layers.0.mlp.dense_h_to_4h.weight", {16, 8}, seq(500, 128)},
+            {"transformer.encoder.layers.0.mlp.dense_4h_to_h.weight", {8, 16}, seq(600, 128)},
+        };
+    };
+    // Non-chatglm3 branch (GPT2 vocab + added-vocab specials).
+    {
+        const std::string config =
+            "{\"architectures\":[\"GlmForCausalLM\"],\"_name_or_path\":\"zai-org/glm-4-9b-chat-hf\","
+            "\"hidden_size\":8,\"num_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+            "\"vocab_size\":5,\"seq_length\":128,\"ffn_hidden_size\":16,\"layernorm_epsilon\":1e-5}";
+        const fs::path dir = "fixture_chatglm";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir);
+        write_text(dir / "config.json", config);
+        write_text(dir / "tokenizer.json",
+                   "{\"model\":{\"vocab\":{\"<unk>\":0,\"a\":1,\"b\":2,\"ab\":3,\"<eos>\":4},"
+                   "\"merges\":[[\"a\",\"b\"]]},"
+                   "\"added_tokens\":[{\"content\":\"<|endoftext|>\",\"id\":5,\"special\":true},"
+                   "{\"content\":\"<|user|>\",\"id\":6,\"special\":true}]}");
+        write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<unk>\",\"eos_token\":\"<eos>\"}");
+        write_safetensors(dir / "model.safetensors", chatglm_tensors());
+        quant::adapters::HfConversionReport report;
+        quant::adapters::ModelWireFile file;
+        if (convert_and_read(dir, "fixture_chatglm.gguf", report, file)) {
+            check(meta_is_str(file, "general.architecture", "chatglm"), "chatglm arch");
+            check(meta_is_str(file, "tokenizer.ggml.model", "gpt2"), "chatglm gpt2 tokenizer model");
+            check(meta_is_u32(file, "chatglm.context_length", 128), "chatglm context seq_length");
+            check(meta_is_u32(file, "chatglm.embedding_length", 8), "chatglm embedding length");
+            check(meta_is_u32(file, "chatglm.feed_forward_length", 16), "chatglm ff length");
+            check(meta_is_u32(file, "chatglm.attention.head_count", 2), "chatglm head count");
+            check(meta_is_u32(file, "chatglm.attention.head_count_kv", 1), "chatglm kv head count");
+            check(meta_is_u32(file, "chatglm.rope.dimension_count", 2), "chatglm rope dim partial 0.5");
+            check(meta_is_f32(file, "chatglm.rope.freq_base", 10000.0f), "chatglm rope base");
+            check(meta_is_bool(file, "tokenizer.ggml.add_bos_token", false), "chatglm add_bos false");
+            check(meta_is_u32(file, "tokenizer.ggml.eos_token_id", 5), "chatglm eos override endoftext");
+            check(meta_is_u32(file, "tokenizer.ggml.unknown_token_id", 5), "chatglm unk override endoftext");
+            check(meta_is_u32(file, "tokenizer.ggml.eot_token_id", 6), "chatglm eot override user");
+            check(file.find_tensor("blk.0.attn_qkv.weight") != nullptr, "chatglm fused qkv kept");
+            check(file.find_tensor("token_embd.weight") != nullptr, "chatglm word_embeddings token_embd");
+            bool inv_freq_skipped = false;
+            for (const std::string& s : report.skipped_tensors) {
+                inv_freq_skipped = inv_freq_skipped || s.find("rotary_pos_emb.inv_freq") != std::string::npos;
+            }
+            check(inv_freq_skipped, "chatglm rotary inv_freq dropped recorded");
+        }
+    }
+    // chatglm3 branch (SPM vocab with pinned renames/scores/pre).
+    {
+        const std::string config =
+            "{\"architectures\":[\"ChatGLMModel\"],\"_name_or_path\":\"THUDM/chatglm3-6b\","
+            "\"hidden_size\":8,\"num_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+            "\"vocab_size\":5,\"seq_length\":128,\"ffn_hidden_size\":16,\"layernorm_epsilon\":1e-5,"
+            "\"padded_vocab_size\":5}";
+        const fs::path dir = "fixture_chatglm3";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir);
+        write_text(dir / "config.json", config);
+        std::string spm;
+        append_spm_piece(spm, "x", 0.0f, 2);
+        append_spm_piece(spm, "y", 0.0f, 3);
+        append_spm_piece(spm, "a", -1.0f, 1);
+        write_binary(dir / "tokenizer.model", spm);
+        write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<unk>\",\"eos_token\":\"<eos>\"}");
+        write_safetensors(dir / "model.safetensors", chatglm_tensors());
+        quant::adapters::HfConversionReport report;
+        quant::adapters::ModelWireFile file;
+        if (convert_and_read(dir, "fixture_chatglm3.gguf", report, file)) {
+            check(meta_is_str(file, "tokenizer.ggml.model", "llama"), "chatglm3 tokenizer model llama");
+            check(meta_is_str(file, "tokenizer.ggml.pre", "chatglm-spm"), "chatglm3 tokenizer pre");
+            const auto* toks = file.find_metadata("tokenizer.ggml.tokens");
+            check(toks != nullptr && toks->array_value.size() == 5 &&
+                      toks->array_value[0].string_value == "<unk>" &&
+                      toks->array_value[1].string_value == "<bos>" &&
+                      toks->array_value[2].string_value == "<eos>",
+                  "chatglm3 id0/1/2 renamed specials");
+            const auto* scores = file.find_metadata("tokenizer.ggml.scores");
+            check(scores != nullptr && scores->array_value.size() == 5 &&
+                      scores->array_value[3].float_value == 0.0 &&
+                      scores->array_value[4].float_value == 0.0,
+                  "chatglm3 beyond-sp scores zero");
+        }
+    }
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -4673,6 +5155,12 @@ int main() {
     test_jamba();
     test_cohere2();
     test_limite();
+    test_gpt_oss_mxfp4();
+    test_gpt_oss_dense();
+    test_ergo();
+    test_ergo_bf16();
+    test_cohere2moe();
+    test_chatglm();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();

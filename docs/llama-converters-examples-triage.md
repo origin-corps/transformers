@@ -259,6 +259,26 @@ sliding-window pattern, tied embeddings) — plus partial completion of
 loud drop, tied lm_head, logit_scale/sliding_window/vocab/rope-dim;
 Cohere2Moe + Cohere2Vision deferred, listed below).
 
+Delivered in the converters wave 6 slice (rebased onto integrator tip
+`698df31`): 4 further specs (94 total, 87 distinct wire architectures) —
+whole-file completions of `gpt_oss.py` (MXFP4 expert blocks/scales
+repacked to wire type 39 via the pinned nibble-layout transform, gate_up
+even/odd slicing, `*_blocks_blocks` name normalization, sinks; dense
+non-MXFP4 transpose/split path; bias splits; sliding-window + expert
+feed-forward metadata), `ergo.py` (MXFP4 `*_proj_scale` repack via the
+pinned compressed-tensors block layout or BF16 transpose paths;
+residual-gate merged post norms/scales; leading-dense + shared-expert
+metadata; sliding-window pattern; sentencepiece vocab with
+`add_dummy_prefix` -> `add_space_prefix`), and `chatglm.py`
+(`transformer.` strip, fused query_key_value, custom metadata incl.
+partial-rotary dimension count and `add_bos_token=false`; GPT2 vocab
+branch with `<|endoftext|>`/`<|user|>` special overrides; chatglm3 SPM
+branch with pinned id renames, zero scores past the SPM vocab, and
+`chatglm-spm` pre-tokenizer) — plus Cohere2Moe completion in
+`command_r.py` (leading-dense count, shared experts, sliding pattern,
+nextn block count + `nextn_predict_layers`; Cohere2Vision remains
+deferred as Mmproj).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -270,7 +290,8 @@ tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `spark2_5.py`, `arctic.py`, `plm.py`, `ricursive.py`, `hrm_text.py`,
 `talkie.py`, `jais.py`, `mellum.py`, `grovemoe.py`, `k2_horizon.py`,
 `laguna.py`, `bailingmoe.py`, `dbrx.py`, `chameleon.py`, `grok.py`,
-`deci.py`, `jamba.py`, `limite.py` — 47 files.
+`deci.py`, `jamba.py`, `limite.py`, `gpt_oss.py`, `ergo.py`,
+`chatglm.py` — 50 files.
 Sentencepiece-tokenizer architectures among these (baichuan, bitnet,
 orion, internlm2/3, apertus, pangu-embedded, gemma-family and phi-family
 specs in partial files, ernie, arctic, minicpm3) now also convert from a
@@ -290,15 +311,12 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `mistral.py` | dense MistralForCausalLM via the llama wire arch | mistral-format consolidated checkpoints, MistralMoe (deepseek2 arch) |
 | `ernie.py` | Ernie4.5 dense, Ernie4.5-MoE (text; SPM vocab, fused qkv/up_gate splits) | PaddleOCR text+vision classes |
 | `nemotron.py` | NemotronModel (layernorm1p norm shift; partial RoPE `rope.dimension_count`; linear/none rope scaling; `layer_norm_epsilon`; `vocab_size`; sentencepiece `pad`=0/`unknown`=1 + GPT2 vocab selection) | NemotronH hybrid (GraniteHybrid base unimplemented), NemotronHPuzzle, NemotronTranscribe, NemotronNanoV2VL/NemotronOmni vision+audio, LiLiCorr draft, SPM-style BPE `<0xXX>` byte retype |
-| `command_r.py` | CommandR2Model/Cohere (integrator) + Cohere2 dense (zero-bias loud drop; tied lm_head; logit_scale/sliding_window/vocab/rope-dim; rope scaling none) | Cohere2Moe (leading-dense/shared experts/MTP nextn), Cohere2Vision Mmproj |
+| `command_r.py` | CommandR2Model/Cohere (integrator) + Cohere2 dense (zero-bias loud drop; tied lm_head; logit_scale/sliding_window/vocab/rope-dim; rope scaling none) + Cohere2Moe (expert stacking; shared experts; leading-dense; sliding pattern; nextn block count) | Cohere2Vision Mmproj |
 
 Wave-3 deferred candidates evaluated and deliberately not converted
 (missing upstream semantics in this converter's current shape, each a
-tracked follow-up, not a silent gap): `gpt_oss.py` + `ergo.py` (MXFP4
-block repacking of expert tensors), `wavtokenizer.py` (pinned
+tracked follow-up, not a silent gap): `wavtokenizer.py` (pinned
 `_set_vocab_none` — no vocab emission path exists in this converter),
-`chatglm.py` (vocab built from the transformers slow-tokenizer SPM
-scores, not the tokenizer.json/BPE or plain SPM paths),
 `clover.py`/`beam.py`/`laguna`-class linear attention reducers (depend
 on unimplemented linear-attention partials in `qwen.py`; `laguna.py`
 itself is done), `metis.py`/`raon1_mini.py`/`zaya1.py`
@@ -312,9 +330,9 @@ classes (non-causal architectures outside the causal TextModel
 converter scope), and all remaining MmprojModel/vision/audio classes
 (vision field owns them).
 
-**Remaining**: of the 132 enumerated files below, 47 are whole-file
+**Remaining**: of the 132 enumerated files below, 50 are whole-file
 done, 9 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **76 files are untouched** — each a
+counted as delivered-partial), and **73 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
