@@ -648,8 +648,6 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 }
 
                 // ---- attention extras (additive IR; zeros keep legacy plain attention) ----
-                const float max_bias = node.fparams_ext[0];     // ALiBi max_bias
-                const float logit_softcap = node.fparams_ext[1]; // softcap; 0 disables
                 const int64_t n_head = qd.ne_dim(1);
                 const int64_t n_head_kv = kd.ne_dim(1);
                 const int64_t head_dim = qd.ne_dim(0);
@@ -658,16 +656,17 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 const int64_t n_kv_past = n_kv - n_q;
                 // Optional per-head sink logits ([n_head] F32) appended
                 // first among extra inputs; per-head additive
-                // key/query bias appended after sinks. Flags recorded in
-                // iparams[0]/iparams[1]; size fallback keeps older nodes.
-                const bool extras_recorded = node.iparams[0] != 0 || node.iparams[1] != 0;
-                bool has_sinks = extras_recorded ? node.iparams[0] != 0
+                // key/query bias appended after sinks. iparams layout:
+                // [0]=window, [1]=has_sinks, [2]=has_bias; size fallback
+                // keeps older nodes.
+                const bool extras_recorded = node.iparams[1] != 0 || node.iparams[2] != 0;
+                bool has_sinks = extras_recorded ? node.iparams[1] != 0
                                                  : node.inputs.size() >= 4;
-                bool has_bias = extras_recorded ? node.iparams[1] != 0
+                bool has_bias = extras_recorded ? node.iparams[2] != 0
                                                 : false;
                 size_t sinks_slot = 3;
                 size_t bias_slot = has_sinks ? 4 : 3;
-                // A bias-without-sinks node recorded only iparams[1].
+                // A bias-without-sinks node recorded only iparams[2].
                 if (has_bias && !has_sinks && node.inputs.size() >= 4) bias_slot = 3;
 
                 quant_tensor_tensor * sinks_t = nullptr;
