@@ -36,7 +36,9 @@ inline std::vector<int> generate_new_tokens(Model* model, const std::vector<int>
                                              int vocab_size, int max_new) {
     if (!model) return {};
     std::vector<int> all_ids = prompt_ids;
-    int context = 64;
+    int64_t context = 64;
+    if (model->config.max_seq_len > 0)
+        context = std::min(context, model->config.max_seq_len);
 
     for (int step = 0; step < max_new; step++) {
         int64_t len = (int64_t)all_ids.size();
