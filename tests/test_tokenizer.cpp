@@ -2,11 +2,16 @@
                 // assert() below out of the binary. Tests that rely on assert()
                 // were passing vacuously; this keeps them live in Release too.
 #include "quant/tokenizer.h"
+#include "quant/bpe_tokenizer.h"
 
 #include <iostream>
 #include <cassert>
 #include <string>
 #include <vector>
+#include <fstream>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -115,6 +120,108 @@ void test_bpe_rejected_load_preserves_state() {
 
 } // namespace
 
+static void put_raw(std::vector<char>& out, const void* p, size_t n) {
+    const char* c = static_cast<const char*>(p);
+    out.insert(out.end(), c, c + n);
+}
+
+static void write_file_bytes(const char* path, const std::vector<char>& data) {
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    assert(f.good());
+    if (!data.empty()) f.write(data.data(), (std::streamsize)data.size());
+    f.close();
+}
+
+static void test_unigram_corrupt_load() {
+    // A1 HIGH regression: UnigramTokenizer::load trusted vs/len; negative or
+    // oversized values became huge resizes and len==0 hit token[0] on an empty
+    // vector. Corrupt files must now throw instead of corrupting the vocab.
+    const char* fname = "unigram_corrupt_test.bin";
+    std::remove(fname);
+    quant::UnigramTokenizer tok;
+
+    bool threw = false;
+    try { tok.load("unigram_missing_file.bin"); }
+    catch (const std::runtime_error&) { threw = true; }
+    assert(threw);
+
+    // 0-byte file: header read must fail.
+    write_file_bytes(fname, {});
+    threw = false;
+    try { tok.load(fname); } catch (const std::runtime_error&) { threw = true; }
+    assert(threw);
+
+    // Negative vocab size.
+    {
+        std::vector<char> b;
+        int vs = -1;
+        put_raw(b, &vs, sizeof(vs));
+        write_file_bytes(fname, b);
+    }
+    threw = false;
+    try { tok.load(fname); } catch (const std::runtime_error&) { threw = true; }
+    assert(threw);
+
+    // Negative piece length.
+    {
+        std::vector<char> b;
+        int vs = 1, len = -1;
+        put_raw(b, &vs, sizeof(vs));
+        put_raw(b, &len, sizeof(len));
+        write_file_bytes(fname, b);
+    }
+    threw = false;
+    try { tok.load(fname); } catch (const std::runtime_error&) { threw = true; }
+    assert(threw);
+
+    // Piece length announces bytes that are not in the file.
+    {
+        std::vector<char> b;
+        int vs = 1, len = 100;
+        put_raw(b, &vs, sizeof(vs));
+        put_raw(b, &len, sizeof(len));
+        write_file_bytes(fname, b);
+    }
+    threw = false;
+    try { tok.load(fname); } catch (const std::runtime_error&) { threw = true; }
+    assert(threw);
+
+    // Piece bytes present but log_prob/id missing.
+    {
+        std::vector<char> b;
+        int vs = 1, len = 2;
+        put_raw(b, &vs, sizeof(vs));
+        put_raw(b, &len, sizeof(len));
+        b.push_back('a'); b.push_back('b');
+        write_file_bytes(fname, b);
+    }
+    threw = false;
+    try { tok.load(fname); } catch (const std::runtime_error&) { threw = true; }
+    assert(threw);
+
+    // Valid one-piece file loads, then save/load round-trips.
+    {
+        std::vector<char> b;
+        int vs = 1, len = 2, id = 7;
+        double lp = 0.5;
+        put_raw(b, &vs, sizeof(vs));
+        put_raw(b, &len, sizeof(len));
+        b.push_back('a'); b.push_back('b');
+        put_raw(b, &lp, sizeof(lp));
+        put_raw(b, &id, sizeof(id));
+        write_file_bytes(fname, b);
+    }
+    tok.load(fname);
+    assert(tok.vocab_size() == 1);
+    tok.save("unigram_roundtrip_test.bin");
+    quant::UnigramTokenizer tok2;
+    tok2.load("unigram_roundtrip_test.bin");
+    assert(tok2.vocab_size() == 1);
+
+    std::remove(fname);
+    std::remove("unigram_roundtrip_test.bin");
+}
+
 int main() {
     test_bpe_persistence_roundtrip();
     test_bpe_rejected_load_preserves_state();
@@ -219,6 +326,8 @@ int main() {
             assert(id < tokenizer.vocab_size());
         }
     }
+
+    test_unigram_corrupt_load();
 
     std::cout << "All tokenizer tests passed!" << std::endl;
     return 0;
