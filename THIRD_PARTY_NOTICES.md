@@ -71,6 +71,9 @@ Evidenced present in the pinned upstream tree (not present in this repo yet):
 | sha256 (`vendor/hash/sha256`) | Public domain — `vendor/hash/sha256/LICENSE`: "2010-06-11 : Igor Pavlov : Public domain" (licence text read for this slice) | **Imported (L3 model-server slice)** — `third_party/hash/sha256/{sha256.h,sha256.c,LICENSE}` |
 | rotate-bits (`vendor/hash/rotate-bits`) | MIT, William Casarin (`vendor/hash/rotate-bits/LICENSE.md`, retained verbatim in `third_party/hash/rotate-bits/LICENSE.md`) | **Imported (L3 model-server slice)** — `third_party/hash/rotate-bits/rotate-bits.h` (sha256 dependency) |
 
+| Unsloth + Unsloth-Zoo source review (scratch `.ref`, no repo import) | Unsloth `.ref/unsloth` commit `8fe88b79644f22ef2b040d914f90800cee4deed7`: top-level `LICENSE` Apache-2.0; `COPYING`; per-file SPDX notices remain (e.g. `_gc_kwargs.py` `AGPL-3.0-only`); Unsloth `pyproject.toml` requires `unsloth_zoo>=2026.12.3`; Unsloth-Zoo repo reports LGPL-3.0. Top-level licence alone is not per-file clearance | **No Unsloth/Unsloth-Zoo code imported.** Public docs + repo evidence read as specs; Fusion additions are independently authored C++20; provenance in `docs/unsloth-training-adoption.md`, `docs/hf-quant-adapters.md`. No new obligations from this slice; any future vendored copy needs per-file licence review + notices |
+| quant-format-adapters (`third_party/quant-format-adapters/`, slice/hf-quants) | **Fusion-authored clean-room code - zero vendored third-party code.** GPTQ/AWQ/bitsandbytes-4bit/FP8 input-side checkpoint dequantizers reimplemented from public format specs/papers (per-format provenance + assumption tags in that directory's `README.md`); `.ref` checkouts were read as specs only, no code imported, so no new licence obligations arise from this directory |
+
 NOT yet cleared — contents not yet read licence-by-licence; no code from
 these sources may be imported until each licence text is read and added
 here: `gguf-py` licence files,
