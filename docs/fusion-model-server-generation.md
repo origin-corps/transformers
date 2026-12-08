@@ -299,7 +299,7 @@ Remaining blockers:
    executor, bitwise equal. The tiny FTINY001 runtime still rejects
    embd batches by name.
 4. **ENCODE batches (proven bound, rechecked on integrator tip
-   `d56c944`).** Fail loudly (`missing op: encode graph`). No server
+   `698df31`).** Fail loudly (`missing op: encode graph`). No server
    route issues ENCODE batches in this tree, and there is no encode
    recording surface in the server runtime: graphs record as
    single-position *causal* decode (`FusionArchCparams` has no encode
@@ -310,12 +310,12 @@ Remaining blockers:
    storage — has no implementation or consumer to wire to. A
    causal single-position pass relabelled ENCODE would fake the
    semantics, so it is not shipped.
-5. **Speculative decoding / checkpoints (proven bound, rechecked on
-   `d56c944`).** State prerequisites now exist and are proven bitwise
-   (per-seq snapshot suffix rewind; FSQ1 `state_seq_get/set_data_ext`
-   round trip; slot state *files* below), but the speculative engine
-   itself is still DEFERRED-CORE in fusion-common
-   (`include/fusion/common/fusion_speculative.h`,
+5. **Speculative decoding (proven bound, rechecked on `698df31`);
+   prompt checkpoints (resolved).** State prerequisites now exist and
+   are proven bitwise (per-seq snapshot suffix rewind; FSQ1
+   `state_seq_get/set_data_ext` round trip; slot state *files* below),
+   but the speculative engine itself is still DEFERRED-CORE in
+   fusion-common (`include/fusion/common/fusion_speculative.h`,
    `src/common/fusion_speculative.cpp` — `fusion_speculative_process`
    is not implemented there at all): the shim's
    `fusion_common_speculative_process` returns false, so advertising
@@ -323,7 +323,14 @@ Remaining blockers:
    spec context whose every decode throws
    `failed to process speculative batch`. It stays honest NO (warns
    and runs non-speculatively) until the core engine lands.
-   Slot state save/load *files* are implemented (GGUF): FSQF header +
+   Prompt checkpoints are fully wired on GGUF contexts:
+   `fusion_common_prompt_checkpoint::update_tgt/update_dft` capture
+   FSQ1 blobs and `load_tgt/load_dft` now install them via
+   `state_seq_set_data_ext` (null draft loads trivially; tampered
+   blobs are rejected without mutating the context) — checkpoint
+   restore after load, cross-context, is bitwise
+   (`tests/test_runtime_blockers.cpp` §7). Slot state save/load
+   *files* are implemented (GGUF): FSQF header +
    packed tokens + FSQ1 blob, returning the payload end offset the
    server uses to seek checkpoint appendices; continuation after a
    file restore is bitwise equal to the original run
