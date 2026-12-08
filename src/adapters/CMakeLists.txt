@@ -40,6 +40,7 @@ set(ADAPTER_SOURCES
     "src/adapter_core.cpp"
     "src/ptq_bridge.cpp"
     "src/gguf_bridge.cpp"
+    "src/gguf_runtime.cpp"
     "src/safetensors_bridge.cpp"
     "src/convert_matrix.cpp"
     "src/continual_trainer.cpp"
