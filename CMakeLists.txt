@@ -1035,6 +1035,7 @@ set(FUSION_INSTALL_LIBRARIES
   quant_arch_models quant_inference quant_tokenizer quant_wire_dequant
   quant_model_wire quant_trainer quant_engine quant_dense quant_moe
   quant_gpu quant_backend quant_moe_variants quant_distributed
+  quant_format_adapters
   quant_inference_opt quant_moe_enhance quant_agi quant_multimodal
   quant_production quant_inferno quant_thread_safety quant_gle
   quant_continual quant_speculative
