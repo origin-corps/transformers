@@ -204,6 +204,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/lfm2.cpp
   src/model/arch/lfm2moe.cpp
   src/model/arch/glm4moe.cpp
+  src/model/arch/jamba.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC include)
