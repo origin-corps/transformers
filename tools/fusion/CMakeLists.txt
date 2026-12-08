@@ -44,7 +44,10 @@ fusion_tool(fusion-cli cli.cpp ${FUSION_JSON_PARSER})
 target_link_libraries(fusion-cli PRIVATE quant_model quant_tokenizer)
 
 # --- Tensor-core tools (GGUF container via vendored quant-tensor) ----------
-if(QUANT_TENSOR_CORE AND TARGET quant-tensor)
+if(QUANT_TENSOR_CORE AND TARGET quant-tensor AND NOT TARGET fusion-imatrix)
+  # NOTE: root CMakeLists already defines fusion-imatrix (origin/main);
+  # the L7 imatrix.cpp is kept in-tree but not built under the duplicate
+  # target name to avoid CMP0002. Re-enable by renaming one of them.
   fusion_tool(fusion-imatrix imatrix.cpp ${FUSION_JSON_PARSER})
   target_link_libraries(fusion-imatrix PRIVATE quant_model quant_tokenizer quant-tensor)
 
