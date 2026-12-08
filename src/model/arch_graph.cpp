@@ -696,7 +696,7 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
                                                    bool norm_w, float w_scale, FusionGatingFunc gating, int /*il*/,
                                                    FusionTensor gate_exps_b, FusionTensor up_exps_b,
                                                    FusionTensor down_exps_b, FusionTensor precomp_probs,
-                                                   bool weights_before_ffn) const {
+                                                   bool weights_before_ffn, float chunk_remap_divisor) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     FusionTensor logits;
     if (precomp_probs.present) {
@@ -733,6 +733,15 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     }
     if (seq_mode && weights_before_ffn) {
         fail("build_moe_ffn: sequential experts do not support weights_before_ffn");
+    }
+    if (chunk_remap_divisor != 0.0f) {
+        const int64_t div_i = static_cast<int64_t>(chunk_remap_divisor + 0.5f);
+        if (div_i < 1 || static_cast<float>(div_i) != chunk_remap_divisor) {
+            fail("build_moe_ffn: chunk remap divisor must be a positive integer");
+        }
+        if (seq_mode || weights_before_ffn) {
+            fail("build_moe_ffn: chunk remap requires gated experts without weights_before_ffn");
+        }
     }
     std::vector<int32_t> in;
     in.push_back(self->ensure_node(up_exps).id);
@@ -772,7 +781,7 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
                              {n_expert, n_expert_used, static_cast<int64_t>(act),
                               norm_w ? 1 : 0, static_cast<int64_t>(gating), bias_mask,
                               weights_before_ffn ? 1 : 0, seq_mode ? 1 : 0},
-                             {w_scale, 0.0f, 0.0f, 0.0f});
+                             {w_scale, chunk_remap_divisor, 0.0f, 0.0f});
     return out;
 }
 
