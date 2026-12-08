@@ -36,5 +36,33 @@ int main() {
     fusion_preset empty;
     TEST_CHECK(empty.to_env().empty(), "empty preset yields empty env map");
 
+    // to_args falsey-flag behavior (E-012, deliberate): with a negative arg
+    // the negative form is emitted; without one the flag is skipped silently.
+    {
+        fusion_preset p;
+        fusion_arg with_neg;
+        with_neg.args     = {"--verbose"};
+        with_neg.args_neg = {"--no-verbose"};
+        p.options[with_neg] = "false";
+        const auto args = p.to_args();
+        TEST_CHECK(args.size() == 1 && args[0] == "--no-verbose",
+                   "falsey flag with negative arg emits the negative form");
+    }
+    {
+        fusion_preset p;
+        fusion_arg no_neg;
+        no_neg.args = {"--verbose"};
+        p.options[no_neg] = "false";
+        TEST_CHECK(p.to_args().empty(), "falsey flag without negative arg is skipped");
+    }
+    {
+        fusion_preset p;
+        fusion_arg flag;
+        flag.args = {"--verbose"};
+        p.options[flag] = "true";
+        const auto args = p.to_args();
+        TEST_CHECK(args.size() == 1 && args[0] == "--verbose", "truthy flag is emitted");
+    }
+
     return ::quant::test::TestRunner::instance().report();
 }

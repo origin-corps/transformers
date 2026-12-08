@@ -106,7 +106,11 @@ class scope_non_causal {
 public:
     scope_non_causal(fusion_mtmd_text_context * context, bool enabled) : context_(context), enabled_(enabled) {
         if (enabled_) {
-            // NOT-IMPLEMENTED-TRACKED[E-036] @ngxson : need to make sure only one image is processed at a time, and n_ubatch must be enough to hold the image
+            // Preconditions are enforced by the sole caller
+            // (fusion_mtmd_helper_decode_image_chunk): it processes a single
+            // chunk at a time and splits its tokens into n_batch-sized
+            // sub-batches, so non-causal attention never spans images and
+            // each decode fits the ubatch.
             fusion_mtmd_text_set_causal_attn(context_, false);
         }
     }
