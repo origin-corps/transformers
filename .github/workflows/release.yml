@@ -9,7 +9,7 @@ name: Release
 # is nightly-tag.txt shipped (stable-only by operator order).
 # Release assets are transformers-* only. fusion-server ships as a
 # container package, never as release bin assets.
-# Uploaded asset target: 32 bins + 6 cudart + 1 xcframework = 39
+# Uploaded asset target: 33 bins + 6 cudart + 1 xcframework = 40
 # (+ GitHub auto source zip/tar.gz displayed alongside).
 
 on:
@@ -46,7 +46,7 @@ concurrency:
 
 env:
   CMAKE_ARGS: "-DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON -DQUANT_BUILD_ADAPTERS=ON -DCMAKE_BUILD_TYPE=Release"
-  EXPECTED_ASSETS: "37"
+  EXPECTED_ASSETS: "40"
 
 jobs:
   check-release:
@@ -377,6 +377,55 @@ jobs:
           path: dist/*.tar.gz
           archive: false
 
+  linux-s390x-2604:
+    name: linux-s390x-2604 (cross)
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    # Genuine Ubuntu 26.04 s390x: cross-compile against the official 26.04
+    # s390x base sysroot from cdimage (the 24.04 job above stays 24.04).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies (s390x cross compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-s390x-linux-gnu g++-s390x-linux-gnu gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu curl
+      - name: Fetch Ubuntu 26.04 s390x sysroot
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/sysroot-2604-s390x"
+          curl -fsSL -o ubuntu-base-2604-s390x.tar.gz \
+            "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04-base-s390x.tar.gz"
+          tar -xzf ubuntu-base-2604-s390x.tar.gz -C "$GITHUB_WORKSPACE/sysroot-2604-s390x"
+          test -f "$GITHUB_WORKSPACE/sysroot-2604-s390x/lib/s390x-linux-gnu/libc.so.6" \
+            || { echo "FAIL: 26.04 s390x sysroot incomplete"; ls "$GITHUB_WORKSPACE/sysroot-2604-s390x/lib" || true; exit 1; }
+      - name: Build (cross, 26.04 sysroot)
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+            -DCMAKE_SYSROOT="$GITHUB_WORKSPACE/sysroot-2604-s390x" \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
+            -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-26.04-s390x.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
   linux-zdnn-s390x:
     name: linux-zdnn-s390x (cross)
     needs: [check-release]
@@ -390,7 +439,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-s390x-linux-gnu g++-s390x-linux-gnu gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu curl jq autoconf automake libtool
-      - name: Build ZDNN SDK (cross from source)
+      - name: Fetch Ubuntu 26.04 s390x sysroot
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/sysroot-2604-s390x"
+          curl -fsSL -o ubuntu-base-2604-s390x.tar.gz \
+            "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04-base-s390x.tar.gz"
+          tar -xzf ubuntu-base-2604-s390x.tar.gz -C "$GITHUB_WORKSPACE/sysroot-2604-s390x"
+          test -f "$GITHUB_WORKSPACE/sysroot-2604-s390x/lib/s390x-linux-gnu/libc.so.6" \
+            || { echo "FAIL: 26.04 s390x sysroot incomplete"; exit 1; }
+      - name: Build ZDNN SDK (cross from source, 26.04 sysroot)
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/fakebin"
@@ -400,7 +458,7 @@ jobs:
           git clone --depth 1 --branch v1.1.2 https://github.com/IBM/zDNN.git zdnn-src
           cd zdnn-src
           autoreconf -fiv
-          ./configure --host=s390x-linux-gnu --prefix="$GITHUB_WORKSPACE/zdnn-sdk" CC=s390x-linux-gnu-gcc-13 CXX=s390x-linux-gnu-g++-13 LD=s390x-linux-gnu-g++-13 AR=s390x-linux-gnu-ar READELF=s390x-linux-gnu-readelf
+          ./configure --host=s390x-linux-gnu --prefix="$GITHUB_WORKSPACE/zdnn-sdk" CC="s390x-linux-gnu-gcc-13 --sysroot=$GITHUB_WORKSPACE/sysroot-2604-s390x" CXX="s390x-linux-gnu-g++-13 --sysroot=$GITHUB_WORKSPACE/sysroot-2604-s390x" LD="s390x-linux-gnu-g++-13 --sysroot=$GITHUB_WORKSPACE/sysroot-2604-s390x" AR=s390x-linux-gnu-ar READELF=s390x-linux-gnu-readelf
           make -j"$(nproc)" build
           make install
           find "$GITHUB_WORKSPACE/zdnn-sdk" -name '*.so*' | head -20
@@ -408,6 +466,7 @@ jobs:
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ZENDNN=ON \
             -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+            -DCMAKE_SYSROOT="$GITHUB_WORKSPACE/sysroot-2604-s390x" \
             -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
             -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
           cmake --build build --parallel
@@ -423,7 +482,7 @@ jobs:
           find zdnn-sdk -name '*.so*' -exec cp {} "transformers-$TAG/" \; 2>/dev/null || true
           ls "transformers-$TAG" | grep -E '^libzdnn' >/dev/null || { echo "FAIL: no ZDNN runtime libs staged"; exit 1; }
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
-          tar -czvf "dist/transformers-$TAG-bin-ubuntu-zdnn-s390x.tar.gz" -C . "transformers-$TAG"
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-26.04-zdnn-s390x.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -560,6 +619,51 @@ jobs:
           ls "transformers-$TAG/sycl-runtime" | grep -q . || { echo "FAIL: no SYCL runtime libs staged"; exit 1; }
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-sycl-fp32-x64.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-sycl-fp16:
+    name: linux-sycl-fp16
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    container: intel/oneapi-basekit:latest
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+      - name: Build (FP16 toggle)
+        shell: bash
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DQUANT_SYCL_FP16=ON -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG/sycl-runtime" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          cp /opt/intel/oneapi/compiler/latest/lib/*.so* "transformers-$TAG/sycl-runtime/" 2>/dev/null || true
+          ls "transformers-$TAG/sycl-runtime" | grep -q . || { echo "FAIL: no SYCL runtime libs staged"; exit 1; }
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-sycl-fp16-x64.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -881,6 +985,89 @@ jobs:
           path: dist/*.zip
           archive: false
 
+  windows-rocm:
+    name: windows-rocm
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Download HIP SDK (EULA POST session)
+        shell: pwsh
+        run: |
+          # AMD gates the HIP SDK installer behind an EULA form POST.
+          # Replaying the plain form fields (parsed live from the page,
+          # no JS/token involved) yields the real installer in one
+          # session; verified end-to-end before this job existed.
+          $file = "AMD-Software-PRO-Edition-26.Q3-Win11-For-HIP.exe"
+          $page = "https://www.amd.com/en/developer/resources/rocm-hub/eula/licenses.html?filename=$file"
+          $cookies = "$env:TEMP\amd-cookies.txt"
+          curl.exe -s -c $cookies $page -o "$env:TEMP\eula.html"
+          if ($LASTEXITCODE -ne 0) { Write-Error "EULA page fetch failed"; exit 1 }
+          $html = Get-Content "$env:TEMP\eula.html" -Raw
+          $formstart = ([regex]::Match($html, 'name=":formstart" value="([^"]+)"')).Groups[1].Value
+          if (-not $formstart) { Write-Error "EULA :formstart field not found"; exit 1 }
+          curl.exe -s -b $cookies -c $cookies -L -e $page `
+            --data-urlencode ":formstart=$formstart" `
+            --data-urlencode "_charset_=utf-8" `
+            --data-urlencode ":redirect=/en/developer/resources/rocm-hub/eula/licenses.html" `
+            --data-urlencode "filename=$file" `
+            -o "$env:TEMP\hip-sdk.exe" `
+            "https://www.amd.com/en/developer/resources/rocm-hub/eula/licenses.html"
+          if ($LASTEXITCODE -ne 0) { Write-Error "HIP SDK download failed"; exit 1 }
+          $size = (Get-Item "$env:TEMP\hip-sdk.exe").Length
+          if ($size -lt 500MB) { Write-Error "HIP SDK download too small ($size bytes); EULA POST did not yield the installer"; exit 1 }
+          Write-Host "HIP SDK installer downloaded: $size bytes"
+      - name: Install HIP SDK (silent)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$env:TEMP\hip-sdk.exe" -ArgumentList '-install', '-log', "$env:TEMP\hip-install.log" -Wait -PassThru
+          Write-Host "HIP SDK installer exit code: $($p.ExitCode)"
+          $rocmRoot = "C:\Program Files\AMD\ROCm"
+          $hipcc = Get-ChildItem $rocmRoot -Recurse -Filter hipcc.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          $amdhip = Get-ChildItem $rocmRoot -Recurse -Filter amdhip64.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $hipcc -or -not $amdhip) {
+            Write-Error "HIP SDK payload missing after install (hipcc=$($hipcc.FullName) amdhip64=$($amdhip.FullName))"
+            if (Test-Path "$env:TEMP\hip-install.log") { Get-Content "$env:TEMP\hip-install.log" -Tail 40 }
+            exit 1
+          }
+          $hipPath = $hipcc.Directory.Parent.FullName
+          Write-Host "HIP_PATH=$hipPath"
+          echo "$($hipcc.Directory.FullName)" >> $env:GITHUB_PATH
+          echo "HIP_PATH=$hipPath" >> $env:GITHUB_ENV
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSINSTALL=%%i
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" x64 >nul
+          where ninja >nul 2>&1 || choco install ninja -y
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ROCM=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG\rocm-runtime", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          $hipBin = Join-Path $env:HIP_PATH "bin"
+          Get-ChildItem "$hipBin\amdhip64*.dll", "$hipBin\hiprtc*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "transformers-$TAG\rocm-runtime\" -Force
+          $rtc = Get-ChildItem "transformers-$TAG\rocm-runtime\hiprtc*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($rtc -and -not (Test-Path "transformers-$TAG\rocm-runtime\hiprtc.dll")) {
+            Copy-Item $rtc.FullName "transformers-$TAG\rocm-runtime\hiprtc.dll"
+          }
+          if (-not (Get-ChildItem "transformers-$TAG\rocm-runtime\amdhip64*.dll")) { Write-Error "FAIL: no HIP runtime libs staged"; exit 1 }
+          if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-rocm-10.0-x64.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
   macos:
     name: macos (${{ matrix.suffix }})
     needs: [check-release]
@@ -1057,7 +1244,7 @@ jobs:
 
   publish:
     name: Publish Release
-    needs: [check-release, linux-cpu, linux-scalar, linux-zendnn, linux-vulkan, linux-cuda, linux-s390x, linux-zdnn-s390x, linux-openvino, linux-rocm, linux-sycl, linux-snapdragon, windows-cpu, windows-vulkan, windows-cuda, windows-openvino, windows-sycl, macos, android-arm64, android-snapdragon, xcframework]
+    needs: [check-release, linux-cpu, linux-scalar, linux-zendnn, linux-vulkan, linux-cuda, linux-s390x, linux-s390x-2604, linux-zdnn-s390x, linux-openvino, linux-rocm, linux-sycl, linux-sycl-fp16, linux-snapdragon, windows-cpu, windows-vulkan, windows-cuda, windows-openvino, windows-sycl, windows-rocm, macos, android-arm64, android-snapdragon, xcframework]
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -1136,36 +1323,36 @@ jobs:
             echo "- [Ubuntu x64 (CPU Scalar)]($DL/transformers-$TAG-bin-ubuntu-cpu-scalar-x64.tar.gz)"
             echo "- [Ubuntu x64 (CPU ZenDNN)]($DL/transformers-$TAG-bin-ubuntu-cpu-zendnn-x64.tar.gz)"
             echo "- [Ubuntu arm64 (CPU)]($DL/transformers-$TAG-bin-ubuntu-arm64.tar.gz)"
-            echo "- [Ubuntu s390x (CPU)]($DL/transformers-$TAG-bin-ubuntu-s390x.tar.gz)"
-            echo "- Ubuntu 26.04 s390x (CPU) DISABLED (cross-built on the 24.04 s390x sysroot only)"
-            echo "- [Ubuntu s390x (zDNN)]($DL/transformers-$TAG-bin-ubuntu-zdnn-s390x.tar.gz)"
+            echo "- [Ubuntu 24.04 s390x (CPU)]($DL/transformers-$TAG-bin-ubuntu-s390x.tar.gz)"
+            echo "- [Ubuntu 26.04 s390x (CPU)]($DL/transformers-$TAG-bin-ubuntu-26.04-s390x.tar.gz)"
+            echo "- [Ubuntu 26.04 s390x (zDNN)]($DL/transformers-$TAG-bin-ubuntu-26.04-zdnn-s390x.tar.gz)"
             echo "- [Ubuntu x64 (Vulkan)]($DL/transformers-$TAG-bin-ubuntu-vulkan-x64.tar.gz)"
             echo "- [Ubuntu arm64 (Vulkan)]($DL/transformers-$TAG-bin-ubuntu-vulkan-arm64.tar.gz)"
-            echo "- [Ubuntu x64 (CUDA 12.8)]($DL/transformers-$TAG-bin-ubuntu-cuda-12.8-x64.tar.gz) - [CUDA 12.8 libraries]($DL/cudart-transformers-$TAG-bin-ubuntu-cuda-12.8-x64.tar.gz)"
-            echo "- [Ubuntu x64 (CUDA 13.5)]($DL/transformers-$TAG-bin-ubuntu-cuda-13.5-x64.tar.gz) - [CUDA 13.5 libraries]($DL/cudart-transformers-$TAG-bin-ubuntu-cuda-13.5-x64.tar.gz)"
-            echo "- [Ubuntu arm64 (CUDA 13.5)]($DL/transformers-$TAG-bin-ubuntu-cuda-13.5-arm64.tar.gz) - [CUDA 13.5 libraries]($DL/cudart-transformers-$TAG-bin-ubuntu-cuda-13.5-arm64.tar.gz)"
+            echo "- [Ubuntu x64 (CUDA 12)]($DL/transformers-$TAG-bin-ubuntu-cuda-12.8-x64.tar.gz) - [CUDA 12.8 libraries]($DL/cudart-transformers-$TAG-bin-ubuntu-cuda-12.8-x64.tar.gz)"
+            echo "- [Ubuntu x64 (CUDA 13)]($DL/transformers-$TAG-bin-ubuntu-cuda-13.5-x64.tar.gz) - [CUDA 13.5 libraries]($DL/cudart-transformers-$TAG-bin-ubuntu-cuda-13.5-x64.tar.gz)"
+            echo "- [Ubuntu arm64 (CUDA 13)]($DL/transformers-$TAG-bin-ubuntu-cuda-13.5-arm64.tar.gz) - [CUDA 13.5 libraries]($DL/cudart-transformers-$TAG-bin-ubuntu-cuda-13.5-arm64.tar.gz)"
+            echo "- [Ubuntu x64 (ROCm 10.0)]($DL/transformers-$TAG-bin-ubuntu-rocm-10.0-x64.tar.gz)"
             echo "- [Ubuntu x64 (OpenVINO)]($DL/transformers-$TAG-bin-ubuntu-openvino-x64.tar.gz)"
-            echo "- [Ubuntu x64 (ROCm)]($DL/transformers-$TAG-bin-ubuntu-rocm-10.0-x64.tar.gz)"
             echo "- [Ubuntu x64 (SYCL FP32)]($DL/transformers-$TAG-bin-ubuntu-sycl-fp32-x64.tar.gz)"
-            echo "- Ubuntu x64 (SYCL FP16) DISABLED (no FP16 toggle in this engine yet)"
-            echo "- [Linux arm64 (Snapdragon: CPU, Adreno GPU, Hexagon NPU)]($DL/transformers-$TAG-bin-linux-arm64-snapdragon.tar.gz)"
+            echo "- [Ubuntu x64 (SYCL FP16)]($DL/transformers-$TAG-bin-ubuntu-sycl-fp16-x64.tar.gz)"
+            echo "- [Linux arm64 (Snapdragon: CPU, Adreno GPU, Hexagon NPU)]($DL/transformers-$TAG-bin-linux-arm64-snapdragon.tar.gz) - [setup guide]($REPO/blob/$TAG/docs/snapdragon-setup-guide.md)"
             echo ""
             echo "**Android:**"
             echo "- [Android arm64 (CPU)]($DL/transformers-$TAG-bin-android-arm64.tar.gz)"
-            echo "- [Android arm64 (Snapdragon: CPU, Adreno GPU, Hexagon NPU)]($DL/transformers-$TAG-bin-android-arm64-snapdragon.tar.gz)"
+            echo "- [Android arm64 (Snapdragon: CPU, Adreno GPU, Hexagon NPU)]($DL/transformers-$TAG-bin-android-arm64-snapdragon.tar.gz) - [setup guide]($REPO/blob/$TAG/docs/snapdragon-setup-guide.md)"
             echo ""
             echo "**Windows:**"
             echo "- [Windows x64 (CPU)]($DL/transformers-$TAG-bin-win-cpu-x64.zip)"
             echo "- [Windows arm64 (CPU)]($DL/transformers-$TAG-bin-win-cpu-arm64.zip)"
+            echo "- Windows arm64 (OpenCL Adreno) DISABLED (no Adreno SDK build integration yet)"
+            echo "- [Windows x64 (CUDA 12)]($DL/transformers-$TAG-bin-win-cuda-12.4-x64.zip) - [CUDA 12.4 DLLs]($DL/cudart-transformers-$TAG-bin-win-cuda-12.4-x64.zip)"
+            echo "- [Windows x64 (CUDA 13)]($DL/transformers-$TAG-bin-win-cuda-13.5-x64.zip) - [CUDA 13.5 DLLs]($DL/cudart-transformers-$TAG-bin-win-cuda-13.5-x64.zip)"
+            echo "- [Windows arm64 (CUDA 13)]($DL/transformers-$TAG-bin-win-cuda-13.5-arm64.zip) - [CUDA 13.5 DLLs]($DL/cudart-transformers-$TAG-bin-win-cuda-13.5-arm64.zip)"
             echo "- [Windows x64 (Vulkan)]($DL/transformers-$TAG-bin-win-vulkan-x64.zip)"
             echo "- [Windows arm64 (Vulkan)]($DL/transformers-$TAG-bin-win-vulkan-arm64.zip)"
-            echo "- [Windows x64 (CUDA 12.4)]($DL/transformers-$TAG-bin-win-cuda-12.4-x64.zip) - [CUDA 12.4 DLLs]($DL/cudart-transformers-$TAG-bin-win-cuda-12.4-x64.zip)"
-            echo "- [Windows x64 (CUDA 13.5)]($DL/transformers-$TAG-bin-win-cuda-13.5-x64.zip) - [CUDA 13.5 DLLs]($DL/cudart-transformers-$TAG-bin-win-cuda-13.5-x64.zip)"
-            echo "- [Windows arm64 (CUDA 13.5)]($DL/transformers-$TAG-bin-win-cuda-13.5-arm64.zip) - [CUDA 13.5 DLLs]($DL/cudart-transformers-$TAG-bin-win-cuda-13.5-arm64.zip)"
-            echo "- Windows arm64 (OpenCL Adreno) DISABLED (no Adreno SDK build integration yet)"
             echo "- [Windows x64 (OpenVINO)]($DL/transformers-$TAG-bin-win-openvino-x64.zip)"
             echo "- [Windows x64 (SYCL)]($DL/transformers-$TAG-bin-win-sycl-x64.zip)"
-            echo "- Windows x64 (ROCm) DISABLED (no Windows HIP SDK staging source in CI; Ubuntu ROCm asset below is unaffected)"
+            echo "- [Windows x64 (ROCm 10.0)]($DL/transformers-$TAG-bin-win-rocm-10.0-x64.zip)"
             echo "- DirectX 12: included at runtime in Windows builds (not a separate asset)"
             echo ""
             echo "**openEuler:**"
