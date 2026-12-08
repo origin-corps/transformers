@@ -91,6 +91,23 @@ bool read_f32(const FusionFileManifest& file, const std::string& key, float& out
 bool FusionArchLoader::get_u32(const std::string& suffix, uint32_t& out, bool required) const {
     return read_u32(file, key(suffix), out, required);
 }
+bool FusionArchLoader::get_u32_arr(const std::string& suffix, std::vector<uint32_t>& out, bool required) const {
+    const FusionKvValue* v = require_kv(file, key(suffix), required);
+    if (v == nullptr) return false;
+    if (v->kind == FusionKvValue::Kind::kArrU32) {
+        out = v->arr_u32;
+        return true;
+    }
+    if (v->kind == FusionKvValue::Kind::kU32 || v->kind == FusionKvValue::Kind::kU64) {
+        out.assign(1, static_cast<uint32_t>(v->u64));
+        return true;
+    }
+    if (v->kind == FusionKvValue::Kind::kBool) {
+        out.assign(1, v->boolean ? 1u : 0u);
+        return true;
+    }
+    fail("metadata key is not a uint32 array: " + key(suffix));
+}
 bool FusionArchLoader::get_i32(const std::string& suffix, int32_t& out, bool required) const {
     return read_i32(file, key(suffix), out, required);
 }
@@ -327,6 +344,50 @@ void FusionArchModelBase::load(const FusionFileManifest& manifest) {
     load_arch_hparams(ml);
     load_arch_tensors(ml);
     loaded_ = true;
+}
+
+bool load_swa_pattern(FusionArchLoader& ml, FusionArchHyperparams& hp,
+                      uint32_t n_pattern_default, bool dense_first, bool required) {
+    const FusionKvValue* v = ml.file.find_kv(ml.key("attention.sliding_window_pattern"));
+    if (v != nullptr && v->kind == FusionKvValue::Kind::kArrU32) {
+        const std::vector<uint32_t>& arr = v->arr_u32;
+        hp.is_swa_impl.assign(hp.n_layer(), 0);
+        for (uint32_t il = 0; il < hp.n_layer(); ++il) {
+            hp.is_swa_impl[il] = (il < arr.size() && arr[il] != 0) ? 1 : 0;
+        }
+        return true;
+    }
+    uint32_t n_pattern = n_pattern_default;
+    const bool found = ml.get_u32("attention.sliding_window_pattern", n_pattern, required);
+    if (!found && !required) {
+        // no pattern key: fall back to the arch default period
+    }
+    hp.set_swa_pattern(n_pattern, dense_first);
+    return found;
+}
+
+bool FusionArchHyperparams::is_swa(uint32_t il) const {
+    if (il >= n_layer()) return false;
+    if (is_swa_impl.empty()) return n_swa > 0;
+    return il < is_swa_impl.size() && is_swa_impl[il] != 0;
+}
+
+bool FusionArchHyperparams::has_rope(uint32_t il) const {
+    if (rope_pattern.empty()) return true;
+    if (il >= n_layer()) return false;
+    return il < rope_pattern.size() && rope_pattern[il] != 0;
+}
+
+void FusionArchHyperparams::set_swa_pattern(uint32_t n_pattern, bool dense_first) {
+    const uint32_t n_layer_count = n_layer();
+    is_swa_impl.assign(n_layer_count, 0);
+    for (uint32_t il = 0; il < n_layer_count; ++il) {
+        if (dense_first) {
+            is_swa_impl[il] = (n_pattern == 0 || (il % n_pattern != 0)) ? 1 : 0;
+        } else {
+            is_swa_impl[il] = (n_pattern == 0 || (il % n_pattern < (n_pattern - 1))) ? 1 : 0;
+        }
+    }
 }
 
 } // namespace quant

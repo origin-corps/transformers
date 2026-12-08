@@ -16,6 +16,16 @@ void FusionSmallThinkerModel::load_arch_hparams(FusionArchLoader& ml) {
     auto& hp = hparams_;
     ml.get_f32("attention.layer_norm_rms_epsilon", hp.f_norm_rms_eps, true);
     ml.get_u32("expert_gating_func", hp.expert_gating_func, false);
+
+    // Optional sliding-window attention: per-layer pattern period 4
+    // (dense-first), separate rope base on SWA layers; absent leaves
+    // hparams.n_swa == 0.
+    if (ml.get_u32("attention.sliding_window", hp.n_swa, false) && hp.n_swa > 0) {
+        load_swa_pattern(ml, hp, 4, /*dense_first=*/true);
+        hp.rope_freq_base_train_swa = hp.rope_freq_base_train;
+        ml.get_f32("rope.freq_base_swa", hp.rope_freq_base_train_swa, false);
+    }
+
     switch (hp.n_layer()) {
         case 32: set_size_label("4B"); break;
         case 52: set_size_label("20B"); break;
@@ -74,6 +84,7 @@ std::unique_ptr<FusionArchGraphContext> FusionSmallThinkerModel::build_arch_grap
     opt.moe_act = FusionFfnAct::kRelu;
     opt.moe_norm_w = true;
     opt.gating = fusion_gating_from_wire(hparams_.expert_gating_func);
+    opt.rope_swa_base_from_hp = true;
     return std::make_unique<FusionDenseBackboneGraph>(*this, ubatch, cparams, opt);
 }
 

@@ -29,19 +29,23 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Qwen3:
         case QuantArch::Baichuan:
         case QuantArch::Exaone:
+        case QuantArch::Exaone4:
         case QuantArch::Internlm2:
         case QuantArch::Smollm3:
         case QuantArch::Arcee:
         case QuantArch::Qwen2moe:
         case QuantArch::Qwen3moe:
         case QuantArch::Granite:
+        case QuantArch::GraniteSwa:
         case QuantArch::GraniteMoe:
         case QuantArch::Minicpm:
+        case QuantArch::Olmo:
         case QuantArch::Olmo2:
         case QuantArch::Olmoe:
         case QuantArch::Xverse:
         case QuantArch::SeedOss:
         case QuantArch::Plamo:
+        case QuantArch::Plamo3:
         case QuantArch::Bailingmoe:
         case QuantArch::Codeshell:
         case QuantArch::Falcon:
@@ -56,6 +60,10 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Stablelm:
         case QuantArch::Maincoder:
         case QuantArch::Openelm:
+        case QuantArch::Cohere2:
+        case QuantArch::Gemma2:
+        case QuantArch::Jais:
+        case QuantArch::Mellum:
         case QuantArch::Jais2:
         case QuantArch::Nemotron:
         case QuantArch::Gpt2:
@@ -178,6 +186,16 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Phi3:
                 e.wave = 5;
                 break;
+            case QuantArch::GraniteSwa:
+            case QuantArch::Mellum:
+            case QuantArch::Olmo:
+            case QuantArch::Exaone4:
+            case QuantArch::Plamo3:
+            case QuantArch::Gemma2:
+            case QuantArch::Cohere2:
+            case QuantArch::Jais:
+                e.wave = 6;
+                break;
             default:
                 break;
         }
@@ -216,19 +234,23 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Qwen3: return std::make_unique<FusionQwen3Model>();
         case QuantArch::Baichuan: return std::make_unique<FusionBaichuanModel>();
         case QuantArch::Exaone: return std::make_unique<FusionExaoneModel>();
+        case QuantArch::Exaone4: return std::make_unique<FusionExaone4Model>();
         case QuantArch::Internlm2: return std::make_unique<FusionInternlm2Model>();
         case QuantArch::Smollm3: return std::make_unique<FusionSmolLm3Model>();
         case QuantArch::Arcee: return std::make_unique<FusionArceeModel>();
         case QuantArch::Qwen2moe: return std::make_unique<FusionQwen2MoeModel>();
         case QuantArch::Qwen3moe: return std::make_unique<FusionQwen3MoeModel>();
         case QuantArch::Granite: return std::make_unique<FusionGraniteModel>();
+        case QuantArch::GraniteSwa: return std::make_unique<FusionGraniteSwaModel>();
         case QuantArch::GraniteMoe: return std::make_unique<FusionGraniteMoeModel>();
         case QuantArch::Minicpm: return std::make_unique<FusionMiniCpmModel>();
+        case QuantArch::Olmo: return std::make_unique<FusionOlmoModel>();
         case QuantArch::Olmo2: return std::make_unique<FusionOlmo2Model>();
         case QuantArch::Olmoe: return std::make_unique<FusionOlmoeModel>();
         case QuantArch::Xverse: return std::make_unique<FusionXverseModel>();
         case QuantArch::SeedOss: return std::make_unique<FusionSeedOssModel>();
         case QuantArch::Plamo: return std::make_unique<FusionPlamoModel>();
+        case QuantArch::Plamo3: return std::make_unique<FusionPlamo3Model>();
         case QuantArch::Bailingmoe: return std::make_unique<FusionBailingMoeModel>();
         case QuantArch::Codeshell: return std::make_unique<FusionCodeshellModel>();
         case QuantArch::Falcon: return std::make_unique<FusionFalconModel>();
@@ -239,10 +261,14 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Orion: return std::make_unique<FusionOrionModel>();
         case QuantArch::Smallthinker: return std::make_unique<FusionSmallThinkerModel>();
         case QuantArch::OpenaiMoe: return std::make_unique<FusionOpenaiMoeModel>();
+        case QuantArch::Cohere2: return std::make_unique<FusionCohere2Model>();
         case QuantArch::CommandR: return std::make_unique<FusionCommandRModel>();
+        case QuantArch::Gemma2: return std::make_unique<FusionGemma2Model>();
+        case QuantArch::Mellum: return std::make_unique<FusionMellumModel>();
         case QuantArch::Stablelm: return std::make_unique<FusionStableLmModel>();
         case QuantArch::Maincoder: return std::make_unique<FusionMaincoderModel>();
         case QuantArch::Openelm: return std::make_unique<FusionOpenelmModel>();
+        case QuantArch::Jais: return std::make_unique<FusionJaisModel>();
         case QuantArch::Jais2: return std::make_unique<FusionJais2Model>();
         case QuantArch::Nemotron: return std::make_unique<FusionNemotronModel>();
         case QuantArch::Gpt2: return std::make_unique<FusionGpt2Model>();

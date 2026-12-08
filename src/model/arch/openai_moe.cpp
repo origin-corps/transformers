@@ -17,6 +17,15 @@ namespace quant {
 void FusionOpenaiMoeModel::load_arch_hparams(FusionArchLoader& ml) {
     auto& hp = hparams_;
     ml.get_f32("attention.layer_norm_rms_epsilon", hp.f_norm_rms_eps, true);
+
+    // Sliding-window attention: per-layer pattern period 2, separate
+    // rope base on SWA layers; absent leaves hparams.n_swa == 0.
+    if (ml.get_u32("attention.sliding_window", hp.n_swa, false) && hp.n_swa > 0) {
+        load_swa_pattern(ml, hp, 2);
+        hp.rope_freq_base_train_swa = hp.rope_freq_base_train;
+        ml.get_f32("rope.freq_base_swa", hp.rope_freq_base_train_swa, false);
+    }
+
     switch (hp.n_layer()) {
         case 24: set_size_label("20B"); break;
         case 36: set_size_label("120B"); break;
@@ -79,6 +88,7 @@ std::unique_ptr<FusionArchGraphContext> FusionOpenaiMoeModel::build_arch_graph(F
     opt.moe_act = FusionFfnAct::kLimitedSwiglu;
     opt.moe_norm_w = false;
     opt.gating = FusionGatingFunc::kSoftmaxWeight;
+    opt.rope_swa_base_from_hp = true;
     return std::make_unique<FusionDenseBackboneGraph>(*this, ubatch, cparams, opt);
 }
 

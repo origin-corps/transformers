@@ -149,12 +149,13 @@ quant_tensor_tensor * ensure_i32(quant_tensor_context * ctx, quant_tensor_tensor
 }
 
 // Causal F16 mask [n_kv, n_q]: query i may attend key j iff
-// j <= i + (n_kv - n_q). F16 bits 0x0000 = 0, 0xFC00 = -inf.
-// `masked` = apply causal -inf; `relative` = fill visible entries with
-// (key_pos - query_pos) instead of 0 (tensor-core ALiBi scaling reads
-// relative key/query offsets from mask; slope * value is added to kq).
+// (!masked || j <= i + (n_kv - n_q)) and, for window > 0 (causal only),
+// j > i + (n_kv - n_q) - window. Visible cells hold 0, or the
+// (key - query) distance when `relative` is set (ALiBi scaling reads
+// relative key/query offsets from the mask). F16 bits 0x0000 = 0,
+// 0xFC00 = -inf.
 quant_tensor_tensor * make_causal_mask(ExecutorState & st, int64_t n_kv, int64_t n_q,
-                                       bool masked = true, bool relative = false) {
+                                       bool masked = true, bool relative = false, int64_t window = 0) {
     const int64_t ne[4] = {n_kv, n_q, 1, 1};
     auto * t = quant_tensor_new_tensor(st.ctx, QUANT_TENSOR_TYPE_F16, 4, ne);
     if (!t) {
@@ -162,15 +163,16 @@ quant_tensor_tensor * make_causal_mask(ExecutorState & st, int64_t n_kv, int64_t
     }
     std::vector<uint8_t> bytes(static_cast<size_t>(n_kv * n_q * 2), 0);
     for (int64_t i = 0; i < n_q; ++i) {
-        const int64_t query_abs = i + (n_kv - n_q);
+        const int64_t hi = i + (n_kv - n_q);              // last causal key
+        const int64_t lo = window > 0 ? hi - window : -1; // first allowed = lo + 1
         for (int64_t j = 0; j < n_kv; ++j) {
             const size_t off = static_cast<size_t>((j + i * n_kv) * 2);
-            const bool allowed = !masked || j <= query_abs;
+            const bool allowed = (!masked || j <= hi) && !(masked && window > 0 && j <= lo);
             uint16_t bits = 0x0000;
             if (!allowed) {
                 bits = 0xFC00; // -inf
             } else if (relative) {
-                bits = quant_tensor_fp32_to_fp16(static_cast<float>(j - query_abs));
+                bits = quant_tensor_fp32_to_fp16(static_cast<float>(j - hi));
             }
             bytes[off] = static_cast<uint8_t>(bits & 0xFF);
             bytes[off + 1] = static_cast<uint8_t>((bits >> 8) & 0xFF);
@@ -584,6 +586,16 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 const FusionTensor & kd = input_desc(st, node, 1);
                 const FusionTensor & vd = input_desc(st, node, 2);
                 const float scale = node.fparams[0];
+                // Optional sliding window (0 = no window): query i attends keys
+                // j with i + (n_kv - n_q) - window < j <= i + (n_kv - n_q).
+                const int64_t window = node.iparams[0];
+                // Attention logit soft-capping (0 = none) and ALiBi max bias (0 = none).
+                const float logit_softcap = node.fparams[1];
+                const float max_bias = node.fparams[2];
+                if (window < 0 || !std::isfinite(logit_softcap) || logit_softcap < 0.0f ||
+                    !std::isfinite(max_bias) || max_bias < 0.0f) {
+                    return bad_inputs();
+                }
                 // Per-graph cparams override wins over the file-level model
                 // hyperparameter (see FusionArchCparams::causal_attn).
                 const bool causal = graph.cparams().causal_attn >= 0
@@ -781,7 +793,8 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                             for (int64_t i = 0; i < n_q; ++i) {
                                 const int64_t query_abs = i + n_kv_past;
                                 for (int64_t key = 0; key < n_kv; ++key) {
-                                    const bool allowed = !causal || key <= query_abs;
+                                    const bool allowed = (!causal || key <= query_abs) &&
+                                                         !(causal && window > 0 && key <= query_abs - window);
                                     float val = -std::numeric_limits<float>::infinity();
                                     if (allowed) {
                                         val = 0.0f;
@@ -854,9 +867,10 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                         // (the common decode case): an all-zero mask is
                         // equivalent to no mask, so skip building one.
                         const bool need_mask =
-                            (causal && n_q > 1) || max_bias > 0.0f;
+                            max_bias > 0.0f ||
+                            (causal && (n_q > 1 || (window > 0 && n_kv > window)));
                         if (need_mask) {
-                            mask = make_causal_mask(st, n_kv, n_q, causal, max_bias > 0.0f);
+                            mask = make_causal_mask(st, n_kv, n_q, causal, max_bias > 0.0f, window);
                         }
                         auto * flash = (qp && kp && vp)
                                            ? quant_tensor_flash_attn_ext(ctx, qp, kp, vp, mask, scale,

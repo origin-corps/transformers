@@ -137,6 +137,9 @@ struct Reader {
                 v.kind = FusionKvValue::Kind::kArrU32;
                 if (elem == kWireU32) {
                     for (uint64_t i = 0; i < n; ++i) v.arr_u32.push_back(u32());
+                } else if (elem == kWireBool) {
+                    need(static_cast<size_t>(n));
+                    for (uint64_t i = 0; i < n; ++i) { v.arr_u32.push_back(p[0] != 0 ? 1u : 0u); p += 1; }
                 } else if (elem == kWireF32) {
                     v.kind = FusionKvValue::Kind::kArrF32;
                     for (uint64_t i = 0; i < n; ++i) {
@@ -434,6 +437,11 @@ std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec) {
         }
         if (spec.post_norms || spec.attn_post_as_ffn_norm) {
             w.add_tensor(blk(i, "attn_post_norm"), {static_cast<int64_t>(spec.n_embd)});
+        } else if (spec.extra_post_norms) {
+            w.add_tensor(blk(i, "attn_post_norm"), {static_cast<int64_t>(spec.n_embd)});
+            if (!spec.omit_ffn_norm) {
+                w.add_tensor(blk(i, "ffn_norm"), {static_cast<int64_t>(spec.n_embd)});
+            }
         } else if (!spec.omit_ffn_norm) {
             w.add_tensor(blk(i, "ffn_norm"), {static_cast<int64_t>(spec.n_embd)});
             if (spec.norm_bias) {
@@ -452,6 +460,9 @@ std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec) {
             if (spec.ff_bias) {
                 w.add_tensor(blk(i, "ffn_up", "bias"), {static_cast<int64_t>(spec.n_ff)});
                 w.add_tensor(blk(i, "ffn_down", "bias"), {static_cast<int64_t>(spec.n_embd)});
+            }
+            if (spec.ff_gate_bias) {
+                w.add_tensor(blk(i, "ffn_gate", "bias"), {static_cast<int64_t>(spec.n_ff)});
             }
         } else {
             w.add_tensor(blk(i, "ffn_gate_inp"), {static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_expert)});
@@ -479,7 +490,7 @@ std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec) {
                 w.add_tensor(blk(i, "ffn_down_shexp"), {static_cast<int64_t>(spec.n_ff_shexp), static_cast<int64_t>(spec.n_embd)});
             }
         }
-        if (spec.post_norms) {
+        if (spec.post_norms || spec.extra_post_norms) {
             w.add_tensor(blk(i, "ffn_post_norm"), {static_cast<int64_t>(spec.n_embd)});
         }
     }
