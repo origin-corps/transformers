@@ -10,6 +10,7 @@
 //   (5) chat template: Jinja render numeric equality
 //   (6) speculative bound: documented proven bound (see docs)
 #undef NDEBUG
+#include "model_shim_common.h"
 #include "model_shim_runtime.h"
 
 #include <cstdint>
@@ -299,6 +300,102 @@ int main() {
 
         fusion_model_context_destroy(ctx);
         fusion_model_destroy(m);
+    }
+
+    // =============== (3) embd batches ===============
+    {
+        std::vector<float> tok_embd; // Fusion order [V][E] as written
+        // Re-read token_embd from a freshly built synthetic model copy.
+        // Simpler: run token runs vs embd runs on matching fresh ctxs;
+        // embd rows are token_embd rows. We recover token_embd rows by
+        // running a one-token batch? No—use test builder output.
+        const std::string model_embd_path = tmp + "\\tiny_qwen3_embd.gguf";
+        CHECK(build_tiny_qwen3_gguf(model_embd_path, &tok_embd));
+        CHECK(!tok_embd.empty());
+        const size_t n = 5;
+        const int32_t E = N_EMBD;
+        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7};
+        std::vector<fusion_model_pos> poss(n);
+        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+
+        // token-rendered run
+        std::map<int32_t, std::vector<float>> token_out;
+        run_separate(model_embd_path, 0, toks, poss, &token_out); // not used; custom ctxs below
+
+        std::string err;
+        fusion_model * m1 = fusion_model_load_gguf(model_embd_path.c_str(), &err);
+        fusion_model_context * ctx1 = fusion_model_create_context(m1, 512, 512, 512, 512);
+        {
+            std::vector<fusion_model_seq_id> seqs(n, 0);
+            std::vector<int8_t> outputs(n, 1);
+            auto b = make_batch(seqs, toks, poss, outputs);
+            auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx1, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+        }
+        // capture token outputs
+        std::vector<std::vector<float>> token_outputs(n);
+        for (size_t p = 0; p < n; p++) token_outputs[p] = logits_at(ctx1, (int32_t) p);
+
+        // embd-rendered run: rows copied from token_embd for toks[p]
+        std::vector<float> embd(n * (size_t) E);
+        for (size_t p = 0; p < n; p++) {
+            const float * row = tok_embd.data() + (size_t) toks[p] * (size_t) E;
+            std::memcpy(embd.data() + p * (size_t) E, row, (size_t) E * sizeof(float));
+        }
+        fusion_model * m2 = fusion_model_load_gguf(model_embd_path.c_str(), &err);
+        fusion_model_context * ctx2 = fusion_model_create_context(m2, 512, 512, 512, 512);
+        {
+            fusion_model_batch_ext ext{};
+            ext.n_tokens = (int32_t) n;
+            ext.token = nullptr;
+            ext.embd = embd.data();
+            ext.pos = poss.data();
+            std::vector<int32_t> n_seq_id(n, 1);
+            std::vector<fusion_model_seq_id> seq_flat(n, 0);
+            std::vector<fusion_model_seq_id *> seq_ptrs(n);
+            for (size_t i = 0; i < n; i++) seq_ptrs[i] = &seq_flat[i];
+            ext.n_seq_id = n_seq_id.data();
+            ext.seq_id = seq_ptrs.data();
+            std::vector<int8_t> outputs(n, 1);
+            ext.logits = outputs.data();
+            CHECK(fusion_model_process(ctx2, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+        }
+        bool embd_ok = true;
+        for (size_t p = 0; p < n; p++) {
+            if (!bitwise_eq(token_outputs[p], logits_at(ctx2, (int32_t) p))) {
+                embd_ok = false;
+                std::printf(" embd pos %zu differs\n", p);
+            }
+        }
+        CHECK(embd_ok);
+
+        // fusion_common_batch::get_sub_batch renders embd rows.
+        {
+            fusion_common_batch cb(nullptr);
+            fusion_model_embd row_embd;
+            std::vector<float> row((size_t) E, 0.0f);
+            for (int j = 0; j < E; j++) row[(size_t) j] = 0.125f * (float) j;
+            row_embd.data = row.data();
+            row_embd.n_rows = 1;
+            row_embd.n_embd = (size_t) E;
+            fusion_model_pos pos0 = 0;
+            cb.add_embd(row_embd, &pos0, 0, true);
+            fusion_model_batch_ext * rendered = cb.get_sub_batch(0, 1);
+            CHECK(rendered != nullptr);
+            CHECK(rendered->embd != nullptr);
+            if (rendered->embd != nullptr) {
+                CHECK(std::memcmp(rendered->embd, row.data(), row.size() * sizeof(float)) == 0);
+            }
+            // raw embd rendered batch decodes on a fresh ctx
+            fusion_model * m3 = fusion_model_load_gguf(model_embd_path.c_str(), &err);
+            fusion_model_context * ctx3 = fusion_model_create_context(m3, 512, 512, 512, 512);
+            CHECK(fusion_model_process(ctx3, FUSION_MODEL_PROCESS_TYPE_DECODE, rendered) == 0);
+            fusion_model_context_destroy(ctx3);
+            fusion_model_destroy(m3);
+        }
+
+        fusion_model_context_destroy(ctx1); fusion_model_destroy(m1);
+        fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
     }
 
     // =============== (2) rewind + serialization ===============
