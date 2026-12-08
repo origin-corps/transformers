@@ -1078,6 +1078,93 @@ int main() {
             }
         }
 
+        // granitehybrid (mamba2 layer + MoE/shared, attention layer + MoE/shared)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 2;
+            const int64_t d_inner = 64, d_state = 16, dt_rank = 8, d_conv = 4, n_group = 1;
+            const int64_t conv_dim = d_inner + 2 * n_group * d_state;
+            const int64_t d_in_proj = 2 * d_inner + 2 * n_group * d_state + dt_rank;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_expert = 4, n_ff_shexp = 32;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "granitehybrid";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-granitehybrid");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".feed_forward_length_shexp", n_ff_shexp);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_f32(a + ".logit_scale", 2.0f);
+            w.add_f32(a + ".residual_scale", 0.5f);
+            w.add_f32(a + ".embedding_scale", 1.5f);
+            w.add_u32(a + ".ssm.conv_kernel", d_conv);
+            w.add_u32(a + ".ssm.inner_size", d_inner);
+            w.add_u32(a + ".ssm.state_size", d_state);
+            w.add_u32(a + ".ssm.time_step_rank", dt_rank);
+            w.add_u32(a + ".ssm.group_count", n_group);
+            w.add_bool(a + ".rope.scaling.finetuned", true);
+            w.add_u32_array(a + ".attention.recurrent_layers", {1, 0});
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                if (i == 0) {
+                    w.add_tensor(b + "ssm_in.weight", {n_embd, d_in_proj});
+                    w.add_tensor(b + "ssm_conv1d.weight", {d_conv, conv_dim});
+                    w.add_tensor(b + "ssm_conv1d.bias", {conv_dim});
+                    w.add_tensor(b + "ssm_dt.bias", {dt_rank});
+                    w.add_tensor(b + "ssm_a", {1, dt_rank});
+                    w.add_tensor(b + "ssm_d", {1, dt_rank});
+                    w.add_tensor(b + "ssm_norm.weight", {d_inner / n_group, n_group});
+                    w.add_tensor(b + "ssm_out.weight", {d_inner, n_embd});
+                } else {
+                    w.add_tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head});
+                    w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd});
+                }
+                w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                w.add_tensor(b + "ffn_gate_exps.weight", {n_embd, n_ff, n_expert});
+                w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+                w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+                w.add_tensor(b + "ffn_gate_shexp.weight", {n_embd, n_ff_shexp});
+                w.add_tensor(b + "ffn_down_shexp.weight", {n_ff_shexp, n_embd});
+                w.add_tensor(b + "ffn_up_shexp.weight", {n_embd, n_ff_shexp});
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("granitehybrid factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "granitehybrid factory creates model");
+            check(std::string(arch_wire_name(QuantArch::GraniteHybrid)) == "granitehybrid", "wire name granitehybrid");
+            if (res.model) {
+                check(res.model->hparams().f_logit_scale == 2.0f, "granitehybrid logit scale");
+                check(res.model->hparams().f_residual_scale == 0.5f, "granitehybrid residual scale");
+                check(res.model->hparams().rope_enabled, "granitehybrid rope enabled");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "granitehybrid logits dims");
+                check(graph->node_count(FusionOp::kSsmScan) == 1, "granitehybrid scan node");
+                check(graph->node_count(FusionOp::kAttn) == 1, "granitehybrid attn node");
+                check(graph->node_count(FusionOp::kRope) == 2, "granitehybrid rope nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "granitehybrid moe nodes");
+                check(graph->node_count(FusionOp::kRecurrentRead) == 1, "granitehybrid conv read");
+            }
+        }
+
         // llama (dense, tok_embd output fallback)
         {
             MockArchSpec spec;
