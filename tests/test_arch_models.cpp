@@ -401,11 +401,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 53, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 58, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 104, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 99, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Unknown)) == "(unknown)", "wire name unknown sentinel");
@@ -1543,13 +1543,145 @@ int main() {
             }
         }
 
+        {
+            // gemma: embedding scale + pre-scaled Q + GELU parallel FFN
+            MockArchSpec spec;
+            spec.wire = "gemma";
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("gemma error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "gemma factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "gemma logits dims");
+                check(graph->node_count(FusionOp::kGelu) == 2, "gemma gelu nodes");
+                check(graph->node_count(FusionOp::kScale) >= 3, "gemma emb + Q scale nodes");
+                bool attn_scale_one = true;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kAttn && n.fparams[0] != 1.0f) attn_scale_one = false;
+                }
+                check(attn_scale_one, "gemma Q pre-scaled (attn scale 1)");
+            }
+        }
+        {
+            // gemma3: pre+post norms, per-head qk norms, GELU, final
+            // softcap, per-layer sliding windows (pattern 6) + SWA rope base
+            MockArchSpec spec;
+            spec.wire = "gemma3";
+            spec.n_layer = 6;
+            spec.extra_post_norms = true;
+            spec.qk_norm_q_dim = 8;
+            spec.qk_norm_k_dim = 8;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["gemma3.attention.sliding_window"] = FusionKvValue::make_u32(32);
+            manifest.kv["gemma3.final_logit_softcapping"] = FusionKvValue::make_f32(30.0f);
+            manifest.kv["gemma3.rope.freq_base_swa"] = FusionKvValue::make_f32(5000.0f);
+            auto res = make_arch_model(QuantArch::Gemma3, manifest);
+            if (!res.model) std::printf("gemma3 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "gemma3 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "gemma3 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 6, "gemma3 attn nodes");
+                check(graph->node_count(FusionOp::kGelu) >= 6, "gemma3 gelu nodes");
+                check(graph->node_count(FusionOp::kTanh) == 1, "gemma3 final softcap tanh");
+                int attn_swa = 0, attn_full = 0;
+                float first_rope_base = 0.0f, last_rope_base = 0.0f;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kAttn) {
+                        if (n.iparams[0] == 32) ++attn_swa; else ++attn_full;
+                    }
+                    if (n.op == FusionOp::kRope) {
+                        if (first_rope_base == 0.0f) first_rope_base = n.fparams[0];
+                        last_rope_base = n.fparams[0];
+                    }
+                }
+                check(attn_swa == 5 && attn_full == 1, "gemma3 per-layer windows (pattern 6)");
+                check(first_rope_base == 5000.0f && last_rope_base != 5000.0f, "gemma3 SWA rope base per layer");
+            }
+        }
+        {
+            // refact: dense + fixed ALiBi max bias 8
+            MockArchSpec spec;
+            spec.wire = "refact";
+            spec.wo_bias = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("refact error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "refact factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "refact logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "refact attn nodes");
+                bool alibi_seen = true;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kAttn && n.fparams[2] != 8.0f) alibi_seen = false;
+                }
+                check(alibi_seen, "refact alibi max bias 8 recorded");
+            }
+        }
+        {
+            // hunyuan-dense: per-head Q/K norms after rope
+            MockArchSpec spec;
+            spec.wire = "hunyuan-dense";
+            spec.qk_norm_q_dim = 8;
+            spec.qk_norm_k_dim = 8;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("hunyuan-dense error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "hunyuan-dense factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "hunyuan-dense logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "hunyuan-dense attn nodes");
+                check(graph->node_count(FusionOp::kRope) == 4, "hunyuan-dense rope nodes");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 9, "hunyuan-dense qk norms after rope");
+            }
+        }
+        {
+            // mpt: learned pos + ALiBi + clamp + optional full Q/K norms +
+            // seq GELU with activation scales
+            MockArchSpec spec;
+            spec.wire = "mpt";
+            spec.n_head_kv = spec.n_head; // MHA: full-width Q/K norms match
+            spec.fused_qkv = true;
+            spec.fused_qkv_bias = true;
+            spec.seq_ffn = true;
+            spec.norm_bias = true;
+            spec.wo_bias = true;
+            spec.ff_bias = true;
+            spec.pos_embd = true;
+            spec.ffn_act_scales = true;
+            spec.qk_norm_q_dim = 32;
+            spec.qk_norm_k_dim = 32;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["mpt.attention.max_alibi_bias"] = FusionKvValue::make_f32(8.0f);
+            manifest.kv["mpt.attention.clamp_kqv"] = FusionKvValue::make_f32(10.0f);
+            auto res = make_arch_model(QuantArch::Mpt, manifest);
+            if (!res.model) std::printf("mpt error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "mpt factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "mpt logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "mpt attn nodes");
+                check(graph->node_count(FusionOp::kRope) == 0, "mpt has no rope");
+                check(graph->node_count(FusionOp::kGelu) == 2, "mpt seq gelu nodes");
+                check(graph->node_count(FusionOp::kClamp) >= 6, "mpt clamp kqv nodes");
+                check(graph->node_count(FusionOp::kDiv) >= 2, "mpt act scales div nodes");
+                bool alibi_seen = true, pos_seen = false;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kAttn && n.fparams[2] != 8.0f) alibi_seen = false;
+                    if (n.label.find("pos_embd") != std::string::npos) pos_seen = true;
+                }
+                check(alibi_seen, "mpt alibi max bias recorded");
+                check(pos_seen, "mpt learned position rows label");
+            }
+        }
+
         // unsupported archs resolve honestly (no fake model)
         {
             MockArchSpec spec;
             spec.wire = "llama";
             const auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
-            auto res = make_arch_model(QuantArch::Gemma, manifest);
-            check(res.model == nullptr, "unsupported gemma has no model");
+            auto res = make_arch_model(QuantArch::Gemma3n, manifest);
+            check(res.model == nullptr, "unsupported gemma3n has no model");
             check(res.error.find("wave=3") != std::string::npos, "unsupported error carries wave");
             check(res.entry != nullptr && res.entry->status == ArchStatus::kPending, "unsupported entry pending");
             auto excl = make_arch_model(QuantArch::Deepseek2ocr, manifest);
