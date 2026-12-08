@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 86, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 87, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 71, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 70, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -1793,6 +1793,81 @@ int main() {
                 check(graph->node_count(FusionOp::kSigmoid) >= 1, "lfm3 per-head gate sigmoid");
                 check(graph->node_count(FusionOp::kRmsNorm) >= 12, "lfm3 sandwich norms incl qk+post");
                 check(graph->node_count(FusionOp::kMulMatId) == 0, "lfm3 dense (no moe)");
+            }
+        }
+
+        // maion-coder (SWA pattern + interleave latent MoE + post norms)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 4;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_expert = 4, latent = 16;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "maion-coder";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-maion-coder");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32(a + ".expert_feed_forward_length", n_ff);
+            w.add_u32(a + ".interleave_moe_layer_step", 2);
+            w.add_u32(a + ".moe_latent_size", latent);
+            w.add_u32(a + ".attention.sliding_window", 64);
+            w.add_u32_array(a + ".attention.sliding_window_pattern", {1, 1, 0, 0});
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                const bool is_moe = (i + 1) % 2 == 0;
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "attn_post_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_post_norm.weight", {n_embd});
+                w.add_tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head});
+                w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                w.add_tensor(b + "attn_q_norm.weight", {n_embd_head});
+                w.add_tensor(b + "attn_k_norm.weight", {n_embd_head});
+                w.add_tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd});
+                if (is_moe) {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                    w.add_tensor(b + "ffn_latent_down.weight", {n_embd, latent});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {latent, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_up_exps.weight", {latent, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_down_exps.weight", {n_ff, latent, n_expert});
+                    w.add_tensor(b + "ffn_latent_up.weight", {latent, n_embd});
+                } else {
+                    w.add_tensor(b + "ffn_gate.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down.weight", {n_ff, n_embd});
+                    w.add_tensor(b + "ffn_up.weight", {n_embd, n_ff});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("maion-coder factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "maion-coder factory creates model");
+            check(std::string(arch_wire_name(QuantArch::MaionCoder)) == "maion-coder", "wire name maion-coder");
+            if (res.model) {
+                check(res.model->hparams().n_moe_layer_step == 2, "maion-coder moe step");
+                check(res.model->hparams().is_swa(0) && !res.model->hparams().is_swa(2), "maion-coder swa pattern");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "maion-coder logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 4, "maion-coder attn nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "maion-coder interleaved moe nodes");
+                check(graph->node_count(FusionOp::kRope) == 8, "maion-coder rope nodes");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 16, "maion-coder post+qk norms");
             }
         }
 
