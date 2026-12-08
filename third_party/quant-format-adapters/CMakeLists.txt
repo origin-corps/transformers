@@ -9,6 +9,7 @@ add_library(quant_format_adapters STATIC
     src/bnb-nf4/bnb_dequant.cpp
     src/fp8/fp8_dequant.cpp
     src/exl/exl_detect.cpp
+    src/exl/exl3_dequant.cpp
 )
 add_library(quant_format_adapters_alias ALIAS quant_format_adapters)
 target_include_directories(quant_format_adapters PUBLIC
