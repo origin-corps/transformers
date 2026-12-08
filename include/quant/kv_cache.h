@@ -188,6 +188,7 @@ protected:
     void evict_lru_locked(int layer) const;
     void evict_to_disk_locked(int layer, int64_t block_id) const;
     void load_from_disk_locked(int layer, int64_t block_id) const;
+    void flush_to_disk_locked();
     std::string block_disk_path(int layer, int64_t block_id) const;
     int64_t tokens_per_block() const;
 
