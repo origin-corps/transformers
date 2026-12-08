@@ -103,6 +103,9 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Grovemoe:
         case QuantArch::LladaMoe:
         case QuantArch::Minicpm5Moe:
+        case QuantArch::NemotronH:
+        case QuantArch::NemotronHMoe:
+        case QuantArch::Cohere2moe:
             return true;
         default:
             return false;
@@ -248,6 +251,9 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::HunyuanDense:
             case QuantArch::Cohere2:
             case QuantArch::Jais:
+            case QuantArch::NemotronH:
+            case QuantArch::NemotronHMoe:
+            case QuantArch::Cohere2moe:
                 e.wave = 6;
                 break;
             default:
@@ -362,6 +368,9 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Grovemoe: return std::make_unique<FusionGrovemoeModel>();
         case QuantArch::LladaMoe: return std::make_unique<FusionLladaMoeModel>();
         case QuantArch::Minicpm5Moe: return std::make_unique<FusionMinicpm5MoeModel>();
+        case QuantArch::NemotronH: return std::make_unique<FusionNemotronHModel>();
+        case QuantArch::NemotronHMoe: return std::make_unique<FusionNemotronHMoeModel>();
+        case QuantArch::Cohere2moe: return std::make_unique<FusionCohere2MoeModel>();
         default: return nullptr;
     }
 }

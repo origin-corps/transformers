@@ -471,6 +471,11 @@ int main() {
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
         check(arch_status_count(ArchStatus::kPending) == 77, "registry pending count");
+        check(arch_status_count(ArchStatus::kImplemented) == 76, "registry implemented count");
+        check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
+        check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
+        check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
+        check(arch_status_count(ArchStatus::kPending) == 81, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -1334,6 +1339,240 @@ int main() {
                 check(graph->node_count(FusionOp::kMulMatId) == 1, "minicpm5_moe moe node");
                 check(graph->node_count(FusionOp::kSigmoid) >= 2, "minicpm5_moe attention gate sigmoids");
                 check(graph->node_count(FusionOp::kRope) == 4, "minicpm5_moe rope nodes");
+            }
+        }
+
+        // nemotron_h (mamba2 block + attention block + seq-MoE FFN block)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 3;
+            const int64_t d_inner = 64, d_state = 16, dt_rank = 8, d_conv = 4, n_group = 1;
+            const int64_t conv_dim = d_inner + 2 * n_group * d_state;
+            const int64_t d_in_proj = 2 * d_inner + 2 * n_group * d_state + dt_rank;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_expert = 4;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "nemotron_h";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-nemotron_h");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".feed_forward_length_shexp", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_f32(a + ".attention.layer_norm_epsilon", 1e-5f);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".ssm.conv_kernel", d_conv);
+            w.add_u32(a + ".ssm.inner_size", d_inner);
+            w.add_u32(a + ".ssm.state_size", d_state);
+            w.add_u32(a + ".ssm.time_step_rank", dt_rank);
+            w.add_u32(a + ".ssm.group_count", n_group);
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                if (i == 0) {
+                    w.add_tensor(b + "ssm_in.weight", {n_embd, d_in_proj});
+                    w.add_tensor(b + "ssm_conv1d.weight", {d_conv, conv_dim});
+                    w.add_tensor(b + "ssm_conv1d.bias", {conv_dim});
+                    w.add_tensor(b + "ssm_dt.bias", {dt_rank});
+                    w.add_tensor(b + "ssm_a", {1, dt_rank});
+                    w.add_tensor(b + "ssm_d", {1, dt_rank});
+                    w.add_tensor(b + "ssm_norm.weight", {d_inner / n_group, n_group});
+                    w.add_tensor(b + "ssm_out.weight", {d_inner, n_embd});
+                } else if (i == 1) {
+                    w.add_tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head});
+                    w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd});
+                } else {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                    w.add_tensor(b + "exp_probs_b.bias", {n_expert});
+                    w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+                    w.add_tensor(b + "ffn_up_shexp.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down_shexp.weight", {n_ff, n_embd});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("nemotron_h factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "nemotron_h factory creates model");
+            check(std::string(arch_wire_name(QuantArch::NemotronH)) == "nemotron_h", "wire name nemotron_h");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "nemotron_h logits dims");
+                check(graph->node_count(FusionOp::kSsmScan) == 1, "nemotron_h mamba2 scan node");
+                check(graph->node_count(FusionOp::kAttn) == 1, "nemotron_h attention node");
+                check(graph->node_count(FusionOp::kRope) == 0, "nemotron_h no-rope attention");
+                check(graph->node_count(FusionOp::kMulMatId) == 1, "nemotron_h seq moe node");
+                check(graph->node_count(FusionOp::kRecurrentRead) == 1, "nemotron_h conv read");
+                bool seq_seen = false;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kMulMatId && n.iparams[7] == 1) seq_seen = true;
+                }
+                check(seq_seen, "nemotron_h seq moe mode recorded");
+            }
+        }
+
+        // nemotron_h_moe (trunk = nemotron_h; mamba2 block + seq-MoE FFN block)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 2;
+            const int64_t d_inner = 64, d_state = 16, dt_rank = 8, d_conv = 4, n_group = 1;
+            const int64_t conv_dim = d_inner + 2 * n_group * d_state;
+            const int64_t d_in_proj = 2 * d_inner + 2 * n_group * d_state + dt_rank;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_expert = 4;
+
+            quant::MockGgufWriter w;
+            const std::string a = "nemotron_h_moe";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-nemotron_h_moe");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".feed_forward_length_shexp", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_f32(a + ".attention.layer_norm_epsilon", 1e-5f);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".ssm.conv_kernel", d_conv);
+            w.add_u32(a + ".ssm.inner_size", d_inner);
+            w.add_u32(a + ".ssm.state_size", d_state);
+            w.add_u32(a + ".ssm.time_step_rank", dt_rank);
+            w.add_u32(a + ".ssm.group_count", n_group);
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                if (i == 0) {
+                    w.add_tensor(b + "ssm_in.weight", {n_embd, d_in_proj});
+                    w.add_tensor(b + "ssm_conv1d.weight", {d_conv, conv_dim});
+                    w.add_tensor(b + "ssm_conv1d.bias", {conv_dim});
+                    w.add_tensor(b + "ssm_dt.bias", {dt_rank});
+                    w.add_tensor(b + "ssm_a", {1, dt_rank});
+                    w.add_tensor(b + "ssm_d", {1, dt_rank});
+                    w.add_tensor(b + "ssm_norm.weight", {d_inner / n_group, n_group});
+                    w.add_tensor(b + "ssm_out.weight", {d_inner, n_embd});
+                } else {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                    w.add_tensor(b + "exp_probs_b.bias", {n_expert});
+                    w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+                    w.add_tensor(b + "ffn_up_shexp.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down_shexp.weight", {n_ff, n_embd});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("nemotron_h_moe factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "nemotron_h_moe factory creates model");
+            check(std::string(arch_wire_name(QuantArch::NemotronHMoe)) == "nemotron_h_moe", "wire name nemotron_h_moe");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "nemotron_h_moe logits dims");
+                check(graph->node_count(FusionOp::kSsmScan) == 1, "nemotron_h_moe scan node");
+                check(graph->node_count(FusionOp::kMulMatId) == 1, "nemotron_h_moe seq moe node");
+                bool seq_seen = false;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kMulMatId && n.iparams[7] == 1) seq_seen = true;
+                }
+                check(seq_seen, "nemotron_h_moe seq mode recorded");
+            }
+        }
+
+        // cohere2moe (parallel FFN + SWA pattern + dense lead + MoE/shared x0.5)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 4;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_expert = 4;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "cohere2moe";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-cohere2moe");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".feed_forward_length_shexp", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32(a + ".expert_feed_forward_length", n_ff);
+            w.add_u32(a + ".expert_shared_count", 1);
+            w.add_u32(a + ".leading_dense_block_count", 1);
+            w.add_u32(a + ".attention.sliding_window", 64);
+            w.add_u32_array(a + ".attention.sliding_window_pattern", {1, 1, 1, 0});
+            w.add_f32(a + ".logit_scale", 2.0f);
+            w.add_f32(a + ".attention.layer_norm_epsilon", 1e-5f);
+            // rms epsilon absent -> LayerNorm branch; gating absent -> sigmoid
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head});
+                w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                w.add_tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd});
+                if (i == 0) {
+                    w.add_tensor(b + "ffn_gate.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down.weight", {n_ff, n_embd});
+                    w.add_tensor(b + "ffn_up.weight", {n_embd, n_ff});
+                } else {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+                    w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_gate_shexp.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down_shexp.weight", {n_ff, n_embd});
+                    w.add_tensor(b + "ffn_up_shexp.weight", {n_embd, n_ff});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("cohere2moe factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "cohere2moe factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Cohere2moe)) == "cohere2moe", "wire name cohere2moe");
+            if (res.model) {
+                check(res.model->hparams().n_swa == 64, "cohere2moe sliding window");
+                check(res.model->hparams().expert_gating_func == 2, "cohere2moe gating defaults sigmoid wire");
+                check(res.model->hparams().is_swa(0) && !res.model->hparams().is_swa(3), "cohere2moe swa pattern");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "cohere2moe logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 4, "cohere2moe attn nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 3, "cohere2moe moe nodes");
+                check(graph->node_count(FusionOp::kRope) == 6, "cohere2moe rope on swa+dense-prefix layers");
+                check(graph->node_count(FusionOp::kScale) >= 4, "cohere2moe shared-sum + logit scales");
+                check(graph->node_count(FusionOp::kNorm) >= 5, "cohere2moe layernorm nodes");
             }
         }
 
