@@ -667,7 +667,8 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
                                                    int64_t n_expert, int64_t n_expert_used, FusionFfnAct act,
                                                    bool norm_w, float w_scale, FusionGatingFunc gating, int /*il*/,
                                                    FusionTensor gate_exps_b, FusionTensor up_exps_b,
-                                                   FusionTensor down_exps_b, FusionTensor precomp_probs) const {
+                                                   FusionTensor down_exps_b, FusionTensor precomp_probs,
+                                                   bool weights_before_ffn) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     FusionTensor logits;
     if (precomp_probs.present) {
@@ -726,7 +727,8 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     // [5]=bias_mask (bit0 gate, bit1 up, bit2 down).
     out.id = self->push_node(FusionOp::kMulMatId, in, out,
                              {n_expert, n_expert_used, static_cast<int64_t>(act),
-                              norm_w ? 1 : 0, static_cast<int64_t>(gating), bias_mask},
+                              norm_w ? 1 : 0, static_cast<int64_t>(gating), bias_mask,
+                              weights_before_ffn ? 1 : 0, 0},
                              {w_scale, 0.0f, 0.0f, 0.0f});
     return out;
 }
@@ -777,22 +779,106 @@ FusionArchGraphContext::Qkv FusionArchGraphContext::build_qkv(const FusionArchLa
     return out;
 }
 
-FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos, int /*il*/) const {
+FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos, int il) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t ix = self->ensure_node(x).id;
     const int32_t ip = self->ensure_node(pos).id;
+    const auto& hp = model_.hparams();
+    const int32_t scaling = hp.rope_scaling_type_train;
+    const int32_t mode = hp.rope_mode;
+
+    // Optional per-dimension frequency factors. LongRope selects the
+    // long/short factor tables; other scaling uses rope_freqs when the
+    // loader provides one. Absent leaves the plain theta schedule.
+    FusionTensor freqs = FusionTensor::absent();
+    if (il >= 0 && il < static_cast<int>(model_.n_layers())) {
+        const auto& layer = model_.layer(il);
+        if (scaling == FusionArchHyperparams::kRopeScalingLongrope) {
+            FusionTensor l = layer.t("rope_long");
+            FusionTensor s = layer.t("rope_short");
+            FusionTensor f = layer.t("rope_freqs");
+            freqs = l.present ? l : (s.present ? s : f);
+        } else {
+            freqs = layer.t("rope_freqs");
+        }
+    }
+
+    std::vector<int32_t> in{ix, ip};
+    if (freqs.present) {
+        in.push_back(self->ensure_node(freqs).id);
+    }
+
+    const float freq_scale =
+        (scaling == FusionArchHyperparams::kRopeScalingNone) ? 1.0f : hp.rope_freq_scale_train;
+    const float ext_factor =
+        (scaling == FusionArchHyperparams::kRopeScalingYarn) ? hp.rope_yarn_ext_factor : 0.0f;
+    const int32_t n_ctx_orig =
+        hp.n_ctx_orig_yarn != 0 ? static_cast<int32_t>(hp.n_ctx_orig_yarn)
+                                : static_cast<int32_t>(hp.n_ctx_train);
+
     FusionTensor out = x;
     out.nb = contiguous_strides(out.type, out.ne);
-    out.id = self->push_node(FusionOp::kRope, {ix, ip}, out,
-                             {static_cast<int64_t>(model_.hparams().n_rot()),
-                              static_cast<int64_t>(model_.hparams().rope_mode), 0, 0},
-                             {model_.hparams().rope_freq_base_train, 0.0f});
+    out.id = self->push_node(FusionOp::kRope, in, out,
+                             {static_cast<int64_t>(hp.n_rot()),
+                              static_cast<int64_t>(mode),
+                              static_cast<int64_t>(scaling),
+                              static_cast<int64_t>(n_ctx_orig),
+                              static_cast<int64_t>(hp.rope_mrope_sections[0]),
+                              static_cast<int64_t>(hp.rope_mrope_sections[1]),
+                              static_cast<int64_t>(hp.rope_mrope_sections[2]),
+                              static_cast<int64_t>(hp.rope_mrope_sections[3])},
+                             {hp.rope_freq_base_train, 0.0f});
+    // Rope-scaling floats (additive; slots documented in arch_graph.h).
+    FusionArchNode& node = self->nodes_.at(static_cast<size_t>(out.id));
+    node.fparams_ext[0] = freq_scale;            // freq_scale
+    node.fparams_ext[1] = ext_factor;            // ext_factor (-1 = auto, 0 = off)
+    node.fparams_ext[2] = hp.rope_yarn_attn_factor; // attn_factor
+    node.fparams_ext[3] = hp.rope_yarn_beta_fast;   // beta_fast
+    node.fparams_ext[4] = hp.rope_yarn_beta_slow;   // beta_slow
     return out;
 }
 
+namespace {
+
+// Bloom (HF `build_alibi_tensor`) per-head ALiBi slopes. Supports
+// non-power-of-two head counts, matching the upstream formula.
+std::vector<float> bloom_alibi_slopes(int64_t n_head) {
+    if (n_head <= 0) return {};
+    auto slopes_power_of_2 = [](int64_t n) {
+        std::vector<float> out;
+        out.reserve(static_cast<size_t>(n));
+        const double start = std::pow(2.0, -std::pow(2.0, -(std::log2(static_cast<double>(n)) - 3.0)));
+        const double ratio = start;
+        for (int64_t i = 0; i < n; ++i) {
+            out.push_back(static_cast<float>(start * std::pow(ratio, i)));
+        }
+        return out;
+    };
+    const int64_t n = n_head;
+    // integer check for power of two
+    if ((n & (n - 1)) == 0) {
+        return slopes_power_of_2(n);
+    }
+    int64_t closest = 1;
+    while (closest * 2 <= n) closest *= 2;
+    std::vector<float> out = slopes_power_of_2(closest);
+    // HF: append get_slopes(2*closest)[0::2][:n-closest]; for a power-of-two
+    // argument, get_slopes(2*closest) == slopes_power_of_2(2*closest).
+    const std::vector<float> extra_full = slopes_power_of_2(2 * closest);
+    const int64_t want = n - closest;
+    int64_t taken = 0;
+    for (int64_t i = 0; i + 1 < static_cast<int64_t>(extra_full.size()) && taken < want; i += 2, ++taken) {
+        out.push_back(extra_full[static_cast<size_t>(i)]);
+    }
+    out.resize(static_cast<size_t>(n));
+    return out;
+}
+
+} // namespace
+
 FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k,
                                                 FusionTensor v, float kq_scale, int /*il*/, bool use_cache,
-                                                FusionTensor attn_sinks) const {
+                                                FusionTensor attn_sinks, FusionTensor attn_bias) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t iq = self->ensure_node(q).id;
     const int32_t ik = self->ensure_node(k).id;
@@ -808,8 +894,21 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     if (attn_sinks.present) {
         attn_inputs.push_back(self->ensure_node(attn_sinks).id);
     }
+    if (attn_bias.present) {
+        attn_inputs.push_back(self->ensure_node(attn_bias).id);
+    }
+    const auto& hp = model_.hparams();
+    const int64_t has_sinks = attn_sinks.present ? 1 : 0;
+    const int64_t has_bias = attn_bias.present ? 1 : 0;
+    std::array<int64_t, 8> iparams{has_sinks, has_bias, 0, 0, 0, 0, 0, 0};
     core.id = self->push_node(use_cache ? FusionOp::kAttn : FusionOp::kAttnNoCache, attn_inputs, core,
-                              {0, 0, 0, 0}, {kq_scale, 0.0f});
+                              iparams, {kq_scale, 0.0f});
+    FusionArchNode& node = self->nodes_.at(static_cast<size_t>(core.id));
+    node.fparams_ext[0] = hp.max_alibi_bias;    // max_bias
+    node.fparams_ext[1] = hp.attn_logit_softcap; // logit_softcap
+    if (model_.arch() == QuantArch::Bloom) {
+        node.attn_slopes = bloom_alibi_slopes(q.ne_dim(1));
+    }
     if (!wo.present) {
         return core;
     }

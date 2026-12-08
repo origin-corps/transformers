@@ -12154,6 +12154,84 @@ static void quant_tensor_compute_forward_rwkv_wkv7_f32(
 }
 
 
+// Scalar fallback for head_size values the widest SIMD step cannot
+// process exactly (head_size % QUANT_TENSOR_F32_STEP != 0). Numeric
+// recurrence identical to the scalar path; no vectorized tail reads or
+// writes beyond per-head blocks. Numerically provable equality with the
+// SIMD kernel for head sizes that are multiples of the SIMD step.
+static void quant_tensor_compute_forward_rwkv_wkv7_f32_scalar(
+        const quant_tensor_compute_params * params,
+        quant_tensor_tensor * dst) {
+    const int64_t T = dst->src[1]->ne[2];
+    const int64_t C = dst->ne[0];
+    const int64_t HEADS = dst->src[1]->ne[1];
+    const int64_t n_seqs = dst->src[6]->ne[1];
+    const int64_t head_size = C / HEADS;
+
+    float * dst_data = (float *) dst->data;
+    float * state = ((float *) dst->data) + C * T;
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int h_start =  (HEADS * (ith    )) / nth;
+    const int h_end   = ((HEADS * (ith + 1)) / nth < HEADS) ?
+                         (HEADS * (ith + 1)) / nth : HEADS;
+
+    float * r = (float *) dst->src[0]->data;
+    float * w = (float *) dst->src[1]->data;
+    float * k = (float *) dst->src[2]->data;
+    float * v = (float *) dst->src[3]->data;
+    float * a = (float *) dst->src[4]->data;
+    float * b = (float *) dst->src[5]->data;
+
+    int64_t t_stride = HEADS * head_size; // Same to C
+
+    int64_t h_stride = C / HEADS;
+    QUANT_TENSOR_ASSERT(C % HEADS == 0); // C must be divisible by HEADS
+    int64_t h_stride_2d = head_size * head_size;
+
+    for (int64_t t = 0; t < T; t++) {
+        int64_t t_offset = t * t_stride;
+        int64_t state_offset = head_size * C * (t / (T / n_seqs));
+        float * state_cur = state + state_offset;
+        float * state_prev = t % (T / n_seqs) ? state_cur : (float*)dst->src[6]->data + state_offset;
+
+        for (int64_t h = h_start; h < h_end; h++) {
+            int64_t h_offset = h * h_stride;
+            int64_t t_h_offset = t_offset + h_offset;
+            int64_t h_2d_offset = h * h_stride_2d;
+
+            for (int64_t i = 0; i < head_size; i++) {
+                int64_t t_h_i_offset = t_h_offset + i;
+                int64_t h_2d_i_offset = h_2d_offset + i * h_stride;
+
+                float v_val = v[t_h_i_offset];
+
+                float sa = 0, result = 0;
+                for (int64_t j = 0; j < head_size; j++) {
+                    sa += a[t_h_offset + j] * state_prev[h_2d_i_offset + j];
+                }
+
+                for (int64_t j = 0; j < head_size; j++) {
+                    int64_t t_h_j_offset = t_h_offset + j;
+                    int64_t h_2d_i_j_offset = h_2d_i_offset + j;
+
+                    float r_val = r[t_h_j_offset];
+                    float w_val = w[t_h_j_offset];
+                    float k_val = k[t_h_j_offset];
+                    float b_val = b[t_h_j_offset];
+                    float kv_val = v_val * k_val;
+                    float prev_state_val = state_prev[h_2d_i_j_offset];
+                    state_cur[h_2d_i_j_offset] = prev_state_val * w_val + kv_val + sa * b_val;
+                    result += state_cur[h_2d_i_j_offset] * r_val;
+                }
+                dst_data[t_h_i_offset] = result;
+            }
+        }
+    }
+}
+
 void quant_tensor_compute_forward_rwkv_wkv7(
         const quant_tensor_compute_params * params,
         quant_tensor_tensor * dst) {
@@ -12163,7 +12241,17 @@ void quant_tensor_compute_forward_rwkv_wkv7(
     switch (src0->type) {
         case QUANT_TENSOR_TYPE_F32:
             {
-                quant_tensor_compute_forward_rwkv_wkv7_f32(params, dst);
+                const int64_t C = dst->ne[0];
+                const int64_t HEADS = dst->src[1]->ne[1];
+                const int64_t head_size = C / HEADS;
+#if defined(QUANT_TENSOR_SIMD)
+                if (head_size % QUANT_TENSOR_F32_STEP != 0) {
+                    quant_tensor_compute_forward_rwkv_wkv7_f32_scalar(params, dst);
+                } else
+#endif
+                {
+                    quant_tensor_compute_forward_rwkv_wkv7_f32(params, dst);
+                }
             } break;
         default:
             {
