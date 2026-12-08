@@ -195,7 +195,7 @@ private:
             LOG("[%5d] %s", c.port, line.c_str()); // forward log
         } else if (fusion_common_string_starts_with(line, FUSION_SERVER_CMD_CHILD_TO_ROUTER_STATE)) {
             FUSION_LOG_DBG("[%5d] %s", c.port, line.c_str()); // prevent spamming the log
-            models.fusion_server_handle_child_state(c.name, line);
+            models.fusion_server_handle_child_state(c.name, c.role, line);
         } else {
             FUSION_SRV_WRN("[%5d] unexpected output on the command pipe: %s", c.port, line.c_str());
         }
@@ -1424,6 +1424,10 @@ void fusion_server_models::fusion_server_update_status(const std::string & name,
         meta.exit_code   = args.exit_code;
         if (args.status == FUSION_SERVER_MODEL_STATUS_UNLOADED) {
             stopping_models.erase(name);
+            // the instance may exit in the middle of a download, drop its stale progress
+            if (meta.loaded_info.is_object()) {
+                meta.loaded_info.erase("progress");
+            }
         }
         if (!args.loaded_info.is_null()) {
             meta.loaded_info = args.loaded_info;
@@ -1526,6 +1530,27 @@ void fusion_server_models::fusion_server_update_download_progress(const std::str
         }
     } else {
         fusion_server_notify_sse("download_progress", name, curr);
+    }
+}
+
+// an instance that pulls files while loading keeps running, so unlike update_download_progress()
+// this only ends the download feed: no status change, no exit
+void fusion_server_models::fusion_server_finish_instance_download(const std::string & name, bool ok) {
+    {
+        std::lock_guard<std::mutex> lk(mutex);
+        auto it = mapping.find(name);
+        if (it == mapping.end()) {
+            return;
+        }
+        fusion_server_json & info = it->second.meta.loaded_info;
+        if (info.contains("progress")) {
+            info.erase("progress");
+        }
+    }
+    if (ok) {
+        fusion_server_notify_sse("download_finished", name, {});
+    } else {
+        fusion_server_notify_sse("download_failed", name, {});
     }
 }
 
@@ -1844,7 +1869,7 @@ void fusion_server_models::fusion_server_proxy_ws(const fusion_server_http_req &
     }
 }
 
-void fusion_server_models::fusion_server_handle_child_state(const std::string & name, const std::string & raw_input) {
+void fusion_server_models::fusion_server_handle_child_state(const std::string & name, fusion_server_role_type role, const std::string & raw_input) {
     fusion_server_state state;
     fusion_server_json payload;
 
@@ -1869,12 +1894,15 @@ void fusion_server_models::fusion_server_handle_child_state(const std::string & 
                         return it->second.fusion_server_request_exit();
                     }
                 };
-                if (result == "download_finished") {
-                    fusion_server_update_download_progress(name, {}, true, true);
-                    fusion_server_request_exit();
-                } else if (result == "download_failed") {
-                    fusion_server_update_download_progress(name, {}, true, false);
-                    fusion_server_request_exit();
+                if (result == "download_finished" || result == "download_failed") {
+                    const bool ok = (result == "download_finished");
+                    if (role == FUSION_SERVER_ROLE_DOWNLOAD) {
+                        // a download child only fetches files, an instance keeps loading the model
+                        fusion_server_update_download_progress(name, {}, true, ok);
+                        fusion_server_request_exit();
+                    } else {
+                        fusion_server_finish_instance_download(name, ok);
+                    }
                 } else if (!url.empty()) {
                     fusion_common_download_progress p;
                     p.url        = url;
