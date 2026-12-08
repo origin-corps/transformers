@@ -179,4 +179,64 @@ bool dequant_awq_gemv(const AwqGemvInput& in, std::vector<float>& out, std::stri
     return true;
 }
 
+bool dequant_awq_gemv_fast(const AwqGemvFastInput& in, std::vector<float>& out,
+                           std::string& error) {
+    out.clear();
+    if (in.bits != 4) {
+        error = "awq gemv_fast adapter: packing spec is 4-bit only";
+        return false;
+    }
+    const uint64_t I = in.in_features;
+    const uint64_t O = in.out_features;
+    if (I == 0 || O == 0 || I % 64 != 0 || O % 4 != 0) {
+        error = "awq gemv_fast adapter: in must be a multiple of 64, out a multiple of 4";
+        return false;
+    }
+    if (in.qweight.size() != (O / 4) * I) {
+        error = "awq gemv_fast adapter: qweight must hold [out/4, in] int16 words";
+        return false;
+    }
+    const uint64_t group_eff = in.group_size > 0 ? static_cast<uint64_t>(in.group_size) : I;
+    if (group_eff == 0 || I % group_eff != 0) {
+        error = "awq gemv_fast adapter: in_features must be a multiple of group_size";
+        return false;
+    }
+    const uint64_t groups = I / group_eff;
+    if (in.scales_rows < groups || in.scales.size() != in.scales_rows * O) {
+        error = "awq gemv_fast adapter: scales must hold [padded_groups, out] values";
+        return false;
+    }
+    if (in.has_qzeros && in.qzeros.size() != in.scales_rows * O) {
+        error = "awq gemv_fast adapter: qzeros must match the scales shape";
+        return false;
+    }
+
+    out.assign(static_cast<size_t>(O * I), 0.0f);
+    for (uint64_t o = 0; o < O; ++o) {
+        const uint16_t* wrow = in.qweight.data() + (o / 4) * I;
+        for (uint64_t i = 0; i < I; ++i) {
+            // Forward-permute the original K position through pack_intweight
+            // steps 1-2 (within-32 permutations A then B), then step 3's
+            // row interleave gives the packed word index (kb*64 + kin).
+            const uint64_t p = i % 32;
+            const uint64_t a = p / 8;
+            const uint64_t b = (p % 8) / 2;
+            const uint64_t cbit = p % 2;
+            const uint64_t pA = b * 8 + a * 2 + cbit;
+            const uint64_t grp = pA / 8;
+            const uint64_t q = pA % 8;
+            const uint64_t pB = grp * 8 + (q % 2) * 4 + (q / 2);
+            const uint64_t i1 = (i / 32) * 32 + pB;
+            // Step 3: flat f = row_in_group*64 + kin; word = f/4, slot = f%4.
+            const uint64_t f = (o % 4) * 64 + (i1 % 64);
+            const uint16_t word = wrow[(i1 / 64) * 64 + f / 4];
+            const uint32_t code = (word >> static_cast<uint32_t>((f % 4) * 4)) & 0xFu;
+            const uint64_t g = i / group_eff;
+            const float scale = in.scales[static_cast<size_t>(g * O + o)];
+            const float zval = in.has_qzeros ? in.qzeros[static_cast<size_t>(g * O + o)] : 0.0f;
+            out[static_cast<size_t>(o * I + i)] = static_cast<float>(code) * scale + zval;
+        }
+    }
+    return true;
+}
 } // namespace quant_format_adapters

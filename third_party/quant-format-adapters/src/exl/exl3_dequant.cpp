@@ -176,11 +176,26 @@ bool dequant_exl3(const Exl3Input& in, std::vector<float>& out, std::string& err
         error = "exl3 adapter: tile geometry must be positive";
         return false;
     }
-    if (W < 16 || W % 8 != 0) {
+    const bool nx = in.codebook == Exl3Codebook::Q4nx || in.codebook == Exl3Codebook::R4nx;
+    uint64_t kv = 0;
+    if (nx) {
+        if (W % 4 != 0) {
+            error = "exl3 adapter: NX trellis tile width must be a multiple of 4 uint16";
+            return false;
+        }
+        kv = W / 4;
+        const bool kv_ok = kv == 10 || kv == 12 || kv == 14 ||
+                           (in.codebook == Exl3Codebook::R4nx && kv == 16);
+        if (!kv_ok) {
+            error = "exl3 adapter: NX state width kv must be 10/12/14 (r4nx also 16)";
+            return false;
+        }
+    }
+    if (!nx && (W < 16 || W % 8 != 0)) {
         error = "exl3 adapter: trellis tile width must be 16*K uint16 (K integer or .5 steps)";
         return false;
     }
-    const bool frac = (W % 16) != 0;
+    const bool frac = !nx && (W % 16) != 0;
     if (frac && in.codebook != Exl3Codebook::Mul1) {
         error = "exl3 adapter: half-integer bitrate requires the mul1 codebook";
         return false;
@@ -200,10 +215,11 @@ bool dequant_exl3(const Exl3Input& in, std::vector<float>& out, std::string& err
         return false;
     }
 
-    // Step widths D(i) and prefix ends S(i); R = ring bits = 16*W.
+    // Step widths D(i) and prefix ends S(i); R = ring bits = 16*W (classic only).
     const int ka = static_cast<int>(W / 16); // floor(K)
-    int ends[256];
-    {
+    int ends[256] = {};
+    const uint64_t R = 16ULL * W;
+    if (!nx) {
         int s = 0;
         for (int i = 0; i < 256; ++i) {
             int d = ka;
@@ -211,11 +227,10 @@ bool dequant_exl3(const Exl3Input& in, std::vector<float>& out, std::string& err
             s += d;
             ends[i] = s;
         }
-    }
-    const uint64_t R = 16ULL * W;
-    if (static_cast<uint64_t>(ends[255]) != R) {
-        error = "exl3 adapter: trellis ring length disagrees with tile width";
-        return false;
+        if (static_cast<uint64_t>(ends[255]) != R) {
+            error = "exl3 adapter: trellis ring length disagrees with tile width";
+            return false;
+        }
     }
 
     // tile_perm: ring position -> row-major tile element index.
@@ -236,23 +251,72 @@ bool dequant_exl3(const Exl3Input& in, std::vector<float>& out, std::string& err
         return (u32 >> (31u - static_cast<uint32_t>(t & 31u))) & 1u;
     };
 
-    for (uint64_t tile_k = 0; tile_k < tk; ++tile_k) {
-        for (uint64_t tile_n = 0; tile_n < tn; ++tile_n) {
-            const uint16_t* tile = in.trellis.data() + (tile_k * tn + tile_n) * W;
-            for (int i = 0; i < 256; ++i) {
-                const uint64_t start =
-                    static_cast<uint64_t>((ends[i] - 16) % static_cast<int>(R) +
-                                          (ends[i] - 16 < 0 ? static_cast<int>(R) : 0)) %
-                    R;
-                uint32_t window = 0;
-                for (int b = 0; b < 16; ++b) {
-                    window = (window << 1) | ring_bit(tile, (start + static_cast<uint64_t>(b)) % R);
+    if (nx) {
+        // Q4NX/R4NX states (GPTQModel q4nx.py/r4nx.py unpack+decode): 64
+        // zero-prefixed kv-bit states per tile; state s is the (32-kv)-bit
+        // window ending at bit kv*(s+1) of the MSB-first word stream, and
+        // decodes to 4 fragment-order weights placed via the same tile perm.
+        const uint64_t state_mask = (1ULL << (32 - kv)) - 1ULL;
+        const double q4nx_alpha = 1.0 / std::sqrt(42.5);
+        for (uint64_t tile_k = 0; tile_k < tk; ++tile_k) {
+            for (uint64_t tile_n = 0; tile_n < tn; ++tile_n) {
+                const uint16_t* tile = in.trellis.data() + (tile_k * tn + tile_n) * W;
+                auto word32 = [&](uint64_t j) -> uint64_t {
+                    return static_cast<uint64_t>(tile[2 * j]) |
+                           (static_cast<uint64_t>(tile[2 * j + 1]) << 16);
+                };
+                for (uint64_t s = 0; s < 64; ++s) {
+                    const uint64_t end = kv * (s + 1);
+                    const uint64_t index = (end - 1) / 32;
+                    const uint64_t shift = 32 * (index + 1) - end;
+                    const uint64_t window =
+                        ((index > 0 ? word32(index - 1) : 0ULL) << 32) | word32(index);
+                    const uint64_t state = (window >> shift) & state_mask;
+                    double vals[4];
+                    if (in.codebook == Exl3Codebook::Q4nx) {
+                        const uint64_t product = state * 0x83DCD12DULL;
+                        for (int j = 0; j < 4; ++j) {
+                            const uint64_t oct = (product >> (8 * j)) & 0xFFULL;
+                            vals[j] = (static_cast<double>((oct >> 4) & 15ULL) +
+                                       static_cast<double>(oct & 15ULL) - 15.0) *
+                                      q4nx_alpha;
+                        }
+                    } else {
+                        const uint64_t product = (state * 0xBC707477ULL) & 0xFFFFFFFFULL;
+                        for (int j = 0; j < 4; ++j) {
+                            int level = static_cast<int>((product >> (8 * j)) & 0xFFULL);
+                            if (level >= 128) level -= 256;
+                            vals[j] = static_cast<double>(level) * (7.0 / 512.0);
+                        }
+                    }
+                    for (int j = 0; j < 4; ++j) {
+                        const uint32_t dest = perm[s * 4 + static_cast<uint64_t>(j)];
+                        const uint64_t rr = tile_k * 16 + (dest >> 4);
+                        const uint64_t cc = tile_n * 16 + (dest & 0xFu);
+                        w[static_cast<size_t>(rr * n + cc)] = vals[j];
+                    }
                 }
-                const double v = decode_window_double(static_cast<uint16_t>(window), in.codebook);
-                const uint32_t dest = perm[i];
-                const uint64_t rr = tile_k * 16 + (dest >> 4);
-                const uint64_t cc = tile_n * 16 + (dest & 0xFu);
-                w[static_cast<size_t>(rr * n + cc)] = v;
+            }
+        }
+    } else {
+        for (uint64_t tile_k = 0; tile_k < tk; ++tile_k) {
+            for (uint64_t tile_n = 0; tile_n < tn; ++tile_n) {
+                const uint16_t* tile = in.trellis.data() + (tile_k * tn + tile_n) * W;
+                for (int i = 0; i < 256; ++i) {
+                    const uint64_t start =
+                        static_cast<uint64_t>((ends[i] - 16) % static_cast<int>(R) +
+                                              (ends[i] - 16 < 0 ? static_cast<int>(R) : 0)) %
+                        R;
+                    uint32_t window = 0;
+                    for (int b = 0; b < 16; ++b) {
+                        window = (window << 1) | ring_bit(tile, (start + static_cast<uint64_t>(b)) % R);
+                    }
+                    const double v = decode_window_double(static_cast<uint16_t>(window), in.codebook);
+                    const uint32_t dest = perm[i];
+                    const uint64_t rr = tile_k * 16 + (dest >> 4);
+                    const uint64_t cc = tile_n * 16 + (dest & 0xFu);
+                    w[static_cast<size_t>(rr * n + cc)] = v;
+                }
             }
         }
     }
@@ -270,6 +334,86 @@ bool dequant_exl3(const Exl3Input& in, std::vector<float>& out, std::string& err
     for (uint64_t r = 0; r < k; ++r) {
         for (uint64_t c = 0; c < n; ++c) {
             out[static_cast<size_t>(c * k + r)] = static_cast<float>(w[static_cast<size_t>(r * n + c)]);
+        }
+    }
+    return true;
+}
+
+bool dequant_exl3_embedding(const Exl3EmbeddingInput& in, std::vector<float>& out,
+                            std::string& error) {
+    out.clear();
+    const uint64_t V = in.vocab;
+    const uint64_t G = in.groups;
+    const uint64_t W = in.words_per_group;
+    if (V == 0 || G == 0 || W < 17 || (W - 1) % 16 != 0) {
+        error = "exl3 embedding adapter: geometry must be vocab>0, groups>0, "
+                "words_per_group = 1 + 16K";
+        return false;
+    }
+    const uint64_t K = (W - 1) / 16;
+    const uint64_t stream_words = W - 1; // 16K uint16 per ring
+    if (in.trellis.size() != V * G * W) {
+        error = "exl3 embedding adapter: trellis size must equal vocab*groups*words_per_group";
+        return false;
+    }
+    if (in.signs.size() != G * 256) {
+        error = "exl3 embedding adapter: signs must hold [groups, 256] values";
+        return false;
+    }
+    if (in.hidden == 0 || in.hidden > G * 256) {
+        error = "exl3 embedding adapter: hidden must be in (0, groups*256]";
+        return false;
+    }
+    const uint64_t sym_mask = (1ULL << K) - 1ULL;
+    const int terms = static_cast<int>((15 + K) / K);
+    out.assign(static_cast<size_t>(V * in.hidden), 0.0f);
+    std::vector<double> ring(256);
+    std::vector<uint32_t> symbols(256);
+    for (uint64_t v = 0; v < V; ++v) {
+        for (uint64_t g = 0; g < G; ++g) {
+            const uint16_t* words =
+                in.trellis.data() + (v * G + g) * W;
+            const double scale = fp16_bits_to_double(words[0]);
+            const uint16_t* stream = words + 1;
+            for (uint64_t i = 0; i < 256; ++i) {
+                const uint64_t bit = i * K;
+                const uint64_t wi = bit >> 4;
+                const uint32_t window =
+                    static_cast<uint32_t>(stream[wi]) |
+                    (static_cast<uint32_t>(stream[(wi + 1) % stream_words]) << 16);
+                symbols[static_cast<size_t>(i)] =
+                    (window >> (bit & 15)) & static_cast<uint32_t>(sym_mask);
+            }
+            for (uint64_t i = 0; i < 256; ++i) {
+                uint32_t state = 0;
+                for (int j = 0; j < terms; ++j) {
+                    const uint64_t src = (i + 256 - static_cast<uint64_t>(j)) % 256;
+                    state |= symbols[static_cast<size_t>(src)] << (j * static_cast<int>(K));
+                }
+                state &= 0xFFFFu;
+                ring[static_cast<size_t>(i)] =
+                    decode_window_double(static_cast<uint16_t>(state), Exl3Codebook::Mul1) * scale;
+            }
+            // FWHT-256 (natural order), scale 1/sqrt(256) = 1/16.
+            for (int len = 1; len < 256; len *= 2) {
+                for (int i = 0; i < 256; i += 2 * len) {
+                    for (int j = 0; j < len; ++j) {
+                        const double u = ring[static_cast<size_t>(i + j)];
+                        const double wv = ring[static_cast<size_t>(i + j + len)];
+                        ring[static_cast<size_t>(i + j)] = u + wv;
+                        ring[static_cast<size_t>(i + j + len)] = u - wv;
+                    }
+                }
+            }
+            const float* srow = in.signs.data() + g * 256;
+            for (uint64_t i = 0; i < 256; ++i) {
+                const uint64_t col = g * 256 + i;
+                if (col < in.hidden) {
+                    out[static_cast<size_t>(v * in.hidden + col)] =
+                        static_cast<float>(ring[static_cast<size_t>(i)] * (1.0 / 16.0) *
+                                           static_cast<double>(srow[i]));
+                }
+            }
         }
     }
     return true;
