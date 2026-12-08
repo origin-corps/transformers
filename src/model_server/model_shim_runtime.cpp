@@ -2835,20 +2835,110 @@ size_t fusion_model_state_seq_set_data_ext(fusion_model_context * ctx, const uin
     }
     return size;
 }
+
+// --- slot state files (slice/runtime-blockers(file)) ---
+// File layout (all little-endian):
+//   u32 magic 'FSQF' | u32 version=1 | u64 n_tokens | u64 state_size |
+//   i32 tokens[n_tokens] | FSQ1 state blob[state_size]
+// The server appends checkpoint/draft appendices after this payload and
+// seeks to the returned offset on load, so both functions return the
+// exact payload size (header+tokens+blob) as the end offset.
+// Load is two-phase in the server (probe with tokens_out==nullptr, then
+// with a sized buffer); installs are idempotent across both calls.
+constexpr uint32_t FUSION_SEQ_FILE_MAGIC = 0x31514653u; // 'FSQF'
+constexpr uint32_t FUSION_SEQ_FILE_VERSION = 1;
+constexpr size_t FUSION_SEQ_FILE_HEADER = 4 + 4 + 8 + 8;
+
+size_t fusion_model_state_seq_save_file(fusion_model_context * ctx, const char * filepath, fusion_model_seq_id seq_id,
+                                        const fusion_model_token * tokens, size_t n_token_count) {
+    auto fail = [&](const std::string & msg) -> size_t {
+        std::fprintf(stderr, "fusion_model_state_seq_save_file: %s\n", msg.c_str());
+        return 0;
+    };
+    if (!ctx_is_gguf(ctx)) return fail("slot state files require a GGUF context with serializable per-sequence state");
+    if (filepath == nullptr || filepath[0] == '\0') return fail("empty filepath");
+    if (n_token_count > 0 && tokens == nullptr) return fail("null tokens with non-zero count");
+    auto it = ctx->gguf_seqs.find(seq_id);
+    if (it == ctx->gguf_seqs.end() || it->second.snapshots.empty()) {
+        return fail("no per-sequence state for seq " + std::to_string(seq_id) + " (nothing decoded yet)");
+    }
+    const std::vector<uint8_t> blob = serialize_seq(it->second);
+    BlobWriter w;
+    w.u32(FUSION_SEQ_FILE_MAGIC);
+    w.u32(FUSION_SEQ_FILE_VERSION);
+    w.u64((uint64_t) n_token_count);
+    w.u64((uint64_t) blob.size());
+    if (n_token_count > 0) {
+        w.bytes(tokens, n_token_count * sizeof(fusion_model_token));
+    }
+    w.bytes(blob.data(), blob.size());
+
+    std::ofstream out(filepath, std::ios::binary | std::ios::trunc);
+    if (!out) return fail(std::string("cannot open '") + filepath + "' for writing");
+    out.write(reinterpret_cast<const char *>(w.out.data()), (std::streamsize) w.out.size());
+    out.flush();
+    if (!out) return fail(std::string("write failed for '") + filepath + "'");
+    return w.out.size();
+}
+
+size_t fusion_model_state_seq_load_file(fusion_model_context * ctx, const char * filepath, fusion_model_seq_id dest_seq_id,
+                                        fusion_model_token * tokens_out, size_t n_token_capacity, size_t * n_token_count_out) {
+    auto fail = [&](const std::string & msg) -> size_t {
+        if (n_token_count_out != nullptr) *n_token_count_out = 0;
+        std::fprintf(stderr, "fusion_model_state_seq_load_file: %s\n", msg.c_str());
+        return 0;
+    };
+    if (!ctx_is_gguf(ctx)) return fail("slot state files require a GGUF context with serializable per-sequence state");
+    if (filepath == nullptr || filepath[0] == '\0') return fail("empty filepath");
+    std::ifstream in(filepath, std::ios::binary | std::ios::ate);
+    if (!in) return fail(std::string("cannot open '") + filepath + "'");
+    const std::streamoff file_size = in.tellg();
+    if (file_size < (std::streamoff) FUSION_SEQ_FILE_HEADER) return fail(std::string("truncated slot state file '") + filepath + "'");
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> raw((size_t) file_size);
+    if (!in.read(reinterpret_cast<char *>(raw.data()), (std::streamsize) raw.size())) {
+        return fail(std::string("failed reading '") + filepath + "'");
+    }
+    BlobReader hdr{raw.data(), raw.size(), 0, true};
+    uint32_t magic = 0, version = 0;
+    uint64_t n_tokens = 0, state_size = 0;
+    if (!hdr.u32(magic) || magic != FUSION_SEQ_FILE_MAGIC) return fail(std::string("bad magic in slot state file '") + filepath + "'");
+    if (!hdr.u32(version) || version != FUSION_SEQ_FILE_VERSION) return fail(std::string("unsupported version in slot state file '") + filepath + "'");
+    if (!hdr.u64(n_tokens) || !hdr.u64(state_size)) return fail(std::string("truncated header in slot state file '") + filepath + "'");
+    const uint64_t tokens_bytes = n_tokens * sizeof(fusion_model_token);
+    if (tokens_bytes / sizeof(fusion_model_token) != n_tokens ||
+        (uint64_t) hdr.off + tokens_bytes + state_size > raw.size()) {
+        return fail(std::string("declared sizes exceed slot state file '") + filepath + "'");
+    }
+    // Validate the state blob before mutating dest_seq_id.
+    FusionSeqState restored;
+    if (!deserialize_seq(raw.data() + hdr.off + tokens_bytes, (size_t) state_size, restored)) {
+        return fail(std::string("invalid embedded state blob in slot state file '") + filepath + "'");
+    }
+    // Install (idempotent across the server's probe+load call pair).
+    if (fusion_model_state_seq_set_data_ext(ctx, raw.data() + hdr.off + tokens_bytes,
+                                            (size_t) state_size, dest_seq_id, FUSION_MODEL_STATE_SEQ_FLAGS_NONE) == 0) {
+        return fail(std::string("failed installing state from slot state file '") + filepath + "'");
+    }
+    if (tokens_out != nullptr && n_token_capacity > 0) {
+        const size_t copy = std::min<size_t>((size_t) n_tokens, n_token_capacity);
+        std::memcpy(tokens_out, raw.data() + hdr.off, copy * sizeof(fusion_model_token));
+    }
+    if (n_token_count_out != nullptr) *n_token_count_out = (size_t) n_tokens;
+    return (size_t) (hdr.off + tokens_bytes + state_size);
+}
 #else
 size_t fusion_model_state_seq_get_data_ext(fusion_model_context *, uint8_t *, size_t, fusion_model_seq_id, fusion_model_state_seq_flags) { return 0; }
 size_t fusion_model_state_seq_get_size_ext(fusion_model_context *, fusion_model_seq_id, fusion_model_state_seq_flags) { return 0; }
 size_t fusion_model_state_seq_set_data_ext(fusion_model_context *, const uint8_t *, size_t, fusion_model_seq_id, fusion_model_state_seq_flags) { return 0; }
-#endif
-
 size_t fusion_model_state_seq_load_file(fusion_model_context * ctx, const char * filepath, fusion_model_seq_id, fusion_model_token *, size_t, size_t * n_token_count_out) {
     if (n_token_count_out != nullptr) {
         *n_token_count_out = 0;
     }
     if (ctx != nullptr) {
         std::fprintf(stderr,
-                     "fusion_model_state_seq_load_file: slot state files are unsupported by the tiny "
-                     "runtime (no serializable per-sequence state): '%s'\n",
+                     "fusion_model_state_seq_load_file: slot state files are unsupported by this runtime "
+                     "(no serializable per-sequence state): '%s'\n",
                      filepath != nullptr ? filepath : "(null)");
     }
     return 0;
@@ -2856,12 +2946,13 @@ size_t fusion_model_state_seq_load_file(fusion_model_context * ctx, const char *
 size_t fusion_model_state_seq_save_file(fusion_model_context * ctx, const char * filepath, fusion_model_seq_id, const fusion_model_token *, size_t) {
     if (ctx != nullptr) {
         std::fprintf(stderr,
-                     "fusion_model_state_seq_save_file: slot state files are unsupported by the tiny "
-                     "runtime (no serializable per-sequence state): '%s'\n",
+                     "fusion_model_state_seq_save_file: slot state files are unsupported by this runtime "
+                     "(no serializable per-sequence state): '%s'\n",
                      filepath != nullptr ? filepath : "(null)");
     }
     return 0;
 }
+#endif
 
 const fusion_model_token * fusion_model_adapter_get_alora_invocation_tokens(const fusion_model_adapter_lora *) { return nullptr; }
 uint64_t fusion_model_adapter_get_alora_n_invocation_tokens(const fusion_model_adapter_lora *) { return 0; }
