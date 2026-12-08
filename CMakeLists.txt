@@ -235,6 +235,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/laguna.cpp
   src/model/arch/lfm3.cpp
   src/model/arch/maion_coder.cpp
+  src/model/arch/deepseek2.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC ${FUSION_PUBLIC_INCLUDE})
