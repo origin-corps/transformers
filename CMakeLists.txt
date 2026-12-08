@@ -208,6 +208,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/granite_hybrid.cpp
   src/model/arch/grovemoe.cpp
   src/model/arch/llada_moe.cpp
+  src/model/arch/minicpm5_moe.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC include)
