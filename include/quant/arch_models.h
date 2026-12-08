@@ -741,6 +741,14 @@ private:
     std::vector<bool> recurrent_; // per-layer Mamba2 (true) vs attention (false)
 };
 
+class FusionGrovemoeModel final : public FusionArchModelBase {
+public:
+    FusionGrovemoeModel() : FusionArchModelBase(QuantArch::Grovemoe) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionLfm2MoeModel final : public FusionArchModelBase {
 public:
     FusionLfm2MoeModel() : FusionArchModelBase(QuantArch::Lfm2moe) {}
