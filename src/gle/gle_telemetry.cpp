@@ -125,6 +125,7 @@ static std::string iso8601_now() {
 // ---------------------------------------------------------------- event name
 const char* event_type_name(EventType t) {
     switch (t) {
+        case EventType::Unknown:        return "UNKNOWN";
         case EventType::RunStarted:      return "RUN_STARTED";
         case EventType::BarFrozen:       return "BAR_FROZEN";
         case EventType::UnitSplit:       return "UNIT_SPLIT";
