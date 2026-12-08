@@ -2239,7 +2239,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 87, "supported wire arch count is 87 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 88, "supported wire arch count is 88 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
