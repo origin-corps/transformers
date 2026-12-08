@@ -197,6 +197,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/mamba.cpp
   src/model/arch/mamba2.cpp
   src/model/arch/falcon_h1.cpp
+  src/model/arch/bailingmoe2.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC include)

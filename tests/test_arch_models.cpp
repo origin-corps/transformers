@@ -590,6 +590,40 @@ int main() {
                 check(graph->node_count(FusionOp::kMulMatId) == 0, "falcon-h1 dense (no moe)");
             }
         }
+        // bailingmoe2 (fused QKV + per-head QK norm + dense lead + MoE
+        // shared expert + router correction bias + sigmoid gating)
+        {
+            MockArchSpec spec;
+            spec.wire = "bailingmoe2";
+            spec.include_output = true;
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.n_ff_shexp = spec.n_ff;
+            spec.fused_qkv = true;
+            spec.qk_norm_q_dim = 8; // per-head width
+            spec.qk_norm_k_dim = 8;
+            spec.exp_probs_b = true;
+            spec.gating_wire = 2; // sigmoid
+            spec.expert_weights_norm = true;
+            spec.has_dense_lead = true;
+            spec.dense_lead = 1;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("bailingmoe2 factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "bailingmoe2 factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Bailingmoe2)) == "bailingmoe2", "wire name bailingmoe2");
+            if (res.model) {
+                check(res.model->hparams().n_expert == 4, "bailingmoe2 n_expert");
+                check(res.model->hparams().n_expert_shared == 1, "bailingmoe2 n_expert_shared");
+                check(res.model->hparams().n_layer_dense_lead == 1, "bailingmoe2 dense lead");
+                check(res.model->hparams().expert_gating_func == 2, "bailingmoe2 sigmoid gating");
+                check(res.model->hparams().expert_weights_norm, "bailingmoe2 expert weights norm");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "bailingmoe2 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "bailingmoe2 attn nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 1, "bailingmoe2 moe nodes (1 moe layer)");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 9, "bailingmoe2 rms norms incl q/k");
+            }
+        }
 
         // llama (dense, tok_embd output fallback)
         {
