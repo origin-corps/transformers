@@ -120,6 +120,16 @@ struct FusionArchNode {
     // (left/right x 4 dims) pads instead of silently dropping dims 2-3.
     std::array<int64_t, 8> iparams{};
     std::array<float, 2> fparams{0.0f, 0.0f};
+    // Additive extra float parameters (kRope scaling, kAttn bias knobs,
+    // kMulMatId extras). Nodes recorded before this field existed read
+    // back zeros; executor call sites substitute documented defaults.
+    // Callers must treat an all-zero block as "unset", not as explicit
+    // zeros, matching fparams back-compatibility.
+    std::array<float, 8> fparams_ext{};
+    // Additive per-head attention parameters. kAttn/kAttnNoCache nodes
+    // record per query-head additive position-bias slopes here (Bloom
+    // ALiBi); empty = no per-head slopes.
+    std::vector<float> attn_slopes;
     std::string label;
 };
 
@@ -287,7 +297,8 @@ public:
                                FusionTensor gate_exps_b = FusionTensor::absent(),
                                FusionTensor up_exps_b = FusionTensor::absent(),
                                FusionTensor down_exps_b = FusionTensor::absent(),
-                               FusionTensor precomp_probs = FusionTensor::absent()) const;
+                               FusionTensor precomp_probs = FusionTensor::absent(),
+                               bool weights_before_ffn = false) const; // llama4 ordering
     struct Qkv {
         FusionTensor q;
         FusionTensor k;
@@ -298,9 +309,17 @@ public:
     FusionTensor build_rope(FusionTensor x, FusionTensor pos, int il) const;
     // Optional per-head attention sink logits ([n_head]) appended as a
     // fourth node input when present; absent keeps the three-input node.
+    // Optional additive per-query/key/head bias tensor ([n_kv, n_q,
+    // n_head_kv, 1] F32) recorded as a further input; absent records no
+    // bias. fparams_ext[0] = max_alibi_bias, fparams_ext[1] =
+    // logit_softcap are recorded from hyperparameters; per-head
+    // additive slopes (Bloom ALiBi) are recorded in attn_slopes when
+    // the arch requests them. Existing three/four-input callers are
+    // unaffected.
     FusionTensor build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k, FusionTensor v,
                             float kq_scale, int il, bool use_cache,
-                            FusionTensor attn_sinks = FusionTensor::absent()) const;
+                            FusionTensor attn_sinks = FusionTensor::absent(),
+                            FusionTensor attn_bias = FusionTensor::absent()) const;
     FusionTensor build_inp_embd(FusionTensor tok_embd) const;
     FusionTensor build_inp_pos() const;
     FusionTensor build_inp_out_ids() const;

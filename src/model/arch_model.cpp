@@ -240,6 +240,37 @@ void FusionArchModelBase::load(const FusionFileManifest& manifest) {
     ml.get_u32("attention.value_length", hp.n_embd_head_v_, false);
     ml.get_u32("rope.dimension_count", hp.n_rot_, false);
     ml.get_f32("rope.freq_base", hp.rope_freq_base_train, false);
+
+    // RoPE scaling (wire keys rope.scaling.*; additive; unknown types
+    // leave scaling disabled rather than silently approximating).
+    {
+        std::string scaling_type;
+        if (ml.get_str("rope.scaling.type", scaling_type, false)) {
+            if (scaling_type == "none" || scaling_type.empty()) hp.rope_scaling_type_train = 0;
+            else if (scaling_type == "linear") hp.rope_scaling_type_train = 1;
+            else if (scaling_type == "yarn") hp.rope_scaling_type_train = 2;
+            else if (scaling_type == "longrope") hp.rope_scaling_type_train = FusionArchHyperparams::kRopeScalingLongrope;
+        }
+        float scaling_factor = 1.0f;
+        if (ml.get_f32("rope.scaling.factor", scaling_factor, false) && scaling_factor > 0.0f && scaling_factor != 1.0f) {
+            hp.rope_freq_scale_train = 1.0f / scaling_factor;
+        }
+        uint32_t orig_ctx = 0;
+        if (ml.get_u32("rope.scaling.original_context_length", orig_ctx, false)) hp.n_ctx_orig_yarn = orig_ctx;
+        float tmp = 0.0f;
+        if (ml.get_f32("rope.scaling.attn_factor", tmp, false)) hp.rope_yarn_attn_factor = tmp;
+        if (ml.get_f32("rope.scaling.ext_factor", tmp, false)) hp.rope_yarn_ext_factor = tmp;
+        if (ml.get_f32("rope.scaling.beta_fast", tmp, false)) hp.rope_yarn_beta_fast = tmp;
+        if (ml.get_f32("rope.scaling.beta_slow", tmp, false)) hp.rope_yarn_beta_slow = tmp;
+        // MROPE section sizes (Qwen-VL); four int32 slots.
+        if (const FusionKvValue* secs = manifest.find_kv(ml.key("rope.dimension_sections"))) {
+            if (secs->kind == FusionKvValue::Kind::kArrU32) {
+                for (size_t i = 0; i < 4 && i < secs->arr_u32.size(); ++i) {
+                    hp.rope_mrope_sections[i] = static_cast<int32_t>(secs->arr_u32[i]);
+                }
+            }
+        }
+    }
     ml.get_u32("expert_count", hp.n_expert, false);
     ml.get_u32("expert_used_count", hp.n_expert_used, false);
     ml.get_u32("feed_forward_length_shexp", hp.n_ff_shexp, false);
@@ -266,6 +297,8 @@ void FusionArchModelBase::load(const FusionFileManifest& manifest) {
     ml.get_u32("sconv_channels", hp.n_sconv_channels, false);
     ml.get_bool("causal_attn", hp.causal_attn, false);
     ml.get_f32("attention.scale", hp.f_attention_scale, false);
+    ml.get_f32("attention.max_alibi_bias", hp.max_alibi_bias, false);
+    ml.get_f32("attn_logit_softcapping", hp.attn_logit_softcap, false);
     ml.get_u32("expert_gating_func", hp.expert_gating_func, false);
     ml.get_f32("expert_weights_scale", hp.expert_weights_scale, false);
 
