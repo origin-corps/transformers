@@ -676,12 +676,11 @@ target_link_libraries(inferno_train_sim PRIVATE quant_core)
 set_target_properties(inferno_train_sim PROPERTIES CXX_STANDARD 20)
 
 # Adapter bridge tree (P18: wired, no file missed, no delete).
-# Default OFF because adapters still reference pre-QG names (QG1sparse/TWI_MIX era)
-# and need migration to QG4/QG_4_K_M/QG_4.5/Q_MX_4.5/QG_MX_4.5. EXCLUDE_FROM_ALL
-# keeps default build green while `cmake --build build --target quant_adapter`
-# still works when -DQUANT_BUILD_ADAPTERS=ON.
+# Default OFF for standalone/dev builds; CI configures with
+# -DQUANT_BUILD_ADAPTERS=ON and the targets are part of ALL, so the default CI
+# build compiles adapters + their tests and ctest runs them (DEFECTS.md D-2).
 if(QUANT_BUILD_ADAPTERS)
-  add_subdirectory(src/adapters EXCLUDE_FROM_ALL)
+  add_subdirectory(src/adapters)
 endif()
 
 # ===========================================================================

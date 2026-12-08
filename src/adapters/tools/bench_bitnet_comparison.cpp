@@ -240,8 +240,18 @@ int main(int argc, char** argv) {
     int quant_wins = 0;
     for (int f = 1; f < NF; f++) if (mse[0] < mse[f]) quant_wins++;
     printf("\nQuant beats %d/%d BitNet formats on MSE\n", quant_wins, NF-1);
-    if (mse[0] < mse[1]) printf("🔥 Quant BEATS BitNet 1.58b — Quant Mixed (1.50 bpw) WINS at LOWER bpw!\n");
-    if (mse[0] < mse[3]) printf("🔥 Quant BEATS INT4 (4.0 bpw) AT 1.50 bpw — 2.7x BETTER COMPRESSION!\n");
+    // Q-10/C-1 honesty fix: derive every claim from the measured wire bytes.
+    // Nothing is hardcoded - the old text asserted "1.50 bpw" and "2.7x" even
+    // when the bridge emitted a different wire size.
+    if (mse[0] < mse[1]) {
+        printf("Quant beats BitNet 1.58b at %.2f bpw vs %.2f bpw%s\n",
+               bpw[0], bpw[1], (bpw[0] < bpw[1]) ? " (lower wire BPW)" : " (NOT lower BPW)");
+    }
+    if (mse[0] < mse[3]) {
+        const double ratio = bpw[0] > 0.0f ? (double)bpw[3] / (double)bpw[0] : 0.0;
+        printf("Quant beats INT4 at %.2f bpw vs %.2f bpw (%.2fx smaller wire)\n",
+               bpw[0], bpw[3], ratio);
+    }
 
     char buf[32768]; int p = 0;
     p += snprintf(buf+p, sizeof(buf)-p, "{\"comparison\":\"Quant vs BitNet.cpp\",\"N\":%d,\"formats\":[\n", N);

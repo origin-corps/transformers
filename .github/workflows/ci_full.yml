@@ -152,6 +152,7 @@ jobs:
             -DQUANT_BUILD_TESTS=ON \
             -DQUANT_BUILD_BENCHMARKS=ON \
             -DQUANT_BUILD_TOOLS=ON \
+            -DQUANT_BUILD_ADAPTERS=ON \
             $AVX2_FLAG \
             -DCMAKE_CXX_STANDARD=20
 
