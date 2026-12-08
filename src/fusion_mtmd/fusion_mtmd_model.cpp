@@ -1324,6 +1324,9 @@ struct fusion_mtmd_model_loader {
                 case FUSION_MTMD_PROJECTOR_TYPE_D1OMNI_A:
                     {
                         // audio preprocessing params
+                        // the conformer encoder FFNs use swish (silu); the graph
+                        // reads the activation from hparams.ffn_op
+                        hparams.ffn_op                 = FFN_SILU;
                         hparams.audio_chunk_len        = fusion_mtmd_graph_conformer::max_chunk_seconds;
                         hparams.audio_sample_rate      = 16000;
                         hparams.audio_n_fft            = 512;

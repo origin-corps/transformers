@@ -5030,11 +5030,39 @@ const fusion_mtmd_image_tokens * fusion_mtmd_input_chunk_get_tokens_image(const 
     return nullptr;
 }
 
+// Internal (non-deprecated) implementation shared by the deprecated public
+// fusion_mtmd_image_tokens_get_n_pos() and the chunk-level getters.
+static fusion_mtmd_text_pos fusion_mtmd_image_tokens_n_pos_impl(const fusion_mtmd_image_tokens * image_tokens) {
+    switch (image_tokens->pos) {
+        case FUSION_MTMD_POS_TYPE_MROPE:
+            return std::max(image_tokens->nx, image_tokens->ny);
+        case FUSION_MTMD_POS_TYPE_NORMAL:
+            return image_tokens->n_tokens();
+        case FUSION_MTMD_POS_TYPE_SENSENOVA_U1:
+            return 1;
+        case FUSION_MTMD_POS_TYPE_HUNYUANVL:
+            // HunyuanVL: the sequential (dim-0) position advances by the full token count
+            // (includes BOI/EOI and row newline tokens), not by max(nx, ny)
+            return image_tokens->n_tokens();
+        case FUSION_MTMD_POS_TYPE_CANVAS:
+            {
+                // one position per tile, plus one per separator
+                fusion_mtmd_text_pos n_pos = 0;
+                for (const auto & entry : image_tokens->batch_f32.entries) {
+                    n_pos += 1 + (fusion_mtmd_text_pos) fusion_mtmd_suffix_rows(entry.suffix_type).size();
+                }
+                return n_pos;
+            }
+        default:
+            QUANT_TENSOR_ABORT("invalid position type");
+    }
+}
+
 size_t fusion_mtmd_input_chunk_get_n_tokens(const fusion_mtmd_input_chunk * chunk) {
     if (chunk->type == FUSION_MTMD_INPUT_CHUNK_TYPE_TEXT) {
         return chunk->tokens_text.size();
     } else if (chunk->type == FUSION_MTMD_INPUT_CHUNK_TYPE_IMAGE) {
-        return fusion_mtmd_image_tokens_get_n_tokens(chunk->tokens_image.get());
+        return chunk->tokens_image->n_tokens();
     } else if (chunk->type == FUSION_MTMD_INPUT_CHUNK_TYPE_AUDIO) {
         return chunk->tokens_audio->n_tokens;
     } else {
@@ -5046,7 +5074,7 @@ fusion_mtmd_text_pos fusion_mtmd_input_chunk_get_n_pos(const fusion_mtmd_input_c
     if (chunk->type == FUSION_MTMD_INPUT_CHUNK_TYPE_TEXT) {
         return chunk->tokens_text.size();
     } else if (chunk->type == FUSION_MTMD_INPUT_CHUNK_TYPE_IMAGE) {
-        return fusion_mtmd_image_tokens_get_n_pos(chunk->tokens_image.get());
+        return fusion_mtmd_image_tokens_n_pos_impl(chunk->tokens_image.get());
     } else if (chunk->type == FUSION_MTMD_INPUT_CHUNK_TYPE_AUDIO) {
         return chunk->tokens_audio->n_tokens;
     } else {
@@ -5289,29 +5317,7 @@ const char * fusion_mtmd_image_tokens_get_id(const fusion_mtmd_image_tokens * im
 }
 
 fusion_mtmd_text_pos fusion_mtmd_image_tokens_get_n_pos(const fusion_mtmd_image_tokens * image_tokens) {
-    switch (image_tokens->pos) {
-        case FUSION_MTMD_POS_TYPE_MROPE:
-            return std::max(image_tokens->nx, image_tokens->ny);
-        case FUSION_MTMD_POS_TYPE_NORMAL:
-            return image_tokens->n_tokens();
-        case FUSION_MTMD_POS_TYPE_SENSENOVA_U1:
-            return 1;
-        case FUSION_MTMD_POS_TYPE_HUNYUANVL:
-            // HunyuanVL: the sequential (dim-0) position advances by the full token count
-            // (includes BOI/EOI and row newline tokens), not by max(nx, ny)
-            return image_tokens->n_tokens();
-        case FUSION_MTMD_POS_TYPE_CANVAS:
-            {
-                // one position per tile, plus one per separator
-                fusion_mtmd_text_pos n_pos = 0;
-                for (const auto & entry : image_tokens->batch_f32.entries) {
-                    n_pos += 1 + (fusion_mtmd_text_pos) fusion_mtmd_suffix_rows(entry.suffix_type).size();
-                }
-                return n_pos;
-            }
-        default:
-            QUANT_TENSOR_ABORT("invalid position type");
-    }
+    return fusion_mtmd_image_tokens_n_pos_impl(image_tokens);
 }
 
 // test function
