@@ -19,6 +19,11 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <new>
+
+#if defined(__APPLE__)
+#    include <sys/mman.h>
+#endif
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -936,7 +941,34 @@ void fusion_common_set_adapter_lora(fusion_model_context * ctx, std::vector<fusi
 // prompt checkpoints (state capture is stubbed; bookkeeping is real)
 // ---------------------------------------------------------------------------
 
+#if defined(__APPLE__)
+// libmalloc can keep freed pages in the process footprint, munmap returns them at once
+template <typename T>
+struct fusion_no_init_allocator : std::allocator<T> {
+    using std::allocator<T>::allocator;
+
+    template <typename U>
+    fusion_no_init_allocator(const fusion_no_init_allocator<U> &) {}
+
+    template <typename U> void construct(U * p) { ::new ((void *) p) U; }
+
+    T * allocate(size_t n) {
+        void * p = mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) {
+            throw std::bad_alloc();
+        }
+        return (T *) p;
+    }
+
+    void deallocate(T * p, size_t n) {
+        munmap(p, n * sizeof(T));
+    }
+};
+
+using fusion_common_state_data = std::vector<uint8_t, fusion_no_init_allocator<uint8_t>>;
+#else
 using fusion_common_state_data = std::vector<uint8_t>;
+#endif
 
 struct fusion_common_prompt_checkpoint {
     int64_t n_tokens = 0;
