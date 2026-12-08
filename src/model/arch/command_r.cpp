@@ -32,7 +32,11 @@ void FusionCommandRModel::load_arch_tensors(FusionArchLoader& /*ml*/) {
 
     tok_embd_ = create_tensor(tn("token_embd", "weight"), {n_embd, n_vocab}, kTensorRequired);
     output_norm_ = create_tensor(tn("output_norm", "weight"), {n_embd}, kTensorRequired);
-    output_ = create_tensor(tn("token_embd", "weight"), {n_embd, n_vocab}, kTensorDuplicated);
+    output_ = create_tensor(tn("output", "weight"), {n_embd, n_vocab}, kTensorNotRequired);
+    // if output is absent, init from the input tok embed
+    if (!output_.present) {
+        output_ = create_tensor(tn("token_embd", "weight"), {n_embd, n_vocab}, kTensorDuplicated);
+    }
 
     const bool deep_variant = n_layer >= 64;
     for (int i = 0; i < n_layer; ++i) {
