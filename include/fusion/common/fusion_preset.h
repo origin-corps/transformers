@@ -33,7 +33,10 @@ struct fusion_preset {
     // convert preset to INI format string
     std::string to_ini() const;
 
-    // NOT-IMPLEMENTED-TRACKED[E-001]: maybe implement to_env() if needed
+    // convert preset to environment-variable mapping: env var name -> value,
+    // for every option whose fusion_arg declares an env name (options without
+    // an env name are omitted). Later options win on duplicate env names.
+    std::map<std::string, std::string> to_env() const;
 
     // modify preset options where argument is identified by its env variable
     void set_option(const fusion_preset_context & ctx, const std::string & env, const std::string & value);
