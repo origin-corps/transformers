@@ -695,6 +695,100 @@ int main() {
         }
     }
 
+    // =============== (6) slot state FILE persistence ===============
+    {
+        std::string err;
+        fusion_model * m = fusion_model_load_gguf(model_path.c_str(), &err);
+        fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
+        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7, 8, 9, 10};
+        const size_t n = toks.size();
+        const fusion_model_seq_id seq = 7;
+        std::vector<fusion_model_pos> poss(n);
+        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        {
+            std::vector<fusion_model_seq_id> seqs(n, seq);
+            std::vector<int8_t> outputs(n, 1);
+            auto b = make_batch(seqs, toks, poss, outputs);
+            auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+        }
+        // continuation reference: token at pos n
+        const fusion_model_token cont_tok = 11;
+        std::vector<float> cont_want;
+        {
+            std::vector<fusion_model_seq_id> seqs2{seq};
+            std::vector<fusion_model_token> t2{cont_tok};
+            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
+            std::vector<int8_t> o2{1};
+            auto b = make_batch(seqs2, t2, p2, o2);
+            auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+            cont_want = logits_at(ctx, 0);
+        }
+        CHECK(!cont_want.empty());
+        // rewind to len n (drop continuation) so save captures prefix state
+        CHECK(fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, (fusion_model_pos) n, -1));
+
+        const std::string slot_path = tmp + "\\slot_state.bin";
+        const std::vector<fusion_model_token> packed = {111, 222, 333};
+        size_t nwrite = fusion_model_state_seq_save_file(ctx, slot_path.c_str(), seq, packed.data(), packed.size());
+        CHECK(nwrite > 0);
+        CHECK((size_t) std::filesystem::file_size(slot_path) == nwrite);
+
+        // fresh ctx: probe + load (server two-phase contract)
+        fusion_model * m2 = fusion_model_load_gguf(model_path.c_str(), &err);
+        fusion_model_context * ctx2 = fusion_model_create_context(m2, 512, 512, 512, 512);
+        size_t n_packed = 0;
+        size_t nread_probe = fusion_model_state_seq_load_file(ctx2, slot_path.c_str(), 9, nullptr, 0, &n_packed);
+        CHECK(nread_probe == nwrite);
+        CHECK(n_packed == packed.size());
+        std::vector<fusion_model_token> got_packed(packed.size(), -1);
+        size_t nread = fusion_model_state_seq_load_file(ctx2, slot_path.c_str(), 9, got_packed.data(), got_packed.size(), &n_packed);
+        CHECK(nread == nwrite);
+        CHECK(got_packed == packed);
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx2), 9) == (fusion_model_pos) n - 1);
+
+        // append a fake checkpoint appendix; load must still succeed and
+        // report the payload end offset (< file size)
+        {
+            std::ofstream app(slot_path, std::ios::binary | std::ios::app);
+            const char appendix[] = "CKPTAPPENDIX";
+            app.write(appendix, sizeof(appendix) - 1);
+        }
+        fusion_model * m3 = fusion_model_load_gguf(model_path.c_str(), &err);
+        fusion_model_context * ctx3 = fusion_model_create_context(m3, 512, 512, 512, 512);
+        size_t nread3 = fusion_model_state_seq_load_file(ctx3, slot_path.c_str(), 4, nullptr, 0, &n_packed);
+        CHECK(nread3 == nwrite);
+        CHECK(n_packed == packed.size());
+
+        // continuation from restored state bitwise == original continuation
+        {
+            std::vector<fusion_model_seq_id> seqs2{9};
+            std::vector<fusion_model_token> t2{cont_tok};
+            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
+            std::vector<int8_t> o2{1};
+            auto b = make_batch(seqs2, t2, p2, o2);
+            auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx2, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+            CHECK(bitwise_eq(logits_at(ctx2, 0), cont_want));
+        }
+
+        // failure edges: unknown seq save, missing/truncated load
+        CHECK(fusion_model_state_seq_save_file(ctx, slot_path.c_str(), 99, packed.data(), packed.size()) == 0);
+        CHECK(fusion_model_state_seq_load_file(ctx3, (tmp + "\\does_not_exist.bin").c_str(), 4, nullptr, 0, &n_packed) == 0);
+        {
+            const std::string trunc_path = tmp + "\\slot_trunc.bin";
+            std::filesystem::copy_file(slot_path, trunc_path, std::filesystem::copy_options::overwrite_existing);
+            std::filesystem::resize_file(trunc_path, 10);
+            CHECK(fusion_model_state_seq_load_file(ctx3, trunc_path.c_str(), 4, nullptr, 0, &n_packed) == 0);
+        }
+
+        std::filesystem::remove(slot_path);
+        fusion_model_context_destroy(ctx); fusion_model_destroy(m);
+        fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
+        fusion_model_context_destroy(ctx3); fusion_model_destroy(m3);
+    }
+
     std::printf("[runtime-blockers] %d checks, %d failures\n", checks, failures);
     if (failures == 0) std::printf("RUNTIME_BLOCKERS_PASS\n");
     return failures == 0 ? 0 : 1;
