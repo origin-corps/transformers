@@ -14,6 +14,7 @@
 #include "adapters/hf_config.h"
 #include "adapters/hf_tokenizer_spec.h"
 #include "adapters/model_wire.h"
+#include "quant_format_adapters/hf_quant_adapters.h"
 
 #include <algorithm>
 #include <cctype>
@@ -107,6 +108,12 @@ struct SourceTensor {
     std::string name;
     std::vector<uint64_t> shape;     // HF order
     std::vector<uint8_t> f32_bytes;  // row-major F32 payload (no float-vector copy)
+    // Checkpoint-adapter staging: for packed/quant-part dtypes (I32, I64,
+    // U8, I8, F8_*) the payload rides here verbatim with `dtype` set and
+    // f32_bytes empty; for plain FP dtypes f32_bytes is filled and
+    // raw_bytes stays empty (no duplicate copy of large FP tensors).
+    std::string dtype;
+    std::vector<uint8_t> raw_bytes;
 };
 
 float bf16_to_float(uint16_t bits) {
@@ -172,12 +179,14 @@ bool read_safetensors_file(const std::string& path, std::vector<SourceTensor>& t
         for (uint64_t d : tensor.shape) elems *= d;
         const uint64_t byte_len = *end - *begin;
         const uint8_t* base = bytes.data() + data_base + *begin;
-        tensor.f32_bytes.resize(static_cast<size_t>(elems * sizeof(float)));
+        tensor.dtype = dtype->str;
         if (dtype->str == "F32") {
             if (byte_len != elems * 4) { error = "F32 tensor byte length mismatch: " + entry.first; return false; }
+            tensor.f32_bytes.resize(static_cast<size_t>(elems * sizeof(float)));
             if (byte_len != 0) std::memcpy(tensor.f32_bytes.data(), base, static_cast<size_t>(byte_len));
         } else if (dtype->str == "F16") {
             if (byte_len != elems * 2) { error = "F16 tensor byte length mismatch: " + entry.first; return false; }
+            tensor.f32_bytes.resize(static_cast<size_t>(elems * sizeof(float)));
             float* out = reinterpret_cast<float*>(tensor.f32_bytes.data());
             for (uint64_t i = 0; i < elems; ++i) {
                 uint16_t bits = 0;
@@ -186,15 +195,33 @@ bool read_safetensors_file(const std::string& path, std::vector<SourceTensor>& t
             }
         } else if (dtype->str == "BF16") {
             if (byte_len != elems * 2) { error = "BF16 tensor byte length mismatch: " + entry.first; return false; }
+            tensor.f32_bytes.resize(static_cast<size_t>(elems * sizeof(float)));
             float* out = reinterpret_cast<float*>(tensor.f32_bytes.data());
             for (uint64_t i = 0; i < elems; ++i) {
                 uint16_t bits = 0;
                 std::memcpy(&bits, base + i * 2, 2);
                 out[i] = bf16_to_float(bits);
             }
+        } else if (dtype->str == "I32" || dtype->str == "I64" || dtype->str == "I16" ||
+                   dtype->str == "I8" || dtype->str == "U8" || dtype->str == "F8_E4M3" ||
+                   dtype->str == "F8_E5M2") {
+            // Packed checkpoint-adapter part (GPTQ/AWQ/bitsandbytes/FP8):
+            // keep the payload verbatim; apply_quant_adapters (below)
+            // decodes it or fails loudly. Byte length must match exactly.
+            const uint64_t bpe = (dtype->str == "I32") ? 4
+                                 : (dtype->str == "I64") ? 8
+                                 : (dtype->str == "I16" || dtype->str == "F16" ||
+                                    dtype->str == "BF16") ? 2
+                                                          : 1;
+            if (byte_len != elems * bpe) {
+                error = "safetensors tensor byte length mismatch: " + entry.first;
+                return false;
+            }
+            if (byte_len != 0) tensor.raw_bytes.assign(base, base + byte_len);
         } else {
             error = "unsupported safetensors dtype '" + dtype->str + "' for tensor " + entry.first +
-                    " (supported: F32, F16, BF16)";
+                    " (supported: F32, F16, BF16, F8_E4M3, F8_E5M2, plus packed I32/I64/U8/I8 "
+                    "checkpoint-adapter parts)";
             return false;
         }
         tensors.push_back(std::move(tensor));
@@ -354,6 +381,632 @@ bool read_safetensors_dir_grok(const std::string& input_dir, std::vector<SourceT
             return false;
         }
         tensors.push_back(std::move(merged));
+    }
+    return true;
+}
+
+// ---- checkpoint format adapters (input-side; third_party lib) -------------
+// quantization_config detection + packed-part dequantization to F32
+// SourceTensors named "<prefix>.weight" in HF [out, in] layout, so every
+// downstream per-architecture transform (permutation, fused splits, norm
+// shifts) and the existing wire/native emitters apply unchanged. Adapter
+// math lives in quant_format_adapters; this stage owns tensor grouping,
+// config-field extraction and loud failure by name. Proven blockers
+// (EXL2/EXL3/QTIP/AWQ-gemv/BNB-8bit) are recorded in
+// docs/hf-quant-adapters.md — never guessed values.
+
+struct QuantConfigInfo {
+    enum class Kind { None, Gptq, Awq, Bnb4, Fp8 };
+    Kind kind = Kind::None;
+    int bits = 0;
+    int64_t group_size = 128;
+    bool sym = false;
+    bool zeros_plus_one = true; // GPTQ checkpoint_format "gptq" (v1)
+    bool zero_point = true;     // AWQ
+    bool nf4 = true;            // bitsandbytes quant type
+    bool double_quant = false;  // bitsandbytes
+    int64_t bnb_blocksize = 64;
+    std::optional<std::pair<uint64_t, uint64_t>> weight_block; // FP8 block hint
+};
+
+std::string quant_str_field(const Json* qc, const char* key) {
+    const Json* v = qc != nullptr ? qc->find(key) : nullptr;
+    return (v != nullptr && v->type == Json::Type::String) ? v->str : std::string{};
+}
+
+std::optional<int64_t> quant_int_field(const Json* qc, const char* key) {
+    const Json* v = qc != nullptr ? qc->find(key) : nullptr;
+    auto d = json_f64(v);
+    if (!d || std::floor(*d) != *d) return std::nullopt;
+    return static_cast<int64_t>(*d);
+}
+
+bool quant_bool_field(const Json* qc, const char* key, bool fallback) {
+    const Json* v = qc != nullptr ? qc->find(key) : nullptr;
+    return (v != nullptr && v->type == Json::Type::Bool) ? v->boolean : fallback;
+}
+
+bool parse_quantization_config(const HfConfigView& cfg, QuantConfigInfo& out, std::string& error) {
+    const Json* qc = cfg.find("quantization_config");
+    if (qc == nullptr) return true; // plain FP checkpoint
+    if (qc->type != Json::Type::Object) {
+        error = "config.json quantization_config is not an object";
+        return false;
+    }
+    const std::string method = lower_ascii(quant_str_field(qc, "quant_method"));
+    // EXL2/EXL3/QTIP name the trellis family; no verifiable codec spec exists
+    // in .ref (see third_party README proven-blocker rows) — fail by name.
+    const std::string format_field =
+        lower_ascii(quant_str_field(qc, "quant_format")) + " " +
+        lower_ascii(quant_str_field(qc, "format"));
+    if (method.find("exl") != std::string::npos || method.find("qtip") != std::string::npos ||
+        format_field.find("exl2") != std::string::npos ||
+        format_field.find("exl3") != std::string::npos ||
+        format_field.find("qtip") != std::string::npos) {
+        error = "unsupported quantization_config quant_method '" + method +
+                "': EXL2/EXL3/QTIP checkpoint readers are proven blockers "
+                "(docs/hf-quant-adapters.md)";
+        return false;
+    }
+    if (method == "gptq") {
+        const auto bits = quant_int_field(qc, "bits");
+        if (!bits || (*bits != 2 && *bits != 3 && *bits != 4 && *bits != 8)) {
+            error = "gptq quantization_config: bits must be 2, 3, 4 or 8";
+            return false;
+        }
+        out.kind = QuantConfigInfo::Kind::Gptq;
+        out.bits = static_cast<int>(*bits);
+        out.group_size = quant_int_field(qc, "group_size").value_or(128);
+        if (out.group_size == 0 || out.group_size < -1) {
+            error = "gptq quantization_config: group_size must be positive or -1";
+            return false;
+        }
+        out.sym = quant_bool_field(qc, "sym", false);
+        std::string format = lower_ascii(quant_str_field(qc, "checkpoint_format"));
+        if (format.empty()) format = lower_ascii(quant_str_field(qc, "format"));
+        if (format.empty() || format == "gptq") {
+            out.zeros_plus_one = true;
+        } else if (format == "gptq_v2") {
+            out.zeros_plus_one = false;
+        } else {
+            error = "gptq quantization_config: unsupported checkpoint_format '" + format + "'";
+            return false;
+        }
+        return true;
+    }
+    if (method == "awq") {
+        const auto bits = quant_int_field(qc, "bits");
+        if (!bits || (*bits != 2 && *bits != 3 && *bits != 4)) {
+            error = "awq quantization_config: bits must be 2, 3 or 4";
+            return false;
+        }
+        std::string version = lower_ascii(quant_str_field(qc, "version"));
+        if (version.empty()) version = lower_ascii(quant_str_field(qc, "format"));
+        if (!version.empty() && version != "gemm") {
+            error = "awq quantization_config: version '" + version +
+                    "' unsupported (only 'gemm' packing implemented; 'gemv' is a proven "
+                    "blocker, docs/hf-quant-adapters.md)";
+            return false;
+        }
+        out.kind = QuantConfigInfo::Kind::Awq;
+        out.bits = static_cast<int>(*bits);
+        out.group_size = quant_int_field(qc, "group_size").value_or(128);
+        if (out.group_size == 0 || out.group_size < -1) {
+            error = "awq quantization_config: group_size must be positive or -1";
+            return false;
+        }
+        out.zero_point = quant_bool_field(qc, "zero_point", true);
+        return true;
+    }
+    if (method == "bitsandbytes") {
+        if (quant_bool_field(qc, "load_in_8bit", false)) {
+            error = "bitsandbytes quantization_config: load_in_8bit unsupported "
+                    "(BNB 8-bit state dequant is a proven blocker, "
+                    "docs/hf-quant-adapters.md)";
+            return false;
+        }
+        if (!quant_bool_field(qc, "load_in_4bit", false)) {
+            error = "bitsandbytes quantization_config: load_in_4bit is not true";
+            return false;
+        }
+        std::string qtype = lower_ascii(quant_str_field(qc, "bnb_4bit_quant_type"));
+        if (qtype.empty()) qtype = "fp4"; // HF BitsAndBytesConfig default
+        if (qtype != "nf4" && qtype != "fp4") {
+            error = "bitsandbytes quantization_config: unsupported "
+                    "bnb_4bit_quant_type '" +
+                    qtype + "'";
+            return false;
+        }
+        out.kind = QuantConfigInfo::Kind::Bnb4;
+        out.nf4 = qtype == "nf4";
+        out.double_quant = quant_bool_field(qc, "bnb_4bit_use_double_quant", false);
+        if (const auto bs = quant_int_field(qc, "bnb_4bit_block_size")) {
+            out.bnb_blocksize = *bs;
+        }
+        return true;
+    }
+    if (method == "fp8" || method == "fbgemm_fp8" || method == "finegrained_fp8" ||
+        method == "finegrained-fp8") {
+        out.kind = QuantConfigInfo::Kind::Fp8;
+        if (const Json* wb = qc->find("weight_block_size")) {
+            if (wb->type == Json::Type::Array && wb->array.size() == 2) {
+                const auto r = json_u64(&wb->array[0]);
+                const auto c = json_u64(&wb->array[1]);
+                if (r && c && *r > 0 && *c > 0) out.weight_block = std::make_pair(*r, *c);
+            }
+        }
+        return true;
+    }
+    if (method.empty()) {
+        error = "config.json quantization_config present but quant_method is missing";
+        return false;
+    }
+    error = "unsupported quantization_config quant_method '" + method +
+            "' (checkpoint adapters: gptq, awq, bitsandbytes 4-bit, fp8; "
+            "see docs/hf-quant-adapters.md)";
+    return false;
+}
+
+bool quant_tensor_floats(const SourceTensor& tensor, std::vector<float>& out, std::string& error) {
+    if (tensor.dtype != "F32" && tensor.dtype != "F16" && tensor.dtype != "BF16") {
+        error = "expected F32/F16/BF16 tensor, got '" + tensor.dtype + "' (" + tensor.name + ")";
+        return false;
+    }
+    out.resize(tensor.f32_bytes.size() / sizeof(float));
+    if (!out.empty()) std::memcpy(out.data(), tensor.f32_bytes.data(), tensor.f32_bytes.size());
+    return true;
+}
+
+bool quant_tensor_words(const SourceTensor& tensor, quant_format_adapters::Int32Words& out,
+                        std::string& error) {
+    if (tensor.dtype != "I32") {
+        error = "expected I32 packed tensor, got '" + tensor.dtype + "' (" + tensor.name + ")";
+        return false;
+    }
+    out.shape = tensor.shape;
+    out.words.resize(tensor.raw_bytes.size() / sizeof(uint32_t));
+    if (!out.words.empty()) {
+        std::memcpy(out.words.data(), tensor.raw_bytes.data(), tensor.raw_bytes.size());
+    }
+    return true;
+}
+
+bool quant_tensor_ints(const SourceTensor& tensor, std::vector<int64_t>& out, std::string& error) {
+    if (tensor.dtype == "I32") {
+        out.resize(tensor.raw_bytes.size() / sizeof(int32_t));
+        if (!out.empty()) {
+            std::vector<int32_t> tmp(out.size());
+            std::memcpy(tmp.data(), tensor.raw_bytes.data(), tensor.raw_bytes.size());
+            for (size_t i = 0; i < out.size(); ++i) out[i] = tmp[i];
+        }
+        return true;
+    }
+    if (tensor.dtype == "I64") {
+        out.resize(tensor.raw_bytes.size() / sizeof(int64_t));
+        if (!out.empty()) std::memcpy(out.data(), tensor.raw_bytes.data(), tensor.raw_bytes.size());
+        return true;
+    }
+    error = "expected I32/I64 tensor, got '" + tensor.dtype + "' (" + tensor.name + ")";
+    return false;
+}
+
+bool quant_tensor_u8(const SourceTensor& tensor, std::vector<uint8_t>& out, std::string& error) {
+    if (tensor.dtype != "U8" && tensor.dtype != "I8") {
+        error = "expected U8/I8 tensor, got '" + tensor.dtype + "' (" + tensor.name + ")";
+        return false;
+    }
+    out = tensor.raw_bytes;
+    return true;
+}
+
+SourceTensor make_f32_source(const std::string& name, const std::vector<uint64_t>& shape,
+                             std::vector<float>&& values) {
+    SourceTensor tensor;
+    tensor.name = name;
+    tensor.shape = shape;
+    tensor.dtype = "F32";
+    tensor.f32_bytes.resize(values.size() * sizeof(float));
+    if (!values.empty()) {
+        std::memcpy(tensor.f32_bytes.data(), values.data(), tensor.f32_bytes.size());
+    }
+    return tensor;
+}
+
+bool select_fp8_scale_mode(uint64_t rows, uint64_t cols, const std::vector<uint64_t>& scale_shape,
+                           uint64_t scale_count, const QuantConfigInfo& info,
+                           quant_format_adapters::Fp8ScaleMode& mode, uint64_t& block_rows,
+                           uint64_t& block_cols, std::string& error) {
+    block_rows = 0;
+    block_cols = 0;
+    if (scale_count == 1) {
+        mode = quant_format_adapters::Fp8ScaleMode::Scalar;
+        return true;
+    }
+    if (scale_count == rows) {
+        mode = quant_format_adapters::Fp8ScaleMode::PerRow;
+        return true;
+    }
+    if (scale_shape.size() == 2 && scale_shape[0] > 0 && scale_shape[1] > 0) {
+        if (info.weight_block) {
+            const uint64_t want_r = (rows + info.weight_block->first - 1) / info.weight_block->first;
+            const uint64_t want_c = (cols + info.weight_block->second - 1) / info.weight_block->second;
+            if (want_r == scale_shape[0] && want_c == scale_shape[1]) {
+                mode = quant_format_adapters::Fp8ScaleMode::Block2D;
+                block_rows = info.weight_block->first;
+                block_cols = info.weight_block->second;
+                return true;
+            }
+        }
+        if (rows % scale_shape[0] == 0 && cols % scale_shape[1] == 0) {
+            mode = quant_format_adapters::Fp8ScaleMode::Block2D;
+            block_rows = rows / scale_shape[0];
+            block_cols = cols / scale_shape[1];
+            return true;
+        }
+    }
+    error = "fp8 scale shape does not match scalar/per-row/block-grid for the weight shape";
+    return false;
+}
+
+bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& cfg,
+                          std::vector<SourceTensor>& output, std::vector<std::string>& dropped,
+                          std::string& adapter_name, std::string& error) {
+    namespace qa = quant_format_adapters;
+    output.clear();
+    dropped.clear();
+    adapter_name.clear();
+
+    for (const SourceTensor& tensor : input) {
+        if (qa::is_exl3_trellis_tensor_name(tensor.name)) {
+            error = "exl3 checkpoint adapter: " + qa::exl3_adapter_blocker_reason() +
+                    " (tensor '" + tensor.name + "')";
+            return false;
+        }
+    }
+
+    QuantConfigInfo info;
+    if (!parse_quantization_config(cfg, info, error)) return false;
+
+    std::map<std::string, size_t> by_name;
+    for (size_t i = 0; i < input.size(); ++i) by_name[input[i].name] = i;
+    auto find_tensor = [&by_name, &input](const std::string& name) -> const SourceTensor* {
+        const auto it = by_name.find(name);
+        return it == by_name.end() ? nullptr : &input[it->second];
+    };
+    std::set<std::string> consumed;
+    bool saw_packed = false;
+
+    if (info.kind == QuantConfigInfo::Kind::Gptq) {
+        adapter_name = "gptq";
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            const std::string& name = input[ti].name;
+            if (!ends_with(name, ".qweight")) continue;
+            saw_packed = true;
+            const std::string prefix = name.substr(0, name.size() - 8);
+            const SourceTensor* scales_t = find_tensor(prefix + ".scales");
+            if (scales_t == nullptr) {
+                error = "gptq adapter: missing scales tensor for '" + prefix + "'";
+                return false;
+            }
+            qa::GptqInput gin;
+            gin.bits = info.bits;
+            gin.group_size = info.group_size;
+            gin.sym = info.sym;
+            gin.zeros_plus_one = info.zeros_plus_one;
+            if (!quant_tensor_words(input[ti], gin.qweight, error)) return false;
+            std::vector<float> scales;
+            if (!quant_tensor_floats(*scales_t, scales, error)) return false;
+            if (scales_t->shape.size() != 2) {
+                error = "gptq adapter: scales for '" + prefix + "' must be 2-D [groups, out]";
+                return false;
+            }
+            gin.scale_groups = scales_t->shape[0];
+            gin.out_features = scales_t->shape[1];
+            gin.scales = std::move(scales);
+            if (const SourceTensor* zeros_t = find_tensor(prefix + ".qzeros")) {
+                if (!quant_tensor_words(*zeros_t, gin.qzeros, error)) return false;
+                gin.has_qzeros = true;
+                consumed.insert(zeros_t->name);
+            }
+            if (const SourceTensor* gidx_t = find_tensor(prefix + ".g_idx")) {
+                if (!quant_tensor_ints(*gidx_t, gin.g_idx, error)) return false;
+                gin.has_g_idx = true;
+                consumed.insert(gidx_t->name);
+            }
+            // in_features: g_idx length wins; else groups*group_size when it
+            // agrees with the packed word count; else the word-derived
+            // count (bits dividing 32 only — 3-bit per-channel without
+            // g_idx is ambiguous and fails loudly in the adapter check).
+            if (gin.has_g_idx) {
+                gin.in_features = gin.g_idx.size();
+            } else if (info.group_size > 0) {
+                gin.in_features = gin.scale_groups * static_cast<uint64_t>(info.group_size);
+            } else if (info.bits != 3) {
+                gin.in_features = gin.qweight.shape.empty()
+                                      ? 0
+                                      : gin.qweight.shape[0] * (32u / static_cast<uint32_t>(info.bits));
+            }
+            std::vector<float> decoded;
+            if (!qa::dequant_gptq(gin, decoded, error)) {
+                error = "gptq adapter ('" + prefix + "'): " + error;
+                return false;
+            }
+            output.push_back(make_f32_source(prefix + ".weight",
+                                             {gin.out_features, gin.in_features},
+                                             std::move(decoded)));
+            consumed.insert(name);
+            consumed.insert(scales_t->name);
+        }
+        if (!saw_packed) {
+            error = "gptq adapter: quantization_config declares gptq but no .qweight "
+                    "tensors were found in the checkpoint";
+            return false;
+        }
+    } else if (info.kind == QuantConfigInfo::Kind::Awq) {
+        adapter_name = "awq";
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            const std::string& name = input[ti].name;
+            if (!ends_with(name, ".qweight")) continue;
+            saw_packed = true;
+            const std::string prefix = name.substr(0, name.size() - 8);
+            const SourceTensor* scales_t = find_tensor(prefix + ".scales");
+            if (scales_t == nullptr) {
+                error = "awq adapter: missing scales tensor for '" + prefix + "'";
+                return false;
+            }
+            qa::AwqInput ain;
+            ain.bits = info.bits;
+            ain.group_size = info.group_size;
+            if (!quant_tensor_words(input[ti], ain.qweight, error)) return false;
+            std::vector<float> scales;
+            if (!quant_tensor_floats(*scales_t, scales, error)) return false;
+            if (scales_t->shape.size() != 2) {
+                error = "awq adapter: scales for '" + prefix + "' must be 2-D [groups, out]";
+                return false;
+            }
+            ain.scale_groups = scales_t->shape[0];
+            ain.out_features = scales_t->shape[1];
+            ain.in_features = ain.qweight.shape.empty() ? 0 : ain.qweight.shape[0];
+            ain.scales = std::move(scales);
+            if (const SourceTensor* zeros_t = find_tensor(prefix + ".qzeros")) {
+                if (!quant_tensor_words(*zeros_t, ain.qzeros, error)) return false;
+                ain.has_qzeros = true;
+                consumed.insert(zeros_t->name);
+            } else if (info.zero_point) {
+                error = "awq adapter: zero_point=true for '" + prefix +
+                        "' but no qzeros tensor exists (symmetric fallback requires "
+                        "zero_point=false in quantization_config)";
+                return false;
+            }
+            std::vector<float> decoded;
+            if (!qa::dequant_awq(ain, decoded, error)) {
+                error = "awq adapter ('" + prefix + "'): " + error;
+                return false;
+            }
+            output.push_back(make_f32_source(prefix + ".weight",
+                                             {ain.out_features, ain.in_features},
+                                             std::move(decoded)));
+            consumed.insert(name);
+            consumed.insert(scales_t->name);
+        }
+        if (!saw_packed) {
+            error = "awq adapter: quantization_config declares awq but no .qweight "
+                    "tensors were found in the checkpoint";
+            return false;
+        }
+    } else if (info.kind == QuantConfigInfo::Kind::Bnb4) {
+        adapter_name = info.nf4 ? "bitsandbytes-nf4" : "bitsandbytes-fp4";
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            const std::string& name = input[ti].name;
+            if (!ends_with(name, ".weight.absmax")) continue;
+            saw_packed = true;
+            const std::string weight_name = name.substr(0, name.size() - 7); // strip ".absmax"
+            const SourceTensor* packed_t = find_tensor(weight_name);
+            if (packed_t == nullptr) {
+                error = "bnb adapter: absmax tensor '" + name + "' has no packed weight '" +
+                        weight_name + "'";
+                return false;
+            }
+            if (packed_t->shape.size() != 2) {
+                error = "bnb adapter: packed weight '" + weight_name + "' must be 2-D";
+                return false;
+            }
+            qa::BnbInput bin;
+            bin.nf4 = info.nf4;
+            bin.blocksize = static_cast<int>(info.bnb_blocksize);
+            bin.rows = packed_t->shape[0];
+            const uint64_t packed_cols = packed_t->shape[1];
+            if (!quant_tensor_u8(*packed_t, bin.packed, error)) return false;
+            const SourceTensor& absmax_t = input[ti];
+            const bool absmax_is_codes = absmax_t.dtype == "U8" || absmax_t.dtype == "I8";
+            const SourceTensor* nested_t = find_tensor(weight_name + ".nested_absmax");
+            const SourceTensor* nested_map_t = find_tensor(weight_name + ".nested_quant_map");
+            const SourceTensor* nested_off_t =
+                find_tensor(weight_name + ".nested_absmax_offset");
+            if (nested_off_t == nullptr) {
+                nested_off_t = find_tensor(weight_name + ".quant_state.offset");
+            }
+            bin.double_quant = info.double_quant || nested_t != nullptr;
+            uint64_t absmax_count = 0;
+            if (bin.double_quant) {
+                if (!absmax_is_codes) {
+                    error = "bnb adapter: double-quant checkpoint '" + weight_name +
+                            "' must store absmax codes as U8/I8";
+                    return false;
+                }
+                if (!quant_tensor_u8(absmax_t, bin.absmax_codes, error)) return false;
+                absmax_count = bin.absmax_codes.size();
+                if (nested_t == nullptr || nested_map_t == nullptr) {
+                    error = "bnb adapter: double-quant checkpoint '" + weight_name +
+                            "' is missing nested_absmax/nested_quant_map tensors";
+                    return false;
+                }
+                if (!quant_tensor_floats(*nested_t, bin.nested_absmax, error)) return false;
+                if (!quant_tensor_floats(*nested_map_t, bin.nested_quant_map, error)) {
+                    return false;
+                }
+                if (nested_off_t != nullptr) {
+                    if (!quant_tensor_floats(*nested_off_t, bin.nested_absmax_offset, error)) {
+                        return false;
+                    }
+                    consumed.insert(nested_off_t->name);
+                } else {
+                    const uint64_t nblocks =
+                        (absmax_count + static_cast<uint64_t>(bin.nested_blocksize) - 1) /
+                        static_cast<uint64_t>(bin.nested_blocksize);
+                    bin.nested_absmax_offset.assign(static_cast<size_t>(nblocks), 0.0f);
+                }
+                consumed.insert(nested_t->name);
+                consumed.insert(nested_map_t->name);
+            } else {
+                if (!quant_tensor_floats(absmax_t, bin.absmax, error)) return false;
+                absmax_count = bin.absmax.size();
+            }
+            if (const SourceTensor* qmap_t = find_tensor(weight_name + ".quant_map")) {
+                if (!quant_tensor_floats(*qmap_t, bin.quant_map, error)) return false;
+                consumed.insert(qmap_t->name);
+            }
+            // cols: even packed width preferred; the odd trailing-column
+            // case is accepted only when the absmax count proves it.
+            const uint64_t bs = static_cast<uint64_t>(bin.blocksize);
+            auto blocks_for = [bs](uint64_t rows, uint64_t cols) {
+                return (rows * cols + bs - 1) / bs;
+            };
+            if (blocks_for(bin.rows, packed_cols * 2) == absmax_count) {
+                bin.cols = packed_cols * 2;
+            } else if (blocks_for(bin.rows, packed_cols * 2 - 1) == absmax_count &&
+                       packed_cols > 0) {
+                bin.cols = packed_cols * 2 - 1;
+            } else {
+                error = "bnb adapter: absmax count disagrees with packed shape for '" +
+                        weight_name + "'";
+                return false;
+            }
+            std::vector<float> decoded;
+            if (!qa::dequant_bnb_4bit(bin, decoded, error)) {
+                error = "bnb adapter ('" + weight_name + "'): " + error;
+                return false;
+            }
+            output.push_back(
+                make_f32_source(weight_name, {bin.rows, bin.cols}, std::move(decoded)));
+            consumed.insert(weight_name);
+            consumed.insert(name);
+            if (const SourceTensor* qstate_t = find_tensor(weight_name + ".quant_state")) {
+                (void)qstate_t; // legacy marker tensor: consumed below if present
+                consumed.insert(qstate_t->name);
+            }
+        }
+        if (!saw_packed) {
+            error = "bnb adapter: quantization_config declares bitsandbytes 4-bit but no "
+                    ".weight.absmax tensors were found in the checkpoint";
+            return false;
+        }
+    }
+
+    // FP8 pass: F8 tensors always (direct or scaled); FP tensors only when
+    // the config declares fp8 pseudoquant sidecars.
+    {
+        auto scale_sibling = [&find_tensor](const std::string& wname) -> const SourceTensor* {
+            if (const SourceTensor* s = find_tensor(wname + "_scale_inv")) return s;
+            if (const SourceTensor* s = find_tensor(wname + "_scale")) return s;
+            if (ends_with(wname, ".weight")) {
+                const std::string stem = wname.substr(0, wname.size() - 7);
+                if (const SourceTensor* s = find_tensor(stem + ".scale")) return s;
+            }
+            return nullptr;
+        };
+        if (info.kind == QuantConfigInfo::Kind::Fp8) {
+            static const char* kActivationSuffixes[] = {".activation_scale", "_activation_scale",
+                                                        ".input_scale", ".qscale_act"};
+            for (const SourceTensor& tensor : input) {
+                for (const char* suffix : kActivationSuffixes) {
+                    if (ends_with(tensor.name, suffix)) {
+                        dropped.push_back(tensor.name);
+                        consumed.insert(tensor.name);
+                        break;
+                    }
+                }
+            }
+        }
+        bool saw_fp8 = false;
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            SourceTensor& tensor = input[ti];
+            if (consumed.count(tensor.name) != 0) continue;
+            const bool is_e4m3 = tensor.dtype == "F8_E4M3";
+            const bool is_e5m2 = tensor.dtype == "F8_E5M2";
+            const bool is_fp = tensor.dtype == "F32" || tensor.dtype == "F16" ||
+                               tensor.dtype == "BF16";
+            if (!is_e4m3 && !is_e5m2 && !(info.kind == QuantConfigInfo::Kind::Fp8 && is_fp)) {
+                continue;
+            }
+            const SourceTensor* scale_t = scale_sibling(tensor.name);
+            if (is_fp && scale_t == nullptr) continue; // plain FP tensor: normal path
+            if (tensor.shape.size() > 2) {
+                error = "fp8 adapter: weight '" + tensor.name + "' must be at most 2-D";
+                return false;
+            }
+            const uint64_t rows = tensor.shape.empty() ? 1 : tensor.shape[0];
+            const uint64_t cols = tensor.shape.size() > 1 ? tensor.shape[1] : 1;
+            qa::Fp8ScaleMode mode = qa::Fp8ScaleMode::None;
+            uint64_t block_rows = 0;
+            uint64_t block_cols = 0;
+            std::vector<float> scales;
+            if (scale_t != nullptr) {
+                if (!quant_tensor_floats(*scale_t, scales, error)) return false;
+                if (!select_fp8_scale_mode(rows, cols, scale_t->shape, scales.size(), info, mode,
+                                           block_rows, block_cols, error)) {
+                    error = "fp8 adapter ('" + tensor.name + "'): " + error;
+                    return false;
+                }
+                consumed.insert(scale_t->name);
+            }
+            saw_fp8 = true;
+            std::vector<float> decoded;
+            if (is_fp) {
+                if (!quant_tensor_floats(tensor, decoded, error)) return false;
+                for (uint64_t r = 0; r < rows; ++r) {
+                    for (uint64_t c = 0; c < cols; ++c) {
+                        const uint64_t idx = r * cols + c;
+                        float scale = 1.0f;
+                        if (mode == qa::Fp8ScaleMode::Scalar) scale = scales[0];
+                        else if (mode == qa::Fp8ScaleMode::PerRow) scale = scales[static_cast<size_t>(r)];
+                        else if (mode == qa::Fp8ScaleMode::Block2D) {
+                            const uint64_t grid_cols = (cols + block_cols - 1) / block_cols;
+                            scale = scales[static_cast<size_t>((r / block_rows) * grid_cols +
+                                                               (c / block_cols))];
+                        }
+                        decoded[static_cast<size_t>(idx)] *= scale;
+                    }
+                }
+            } else {
+                if (!qa::dequant_fp8(tensor.raw_bytes, rows, cols, is_e4m3, mode, scales,
+                                     block_rows, block_cols, decoded, error)) {
+                    error = "fp8 adapter ('" + tensor.name + "'): " + error;
+                    return false;
+                }
+            }
+            output.push_back(make_f32_source(tensor.name, tensor.shape, std::move(decoded)));
+            consumed.insert(tensor.name);
+        }
+        if (saw_fp8 && adapter_name.empty()) adapter_name = "fp8";
+        if (info.kind == QuantConfigInfo::Kind::Fp8 && !saw_fp8) {
+            error = "fp8 adapter: quantization_config declares fp8 but no FP8 or "
+                    "scale-paired tensors were found in the checkpoint";
+            return false;
+        }
+    }
+
+    for (SourceTensor& tensor : input) {
+        if (consumed.count(tensor.name) != 0) continue;
+        if (tensor.dtype == "F32" || tensor.dtype == "F16" || tensor.dtype == "BF16") {
+            output.push_back(std::move(tensor));
+        } else {
+            error = "unsupported safetensors dtype '" + tensor.dtype + "' for tensor " +
+                    tensor.name +
+                    " (supported: F32, F16, BF16, F8_E4M3, F8_E5M2, plus packed "
+                    "GPTQ/AWQ/bitsandbytes parts handled by the checkpoint adapters)";
+            return false;
+        }
     }
     return true;
 }
@@ -4559,13 +5212,24 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
 
-    std::vector<SourceTensor> source_tensors;
+    std::vector<SourceTensor> raw_tensors;
     std::string st_error;
     {
         const bool read_ok = spec->id == SpecId::Grok
-                                 ? read_safetensors_dir_grok(input_dir, source_tensors, st_error)
-                                 : read_safetensors_dir(input_dir, source_tensors, st_error);
+                                 ? read_safetensors_dir_grok(input_dir, raw_tensors, st_error)
+                                 : read_safetensors_dir(input_dir, raw_tensors, st_error);
         if (!read_ok) { fail(st_error); return; }
+    }
+    std::vector<SourceTensor> source_tensors;
+    std::vector<std::string> adapter_dropped;
+    std::string adapter_error;
+    if (!apply_quant_adapters(std::move(raw_tensors), cfg, source_tensors, adapter_dropped,
+                              report.quant_adapter, adapter_error)) {
+        fail(adapter_error);
+        return;
+    }
+    for (const std::string& dropped_name : adapter_dropped) {
+        report.skipped_tensors.push_back(dropped_name);
     }
 
     // Phi3 long/short rope factors are generated from rope_parameters.

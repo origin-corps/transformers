@@ -155,6 +155,43 @@ public:
 };
 
 // ========================================================================
+// FusedChunkedCrossEntropyFunction
+//
+// Logits are bias-free per-row output projection
+// hidden[B,K] @ output_weight[V,K]^T; targets are V-class integer labels
+// stored in F32. The output projection and cross-entropy are fused per
+// output-row chunk. Full [B,V]
+// logits/logits-grad are never materialized; only saved hidden, output weight
+// and targets are retained. Semantics match CrossEntropyFunction on the
+// corresponding materialized logits (including target clamping + 1/B scaling).
+// Provenance: independently implemented C++20; Unsloth chunked-CE recipe.
+// ========================================================================
+
+class FusedChunkedCrossEntropyFunction : public AutogradFunction {
+public:
+    explicit FusedChunkedCrossEntropyFunction(int64_t chunk_rows = 1)
+        : chunk_rows_(chunk_rows > 0 ? chunk_rows : 1) {}
+
+    std::vector<Tensor> forward(const std::vector<Tensor>& inputs) override;
+    std::vector<Tensor> backward(const std::vector<Tensor>& grad_output) override;
+
+private:
+    int64_t chunk_rows_;
+};
+
+// ========================================================================
+// FusedSwiGLUFunction: out = silu(gate) * up; gate/up shapes match.
+// One fused elementwise forward + backward; no separate silu(gate) tensor.
+// Provenance: independently implemented C++20; Unsloth fused-SwiGLU recipe.
+// ========================================================================
+
+class FusedSwiGLUFunction : public AutogradFunction {
+public:
+    std::vector<Tensor> forward(const std::vector<Tensor>& inputs) override;
+    std::vector<Tensor> backward(const std::vector<Tensor>& grad_output) override;
+};
+
+// ========================================================================
 // RotaryFunction: applies RoPE rotation (differentiable)
 // ========================================================================
 
@@ -170,6 +207,25 @@ private:
     Tensor cos_cached_, sin_cached_;
     int64_t seq_start_, seq_len_;
     int64_t B_, H_, S_, D_;
+};
+
+// ========================================================================
+// FusedRotaryQKFunction: apply shared RoPE caches to Q and K in one call.
+// Q/K shapes [B,Hq/Hk,S,D], same B/S/D; heads may differ. No intermediate
+// Q/K clones are created for cache lookup; in-place storage is not required.
+// Provenance: independently implemented C++20; Unsloth fused Q+K RoPE recipe.
+// ========================================================================
+
+class FusedRotaryQKFunction : public AutogradFunction {
+public:
+    FusedRotaryQKFunction(int64_t hd, const Tensor& cos, const Tensor& sin,
+                          int64_t ss, int64_t sl);
+    std::vector<Tensor> forward(const std::vector<Tensor>& inputs) override;
+    std::vector<Tensor> backward(const std::vector<Tensor>& grad_output) override;
+
+private:
+    Tensor cos_cached_, sin_cached_;
+    int64_t seq_start_;
 };
 
 // ========================================================================
