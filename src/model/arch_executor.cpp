@@ -417,6 +417,14 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             case FusionOp::kSigmoid: { auto * a = in(0); if (ok) result = quant_tensor_sigmoid(ctx, a); break; }
             case FusionOp::kSilu: { auto * a = in(0); if (ok) result = quant_tensor_silu(ctx, a); break; }
             case FusionOp::kGelu: { auto * a = in(0); if (ok) result = quant_tensor_gelu(ctx, a); break; }
+            case FusionOp::kXielu: {
+                auto * a = in(0);
+                if (ok) {
+                    result = quant_tensor_xielu(ctx, a, node.fparams[0], node.fparams[1], node.fparams[2],
+                                                 node.fparams[3]);
+                }
+                break;
+            }
             case FusionOp::kTanh: { auto * a = in(0); if (ok) result = quant_tensor_tanh(ctx, a); break; }
             case FusionOp::kRelu: { auto * a = in(0); if (ok) result = quant_tensor_relu(ctx, a); break; }
             case FusionOp::kExp: { auto * a = in(0); if (ok) result = quant_tensor_exp(ctx, a); break; }

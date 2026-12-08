@@ -435,6 +435,12 @@ std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec) {
         if (spec.attn_sinks) {
             w.add_tensor(blk(i, "attn_sinks"), {static_cast<int64_t>(spec.n_head)});
         }
+        if (spec.attn_gate) {
+            w.add_tensor(blk(i, "attn_gate"), {static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_head)});
+        }
+        if (spec.layer_out_scale) {
+            w.add_tensor("blk." + std::to_string(i) + ".layer_output_scale", {1});
+        }
         if (spec.post_norms || spec.attn_post_as_ffn_norm) {
             w.add_tensor(blk(i, "attn_post_norm"), {static_cast<int64_t>(spec.n_embd)});
         } else if (spec.extra_post_norms) {

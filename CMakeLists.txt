@@ -177,6 +177,13 @@ add_library(quant_arch_models STATIC
   src/model/arch/gemma3.cpp
   src/model/arch/refact.cpp
   src/model/arch/mpt.cpp
+  src/model/arch/apertus.cpp
+  src/model/arch/spark2_5.cpp
+  src/model/arch/talkie.cpp
+  src/model/arch/nanbeige.cpp
+  src/model/arch/deci.cpp
+  src/model/arch/minicpm3.cpp
+  src/model/arch/plamo2.cpp
   src/model/arch/cohere2.cpp
   src/model/arch/starcoder2.cpp
   src/model/arch/bloom.cpp

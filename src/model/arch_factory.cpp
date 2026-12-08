@@ -66,6 +66,13 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Gemma3:
         case QuantArch::Refact:
         case QuantArch::Mpt:
+        case QuantArch::Apertus:
+        case QuantArch::Spark25:
+        case QuantArch::Talkie:
+        case QuantArch::Nanbeige:
+        case QuantArch::Deci:
+        case QuantArch::Minicpm3:
+        case QuantArch::Plamo2:
         case QuantArch::Jais:
         case QuantArch::Mellum:
         case QuantArch::HunyuanDense:
@@ -231,6 +238,13 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Gemma3:
             case QuantArch::Refact:
             case QuantArch::Mpt:
+            case QuantArch::Apertus:
+            case QuantArch::Spark25:
+            case QuantArch::Talkie:
+            case QuantArch::Nanbeige:
+            case QuantArch::Deci:
+            case QuantArch::Minicpm3:
+            case QuantArch::Plamo2:
             case QuantArch::HunyuanDense:
             case QuantArch::Cohere2:
             case QuantArch::Jais:
@@ -308,6 +322,13 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Gemma3: return std::make_unique<FusionGemma3Model>();
         case QuantArch::Refact: return std::make_unique<FusionRefactModel>();
         case QuantArch::Mpt: return std::make_unique<FusionMptModel>();
+        case QuantArch::Apertus: return std::make_unique<FusionApertusModel>();
+        case QuantArch::Spark25: return std::make_unique<FusionSpark25Model>();
+        case QuantArch::Talkie: return std::make_unique<FusionTalkieModel>();
+        case QuantArch::Nanbeige: return std::make_unique<FusionNanbeigeModel>();
+        case QuantArch::Deci: return std::make_unique<FusionDeciModel>();
+        case QuantArch::Minicpm3: return std::make_unique<FusionMiniCpm3Model>();
+        case QuantArch::Plamo2: return std::make_unique<FusionPlamo2Model>();
         case QuantArch::Mellum: return std::make_unique<FusionMellumModel>();
         case QuantArch::HunyuanDense: return std::make_unique<FusionHunyuanDenseModel>();
         case QuantArch::Stablelm: return std::make_unique<FusionStableLmModel>();
