@@ -446,6 +446,11 @@ std::string ImageCaptioning::caption(const Tensor& image, int max_tokens) {
 
     {
         int64_t img_len = std::min(image_feat.numel(), (int64_t)64);
+        if (text_decoder_->config.max_seq_len > 0) {
+            const int64_t max_image_tokens =
+                std::max<int64_t>(0, text_decoder_->config.max_seq_len - 1);
+            img_len = std::min(img_len, max_image_tokens);
+        }
         const float* img_data = image_feat.data<float>();
         if (img_data == nullptr) {
             std::cerr << "[ImageCaptioning] null feature data" << std::endl;
@@ -456,6 +461,8 @@ std::string ImageCaptioning::caption(const Tensor& image, int max_tokens) {
     }
 
     for (int i = 0; i < max_tokens; i++) {
+        if (text_decoder_->config.max_seq_len > 0 &&
+            (int64_t)tokens.size() >= text_decoder_->config.max_seq_len) break;
         Tensor input({1, (int64_t)tokens.size()});
         float* id = input.data<float>();
         if (id == nullptr) {
@@ -530,6 +537,12 @@ std::string VisualQA::answer(const Tensor& image, const std::string& question) {
     int64_t img_prefix_len = 0;
     {
         int64_t img_len = std::min(image_feat.numel(), (int64_t)64);
+        const int64_t max_seq_len = text_decoder_->config.max_seq_len;
+        if (max_seq_len > 0) {
+            const int64_t max_image_tokens =
+                std::max<int64_t>(0, max_seq_len - 1 - (int64_t)q_tokens.size());
+            img_len = std::min(img_len, max_image_tokens);
+        }
         const float* img_data = image_feat.data<float>();
         if (img_data == nullptr) {
             std::cerr << "[VisualQA] null feature data" << std::endl;
@@ -545,6 +558,15 @@ std::string VisualQA::answer(const Tensor& image, const std::string& question) {
         img_prefix_len = img_len;
     }
 
+    const int64_t max_seq_len = text_decoder_->config.max_seq_len;
+    if (max_seq_len > 0 &&
+        (int64_t)(1 + img_prefix_len + (int64_t)q_tokens.size()) > max_seq_len) {
+        const int64_t allowed_question_tokens =
+            std::max<int64_t>(0, max_seq_len - 1 - img_prefix_len);
+        if ((int64_t)q_tokens.size() > allowed_question_tokens)
+            q_tokens.resize((size_t)allowed_question_tokens);
+    }
+
     tokens.insert(tokens.end(), q_tokens.begin(), q_tokens.end());
 
     int64_t V = text_decoder_->vocab_size();
@@ -554,6 +576,7 @@ std::string VisualQA::answer(const Tensor& image, const std::string& question) {
     }
 
     for (int i = 0; i < 64; i++) {
+        if (max_seq_len > 0 && (int64_t)tokens.size() >= max_seq_len) break;
         Tensor input({1, (int64_t)tokens.size()});
         float* id = input.data<float>();
         if (id == nullptr) {
