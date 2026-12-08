@@ -779,6 +779,215 @@ void test_exl3_adapter() {
     }
 }
 
+void test_awq_gemv_fast_adapter() {
+    namespace qa = quant_format_adapters;
+    // out=8, in=64, group=32 (2 groups). Test-side forward pack mirrors
+    // AutoAWQ pack_intweight steps A (within-32 transpose), B (8-group
+    // transpose), C (row interleave into int16 words).
+    const uint64_t O = 8, I = 64;
+    std::vector<uint32_t> codes(O * I);
+    for (uint64_t o = 0; o < O; ++o)
+        for (uint64_t i = 0; i < I; ++i)
+            codes[static_cast<size_t>(o * I + i)] = static_cast<uint32_t>((o * 5 + i * 3) % 16);
+    auto fwd_i1 = [](uint64_t i) {
+        const uint64_t p = i % 32;
+        const uint64_t a = p / 8, b = (p % 8) / 2, c = p % 2;
+        const uint64_t pA = b * 8 + a * 2 + c;
+        const uint64_t grp = pA / 8, q = pA % 8;
+        const uint64_t pB = grp * 8 + (q % 2) * 4 + (q / 2);
+        return (i / 32) * 32 + pB;
+    };
+    qa::AwqGemvFastInput in;
+    in.bits = 4;
+    in.group_size = 32;
+    in.in_features = I;
+    in.out_features = O;
+    in.qweight.assign((O / 4) * I, 0);
+    for (uint64_t o = 0; o < O; ++o) {
+        for (uint64_t i = 0; i < I; ++i) {
+            const uint64_t i1 = fwd_i1(i);
+            const uint64_t f = (o % 4) * 64 + (i1 % 64);
+            const uint64_t widx = (o / 4) * I + (i1 / 64) * 64 + f / 4;
+            in.qweight[static_cast<size_t>(widx)] |=
+                static_cast<uint16_t>(codes[static_cast<size_t>(o * I + i)] << ((f % 4) * 4));
+        }
+    }
+    in.scales_rows = 4; // padded beyond 2 groups
+    in.scales.assign(static_cast<size_t>(4 * O), 999.0f);
+    in.qzeros.assign(static_cast<size_t>(4 * O), 999.0f);
+    std::vector<float> expected(O * I);
+    for (uint64_t o = 0; o < O; ++o) {
+        for (uint64_t g = 0; g < 2; ++g) {
+            const float scale = g == 0 ? 0.5f : 2.0f;
+            const float zero = static_cast<float>((o + g * 3) % 16);
+            in.scales[static_cast<size_t>(g * O + o)] = scale;
+            in.qzeros[static_cast<size_t>(g * O + o)] = -scale * zero;
+        }
+        for (uint64_t i = 0; i < I; ++i) {
+            const uint64_t g = i / 32;
+            const float scale = g == 0 ? 0.5f : 2.0f;
+            const float zero = static_cast<float>((o + g * 3) % 16);
+            expected[static_cast<size_t>(o * I + i)] =
+                static_cast<float>(codes[static_cast<size_t>(o * I + i)]) * scale - scale * zero;
+        }
+    }
+    in.has_qzeros = true;
+    std::vector<float> out;
+    std::string err;
+    check(qa::dequant_awq_gemv_fast(in, out, err), "awq gemv_fast adapter succeeds: " + err);
+    check(vec_eq(out, expected), "awq gemv_fast interleaved packing exact values");
+    qa::AwqGemvFastInput bad = in;
+    bad.bits = 3;
+    check(!qa::dequant_awq_gemv_fast(bad, out, err), "awq gemv_fast non-4bit rejected");
+}
+
+void test_exl3_nx_and_embedding() {
+    namespace qa = quant_format_adapters;
+    std::vector<float> out;
+    std::string err;
+    auto make_nx = [](qa::Exl3Codebook cb, uint64_t W, uint16_t fill) {
+        qa::Exl3Input in;
+        in.tiles_k = 8;
+        in.tiles_n = 8;
+        in.tile_words = W;
+        in.trellis.assign(static_cast<size_t>(64 * W), fill);
+        in.suh.assign(128, 1.0f);
+        in.svh.assign(128, 1.0f);
+        in.codebook = cb;
+        return in;
+    };
+    {
+        // Q4NX zero stream: every state 0 -> every value -15/sqrt(42.5).
+        const auto in = make_nx(qa::Exl3Codebook::Q4nx, 40, 0);
+        check(qa::dequant_exl3(in, out, err), "exl3 q4nx zero dequant succeeds: " + err);
+        const float c = static_cast<float>(-15.0 / std::sqrt(42.5));
+        bool ok = out.size() == 128 * 128 && near_f(out[0], 128.0f * c, 1e-4f);
+        for (size_t i = 1; i < out.size() && ok; ++i) ok = near_f(out[i], 0.0f, 1e-4f);
+        check(ok, "exl3 q4nx zero-trellis concentration");
+        auto bad = make_nx(qa::Exl3Codebook::Q4nx, 64, 0); // kv=16 not a q4nx rate
+        check(!qa::dequant_exl3(bad, out, err), "exl3 q4nx kv=16 rejected");
+    }
+    {
+        // R4NX zero stream: states 0 -> levels 0 -> exact zero matrix.
+        const auto in = make_nx(qa::Exl3Codebook::R4nx, 64, 0);
+        check(qa::dequant_exl3(in, out, err), "exl3 r4nx zero dequant succeeds: " + err);
+        bool ok = out.size() == 128 * 128;
+        for (float v : out) ok = ok && v == 0.0f;
+        check(ok, "exl3 r4nx zero-trellis exact zeros");
+    }
+    {
+        // Q4NX all-ones stream: every state is the all-ones (32-kv)-bit value;
+        // compare against a naive reference (spec decode + perm + Hadamard).
+        const uint64_t W = 40, kv = 10;
+        const auto in = make_nx(qa::Exl3Codebook::Q4nx, W, 0xFFFF);
+        check(qa::dequant_exl3(in, out, err), "exl3 q4nx ones dequant succeeds: " + err);
+        const uint64_t state_mask = (1ULL << (32 - kv)) - 1ULL;
+        auto state_vals = [&](uint64_t s, double v[4]) {
+            // All-ones stream: window is all ones (zero-extended for the
+            // first word), so state_s = ones >> shift & mask per the spec
+            // unpack formula (the first states are shorter than the mask).
+            const uint64_t end = kv * (s + 1);
+            const uint64_t index = (end - 1) / 32;
+            const uint64_t shift = 32 * (index + 1) - end;
+            const uint64_t window = index > 0 ? ~0ULL : 0xFFFFFFFFULL;
+            const uint64_t state = (window >> shift) & state_mask;
+            const uint64_t product = state * 0x83DCD12DULL;
+            for (int j = 0; j < 4; ++j) {
+                const uint64_t oct = (product >> (8 * j)) & 0xFFULL;
+                v[j] = (static_cast<double>((oct >> 4) & 15ULL) +
+                        static_cast<double>(oct & 15ULL) - 15.0) *
+                       (1.0 / std::sqrt(42.5));
+            }
+        };
+        std::vector<double> ref(128 * 128, 0.0);
+        // Place fragment values: value index s*4+j lands at perm[s*4+j].
+        for (uint64_t tk = 0; tk < 8; ++tk) {
+            for (uint64_t tn = 0; tn < 8; ++tn) {
+                for (int s = 0; s < 64; ++s) {
+                    double vals[4];
+                    state_vals(static_cast<uint64_t>(s), vals);
+                    for (int j = 0; j < 4; ++j) {
+                        const int idx = s * 4 + j;
+                        const int t = idx / 8, jj = idx % 8;
+                        const int r = (t % 4) * 2 + (jj & 1) + ((jj & 2) != 0 ? 8 : 0);
+                        const int c = (t / 4) + ((jj & 4) != 0 ? 8 : 0);
+                        ref[static_cast<size_t>((tk * 16 + r) * 128 + (tn * 16 + c))] = vals[j];
+                    }
+                }
+            }
+        }
+        auto sign = [](int i, int j) {
+            int v = i & j, p = 0;
+            while (v) { p += v & 1; v >>= 1; }
+            return (p % 2 == 0) ? 1.0 : -1.0;
+        };
+        const double sc = 1.0 / std::sqrt(128.0);
+        std::vector<double> tmp(128 * 128);
+        for (uint64_t i = 0; i < 128; ++i)
+            for (uint64_t c = 0; c < 128; ++c) {
+                double s = 0;
+                for (uint64_t j = 0; j < 128; ++j) s += sign(static_cast<int>(i), static_cast<int>(j)) * ref[static_cast<size_t>(j * 128 + c)];
+                tmp[static_cast<size_t>(i * 128 + c)] = s * sc;
+            }
+        bool ok = out.size() == 128 * 128;
+        for (uint64_t r = 0; r < 128 && ok; ++r) {
+            for (uint64_t c = 0; c < 128; ++c) {
+                double s = 0;
+                for (uint64_t i = 0; i < 128; ++i) s += sign(static_cast<int>(i), static_cast<int>(c)) * tmp[static_cast<size_t>(r * 128 + i)];
+                if (!near_f(out[static_cast<size_t>(c * 128 + r)], static_cast<float>(s * sc), 1e-4f)) ok = false;
+            }
+        }
+        check(ok, "exl3 q4nx ones-stream matches naive reference");
+    }
+    {
+        // Embedding rings: vocab=2, groups=1, K=2 (33 words), unit scale.
+        qa::Exl3EmbeddingInput emb;
+        emb.vocab = 2;
+        emb.groups = 1;
+        emb.words_per_group = 33;
+        emb.hidden = 256;
+        emb.trellis.assign(static_cast<size_t>(2 * 33), 0);
+        emb.trellis[0] = 0x3C00;  // fp16 1.0 scale, row 0
+        emb.trellis[33] = 0x3C00; // row 1
+        emb.signs.assign(256, 1.0f);
+        emb.signs[0] = 2.0f;
+        emb.signs[5] = 0.5f;
+        check(qa::dequant_exl3_embedding(emb, out, err),
+              "exl3 embedding dequant succeeds: " + err);
+        // mul1 decode(0) = -3.453125; FWHT concentrates const at index 0:
+        // value = 16 * -3.453125 * signs[0]=2 -> -110.5; index 5 of the
+        // rotated vector is 0, so signs there do not matter.
+        bool ok = out.size() == 2 * 256 && near_f(out[0], -110.5f, 1e-4f) &&
+                  near_f(out[256], -110.5f, 1e-4f);
+        for (size_t i = 1; i < out.size() && ok; ++i) {
+            if (i != 256) ok = near_f(out[i], 0.0f, 1e-4f);
+        }
+        check(ok, "exl3 embedding zero-ring concentration + signs");
+        qa::Exl3EmbeddingInput bad = emb;
+        bad.words_per_group = 34;
+        check(!qa::dequant_exl3_embedding(bad, out, err),
+              "exl3 embedding bad words_per_group rejected");
+    }
+    {
+        // Two groups with trim: hidden=300 < 2*256.
+        qa::Exl3EmbeddingInput emb;
+        emb.vocab = 1;
+        emb.groups = 2;
+        emb.words_per_group = 17; // K=1
+        emb.hidden = 300;
+        emb.trellis.assign(static_cast<size_t>(2 * 17), 0);
+        emb.trellis[0] = 0x3C00;  // group 0 scale 1.0
+        emb.trellis[17] = 0x3800; // group 1 scale 0.5
+        emb.signs.assign(static_cast<size_t>(2 * 256), 1.0f);
+        check(qa::dequant_exl3_embedding(emb, out, err),
+              "exl3 embedding 2-group dequant succeeds: " + err);
+        const float c = -3.453125f;
+        check(out.size() == 300 && near_f(out[0], 16.0f * c, 1e-4f) &&
+                  near_f(out[256], 8.0f * c, 1e-4f) && near_f(out[1], 0.0f, 1e-4f),
+              "exl3 embedding groups + hidden trim");
+    }
+}
+
 void test_exl3_detection() {
     namespace qa = quant_format_adapters;
     check(qa::is_exl3_trellis_tensor_name("model.layers.0.self_attn.q_proj.trellis"),
@@ -1371,6 +1580,81 @@ void test_exl3_e2e_llama() {
           "exl3 q_proj mcg zero-trellis wire values");
 }
 
+void test_exl3_embedding_e2e_llama() {
+    // hidden=8; embed trellis [5, 17] (K=1, one group), scale 1.0 per row,
+    // zero stream -> mul1 decode(0)*16 at column 0, zeros elsewhere.
+    std::vector<RawFixture> tensors;
+    append_llama_plain(tensors, false, false);
+    tensors.erase(tensors.begin()); // drop plain F32 embed_tokens
+    std::vector<uint16_t> emb_words(static_cast<size_t>(5 * 17), 0);
+    for (int v = 0; v < 5; ++v) emb_words[static_cast<size_t>(v * 17)] = 0x3C00;
+    tensors.push_back(raw_i16("model.embed_tokens.trellis", {5, 17}, emb_words));
+    tensors.push_back(raw_f32("model.embed_tokens.signs", {1, 256},
+                              std::vector<float>(256, 1.0f)));
+    const auto dir = make_case("fixture_exl3_emb_e2e",
+                               "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,"
+                               "\"intermediate_size\":16,\"num_hidden_layers\":1,"
+                               "\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                               "\"vocab_size\":5,\"max_position_embeddings\":128,"
+                               "\"rms_norm_eps\":1e-5,"
+                               "\"quantization_config\":{\"quant_method\":\"exl3\"}}",
+                               tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_ok(dir, "fixture_exl3_emb_e2e.gguf", report, file)) return;
+    check(report.quant_adapter == "exl3", "exl3 embedding adapter recorded in report");
+    const auto* emb = file.find_tensor("token_embd.weight");
+    const std::vector<float> w = emb != nullptr ? read_wire_f32(*emb) : std::vector<float>{};
+    // 16 * mul1_decode(0) = 16 * -3.453125 = -55.25 at column 0 of each row.
+    bool ok = w.size() == 5 * 8;
+    for (uint64_t v = 0; v < 5 && ok; ++v) {
+        ok = near_f(w[static_cast<size_t>(v * 8)], -55.25f, 1e-4f);
+        for (uint64_t i = 1; i < 8; ++i) ok = ok && near_f(w[static_cast<size_t>(v * 8 + i)], 0.0f, 1e-4f);
+    }
+    check(ok, "exl3 embedding trellis wire values");
+}
+
+void test_exl3_q4nx_e2e_llama() {
+    // hidden=128; q_proj q4nx trellis [8,8,40] all zero + .q4nx marker.
+    // Concentrated value: 128 * (-15/sqrt(42.5)).
+    std::vector<RawFixture> tensors;
+    tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 128}, seq(100, 640)));
+    tensors.push_back(raw_i16("model.layers.0.self_attn.q_proj.trellis", {8, 8, 40},
+                              std::vector<uint16_t>(8 * 8 * 40, 0)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.suh", {128},
+                              std::vector<float>(128, 1.0f)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.svh", {128},
+                              std::vector<float>(128, 1.0f)));
+    tensors.push_back(raw_i32("model.layers.0.self_attn.q_proj.q4nx", {}, {1}));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.weight", {64, 128}, seq(200, 64 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.weight", {64, 128}, seq(300, 64 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.weight", {128, 128}, seq(400, 128 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate_proj.weight", {256, 128}, seq(500, 256 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.down_proj.weight", {128, 256}, seq(600, 128 * 256)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.up_proj.weight", {256, 128}, seq(700, 256 * 128)));
+    tensors.push_back(raw_f32("model.layers.0.input_layernorm.weight", {128}, seq(800, 128)));
+    tensors.push_back(raw_f32("model.layers.0.post_attention_layernorm.weight", {128}, seq(900, 128)));
+    tensors.push_back(raw_f32("model.norm.weight", {128}, seq(1000, 128)));
+    tensors.push_back(raw_f32("lm_head.weight", {5, 128}, seq(1100, 640)));
+    const auto dir = make_case("fixture_exl3_q4nx_e2e",
+                               "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":128,"
+                               "\"intermediate_size\":256,\"num_hidden_layers\":1,"
+                               "\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                               "\"head_dim\":64,\"vocab_size\":5,"
+                               "\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+                               "\"quantization_config\":{\"quant_method\":\"exl3\"}}",
+                               tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_ok(dir, "fixture_exl3_q4nx_e2e.gguf", report, file)) return;
+    check(report.quant_adapter == "exl3", "exl3 q4nx adapter recorded in report");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    const std::vector<float> w = q != nullptr ? read_wire_f32(*q) : std::vector<float>{};
+    const float want = static_cast<float>(128.0 * (-15.0 / std::sqrt(42.5)));
+    check(w.size() == 128 * 128 && near_f(w[0], want, 1e-4f) && near_f(w[1], 0.0f, 1e-4f),
+          "exl3 q4nx zero-trellis wire value");
+}
+
 void test_loud_failures() {
     auto expect_fail = [](const char* dir_name, const std::string& config,
                              const std::vector<RawFixture>& tensors, const char* needle,
@@ -1448,6 +1732,8 @@ int main() {
     test_awq_gemv_adapter();
     test_bnb8_adapter();
     test_exl3_adapter();
+    test_awq_gemv_fast_adapter();
+    test_exl3_nx_and_embedding();
     test_exl3_detection();
     test_gptq_e2e_llama();
     test_awq_e2e_qwen2();
@@ -1456,6 +1742,8 @@ int main() {
     test_awq_gemv_e2e_llama();
     test_bnb8_e2e_llama();
     test_exl3_e2e_llama();
+    test_exl3_embedding_e2e_llama();
+    test_exl3_q4nx_e2e_llama();
     test_loud_failures();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

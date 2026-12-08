@@ -381,7 +381,7 @@ bool read_safetensors_dir_grok(const std::string& input_dir, std::vector<SourceT
 // docs/hf-quant-adapters.md — never guessed values.
 
 struct QuantConfigInfo {
-    enum class Kind { None, Gptq, Awq, AwqGemv, Bnb4, Bnb8, Fp8, Exl3 };
+    enum class Kind { None, Gptq, Awq, AwqGemv, AwqGemvFast, Bnb4, Bnb8, Fp8, Exl3 };
     Kind kind = Kind::None;
     int bits = 0;
     int64_t group_size = 128;
@@ -478,25 +478,22 @@ bool parse_quantization_config(const HfConfigView& cfg, QuantConfigInfo& out, st
         }
         std::string version = lower_ascii(quant_str_field(qc, "version"));
         if (version.empty()) version = lower_ascii(quant_str_field(qc, "format"));
-        if (version == "gemv_fast") {
-            error = "awq quantization_config: version 'gemv_fast' unsupported "
-                    "(interleaved kernel layout has no scalar dequant spec; "
-                    "docs/hf-quant-adapters.md)";
-            return false;
-        }
-        if (!version.empty() && version != "gemm" && version != "gemv") {
+        if (!version.empty() && version != "gemm" && version != "gemv" &&
+            version != "gemv_fast") {
             error = "awq quantization_config: version '" + version +
-                    "' unsupported (only 'gemm' and 'gemv' packing implemented; "
-                    "docs/hf-quant-adapters.md)";
+                    "' unsupported (only 'gemm', 'gemv' and 'gemv_fast' packing "
+                    "implemented; docs/hf-quant-adapters.md)";
             return false;
         }
-        if (version == "gemv" && *bits != 4) {
-            error = "awq quantization_config: 'gemv' packing spec is 4-bit only "
-                    "(AutoAWQ WQLinear_GEMV)";
+        if ((version == "gemv" || version == "gemv_fast") && *bits != 4) {
+            error = "awq quantization_config: '" + version +
+                    "' packing spec is 4-bit only (AutoAWQ WQLinear_GEMV/GEMVFast)";
             return false;
         }
-        out.kind = version == "gemv" ? QuantConfigInfo::Kind::AwqGemv
-                                     : QuantConfigInfo::Kind::Awq;
+        out.kind = version == "gemv_fast" ? QuantConfigInfo::Kind::AwqGemvFast
+                     : version == "gemv"
+                         ? QuantConfigInfo::Kind::AwqGemv
+                         : QuantConfigInfo::Kind::Awq;
         out.bits = static_cast<int>(*bits);
         out.group_size = quant_int_field(qc, "group_size").value_or(128);
         if (out.group_size == 0 || out.group_size < -1) {
@@ -709,9 +706,52 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
             saw_packed = true;
             const std::string prefix = name.substr(0, name.size() - 8); // strip ".trellis"
             const SourceTensor& trellis_t = input[ti];
+            if (trellis_t.shape.size() == 2) {
+                // Token-embedding trellis (ngram_codec rings): [vocab,
+                // groups*(1+16K)] words + .signs [groups, 256].
+                const SourceTensor* signs_t = find_tensor(prefix + ".signs");
+                if (signs_t == nullptr) {
+                    error = "exl3 adapter: embedding trellis '" + name +
+                            "' requires a .signs tensor";
+                    return false;
+                }
+                if (signs_t->shape.size() != 2 || signs_t->shape[1] != 256 ||
+                    signs_t->shape[0] == 0) {
+                    error = "exl3 adapter: signs tensor for '" + prefix +
+                            "' must be [groups, 256]";
+                    return false;
+                }
+                qa::Exl3EmbeddingInput emb;
+                emb.vocab = trellis_t.shape[0];
+                emb.groups = signs_t->shape[0];
+                if (trellis_t.shape[1] % emb.groups != 0) {
+                    error = "exl3 adapter: embedding trellis row words must split "
+                            "evenly over sign groups for '" +
+                            prefix + "'";
+                    return false;
+                }
+                emb.words_per_group = trellis_t.shape[1] / emb.groups;
+                if (!quant_tensor_u16s(trellis_t, emb.trellis, error)) return false;
+                if (!quant_tensor_floats(*signs_t, emb.signs, error)) return false;
+                emb.hidden = emb.groups * 256;
+                if (const Json* hs = cfg.find("hidden_size")) {
+                    if (const auto hv = json_u64(hs)) emb.hidden = *hv;
+                }
+                std::vector<float> decoded;
+                if (!qa::dequant_exl3_embedding(emb, decoded, error)) {
+                    error = "exl3 adapter ('" + prefix + "'): " + error;
+                    return false;
+                }
+                output.push_back(make_f32_source(prefix + ".weight",
+                                                 {emb.vocab, emb.hidden},
+                                                 std::move(decoded)));
+                consumed.insert(name);
+                consumed.insert(signs_t->name);
+                continue;
+            }
             if (trellis_t.shape.size() != 3) {
                 error = "exl3 adapter: trellis tensor '" + name + "' must be 3-D "
-                        "[tiles_k, tiles_n, 16K]";
+                        "[tiles_k, tiles_n, 16K] (linear) or 2-D [vocab, words] (embedding)";
                 return false;
             }
             qa::Exl3Input ein;
@@ -742,16 +782,25 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
             if (!read_scales(".svh", ".sv", ein.svh, "svh/sv")) return false;
             const SourceTensor* mcg_t = find_tensor(prefix + ".mcg");
             const SourceTensor* mul1_t = find_tensor(prefix + ".mul1");
-            if (mcg_t != nullptr && mul1_t != nullptr) {
-                error = "exl3 adapter: ambiguous codebook markers (.mcg and .mul1) for '" +
+            const SourceTensor* q4nx_t = find_tensor(prefix + ".q4nx");
+            const SourceTensor* r4nx_t = find_tensor(prefix + ".r4nx");
+            const int marker_count = (mcg_t != nullptr) + (mul1_t != nullptr) +
+                                     (q4nx_t != nullptr) + (r4nx_t != nullptr);
+            if (marker_count > 1) {
+                error = "exl3 adapter: ambiguous codebook markers (at most one of "
+                        ".mcg/.mul1/.q4nx/.r4nx) for '" +
                         prefix + "'";
                 return false;
             }
             ein.codebook = mul1_t != nullptr   ? qa::Exl3Codebook::Mul1
-                           : mcg_t != nullptr ? qa::Exl3Codebook::Mcg
-                                              : qa::Exl3Codebook::ThreeInst;
+                           : mcg_t != nullptr  ? qa::Exl3Codebook::Mcg
+                           : q4nx_t != nullptr ? qa::Exl3Codebook::Q4nx
+                           : r4nx_t != nullptr ? qa::Exl3Codebook::R4nx
+                                               : qa::Exl3Codebook::ThreeInst;
             if (mcg_t != nullptr) consumed.insert(mcg_t->name);
             if (mul1_t != nullptr) consumed.insert(mul1_t->name);
+            if (q4nx_t != nullptr) consumed.insert(q4nx_t->name);
+            if (r4nx_t != nullptr) consumed.insert(r4nx_t->name);
             std::vector<float> decoded;
             if (!qa::dequant_exl3(ein, decoded, error)) {
                 error = "exl3 adapter ('" + prefix + "'): " + error;
@@ -939,6 +988,56 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
         if (!saw_packed) {
             error = "awq gemv adapter: quantization_config declares awq/gemv but no "
                     ".qweight tensors were found in the checkpoint";
+            return false;
+        }
+    } else if (info.kind == QuantConfigInfo::Kind::AwqGemvFast) {
+        adapter_name = "awq-gemv-fast";
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            const std::string& name = input[ti].name;
+            if (!ends_with(name, ".qweight")) continue;
+            saw_packed = true;
+            const std::string prefix = name.substr(0, name.size() - 8);
+            const SourceTensor* scales_t = find_tensor(prefix + ".scales");
+            if (scales_t == nullptr) {
+                error = "awq gemv_fast adapter: missing scales tensor for '" + prefix + "'";
+                return false;
+            }
+            if (scales_t->shape.size() != 2 || input[ti].shape.size() != 2) {
+                error = "awq gemv_fast adapter: scales/qweight for '" + prefix +
+                        "' must be 2-D ([padded_groups, out] / [out/4, in])";
+                return false;
+            }
+            qa::AwqGemvFastInput gin;
+            gin.bits = info.bits;
+            gin.group_size = info.group_size;
+            gin.out_features = scales_t->shape[1];
+            gin.in_features = input[ti].shape[1];
+            gin.scales_rows = scales_t->shape[0];
+            if (!quant_tensor_u16s(input[ti], gin.qweight, error)) return false;
+            if (!quant_tensor_floats(*scales_t, gin.scales, error)) return false;
+            if (const SourceTensor* zeros_t = find_tensor(prefix + ".qzeros")) {
+                if (!quant_tensor_floats(*zeros_t, gin.qzeros, error)) return false;
+                gin.has_qzeros = true;
+                consumed.insert(zeros_t->name);
+            } else if (info.zero_point) {
+                error = "awq gemv_fast adapter: zero_point=true for '" + prefix +
+                        "' but no qzeros tensor exists";
+                return false;
+            }
+            std::vector<float> decoded;
+            if (!qa::dequant_awq_gemv_fast(gin, decoded, error)) {
+                error = "awq gemv_fast adapter ('" + prefix + "'): " + error;
+                return false;
+            }
+            output.push_back(make_f32_source(prefix + ".weight",
+                                             {gin.out_features, gin.in_features},
+                                             std::move(decoded)));
+            consumed.insert(name);
+            consumed.insert(scales_t->name);
+        }
+        if (!saw_packed) {
+            error = "awq gemv_fast adapter: quantization_config declares "
+                    "awq/gemv_fast but no .qweight tensors were found in the checkpoint";
             return false;
         }
     } else if (info.kind == QuantConfigInfo::Kind::Bnb8) {

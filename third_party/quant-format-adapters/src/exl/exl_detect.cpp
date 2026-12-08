@@ -13,9 +13,8 @@ bool is_exl3_trellis_tensor_name(const std::string& name) {
 }
 
 std::string exl3_adapter_blocker_reason() {
-    return "exl3 variant unsupported (q4nx/r4nx trellis layouts and embedding "
-           "n-gram tables are not covered; see "
-           "third_party/quant-format-adapters/README.md)";
+    return "exl3 variant unsupported (ngram hash embedding tables are not "
+           "covered; see third_party/quant-format-adapters/README.md)";
 }
 
 } // namespace quant_format_adapters

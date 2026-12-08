@@ -25,21 +25,23 @@ layouts, assumption tags and proven blockers live in
 | GPTQ 2/3/4/8-bit (AutoGPTQ/GPTQModel) | `src/gptq/` | `quantization_config.quant_method == "gptq"` (`bits`, `group_size` incl. −1, `sym`, `desc_act`/`g_idx`, `checkpoint_format` gptq/gptq_v2) | F32 `[out, in]` per linear | existing wire/native types via converter |
 | AWQ 2/3/4-bit (`gemm` packing) | `src/awq/` | `quant_method == "awq"` (`bits`, `group_size`, `zero_point`, `version == "gemm"`) | F32 `[out, in]` per linear | existing wire/native types via converter |
 | AWQ 4-bit (`gemv` packing) | `src/awq/` | `quant_method == "awq"`, `version == "gemv"`, `bits == 4` | F32 `[out, in]` per linear (row-wise identity packing; padded scales row stride honored) | existing wire/native types via converter |
+| AWQ 4-bit (`gemv_fast` packing) | `src/awq/` | `quant_method == "awq"`, `version == "gemv_fast"`, `bits == 4`; per-linear I16 `qweight` `[out/4, in]`, transposed F16 `scales`/`qzeros` `[padded_groups, out]` | F32 `[out, in]` per linear (`code·scale + qzero_value`, `pack_intweight` permutation inverted exactly) | existing wire/native types via converter |
 | bitsandbytes 4-bit NF4 | `src/bnb-nf4/` | `quant_method == "bitsandbytes"`, `load_in_4bit`, `bnb_4bit_quant_type == "nf4"`, optional `bnb_4bit_use_double_quant` | F32 `[out, in]` per linear (blocksize 64 absmax; checkpoint `quant_map` wins over built-in NF4 table) | existing wire/native types via converter |
 | bitsandbytes 4-bit FP4 | `src/bnb-nf4/` | same, `bnb_4bit_quant_type == "fp4"` | F32 `[out, in]` per linear (built-in e2m1 table fallback) | existing wire/native types via converter |
 | bitsandbytes 8-bit (LLM.int8) | `src/bnb-nf4/` | `quant_method == "bitsandbytes"`, `load_in_8bit`; per-linear `.weight` I8 + `.SCB` row absmax (+ optional `.weight_format`) | F32 `[out, in]` per linear (`code * SCB[row] / 127`) | existing wire/native types via converter |
 | FP8 safetensors (E4M3FN / E5M2) | `src/fp8/` | `F8_E4M3`/`F8_E5M2` tensor dtypes, optional `quant_method == "fp8"` + `weight_block_size`; sidecars `.weight_scale`, `.weight_scale_inv`, `.scale` | F32 per tensor (direct decode or scalar/per-row/block-grid scaled) | existing wire/native types via converter |
-| EXL3 classic trellis | `src/exl/` | `quant_method` naming exl3/exllamav3, or `.trellis` tensors present; per-linear `.trellis` + `.suh`/`.su` + `.svh`/`.sv` (+ `.mcg`/`.mul1` markers); in/out multiples of 128 | F32 `[out, in]` per linear (codebook decode → tile perm → 128-block Hadamards → suh/svh scales) | existing wire/native types via converter |
+| EXL3 classic trellis + q4nx/r4nx | `src/exl/` | `quant_method` naming exl3/exllamav3, or `.trellis` tensors present; per-linear `.trellis` + `.suh`/`.su` + `.svh`/`.sv` (at most one of `.mcg`/`.mul1`/`.q4nx`/`.r4nx` markers); in/out multiples of 128 | F32 `[out, in]` per linear (codebook decode → tile perm → 128-block Hadamards → suh/svh scales) | existing wire/native types via converter |
+| EXL3 token-embedding trellis | `src/exl/` | `<embed>.trellis` 2-D `[vocab, groups·(1+16K)]` + `<embed>.signs` `[groups, 256]` | F32 `[vocab, hidden]` embedding (mul1 rings → FWHT-256 → signs, trimmed to hidden) | existing wire/native types via converter |
 | EXL2 / QTIP | — | `quant_method`/`quant_format` naming exl2/qtip | — (loud failure, proven blocker) | — |
 | Unsloth QLoRA 4-bit | → bitsandbytes NF4 row above | BNb config as above | F32 `[out, in]` | existing types via converter |
 
-Detection is loud by name: unsupported `quant_method` values, AWQ
-`version == "gemv_fast"` or unknown versions, missing side tensors, and
-`.trellis` tensors without suh/sv sidecars all fail the conversion with the
-format named in the error. The applied adapter is recorded in
+Detection is loud by name: unsupported `quant_method` values, unknown AWQ
+versions, missing side tensors, and `.trellis` tensors without suh/sv (or
+signs, for embeddings) sidecars all fail the conversion with the format
+named in the error. The applied adapter is recorded in
 `HfConversionReport.quant_adapter` (`"gptq"`, `"awq"`, `"awq-gemv"`,
-`"bitsandbytes-nf4"`, `"bitsandbytes-fp4"`, `"bitsandbytes-8bit"`, `"fp8"`,
-`"exl3"`). FP8 activation-scale sidecar tensors are consumed and recorded in
+`"awq-gemv-fast"`, `"bitsandbytes-nf4"`, `"bitsandbytes-fp4"`,
+`"bitsandbytes-8bit"`, `"fp8"`, `"exl3"`). FP8 activation-scale sidecar tensors are consumed and recorded in
 `report.skipped_tensors` (never silently dropped, never applied to weights).
 
 ### Assumption-tagged items (honest limits)
@@ -61,11 +63,11 @@ format named in the error. The applied adapter is recorded in
 
 ### Proven blockers (full evidence in the adapters README)
 
-EXL2 (no reader/spec in `.ref/exllamav3`), QTIP (no codec spec in `.ref`,
-only paper pointers in `.ref/exllamav3/README.md:269-277`), AWQ
-`gemv_fast` (interleaved 128-tile kernel layout, no scalar dequant spec),
-EXL3 `q4nx`/`r4nx` variants and embedding n-gram trellis tables (not the
-classic trellis layout implemented here).
+EXL2 (no reader/spec in any clone — only tensor-name forwarding to a CUDA
+extension in GPTQModel), QTIP (no codec spec in `.ref`, only paper pointers
+in `.ref/exllamav3/README.md:269-277`), GPTQ planar `gptq_p` (different
+3-bit layout, rejected by name), EXL3 160-dim n-gram hash tables (bias-row
+module type outside converter architectures).
 
 ## Unsloth Dynamic (UD) GGUF disposition — no new codes
 
@@ -208,7 +210,7 @@ All `-j1`, targeted, Ninja/Release/clang, build dir `.ztmp/build-hfquant`:
 
 | Check | Result |
 |---|---|
-| `test_hf_quant_adapters` (new) | passed — GPTQ 2/3/4/8-bit (act-order `g_idx`, per-channel −1, contiguous, symmetric, v2) exact values; AWQ 2/3/4-bit interleaved exact values incl. literal packed-word proof; AWQ `gemv` identity packing exact (adapter + llama e2e); BNB NF4 custom-map + built-in table, FP4 e2m1, double-quant nested absmax exact; BNB 8-bit row-absmax exact (adapter + llama e2e); FP8 E4M3FN/E5M2 decoders + scalar/per-row/block/flat-block scales exact; EXL3 codebook constants, all-zero/mixed-tile Hadamard references, half-rate mul1, and llama e2e; converter end-to-end GPTQ-llama / AWQ-qwen2 / BNB-llama / FP8-qwen2 with exact wire values; loud failures for exl2/qtip/awq-gemv_fast/malformed-exl3 naming the format |
+| `test_hf_quant_adapters` (new) | passed — GPTQ 2/3/4/8-bit (act-order `g_idx`, per-channel −1, contiguous, symmetric, v2) exact values; AWQ 2/3/4-bit interleaved exact values incl. literal packed-word proof; AWQ `gemv` identity packing exact (adapter + llama e2e); AWQ `gemv_fast` interleaved packing exact vs independently derived forward pack (also cross-checked against a NumPy reimplementation of `pack_intweight`); BNB NF4 custom-map + built-in table, FP4 e2m1, double-quant nested absmax exact; BNB 8-bit row-absmax exact (adapter + llama e2e); FP8 E4M3FN/E5M2 decoders + scalar/per-row/block/flat-block scales exact; EXL3 codebook constants, all-zero/mixed-tile Hadamard references, half-rate mul1, q4nx zero/ones-stream references, r4nx zero-stream, embedding-ring decode (adapter + llama e2e), and llama e2e; converter end-to-end GPTQ-llama / AWQ-qwen2 / BNB-llama / FP8-qwen2 with exact wire values; loud failures for exl2/qtip/awq-gemv_fast-without-qweight/malformed-exl3 naming the format |
 | `test_hf_converter` (extended) | passed — all pre-existing arch sections plus new GPTQ synthetic-checkpoint section (exact wire values incl. llama q permutation) and exl2 loud-failure section |
 
 Never run, per hard rules: any grammar test, `test_fusion_seams`.
