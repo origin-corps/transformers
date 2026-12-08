@@ -160,6 +160,19 @@ void KVCache::append(int layer, const Tensor& k, const Tensor& v) {
     if (layer >= num_layers_) return;
     std::lock_guard<std::mutex> lock(mutex_);
     auto& c = caches_[layer];
+    // A1 HIGH (DEFECTS.md): append stores exactly cache-head planes; a tensor
+    // with a different head count (e.g. cache sized with num_heads while the
+    // model is GQA / num_kv_heads) used to be read past its buffer. Fail loud.
+    const auto& ks = k.shape();
+    const auto& vs = v.shape();
+    if (k.rank() != 4 || v.rank() != 4 ||
+        ks.dims[0] != 1 || vs.dims[0] != 1 ||
+        ks.dims[1] != num_heads_ || vs.dims[1] != num_heads_ ||
+        ks.dims[3] != head_dim_ || vs.dims[3] != head_dim_) {
+        throw std::invalid_argument(
+            "KVCache::append: K/V must be shaped {1, cache heads, S, head_dim}; "
+            "for GQA size the cache with num_kv_heads and pass KV-head tensors");
+    }
     int64_t seq_len = k.shape().dims[2];
     int64_t pos = c.current_pos;
     if (pos >= max_seq_len_) return;
@@ -874,6 +887,15 @@ std::string PagedKVCacheBase::block_disk_path(int layer, int64_t block_id) const
 }
 
 void PagedKVCacheBase::flush_to_disk() {
+    // A1 HIGH (DEFECTS.md): the async worker mutates block state under
+    // async_mtx_; the flush loop used to run unlocked and call
+    // evict_to_disk_locked without holding the mutex (race + lost evictions).
+    std::lock_guard<std::mutex> lock(async_mtx_);
+    flush_to_disk_locked();
+}
+
+// Internal: caller MUST hold async_mtx_.
+void PagedKVCacheBase::flush_to_disk_locked() {
     for (int layer = 0; layer < num_layers_; layer++) {
         auto& ls = layers_[layer];
         std::vector<int64_t> to_offload;
@@ -885,6 +907,8 @@ void PagedKVCacheBase::flush_to_disk() {
 }
 
 void PagedKVCacheBase::load_from_disk() {
+    // A1 HIGH (DEFECTS.md): same lock contract as flush_to_disk (worker race).
+    std::lock_guard<std::mutex> lock(async_mtx_);
     // D6 W6/W7: header ABI frozen to void; per-block bool status is observed
     // via state (on_disk==false == success). Failures keep block state.
     PAGED_KV_DLOG("D-lfd-enter" << std::endl);
@@ -899,6 +923,9 @@ void PagedKVCacheBase::load_from_disk() {
 }
 
 void PagedKVCacheBase::clear() {
+    // A1 HIGH (DEFECTS.md): clear() replaces the block map and roots; the
+    // worker may still hold a request for this cache, so take the mutex.
+    std::lock_guard<std::mutex> lock(async_mtx_);
     PAGED_KV_DLOG("D-clear-enter" << std::endl);
     for (auto& ls : layers_) {
         PAGED_KV_DLOG("D-clear-blocks n=" << ls.blocks.size() << std::endl);
@@ -924,7 +951,9 @@ void PagedKVCacheBase::clear() {
 void PagedKVCacheBase::unload_memory() {
     // Flush dirty blocks, then drop resident data but keep the block map,
     // disk files and positions so load_from_disk() restores contents. P19.
-    flush_to_disk();
+    // Single lock for both phases: flush_to_disk() would lock again.
+    std::lock_guard<std::mutex> lock(async_mtx_);
+    flush_to_disk_locked();
     for (int layer = 0; layer < num_layers_; layer++) {
         auto& ls = layers_[layer];
         std::vector<int64_t> ids;

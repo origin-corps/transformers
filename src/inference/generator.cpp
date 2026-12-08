@@ -9,6 +9,13 @@
 
 namespace quant {
 
+// A1 HIGH (DEFECTS.md): the KV cache must be sized by KV heads, not query
+// heads. GQA models (num_kv_heads < num_heads) used to OOB-read the append
+// source; 0 means "MHA" and falls back to num_heads.
+static int64_t kv_heads_for(const TransformerConfig& cfg) {
+    return cfg.num_kv_heads > 0 ? cfg.num_kv_heads : cfg.num_heads;
+}
+
 Generator::Generator(Model* model, Tokenizer* tokenizer)
     : model_(model), tokenizer_(tokenizer),
       sampler_(make_seed(resolve_base_seed(0), SeedStream::GeneratorSampler, 0)) {}
@@ -36,7 +43,7 @@ std::vector<int> Generator::generate_tokens(const std::vector<int>& input_ids,
     
     // Prefill
     kv_cache_.init((int)model_->config.num_layers, model_->config.max_seq_len,
-                   model_->config.num_heads, model_->config.head_dim);
+                   kv_heads_for(model_->config), model_->config.head_dim);
     Tensor logits = model_->forward(input_tensor, positions, &kv_cache_);
     int64_t vocab = logits.shape().dims[2];
     float* last_logits = (float*)logits.data() + (seq_len - 1) * vocab;
@@ -102,7 +109,7 @@ void Generator::generate_stream(const std::string& prompt, const SamplerConfig& 
     }
 
     kv_cache_.init((int)model_->config.num_layers, model_->config.max_seq_len,
-                   model_->config.num_heads, model_->config.head_dim);
+                   kv_heads_for(model_->config), model_->config.head_dim);
     Tensor logits = model_->forward(input_tensor, positions, &kv_cache_);
     int64_t vocab = logits.shape().dims[2];
     float* last_logits = (float*)logits.data() + (seq_len - 1) * vocab;
@@ -272,7 +279,7 @@ bool StreamingGenerator::generate(const std::vector<int>& prompt_ids,
 
     if (model_) {
         kv_cache_.init((int)model_->config.num_layers, model_->config.max_seq_len,
-                       model_->config.num_heads, model_->config.head_dim);
+                       kv_heads_for(model_->config), model_->config.head_dim);
     }
 
     Tensor logits;
