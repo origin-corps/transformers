@@ -5,9 +5,11 @@
 // naming (FusionGrovemoeModel); loaders over FusionArchLoader; graph
 // recorded on FusionArchGraphContext IR; per-head Q/K RMS norms before
 // RoPE; routed experts applied twice through one shared router score
-// tensor (main experts, then chunk experts chained on the first MoE
-// output and scaled by expert_group_scale, summed) exactly as
-// upstream (upstream notes selection/weights are computed once);
+// tensor (main experts and chunk experts both read the shared FFN
+// input; chunk output scaled by expert_group_scale and summed).
+// Chunk selection maps global top-k ids into chunk ids by integer
+// division by experts_per_group (chunk_remap_divisor, clamped k),
+// matching upstream grovemoe selection remap;
 // softmax routing, norm-w; expert widths from
 // expert_feed_forward_length (fallback n_ff/n_expert_used) and
 // expert_chunk_feed_forward_length (fallback head dim); output
@@ -100,13 +102,13 @@ private:
                                                  probs);
             cb(moe_out, "ffn_moe_out", il);
 
-            FusionTensor chunk_out = build_moe_ffn(moe_out, layer.t("ffn_gate_inp"), layer.t("ffn_up_chexps"),
+            FusionTensor chunk_out = build_moe_ffn(ffn_cur, layer.t("ffn_gate_inp"), layer.t("ffn_up_chexps"),
                                                    layer.t("ffn_gate_chexps"), layer.t("ffn_down_chexps"),
                                                    FusionTensor::absent(), n_chunk_expert, n_used_chunk,
                                                    FusionFfnAct::kSilu, true, hp.expert_weights_scale,
                                                    FusionGatingFunc::kSoftmax, il,
                                                    FusionTensor::absent(), FusionTensor::absent(), FusionTensor::absent(),
-                                                   probs);
+                                                   probs, false, static_cast<float>(hp.n_group_experts));
             cb(chunk_out, "ffn_adj_moe_out", il);
 
             cur = add(moe_out, scale(chunk_out, hp.expert_group_scale));

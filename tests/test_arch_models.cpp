@@ -1234,6 +1234,26 @@ int main() {
                 check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "grovemoe logits dims");
                 check(graph->node_count(FusionOp::kAttn) == 1, "grovemoe attn node");
                 check(graph->node_count(FusionOp::kMulMatId) == 2, "grovemoe main+chunk moe nodes");
+                {
+                    // Chunk branch must read the shared FFN input (same x node
+                    // as main MoE) with remap divisor recorded in fparams[1].
+                    const FusionArchNode* main_moe = nullptr;
+                    const FusionArchNode* chunk_moe = nullptr;
+                    for (const auto& n : graph->nodes()) {
+                        if (n.op == FusionOp::kMulMatId) {
+                            if (main_moe == nullptr) main_moe = &n;
+                            else chunk_moe = &n;
+                        }
+                    }
+                    check(main_moe != nullptr && chunk_moe != nullptr, "grovemoe both moe nodes found");
+                    if (main_moe != nullptr && chunk_moe != nullptr) {
+                        check(chunk_moe->inputs.size() >= 4 && main_moe->inputs.size() >= 4 &&
+                                  chunk_moe->inputs[3] == main_moe->inputs[3],
+                              "grovemoe chunk reads shared ffn input");
+                        check(chunk_moe->fparams[1] == 2.0f, "grovemoe chunk remap divisor recorded");
+                        check(chunk_moe->iparams[1] == 2, "grovemoe chunk top-k clamped to chunk count");
+                    }
+                }
                 check(graph->node_count(FusionOp::kRope) == 2, "grovemoe rope nodes");
                 check(graph->node_count(FusionOp::kScale) >= 1, "grovemoe group scale node");
             }
