@@ -125,11 +125,17 @@ static bool quant_tensor_metal_fusion_check_norm(
               int                       idx,
               quant_tensor_metal_fusion_mode    mode) {
     QUANT_TENSOR_UNUSED(mode);
-    QUANT_TENSOR_UNUSED(gf);
-    QUANT_TENSOR_UNUSED(node_idxs);
-    QUANT_TENSOR_UNUSED(idx);
 
     QUANT_TENSOR_ASSERT(fusion->ops.size() >= 2);
+
+    // the fused kernel stores only the last node; each elided intermediate must be consumed
+    // exactly once, else a second use (e.g. mul(a, a)) reads a buffer that is never written
+    const int n_ops = (int) fusion->ops.size();
+    for (int j = 0; j < n_ops - 1; j++) {
+        if (quant_tensor_node_get_use_count(gf, node_idxs[idx + j]) != 1) {
+            return false;
+        }
+    }
 
     if (fusion->id == QUANT_TENSOR_METAL_FUSION_NORM_SCALE) {
         QUANT_TENSOR_ASSERT(fusion->ops.size() == 2);
@@ -143,7 +149,7 @@ static bool quant_tensor_metal_fusion_check_norm(
         return true;
     }
 
-    for (int j = 1; j < (int) fusion->ops.size(); j++) {
+    for (int j = 1; j < n_ops; j++) {
         // MUL/ADD are commutative, the previous node can be either operand
         const quant_tensor_tensor * src = nodes[j]->src[0] == nodes[j - 1] ? nodes[j]->src[1] : nodes[j]->src[0];
 
