@@ -892,6 +892,7 @@ extern "C" {
             struct quant_tensor_tensor  * a);
 
     // argmax along rows
+    // note: on ties the returned index is implementation-dependent
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_argmax(
             struct quant_tensor_context * ctx,
             struct quant_tensor_tensor  * a);
