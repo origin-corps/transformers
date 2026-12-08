@@ -93,6 +93,7 @@
 #include "sycl-backend/gated_delta_net.hpp"
 #include "sycl-backend/pool.hpp"
 #include "sycl-backend/cross_entropy_loss.hpp"
+#include "sycl-backend/top-k-mask.hpp"
 
 #define MEM_SIZE_2M	0x00200000
 #define MEM_SIZE_1G	0x40000000
@@ -6124,6 +6125,80 @@ catch (sycl::exception const &exc) {
   std::exit(1);
 }
 
+// Fusion change notice: device-side F32 post-scaling for weighted MUL_MAT/MUL_MAT_ID,
+// adapted from the pinned upstream SYCL weight-scale support (landed fix 309dc340), renamed.
+static void quant_tensor_sycl_op_mul_mat_scale(quant_tensor_backend_sycl_context & ctx, quant_tensor_tensor * dst) {
+    const bool is_id = dst->op == QUANT_TENSOR_OP_MUL_MAT_ID;
+    const quant_tensor_tensor * scale = quant_tensor_get_src_scale(dst, 0);
+    QUANT_TENSOR_ASSERT(scale != nullptr && scale->type == QUANT_TENSOR_TYPE_F32);
+    QUANT_TENSOR_ASSERT(dst->type == QUANT_TENSOR_TYPE_F32);
+    QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(dst));
+
+    float *      dst_d   = (float *) dst->data;
+    const char * scale_d = (const char *) scale->data;
+    queue_ptr    stream  = ctx.stream();
+
+    const int64_t ne0 = dst->ne[0], ne1 = dst->ne[1], ne2 = dst->ne[2], ne3 = dst->ne[3];
+
+    // MUL_MAT_ID always checks ids so skipped slots (expert < 0) stay zero even for infinite per-tensor scales;
+    // per-expert scales index by expert (scalar [n_expert] or 2D per-channel [n_out, n_expert]).
+    const bool per_channel_expert = is_id && scale->ne[0] == ne0 && scale->ne[1] == dst->src[0]->ne[2];
+    const bool per_expert = is_id && (quant_tensor_nelements(scale) == dst->src[0]->ne[2] || per_channel_expert);
+
+    constexpr int64_t block_size = 256;
+    if (is_id) {
+        const quant_tensor_tensor * ids     = dst->src[2];
+        const char *        ids_d   = (const char *) ids->data;
+        const size_t        ids_nb0 = ids->nb[0];
+        const size_t        ids_nb1 = ids->nb[1];
+        const size_t        ch_str  = per_channel_expert ? scale->nb[0] : (!per_expert && scale->ne[0] == ne0 ? scale->nb[0] : 0);
+        const size_t        exp_str = per_expert ? (per_channel_expert ? scale->nb[1] : scale->nb[0]) : 0;
+        const int64_t       total   = ne0 * ne1 * ne2;
+        if (total == 0) {
+            return;
+        }
+        const int64_t n_blocks = (total + block_size - 1) / block_size;
+        stream->parallel_for(
+            sycl::nd_range<1>(sycl::range<1>(n_blocks * block_size), sycl::range<1>(block_size)),
+            [=](sycl::nd_item<1> item) {
+                const int64_t i = (int64_t) item.get_global_id(0);
+                if (i >= total) {
+                    return;
+                }
+                const int64_t i0 = i % ne0;
+                const int64_t i1 = (i / ne0) % ne1;
+                const int64_t i2 = i / (ne0 * ne1);
+                const int32_t expert = *(const int32_t *) (ids_d + i1 * ids_nb0 + i2 * ids_nb1);
+                if (expert < 0) {
+                    return;
+                }
+                dst_d[i] *= *(const float *) (scale_d + i0 * ch_str + (int64_t) expert * exp_str);
+            });
+    } else {
+        const int64_t sne0 = scale->ne[0], sne1 = scale->ne[1], sne2 = scale->ne[2], sne3 = scale->ne[3];
+        const size_t  snb0 = scale->nb[0], snb1 = scale->nb[1], snb2 = scale->nb[2], snb3 = scale->nb[3];
+        const int64_t total = ne0 * ne1 * ne2 * ne3;
+        if (total == 0) {
+            return;
+        }
+        const int64_t n_blocks = (total + block_size - 1) / block_size;
+        stream->parallel_for(
+            sycl::nd_range<1>(sycl::range<1>(n_blocks * block_size), sycl::range<1>(block_size)),
+            [=](sycl::nd_item<1> item) {
+                const int64_t i = (int64_t) item.get_global_id(0);
+                if (i >= total) {
+                    return;
+                }
+                const int64_t i0 = i % ne0;
+                const int64_t i1 = (i / ne0) % ne1;
+                const int64_t i2 = (i / (ne0 * ne1)) % ne2;
+                const int64_t i3 = i / (ne0 * ne1 * ne2);
+                const size_t  si = (i0 % sne0) * snb0 + (i1 % sne1) * snb1 + (i2 % sne2) * snb2 + (i3 % sne3) * snb3;
+                dst_d[i] *= *(const float *) (scale_d + si);
+            });
+    }
+}
+
 static bool quant_tensor_sycl_compute_forward(quant_tensor_backend_sycl_context & ctx, struct quant_tensor_tensor * dst) try {
     QUANT_TENSOR_SYCL_DEBUG("[SYCL] quant_tensor_sycl_compute_forward: dst=%s, op=%s\n", dst->name, quant_tensor_op_name(dst->op));
     if (!g_sycl_loaded) return false;
@@ -6343,12 +6418,18 @@ static bool quant_tensor_sycl_compute_forward(quant_tensor_backend_sycl_context 
             }
             /* quant_tensor_sycl_mul_mat_id is dependent on quant_tensor_sycl_mul_mat */
             quant_tensor_sycl_mul_mat(ctx, dst->src[0], dst->src[1], dst);
+            if (quant_tensor_get_src_scale(dst, 0) != nullptr) {
+                quant_tensor_sycl_op_mul_mat_scale(ctx, dst);
+            }
             break;
         case QUANT_TENSOR_OP_MUL_MAT_ID:
             if (dst->src[0]->ne[3] != dst->src[1]->ne[3]) {
                 return false;
             }
             quant_tensor_sycl_mul_mat_id(ctx, dst);
+            if (quant_tensor_get_src_scale(dst, 0) != nullptr) {
+                quant_tensor_sycl_op_mul_mat_scale(ctx, dst);
+            }
             break;
         case QUANT_TENSOR_OP_OUT_PROD:
             quant_tensor_sycl_op_out_prod(ctx, dst);
@@ -6434,6 +6515,9 @@ static bool quant_tensor_sycl_compute_forward(quant_tensor_backend_sycl_context 
             break;
         case QUANT_TENSOR_OP_TOP_K:
             quant_tensor_sycl_op_top_k(ctx, dst);
+            break;
+        case QUANT_TENSOR_OP_TOP_K_MASK:
+            quant_tensor_sycl_op_top_k_mask(ctx, dst);
             break;
         case QUANT_TENSOR_OP_TIMESTEP_EMBEDDING:
             quant_tensor_sycl_op_timestep_embedding(ctx, dst);
@@ -7414,8 +7498,15 @@ static quant_tensor_backend_buffer_t quant_tensor_backend_sycl_device_buffer_fro
 }
 
 static bool do_quant_tensor_backend_sycl_device_supports_op(quant_tensor_backend_dev_t dev, const quant_tensor_tensor * op) {
-    if (quant_tensor_get_src_scale(op, 0)) {
-        return false;
+    const quant_tensor_tensor * src0_scale = quant_tensor_get_src_scale(op, 0);
+    if (src0_scale != nullptr) {
+        if ((op->op != QUANT_TENSOR_OP_MUL_MAT && op->op != QUANT_TENSOR_OP_MUL_MAT_ID) ||
+            src0_scale->type != QUANT_TENSOR_TYPE_F32 || op->type != QUANT_TENSOR_TYPE_F32 ||
+            !quant_tensor_is_contiguous(op) ||
+            (src0_scale->buffer != nullptr && quant_tensor_backend_buffer_is_sycl_split(src0_scale->buffer)) ||
+            (op->src[0]->buffer != nullptr && quant_tensor_backend_buffer_is_sycl_split(op->src[0]->buffer))) {
+            return false;
+        }
     }
 
     quant_tensor_backend_sycl_device_context *sycl_ctx =
@@ -7811,6 +7902,8 @@ static bool do_quant_tensor_backend_sycl_device_supports_op(quant_tensor_backend
                 quant_tensor_is_contiguous(src0) &&
                 k > 0 && k <= src0->ne[0];
         }
+        case QUANT_TENSOR_OP_TOP_K_MASK:
+            return op->type == QUANT_TENSOR_TYPE_F16 || op->type == QUANT_TENSOR_TYPE_F32;
         case QUANT_TENSOR_OP_POOL_2D:
         case QUANT_TENSOR_OP_POOL_1D:
         case QUANT_TENSOR_OP_ACC:
