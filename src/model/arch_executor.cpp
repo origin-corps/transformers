@@ -305,6 +305,11 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                     resolved.n_elements = out.n_elements();
                     resolved.data = state_src->f32.empty() ? nullptr : state_src->f32.data();
                     resolved.idata = state_src->i32.empty() ? nullptr : state_src->i32.data();
+                    if (!state_src->bytes.empty()) {
+                        // Packed quantized state: bytes travel verbatim
+                        // (caller map outlives the run, like f32 data).
+                        resolved.data = reinterpret_cast<const float *>(state_src->bytes.data());
+                    }
                     if ((out.type == ArchElemType::F16 || out.type == ArchElemType::BF16) &&
                         !state_src->h16.empty()) {
                         // Convert raw 16-bit state words to F32; the F16/
@@ -366,14 +371,18 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                     }
                     st.pending_copies.emplace_back(result, bits);
                 } else if (out.type == ArchElemType::F16 || out.type == ArchElemType::BF16) {
-                    // F32 source converted element-wise to F16 / BF16
-                    // storage. (Raw 16-bit payloads are not accepted;
-                    // FusionExecutorInput carries F32 `data`.)
+                    // Raw 16-bit words (`hdata`) copy as-is; otherwise F32
+                    // source converted element-wise to F16 / BF16 storage.
+                    const int64_t n = out.n_elements();
+                    std::vector<uint8_t> bytes(static_cast<size_t>(n) * 2, 0);
+                    if (n > 0 && resolved.hdata) {
+                        std::memcpy(bytes.data(), resolved.hdata, bytes.size());
+                        st.owned_fills.emplace_back(result, std::move(bytes));
+                        break;
+                    }
                     if (!resolved.data) {
                         return fail("executor: input '" + out.name + "' has no F32 data for F16/BF16 conversion");
                     }
-                    const int64_t n = out.n_elements();
-                    std::vector<uint8_t> bytes(static_cast<size_t>(n) * 2, 0);
                     if (n > 0) {
                         if (out.type == ArchElemType::F16) {
                             std::vector<quant_tensor_fp16_t> tmp(static_cast<size_t>(n));
@@ -733,6 +742,12 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                     }
                 }
 
+                if (!node.attn_slopes.empty() &&
+                    static_cast<int64_t>(node.attn_slopes.size()) != n_head) {
+                    return fail("executor: attn slopes at node " + std::to_string(ni) +
+                                " must have one value per query head");
+                }
+
                 // tensor-core flash-attn asserts head_dim % 4 == 0; when
                 // that fails (or a per-head/explicit-bias variant needs
                 // it), take a numerically explicit per-head decomposition
@@ -812,7 +827,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                                 static_cast<size_t>(kp_c->nb[1]),
                                 static_cast<size_t>(kvh * kp_c->nb[2]));
                             auto * vh = quant_tensor_view_2d(
-                                ctx, vp_c, head_dim, n_kv,
+                                ctx, vp_c, vd.ne_dim(0), n_kv,
                                 static_cast<size_t>(vp_c->nb[1]),
                                 static_cast<size_t>(kvh * vp_c->nb[2]));
 
@@ -881,7 +896,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                             // kqv = v * kq_sm; contiguous v^T [n_kv, D].
                             auto * vh_t = quant_tensor_cont(ctx, quant_tensor_transpose(ctx, vh));   // [n_kv, D]
                             auto * kqv = quant_tensor_mul_mat(ctx, vh_t, kq_sm); // [D, n_q]
-                            auto * piece = kqv ? quant_tensor_reshape_3d(ctx, kqv, head_dim, 1, n_q) : nullptr;
+                            auto * piece = kqv ? quant_tensor_reshape_3d(ctx, kqv, vd.ne_dim(0), 1, n_q) : nullptr;
                             if (!piece) { ok = false; break; }
                             acc3 = acc3 ? quant_tensor_concat(ctx, acc3, piece, 1) : piece;
                         }
@@ -1624,8 +1639,11 @@ case FusionOp::kMulMatId: {
                 snap.h16.assign(static_cast<const uint16_t *>(rec.tensor->data),
                                 static_cast<const uint16_t *>(rec.tensor->data) + n);
             } else {
-                return fail("executor: state snapshot for '" + rec.name +
-                            "' supports F32/I32/F16/BF16 tensors only");
+                // Quantized: snapshot the packed block bytes verbatim.
+                const size_t nbytes = static_cast<size_t>(quant_tensor_nbytes(rec.tensor));
+                snap.bytes.assign(static_cast<const uint8_t *>(rec.tensor->data),
+                                  static_cast<const uint8_t *>(rec.tensor->data) + nbytes);
+                snap.elem_count = n;
             }
             snapshots.emplace_back(rec.name, std::move(snap));
         }
