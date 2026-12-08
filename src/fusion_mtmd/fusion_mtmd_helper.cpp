@@ -96,7 +96,7 @@ class scope_non_causal {
 public:
     scope_non_causal(fusion_mtmd_text_context * context, bool enabled) : context_(context), enabled_(enabled) {
         if (enabled_) {
-            // TODO @ngxson : need to make sure only one image is processed at a time, and n_ubatch must be enough to hold the image
+            // NOT-IMPLEMENTED-TRACKED[E-036] @ngxson : need to make sure only one image is processed at a time, and n_ubatch must be enough to hold the image
             fusion_mtmd_text_set_causal_attn(context_, false);
         }
     }

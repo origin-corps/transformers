@@ -72,7 +72,7 @@ fusion_server_json fusion_server_task_params::fusion_server_to_json(bool only_me
             {"adaptive_target",           sampling.adaptive_target},
             {"adaptive_decay",            sampling.adaptive_decay},
             {"max_tokens",                n_predict},
-            {"n_predict",                 n_predict}, // TODO: deduplicate?
+            {"n_predict",                 n_predict}, // intentional alias key emitting the same value as max_tokens
             {"n_keep",                    n_keep},
             {"n_discard",                 n_discard},
             {"ignore_eos",                sampling.ignore_eos},
@@ -126,7 +126,7 @@ fusion_server_json fusion_server_task_params::fusion_server_to_json(bool only_me
         {"adaptive_decay",            sampling.adaptive_decay},
         {"stop",                      antiprompt},
         {"max_tokens",                n_predict},
-        {"n_predict",                 n_predict}, // TODO: deduplicate?
+        {"n_predict",                 n_predict}, // intentional alias key emitting the same value as max_tokens
         {"n_keep",                    n_keep},
         {"n_discard",                 n_discard},
         {"ignore_eos",                sampling.ignore_eos},
@@ -1341,7 +1341,7 @@ fusion_server_json fusion_server_task_result_cmpl_partial::fusion_server_to_json
 }
 
 fusion_server_json fusion_server_task_result_cmpl_partial::fusion_server_to_json_oaicompat_asr() {
-    // only the parsed content is the transcript, e.g. the "language XXX" prefix of Qwen3-ASR is reasoning
+    // only the parsed content is the transcript, e.g. the language-name prefix of Qwen3-ASR is reasoning
     fusion_server_json events = fusion_server_json::array();
     for (const auto & diff : oaicompat_msg_diffs) {
         if (!diff.content_delta.empty()) {

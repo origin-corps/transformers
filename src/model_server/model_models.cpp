@@ -18,7 +18,7 @@
 #include "model_shim_misc.h"
 #include "model_shim_misc.h"
 
-#include <cpp-httplib/httplib.h> // TODO: remove this once we use HTTP client from download.h
+#include <cpp-httplib/httplib.h> // NOT-IMPLEMENTED-TRACKED[E-103]: remove this once we use HTTP client from download.h
 #include <optional>
 
 #include <functional>
@@ -343,7 +343,7 @@ void fusion_server_model_meta::fusion_server_update_args(fusion_common_preset_co
     preset.set_option(ctx_preset, "LLAMA_ARG_ALIAS", name);
     // the child output goes through the router to its terminal, so it follows the router colors
     preset.set_option(ctx_preset, "LLAMA_ARG_LOG_COLORS", fusion_common_log_get_colors(fusion_common_log_main()) ? "on" : "off");
-    // TODO: maybe validate preset before rendering ?
+    // NOT-IMPLEMENTED-TRACKED[E-104]: maybe validate preset before rendering ?
     // render args
     args = preset.to_args(bin_path);
 
@@ -2110,7 +2110,7 @@ void fusion_server_models_routes::fusion_server_init_routes() {
             // main instance
             auto res = std::make_unique<fusion_server_http_res>();
             fusion_server_json props = {
-                // TODO: add support for this in Fusion Chat
+                // NOT-IMPLEMENTED-TRACKED[E-105]: add support for this in Fusion Chat
                 {"role",                 "router"},
                 {"max_instances",        params.models_max},
                 {"models_autoload",      params.models_autoload},
@@ -2263,7 +2263,7 @@ void fusion_server_models_routes::fusion_server_init_routes() {
                 {"source",        fusion_server_model_source_to_string(meta.source)},
                 {"can_remove",    meta.source == FUSION_SERVER_MODEL_SOURCE_CACHE},
                 // {"need_download", meta.need_download},
-                // TODO: add other fields from the GGUF metadata
+                // NOT-IMPLEMENTED-TRACKED[E-106]: add other fields from the GGUF metadata
             };
 
             if (meta.n_ctx_train > 0) {

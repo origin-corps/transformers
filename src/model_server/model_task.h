@@ -14,7 +14,7 @@
 #include <list>
 #include <map>
 
-// TODO: prevent including the whole server-common.h as we only use server_tokens
+// NOT-IMPLEMENTED-TRACKED[E-114]: prevent including the whole server-common.h as we only use server_tokens
 #include "model_common.h"
 #include "model_shim_mtmd.h"
 
@@ -40,7 +40,7 @@ enum fusion_server_task_type {
     FUSION_SERVER_TASK_TYPE_TTS,
 };
 
-// TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
+// NOT-IMPLEMENTED-TRACKED[E-115]: change this to more generic "response_format" to replace the "format_response_*" in server-common
 enum fusion_server_task_response_type {
     FUSION_SERVER_TASK_RESPONSE_TYPE_NONE, // the pinned upstream server native format
     FUSION_SERVER_TASK_RESPONSE_TYPE_OAI_CHAT,
@@ -97,7 +97,7 @@ struct fusion_server_task_params {
 
     int32_t n_cache_reuse = 0; // min chunk size to attempt reusing from the cache via KV shifting (0 = disabled)
 
-    int64_t t_max_prompt_ms  = -1; // TODO: implement
+    int64_t t_max_prompt_ms  = -1; // if positive, limit the prompt-processing phase to this time limit
     int64_t t_max_predict_ms = -1; // if positive, limit the generation phase to this time limit
 
     std::map<int, float> fusion_server_lora; // mapping adapter ID -> scale
@@ -172,7 +172,7 @@ struct fusion_server_task_result_state {
 struct fusion_server_task {
     int id = -1; // to be filled by server_queue
 
-    // TODO @ngxson : remove this field and implement a mapping task_id -> idx in the response_reader
+    // NOT-IMPLEMENTED-TRACKED[E-116] @ngxson : remove this field and implement a mapping task_id -> idx in the response_reader
     size_t index = 0; // used when there are multiple prompts (batch request)
 
     // used by SERVER_TASK_TYPE_CANCEL
@@ -370,7 +370,7 @@ struct fusion_server_task_result {
     int id           = -1;
     int id_slot      = -1;
 
-    // TODO @ngxson : remove this field and implement a mapping task_id -> idx in the response_reader
+    // NOT-IMPLEMENTED-TRACKED[E-117] @ngxson : remove this field and implement a mapping task_id -> idx in the response_reader
     size_t index = 0; // to be used for batched tasks
 
     virtual bool fusion_server_is_error() {

@@ -998,7 +998,7 @@ std::string fusion_docker_resolve_model(const std::string & docker) {
         std::string token = fusion_docker_get_token(repo);  // Get authentication token
 
         // Get manifest
-        // TODO: cache the manifest response so that it appears in the model list
+        // NOT-IMPLEMENTED-TRACKED[E-011]: cache the manifest response so that it appears in the model list
         const std::string    url_prefix = "https://registry-1.docker.io/v2/" + repo;
         std::string          manifest_url = url_prefix + "/manifests/" + tag;
         fusion_remote_params manifest_params;

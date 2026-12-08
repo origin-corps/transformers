@@ -55,7 +55,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
     # configure project version
-    # TODO
+    project(quant-tensor VERSION "${QUANT_TENSOR_VERSION}" LANGUAGES C CXX ASM)
 else()
     set(QUANT_TENSOR_STANDALONE OFF)
 
@@ -90,8 +90,6 @@ set(QUANT_TENSOR_BACKEND_DIR "" CACHE PATH "quant-tensor: directory to load dyna
 #
 # option list
 #
-
-# TODO: mark all options as advanced when not QUANT_TENSOR_STANDALONE
 
 if (APPLE)
     set(QUANT_TENSOR_METAL_DEFAULT ON)
@@ -551,4 +549,16 @@ if (MSVC)
         configure_msvc_target(test-opt)
         configure_msvc_target(test-pool)
     endif ()
+endif()
+
+
+# Mark all cached knobs as advanced when built as a subproject; a standalone
+# configure keeps everything visible.
+if (NOT QUANT_TENSOR_STANDALONE)
+    get_cmake_property(quant_tensor_all_cache_vars CACHE_VARIABLES)
+    foreach(quant_tensor_cache_var IN LISTS quant_tensor_all_cache_vars)
+        if (NOT quant_tensor_cache_var STREQUAL "")
+            mark_as_advanced(${quant_tensor_cache_var})
+        endif()
+    endforeach()
 endif()
