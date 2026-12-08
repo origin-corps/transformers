@@ -267,7 +267,7 @@ class fusion_chat_schema_builder {
         if (schema.contains("$ref")) {
             return build_ref(schema.at("$ref"), path);
         }
-        if (schema.contains("oneOf") || schema.contains("anyOf")) {
+        if ((schema.contains("oneOf") || schema.contains("anyOf")) && !schema.contains("properties")) {
             const std::string key = schema.contains("oneOf") ? "oneOf" : "anyOf";
             return build_alternatives<fusion_chat_schema_any_of>(schema.at(key), path + "/" + key);
         }
