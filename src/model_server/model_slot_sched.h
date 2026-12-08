@@ -116,6 +116,17 @@ struct fusion_server_prompt_cache {
     void update();
 };
 
+// Export every cached prompt state to `path` in safetensors format.
+// Fidelity: per-state prompt tokens (I32), main/draft state bytes (U8),
+// checkpoint payloads (U8) + checkpoint scalars (I64 [4]: n_tokens, id_task,
+// pos_min, pos_max), LoRA scales (F32) + per-state metadata (__metadata__,
+// JSON-in-string: lora config, has_mtmd). Media chunks referenced by tokens
+// are not serialized (token placeholders are preserved); an honest note:
+// `fusion_server_prompt::checkpoints` payloads are exported verbatim but
+// runtime reload into a live model requires the owning runtime.
+// Returns false + `error` on write failure. Never partial-claims success.
+bool fusion_server_prompt_cache_export_safetensors(const fusion_server_prompt_cache & cache, const std::string & path, std::string & error);
+
 // what the scheduler needs to know about a slot
 struct fusion_server_slot_info {
     int id = -1;
