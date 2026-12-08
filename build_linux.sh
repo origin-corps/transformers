@@ -41,6 +41,10 @@ for exe in build-linux/quant_train build-linux/quant_infer build-linux/quant_inf
             echo "  FAIL: $exe is zero-size"
             exit 1
         fi
+    else
+        # A missing expected binary is a failed build, not a skip.
+        echo "  FAIL: $exe is missing"
+        exit 1
     fi
 done
 

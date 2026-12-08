@@ -74,6 +74,10 @@ if(QUANT_ADAPTER_BUILD_TOOLS)
             "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
         )
         target_link_libraries(${name} PRIVATE quant_adapter)
+        # D-2 build exposure: windows.h defines min/max macros that break
+        # std::min/std::max. MSVC gets /DNOMINMAX above, but clang-cl is not
+        # CMake's MSVC, so define NOMINMAX for every compiler/tool.
+        target_compile_definitions(${name} PRIVATE NOMINMAX)
         if(MSVC)
             target_compile_options(${name} PRIVATE /W3 /utf-8 /DNOMINMAX)
         endif()
@@ -95,7 +99,7 @@ if(QUANT_ADAPTER_BUILD_TOOLS)
     add_adapter_tool(probe_search "tools/probe_search.cpp")
     add_adapter_tool(probe_t4 "tools/probe_t4.cpp")
     add_adapter_tool(quant_verify_roundtrip "tools/quant_verify_roundtrip.cpp")
-    add_adapter_tool(quant_refcheck "tools/quant_refcheck.cpp")
+    add_adapter_tool(quant_refcheck "tools/quant_refcheck.cpp" "../../src/server/json_parser.cpp")
     add_adapter_tool(dump_quant "tools/dump_quant.cpp")
     add_adapter_tool(quant_chat "tools/quant_chat.cpp" "tools/qwen35_engine.cpp"
         "../../src/tokenizer/qwen35_tokenizer.cpp" "../../src/server/json_parser.cpp")
