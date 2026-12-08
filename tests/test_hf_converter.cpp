@@ -3963,6 +3963,197 @@ void test_nemotron_spm() {
     check(meta_is_str(file, "tokenizer.ggml.model", "llama"), "nemotron spm tokenizer model");
     check(meta_is_u32(file, "tokenizer.ggml.padding_token_id", 0), "nemotron spm pad id 0");
     check(meta_is_u32(file, "tokenizer.ggml.unknown_token_id", 1), "nemotron spm unk id 1");
+// ---- checkpoint format adapters (extended): GPTQ synthetic checkpoint ----
+// Hand-packed 4-bit GPTQ parts (qweight/qzeros/scales, contiguous groups of
+// 4) for q_proj/gate_proj of a llama fixture; every other tensor plain F32.
+// Expected wire values are the exact dequantized matrix (llama q rows
+// permuted by the converter's existing transform).
+struct RawPart {
+    std::string name;
+    std::vector<uint64_t> shape;
+    std::string dtype;
+    std::vector<uint8_t> bytes;
+};
+
+RawPart raw_part_f32(const std::string& name, std::vector<uint64_t> shape,
+                     const std::vector<float>& values) {
+    RawPart t;
+    t.name = name;
+    t.shape = std::move(shape);
+    t.dtype = "F32";
+    t.bytes.resize(values.size() * sizeof(float));
+    if (!values.empty()) std::memcpy(t.bytes.data(), values.data(), t.bytes.size());
+    return t;
+}
+
+RawPart raw_part_i32(const std::string& name, std::vector<uint64_t> shape,
+                     const std::vector<int32_t>& values) {
+    RawPart t;
+    t.name = name;
+    t.shape = std::move(shape);
+    t.dtype = "I32";
+    t.bytes.resize(values.size() * sizeof(int32_t));
+    if (!values.empty()) std::memcpy(t.bytes.data(), values.data(), t.bytes.size());
+    return t;
+}
+
+void write_raw_parts(const std::filesystem::path& path, const std::vector<RawPart>& tensors) {
+    std::ostringstream header;
+    header << "{";
+    uint64_t offset = 0;
+    for (size_t i = 0; i < tensors.size(); ++i) {
+        const auto& t = tensors[i];
+        if (i != 0) header << ",";
+        header << "\"" << t.name << "\":{\"dtype\":\"" << t.dtype << "\",\"shape\":[";
+        for (size_t d = 0; d < t.shape.size(); ++d) header << (d == 0 ? "" : ",") << t.shape[d];
+        header << "],\"data_offsets\":[" << offset << "," << (offset + t.bytes.size()) << "]}";
+        offset += t.bytes.size();
+    }
+    header << "}";
+    const std::string header_text = header.str();
+    std::ofstream out(path, std::ios::binary);
+    const uint64_t len = header_text.size();
+    out.write(reinterpret_cast<const char*>(&len), sizeof(len));
+    out << header_text;
+    for (const auto& t : tensors) {
+        if (!t.bytes.empty()) {
+            out.write(reinterpret_cast<const char*>(t.bytes.data()),
+                      static_cast<std::streamsize>(t.bytes.size()));
+        }
+    }
+}
+
+// 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
+void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
+                        const std::vector<uint32_t>& logical_q /*[8][out]*/,
+                        uint32_t true_zero0, uint32_t true_zero1, float scale0, float scale1) {
+    std::vector<int32_t> qweight(static_cast<size_t>(out_f), 0);
+    for (uint64_t o = 0; o < out_f; ++o) {
+        uint32_t word = 0;
+        for (uint64_t i = 0; i < 8; ++i) {
+            word |= logical_q[static_cast<size_t>(i * out_f + o)] << (i * 4);
+        }
+        qweight[static_cast<size_t>(o)] = static_cast<int32_t>(word);
+    }
+    parts.push_back(raw_part_i32(prefix + ".qweight", {1, out_f}, qweight));
+    const uint64_t zero_words = (out_f * 4 + 31) / 32;
+    std::vector<int32_t> qzeros(static_cast<size_t>(2 * zero_words), 0);
+    for (uint64_t o = 0; o < out_f; ++o) {
+        qzeros[static_cast<size_t>((o * 4) / 32)] |=
+            static_cast<int32_t>((true_zero0 - 1) << ((o * 4) % 32));
+        qzeros[static_cast<size_t>(zero_words + (o * 4) / 32)] |=
+            static_cast<int32_t>((true_zero1 - 1) << ((o * 4) % 32));
+    }
+    parts.push_back(raw_part_i32(prefix + ".qzeros", {2, zero_words}, qzeros));
+    std::vector<float> scales(2 * static_cast<size_t>(out_f));
+    for (uint64_t o = 0; o < out_f; ++o) {
+        scales[static_cast<size_t>(o)] = scale0;
+        scales[static_cast<size_t>(out_f + o)] = scale1;
+    }
+    parts.push_back(raw_part_f32(prefix + ".scales", {2, out_f}, scales));
+}
+
+std::vector<float> expected_gptq4(const std::vector<uint32_t>& logical_q, uint64_t out_f,
+                                  uint32_t true_zero0, uint32_t true_zero1, float scale0,
+                                  float scale1) {
+    std::vector<float> expected(static_cast<size_t>(8 * out_f));
+    for (uint64_t i = 0; i < 8; ++i) {
+        const float zero = static_cast<float>(i < 4 ? true_zero0 : true_zero1);
+        const float scale = i < 4 ? scale0 : scale1;
+        for (uint64_t o = 0; o < out_f; ++o) {
+            expected[static_cast<size_t>(o * 8 + i)] =
+                (static_cast<float>(logical_q[static_cast<size_t>(i * out_f + o)]) - zero) * scale;
+        }
+    }
+    return expected;
+}
+
+void test_gptq_adapter_e2e() {
+    namespace fs = std::filesystem;
+    const fs::path dir = "fixture_gptq_adapter";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json",
+               "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+               "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+               "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+               "\"quantization_config\":{\"quant_method\":\"gptq\",\"bits\":4,\"group_size\":4,"
+               "\"desc_act\":false,\"sym\":false,\"checkpoint_format\":\"gptq\"}}");
+    write_common_tokenizer(dir);
+
+    std::vector<uint32_t> q_logical(64), gate_logical(128);
+    for (uint64_t i = 0; i < 8; ++i)
+        for (uint64_t o = 0; o < 8; ++o)
+            q_logical[static_cast<size_t>(i * 8 + o)] = static_cast<uint32_t>((i + o) % 16);
+    for (uint64_t i = 0; i < 8; ++i)
+        for (uint64_t o = 0; o < 16; ++o)
+            gate_logical[static_cast<size_t>(i * 16 + o)] = static_cast<uint32_t>((i * 3 + o) % 11);
+
+    std::vector<RawPart> parts = {
+        raw_part_f32("model.embed_tokens.weight", {5, 8}, seq(100, 40)),
+        raw_part_f32("model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)),
+        raw_part_f32("model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)),
+        raw_part_f32("model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)),
+        raw_part_f32("model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)),
+        raw_part_f32("model.layers.0.mlp.up_proj.weight", {16, 8}, seq(700, 128)),
+        raw_part_f32("model.layers.0.input_layernorm.weight", {8}, seq(800, 8)),
+        raw_part_f32("model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)),
+        raw_part_f32("model.norm.weight", {8}, seq(1000, 8)),
+        raw_part_f32("lm_head.weight", {5, 8}, seq(1100, 40)),
+    };
+    append_gptq4_parts(parts, "model.layers.0.self_attn.q_proj", 8, q_logical, 2, 3, 0.5f, 2.0f);
+    append_gptq4_parts(parts, "model.layers.0.mlp.gate_proj", 16, gate_logical, 1, 4, 1.0f, 0.25f);
+    write_raw_parts(dir / "model.safetensors", parts);
+
+    quant::adapters::HfConversionOptions options;
+    quant::adapters::HfConversionReport report;
+    quant::adapters::convert_hf_dir_to_model_wire(dir.string(), "fixture_gptq_adapter.gguf",
+                                                  options, report);
+    check(report.ok, "gptq adapter conversion succeeds: " +
+                         (report.errors.empty() ? std::string{} : report.errors.front()));
+    check(report.quant_adapter == "gptq", "gptq adapter recorded in report");
+    if (!report.ok) return;
+    quant::adapters::ModelWireFile file;
+    quant::adapters::ModelWireIoResult io;
+    quant::adapters::read_model_wire_file("fixture_gptq_adapter.gguf", file, io);
+    check(io.ok, "gptq adapter output readable");
+    if (!io.ok) return;
+    const auto* gate = file.find_tensor("blk.0.ffn_gate.weight");
+    check(gate != nullptr && read_f32(*gate) == expected_gptq4(gate_logical, 16, 1, 4, 1.0f, 0.25f),
+          "gptq gate_proj exact dequant values on wire");
+    const auto expected_q = expected_gptq4(q_logical, 8, 2, 3, 0.5f, 2.0f);
+    const float perm_rows[] = {0, 2, 1, 3, 4, 6, 5, 7};
+    std::vector<float> expected_qw(64);
+    for (uint64_t r = 0; r < 8; ++r) {
+        std::memcpy(&expected_qw[static_cast<size_t>(r * 8)],
+                    &expected_q[static_cast<size_t>(static_cast<uint64_t>(perm_rows[r]) * 8)],
+                    8 * sizeof(float));
+    }
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && read_f32(*q) == expected_qw,
+          "gptq q_proj exact dequant + llama permutation on wire");
+}
+
+void test_quant_blockers_loud() {
+    char config[768];
+    std::snprintf(config, sizeof(config),
+                  "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+                  "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                  "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+                  "\"quantization_config\":{\"quant_method\":\"%s\",\"bits\":4}}",
+                  "exl2");
+    const auto dir = make_fixture_dir("fixture_exl2_loud", config, llama_like_tensors());
+    quant::adapters::HfConversionOptions options;
+    quant::adapters::HfConversionReport report;
+    quant::adapters::convert_hf_dir_to_model_wire(dir.string(), "fixture_exl2_loud.gguf", options,
+                                                  report);
+    check(!report.ok, "exl2 quantization_config fails loudly");
+    bool named = false;
+    for (const std::string& e : report.errors) {
+        if (e.find("exl2") != std::string::npos) named = true;
+    }
+    check(named, "exl2 failure names the format");
 }
 
 } // namespace
@@ -4062,6 +4253,8 @@ int main() {
     test_nemotron_spm();
     test_supported_registry();
     test_unmapped_loud();
+    test_gptq_adapter_e2e();
+    test_quant_blockers_loud();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

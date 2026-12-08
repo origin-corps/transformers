@@ -1,0 +1,227 @@
+# HF checkpoint format adapters (input-side)
+
+Branch `slice/hf-quants` from integrator `122fb35`. Third-party Hugging Face
+checkpoints in packed quantization formats are supported through clean-room
+C++20 dequantizer adapters in **`third_party/quant-format-adapters/`**
+(library target `quant_format_adapters`), linked by the HF converter
+(`quant_model_wire`, `src/adapters/src/hf_model_converter.cpp`).
+
+**Framing (operator-ordered): these are adapters, not Fusion formats.**
+Every adapter dequantizes one packed checkpoint weight to plain F32 in HF
+Linear layout `[out, in]`, which then feeds the landed converter pipeline
+and lands in **existing** Fusion representations (GGUF wire types via the
+landed quantize paths, or the native 138-format ladder where the converter
+already writes it). **No entries were added to `FORMAT_COUNT=138`
+(`include/quant/types.h`) and no new GGUF wire type codes were created.**
+Zero third-party code is vendored; per-format spec provenance, supported
+layouts, assumption tags and proven blockers live in
+`third_party/quant-format-adapters/README.md`. Licence verdicts in
+`docs/alternatives-ideas-closure.md` stand (ideas/specs from `.ref` only).
+
+## Source format → Fusion target mapping
+
+| Source checkpoint format | Adapter (subdr) | Trigger in `config.json` | Output feeding converter | Fusion target |
+|---|---|---|---|---|
+| GPTQ 2/3/4/8-bit (AutoGPTQ/GPTQModel) | `src/gptq/` | `quantization_config.quant_method == "gptq"` (`bits`, `group_size` incl. −1, `sym`, `desc_act`/`g_idx`, `checkpoint_format` gptq/gptq_v2) | F32 `[out, in]` per linear | existing wire/native types via converter |
+| AWQ 2/3/4-bit (`gemm` packing) | `src/awq/` | `quant_method == "awq"` (`bits`, `group_size`, `zero_point`, `version == "gemm"`) | F32 `[out, in]` per linear | existing wire/native types via converter |
+| bitsandbytes 4-bit NF4 | `src/bnb-nf4/` | `quant_method == "bitsandbytes"`, `load_in_4bit`, `bnb_4bit_quant_type == "nf4"`, optional `bnb_4bit_use_double_quant` | F32 `[out, in]` per linear (blocksize 64 absmax; checkpoint `quant_map` wins over built-in NF4 table) | existing wire/native types via converter |
+| bitsandbytes 4-bit FP4 | `src/bnb-nf4/` | same, `bnb_4bit_quant_type == "fp4"` | F32 `[out, in]` per linear (built-in e2m1 table fallback) | existing wire/native types via converter |
+| FP8 safetensors (E4M3FN / E5M2) | `src/fp8/` | `F8_E4M3`/`F8_E5M2` tensor dtypes, optional `quant_method == "fp8"` + `weight_block_size`; sidecars `.weight_scale`, `.weight_scale_inv`, `.scale` | F32 per tensor (direct decode or scalar/per-row/block-grid scaled) | existing wire/native types via converter |
+| EXL3 | `src/exl/` (detection only) | `.trellis` tensors present | — (loud failure, proven blocker) | — |
+| EXL2 / QTIP | — | `quant_method`/`quant_format` naming exl2/qtip | — (loud failure, proven blocker) | — |
+| Unsloth QLoRA 4-bit | → bitsandbytes NF4 row above | BNb config as above | F32 `[out, in]` | existing types via converter |
+
+Detection is loud by name: unsupported `quant_method` values, AWQ
+`version != "gemm"`, bitsandbytes `load_in_8bit`, missing side tensors, and
+`.trellis` tensors all fail the conversion with the format named in the
+error. The applied adapter is recorded in `HfConversionReport.quant_adapter`
+(`"gptq"`, `"awq"`, `"bitsandbytes-nf4"`, `"bitsandbytes-fp4"`, `"fp8"`).
+FP8 activation-scale sidecar tensors are consumed and recorded in
+`report.skipped_tensors` (never silently dropped, never applied to weights).
+
+### Assumption-tagged items (honest limits)
+
+- GPTQ 3-bit packing extends the proven 2/4/8-bit LSB-first bitstream
+  across word boundaries (the pinned llama.cpp reference dequant raises
+  `NotImplementedError` for 3-bit at
+  `.ref/llama.cpp/conversion/base.py:454-455`).
+- AWQ 2/3-bit uses the interleave-halves generalization of the proven
+  4-bit order `[0,4,1,5,2,6,3,7]` (`.ref/mlx-lm/mlx_lm/utils.py:108-125`
+  accepts only 4-bit).
+- bitsandbytes nibble order (even flat index in the high nibble) has no
+  `.ref` evidence either way; the NF4/FP4 built-in codebooks are used only
+  when the checkpoint omits `quant_map`.
+
+### Proven blockers (full evidence in the adapters README)
+
+EXL2 (no reader/spec in `.ref/exllamav3`), EXL3 (decode exists only as CUDA
+tensor-core fragment kernels — `reconstruct.cu`/`exl3_dq.cuh` — with no
+scalar spec; detection + loud failure implemented instead), QTIP (no codec
+spec in `.ref`, only paper pointers in `.ref/exllamav3/README.md:269-277`),
+AWQ `gemv` packing (no spec in `.ref`), bitsandbytes 8-bit (out of scope,
+no spec in `.ref`).
+
+## Unsloth Dynamic (UD) GGUF disposition — no new codes
+
+**Bottom line.** `UD-Q*` / `UD-IQ*` names are recipe/artifact names, not
+new GGUF type codes. GGUF stores one existing wire type per tensor. A UD
+GGUF needs no Fusion adapter and no `FORMAT_COUNT`, GGUF, or native-format
+addition; landed reading decodes each tensor by its stored type. A name such
+as `UD-Q4_K_XL` cannot tell you every tensor's type. Inspect the artifact's
+GGUF tensor type table. No `UD-Q4_K_XL` alias is added to Unsloth
+`ALLOWED_QUANTS` for re-quantizing an F16 checkpoint.
+
+### Verified Unsloth evidence
+
+Reference checkout `.ref/unsloth`, commit
+`8fe88b79644f22ef2b040d914f90800cee4deed7`, verified `LICENSE` (Apache
+License 2.0), `COPYING`, remote `https://github.com/unslothai/unsloth.git`.
+No Unsloth Python/Triton code is pasted or vendored; evidence is clean-room
+documentation. In current Unsloth `unsloth/save.py`:
+
+- `ALLOWED_QUANTS` lines 235-261 lists existing outputs including `q8_0`,
+  `q4_0`, `q4_1`, `q5_0`, `q5_1`, `q4_k_s`, `q4_k_m`, `q4_k`, `q5_k_s`,
+  `q5_k`, `q5_k_m`, `q3_k_s`, `q3_k_m`, `q3_k_l`, `q2_k`, `q2_k_l`,
+  `q3_k_xs`, `q6_k`, `f16`, `bf16`, `f32`, `not_quantized`, `fast_quantized`,
+  `quantized`; `IMATRIX_QUANTS` 263-275 lists `iq1_s`, `iq1_m`, `iq2_xxs`,
+  `iq2_xs`, `iq2_s`, `iq2_m`, `iq3_xxs`, `iq3_s`, `iq3_m`, `iq4_nl`,
+  `iq4_xs`. `_check_quant_method` 278-293 validates those names.
+- `_normalize_quantization_methods` 4641+ feeds Unsloth's export-size
+  estimator; it creates no `UD-Q* -> new type` conversion. `save_to_gguf`
+  separately normalizes `not_quantized`, `fast_quantized`, `quantized`, and
+  `None`; `not_quantized` uses model dtype, `fast_quantized -> q8_0`,
+  `quantized -> q4_k_m`. `q4_k` / `q5_k` are aliases listed by Unsloth,
+  not UD types.
+- `save_to_gguf` 3070+ delegates to `unsloth_zoo.llama_cpp.quantize_gguf`,
+  which invokes `llama-quantize`. Hooks include `--tensor-type`,
+  `--output-tensor-type`, `--token-embedding-type`, `--imatrix`, all
+  choosing existing types. Unsloth `q2_k_l` is listed as a recipe/preset,
+  not a new code. `_COARSE_GGUF_QUANT` 5919 recognizes `ud-` only for a
+  packed-GGUF LoRA re-quantization warning.
+- `_check_quant_method` points IQ callers to `imatrix_file`. `imatrix_file`
+  accepts a local file or `True`; `True` resolves `imatrix_unsloth.dat`,
+  `imatrix_unsloth.gguf`, `imatrix_unsloth.gguf_file`. Public Unsloth GGUF
+  helpers expose `imatrix_file`; internal `save_to_gguf` forwards `imatrix`.
+
+### Family map; not a fabricated per-tensor recipe
+
+| UD name family | Disposition using existing types; exact per-tensor map must come from artifact |
+|---|---|
+| `UD-Q4_K_*`, `UD-Q4_K_M`, `UD-Q4_K_XL` | `Q4_K` family; `XL`/suffixes can mean selective extra per-tensor upcasts; `IQ4_NL`, `Q5_K`, `Q8_0`, `MXFP8`, `MXFP4`, `FP8`, etc. may occur in model-specific recipes |
+| `UD-Q5_K_*`, `UD-Q5_K_M`, `UD-Q5_K_XL` | `Q5_K` family; selective higher/lower per-tensor existing types; documented Qwen4 `UD-Q5_K_M`: Engram `Q5_1`, MTP `Q6_K` |
+| `UD-Q3_K_*`, `UD-Q3_K_M`, `UD-Q3_K_XL`, `UD-Q3_K_XS`, `UD-Q3_K_S`, `UD-Q3_K_L` | `Q3_K` family; selective existing-type per-tensor overrides; no new `Q3_K_XL` code |
+| `UD-Q2_K_XL`, `UD-Q2_K_*` | `Q2_K` family; `XL` means extra selective preservation; model-specific mixes |
+| `UD-Q6_K_XL`, `UD-Q6_K_*`, `UD-Q8_K_XL`, `UD-Q8_K_*` | `Q6_K` / `Q8_0` family where the artifact says so; `Q8_K` is not invented; `XL` does not create a type |
+| `UD-IQ1_S`, `UD-IQ1_M`, `UD-IQ1_XS`, `UD-IQ1_XXS`, `UD-IQ1_XXXS`, `UD-IQ1_XL` | `IQ1_S` / `IQ1_M` family plus selective existing-type upcasts; documented component examples `IQ4_NL`, `Q4_K`, `Q5_K`, `Q6_K`, `MXFP8`, `MXFP4`, `Q8_0`, `FP8`, `BF16`; imatrix normally |
+| `UD-IQ2_XXS`, `UD-IQ2_XS`, `UD-IQ2_S`, `UD-IQ2_M`, `UD-IQ2_XL` | matching `IQ2_*` base; `XL`/other suffixes are recipes; imatrix |
+| `UD-IQ3_XXS`, `UD-IQ3_XS`, `UD-IQ3_S`, `UD-IQ3_M`, `UD-IQ3_XL`, `UD-IQ3_K`, `UD-IQ3_K_S`, `UD-IQ3_K_M` | matching `IQ3_*` base where present; no assumption every suffix maps uniquely; imatrix |
+| `UD-IQ4_XS`, `UD-IQ4_NL`, `UD-IQ4_XL`, `UD-IQ4_K`, `UD-IQ4_K_S`, `UD-IQ4_K_M` | `IQ4_XS` / `IQ4_NL` base where present plus selective existing upcasts; documented Qwen4 `UD-IQ4_XS/NL`: Engram `IQ4_NL`, MTP `Q5_K`; imatrix if actual type requires |
+
+Known relevant existing types include `F32`, `F16`, `BF16`, `Q4_0`, `Q4_1`,
+`Q5_0`, `Q5_1`, `Q8_0`, `Q2_K`, `Q3_K_S`, `Q3_K_M`, `Q3_K_L`, `Q4_K_S`,
+`Q4_K_M`, `Q5_K_S`, `Q5_K_M`, `Q6_K`, `IQ1_S`, `IQ1_M`, `IQ2_XXS`,
+`IQ2_XS`, `IQ2_S`, `IQ2_M`, `IQ3_XXS`, `IQ3_XS`, `IQ3_S`, `IQ3_M`,
+`IQ4_XS`, `IQ4_NL`, `MXFP4`, `MXFP8`, `FP8`, plus Fusion's other landed
+types. Unsloth Dynamic 2.0 states every possible layer can vary; combinations
+differ per layer and per model; recipes are model-specific. It publishes no
+universal per-tensor map. Component-level documented examples do not imply a
+general UD algorithm. Exact maps for Qwen4 / DeepSeek / Gemma / Llama etc.
+must not be invented.
+
+### Calibration recipe: available vs proven gap
+
+1. Convert full-precision model to F16/BF16/F32 GGUF.
+2. Run Fusion-pinned `llama-imatrix`
+   (`.ref/llama.cpp/tools/imatrix/README.md` lines 1-47): `-m model.gguf`,
+   `-f calibration.txt`, `-o imatrix.gguf`, `-ngl`, `--chunks`, `--chunk`,
+   `--output-format gguf|dat`, `--output-frequency`, `--save-frequency`,
+   `--process-output`, `--in-file`, `--no-ppl`. GGUF output is default;
+   legacy DAT can be selected. Example:
+   `llama-imatrix -m model-f16.gguf -f calibration.txt -o imatrix.gguf -ngl 99`.
+3. Run `llama-quantize --imatrix imatrix.gguf model-f16.gguf out.gguf
+   <existing type>`, or Unsloth `save_pretrained_gguf(...,
+   imatrix_file=...)`. Apply per-tensor existing-type overrides only for a
+   known recipe. Generic imatrix calibration does not itself recover
+   Unsloth's per-layer selection.
+4. Unsloth Dynamic 3.0 docs: high-quality imatrix calibration from diverse
+   sources; refined for agentic coding, chat, multilingual; no training on
+   calibration; no QAT/QAD; pure PTQ; improved layer selection; per-layer +
+   per-tensor adjustments; KL divergence / Divergence-300 / top-1 rather
+   than perplexity alone. Dynamic 2.0: curated calibration, >1.5M tokens
+   (model-dependent); revamped layer selection; model-specific recipes.
+5. **Proven gap.** Pinned Unsloth `.ref` does not contain internal
+   calibration scoring, per-layer selection, full per-tensor type assignment,
+   or exact UD recipes. Reproducing exact `UD-Q4_K_XL` size/quality needs
+   that recipe + calibration + per-tensor type optimizer. No calibration
+   tool was added because no exact recipe is evidenced and no new format is
+   added. `llama-imatrix` supplies activation importance only. We can read
+   type choices in downloaded UD GGUFs; we cannot honestly claim bit-for-
+   bit regeneration of Unsloth Dynamic artifacts.
+
+Sources: pinned Unsloth `unsloth/save.py`; Unsloth-referenced
+`unsloth_zoo.llama_cpp.quantize_gguf`; Unsloth Dynamic 3.0 + Dynamic 2.0
+docs at `https://unsloth.ai/docs/basics/dynamic-3.0-ggufs.md`; pinned
+`.ref/llama.cpp/tools/imatrix/README.md`. Earlier `.ref/llama.cpp`,
+`.ref/exllamav3`, and now `.ref/unsloth` inventories leave no universal UD
+mapping in repo evidence.
+
+## Unsloth QLoRA 4-bit (NF4 + FP4 disposition)
+
+Unsloth QLoRA 4-bit = LoRA adapters over a 4-bit base; Unsloth documents
+`load_in_4bit=True`. Base artifacts named `bnb-4bit` / `unsloth-bnb-4bit`
+or checkpoints with `quantization_config` `quant_method="bitsandbytes"`,
+`load_in_4bit`, `bnb_4bit_quant_type` need no new Unsloth-specific format.
+
+- **NF4:** `bnb_4bit_quant_type="nf4"` maps to this slice's BNB NF4
+  adapter. Pinned shim evidence: `_quantize.py::NF4_CODE`;
+  `functional.py::get_4bit_type(..., "nf4")`; `nn/modules.py::LinearNF4`
+  uses `"nf4"`; `models/loader.py` recommends
+  `BitsAndBytesConfig(..., bnb_4bit_use_double_quant=True,
+  bnb_4bit_quant_type='nf4')`; `_INT8_MESSAGE` says `load_in_4bit=True`
+  runs NF4. Checkpoint `quant_map`, `absmax`, packed nibbles, blocksize,
+  optional `nested_quant_map`, `nested_absmax`, `nested_absmax_offset`
+  govern exact decode; checkpoint `quant_map` overrides built-in NF4.
+  Fusion defaults only when `quant_map` is absent. Exact-value tests cover
+  NF4 custom + built-in, FP4, BNB double quant. Unsloth docs prove 4-bit
+  but do not pin `bnb_4bit_quant_type`; pinned Unsloth shim proves NF4
+  support, not a different NF4 format.
+- **FP4:** `bnb_4bit_quant_type="fp4"` maps to this slice's BNB FP4
+  adapter. Pinned shim evidence `functional.py::get_4bit_type(...,
+  "fp4")`, `_quantize.py::FP4_CODE`, `nn/modules.py::LinearFP4`,
+  `functional.py::dequantize_fp4`, `functional.py::quantize_fp4`. Checkpoint
+  `quant_map` overrides built-in FP4; Fusion built-in FP4 uses e2m1;
+  packed layout + absmax as checkpointed. No Unsloth-only FP4 code.
+- Fusion output remains F32 `[out, in]` into existing converter outputs.
+  Unsloth's GPU QLoRA kernels, private FP4 shim internals, LoRA training,
+  and calibration are not reimplemented here; checkpoint dequantization +
+  converter paths are proven.
+
+## Verification
+
+All `-j1`, targeted, Ninja/Release/clang, build dir `.ztmp/build-hfquant`:
+
+| Check | Result |
+|---|---|
+| `test_hf_quant_adapters` (new) | passed — GPTQ 2/3/4/8-bit (act-order `g_idx`, per-channel −1, contiguous, symmetric, v2) exact values; AWQ 2/3/4-bit interleaved exact values incl. literal packed-word proof; BNB NF4 custom-map + built-in table, FP4 e2m1, double-quant nested absmax exact; FP8 E4M3FN/E5M2 decoders + scalar/per-row/block/flat-block scales exact; EXL3 detection; converter end-to-end GPTQ-llama / AWQ-qwen2 / BNB-llama / FP8-qwen2 with exact wire values; loud failures for exl2/qtip/awq-gemv/bnb-8bit/exl3-trellis naming the format |
+| `test_hf_converter` (extended) | passed — all pre-existing arch sections plus new GPTQ synthetic-checkpoint section (exact wire values incl. llama q permutation) and exl2 loud-failure section |
+
+Never run, per hard rules: any grammar test, `test_fusion_seams`.
+
+### Optimization passes over this slice's diff
+
+1. **Correctness** — caught and fixed an inverted AWQ interleave slot
+   mapping (adapter and test packer initially cancelled each other; the
+   mapping now follows the pinned reference extraction order
+   `O=[0,4,1,5,2,6,3,7]` exactly, proven by a literal packed-word check);
+   fixed a test qzeros packer overflow for out=16. FP tensors retain no
+   duplicate raw copy in the converter reader (only packed parts stage
+   raw bytes).
+2. **Performance** — all dequantizers are single-pass O(n) over packed
+   words with no intermediate logical-matrix materialization (GPTQ/AWQ
+   extract codes on the fly per output element); the converter keeps its
+   one-pass whole-file read and moves tensor vectors instead of copying
+   where the existing pipeline already did.
+3. **Simplification** — removed a dead FP8 hint branch and an unused AWQ
+   helper found in self-review; config parsing, tensor grouping and loud
+   failure live in one converter stage, format math only in the
+   `third_party` library.
