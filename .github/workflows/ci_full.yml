@@ -65,7 +65,7 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -114,7 +114,7 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Cache build directory
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build
           # Workflow file itself is hashed: compiler/shell/flag edits in this
@@ -243,7 +243,7 @@ jobs:
           fi
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: build-${{ runner.os }}-${{ matrix.cc }}
@@ -261,7 +261,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install clang-tidy
         run: |
           sudo apt-get update
@@ -275,7 +275,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Diagnose Docker context
         run: |
           docker --version
@@ -338,7 +338,7 @@ jobs:
           - shard: 2
           - shard: 3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
