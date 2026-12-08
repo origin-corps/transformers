@@ -1,5 +1,10 @@
 #include "quant/http_server.h"
 #include "quant/production_socket.h"
+#if defined(_WIN32)
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#endif
 #include <cstring>
 #include <sstream>
 #include <algorithm>
@@ -194,6 +199,11 @@ void HTTPServer::set_auth_token(const std::string& token) {
     auth_token_ = token;
 }
 
+void HTTPServer::set_bind_host(const std::string& host) {
+    std::lock_guard<std::mutex> lock(config_mtx_);
+    bind_host_ = host.empty() ? "127.0.0.1" : host;
+}
+
 void HTTPServer::set_max_header_bytes(int64_t bytes) {
     std::lock_guard<std::mutex> lock(config_mtx_);
     max_header_bytes_ = bytes > 0 ? bytes : (64 * 1024);
@@ -364,7 +374,21 @@ void HTTPServer::server_loop() {
     sockaddr_in addr;
     std::memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
+    {
+        std::string bind_host;
+        {
+            std::lock_guard<std::mutex> lock(config_mtx_);
+            bind_host = bind_host_;
+        }
+        if (inet_pton(AF_INET, bind_host.c_str(), &addr.sin_addr) != 1) {
+            std::fprintf(stderr,
+                         "HTTPServer: invalid bind host '%s' (expected an IPv4 literal)\n",
+                         bind_host.c_str());
+            closesocket(server_fd);
+            running_ = false;
+            return;
+        }
+    }
     addr.sin_port = htons((u_short)port_);
 
     if (bind(server_fd, (sockaddr*)&addr, sizeof(addr)) < 0) {

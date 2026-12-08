@@ -77,6 +77,9 @@ ENTRYPOINT ["./quant_infer"]
 # fusion-server package image: same runtime, server binary as entrypoint.
 # Published by .github/workflows/publish-release.yml to
 # ghcr.io/origin-corps/fusion-server:<tag> (Packages tab).
+# --host 0.0.0.0 is explicit: the binary defaults to loopback, and a
+# container is only reachable on all interfaces. Set QUANT_AUTH_TOKEN in
+# the runtime environment to require bearer auth.
 FROM runtime AS server
 COPY --chown=appuser:appuser --from=builder /app/build/quant_server .
-ENTRYPOINT ["./quant_server"]
+ENTRYPOINT ["./quant_server", "--host", "0.0.0.0"]

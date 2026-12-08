@@ -6,6 +6,7 @@
 #include "quant/detail/cli_parse.h"
 #include <iostream>
 #include <string>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 #include <atomic>
@@ -17,6 +18,8 @@
 
 struct ServeArgs {
     std::string model_path;
+    std::string host = "127.0.0.1";
+    std::string auth_token;
     int port = 8080;
     int batch_size = 1;
     int num_workers = 4;
@@ -30,6 +33,10 @@ static ServeArgs parse_args(int argc, char** argv) {
             args.model_path = argv[++i];
         else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
             args.port = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+        else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc)
+            args.host = argv[++i];
+        else if (strcmp(argv[i], "--auth-token") == 0 && i + 1 < argc)
+            args.auth_token = argv[++i];
         else if (strcmp(argv[i], "--batch-size") == 0 && i + 1 < argc)
             args.batch_size = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
         else if (strcmp(argv[i], "--workers") == 0 && i + 1 < argc)
@@ -40,11 +47,17 @@ static ServeArgs parse_args(int argc, char** argv) {
             std::cout << "Usage: quant_serve --model model.quant [options]\n";
             std::cout << "Options:\n";
             std::cout << "  --port N           Server port (default: 8080)\n";
+            std::cout << "  --host IP          Bind address (default: 127.0.0.1 loopback)\n";
+            std::cout << "  --auth-token T     Require Authorization: Bearer T on /v1/*\n";
+            std::cout << "                     (or set env QUANT_AUTH_TOKEN)\n";
             std::cout << "  --batch-size N     Batch size (default: 1)\n";
             std::cout << "  --workers N        Thread pool size (default: 4)\n";
             std::cout << "  --max-tokens N     Max generation tokens (default: 512)\n";
             exit(0);
         }
+    }
+    if (args.auth_token.empty()) {
+        if (const char* env_tok = std::getenv("QUANT_AUTH_TOKEN")) args.auth_token = env_tok;
     }
     return args;
 }
@@ -116,6 +129,8 @@ int main(int argc, char** argv) {
     std::cout << "Starting server on port " << args.port << "...\n";
 
     quant::ModelHTTPServer http_server(&model, args.port);
+    http_server.set_bind_host(args.host);
+    if (!args.auth_token.empty()) http_server.set_auth_token(args.auth_token);
     // BUGFIX (bug census): batch_size/num_workers/max_tokens were parsed but
     // never forwarded (ModelHTTPServer only takes model+port). Forward what
     // the API supports (thread pool); document the rest as accepted-but-unused
@@ -131,7 +146,7 @@ int main(int argc, char** argv) {
 
     http_server.start();
 
-    std::cout << "Server running on http://localhost:" << args.port << "\n";
+    std::cout << "Server running on http://" << args.host << ":" << args.port << "\n";
     std::cout << "Endpoints:\n";
     std::cout << "  POST /v1/completions  - Generate text\n";
     std::cout << "  GET  /health          - Health check\n";
