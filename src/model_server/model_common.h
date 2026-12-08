@@ -259,6 +259,11 @@ public:
 
     fusion_model_tokens fusion_server_get_text_tokens() const;
 
+    // raw token ids incl. FUSION_MODEL_TOKEN_NULL media placeholders;
+    // media chunks themselves are not serialized. Valid for has_mtmd and
+    // plain-text sequences alike.
+    const fusion_model_tokens & fusion_server_get_tokens_raw() const { return tokens; }
+
     std::vector<char> fusion_server_serialize() const;
     static fusion_server_tokens fusion_server_deserialize(const fusion_model_tokens & packed, bool has_mtmd);
 
