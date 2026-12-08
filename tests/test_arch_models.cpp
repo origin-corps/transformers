@@ -996,6 +996,88 @@ int main() {
             }
         }
 
+        // jamba (mamba layer + dense, attention-no-rope layer + MoE)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 2;
+            const int64_t d_inner = 64, d_state = 16, dt_rank = 8, d_conv = 4;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_expert = 4;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "jamba";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-jamba");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".ssm.conv_kernel", d_conv);
+            w.add_u32(a + ".ssm.inner_size", d_inner);
+            w.add_u32(a + ".ssm.state_size", d_state);
+            w.add_u32(a + ".ssm.time_step_rank", dt_rank);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32_array(a + ".attention.recurrent_layers", {1, 0});
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                if (i == 0) {
+                    w.add_tensor(b + "ssm_in.weight", {n_embd, 2 * d_inner});
+                    w.add_tensor(b + "ssm_conv1d.weight", {d_conv, d_inner});
+                    w.add_tensor(b + "ssm_conv1d.bias", {d_inner});
+                    w.add_tensor(b + "ssm_x.weight", {d_inner, dt_rank + 2 * d_state});
+                    w.add_tensor(b + "ssm_dt_norm.weight", {dt_rank});
+                    w.add_tensor(b + "ssm_dt.weight", {dt_rank, d_inner});
+                    w.add_tensor(b + "ssm_dt.bias", {d_inner});
+                    w.add_tensor(b + "ssm_b_norm.weight", {d_state});
+                    w.add_tensor(b + "ssm_c_norm.weight", {d_state});
+                    w.add_tensor(b + "ssm_a", {d_state, d_inner});
+                    w.add_tensor(b + "ssm_d", {d_inner});
+                    w.add_tensor(b + "ssm_out.weight", {d_inner, n_embd});
+                    w.add_tensor(b + "ffn_gate.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down.weight", {n_ff, n_embd});
+                    w.add_tensor(b + "ffn_up.weight", {n_embd, n_ff});
+                } else {
+                    w.add_tensor(b + "attn_q.weight", {n_embd, n_embd});
+                    w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_output.weight", {n_embd, n_embd});
+                    w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+                    w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("jamba factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "jamba factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Jamba)) == "jamba", "wire name jamba");
+            if (res.model) {
+                check(res.model->hparams().ssm_d_inner == 64, "jamba ssm_d_inner");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "jamba logits dims");
+                check(graph->node_count(FusionOp::kSsmScan) == 1, "jamba mamba scan node");
+                check(graph->node_count(FusionOp::kAttn) == 1, "jamba attention node");
+                check(graph->node_count(FusionOp::kRope) == 0, "jamba no-rope attention");
+                check(graph->node_count(FusionOp::kMulMatId) == 1, "jamba moe node");
+                check(graph->node_count(FusionOp::kRecurrentRead) == 1, "jamba conv read");
+                check(graph->node_count(FusionOp::kCpy) == 2, "jamba state write-backs");
+            }
+        }
+
         // llama (dense, tok_embd output fallback)
         {
             MockArchSpec spec;
