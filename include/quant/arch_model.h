@@ -8,7 +8,8 @@
 // FusionArchLoader over a parsed file manifest (GGUF wire format kept);
 // hyperparameter derived getters ported for the fields the W1/W2 builders
 // in this slice consume; Fusion naming; native C++20 (throwing checks
-// instead of abort macros).
+// instead of abort macros). Sliding-window attention fields follow the
+// pinned upstream SWA layout.
 
 #include <quant/arch_catalog.h>
 #include <quant/arch_graph.h>
@@ -70,6 +71,8 @@ struct FusionArchLoader {
     std::string key(const std::string& suffix) const { return arch_wire + "." + suffix; }
 
     bool get_u32(const std::string& suffix, uint32_t& out, bool required = true) const;
+    // uint32 array value; a scalar uint32 key reads as a single-element array.
+    bool get_u32_arr(const std::string& suffix, std::vector<uint32_t>& out, bool required = true) const;
     bool get_i32(const std::string& suffix, int32_t& out, bool required = true) const;
     bool get_f32(const std::string& suffix, float& out, bool required = true) const;
     bool get_bool(const std::string& suffix, bool& out, bool required = true) const;
@@ -81,8 +84,7 @@ struct FusionArchLoader {
 
 // Hyperparameters consumed by the W1 bases and W2 direct-graph archs in
 // this slice. Derived getters mirror the pinned upstream hparams rules
-// for these fields (SWA/MLA variants are not used by these builders and
-// are intentionally absent rather than approximated).
+// for these fields.
 struct FusionArchHyperparams {
     uint32_t n_vocab = 0;
     uint32_t n_ctx_train = 0;
@@ -116,12 +118,29 @@ struct FusionArchHyperparams {
     uint32_t n_layer_dense_lead = 0;
     uint32_t n_moe_layer_step = 0;
 
+    // Sliding-window attention: window size in keys (0 = no sliding window).
+    // is_swa_impl marks which layers are sliding-window; empty = every layer
+    // when n_swa > 0. rope_pattern marks which layers apply RoPE; empty =
+    // rope on every layer (when rope_enabled).
+    uint32_t n_swa = 0;
+    std::vector<uint8_t> is_swa_impl;
+    std::vector<uint8_t> rope_pattern;
+
     float f_norm_rms_eps = 1e-5f;
     float f_norm_eps = 1e-5f;
     float f_attention_scale = 0.0f;
+    // Attention logit soft-capping (0 = none); final output logit
+    // soft-capping on the lm_head output (0 = none); ALiBi max slope (0 = no ALiBi).
+    float f_attn_logit_softcapping = 0.0f;
+    float f_final_logit_softcapping = 0.0f;
+    float f_max_alibi_bias = 0.0f;
+    float f_clamp_kqv = 0.0f; // clamp Q/K/V to [-f_clamp_kqv, +f_clamp_kqv] (0 = no clamp)
     // RoPE frequency base (wire key "rope.freq_base"); the executor's
     // rope op needs it, the IR builder records it in node fparams[0].
     float rope_freq_base_train = 10000.0f;
+    // RoPE frequency base on sliding-window layers (wire key
+    // "rope.freq_base_swa"); equal to rope_freq_base_train when unset.
+    float rope_freq_base_train_swa = 10000.0f;
     float expert_weights_scale = 1.0f;
     float ssm_norm_eps = 0.0f;
     // Granite-family graph scales (0 = scale not applied by this arch)
@@ -160,6 +179,11 @@ struct FusionArchHyperparams {
 
     std::string arch_wire;
 
+    // Sliding-window attention queries.
+    bool is_swa(uint32_t il) const;
+    bool has_rope(uint32_t il) const;
+    uint32_t swa_window(uint32_t il) const { return (n_swa > 0 && is_swa(il)) ? n_swa : 0; }
+    void set_swa_pattern(uint32_t n_pattern, bool dense_first = false);
     // Expert FFN width recorded in metadata for layer il, when present.
     bool ff_exp_at(uint32_t il, uint32_t& out) const {
         if (n_ff_exp_arr.size() == 1 && n_ff_exp_arr[0] != 0) {
@@ -186,6 +210,12 @@ struct FusionArchHyperparams {
     uint32_t n_embd_r() const;
     uint32_t n_embd_s() const;
 };
+
+// Reads "attention.sliding_window_pattern": explicit per-layer array when
+// present, else a scalar layer period; fills hp.is_swa_impl per
+// FusionArchHyperparams::set_swa_pattern. Returns false when absent.
+bool load_swa_pattern(FusionArchLoader& ml, FusionArchHyperparams& hp,
+                      uint32_t n_pattern_default, bool dense_first = false, bool required = false);
 
 inline uint32_t FusionArchHyperparams::n_head_kv(uint32_t /*il*/) const {
     return n_head_kv_ != 0 ? n_head_kv_ : n_head_;

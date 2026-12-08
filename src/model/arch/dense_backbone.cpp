@@ -166,12 +166,23 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 }
             }
 
-            const bool rope_layer = hp.rope_enabled &&
+            if (hp.f_clamp_kqv > 0.0f) {
+                const float c = hp.f_clamp_kqv;
+                q = clamp(q, -c, c);
+                k = clamp(k, -c, c);
+                v = clamp(v, -c, c);
+            }
+
+            const bool rope_layer = hp.rope_enabled && hp.has_rope(static_cast<uint32_t>(il)) &&
                                     !(opt.no_rope_layer_step != 0 &&
                                       (il + 1) % static_cast<int>(opt.no_rope_layer_step) == 0);
             if (rope_layer) {
-                q = build_rope(q, inp_pos, il);
-                k = build_rope(k, inp_pos, il);
+                float rope_base = hp.rope_freq_base_train;
+                if (opt.rope_swa_base_from_hp && hp.is_swa(static_cast<uint32_t>(il))) {
+                    rope_base = hp.rope_freq_base_train_swa;
+                }
+                q = build_rope(q, inp_pos, il, rope_base);
+                k = build_rope(k, inp_pos, il, rope_base);
             }
             if (opt.qk_norm == FusionDenseArchOptions::QkNorm::kPerHeadAfterRope) {
                 q = build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), opt.norm_type, il);
@@ -187,7 +198,10 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
             }
 
             cur = build_attn(layer.t("wo"), layer.t("wo_b"), q, k, v, kq_scale, il, true,
-                             opt.attn_sinks ? layer.t("attn_sinks") : FusionTensor::absent());
+                             opt.attn_sinks ? layer.t("attn_sinks") : FusionTensor::absent(),
+                             hp.swa_window(static_cast<uint32_t>(il)),
+                             hp.f_attn_logit_softcapping,
+                             opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f);
             cb(cur, "attn_out", il);
         }
         if (il == n_layer - 1 && inp_out_ids.present) {
@@ -334,6 +348,12 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
     }
     if (hp.f_logit_scale != 0.0f) {
         cur = scale(cur, opt.logit_scale_is_multiplier ? hp.f_logit_scale : 1.0f / hp.f_logit_scale);
+    }
+    if (hp.f_final_logit_softcapping != 0.0f) {
+        // final logit soft-capping: tanh(x / cap) * cap
+        cur = scale(cur, 1.0f / hp.f_final_logit_softcapping);
+        cur = tanh(cur);
+        cur = scale(cur, hp.f_final_logit_softcapping);
     }
     cb(cur, "result_output", -1);
     t_logits = cur;
