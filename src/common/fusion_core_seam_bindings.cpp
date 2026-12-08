@@ -773,13 +773,11 @@ void apply_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) {
             break;
         }
         case fusion_core_sampler::Kind::Temp: {
-            if (s->f0 > 0.0f) {
-                for (size_t i = 0; i < cur->size; ++i) {
-                    if (cur->data[i].logit != ninf) {
-                        cur->data[i].logit /= s->f0;
-                    }
-                }
-            }
+            // Pinned llama_sampler_temp_apply -> llama_sampler_temp_impl
+            // (@4f96610 lines 266-292, 2028-2032): temp <= 0 keeps only
+            // the first argmax (rest -inf); temp > 0 divides logits.
+            // scale_temp above is that pinned helper verbatim.
+            scale_temp(cur, s->f0);
             break;
         }
         case fusion_core_sampler::Kind::TempExt: {
