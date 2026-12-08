@@ -278,6 +278,15 @@ Attention::Attention(const TransformerConfig& cfg)
       use_fp8(cfg.use_fp8),
       fp8_e4m3(cfg.fp8_use_e4m3)
 {
+    // A1 HIGH (DEFECTS.md): GQA head mapping was unchecked. `kh = h /
+    // group_size` silently read past num_kv_heads whenever num_heads was not a
+    // multiple of num_kv_heads. Fail loud at construction.
+    if (num_heads <= 0 || head_dim <= 0 || num_kv_heads <= 0 ||
+        num_kv_heads > num_heads || num_heads % num_kv_heads != 0) {
+        throw std::invalid_argument(
+            "Attention: num_heads must be positive and divisible by num_kv_heads "
+            "(0 < num_kv_heads <= num_heads)");
+    }
     // GQA assigns each query head to a fixed-size group of KV heads. A
     // non-divisible head count makes integer group mapping produce a KV
     // index outside [0, num_kv_heads), so reject the invalid config early.
@@ -368,17 +377,27 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         float scale = (head_dim > 0) ? 1.0f / std::sqrt((float)head_dim) : 0.0f;
         if (!std::isfinite(scale)) scale = 0.0f;
 
-        // For GQA: expand K/V from {B, KV_H, S_full, D} to {B, H, S, D}
+        // For GQA: expand K/V from {B, KV_H, S_full, D} to {B, H, S, D}.
+        // A1 HIGH (DEFECTS.md): derive KV_H from the tensor the cache actually
+        // returned, not from the config member, and validate the grouping. A
+        // cache sized with num_heads while the model uses num_kv_heads used to
+        // make `kh` read past the stored head plane (OOB).
         Tensor k_expanded, v_expanded;
-        if (num_kv_heads < num_heads) {
-            int64_t group_size = num_heads / num_kv_heads;
+        const int64_t kv_h = k_used.shape().dims[1];
+        if (kv_h <= 0 || kv_h > num_heads || num_heads % kv_h != 0) {
+            throw std::invalid_argument(
+                "Attention::forward: K/V head count returned by the cache is "
+                "incompatible with num_heads (size the cache with num_kv_heads)");
+        }
+        if (kv_h < num_heads) {
+            int64_t group_size = num_heads / kv_h;
             k_expanded = Tensor(Shape{B, num_heads, S_full, head_dim}, DType::F32);
             v_expanded = Tensor(Shape{B, num_heads, S_full, head_dim}, DType::F32);
             for (int64_t b = 0; b < B; b++) {
                 for (int64_t h = 0; h < num_heads; h++) {
                     int64_t kh = h / group_size;
                     for (int64_t s = 0; s < S_full; s++) {
-                        int64_t src_off = ((b * num_kv_heads + kh) * S_full + s) * head_dim;
+                        int64_t src_off = ((b * kv_h + kh) * S_full + s) * head_dim;
                         int64_t dst_off = ((b * num_heads + h) * S_full + s) * head_dim;
                         memcpy(k_expanded.data<float>() + dst_off,
                                k_used.data<float>() + src_off, head_dim * sizeof(float));
