@@ -195,10 +195,14 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 k = qkv.k;
                 v = qkv.v;
                 if (opt.qk_norm == FusionDenseArchOptions::QkNorm::kPerHeadBeforeRope) {
-                    q = build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), opt.norm_type, il);
-                    cb(q, "Qcur_normed", il);
-                    k = build_norm(k, layer.t("attn_k_norm"), layer.t("attn_k_norm_b"), opt.norm_type, il);
-                    cb(k, "Kcur_normed", il);
+                    if (!opt.qk_norm_optional || layer.has("attn_q_norm")) {
+                        q = build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), opt.norm_type, il);
+                        cb(q, "Qcur_normed", il);
+                    }
+                    if (!opt.qk_norm_optional || layer.has("attn_k_norm")) {
+                        k = build_norm(k, layer.t("attn_k_norm"), layer.t("attn_k_norm_b"), opt.norm_type, il);
+                        cb(k, "Kcur_normed", il);
+                    }
                 }
             }
 

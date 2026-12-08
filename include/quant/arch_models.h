@@ -147,6 +147,10 @@ struct FusionDenseArchOptions {
     bool logit_scale_is_multiplier = false; // backbone divides by the scale unless set
     bool learned_pos_embd = false;      // add gathered learned position rows to the embedding
     bool seq_swiglu_split = false;      // sequential FFN up tensor packs gate+up halves
+    // Wave-6 (w4b) additive extension, default off: per-head Q/K norms are
+    // applied only when the layer actually carries the norm tensors
+    // (variants where they are optional; default keeps graphs unchanged).
+    bool qk_norm_optional = false;
 };
 
 class FusionDenseBackboneGraph final : public FusionArchGraphContext {
@@ -705,6 +709,14 @@ public:
 
 private:
     std::vector<bool> recurrent_; // per-layer shortconv (true) vs attention (false)
+};
+
+class FusionGlm4MoeModel final : public FusionArchModelBase {
+public:
+    FusionGlm4MoeModel() : FusionArchModelBase(QuantArch::Glm4Moe) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
 class FusionLfm2MoeModel final : public FusionArchModelBase {
