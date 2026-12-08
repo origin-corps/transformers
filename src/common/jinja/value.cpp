@@ -522,13 +522,32 @@ const func_builtins & global_builtins() {
         {"strftime_now", [](const func_args & args) -> value {
             args.ensure_vals<value_string>();
             std::string format = args.get_pos(0)->as_string().str();
-            // get current time
-            // NOT-IMPLEMENTED-TRACKED[E-013]: make sure this is the same behavior as Python's strftime
-            char buf[100];
-            if (std::strftime(buf, sizeof(buf), format.c_str(), std::localtime(&args.ctx.current_time))) {
-                return mk_val<value_string>(std::string(buf));
-            } else {
+            // Format the context's current_time in local time, like Python's
+            // time.strftime(format). The output buffer grows on demand (the
+            // previous fixed 100-byte buffer rejected long formats).
+            // Specifier coverage follows the platform CRT (as with CPython on
+            // the same platform); cross-platform extensions (%-/ %# flags)
+            // are not emulated.
+            if (format.empty()) {
+                return mk_val<value_string>("");
+            }
+            const std::tm * tm = std::localtime(&args.ctx.current_time);
+            if (tm == nullptr) {
                 throw raised_exception("strftime_now: failed to format time");
+            }
+            size_t cap = 256;
+            std::string out(cap, '\0');
+            while (true) {
+                const size_t n = std::strftime(out.data(), out.size(), format.c_str(), tm);
+                if (n > 0) {
+                    out.resize(n);
+                    return mk_val<value_string>(std::move(out));
+                }
+                if (cap >= 64 * 1024) {
+                    throw raised_exception("strftime_now: failed to format time");
+                }
+                cap *= 2;
+                out.assign(cap, '\0');
             }
         }},
         {"range", [](const func_args & args) -> value {

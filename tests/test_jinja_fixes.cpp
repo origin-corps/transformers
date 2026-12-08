@@ -158,5 +158,35 @@ int main() {
         TEST_CHECK(threw_repr, "value_to_string_repr depth guard throws on circular value");
     }
 
+    // strftime_now: fixed-epoch formatting + long-format buffer growth (E-013).
+    {
+        const std::time_t fixed = 1704164645; // 2024-01-02 03:04:05 UTC (localtime in expect via same CRT)
+        auto render_at = [&](const std::string & tmpl) {
+            lexer lx;
+            const auto lex = lx.tokenize(tmpl);
+            const auto prog = parse_from_tokens(lex);
+            context ctx(tmpl);
+            ctx.current_time = fixed;
+            runtime rt(ctx);
+            const auto parts = rt.execute(prog);
+            return runtime::gather_string_parts(parts)->as_string().str();
+        };
+        auto expect_crt = [&](const char * fmt) {
+            char buf[1024];
+            const std::tm * tm = std::localtime(&fixed);
+            const size_t n = std::strftime(buf, sizeof(buf), fmt, tm);
+            return std::string(buf, n);
+        };
+        TEST_CHECK(render_at("{{ strftime_now('%Y-%m-%d %H:%M:%S') }}") == expect_crt("%Y-%m-%d %H:%M:%S"),
+                   "strftime_now formats fixed epoch");
+        TEST_CHECK(render_at("{{ strftime_now('%a %b %e %Y') }}") == expect_crt("%a %b %e %Y"),
+                   "strftime_now weekday/month specifiers");
+        TEST_CHECK(render_at("{{ strftime_now('') }}").empty(), "strftime_now empty format is empty");
+
+        const std::string long_fmt(500, 'x'); // > old 100-byte buffer
+        TEST_CHECK(render_at("{{ strftime_now('" + long_fmt + "') }}") == long_fmt,
+                   "strftime_now long format grows buffer");
+    }
+
     return ::quant::test::TestRunner::instance().report();
 }

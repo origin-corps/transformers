@@ -62,6 +62,16 @@ void fusion_mtmd_audio_cache::fill_hann_window(uint32_t length, bool periodic) {
     }
 }
 
+void fusion_mtmd_audio_cache::fill_hann_window_padded(uint32_t frame_size) {
+    hann_window_padded.clear();
+    if (frame_size < hann_window.size()) {
+        return; // nothing to pad; log_mel_spectrogram uses hann_window directly
+    }
+    hann_window_padded.assign(frame_size, 0.0f);
+    const uint32_t padding = (frame_size - (uint32_t) hann_window.size()) / 2;
+    std::copy(hann_window.begin(), hann_window.end(), hann_window_padded.begin() + padding);
+}
+
 void fusion_mtmd_audio_cache::fill_mel_filterbank_matrix(int64_t n_mel,
                                                   int64_t n_fft,
                                                   int   sample_rate,
@@ -428,14 +438,18 @@ static bool log_mel_spectrogram(
         }
     }
 
-    // pad hann window if it's smaller than frame_size
-    // NOT-IMPLEMENTED-TRACKED[E-029]: probably unnecessary here? (or better doing it in g_cache?)
+    // Hann window shorter than the frame: use the cache's precomputed
+    // centered padding when available, else pad locally for this call.
     std::vector<float> hann_window_padded;
     if (params.hann_window_size < frame_size) {
-        hann_window_padded.resize(frame_size);
-        const int padding = (frame_size - params.hann_window_size) / 2;
-        std::copy(hann, hann + params.hann_window_size, &hann_window_padded[padding]);
-        hann = hann_window_padded.data();
+        if ((int) cache.hann_window_padded.size() == frame_size) {
+            hann = cache.hann_window_padded.data();
+        } else {
+            hann_window_padded.resize(frame_size);
+            const int padding = (frame_size - params.hann_window_size) / 2;
+            std::copy(hann, hann + params.hann_window_size, &hann_window_padded[padding]);
+            hann = hann_window_padded.data();
+        }
     }
 
 
@@ -532,6 +546,7 @@ static bool log_mel_spectrogram(
 void fusion_mtmd_audio_preprocessor_whisper::initialize() {
     cache.fill_sin_cos_table(hparams.audio_n_fft);
     cache.fill_hann_window(hparams.audio_window_len, true);
+    cache.fill_hann_window_padded(hparams.audio_n_fft);
     cache.fill_mel_filterbank_matrix(hparams.n_mel_bins, hparams.audio_n_fft, hparams.audio_sample_rate);
 
     mel_config.n_mel            = hparams.n_mel_bins;
@@ -622,6 +637,7 @@ bool fusion_mtmd_audio_preprocessor_whisper::process(const float *              
 void fusion_mtmd_audio_preprocessor_qwen3a::initialize() {
     cache.fill_sin_cos_table(hparams.audio_n_fft);
     cache.fill_hann_window(hparams.audio_window_len, true);
+    cache.fill_hann_window_padded(hparams.audio_n_fft);
     cache.fill_mel_filterbank_matrix(hparams.n_mel_bins, hparams.audio_n_fft, hparams.audio_sample_rate);
 
     mel_config.n_mel            = hparams.n_mel_bins;
@@ -722,6 +738,7 @@ bool fusion_mtmd_audio_preprocessor_qwen3a::process(const float *               
 void fusion_mtmd_audio_preprocessor_dots3note::initialize() {
     cache.fill_sin_cos_table(hparams.audio_n_fft);
     cache.fill_hann_window(hparams.audio_window_len, true);
+    cache.fill_hann_window_padded(hparams.audio_n_fft);
     cache.fill_mel_filterbank_matrix(hparams.n_mel_bins, hparams.audio_n_fft, hparams.audio_sample_rate);
 
     mel_config.n_mel            = hparams.n_mel_bins;
@@ -831,6 +848,7 @@ bool fusion_mtmd_audio_preprocessor_higgs_audio::process(const float *          
 void fusion_mtmd_audio_preprocessor_mimo_audio::initialize() {
     cache.fill_sin_cos_table(hparams.audio_n_fft);
     cache.fill_hann_window(hparams.audio_window_len, true);
+    cache.fill_hann_window_padded(hparams.audio_n_fft);
     cache.fill_mel_filterbank_matrix(
         hparams.n_mel_bins, hparams.audio_n_fft, hparams.audio_sample_rate,
         0.0f, hparams.audio_sample_rate / 2.0f,
@@ -918,6 +936,7 @@ bool fusion_mtmd_audio_preprocessor_mimo_audio::process(const float *           
 void fusion_mtmd_audio_preprocessor_qwen3tts_spk::initialize() {
     cache.fill_sin_cos_table(hparams.audio_n_fft);
     cache.fill_hann_window(hparams.audio_window_len, true);
+    cache.fill_hann_window_padded(hparams.audio_n_fft);
     cache.fill_mel_filterbank_matrix(hparams.n_mel_bins, hparams.audio_n_fft, hparams.audio_sample_rate);
 
     mel_config.n_mel            = hparams.n_mel_bins;
@@ -1475,6 +1494,7 @@ void fusion_mtmd_audio_preprocessor_conformer::initialize() {
     cache.fill_sin_cos_table(hparams.audio_n_fft);
     // NeMo uses a symmetric window: torch.hann_window(periodic=False)
     cache.fill_hann_window(hparams.audio_window_len, false);
+    cache.fill_hann_window_padded(hparams.audio_n_fft);
     cache.fill_mel_filterbank_matrix(hparams.n_mel_bins, hparams.audio_n_fft, hparams.audio_sample_rate);
 
     mel_config.n_mel            = hparams.n_mel_bins;
@@ -1561,6 +1581,7 @@ bool fusion_mtmd_audio_preprocessor_d1omni::process(const float *               
 void fusion_mtmd_audio_preprocessor_lfm3a::initialize() {
     cache.fill_sin_cos_table(hparams.audio_n_fft);
     cache.fill_hann_window(hparams.audio_window_len, true);
+    cache.fill_hann_window_padded(hparams.audio_n_fft);
     cache.fill_mel_filterbank_matrix(hparams.n_mel_bins, hparams.audio_n_fft, hparams.audio_sample_rate);
 
     mel_config.n_mel            = hparams.n_mel_bins;
@@ -1617,6 +1638,7 @@ bool fusion_mtmd_audio_preprocessor_lfm3a::process(const float *                
 void fusion_mtmd_audio_preprocessor_granite_speech::initialize() {
     cache.fill_sin_cos_table(hparams.audio_n_fft);
     cache.fill_hann_window(hparams.audio_window_len, true);
+    cache.fill_hann_window_padded(hparams.audio_n_fft);
     cache.fill_mel_filterbank_matrix(
         hparams.n_mel_bins / 2, hparams.audio_n_fft, hparams.audio_sample_rate,
         0.0f, -1.0f, false, 1.0f, true);
