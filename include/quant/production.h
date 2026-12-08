@@ -160,6 +160,8 @@ public:
     void set_thread_pool_size(int n);
     void set_timeout_seconds(int sec);
     void set_max_body_size(size_t bytes);
+    void set_bind_host(const std::string& host);
+    void set_auth_token(const std::string& token);
 private:
     Model* model_;
     int port_;
