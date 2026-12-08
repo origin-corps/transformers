@@ -150,10 +150,13 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
         cb(inpL, "inpL", -1);
     }
     FusionTensor inp_out_ids = build_inp_out_ids();
+    // Embedding skip stream (normed embedding output) for embd_skip_scale.
+    const FusionTensor embd_skip_stream = inpL;
 
     for (int il = 0; il < n_layer; ++il) {
         t_layer_inp.at(static_cast<size_t>(il)) = inpL;
         FusionTensor inpSA = inpL;
+        FusionTensor inp_skip = embd_skip_stream;
         const auto& layer = model.layer(il);
         const int64_t n_head_kv = hp.n_head_kv(static_cast<uint32_t>(il));
 
@@ -237,11 +240,32 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 q = scale(q, 1.0f / std::sqrt(static_cast<float>(n_embd_head)));
             }
 
-            cur = build_attn(layer.t("wo"), layer.t("wo_b"), q, k, v, kq_scale, il, opt.attn_use_cache,
-                             opt.attn_sinks ? layer.t("attn_sinks") : FusionTensor::absent(),
-                             hp.swa_window(static_cast<uint32_t>(il)),
-                             hp.f_attn_logit_softcapping,
-                             opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f);
+            if (opt.attn_gate) {
+                // Per-head sigmoid gate on the attention core before wo.
+                FusionTensor core = build_attn(FusionTensor::absent(), FusionTensor::absent(), q, k, v,
+                                               kq_scale, il, opt.attn_use_cache,
+                                               opt.attn_sinks ? layer.t("attn_sinks") : FusionTensor::absent(),
+                                               hp.swa_window(static_cast<uint32_t>(il)),
+                                               hp.f_attn_logit_softcapping,
+                                               opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f);
+                const int64_t n_tok_core = core.ne_dim(1);
+                FusionTensor gate = sigmoid(build_lora_mm(layer.t("wqkv_gate"), attn_normed));
+                cb(gate, "attn_gate", il);
+                FusionTensor core3 = reshape_3d(core, n_embd_head, n_head, n_tok_core);
+                FusionTensor gate3 = reshape_3d(gate, 1, n_head, n_tok_core);
+                FusionTensor gated = reshape_2d(mul(core3, gate3), n_embd_head * n_head, n_tok_core);
+                cb(gated, "attn_gated", il);
+                cur = mul_mat(layer.t("wo"), gated);
+                if (layer.t("wo_b").present) {
+                    cur = add(cur, layer.t("wo_b"));
+                }
+            } else {
+                cur = build_attn(layer.t("wo"), layer.t("wo_b"), q, k, v, kq_scale, il, opt.attn_use_cache,
+                                 opt.attn_sinks ? layer.t("attn_sinks") : FusionTensor::absent(),
+                                 hp.swa_window(static_cast<uint32_t>(il)),
+                                 hp.f_attn_logit_softcapping,
+                                 opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f);
+            }
             cb(cur, "attn_out", il);
         }
         if (il == n_layer - 1 && inp_out_ids.present) {
@@ -260,6 +284,9 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
             }
             if (router_probs.present) {
                 router_probs = get_rows(router_probs, inp_out_ids);
+            }
+            if (opt.embd_skip_scale) {
+                inp_skip = get_rows(inp_skip, inp_out_ids);
             }
             inpSA = get_rows(inpSA, inp_out_ids);
         }
@@ -373,9 +400,21 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
         cur = opt.parallel_ffn ? add(add(cur, attn_out), inpSA) : add(cur, ffn_inp);
         cb(cur, "ffn_out", il);
 
+        if (opt.embd_skip_scale) {
+            FusionTensor skip = mul(inp_skip, layer.t("layer_output_scale"));
+            cb(skip, "embd_skip", il);
+            cur = add(cur, skip);
+        }
+
         cur = build_cvec(cur, il);
         cb(cur, "l_out", il);
         inpL = cur;
+
+        if (opt.loop_period > 0 && (il + 1) % static_cast<int>(opt.loop_period) == 0 &&
+            il + 1 < n_layer && !hp.skip_loop_final_norm) {
+            inpL = build_norm(inpL, model.output_norm(), FusionTensor::absent(), opt.norm_type, il);
+            cb(inpL, "loop_norm", il);
+        }
     }
 
     FusionTensor cur = build_norm(inpL, model.output_norm(),
