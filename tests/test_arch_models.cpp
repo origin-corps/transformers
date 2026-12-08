@@ -1723,6 +1723,79 @@ int main() {
             }
         }
 
+        // lfm3 (shortconv + gated SWA attention + sandwich post norms)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 3;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_shortconv = 4;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "lfm3";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-lfm3");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".shortconv.l_cache", n_shortconv);
+            w.add_u32(a + ".attention.sliding_window", 64);
+            w.add_u32_array(a + ".attention.sliding_window_pattern", {1, 0, 1});
+            w.add_f32(a + ".rope.freq_base_swa", 5000.0f);
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                const bool is_recr = i != 1;
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                w.add_tensor(b + "attn_post_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_post_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_gate.weight", {n_embd, n_ff});
+                w.add_tensor(b + "ffn_down.weight", {n_ff, n_embd});
+                w.add_tensor(b + "ffn_up.weight", {n_embd, n_ff});
+                if (is_recr) {
+                    w.add_tensor(b + "shortconv.conv.weight", {n_shortconv, n_embd});
+                    w.add_tensor(b + "shortconv.in_proj.weight", {n_embd, 3 * n_embd});
+                    w.add_tensor(b + "shortconv.out_proj.weight", {n_embd, n_embd});
+                } else {
+                    w.add_tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head});
+                    w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_q_norm.weight", {n_embd_head});
+                    w.add_tensor(b + "attn_k_norm.weight", {n_embd_head});
+                    w.add_tensor(b + "attn_gate.weight", {n_embd, n_head});
+                    w.add_tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("lfm3 factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "lfm3 factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Lfm3)) == "lfm3", "wire name lfm3");
+            if (res.model) {
+                check(res.model->hparams().n_swa == 64, "lfm3 sliding window");
+                check(res.model->hparams().is_swa(0) && !res.model->hparams().is_swa(1), "lfm3 swa pattern");
+                check(res.model->hparams().causal_attn, "lfm3 causal default");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "lfm3 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 1, "lfm3 one attention layer");
+                check(graph->node_count(FusionOp::kSsmConv) == 2, "lfm3 shortconv layers");
+                check(graph->node_count(FusionOp::kRecurrentRead) == 2, "lfm3 conv reads");
+                check(graph->node_count(FusionOp::kSigmoid) >= 1, "lfm3 per-head gate sigmoid");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 12, "lfm3 sandwich norms incl qk+post");
+                check(graph->node_count(FusionOp::kMulMatId) == 0, "lfm3 dense (no moe)");
+            }
+        }
+
         // llama (dense, tok_embd output fallback)
         {
             MockArchSpec spec;
