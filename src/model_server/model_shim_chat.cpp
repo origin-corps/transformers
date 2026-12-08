@@ -1,8 +1,15 @@
-// FUSION-SERVER-SHIM (L3 debt): stub chat templates behind
-// model_shim_chat.h. Rendering is a plain "role: content" transcript; the
-// real template engine belongs to the common slice (L5).
+// FUSION-SERVER-SHIM (L3 debt): chat templates behind model_shim_chat.h.
+// When the model ships tokenizer.chat_template metadata (or an explicit
+// --chat-template override is supplied) rendering goes through the real
+// Jinja engine in fusion-common (src/common/fusion_chat.cpp:
+// fusion_chat_templates_init/apply). Models without any template keep
+// the honest plain "role: content" transcript fallback, unchanged.
 
 #include "model_shim_chat.h"
+
+#include "fusion/common/fusion_chat.h"
+
+#include <cstdio>
 
 namespace {
 
@@ -23,6 +30,132 @@ fusion_common_chat_prompt render_plain(const std::vector<fusion_common_chat_msg>
         prompt.append("assistant:", 0);
     }
     return prompt;
+}
+
+// --- shim <-> fusion-common (src/common) conversions for the Jinja path ---
+
+fusion_chat_msg to_common_msg(const fusion_common_chat_msg & msg) {
+    fusion_chat_msg out;
+    out.role = msg.role;
+    out.content = msg.content;
+    for (const auto & part : msg.content_parts) {
+        fusion_chat_msg_content_part p;
+        p.type = part.type;
+        p.text = part.text;
+        p.name = part.name;
+        out.content_parts.push_back(std::move(p));
+    }
+    for (const auto & call : msg.tool_calls) {
+        fusion_chat_tool_call tc;
+        tc.name = call.name;
+        tc.arguments = call.arguments;
+        tc.id = call.id;
+        out.tool_calls.push_back(std::move(tc));
+    }
+    out.reasoning_content = msg.reasoning_content;
+    out.tool_name = msg.tool_name;
+    out.tool_call_id = msg.tool_call_id;
+    out.extra_json = msg.extra_json;
+    return out;
+}
+
+fusion_chat_tool_choice_mode to_common_choice_mode(fusion_common_chat_tool_choice_mode mode) {
+    switch (mode) {
+        case FUSION_COMMON_CHAT_TOOL_CHOICE_REQUIRED: return FUSION_CHAT_TOOL_CHOICE_REQUIRED;
+        case FUSION_COMMON_CHAT_TOOL_CHOICE_NONE:     return FUSION_CHAT_TOOL_CHOICE_NONE;
+        default:                                      return FUSION_CHAT_TOOL_CHOICE_AUTO;
+    }
+}
+
+fusion_chat_continuation to_common_continuation(fusion_common_chat_continuation c) {
+    switch (c) {
+        case FUSION_COMMON_CHAT_CONTINUATION_AUTO:      return FUSION_CHAT_CONTINUATION_AUTO;
+        case FUSION_COMMON_CHAT_CONTINUATION_REASONING: return FUSION_CHAT_CONTINUATION_REASONING;
+        case FUSION_COMMON_CHAT_CONTINUATION_CONTENT:   return FUSION_CHAT_CONTINUATION_CONTENT;
+        default:                                        return FUSION_CHAT_CONTINUATION_NONE;
+    }
+}
+
+fusion_reasoning_format to_common_reasoning_format(fusion_common_reasoning_format f) {
+    switch (f) {
+        case FUSION_COMMON_REASONING_FORMAT_AUTO:           return FUSION_REASONING_FORMAT_AUTO;
+        case FUSION_COMMON_REASONING_FORMAT_DEEPSEEK_LEGACY: return FUSION_REASONING_FORMAT_DEEPSEEK_LEGACY;
+        case FUSION_COMMON_REASONING_FORMAT_DEEPSEEK:        return FUSION_REASONING_FORMAT_DEEPSEEK;
+        default:                                             return FUSION_REASONING_FORMAT_NONE;
+    }
+}
+
+fusion_chat_templates_inputs to_common_inputs(const fusion_common_chat_templates_inputs & inputs) {
+    fusion_chat_templates_inputs ci;
+    ci.messages.reserve(inputs.messages.size());
+    for (const auto & msg : inputs.messages) ci.messages.push_back(to_common_msg(msg));
+    ci.grammar = inputs.grammar;
+    ci.json_schema = inputs.json_schema;
+    ci.add_generation_prompt = inputs.add_generation_prompt;
+    ci.continue_final_message = to_common_continuation(inputs.continue_final_message);
+    ci.use_jinja = true;
+    for (const auto & tool : inputs.tools) {
+        fusion_chat_tool t;
+        t.name = tool.name;
+        t.description = tool.description;
+        t.parameters = tool.parameters;
+        t.defer_loading = tool.defer_loading;
+        ci.tools.push_back(std::move(t));
+    }
+    ci.tool_choice.mode = to_common_choice_mode(inputs.tool_choice.mode);
+    ci.tool_choice.allowed = inputs.tool_choice.allowed;
+    ci.parallel_tool_calls = inputs.parallel_tool_calls;
+    ci.reasoning_format = to_common_reasoning_format(inputs.reasoning_format);
+    ci.enable_thinking = inputs.enable_thinking;
+    ci.now = inputs.now;
+    ci.chat_template_kwargs = inputs.chat_template_kwargs;
+    ci.add_bos = inputs.add_bos;
+    ci.add_eos = inputs.add_eos;
+    ci.force_pure_content = inputs.force_pure_content;
+    return ci;
+}
+
+fusion_common_grammar_trigger_type to_shim_trigger_type(fusion_grammar_trigger_type t) {
+    switch (t) {
+        case FUSION_GRAMMAR_TRIGGER_TYPE_WORD:         return FUSION_COMMON_GRAMMAR_TRIGGER_TYPE_WORD;
+        case FUSION_GRAMMAR_TRIGGER_TYPE_PATTERN:      return FUSION_COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN;
+        case FUSION_GRAMMAR_TRIGGER_TYPE_PATTERN_FULL: return FUSION_COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN_FULL;
+        default:                                       return FUSION_COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN;
+    }
+}
+
+fusion_common_chat_format to_shim_format(fusion_chat_format f) {
+    switch (f) {
+        case FUSION_CHAT_FORMAT_PEG_SIMPLE:   return FUSION_COMMON_CHAT_FORMAT_PEG_SIMPLE;
+        case FUSION_CHAT_FORMAT_PEG_NATIVE:   return FUSION_COMMON_CHAT_FORMAT_PEG_NATIVE;
+        case FUSION_CHAT_FORMAT_PEG_GEMMA4:   return FUSION_COMMON_CHAT_FORMAT_PEG_GEMMA4;
+        case FUSION_CHAT_FORMAT_PEG_MINIMAX_M3: return FUSION_COMMON_CHAT_FORMAT_PEG_MINIMAX_M3;
+        default:                              return FUSION_COMMON_CHAT_FORMAT_CONTENT_ONLY;
+    }
+}
+
+fusion_common_chat_params from_common_params(const fusion_chat_params & rp) {
+    fusion_common_chat_params out;
+    out.format = to_shim_format(rp.format);
+    for (const auto & part : rp.prompt.parts) {
+        out.prompt.parts.push_back({part.text, part.mark});
+    }
+    out.grammar = rp.grammar;
+    out.grammar_lazy = rp.grammar_lazy;
+    out.generation_prompt = rp.generation_prompt;
+    out.supports_thinking = rp.supports_thinking;
+    out.thinking_start_tag = rp.thinking_start_tag;
+    out.thinking_end_tags = rp.thinking_end_tags;
+    for (const auto & trig : rp.grammar_triggers) {
+        fusion_common_grammar_trigger t;
+        t.type = to_shim_trigger_type(trig.type);
+        t.value = trig.value;
+        t.token = static_cast<fusion_model_token>(trig.token);
+        out.grammar_triggers.push_back(std::move(t));
+    }
+    out.preserved_tokens = rp.preserved_tokens;
+    out.additional_stops = rp.additional_stops;
+    return out;
 }
 
 } // namespace
@@ -203,27 +336,44 @@ void fusion_common_chat_prompt::replace_last(const std::string & from, const std
 }
 
 // ---------------------------------------------------------------------------
-// templates (stubs)
+// templates (Jinja via fusion-common when a template source exists;
+// plain-transcript fallback otherwise)
 // ---------------------------------------------------------------------------
 
 struct fusion_common_chat_templates {
     fusion_common_chat_template tmpl;
     bool explicit_template = false;
+    fusion_chat_templates_ptr real; // null when plain fallback
 };
 
-bool fusion_common_chat_verify_template(const std::string &, bool) {
-    return true;
+bool fusion_common_chat_verify_template(const std::string & tmpl, bool use_jinja) {
+    if (!use_jinja) {
+        return true; // legacy/plain path accepts any text (existing shim contract)
+    }
+    return fusion_chat_verify_template(tmpl, true);
 }
 
 void fusion_common_chat_templates_free(fusion_common_chat_templates * tmpls) {
     delete tmpls;
 }
 
-fusion_common_chat_templates_ptr fusion_common_chat_templates_init(const fusion_model *, const std::string & chat_template_override,
+fusion_common_chat_templates_ptr fusion_common_chat_templates_init(const fusion_model * model, const std::string & chat_template_override,
                                                                    const std::string & bos_token_override, const std::string & eos_token_override) {
+    std::string source = chat_template_override;
+    if (source.empty() && model != nullptr) {
+        if (const char * shipped = fusion_model_model_chat_template(model, nullptr)) {
+            source = shipped;
+        }
+    }
     auto * tmpls = new fusion_common_chat_templates();
     tmpls->explicit_template = !chat_template_override.empty();
-    tmpls->tmpl = fusion_common_chat_template(chat_template_override, bos_token_override, eos_token_override);
+    tmpls->tmpl = fusion_common_chat_template(source, bos_token_override, eos_token_override);
+    if (!source.empty()) {
+        // Real Jinja templates (fusion-common). Template parse errors
+        // propagate: the server catches them at context init and fails
+        // loudly with --no-jinja/--chat-template guidance.
+        tmpls->real = fusion_chat_templates_init(source, bos_token_override, eos_token_override);
+    }
     return fusion_common_chat_templates_ptr(tmpls);
 }
 
@@ -233,11 +383,21 @@ bool fusion_common_chat_templates_was_explicit(const fusion_common_chat_template
     return tmpls != nullptr && tmpls->explicit_template;
 }
 
-std::string fusion_common_chat_templates_source(const fusion_common_chat_templates * tmpls, const std::string &) {
-    return tmpls ? tmpls->tmpl.source() : std::string();
+std::string fusion_common_chat_templates_source(const fusion_common_chat_templates * tmpls, const std::string & variant) {
+    if (tmpls == nullptr) return std::string();
+    if (tmpls->real) return fusion_chat_templates_source(tmpls->real.get(), variant);
+    return tmpls->tmpl.source();
 }
 
-fusion_common_chat_params fusion_common_chat_templates_apply(const fusion_common_chat_templates *, const fusion_common_chat_templates_inputs & inputs) {
+fusion_common_chat_params fusion_common_chat_templates_apply(const fusion_common_chat_templates * tmpls, const fusion_common_chat_templates_inputs & inputs) {
+    if (tmpls != nullptr && tmpls->real && inputs.use_jinja) {
+        try {
+            auto ci = to_common_inputs(inputs);
+            return from_common_params(fusion_chat_templates_apply(tmpls->real.get(), ci));
+        } catch (const std::exception & e) {
+            std::fprintf(stderr, "fusion_common_chat_templates_apply: Jinja render failed (%s); falling back to plain transcript\n", e.what());
+        }
+    }
     fusion_common_chat_params out;
     out.prompt = render_plain(inputs.messages, inputs.add_generation_prompt);
     out.grammar = inputs.grammar;
@@ -245,8 +405,18 @@ fusion_common_chat_params fusion_common_chat_templates_apply(const fusion_common
     return out;
 }
 
-std::string fusion_common_chat_format_single(const fusion_common_chat_templates *, const std::vector<fusion_common_chat_msg> & past_msg,
-                                             const fusion_common_chat_msg & new_msg, bool add_ass, bool) {
+std::string fusion_common_chat_format_single(const fusion_common_chat_templates * tmpls, const std::vector<fusion_common_chat_msg> & past_msg,
+                                             const fusion_common_chat_msg & new_msg, bool add_ass, bool use_jinja) {
+    if (tmpls != nullptr && tmpls->real && use_jinja) {
+        try {
+            std::vector<fusion_chat_msg> past;
+            past.reserve(past_msg.size());
+            for (const auto & m : past_msg) past.push_back(to_common_msg(m));
+            return fusion_chat_format_single(tmpls->real.get(), past, to_common_msg(new_msg), add_ass, true);
+        } catch (const std::exception & e) {
+            std::fprintf(stderr, "fusion_common_chat_format_single: Jinja render failed (%s); falling back to plain transcript\n", e.what());
+        }
+    }
     std::string out;
     for (const auto & msg : past_msg) {
         out += render_msg_plain(msg);
@@ -258,7 +428,15 @@ std::string fusion_common_chat_format_single(const fusion_common_chat_templates 
     return out;
 }
 
-std::string fusion_common_chat_format_example(const fusion_common_chat_templates *, bool, const std::map<std::string, std::string> &) {
+std::string fusion_common_chat_format_example(const fusion_common_chat_templates * tmpls, bool use_jinja, const std::map<std::string, std::string> & chat_template_kwargs) {
+    if (tmpls != nullptr && tmpls->real && use_jinja) {
+        try {
+            return fusion_chat_format_example(tmpls->real.get(), true, chat_template_kwargs);
+        } catch (const std::exception & e) {
+            std::fprintf(stderr, "fusion_common_chat_format_example: Jinja render failed (%s)\n", e.what());
+            return "";
+        }
+    }
     return "";
 }
 
@@ -288,7 +466,23 @@ bool fusion_common_chat_templates_support_enable_thinking(const fusion_common_ch
     return false;
 }
 
-fusion_common_json fusion_common_chat_templates_get_caps(const fusion_common_chat_templates *) {
+fusion_common_json fusion_common_chat_templates_get_caps(const fusion_common_chat_templates * tmpls) {
+    if (tmpls != nullptr && tmpls->real) {
+        // Real Jinja caps from fusion-common, converted fusion_json ->
+        // fusion_common_json by dump/parse; keys the shim contract
+        // adds (reasoning effort lists) are filled when absent.
+        fusion_common_json out;
+        try {
+            out = fusion_common_json::parse(fusion_chat_templates_get_caps(tmpls->real.get()).dump());
+        } catch (const std::exception & e) {
+            std::fprintf(stderr, "fusion_common_chat_templates_get_caps: caps conversion failed (%s)\n", e.what());
+            out = fusion_common_json::object();
+        }
+        if (!out.contains("reasoning_effort_levels")) out["reasoning_effort_levels"] = fusion_common_json::array();
+        if (!out.contains("reasoning_effort_rejected")) out["reasoning_effort_rejected"] = fusion_common_json::array();
+        if (!out.contains("supports_string_content")) out["supports_string_content"] = true;
+        return out;
+    }
     // Honest capability set for the plain-transcript renderer: string
     // content only, no tools/reasoning/preserve support. Every key the
     // server reads with .at() must be present (context init, chat task
@@ -319,10 +513,23 @@ fusion_common_chat_session::fusion_common_chat_session(const fusion_common_chat_
     result.role = "assistant";
     templated = tmpls != nullptr;
     media_marker_text = params.media_marker;
-    prompt_parts = render_plain(inputs.messages, inputs.add_generation_prompt);
-    generation_prompt_text = "assistant:";
-    grammar_text = inputs.grammar;
-    parser_params.format = FUSION_COMMON_CHAT_FORMAT_CONTENT_ONLY;
+    if (templated) {
+        auto applied = fusion_common_chat_templates_apply(tmpls, inputs);
+        prompt_parts = applied.prompt;
+        generation_prompt_text = applied.generation_prompt;
+        grammar_text = applied.grammar.empty() ? inputs.grammar : applied.grammar;
+        grammar_lazy = applied.grammar_lazy;
+        grammar_triggers = applied.grammar_triggers;
+        stops = applied.additional_stops;
+        thinking_start = applied.thinking_start_tag;
+        thinking_ends = applied.thinking_end_tags;
+        parser_params.format = applied.format;
+    } else {
+        prompt_parts = render_plain(inputs.messages, inputs.add_generation_prompt);
+        generation_prompt_text = "assistant:";
+        grammar_text = inputs.grammar;
+        parser_params.format = FUSION_COMMON_CHAT_FORMAT_CONTENT_ONLY;
+    }
 }
 
 void fusion_common_chat_session::apply_sampling(fusion_common_params_sampling & sampling) const {
