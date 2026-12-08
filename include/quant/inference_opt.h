@@ -277,7 +277,13 @@ struct RejectionStats {
 // ===========================================================================
 class MultiQueryAttention {
 public:
+    // Q/K/V are {S, d_model} or {B, S, d_model} activations. Without
+    // set_weights() they are treated as already projected (identity);
+    // with weights set, forward applies Q@w_q, K@w_k, V@w_v, out@w_o.
+    // d_kv is the per-head KV width (defaults to head_dim = d_model/n_heads);
+    // all heads share the single KV head (expanded internally).
     MultiQueryAttention(int64_t d_model, int64_t n_heads, int64_t d_kv = -1);
+    void set_weights(const Tensor& w_q, const Tensor& w_k, const Tensor& w_v, const Tensor& w_o);
     Tensor forward(const Tensor& Q, const Tensor& K, const Tensor& V,
                    const Tensor& mask = Tensor(), KVCache* cache = nullptr,
                    int layer = 0);
@@ -295,7 +301,10 @@ private:
 // ===========================================================================
 class GroupedQueryAttention {
 public:
+    // Same input/weight contract as MultiQueryAttention. Throws
+    // std::invalid_argument when n_heads is not divisible by n_kv_heads.
     GroupedQueryAttention(int64_t d_model, int64_t n_heads, int64_t n_kv_heads);
+    void set_weights(const Tensor& w_q, const Tensor& w_k, const Tensor& w_v, const Tensor& w_o);
     Tensor forward(const Tensor& Q, const Tensor& K, const Tensor& V,
                    const Tensor& mask = Tensor(), KVCache* cache = nullptr,
                    int layer = 0);
@@ -315,8 +324,11 @@ private:
 // ===========================================================================
 class SlidingWindowAttention {
 public:
+    // Same input/weight contract as MultiQueryAttention; always causal
+    // within a sliding window of window_size positions.
     SlidingWindowAttention(int64_t d_model, int64_t n_heads,
                             int64_t window_size = 512);
+    void set_weights(const Tensor& w_q, const Tensor& w_k, const Tensor& w_v, const Tensor& w_o);
     Tensor forward(const Tensor& Q, const Tensor& K, const Tensor& V,
                    const Tensor& mask = Tensor(), KVCache* cache = nullptr,
                    int layer = 0);
@@ -332,6 +344,9 @@ private:
 // ===========================================================================
 class ALiBi {
 public:
+    // Q/K/V are already-projected activations ({S, D} or {B, S, D}, D
+    // divisible by n_heads). The ALiBi bias is added to scaled scores;
+    // an optional additive mask composes with it.
     ALiBi(int64_t n_heads);
     Tensor forward(const Tensor& Q, const Tensor& K, const Tensor& V,
                    const Tensor& mask = Tensor(), KVCache* cache = nullptr,

@@ -295,6 +295,7 @@ target_link_libraries(quant_distributed PUBLIC quant_model quant_kernel)
 # Cat D: Inference optimization
 add_library(quant_inference_opt
   src/inference/inference_opt.cpp
+  src/inference/inference_attention.cpp
   src/inference/inference_paging.cpp
   src/inference/inference_speculative.cpp
   src/inference/inference_kv.cpp
