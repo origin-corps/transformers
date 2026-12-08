@@ -2523,6 +2523,738 @@ void case_kimik25(fusion_mtmd_backends & backends) {
 }
 
 
+// ---------------------------------------------------------------------------
+// Pass F (mtmd-47 continuation on integrator tip): remaining blocked files.
+// ---------------------------------------------------------------------------
+
+void case_voxcpm2_spkenc(fusion_mtmd_backends & backends) {
+    if (!want_case("VOXCPM2_SPKENC")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_VOXCPM2_SPKENC);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int C = 8;
+    m.hparams.projection_dim = 64 * 4; // n_latent * n_patch (builder constants)
+    {
+        auto & v = m.voxcpm2;
+        v.enc_conv_in_w = s.make("a.vae.enc.conv_in.weight", FillKind::Mat, {3, 1, C});
+        v.enc_conv_in_b = s.make("a.vae.enc.conv_in.bias", FillKind::Bias, {C});
+        v.enc.resize(1);
+        auto & blk = v.enc[0];
+        blk.res.resize(3);
+        for (int ir = 0; ir < 3; ir++) {
+            auto & ru = blk.res[ir];
+            const std::string pfx = "a.vae.enc.blk.0.res." + std::to_string(ir);
+            ru.act1_alpha = s.make((pfx + ".snake1.alpha").c_str(), FillKind::Bias, {C});
+            ru.act1_beta  = s.make((pfx + ".snake1.beta").c_str(), FillKind::Bias, {C});
+            ru.conv1_w    = s.make((pfx + ".conv1.weight").c_str(), FillKind::Mat, {7, 1, C});
+            ru.conv1_b    = s.make((pfx + ".conv1.bias").c_str(), FillKind::Bias, {C});
+            ru.act2_alpha = s.make((pfx + ".snake2.alpha").c_str(), FillKind::Bias, {C});
+            ru.act2_beta  = s.make((pfx + ".snake2.beta").c_str(), FillKind::Bias, {C});
+            ru.conv2_w    = s.make((pfx + ".conv2.weight").c_str(), FillKind::Mat, {1, C, C});
+            ru.conv2_b    = s.make((pfx + ".conv2.bias").c_str(), FillKind::Bias, {C});
+        }
+        blk.snake_alpha = s.make("a.vae.enc.blk.0.snake.alpha", FillKind::Bias, {C});
+        blk.snake_beta  = s.make("a.vae.enc.blk.0.snake.beta", FillKind::Bias, {C});
+        blk.conv_w      = s.make("a.vae.enc.blk.0.down.weight", FillKind::Mat, {2, C, C});
+        blk.conv_b      = s.make("a.vae.enc.blk.0.down.bias", FillKind::Bias, {C});
+        v.enc_mu_w = s.make("a.vae.enc.fc_mu.weight", FillKind::Mat, {1, C, 64});
+        v.enc_mu_b = s.make("a.vae.enc.fc_mu.bias", FillKind::Bias, {64});
+    }
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(32, 1, true);
+    const int n_out = m.n_output_tokens(&img);
+    run_case_tail("VOXCPM2_SPKENC", backends, m, img, true, n_out, nullptr, PERTURB_NONE);
+}
+
+
+void case_pockettts_spkenc(fusion_mtmd_backends & backends) {
+    if (!want_case("POCKETTTS_SPKENC")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_POCKETTTS_SPKENC);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int C = 8;
+    m.hparams.n_head = kHead;
+    m.hparams.n_head_kv = kHead;
+    m.hparams.rope_theta = 10000.0f;
+    m.hparams.seanet_n_stage = 3;
+    m.hparams.seanet_ratios = {8, 5, 3}; // product 120 = hop / mimi_downsample
+    m.hparams.mimi_downsample = 1;
+    m.hparams.audio_sample_rate = 24000; // bounds the dense mimi mask (30s max)
+    m.hparams.mimi_tfm_context = 128;    // causal window; 0 would mask every key
+    {
+        auto & sn = m.seanet;
+        sn.conv_in_w  = s.make("pocket.seanet.conv_in.w", FillKind::Mat, {3, 1, C});
+        sn.conv_in_b  = s.make("pocket.seanet.conv_in.b", FillKind::Bias, {C});
+        sn.conv_out_w = s.make("pocket.seanet.conv_out.w", FillKind::Mat, {3, C, C});
+        sn.conv_out_b = s.make("pocket.seanet.conv_out.b", FillKind::Bias, {C});
+        sn.stages.resize(3);
+        for (int i = 0; i < 3; i++) {
+            auto & st = sn.stages[i];
+            const std::string pfx = "pocket.seanet.stage" + std::to_string(i);
+            st.res_conv1_w = s.make((pfx + ".res1.w").c_str(), FillKind::Mat, {3, C, C});
+            st.res_conv1_b = s.make((pfx + ".res1.b").c_str(), FillKind::Bias, {C});
+            st.res_conv2_w = s.make((pfx + ".res2.w").c_str(), FillKind::Mat, {1, C, C});
+            st.res_conv2_b = s.make((pfx + ".res2.b").c_str(), FillKind::Bias, {C});
+            st.scale_conv_w = s.make((pfx + ".down.w").c_str(), FillKind::Mat, {3, C, C});
+            st.scale_conv_b = s.make((pfx + ".down.b").c_str(), FillKind::Bias, {C});
+        }
+    }
+    m.layers.resize(1);
+    {
+        auto & layer = m.layers[0];
+        char buf[96];
+        auto nm = [&](const char * what) { std::snprintf(buf, sizeof(buf), "pocket_spk.blk0.%s", what); return std::string(buf); };
+        layer.ln_1_w = s.make(nm("ln1.w").c_str(), FillKind::NormW, {C}); layer.ln_1_b = s.make(nm("ln1.b").c_str(), FillKind::Bias, {C});
+        layer.q_w = s.make(nm("q.w").c_str(), FillKind::Mat, {C, C});
+        layer.k_w = s.make(nm("k.w").c_str(), FillKind::Mat, {C, C});
+        layer.v_w = s.make(nm("v.w").c_str(), FillKind::Mat, {C, C});
+        layer.o_w = s.make(nm("o.w").c_str(), FillKind::Mat, {C, C});
+        layer.ls_1_w = s.make(nm("ls1.w").c_str(), FillKind::NormW, {C});
+        layer.ln_2_w = s.make(nm("ln2.w").c_str(), FillKind::NormW, {C}); layer.ln_2_b = s.make(nm("ln2.b").c_str(), FillKind::Bias, {C});
+        layer.ff_up_w = s.make(nm("ff_up.w").c_str(), FillKind::Mat, {C, kFF});
+        layer.ff_down_w = s.make(nm("ff_down.w").c_str(), FillKind::Mat, {kFF, C});
+        layer.ls_2_w = s.make(nm("ls2.w").c_str(), FillKind::NormW, {C});
+    }
+    m.downsample_w = s.make("pocket.downsample.w", FillKind::Mat, {3, C, C});
+    m.spk_proj_w   = s.make("pocket.spk_proj.w", FillKind::Mat, {C, kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(960, 1, true);
+    const int n_out = m.n_output_tokens(&img);
+    run_case_tail("POCKETTTS_SPKENC", backends, m, img, true, n_out, m.spk_proj_w, PERTURB_SCALE2);
+}
+
+
+void case_qwen3tts_spkenc(fusion_mtmd_backends & backends) {
+    if (!want_case("QWEN3TTS_SPKENC")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_QWEN3TTS_SPKENC);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int n_mel = m.hparams.n_mel_bins; // 8
+    const int C = 16;   // frontend channels (real 512)
+    const int Cs = C / 8; // Res2Net scale 8
+    const int Cr = 8;   // SE bottleneck
+    const int A  = 8;   // ASP attention channels
+    m.conv1d_1_w = s.make("qwen3spk.conv1.w", FillKind::Mat, {5, n_mel, C});
+    m.conv1d_1_b = s.make("qwen3spk.conv1.b", FillKind::Bias, {C});
+    m.layers.resize(3);
+    for (int il = 0; il < 3; il++) {
+        auto & layer = m.layers[il];
+        const std::string pfx = "qwen3spk.blk" + std::to_string(il);
+        layer.conv_pw1_w = s.make((pfx + ".pw1.w").c_str(), FillKind::Mat, {1, C, C});
+        layer.conv_pw1_b = s.make((pfx + ".pw1.b").c_str(), FillKind::Bias, {C});
+        layer.res2_conv_w.resize(7);
+        layer.res2_conv_b.resize(7);
+        for (int j = 0; j < 7; j++) {
+            layer.res2_conv_w[j] = s.make((pfx + ".res2." + std::to_string(j) + ".w").c_str(), FillKind::Mat, {3, Cs, Cs});
+            layer.res2_conv_b[j] = s.make((pfx + ".res2." + std::to_string(j) + ".b").c_str(), FillKind::Bias, {Cs});
+        }
+        layer.conv_pw2_w = s.make((pfx + ".pw2.w").c_str(), FillKind::Mat, {1, C, C});
+        layer.conv_pw2_b = s.make((pfx + ".pw2.b").c_str(), FillKind::Bias, {C});
+        layer.se_conv1_w = s.make((pfx + ".se1.w").c_str(), FillKind::Mat, {1, C, Cr});
+        layer.se_conv1_b = s.make((pfx + ".se1.b").c_str(), FillKind::Bias, {Cr});
+        layer.se_conv2_w = s.make((pfx + ".se2.w").c_str(), FillKind::Mat, {1, Cr, C});
+        layer.se_conv2_b = s.make((pfx + ".se2.b").c_str(), FillKind::Bias, {C});
+    }
+    m.conv_out_w = s.make("qwen3spk.conv_out.w", FillKind::Mat, {1, 3 * C, C});
+    m.conv_out_b = s.make("qwen3spk.conv_out.b", FillKind::Bias, {C});
+    m.spk_asp_tdnn_w = s.make("qwen3spk.asp_tdnn.w", FillKind::Mat, {1, 3 * C, A});
+    m.spk_asp_tdnn_b = s.make("qwen3spk.asp_tdnn.b", FillKind::Bias, {A});
+    m.spk_asp_attn_w = s.make("qwen3spk.asp_attn.w", FillKind::Mat, {1, A, C});
+    m.spk_asp_attn_b = s.make("qwen3spk.asp_attn.b", FillKind::Bias, {C});
+    m.mm_fc_w = s.make("qwen3spk.mm_fc.w", FillKind::Mat, {1, 2 * C, kText});
+    m.mm_fc_b = s.make("qwen3spk.mm_fc.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(16, n_mel, true);
+    run_case_tail("QWEN3TTS_SPKENC", backends, m, img, true, 1, m.mm_fc_b, PERTURB_BIAS_DELTA);
+}
+
+
+void case_fish_s2_spkenc(fusion_mtmd_backends & backends) {
+    if (!want_case("FISH_S2_SPKENC")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_FISH_S2_SPKENC);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int C = 8;
+    const int E = kText; // backbone row width
+    const int V = 16;    // codebook vocab (synthetic)
+    const int D = 8;     // quantizer latent
+    const int n_cb = 2;
+    m.hparams.wav_tfm_n_head = 2;
+    m.hparams.wav_tfm_n_head_kv = 2;
+    {
+        auto & c2w = m.c2w;
+        c2w.dac_entry_w = s.make("fish.dac_entry.w", FillKind::Mat, {1, C, 3});
+        c2w.dac_entry_b = s.make("fish.dac_entry.b", FillKind::Bias, {C});
+        c2w.dac.resize(1);
+        {
+            auto & blk = c2w.dac[0];
+            blk.res.resize(3);
+            for (int ir = 0; ir < 3; ir++) {
+                auto & ru = blk.res[ir];
+                const std::string pfx = "fish.dac0.res" + std::to_string(ir);
+                ru.act1_alpha = s.make((pfx + ".s1a").c_str(), FillKind::Bias, {C});
+                ru.act1_beta  = s.make((pfx + ".s1b").c_str(), FillKind::Bias, {C});
+                ru.conv1_w    = s.make((pfx + ".c1.w").c_str(), FillKind::Mat, {C, C, 7});
+                ru.conv1_b    = s.make((pfx + ".c1.b").c_str(), FillKind::Bias, {C});
+                ru.act2_alpha = s.make((pfx + ".s2a").c_str(), FillKind::Bias, {C});
+                ru.act2_beta  = s.make((pfx + ".s2b").c_str(), FillKind::Bias, {C});
+                ru.conv2_w    = s.make((pfx + ".c2.w").c_str(), FillKind::Mat, {C, C, 1});
+                ru.conv2_b    = s.make((pfx + ".c2.b").c_str(), FillKind::Bias, {C});
+            }
+            blk.snake_alpha = s.make("fish.dac0.sa", FillKind::Bias, {C});
+            blk.snake_beta  = s.make("fish.dac0.sb", FillKind::Bias, {C});
+            blk.conv_w      = s.make("fish.dac0.down.w", FillKind::Mat, {2 * C, C, 2}); // stride 2
+            blk.conv_b      = s.make("fish.dac0.down.b", FillKind::Bias, {C});
+        }
+        c2w.dac_post_snake_alpha = s.make("fish.post_sa", FillKind::Bias, {C});
+        c2w.dac_post_snake_beta  = s.make("fish.post_sb", FillKind::Bias, {C});
+        c2w.dac_post_conv_w = s.make("fish.post_conv.w", FillKind::Mat, {C, C, 1});
+        c2w.dac_post_conv_b = s.make("fish.post_conv.b", FillKind::Bias, {C});
+        c2w.upsample.resize(1);
+        {
+            auto & up = c2w.upsample[0];
+            up.conv_w = s.make("fish.up0.conv.w", FillKind::Mat, {2 * C, C, 2}); // stride 2
+            up.conv_b = s.make("fish.up0.conv.b", FillKind::Bias, {C});
+            up.dwconv_w = s.make("fish.up0.dw.w", FillKind::Mat, {C, 3});
+            up.dwconv_b = s.make("fish.up0.dw.b", FillKind::Bias, {C});
+            up.norm_w = s.make("fish.up0.norm.w", FillKind::NormW, {C});
+            up.norm_b = s.make("fish.up0.norm.b", FillKind::Bias, {C});
+            up.pw1_w = s.make("fish.up0.pw1.w", FillKind::Mat, {C, kFF});
+            up.pw1_b = s.make("fish.up0.pw1.b", FillKind::Bias, {kFF});
+            up.pw2_w = s.make("fish.up0.pw2.w", FillKind::Mat, {kFF, C});
+            up.pw2_b = s.make("fish.up0.pw2.b", FillKind::Bias, {C});
+            up.gamma = s.make("fish.up0.gamma", FillKind::NormW, {C});
+        }
+        c2w.tfm_output_norm_w = s.make("fish.tfm_out_norm.w", FillKind::NormW, {C});
+        c2w.quant_first_in_w = s.make("fish.qfirst_in.w", FillKind::Mat, {C, D});
+        c2w.quant_first_in_b = s.make("fish.qfirst_in.b", FillKind::Bias, {D});
+        c2w.quant_first_cb_norm_w = s.make("fish.qfirst_cb_norm.w", FillKind::Mat, {D, V});
+        c2w.quant_first_cb_w = s.make("fish.qfirst_cb.w", FillKind::Mat, {D, V});
+        c2w.quant_rest_in_w = s.make("fish.qrest_in.w", FillKind::Mat, {C, D, n_cb - 1});
+        c2w.quant_rest_in_b = s.make("fish.qrest_in.b", FillKind::Bias, {D, n_cb - 1});
+        c2w.quant_rest_cb_norm_w = s.make("fish.qrest_cb_norm.w", FillKind::Mat, {D, V, n_cb - 1});
+        c2w.quant_rest_cb_w = s.make("fish.qrest_cb.w", FillKind::Mat, {n_cb - 1, D, V});
+    }
+    m.post_ln_w = s.make("fish.post_ln.w", FillKind::NormW, {C});
+    m.gen_code_embd_w = s.make("fish.code_embd.w", FillKind::Mat, {E, V, n_cb});
+    m.gen_code_out_embd_w = s.make("fish.code_out_embd.w", FillKind::Mat, {E, V});
+    // 6 transformer layers: 4 encoder (window 512) + 2 latent (window 128)
+    m.layers.resize(6);
+    for (int il = 0; il < 6; il++) {
+        auto & layer = m.layers[il];
+        const std::string pfx = "fish.tfm" + std::to_string(il);
+        layer.ln_1_w = s.make((pfx + ".ln1.w").c_str(), FillKind::NormW, {C});
+        layer.q_w = s.make((pfx + ".q.w").c_str(), FillKind::Mat, {C, C});
+        layer.k_w = s.make((pfx + ".k.w").c_str(), FillKind::Mat, {C, C});
+        layer.v_w = s.make((pfx + ".v.w").c_str(), FillKind::Mat, {C, C});
+        layer.o_w = s.make((pfx + ".o.w").c_str(), FillKind::Mat, {C, C});
+        layer.o_b = s.make((pfx + ".o.b").c_str(), FillKind::Bias, {C});
+        layer.ln_2_w = s.make((pfx + ".ln2.w").c_str(), FillKind::NormW, {C});
+        layer.ff_gate_w = s.make((pfx + ".gate.w").c_str(), FillKind::Mat, {C, kFF});
+        layer.ff_up_w = s.make((pfx + ".up.w").c_str(), FillKind::Mat, {C, kFF});
+        layer.ff_down_w = s.make((pfx + ".down.w").c_str(), FillKind::Mat, {kFF, C});
+    }
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(64, 1, true);
+    const int n_out = m.n_output_tokens(&img);
+    // codes come from argmax; no final bias exists, so pin finite+deterministic only
+    run_case_tail("FISH_S2_SPKENC", backends, m, img, true, n_out, nullptr, PERTURB_NONE);
+}
+
+
+void case_chatterbox_spkenc(fusion_mtmd_backends & backends) {
+    if (!want_case("CHATTERBOX_SPKENC")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_CHATTERBOX_SPKENC);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    auto & c = m.cbx;
+    char buf[128];
+    auto nm = [&](const std::string & base, const char * what) {
+        std::snprintf(buf, sizeof(buf), "%s.%s", base.c_str(), what);
+        return std::string(buf);
+    };
+    auto mkbn = [&](fusion_mtmd_chatterbox::bn & b, const std::string & base, int ch) {
+        b.mean = s.make(nm(base, "mean").c_str(), FillKind::Bias, {ch});
+        b.var  = s.make(nm(base, "var").c_str(), FillKind::NormW, {ch});
+        b.w    = s.make(nm(base, "w").c_str(), FillKind::NormW, {ch});
+        b.b    = s.make(nm(base, "b").c_str(), FillKind::Bias, {ch});
+    };
+    const int F = 32;
+    c.spk_conv1_w = s.make("cbx.spk_conv1.w", FillKind::Mat, {3, 3, 1, F});
+    mkbn(c.spk_bn1, "cbx.spk_bn1", F);
+    auto mkres = [&](fusion_mtmd_chatterbox::spk_res2d & r, const std::string & base, bool shortcut) {
+        r.conv1_w = s.make(nm(base, "conv1.w").c_str(), FillKind::Mat, {3, 3, F, F});
+        mkbn(r.bn1, base + ".bn1", F);
+        r.conv2_w = s.make(nm(base, "conv2.w").c_str(), FillKind::Mat, {3, 3, F, F});
+        mkbn(r.bn2, base + ".bn2", F);
+        if (shortcut) {
+            r.shortcut_w = s.make(nm(base, "shortcut.w").c_str(), FillKind::Mat, {1, 1, F, F});
+            mkbn(r.shortcut_bn, base + ".sc_bn", F);
+        }
+    };
+    mkres(c.spk_layer1_0, "cbx.l1_0", true);
+    mkres(c.spk_layer1_1, "cbx.l1_1", false);
+    mkres(c.spk_layer2_0, "cbx.l2_0", true);
+    mkres(c.spk_layer2_1, "cbx.l2_1", false);
+    c.spk_conv2_w = s.make("cbx.spk_conv2.w", FillKind::Mat, {3, 3, F, F});
+    mkbn(c.spk_bn2, "cbx.spk_bn2", F);
+    c.spk_tdnn_w = s.make("cbx.spk_tdnn.w", FillKind::Mat, {5, 320, 128});
+    mkbn(c.spk_tdnn_bn, "cbx.spk_tdnn_bn", 128);
+    auto mkblock = [&](fusion_mtmd_chatterbox::spk_cam_block & blk, const std::string & base, int cin, int L, int cout) {
+        blk.layers.resize(1);
+        auto & l = blk.layers[0];
+        mkbn(l.nl1_bn, base + ".nl1", cin);
+        l.linear1_w = s.make(nm(base, "linear1.w").c_str(), FillKind::Mat, {1, cin, L});
+        mkbn(l.nl2_bn, base + ".nl2", L);
+        l.local_w = s.make(nm(base, "local.w").c_str(), FillKind::Mat, {5, L, L});
+        l.ctx1_w = s.make(nm(base, "ctx1.w").c_str(), FillKind::Mat, {1, L, L});
+        l.ctx1_b = s.make(nm(base, "ctx1.b").c_str(), FillKind::Bias, {L});
+        l.ctx2_w = s.make(nm(base, "ctx2.w").c_str(), FillKind::Mat, {1, L, L});
+        l.ctx2_b = s.make(nm(base, "ctx2.b").c_str(), FillKind::Bias, {L});
+        mkbn(blk.transit_bn, base + ".transit_bn", cin + L);
+        blk.transit_w = s.make(nm(base, "transit.w").c_str(), FillKind::Mat, {1, cin + L, cout});
+    };
+    mkblock(c.spk_block1, "cbx.blk1", 128, 128, 256);
+    mkblock(c.spk_block2, "cbx.blk2", 256, 128, 384);
+    mkblock(c.spk_block3, "cbx.blk3", 384, 128, 512);
+    mkbn(c.spk_out_bn, "cbx.spk_out_bn", 512);
+    c.spk_dense_w = s.make("cbx.spk_dense.w", FillKind::Mat, {1024, 192});
+    mkbn(c.spk_dense_bn, "cbx.spk_dense_bn", 192);
+    // n_mmproj_embd() reads the talker conditioning width from the speech table
+    m.cbx_tensors["a.cenc.spkr_enc.weight"] = s.make("cbx.spkr_enc.w", FillKind::Mat, {192, 192});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(16, 80, true);
+    // terminal bn1d affine makes a uniform perturbation expectation invalid; pin finite+det
+    run_case_tail("CHATTERBOX_SPKENC", backends, m, img, true, 1, nullptr, PERTURB_NONE);
+}
+
+
+void case_gemma4a(fusion_mtmd_backends & backends) {
+    if (!want_case("GEMMA4A")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_GEMMA4A);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int ne = kEmbd;
+    const int C1 = 8, C2 = 8;
+    m.hparams.n_embd = ne;
+    m.hparams.n_head = kHead;
+    m.hparams.n_head_kv = kHead;
+    m.hparams.n_layer = 1;
+    m.hparams.rope_theta = 10000.0f;
+    m.sscp_conv_w[0] = s.make("gemma4a.sscp0.w", FillKind::Mat, {3, 3, 1, C1});
+    m.sscp_conv_b[0] = s.make("gemma4a.sscp0.b", FillKind::Bias, {1, 1, C1});
+    m.sscp_norm_w[0] = s.make("gemma4a.sscp0.norm.w", FillKind::NormW, {C1});
+    m.sscp_conv_w[1] = s.make("gemma4a.sscp1.w", FillKind::Mat, {3, 3, C1, C2});
+    m.sscp_conv_b[1] = s.make("gemma4a.sscp1.b", FillKind::Bias, {1, 1, C2});
+    m.sscp_norm_w[1] = s.make("gemma4a.sscp1.norm.w", FillKind::NormW, {C2});
+    // flattened freq(2) * C2(8) = 16 -> n_embd
+    m.sscp_inp_proj_w = s.make("gemma4a.sscp_inp_proj.w", FillKind::Mat, {2 * C2, ne});
+    m.sscp_inp_proj_b = s.make("gemma4a.sscp_inp_proj.b", FillKind::Bias, {ne});
+    m.layers.resize(1);
+    {
+        auto & layer = m.layers[0];
+        char buf[96];
+        auto nm = [&](const char * what) { std::snprintf(buf, sizeof(buf), "gemma4a.blk0.%s", what); return std::string(buf); };
+        auto mk1 = [&](const char * what, FillKind k, int64_t d0) { return s.make(nm(what).c_str(), k, {d0}); };
+        layer.ff_norm_w = mk1("ff_norm.w", FillKind::NormW, ne);
+        layer.ff_up_w = s.make(nm("ff_up.w").c_str(), FillKind::Mat, {ne, kFF});
+        layer.ff_down_w = s.make(nm("ff_down.w").c_str(), FillKind::Mat, {kFF, ne});
+        layer.ff_post_norm_w = mk1("ff_post_norm.w", FillKind::NormW, ne);
+        layer.attn_pre_norm_w = mk1("attn_pre_norm.w", FillKind::NormW, ne);
+        layer.q_w = s.make(nm("q.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.k_w = s.make(nm("k.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.v_w = s.make(nm("v.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.o_w = s.make(nm("o.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.o_b = mk1("o.b", FillKind::Bias, ne);
+        layer.attn_post_norm_w = mk1("attn_post_norm.w", FillKind::NormW, ne);
+        layer.attn_k_rel_w = s.make(nm("attn_k_rel.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.norm_conv_w = mk1("norm_conv.w", FillKind::NormW, ne);
+        layer.conv_pw1_w = s.make(nm("conv_pw1.w").c_str(), FillKind::Mat, {ne, 2 * ne});
+        layer.conv_dw_w = s.make(nm("conv_dw.w").c_str(), FillKind::Mat, {9, ne});
+        layer.conv_dw_b = mk1("conv_dw.b", FillKind::Bias, {ne});
+        layer.conv_norm_w = mk1("conv_norm.w", FillKind::NormW, ne);
+        layer.conv_pw2_w = s.make(nm("conv_pw2.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.ff_norm_1_w = mk1("ff_norm_1.w", FillKind::NormW, ne);
+        layer.ff_up_1_w = s.make(nm("ff_up_1.w").c_str(), FillKind::Mat, {ne, kFF});
+        layer.ff_down_1_w = s.make(nm("ff_down_1.w").c_str(), FillKind::Mat, {kFF, ne});
+        layer.ff_post_norm_1_w = mk1("ff_post_norm_1.w", FillKind::NormW, ne);
+        layer.ln_2_w = mk1("ln2.w", FillKind::NormW, ne);
+    }
+    m.audio_out_proj_w = s.make("gemma4a.audio_out_proj.w", FillKind::Mat, {ne, ne});
+    m.audio_out_proj_b = s.make("gemma4a.audio_out_proj.b", FillKind::Bias, {ne});
+    m.mm_soft_emb_norm_w = s.make("gemma4a.mm_soft_emb_norm.w", FillKind::NormW, {ne});
+    m.mm_input_proj_w = s.make("gemma4a.mm_input_proj.w", FillKind::Mat, {ne, kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(32, m.hparams.n_mel_bins, true);
+    const int n_out = m.n_output_tokens(&img);
+    run_case_tail("GEMMA4A", backends, m, img, true, n_out, m.mm_input_proj_w, PERTURB_SCALE2);
+}
+
+
+void case_granite_speech(fusion_mtmd_backends & backends) {
+    if (!want_case("GRANITE_SPEECH")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_GRANITE_SPEECH);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int ne = kEmbd;
+    m.hparams.n_embd = ne;
+    m.hparams.n_head = kHead;
+    m.hparams.n_head_kv = kHead;
+    m.hparams.n_layer = 2;
+    m.hparams.audio_chunk_size = 4;
+    m.hparams.audio_conv_kernel_size = 3;
+    m.hparams.audio_max_pos_emb = 16;
+    m.hparams.audio_proj_window_size = 4;
+    m.hparams.audio_proj_downsample_rate = 2;
+    m.hparams.audio_proj_head_count = 4;
+    m.inp_proj_w = s.make("granite.inp_proj.w", FillKind::Mat, {m.hparams.n_mel_bins, ne});
+    m.inp_proj_b = s.make("granite.inp_proj.b", FillKind::Bias, {ne});
+    m.ctc_out_w = s.make("granite.ctc_out.w", FillKind::Mat, {ne, 8});
+    m.ctc_out_b = s.make("granite.ctc_out.b", FillKind::Bias, {8});
+    m.ctc_out_mid_w = s.make("granite.ctc_out_mid.w", FillKind::Mat, {8, ne});
+    m.ctc_out_mid_b = s.make("granite.ctc_out_mid.b", FillKind::Bias, {ne});
+    m.layers.resize(2);
+    for (int il = 0; il < 2; il++) {
+        auto & layer = m.layers[il];
+        const std::string pfx = "granite.blk" + std::to_string(il);
+        char buf[128];
+        auto nm = [&](const char * what) { std::snprintf(buf, sizeof(buf), "%s.%s", pfx.c_str(), what); return std::string(buf); };
+        auto mk1 = [&](const char * what, FillKind k, int64_t d0) { return s.make(nm(what).c_str(), k, {d0}); };
+        layer.ff_norm_w = mk1("ff_norm.w", FillKind::NormW, ne); layer.ff_norm_b = mk1("ff_norm.b", FillKind::Bias, ne);
+        layer.ff_up_w = s.make(nm("ff_up.w").c_str(), FillKind::Mat, {ne, kFF}); layer.ff_up_b = mk1("ff_up.b", FillKind::Bias, kFF);
+        layer.ff_down_w = s.make(nm("ff_down.w").c_str(), FillKind::Mat, {kFF, ne}); layer.ff_down_b = mk1("ff_down.b", FillKind::Bias, ne);
+        layer.ln_1_w = mk1("ln1.w", FillKind::NormW, ne); layer.ln_1_b = mk1("ln1.b", FillKind::Bias, ne);
+        layer.q_w = s.make(nm("q.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.k_w = s.make(nm("k.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.v_w = s.make(nm("v.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.o_w = s.make(nm("o.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.o_b = mk1("o.b", FillKind::Bias, ne);
+        layer.attn_rel_pos_emb = s.make(nm("attn_rel_pos_emb").c_str(), FillKind::Pos, {ne / kHead, 32});
+        layer.norm_conv_w = mk1("norm_conv.w", FillKind::NormW, ne); layer.norm_conv_b = mk1("norm_conv.b", FillKind::Bias, ne);
+        layer.conv_pw1_w = s.make(nm("conv_pw1.w").c_str(), FillKind::Mat, {ne, 2 * ne}); layer.conv_pw1_b = mk1("conv_pw1.b", FillKind::Bias, 2 * ne);
+        layer.conv_dw_w = s.make(nm("conv_dw.w").c_str(), FillKind::Mat, {3, ne});
+        layer.conv_norm_w = mk1("conv_norm.w", FillKind::NormW, ne); layer.conv_norm_b = mk1("conv_norm.b", FillKind::Bias, ne);
+        layer.conv_pw2_w = s.make(nm("conv_pw2.w").c_str(), FillKind::Mat, {ne, ne}); layer.conv_pw2_b = mk1("conv_pw2.b", FillKind::Bias, ne);
+        layer.ff_norm_1_w = mk1("ff_norm_1.w", FillKind::NormW, ne); layer.ff_norm_1_b = mk1("ff_norm_1.b", FillKind::Bias, ne);
+        layer.ff_up_1_w = s.make(nm("ff_up_1.w").c_str(), FillKind::Mat, {ne, kFF}); layer.ff_up_1_b = mk1("ff_up_1.b", FillKind::Bias, kFF);
+        layer.ff_down_1_w = s.make(nm("ff_down_1.w").c_str(), FillKind::Mat, {kFF, ne}); layer.ff_down_1_b = mk1("ff_down_1.b", FillKind::Bias, ne);
+        layer.ln_2_w = mk1("ln2.w", FillKind::NormW, ne); layer.ln_2_b = mk1("ln2.b", FillKind::Bias, ne);
+    }
+    m.qf_proj_blocks.resize(1);
+    {
+        auto & qf = m.qf_proj_blocks[0];
+        qf.qf_proj_query = s.make("granite.qf.query", FillKind::Mat, {ne, 2});
+        qf.qf_proj_norm_w = s.make("granite.qf.norm.w", FillKind::NormW, {ne});
+        qf.qf_proj_norm_b = s.make("granite.qf.norm.b", FillKind::Bias, {ne});
+        qf.qf_proj_layers.resize(1);
+        auto & pl = qf.qf_proj_layers[0];
+        char buf[128];
+        auto nm = [&](const char * what) { std::snprintf(buf, sizeof(buf), "granite.qf.blk0.%s", what); return std::string(buf); };
+        auto mk1 = [&](const char * what, FillKind k, int64_t d0) { return s.make(nm(what).c_str(), k, {d0}); };
+        pl.q_w = s.make(nm("q.w").c_str(), FillKind::Mat, {ne, ne}); pl.q_b = mk1("q.b", FillKind::Bias, ne);
+        pl.k_w = s.make(nm("k.w").c_str(), FillKind::Mat, {ne, ne}); pl.k_b = mk1("k.b", FillKind::Bias, ne);
+        pl.v_w = s.make(nm("v.w").c_str(), FillKind::Mat, {ne, ne}); pl.v_b = mk1("v.b", FillKind::Bias, ne);
+        pl.o_w = s.make(nm("o.w").c_str(), FillKind::Mat, {ne, ne}); pl.o_b = mk1("o.b", FillKind::Bias, ne);
+        pl.ln_1_w = mk1("ln1.w", FillKind::NormW, ne); pl.ln_1_b = mk1("ln1.b", FillKind::Bias, ne);
+        pl.cross_attn_q_w = s.make(nm("ca_q.w").c_str(), FillKind::Mat, {ne, ne}); pl.cross_attn_q_b = mk1("ca_q.b", FillKind::Bias, ne);
+        pl.cross_attn_k_w = s.make(nm("ca_k.w").c_str(), FillKind::Mat, {ne, ne}); pl.cross_attn_k_b = mk1("ca_k.b", FillKind::Bias, ne);
+        pl.cross_attn_v_w = s.make(nm("ca_v.w").c_str(), FillKind::Mat, {ne, ne}); pl.cross_attn_v_b = mk1("ca_v.b", FillKind::Bias, ne);
+        pl.cross_attn_o_w = s.make(nm("ca_o.w").c_str(), FillKind::Mat, {ne, ne}); pl.cross_attn_o_b = mk1("ca_o.b", FillKind::Bias, ne);
+        pl.cross_attn_norm_w = mk1("ca_norm.w", FillKind::NormW, ne); pl.cross_attn_norm_b = mk1("ca_norm.b", FillKind::Bias, ne);
+        pl.ff_up_w = s.make(nm("ff_up.w").c_str(), FillKind::Mat, {ne, kFF}); pl.ff_up_b = mk1("ff_up.b", FillKind::Bias, kFF);
+        pl.ff_down_w = s.make(nm("ff_down.w").c_str(), FillKind::Mat, {kFF, ne}); pl.ff_down_b = mk1("ff_down.b", FillKind::Bias, ne);
+        pl.ln_2_w = mk1("ln2.w", FillKind::NormW, ne); pl.ln_2_b = mk1("ln2.b", FillKind::Bias, ne);
+        qf.qf_proj_linear_w = s.make("granite.qf.linear.w", FillKind::Mat, {ne, kText});
+        qf.qf_proj_linear_b = s.make("granite.qf.linear.b", FillKind::Bias, {kText});
+    }
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(16, m.hparams.n_mel_bins, true);
+    const int n_out = m.n_output_tokens(&img);
+    run_case_tail("GRANITE_SPEECH", backends, m, img, true, n_out, m.qf_proj_blocks[0].qf_proj_linear_b, PERTURB_BIAS_DELTA);
+}
+
+
+void case_lfm3a(fusion_mtmd_backends & backends) {
+    if (!want_case("LFM3A")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_LFM3A);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int ne = kEmbd;
+    const int n_ch = 8;
+    m.hparams.n_embd = ne;
+    m.hparams.n_head = kHead;
+    m.hparams.n_head_kv = kHead;
+    m.hparams.n_layer = 2;
+    m.hparams.attn_window_size = 4;
+    m.hparams.rope_theta = 10000.0f;
+    m.pre_encode_conv_X_w[0] = s.make("lfm3a.ds0.w", FillKind::Mat, {3, 3, 1, n_ch});
+    m.pre_encode_conv_X_b[0] = s.make("lfm3a.ds0.b", FillKind::Bias, {1, 1, n_ch});
+    m.pre_encode_conv_X_w[2] = s.make("lfm3a.ds2.w", FillKind::Mat, {3, 3, 1, n_ch});
+    m.pre_encode_conv_X_b[2] = s.make("lfm3a.ds2.b", FillKind::Bias, {1, 1, n_ch});
+    m.pre_encode_conv_X_w[3] = s.make("lfm3a.ds3.w", FillKind::Mat, {1, 1, n_ch, n_ch});
+    m.pre_encode_conv_X_b[3] = s.make("lfm3a.ds3.b", FillKind::Bias, {1, 1, n_ch});
+    m.pre_encode_conv_X_w[5] = s.make("lfm3a.ds5.w", FillKind::Mat, {3, 3, 1, n_ch});
+    m.pre_encode_conv_X_b[5] = s.make("lfm3a.ds5.b", FillKind::Bias, {1, 1, n_ch});
+    m.pre_encode_conv_X_w[6] = s.make("lfm3a.ds6.w", FillKind::Mat, {1, 1, n_ch, n_ch});
+    m.pre_encode_conv_X_b[6] = s.make("lfm3a.ds6.b", FillKind::Bias, {1, 1, n_ch});
+    // flattened (n_mel/8=1) * n_ch -> n_embd
+    m.pre_encode_out_w = s.make("lfm3a.ds_out.w", FillKind::Mat, {1 * n_ch, ne});
+    m.pre_encode_out_b = s.make("lfm3a.ds_out.b", FillKind::Bias, {ne});
+    m.layers.resize(2);
+    {
+        // layer 0: short-conv layer
+        auto & l0 = m.layers[0];
+        l0.ln_1_w = s.make("lfm3a.blk0.ln1.w", FillKind::NormW, {ne});
+        l0.conv_pw1_w = s.make("lfm3a.blk0.conv_pw1.w", FillKind::Mat, {ne, 3 * ne});
+        l0.conv_dw_w = s.make("lfm3a.blk0.conv_dw.w", FillKind::Mat, {4, ne});
+        l0.conv_pw2_w = s.make("lfm3a.blk0.conv_pw2.w", FillKind::Mat, {ne, ne});
+        l0.ln_2_w = s.make("lfm3a.blk0.ln2.w", FillKind::NormW, {ne});
+        l0.ff_up_w = s.make("lfm3a.blk0.ff_up.w", FillKind::Mat, {ne, kFF});
+        l0.ff_gate_w = s.make("lfm3a.blk0.ff_gate.w", FillKind::Mat, {ne, kFF});
+        l0.ff_down_w = s.make("lfm3a.blk0.ff_down.w", FillKind::Mat, {kFF, ne});
+        // layer 1: attention layer
+        auto & l1 = m.layers[1];
+        l1.ln_1_w = s.make("lfm3a.blk1.ln1.w", FillKind::NormW, {ne});
+        l1.q_w = s.make("lfm3a.blk1.q.w", FillKind::Mat, {ne, ne});
+        l1.k_w = s.make("lfm3a.blk1.k.w", FillKind::Mat, {ne, ne});
+        l1.v_w = s.make("lfm3a.blk1.v.w", FillKind::Mat, {ne, ne});
+        l1.q_norm = s.make("lfm3a.blk1.q_norm.w", FillKind::NormW, {ne / kHead});
+        l1.k_norm = s.make("lfm3a.blk1.k_norm.w", FillKind::NormW, {ne / kHead});
+        l1.o_w = s.make("lfm3a.blk1.o.w", FillKind::Mat, {ne, ne});
+        l1.ln_2_w = s.make("lfm3a.blk1.ln2.w", FillKind::NormW, {ne});
+        l1.ff_up_w = s.make("lfm3a.blk1.ff_up.w", FillKind::Mat, {ne, kFF});
+        l1.ff_gate_w = s.make("lfm3a.blk1.ff_gate.w", FillKind::Mat, {ne, kFF});
+        l1.ff_down_w = s.make("lfm3a.blk1.ff_down.w", FillKind::Mat, {kFF, ne});
+    }
+    m.post_ln_w = s.make("lfm3a.post_ln.w", FillKind::NormW, {ne});
+    m.mm_0_w = s.make("lfm3a.mm0.w", FillKind::NormW, {ne});
+    m.mm_0_b = s.make("lfm3a.mm0.b", FillKind::Bias, {ne});
+    m.mm_1_w = s.make("lfm3a.mm1.w", FillKind::Mat, {ne, kFF});
+    m.mm_1_b = s.make("lfm3a.mm1.b", FillKind::Bias, {kFF});
+    m.mm_3_w = s.make("lfm3a.mm3.w", FillKind::Mat, {kFF, kText});
+    m.mm_3_b = s.make("lfm3a.mm3.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(64, m.hparams.n_mel_bins, true);
+    const int n_out = m.n_output_tokens(&img);
+    run_case_tail("LFM3A", backends, m, img, true, n_out, m.mm_3_b, PERTURB_BIAS_DELTA);
+}
+
+
+void case_nemotron_transcribe(fusion_mtmd_backends & backends) {
+    if (!want_case("NEMOTRON_TRANSCRIBE")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_NEMOTRON_TRANSCRIBE);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int ne = kEmbd;
+    const int n_mel = m.hparams.n_mel_bins;
+    const int sub = 2;
+    const int spk_embd = 16;
+    const int n_spk = 2;
+    const int d_tf = 8;
+    m.hparams.n_embd = ne;
+    m.hparams.n_head = kHead;
+    m.hparams.n_head_kv = kHead;
+    m.hparams.n_layer = 1;
+    m.hparams.subsampling_factor = sub;
+    m.hparams.audio_rope_dims = ne / kHead;
+    m.hparams.spk_n_embd = spk_embd;
+    m.hparams.spk_n_head = 2;
+    m.inp_proj_w = s.make("nemotron.inp_proj.w", FillKind::Mat, {n_mel * sub, ne});
+    m.layers.resize(1);
+    provision_layer_qkv(s, m.layers[0], "nemotron.blk0", true, true);
+    m.post_ln_w = s.make("nemotron.post_ln.w", FillKind::NormW, {ne});
+    m.post_ln_b = s.make("nemotron.post_ln.b", FillKind::Bias, {ne});
+    m.spk_inp_proj_w = s.make("nemotron.spk_inp_proj.w", FillKind::Mat, {n_mel * sub, spk_embd});
+    m.spk_pre_ln_w = s.make("nemotron.spk_pre_ln.w", FillKind::NormW, {spk_embd});
+    m.spk_pre_ln_b = s.make("nemotron.spk_pre_ln.b", FillKind::Bias, {spk_embd});
+    m.spk_post_ln_w = s.make("nemotron.spk_post_ln.w", FillKind::NormW, {spk_embd});
+    m.spk_post_ln_b = s.make("nemotron.spk_post_ln.b", FillKind::Bias, {spk_embd});
+    m.spk_layers.resize(1);
+    {
+        auto & layer = m.spk_layers[0];
+        char buf[96];
+        auto nm = [&](const char * what) { std::snprintf(buf, sizeof(buf), "nemotron.spk0.%s", what); return std::string(buf); };
+        layer.ln_1_w = s.make(nm("ln1.w").c_str(), FillKind::NormW, {spk_embd});
+        layer.ln_1_b = s.make(nm("ln1.b").c_str(), FillKind::Bias, {spk_embd});
+        layer.qkv_w = s.make(nm("qkv.w").c_str(), FillKind::Mat, {spk_embd, 3 * spk_embd});
+        layer.o_w = s.make(nm("o.w").c_str(), FillKind::Mat, {spk_embd, spk_embd});
+        layer.o_b = s.make(nm("o.b").c_str(), FillKind::Bias, {spk_embd});
+        layer.ln_2_w = s.make(nm("ln2.w").c_str(), FillKind::NormW, {spk_embd});
+        layer.ln_2_b = s.make(nm("ln2.b").c_str(), FillKind::Bias, {spk_embd});
+        layer.ff_up_w = s.make(nm("ff_up.w").c_str(), FillKind::Mat, {spk_embd, kFF});
+        layer.ff_up_b = s.make(nm("ff_up.b").c_str(), FillKind::Bias, {kFF});
+        layer.ff_down_w = s.make(nm("ff_down.w").c_str(), FillKind::Mat, {kFF, spk_embd});
+        layer.ff_down_b = s.make(nm("ff_down.b").c_str(), FillKind::Bias, {spk_embd});
+    }
+    m.spk_head_proj_w = s.make("nemotron.spk_head_proj.w", FillKind::Mat, {spk_embd, d_tf});
+    m.spk_head_proj_b = s.make("nemotron.spk_head_proj.b", FillKind::Bias, {d_tf});
+    m.spk_head_up_w = s.make("nemotron.spk_head_up.w", FillKind::Mat, {3, d_tf, sub * d_tf});
+    m.spk_head_up_b = s.make("nemotron.spk_head_up.b", FillKind::Bias, {sub * d_tf});
+    m.spk_head_fc1_w = s.make("nemotron.spk_head_fc1.w", FillKind::Mat, {d_tf, 16});
+    m.spk_head_fc1_b = s.make("nemotron.spk_head_fc1.b", FillKind::Bias, {16});
+    m.spk_head_fc2_w = s.make("nemotron.spk_head_fc2.w", FillKind::Mat, {16, n_spk});
+    m.spk_head_fc2_b = s.make("nemotron.spk_head_fc2.b", FillKind::Bias, {n_spk});
+    m.fusion_spk_norm_w = s.make("nemotron.fusion_spk_norm.w", FillKind::NormW, {n_spk});
+    m.fusion_spk_norm_b = s.make("nemotron.fusion_spk_norm.b", FillKind::Bias, {n_spk});
+    m.fusion_asr_norm_w = s.make("nemotron.fusion_asr_norm.w", FillKind::NormW, {ne});
+    m.fusion_asr_norm_b = s.make("nemotron.fusion_asr_norm.b", FillKind::Bias, {ne});
+    m.fusion_spk_kernel = s.make("nemotron.fusion_spk_kernel.w", FillKind::Mat, {n_spk, ne});
+    m.mm_fc_w = s.make("nemotron.mm_fc.w", FillKind::Mat, {ne, kText});
+    m.mm_fc_b = s.make("nemotron.mm_fc.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+
+    const auto img = make_image(16, n_mel, true);
+    const int tokens = m.n_output_tokens(&img);
+    const int n_out = m.n_mmproj_embd();
+    const char * label = "NEMOTRON_TRANSCRIBE";
+    char msg[192]; std::snprintf(msg, sizeof(msg), "%s: n_output_tokens == %d (got %d)", label, (16 + sub - 1) / sub, tokens);
+    check(tokens == (16 + sub - 1) / sub, msg);
+
+    fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+    fusion_mtmd_subcontext subctx(m, backends, sp);
+    auto run_fresh = [&](const fusion_mtmd_image_f32 & im, int expected) {
+        EncodeResult res;
+        fusion_mtmd_image_f32_batch batch; batch.is_audio = true; batch.entries.push_back(im);
+        res.out.assign((size_t) n_out * (size_t) expected, 0.0f);
+        fusion_mtmd_subctx_enc_state st; // cold start: empty cache/FIFO
+        st.mel_norm = im.get_ro_buf();
+        fusion_mtmd_subctx_encode_params params;
+        params.n_threads = 1; params.imgs = &batch; params.out_embd = &res.out; params.enc_state = &st;
+        res.ok = subctx.encode(&params);
+        return res;
+    };
+    auto r1 = run_fresh(img, tokens);
+    auto r2 = run_fresh(img, tokens);
+    check(r1.ok && r2.ok, "encode pass 1+2 (fresh enc_state) succeeded");
+    check((int) r1.out.size() == n_out * tokens, "output element count matches n_mmproj_embd * n_tokens");
+    check(all_finite(r1.out), "outputs are finite");
+    bool bitwise = r1.out.size() == r2.out.size() &&
+                   (r1.out.empty() || std::memcmp(r1.out.data(), r2.out.data(), r1.out.size() * sizeof(float)) == 0);
+    check(bitwise, "repeat encode is bitwise deterministic");
+    bool case_ok = r1.ok && r2.ok && all_finite(r1.out);
+    std::vector<float> vals;
+    read_tensor_f32(m.mm_fc_b, vals);
+    for (auto & v : vals) v += 0.5f;
+    write_tensor_f32(m.mm_fc_b, vals);
+    auto r3 = run_fresh(img, tokens);
+    check(r3.ok, "encode after perturbation succeeded");
+    check_bias_delta("+0.5 on final bias shifts every output by +0.5", r1.out, r3.out, 0.5f);
+    case_ok = case_ok && r3.ok;
+    if (case_ok) g_synthetic_verified++;
+}
+
+
+void case_zonos3_spkenc(fusion_mtmd_backends & backends) {
+    if (!want_case("ZONOS3_SPKENC")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_ZONOS3_SPKENC);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int HID = 64;    // builder constant kHidden
+    const int FEATD = 2560;
+    const int EXPERTS = 4;
+    const int OUTD = kText;
+    auto zput = [&](const std::string & name, FillKind kind, std::initializer_list<int64_t> dims) {
+        m.zonos3_spk["a.spk." + name] = s.make(name.c_str(), kind, dims);
+    };
+    auto zputbn = [&](const std::string & base, int ch) {
+        zput(base + ".scale", FillKind::NormW, {ch});
+        zput(base + ".shift", FillKind::Bias, {ch});
+    };
+    // head conv: 1 -> 32 channels over [T, 80]
+    zput("fe.head.conv.weight", FillKind::Mat, {3, 3, 1, 32});
+    zput("fe.head.conv.bias", FillKind::Bias, {32});
+    zputbn("fe.head.bn", 32);
+    // stage configs mirror mect_b2() in the builder: (cnn reps, stride_f, stride_t) per block
+    struct BlkCfg { int cnn, sf, st; };
+    const std::vector<std::vector<BlkCfg>> cfg = {
+        { {3, 1, 1}, {3, 1, 1} },
+        { {3, 2, 1}, {3, 1, 2}, {3, 1, 2}, {3, 1, 2} },
+        { {3, 2, 1}, {3, 1, 2}, {3, 1, 2}, {3, 1, 2}, {3, 1, 2} },
+        { {3, 2, 1}, {2, 1, 2}, {2, 1, 2} },
+    };
+    const int stage_ch[4] = {32, 64, 128, 256};
+    for (int si = 0; si < 4; si++) {
+        const int curC = stage_ch[si];
+        const int prevC = si > 0 ? stage_ch[si - 1] : curC;
+        for (size_t bi = 0; bi < cfg[si].size(); bi++) {
+            const auto & bc = cfg[si][bi];
+            const std::string p = "fe.b" + std::to_string(si + 1) + "." + std::to_string(bi) + ".";
+            for (int r = 0; r < bc.cnn; r++) {
+                const bool first = (r == 0 && bi == 0);
+                const int inC = first ? prevC : curC;
+                const std::string q = p + "cnn." + std::to_string(r) + ".";
+                const int sf = r == 0 ? bc.sf : 1;
+                const int st = r == 0 ? bc.st : 1;
+                // conv1 grouped (1 slot)
+                zput(q + "conv1.w0", FillKind::Mat, {3, 3, 1, curC});
+                zput(q + "pw1.weight", FillKind::Mat, {1, 1, curC, curC});
+                zput(q + "pw1.bias", FillKind::Bias, {curC});
+                zputbn(q + "bn1", curC);
+                zput(q + "conv2.w0", FillKind::Mat, {3, 3, 1, curC});
+                zput(q + "pw2.weight", FillKind::Mat, {1, 1, curC, curC});
+                zput(q + "pw2.bias", FillKind::Bias, {curC});
+                zputbn(q + "bn2", curC);
+                (void) inC;
+                if (inC != curC || sf != 1 || st != 1) {
+                    zput(q + "sc.weight", FillKind::Mat, {1, 1, inC, curC});
+                    zputbn(q + "sc.bn", curC);
+                }
+            }
+            // rproj + ln, pos conv, attention, ln1, moe ffn, ln2, eproj
+            zput(p + "rproj.weight", FillKind::Mat, {FEATD, HID});
+            zput(p + "rproj.bias", FillKind::Bias, {HID});
+            zput(p + "rproj.ln.weight", FillKind::NormW, {HID});
+            zput(p + "rproj.ln.bias", FillKind::Bias, {HID});
+            zput(p + "pos.dw.weight", FillKind::Mat, {113, HID});
+            zput(p + "pos.dw.bias", FillKind::Bias, {HID});
+            zputbn(p + "pos.bn", HID);
+            zput(p + "pos.pw.weight", FillKind::Mat, {HID, HID});
+            zput(p + "pos.pw.bias", FillKind::Bias, {HID});
+            zput(p + "attn.q.weight", FillKind::Mat, {HID, HID});
+            zput(p + "attn.q.bias", FillKind::Bias, {HID});
+            zput(p + "attn.k.weight", FillKind::Mat, {HID, HID});
+            zput(p + "attn.k.bias", FillKind::Bias, {HID});
+            zput(p + "attn.v.weight", FillKind::Mat, {HID, HID});
+            zput(p + "attn.v.bias", FillKind::Bias, {HID});
+            zput(p + "attn.o.weight", FillKind::Mat, {HID, HID});
+            zput(p + "attn.o.bias", FillKind::Bias, {HID});
+            zput(p + "ln1.weight", FillKind::NormW, {HID});
+            zput(p + "ln1.bias", FillKind::Bias, {HID});
+            zput(p + "moe.gate.weight", FillKind::Mat, {HID, EXPERTS});
+            zput(p + "moe.experts.weight", FillKind::Mat, {HID, HID * EXPERTS});
+            zput(p + "ffn_out.weight", FillKind::Mat, {HID, HID});
+            zput(p + "ffn_out.bias", FillKind::Bias, {HID});
+            zput(p + "ln2.weight", FillKind::NormW, {HID});
+            zput(p + "ln2.bias", FillKind::Bias, {HID});
+            zput(p + "eproj.weight", FillKind::Mat, {HID, FEATD});
+            zput(p + "eproj.bias", FillKind::Bias, {FEATD});
+        }
+    }
+    zput("fe.dense_w", FillKind::Mat, {FEATD, 4});
+    zput("pool.l1.weight", FillKind::Mat, {FEATD, 64});
+    zput("pool.l1.bias", FillKind::Bias, {64});
+    zput("pool.l2.weight", FillKind::Mat, {64, FEATD});
+    zput("pool.l2.bias", FillKind::Bias, {FEATD});
+    zputbn("bn", 2 * FEATD);
+    zput("linear.weight", FillKind::Mat, {2 * FEATD, 192});
+    zput("proj.weight", FillKind::Mat, {192, OUTD});
+    zput("proj.bias", FillKind::Bias, {OUTD});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(64, 80, true);
+    run_case_tail("ZONOS3_SPKENC", backends, m, img, true, 1, m.zonos3_spk.at("a.spk.proj.bias"), PERTURB_BIAS_DELTA);
+}
+
+
 } // namespace
 
 int main() {
@@ -2624,6 +3356,16 @@ int main() {
     case_gemma4ua(backends);
     case_kimik25(backends);
 
+    case_voxcpm2_spkenc(backends);
+    case_pockettts_spkenc(backends);
+    case_qwen3tts_spkenc(backends);
+    case_fish_s2_spkenc(backends);
+    case_chatterbox_spkenc(backends);
+    case_gemma4a(backends);
+    case_granite_speech(backends);
+    case_lfm3a(backends);
+    case_nemotron_transcribe(backends);
+    case_zonos3_spkenc(backends);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
     std::printf("  shared-scheduler unexpected reallocs: %d\n", (int) backends.n_reallocs_unexpected);
 
