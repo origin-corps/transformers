@@ -18,6 +18,10 @@ static bool quant_tensor_sycl_should_fuse_mul_mat_glu(const quant_tensor_tensor 
         return false;
     }
 
+    if (quant_tensor_get_src_scale(gate, 0) != nullptr || quant_tensor_get_src_scale(up, 0) != nullptr) {
+        return false;
+    }
+
     const quant_tensor_tensor * wu  = up->src[0];
     const quant_tensor_tensor * wg  = gate->src[0];
     const quant_tensor_tensor * act = up->src[1];
