@@ -84,22 +84,7 @@ std::optional<uint64_t> extract_block_id(const std::string& name) {
 // Top-level object overlaid by text_config, as pinned TextModel. The
 // view type (formerly the converter-private Cfg) is shared with the
 // standalone HF PretrainedConfig reader so parsing is not forked.
-
-std::optional<uint64_t> obj_u64(const Json* obj, std::initializer_list<const char*> keys) {
-    if (obj == nullptr) return std::nullopt;
-    for (const char* key : keys) {
-        if (auto v = json_u64(obj->find(key))) return v;
-    }
-    return std::nullopt;
-}
-
-std::optional<double> obj_f64(const Json* obj, std::initializer_list<const char*> keys) {
-    if (obj == nullptr) return std::nullopt;
-    for (const char* key : keys) {
-        if (auto v = json_f64(obj->find(key))) return v;
-    }
-    return std::nullopt;
-}
+// obj_u64/obj_f64 live in hf_config.h (shared); do not redefine here.
 
 
 // ---- safetensors input ------------------------------------------------------
@@ -4920,19 +4905,27 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             fail("jais: position_embedding_type must be 'alibi'");
             return;
         }
+    }
+    // tokenizer.json spec (shared loader, hf_tokenizer_spec.h): vocab
+    // by id, merges as strings, added-token ids. Error strings for the
+    auto tokenizer_text = read_text_file(input_dir + "/tokenizer.json");
+    const bool have_spm_file = file_exists(input_dir + "/tokenizer.model");
+    const bool use_spm = have_spm_file &&
+                         (spec->spm_tokenizer || spec->id == SpecId::Gemma3 || !tokenizer_text);
     // tokenizer.json spec (shared loader, hf_tokenizer_spec.h): vocab
     // by id, merges as strings, added-token ids. Error strings for the
     // object-vocab form are unchanged from the previous inline parser.
     HfTokenizerSpec tok_spec;
     std::string tok_error;
-    if (!parse_hf_tokenizer_spec(*tokenizer_text, tok_spec, tok_error)) { fail(tok_error); return; }
+    if (!use_spm && tokenizer_text &&
+        !parse_hf_tokenizer_spec(*tokenizer_text, tok_spec, tok_error)) { fail(tok_error); return; }
     std::vector<std::string> tokens = tok_spec.tokens_by_id;
     std::map<std::string, uint32_t> token_ids;
     for (size_t token_i = 0; token_i < tokens.size(); ++token_i) {
         token_ids[tokens[token_i]] = static_cast<uint32_t>(token_i);
     }
     const auto vocab_size_config = cfg.u64({"vocab_size"});
-    if (vocab_size_config && *vocab_size_config != tokens.size()) {
+    if (!use_spm && vocab_size_config && *vocab_size_config != tokens.size()) {
         fail("config vocab_size disagrees with tokenizer.json vocab size");
         return;
     }
@@ -4950,16 +4943,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     // path is taken when tokenizer.model is present and the architecture's
     // pinned vocab is sentencepiece (or gemma3, which picks sentencepiece
     // whenever the file exists), or when no tokenizer.json is present at all.
-    std::vector<std::string> tokens;
     std::vector<float> spm_scores;
     std::vector<int32_t> spm_types;
-    std::vector<std::string> merges;
-    std::map<std::string, uint64_t> added_token_ids;
-    std::map<std::string, uint32_t> token_ids;
-    auto tokenizer_text = read_text_file(input_dir + "/tokenizer.json");
-    const bool have_spm_file = file_exists(input_dir + "/tokenizer.model");
-    const bool use_spm = have_spm_file &&
-                         (spec->spm_tokenizer || spec->id == SpecId::Gemma3 || !tokenizer_text);
     if (use_spm) {
         auto spm_bytes = read_text_file(input_dir + "/tokenizer.model");
         if (!spm_bytes) { fail("cannot read tokenizer.model in input directory"); return; }
@@ -5103,15 +5088,20 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (model_obj != nullptr) {
             if (const Json* merges_obj = model_obj->find("merges")) {
                 if (merges_obj->type != Json::Type::Array) { fail("tokenizer.json model.merges is not an array"); return; }
-                for (const Json& m : merges_obj->array) {
-                    if (m.type == Json::Type::String) {
-                        merges.push_back(m.str);
-                    } else if (m.type == Json::Type::Array && m.array.size() == 2 &&
-                               m.array[0].type == Json::Type::String && m.array[1].type == Json::Type::String) {
-                        merges.push_back(m.array[0].str + " " + m.array[1].str);
-                    } else {
-                        fail("tokenizer.json model.merges entry is neither a string nor a pair");
-                        return;
+                // merges already populated from the shared tok_spec parse
+                // above; only re-parse entries the shared loader did not
+                // capture (keeps the union from duplicating merge rules).
+                if (merges.empty()) {
+                    for (const Json& m : merges_obj->array) {
+                        if (m.type == Json::Type::String) {
+                            merges.push_back(m.str);
+                        } else if (m.type == Json::Type::Array && m.array.size() == 2 &&
+                                   m.array[0].type == Json::Type::String && m.array[1].type == Json::Type::String) {
+                            merges.push_back(m.array[0].str + " " + m.array[1].str);
+                        } else {
+                            fail("tokenizer.json model.merges entry is neither a string nor a pair");
+                            return;
+                        }
                     }
                 }
             }
