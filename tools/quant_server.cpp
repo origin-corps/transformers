@@ -16,6 +16,7 @@
 #include <vector>
 #include <queue>
 #include <mutex>
+#include <cctype>
 #include <condition_variable>
 #include <algorithm>
 #include <cstdlib>
@@ -36,6 +37,8 @@
 struct QuantServerArgs {
     std::string model_path;
     std::string model_dir;
+    std::string host = "127.0.0.1";
+    std::string auth_token;
     int port = 9090;
     int num_workers = 4;
     int max_tokens = 2048;
@@ -53,6 +56,10 @@ static QuantServerArgs parse_args(int argc, char** argv) {
             args.model_dir = argv[++i];
         else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
             args.port = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+        else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc)
+            args.host = argv[++i];
+        else if (strcmp(argv[i], "--auth-token") == 0 && i + 1 < argc)
+            args.auth_token = argv[++i];
         else if (strcmp(argv[i], "--workers") == 0 && i + 1 < argc)
             args.num_workers = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
         else if (strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc)
@@ -67,6 +74,9 @@ static QuantServerArgs parse_args(int argc, char** argv) {
             std::cout << "Usage: quant_server --model model.quant [options]\n";
             std::cout << "Options:\n";
             std::cout << "  --port N           Server port (default: 9090)\n";
+            std::cout << "  --host IP          Bind address (default: 127.0.0.1 loopback)\n";
+            std::cout << "  --auth-token T     Require Authorization: Bearer T on all routes\n";
+            std::cout << "                     (or set env QUANT_AUTH_TOKEN)\n";
             std::cout << "  --model-dir DIR    Model directory with tokenizer.json\n";
             std::cout << "                     (default: directory of --model)\n";
             std::cout << "  --workers N        Thread pool size (default: 4)\n";
@@ -76,6 +86,9 @@ static QuantServerArgs parse_args(int argc, char** argv) {
             std::cout << "  --top-p F          Top-P sampling (default: 0.9)\n";
             exit(0);
         }
+    }
+    if (args.auth_token.empty()) {
+        if (const char* env_tok = std::getenv("QUANT_AUTH_TOKEN")) args.auth_token = env_tok;
     }
     return args;
 }
@@ -128,8 +141,10 @@ static std::string json_error(const std::string& msg) {
 
 class QuantHTTPServer {
 public:
-    QuantHTTPServer(quant::DenseModel* model, quant::Tokenizer* tokenizer, int port, int workers)
-        : model_(model), tokenizer_(tokenizer), port_(port), num_workers_(workers) {}
+    QuantHTTPServer(quant::DenseModel* model, quant::Tokenizer* tokenizer, int port, int workers,
+                    std::string host = "127.0.0.1", std::string auth_token = "")
+        : model_(model), tokenizer_(tokenizer), port_(port), num_workers_(workers),
+          host_(std::move(host)), auth_token_(std::move(auth_token)) {}
 
     void start() {
         running_ = true;
@@ -147,7 +162,13 @@ public:
         sockaddr_in addr;
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = INADDR_ANY;
+        if (inet_pton(AF_INET, host_.c_str(), &addr.sin_addr) != 1) {
+            std::cerr << "quant-server: invalid --host '" << host_
+                      << "' (expected an IPv4 literal)\n";
+            quant::socket_helpers::close_socket(server_fd);
+            quant::socket_helpers::platform_cleanup();
+            return;
+        }
         addr.sin_port = htons((u_short)port_);
 
         if (bind(server_fd, (sockaddr*)&addr, sizeof(addr)) < 0) {
@@ -164,7 +185,7 @@ public:
             return;
         }
 
-        std::cout << "quant-server listening on port " << port_ << "\n";
+        std::cout << "quant-server listening on " << host_ << ":" << port_ << "\n";
         std::cout << "Model: " << model_->param_count() << " params\n";
 
         for (int i = 0; i < num_workers_; i++) {
@@ -186,6 +207,8 @@ private:
     quant::Tokenizer* tokenizer_;
     int port_;
     int num_workers_;
+    std::string host_;
+    std::string auth_token_;
     std::atomic<bool> running_{false};
     std::vector<std::thread> workers_;
 
@@ -193,6 +216,7 @@ private:
         std::string method;
         std::string path;
         std::string body;
+        std::string authorization;
     };
 
     HTTPRequest parse_request(const std::string& raw) {
@@ -202,6 +226,25 @@ private:
         auto header_end = raw.find("\r\n\r\n");
         if (header_end != std::string::npos) {
             req.body = raw.substr(header_end + 4);
+        }
+        // Authorization header (case-insensitive name, value trimmed).
+        const std::string needle = "Authorization:";
+        for (size_t i = 0; i + needle.size() <= raw.size(); ++i) {
+            bool match = true;
+            for (size_t j = 0; j < needle.size(); ++j) {
+                if (std::tolower((unsigned char)raw[i + j]) !=
+                    std::tolower((unsigned char)needle[j])) { match = false; break; }
+            }
+            if (!match) continue;
+            size_t v = i + needle.size();
+            while (v < raw.size() && (raw[v] == ' ' || raw[v] == '\t')) ++v;
+            size_t e = raw.find("\r\n", v);
+            if (e == std::string::npos) e = raw.find("\n", v);
+            std::string val = raw.substr(v, (e == std::string::npos ? raw.size() : e) - v);
+            while (!val.empty() && (val.back() == ' ' || val.back() == '\t' || val.back() == '\r'))
+                val.pop_back();
+            req.authorization = val;
+            break;
         }
         return req;
     }
@@ -572,6 +615,13 @@ private:
             return;
         }
 
+        if (!auth_token_.empty() &&
+            req.authorization != "Bearer " + auth_token_) {
+            send_response(client_fd, 401, "application/json",
+                          json_error("unauthorized"));
+            return;
+        }
+
         if (req.path == "/api/generate") {
             handle_generate(client_fd, req);
         } else if (req.path == "/api/tokenize") {
@@ -652,7 +702,8 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 
-    QuantHTTPServer server(&model, &tokenizer, args.port, args.num_workers);
+    QuantHTTPServer server(&model, &tokenizer, args.port, args.num_workers,
+                           args.host, args.auth_token);
     server.start();
 
     return 0;
