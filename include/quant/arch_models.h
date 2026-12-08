@@ -653,4 +653,12 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+class FusionFalconH1Model final : public FusionArchModelBase {
+public:
+    FusionFalconH1Model() : FusionArchModelBase(QuantArch::FalconH1) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 } // namespace quant
