@@ -140,6 +140,11 @@ add_library(quant_tokenizer
   src/tokenizer/bpe_tokenizer_unicode.cpp
   src/tokenizer/qwen35_tokenizer.cpp
   src/core/dataset.cpp
+  # qwen35_tokenizer.cpp parses tokenizer.json via JsonValue; previously
+  # every executable consumer had to compile json_parser.cpp separately
+  # (any other consumer, e.g. quant_engine via Qwen35Tokenizer, failed
+  # to link). Archive members pull on demand, so per-exe copies stay safe.
+  src/server/json_parser.cpp
 )
 target_include_directories(quant_tokenizer PUBLIC include)
 target_link_libraries(quant_tokenizer PUBLIC quant_core)
