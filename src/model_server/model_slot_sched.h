@@ -133,7 +133,8 @@ bool fusion_server_prompt_cache_export_safetensors(const fusion_server_prompt_ca
 // has_mtmd. On any format/bounds error returns false with `error` and
 // leaves `out_states` unchanged. Restoring state bytes into a live
 // runtime is the caller's job via fusion_model_state_seq_set_data_ext
-// (GGUF contexts support it; checkpoint load_tgt/load_dft remain stubs).
+// (GGUF contexts support it; checkpoint load_tgt/load_dft are
+// implemented over the same FSQ1 blobs in model_shim_common.cpp).
 bool fusion_server_prompt_cache_import_safetensors(const std::string & path, std::vector<fusion_server_prompt_cache_state> & out_states, std::string & error);
 
 // what the scheduler needs to know about a slot
