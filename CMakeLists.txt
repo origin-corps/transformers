@@ -1033,7 +1033,7 @@ set(FUSION_INSTALL_LIBRARIES
   # core engine
   quant_config quant_core quant_math quant_format quant_kernel quant_model
   quant_arch_models quant_inference quant_tokenizer quant_wire_dequant
-  quant_model_wire quant_trainer quant_engine quant_dense quant_moe
+  quant_model_wire quant_format_adapters quant_trainer quant_engine quant_dense quant_moe
   quant_gpu quant_backend quant_moe_variants quant_distributed
   quant_inference_opt quant_moe_enhance quant_agi quant_multimodal
   quant_production quant_inferno quant_thread_safety quant_gle
@@ -1104,6 +1104,10 @@ install(FILES "${CMAKE_BINARY_DIR}/quant_config.h" DESTINATION ${CMAKE_INSTALL_I
 # exported targets' public include contracts whole:
 install(DIRECTORY src/adapters/include/adapters DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         FILES_MATCHING PATTERN "*.h")
+# quant_format_adapters public header: quant_model_wire links it
+# (PRIVATE), so the exported target requires it in the export set.
+install(DIRECTORY third_party/quant-format-adapters/include/quant_format_adapters
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} FILES_MATCHING PATTERN "*.h")
 install(FILES inferno/inferno_scheduler.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(FILES src/gle/gle_telemetry.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(FILES engines/inference/inference.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
