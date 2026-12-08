@@ -273,3 +273,81 @@ Tensor-core root CMakeLists (+2): IMPLEMENTED 2 (details below).
   whitespace; this implementation splits `std::isspace` ASCII whitespace. UNVERIFIED for
   non-ASCII whitespace runs. (Original FIXME only requested unspecified-delimiter
   behavior; ASCII tested.)
+
+## Round 2 (rebase onto `d56c944`; tracked 118 -> 104, bare 1 -> 0)
+
+Branch reset onto integrator tip `d56c944` (round-1 slice already integrated
+there; tree-verified identical census/tests, with `src/common/jinja/value.cpp`
+and `src/model_server/model_context.cpp` carrying newer upstream fixes; old tip
+kept as local backup branch `slice/ggml-todos-pre-d56-backup`). The rebase
+surfaced 1 new bare marker from upstream (`src/model/arch/grovemoe.cpp:10`,
+quoted prose "upstream TODO notes ..." -> reworded; bare now 0).
+
+Implemented (9) — tags removed, code + test evidence:
+
+- **E-001** `fusion_preset::to_env()` (`include/fusion/common/fusion_preset.h`,
+  `src/common/fusion_preset.cpp`): env-name -> value map; options without an
+  env name omitted. Proof: `tests/test_preset_env.cpp` (4 checks).
+- **E-004/E-005/E-006** `fusion_mtmd_image_tokens_get_n_tokens/_id/_n_pos`
+  marked `DEPRECATED(...)` in `include/quant/fusion_mtmd.h` with chunk-API
+  hints (mirrors the existing `get_nx`/`get_ny` deprecations); internal
+  callers migrated (`fusion_mtmd.cpp` chunk getters via direct member +
+  shared `fusion_mtmd_image_tokens_n_pos_impl`, `fusion_mtmd_helper.cpp` via
+  chunk API; one internal-only site keeps a diagnostic-suppressed call with
+  rationale). Proof: full build (no deprecation warnings) +
+  `fusion_mtmd_runtime_verify` (538 checks, 0 failures) +
+  `fusion_mtmd_media_smoke` OK.
+- **E-056** hand-rolled base64 decoder in `src/model_server/model_common.cpp`
+  replaced by `fusion_base64::decode` (`fusion/common/fusion_base64.hpp`,
+  loose + whitespace-stripped to preserve media call-site tolerance; invalid
+  characters now throw `fusion_base64_error` instead of silently truncating).
+  Proof: `tests/test_server_base64_tokens.cpp` (10 checks incl. tokens copy).
+- **E-109** (+ E-110 draft subset): `speculative.n_max` / `n_min` / `p_min` /
+  `type` schema fields enabled in `src/model_server/model_schema.cpp`
+  (also fixed a latent missing-paren typo in the never-compiled `#if 0`
+  block). Ngram lookup fields remain disabled under `E-110`. Proof:
+  `tests/test_model_schema_specfields.cpp` (10 checks).
+- **E-064** `fusion_server_tokens` made copyable via deep clone (media
+  chunks are `unique_ptr`-owned: copy ctor/assign delegate to the existing
+  `clone()`/`fusion_mtmd_input_chunk_copy` path in `model_common.cpp`;
+  a defaulted copy was tried first and correctly failed to compile).
+  Proof: `tests/test_server_base64_tokens.cpp`.
+- **E-035** `fusion_mtmd_graph::build_mm(w, b, x)` bias overload
+  (`fusion_mtmd_graph.h/.cpp`); `build_ffn` up/gate/down bias adds now go
+  through it (tensor naming/trace order preserved). Proof: full build +
+  mtmd runtime verify (above).
+- **E-053** conformer encoder FFN activation read from `hparams.ffn_op`
+  (both encoder FFNs); loader sets `FFN_SILU` for the conformer-audio
+  projectors (`LFM2A`/`D1OMNI_A`) in `fusion_mtmd_model.cpp`. Proof: full
+  build + mtmd runtime verify (synthetic); no real-weight conformer run.
+
+Removed-justified (5 tracked + 1 new bare):
+
+- **E-107** `DOWNLOADING` state already exists and is actively used
+  (`model_models.cpp` sets/checks it); stale comment removed.
+- **E-070** mtmd-batch log line already trace-gated (`FUSION_SLT_TRC`,
+  below debug); reworded — moving it to debug would raise verbosity.
+- **E-099** dead commented-out `tasks.reserve(...)` line deleted.
+- **E-028** short-audio case already fails loudly (`return false` from
+  `log_mel_spectrogram`, propagated by callers); comment now states why.
+- **E-087** checkpoint guard verified necessary: `pos_min < 0` means the
+  sequence has no KV range (`fusion_model_memory_seq_pos_min() == -1`), so
+  checkpointing would record an invalid range; comment now says so.
+- `src/model/arch/grovemoe.cpp:10` quoted-prose marker reworded (above).
+
+Attempted, reverted (still tracked): **E-114** — extracting
+`fusion_server_tokens` into `model_tokens.h` cascades: `model_task.h` also
+needs `fusion_server_slot_stats`, `fusion_server_error_type`,
+`fusion_server_metrics`, chat types, and the `fusion_server_json` /
+`fusion_server_raw_buffer` aliases from `model_common.h`. A tokens-only
+extraction does not remove the include; reverted cleanly, E-114 stays
+tracked (whole-include removal needs a broader common-header split).
+
+Round-2 counts: bare **1 -> 0**; tracked **118 -> 104** (9 implemented +
+5 removed-justified; E-110 partial — draft subset implemented, ngram
+remainder still tagged). Tests run `-j1`: new `test_preset_env`,
+`test_model_schema_specfields`, `test_server_base64_tokens` + regressions
+`test_jinja_fixes` (32), `test_model_schema_tmaxprompt` (6),
+`test_ggmltodo_fixes` (44), `test_speculative_eagle3` (3),
+`fusion_mtmd_runtime_verify` (538), `fusion_mtmd_media_smoke` — all pass.
+Never built/ran: `test_grammar*`, `test_fusion_seams`. No push/PR.
