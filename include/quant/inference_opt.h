@@ -2,6 +2,7 @@
 #include "quant/tensor.h"
 #include "quant/model.h"
 #include "quant/kv_cache.h"
+#include "quant/tokenizer.h"
 #include "quant/generator.h"
 #include "quant/sampler.h"
 #include <queue>
@@ -172,10 +173,15 @@ private:
 class DynamicBatcher {
 public:
     DynamicBatcher(Model* model);
+    // Optional real tokenizer (encode prompts, decode results). Without
+    // one, prompts fall back to byte ids and results are numeric id
+    // strings (documented legacy behaviour, DEFECTS I-3).
+    void set_tokenizer(Tokenizer* tok) { tokenizer_ = tok; }
     std::vector<std::string> batch_generate(
         const std::vector<std::string>& prompts, int max_tokens);
 private:
     Model* model_;
+    Tokenizer* tokenizer_ = nullptr;
 };
 
 // D12: Request scheduling — priority queue with deadlines
@@ -230,21 +236,25 @@ std::vector<std::vector<float>> compute_logprobs(const Tensor& logits, const std
 class EmbeddingEndpoint {
 public:
     EmbeddingEndpoint(Model* model);
+    void set_tokenizer(Tokenizer* tok) { tokenizer_ = tok; }
     Tensor embed(const std::string& text);
     Tensor embed_batch(const std::vector<std::string>& texts);
 private:
     Model* model_;
+    Tokenizer* tokenizer_ = nullptr;
 };
 
 // D19: Reranking — score query-document pairs
 class Reranker {
 public:
     Reranker(Model* model);
+    void set_tokenizer(Tokenizer* tok) { tokenizer_ = tok; }
     float score(const std::string& query, const std::string& document);
     std::vector<float> score_batch(const std::string& query,
                                     const std::vector<std::string>& documents);
 private:
     Model* model_;
+    Tokenizer* tokenizer_ = nullptr;
 };
 
 // ===========================================================================
