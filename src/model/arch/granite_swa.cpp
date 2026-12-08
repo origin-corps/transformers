@@ -1,4 +1,4 @@
-// granite_swa.cpp - dense Granite sliding-window attention decoder (W6).
+// granite_swa.cpp - Granite sliding-window attention decoder (W6).
 //
 // Change notice: ported from the pinned upstream model definition
 // (pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843, granite-swa). Changed:
@@ -7,6 +7,10 @@
 // per-layer rope enables, attention sinks, embedding/residual/logit
 // scales, optional biases; vision deepstack injection is not part of
 // this text decoder; C++20.
+// MoE extension (hf-text-gap): upstream GRANITE_SWA also covers
+// GraniteMoeSWA, whose files carry expert_count > 0; those take the
+// routed-expert branch below (mirroring granite_moe.cpp), while
+// expert_count == 0 files keep the original dense FFN path.
 
 #include <quant/arch_models.h>
 
@@ -78,12 +82,24 @@ void FusionGraniteSwaModel::load_arch_tensors(FusionArchLoader& /*ml*/) {
         layer.set("attn_sinks", create_tensor(tn("attn_sinks", "weight", i), {n_head}, kTensorRequired));
 
         layer.set("ffn_norm", create_tensor(tn("ffn_norm", "weight", i), {n_embd}, kTensorRequired));
-        layer.set("ffn_gate", create_tensor(tn("ffn_gate", "weight", i), {n_embd, n_ff}, kTensorRequired));
-        layer.set("ffn_down", create_tensor(tn("ffn_down", "weight", i), {n_ff, n_embd}, kTensorRequired));
-        layer.set("ffn_up", create_tensor(tn("ffn_up", "weight", i), {n_embd, n_ff}, kTensorRequired));
-        layer.set("ffn_gate_b", create_tensor(tn("ffn_gate", "bias", i), {n_ff}, kTensorNotRequired));
-        layer.set("ffn_down_b", create_tensor(tn("ffn_down", "bias", i), {n_embd}, kTensorNotRequired));
-        layer.set("ffn_up_b", create_tensor(tn("ffn_up", "bias", i), {n_ff}, kTensorNotRequired));
+        if (hp.n_expert == 0) {
+            layer.set("ffn_gate", create_tensor(tn("ffn_gate", "weight", i), {n_embd, n_ff}, kTensorRequired));
+            layer.set("ffn_down", create_tensor(tn("ffn_down", "weight", i), {n_ff, n_embd}, kTensorRequired));
+            layer.set("ffn_up", create_tensor(tn("ffn_up", "weight", i), {n_embd, n_ff}, kTensorRequired));
+            layer.set("ffn_gate_b", create_tensor(tn("ffn_gate", "bias", i), {n_ff}, kTensorNotRequired));
+            layer.set("ffn_down_b", create_tensor(tn("ffn_down", "bias", i), {n_embd}, kTensorNotRequired));
+            layer.set("ffn_up_b", create_tensor(tn("ffn_up", "bias", i), {n_ff}, kTensorNotRequired));
+        } else {
+            layer.set("ffn_gate_inp", create_tensor(tn("ffn_gate_inp", "weight", i), {n_embd, static_cast<int64_t>(hp.n_expert)}, kTensorRequired));
+            layer.set("ffn_gate_exps", create_tensor(tn("ffn_gate_exps", "weight", i), {n_embd, n_ff, static_cast<int64_t>(hp.n_expert)}, kTensorNotRequired));
+            layer.set("ffn_down_exps", create_tensor(tn("ffn_down_exps", "weight", i), {n_ff, n_embd, static_cast<int64_t>(hp.n_expert)}, kTensorRequired));
+            layer.set("ffn_up_exps", create_tensor(tn("ffn_up_exps", "weight", i), {n_embd, n_ff, static_cast<int64_t>(hp.n_expert)}, kTensorRequired));
+            if (hp.n_ff_shexp > 0) {
+                layer.set("ffn_gate_shexp", create_tensor(tn("ffn_gate_shexp", "weight", i), {n_embd, static_cast<int64_t>(hp.n_ff_shexp)}, kTensorRequired));
+                layer.set("ffn_up_shexp", create_tensor(tn("ffn_up_shexp", "weight", i), {n_embd, static_cast<int64_t>(hp.n_ff_shexp)}, kTensorRequired));
+                layer.set("ffn_down_shexp", create_tensor(tn("ffn_down_shexp", "weight", i), {static_cast<int64_t>(hp.n_ff_shexp), n_embd}, kTensorRequired));
+            }
+        }
     }
 }
 
@@ -92,6 +108,10 @@ std::unique_ptr<FusionArchGraphContext> FusionGraniteSwaModel::build_arch_graph(
     FusionDenseArchOptions opt;
     opt.use_hp_attn_scale = true;
     opt.attn_sinks = true;
+    if (hparams_.n_expert > 0) {
+        opt.moe_norm_w = true;
+        opt.shared_expert = FusionDenseArchOptions::SharedExpert::kPlain;
+    }
     return std::make_unique<FusionDenseBackboneGraph>(*this, ubatch, cparams, opt);
 }
 
