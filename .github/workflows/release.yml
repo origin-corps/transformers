@@ -1120,14 +1120,14 @@ jobs:
             echo "- <${{ steps.attest.outputs.attestation-url }}>"
             echo ""
             echo "**Packages:**"
-            echo "- Container (Transformers-Fusion): ghcr.io/origin-corps/transformers:$TAG"
-            echo "- Container (fusion-server): ghcr.io/origin-corps/fusion-server:$TAG"
+            echo "- [Container (Transformers-Fusion): ghcr.io/origin-corps/transformers:$TAG](https://ghcr.io/origin-corps/transformers:$TAG)"
+            echo "- [Container (fusion-server): ghcr.io/origin-corps/fusion-server:$TAG](https://ghcr.io/origin-corps/fusion-server:$TAG)"
             echo ""
             echo "**macOS/iOS:**"
             echo "- [macOS Apple Silicon (arm64)]($DL/transformers-$TAG-bin-macos-arm64.tar.gz)"
+            echo "- macOS Apple Silicon (arm64, KleidiAI enabled) [DISABLED](https://github.com/ggml-org/llama.cpp/pull/23780)"
             echo "- [macOS Intel (x64)]($DL/transformers-$TAG-bin-macos-x64.tar.gz)"
             echo "- [iOS XCFramework]($DL/transformers-$TAG-xcframework.zip)"
-            echo "- macOS Apple Silicon (arm64, KleidiAI enabled) DISABLED"
             echo ""
             echo "**Linux:**"
             echo "- [Ubuntu x64 (CPU)]($DL/transformers-$TAG-bin-ubuntu-x64.tar.gz)"
@@ -1174,9 +1174,6 @@ jobs:
             echo "**UI:**"
             echo "- DISABLED (no web UI in this repository yet)"
             echo ""
-            echo "Every binary runtime-selects among the 24 BackendType backends; SDK-gated"
-            echo "backends activate when their driver/runtime is present on the user machine."
-            echo "nightly-tag.txt ships only with stable (v*) releases."
           } > release-body.md
           cat release-body.md
       - name: Create release
