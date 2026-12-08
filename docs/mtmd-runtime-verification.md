@@ -5,7 +5,7 @@ Status: verification path built on `slice/mtmd-runtime` (base integrator
 `slice/text-glue` (base `5c707c0`), and expanded on `slice/mtmd-complete`
 (final wave part 4: 44 projector types synthetic-executed, CLI generation
 loop implemented, WAV/video-frame media embeddings smoked). mtmd-47 adds
-12 previously blocked projector types: total 56 synthetic-executed. This document
+mtmd-47 + hf-vision dedupe union: 66 synthetic-executed types (520 checks). This document
 distinguishes, per area, what is **verified**, what is verified only with
 **synthetic weights**, and what is still **unverified**. No real-weight
 pass is claimed anywhere below: there are no mmproj weight files on this
@@ -16,8 +16,9 @@ host, and none are committed. `REAL_WEIGHT_VERIFIED=0` everywhere.
 | Area | Count | Status |
 |---|---|---|
 | Projector model source files compiled into `fusion_mtmd` | 73 | compiled (pre-existing) |
-| Projector graphs executed end-to-end (synthetic weights) | 56 types in 38 files | **synthetic-verified** |
-| Projector files neither synthetic-executed nor real-executed | 35 files | **blocked-by-name** (per-file table below) |
+| Projector graphs executed end-to-end (synthetic weights) | 66 types in 46 files | **synthetic-verified** |
+| Projector graphs executed end-to-end (synthetic weights) | 66 types in 46 files | **synthetic-verified** |
+| Projector files neither synthetic-executed nor real-executed | 27 files | **blocked-by-name** (per-file table below) |
 | Projector types with token-count formula checked | 94 of 100 | **shape-verified** (formula level) |
 | Projector name-map entries round-tripped | 99 of 99 | **verified** |
 | Real mmproj weight files executed | 0 | **unverified** (blocked: no real weights on host) |
@@ -68,7 +69,7 @@ table below (from each builder's required inputs in
 `params->gen_process/codes/feats` + `gen_*` tensors; speaker/codec
 encoders need bespoke tensor sets; remaining vision/audio encoders need
 per-builder provisioning not yet written). Synthetic-executed coverage:
-44 original types + mtmd-47 additions 12 = 56 types in 38 files.
+44 original types + mtmd-47/hf-vision union = 66 types in 46 files (520 checks).
 
 mtmd-47 additions (same finite + bitwise-deterministic +
 perturbation contract per type; scope limits stated per row in the
@@ -92,8 +93,37 @@ Token-count formulas for remaining types are still shape-verified at
 formula level (94 types, below); shape verification is not a claim that
 a synthetic graph was executed.
 
-Last run on this host: `458 checks, 0 failures`,
+Last run on this host (mtmd-47): `458 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=56 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+HF-VISION wave (slice/hf-vision): +16 type additions across 12 files
+on the same contract (KIMIK25, KIMIK31, MINIMAX_M3, MUSE_GLIMMER,
+YOUTUVL, LFM3VL, MIMOVL, GRANITE4_VISION, DEEPSEEKOCR, DEEPSEEKOCR2,
+GEMMA3NV, YASA2, MINICPMV, MINICPMV4_6, MINICPMV4_7, MINICPM_OCR_1_0;
+files: kimik25, minimax-m3, muse-glimmer, youtuvl, lfm3vl, mimovl,
+granite4-vision, deepseekocr, deepseekocr2, mobilenetv5, yasa2,
+minicpmv - note 16 types / 12 files). Perturbation per type recorded
+per case in the harness; several cases pin finite+deterministic only
+(KIMIK31, GEMMA3NV, MINICPMV, MINICPMV4_6/4_7, MINICPM_OCR_1_0,
+DEEPSEEKOCR, DEEPSEEKOCR2, GRANITE4_VISION) because a uniform
+bias-delta/scale-x2 expectation is mathematically wrong; other cases
+use final bias +0.5 (MINIMAX_M3, YOUTUVL, LFM3VL, KIMIK25, YASA2),
+final projection x2 (MUSE_GLIMMER, MIMOVL), or bias-free projection
+x2. Honest scope notes per type are recorded in the per-file table;
+several cases exercise a minimal-but-real subset; no claim of
+full-option coverage; no real-weight claim.
+
+The remaining 27 model files are neither synthetic-executed nor
+real-executed. Their blockers are named per file in the table below
+(named from each builder's required inputs in the
+`fusion_mtmd_get_graph_builder` dispatch and the builder bodies —
+gen-state builders need `params->gen_process/codes/feats` plus `gen_*`
+tensors, speaker/codec encoders need bespoke tensor sets, and the
+remaining vision/audio encoders need per-builder provisioning that this
+wave did not write). Token-count formulas for their types are still
+shape-verified at formula level (94 types, below).
+
+Last run on this host (union): `520 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=66 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 plus `fusion_mtmd_media_smoke`, `fusion_mtmd_text_glue` and the new
 `fusion_mtmd_cli_smoke` passing.
 
@@ -110,8 +140,8 @@ env-gated real-weight probe in the harness stays as-is (see bottom).
 | 3 | `cogvlm.cpp` | verified (COGVLM) | 0 |
 | 4 | `conformer.cpp` | verified (CONFORMER / LFM2A; D1OMNI_A extra mm_4..mm_6 block not exercised) | 0 |
 | 5 | `deepseek4v.cpp` | verified (DEEPSEEK4V, DEEPSEEK41V; finite+det) | 0 |
-| 6 | `deepseekocr.cpp` | blocked: SAM encoder + view-separator tiling not provisioned | 0 |
-| 7 | `deepseekocr2.cpp` | blocked: SAM variant builder not provisioned | 0 |
+| 6 | `deepseekocr.cpp` | verified (DEEPSEEKOCR; SAM encoder + view-separator tiling exercised in overview mode) | 0 |
+| 7 | `deepseekocr2.cpp` | verified (DEEPSEEKOCR2; SAM + Qwen2 resampler query tokens; local-tile 144-token shape) | 0 |
 | 8 | `dots3note.cpp` | blocked: audio pyramid-MoE builder (DOTS3NOTE_A) not provisioned | 0 |
 | 9 | `dotsocr.cpp` | verified (DOTS_OCR, DOTS3NOTE_V) | 0 |
 | 10 | `drama3-gen.cpp` | blocked: gen builder needs `gen_code_embd_w` + gen_process/codes | 0 |
@@ -124,17 +154,18 @@ env-gated real-weight probe in the harness stays as-is (see bottom).
 | 17 | `gemma4v.cpp` | verified (GEMMA4V) | 0 |
 | 18 | `glm4v.cpp` | verified (GLM4V, GLM5V) | 0 |
 | 19 | `granite-speech.cpp` | blocked: conformer + qformer cross-attention tensors not provisioned | 0 |
-| 20 | `granite4-vision.cpp` | blocked: boundary-aware qformer projector (`qf_proj_blocks`) not provisioned | 0 |
+| 20 | `granite4-vision.cpp` | verified (GRANITE4_VISION; WindowQFormer block + qf_proj tensors; anyres assembly not exercised) | 0 |
 | 21 | `hunyuanvl.cpp` | verified (HUNYUANVL; finite+det) | 0 |
 | 22 | `hy-v4.cpp` | verified (HY_V4_FLASH; finite+det) | 0 |
 | 23 | `inkling2v.cpp` | verified (INKLING2V) | 0 |
 | 24 | `internvl.cpp` | verified (INTERNVL) | 0 |
 | 25 | `kimik25.cpp` | verified (KIMIK25; KIMIK31 not exercised) | 0 |
+| 25 | `kimik25.cpp` | verified (KIMIK25, KIMIK31; 3D learned pos-embd + patch-merger / patchmergerv2 heads) | 0 |
 | 26 | `kimivl.cpp` | verified (KIMIVL) | 0 |
 | 27 | `kokoro.cpp` | blocked: TTS decoder builder needs stage/io params (`params->kokoro`) | 0 |
 | 28 | `lfm3a-gen.cpp` | blocked: gen builder needs `gen_code_embd_w` + gen_process/codes | 0 |
 | 29 | `lfm3a.cpp` | blocked: LFM3-Audio conformer/conv-layer builder not provisioned | 0 |
-| 30 | `lfm3vl.cpp` | blocked: hybrid conv/attention layer builder not provisioned | 0 |
+| 30 | `lfm3vl.cpp` | verified (LFM3VL; attention-layer ViT + projector MLP; conv2d hybrid layers not provisioned) | 0 |
 | 31 | `ling3vl.cpp` | verified (LING3VL) | 0 |
 | 32 | `llava.cpp` | verified (MLP, MLP_NORM) | 0 |
 | 33 | `magevl.cpp` | verified (MAGEVL) | 0 |
@@ -146,6 +177,12 @@ env-gated real-weight probe in the harness stays as-is (see bottom).
 | 39 | `mobilenetv5.cpp` | blocked: MobileNetV5 stem builder (GEMMA3NV) not provisioned | 0 |
 | 40 | `moshi.cpp` | blocked: SEANet+Mimi builder needs `mm_a_code_embd` + gen params | 0 |
 | 41 | `muse-glimmer.cpp` | verified (MUSE_GLIMMER) | 0 |
+| 36 | `mimovl.cpp` | verified (MIMOVL; windowed ViT + sinks + SwiGLU merger; col/row reorder layers exercised) | 0 |
+| 37 | `minicpmv.cpp` | verified (MINICPMV resampler; MINICPMV4_6 + MINICPMV4_7 ViT-merger; MINICPM_OCR_1_0; anyres not exercised) | 0 |
+| 38 | `minimax-m3.cpp` | verified (MINIMAX_M3; merger-FFN + custom rope; spatial-merge trunk) | 0 |
+| 39 | `mobilenetv5.cpp` | verified (GEMMA3NV; MobileNetV5 stem + UIR + MSFA + Gemma3n projection; real stage layout synthetic-minimal) | 0 |
+| 40 | `moshi.cpp` | blocked: SEANet+Mimi builder needs `mm_a_code_embd` + gen params | 0 |
+| 41 | `muse-glimmer.cpp` | verified (MUSE_GLIMMER; sparse-window ViT + pixel-shuffle + adapter MLP) | 0 |
 | 42 | `muse-spark-audio.cpp` | blocked: audio-pyramid builder not provisioned | 0 |
 | 43 | `music3-gen.cpp` | blocked: gen builder needs `music3.pre_w` + gen_process/feats | 0 |
 | 44 | `nemotron-omni.cpp` | verified (NEMOTRON_OMNI) | 0 |
@@ -175,11 +212,14 @@ env-gated real-weight probe in the harness stays as-is (see bottom).
 | 68 | `whisper-enc.cpp` | verified (VOXTRAL, ULTRAVOX, QWEN2A, MUSIC_FLAMINGO, HIGGS_AUDIO, MERALION, GLMA) | 0 |
 | 69 | `yasa2.cpp` | verified (YASA2; one ConvNeXtV2 stage + block; multi-stage/downsample not exercised) | 0 |
 | 70 | `youtuvl.cpp` | verified (YOUTUVL; full-attention; window-attention mode not exercised) | 0 |
+| 69 | `yasa2.cpp` | verified (YASA2; ConvNeXt-style trunk + adaptive-pool FFN head; no ConvNeXt stages) | 0 |
+| 70 | `youtuvl.cpp` | verified (YOUTUVL; window attention disabled minimal; VLPatchMerger; conv3d-linear patchify) | 0 |
 | 71 | `yue2-gen.cpp` | blocked: gen builder needs `yue2.inp_w` + gen_process/feats | 0 |
 | 72 | `zonos3-gen.cpp` | blocked: gen builder needs codebooks + gen_process/codes | 0 |
 | 73 | `zonos3-spkenc.cpp` | blocked: bespoke speaker-encoder tensor map not provisioned | 0 |
 
-Synthetic-verified: 38 files / 56 types. Blocked-by-name: 35 files.
+Synthetic-verified: 46 files / 66 types. Blocked-by-name: 27 files.
+Synthetic-verified: 46 files / 66 types. Blocked-by-name: 27 files.
 Shape-verified (formula level, all 73 files' types where a formula
 exists): 94 types (see next section).
 
