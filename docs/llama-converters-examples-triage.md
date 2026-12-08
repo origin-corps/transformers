@@ -69,7 +69,7 @@ RUNTIME-BLOCKED rows below were rechecked against the current tree. No
 `llama.h`-compatible public API exists (`include/` has no `llama.h`; the
 `fusion_model_*` decode surface lives in server-internal
 `src/model_server/model_shim_runtime.h`, not a public example SDK), and
-server speculative state remains a stub
+server speculative state remains a stub (rechecked unchanged on `698df31`: still no `llama.h` public API and no HTTPS client surface - vendored cpp-httplib still built without `CPPHTTPLIB_OPENSSL_SUPPORT`, so the remote-registry pull bound also stands validated)
 (`fusion_common_speculative_get_state` returns false in
 `model_shim_misc.cpp`). The rows therefore stand unchanged; user-visible
 behaviour is covered by the server/tools equivalents named per row.
