@@ -89,6 +89,8 @@ enum class FusionOp : int32_t {
     kDiv,
     kGelu,
     kXielu,
+    kSoftplus,
+    kSqrt,
 };
 
 const char* fusion_op_name(FusionOp op);
@@ -162,7 +164,7 @@ struct FusionArchCparams {
 
 enum class FusionNormType : int32_t { kRms = 0, kLayer, kGroup };
 enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone, kReluSqr, kLimitedSwiglu, kXielu };
-enum class FusionGatingFunc : int32_t { kSoftmax = 0, kSigmoid, kNone, kSoftmaxWeight };
+enum class FusionGatingFunc : int32_t { kSoftmax = 0, kSigmoid, kNone, kSoftmaxWeight, kSqrtSoftplus };
 
 // Recurrent (state-space / linear-attention) state storage handed to the
 // recurrent graph inputs. Tensors are shape-only values; slot selection
@@ -232,6 +234,8 @@ public:
     // xIELU activation; parameters recorded in fparams[0..3]
     // (alpha_n, alpha_p, beta, eps).
     FusionTensor xielu(FusionTensor a, float alpha_n, float alpha_p, float beta, float eps) const;
+    FusionTensor softplus(FusionTensor a) const;
+    FusionTensor sqrt(FusionTensor a) const;
     FusionTensor neg(FusionTensor a) const;
     FusionTensor sqr(FusionTensor a) const;
     FusionTensor sigmoid(FusionTensor a) const;
