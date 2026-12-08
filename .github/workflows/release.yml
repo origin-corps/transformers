@@ -1387,7 +1387,7 @@ jobs:
         with:
           tag_name: ${{ needs.check-release.outputs.tag_name }}
           name: ${{ needs.check-release.outputs.tag_name }}
-          commitish: ${{ github.sha }}
+          target_commitish: ${{ github.sha }}
           prerelease: ${{ startsWith(needs.check-release.outputs.tag_name, 'b') }}
           body_path: release-body.md
           files: release/*
