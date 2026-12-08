@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 87, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 90, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 70, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 67, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -3404,6 +3404,68 @@ int main() {
                 check(graph->node_count(FusionOp::kRope) >= 4, "plamo2 rope nodes");
                 check(graph->node_count(FusionOp::kSwigluSplit) >= 6, "plamo2 swiglu nodes (mamba z + FFN)");
             }
+        }
+
+        {
+            // chatglm: fused split-SwiGLU sequential FFN
+            MockArchSpec spec;
+            spec.wire = "chatglm";
+            spec.seq_ffn = true;
+            spec.ffn_up_fused = true;
+            spec.n_head_kv = spec.n_head;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("chatglm error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "chatglm factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "chatglm logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "chatglm attn nodes");
+                check(graph->node_count(FusionOp::kSwigluSplit) == 2, "chatglm swiglu split nodes");
+            }
+        }
+        {
+            // glm4: pre+post norms, fused SwiGLU, NextN layers excluded
+            MockArchSpec spec;
+            spec.wire = "glm4";
+            spec.seq_ffn = true;
+            spec.ffn_up_fused = true;
+            spec.extra_post_norms = true;
+            spec.n_layer = 3;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["glm4.nextn_predict_layers"] = FusionKvValue::make_u32(1);
+            auto res = make_arch_model(QuantArch::Glm4, manifest);
+            if (!res.model) std::printf("glm4 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "glm4 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "glm4 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "glm4 effective attn nodes (nextn excluded)");
+                check(graph->node_count(FusionOp::kSwigluSplit) == 2, "glm4 swiglu split nodes");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 9, "glm4 pre/post norm nodes");
+            }
+        }
+        {
+            // mistral3: dense SILU parallel FFN (core path)
+            MockArchSpec spec;
+            spec.wire = "mistral3";
+            spec.wo_bias = true;
+            spec.ff_bias = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("mistral3 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "mistral3 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "mistral3 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "mistral3 attn nodes");
+                check(graph->node_count(FusionOp::kSilu) >= 2, "mistral3 silu nodes");
+            }
+            // temperature-scaled files fail loudly (no per-token scale input)
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["mistral3.attention.temperature_scale"] = FusionKvValue::make_f32(0.5f);
+            auto res2 = make_arch_model(QuantArch::Mistral3, manifest);
+            check(res2.model == nullptr &&
+                      res2.error.find("temperature") != std::string::npos,
+                  "mistral3 temperature scale fails loudly");
         }
 
         // unsupported archs resolve honestly (no fake model)
