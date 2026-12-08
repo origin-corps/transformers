@@ -342,9 +342,9 @@ void DenseModel::load(const std::string& quant_path) {
     if (quant_path.size() < 6 ||
         quant_path.substr(quant_path.size() - 6) != ".quant") {
         throw std::runtime_error(
-            "Quant format required: only .quant files are supported. "
-            "External format adapters removed. Quant is ~40-45% more compute-efficient "
-            "than standard formats — contact owner for commercial deployment");
+            "DenseModel::load reads .quant files only. For GGUF models use "
+            "adapters::load_model_any / load_dense_from_gguf (runtime GGUF "
+            "support), or convert to .quant with the quant_import tool.");
     }
     QuantReader reader(quant_path);
     if (!reader.valid()) throw std::runtime_error("Cannot open: " + quant_path);
@@ -363,6 +363,11 @@ void DenseModel::load(const std::string& quant_path) {
         loaded_weights[n] = reader.read_tensor(n);
     }
 
+    load_weights_from_map(loaded_weights);
+}
+
+void DenseModel::load_weights_from_map(
+    const std::unordered_map<std::string, Tensor>& loaded_weights) {
     // Build weight assign map (strict: missing or shape-mismatched weights throw)
     std::vector<std::string> load_errors;
     auto assign = [&](const std::string& name, Tensor& dst) {
@@ -399,7 +404,7 @@ void DenseModel::load(const std::string& quant_path) {
         assign("mtp_heads." + std::to_string(i) + ".weight", mtp_heads[i]->weight);
     }
     if (!load_errors.empty()) {
-        std::string msg = "DenseModel::load corrupt/incomplete .quant (" +
+        std::string msg = "DenseModel::load_weights_from_map incomplete weights (" +
             std::to_string(load_errors.size()) + " errors): ";
         for (size_t i = 0; i < load_errors.size() && i < 8; ++i) {
             if (i) msg += "; ";
