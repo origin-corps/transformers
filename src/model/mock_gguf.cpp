@@ -464,6 +464,9 @@ std::vector<uint8_t> build_mock_dense_bytes(const MockArchSpec& spec) {
             if (spec.ff_gate_bias) {
                 w.add_tensor(blk(i, "ffn_gate", "bias"), {static_cast<int64_t>(spec.n_ff)});
             }
+            if (spec.ffn_act_scales) {
+                w.add_tensor(blk(i, "ffn_act", "scales"), {static_cast<int64_t>(spec.n_ff)});
+            }
         } else {
             w.add_tensor(blk(i, "ffn_gate_inp"), {static_cast<int64_t>(spec.n_embd), static_cast<int64_t>(spec.n_expert)});
             if (spec.exp_probs_b) {
