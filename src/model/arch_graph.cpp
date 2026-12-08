@@ -723,16 +723,29 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     // softmax over the selected experts' weights (see arch_executor).
     // expert application is one indexed-matmul node; the executor slice
     // owns per-expert dispatch (builder semantics recorded faithfully).
+    // Sequential experts (no gate tensor): inputs are
+    // [up_exps, down_exps, x, probs] (+ up/down biases) and
+    // iparams[7]=1 records the mode for the executor. Gate-less MoE
+    // (e.g. Nemotron-H FFN blocks) applies act(up) before down.
+    const bool seq_mode = !gate_exps.present;
+    if (seq_mode && gate_exps_b.present) {
+        fail("build_moe_ffn: sequential experts cannot take a gate expert bias");
+    }
+    if (seq_mode && weights_before_ffn) {
+        fail("build_moe_ffn: sequential experts do not support weights_before_ffn");
+    }
     std::vector<int32_t> in;
     in.push_back(self->ensure_node(up_exps).id);
-    in.push_back(self->ensure_node(gate_exps).id);
+    if (!seq_mode) {
+        in.push_back(self->ensure_node(gate_exps).id);
+    }
     in.push_back(self->ensure_node(down_exps).id);
     in.push_back(self->ensure_node(x).id);
     in.push_back(self->ensure_node(logits).id);
     // Optional expert biases in gate/up/down order; iparams[5] is the
     // presence mask so the executor can map extra inputs by slot.
     int64_t bias_mask = 0;
-    if (gate_exps_b.present) {
+    if (!seq_mode && gate_exps_b.present) {
         bias_mask |= 1;
         in.push_back(self->ensure_node(gate_exps_b).id);
     }
@@ -758,7 +771,7 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     out.id = self->push_node(FusionOp::kMulMatId, in, out,
                              {n_expert, n_expert_used, static_cast<int64_t>(act),
                               norm_w ? 1 : 0, static_cast<int64_t>(gating), bias_mask,
-                              weights_before_ffn ? 1 : 0, 0},
+                              weights_before_ffn ? 1 : 0, seq_mode ? 1 : 0},
                              {w_scale, 0.0f, 0.0f, 0.0f});
     return out;
 }
