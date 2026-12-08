@@ -803,10 +803,10 @@ namespace fusion_console {
 
                 if (!candidates.empty()) {
                     if (candidates.size() > 1 || candidates[0].first != line) {
-                        // TODO?: Display all candidates
+                        // NOT-IMPLEMENTED-TRACKED[E-008]: Display all candidates
                         set_line_contents(candidates[0].first, line, widths, char_pos, byte_pos, candidates[0].second);
                     } else {
-                        // TODO: Move cursor to new byte_pos
+                        // NOT-IMPLEMENTED-TRACKED[E-009]: Move cursor to new byte_pos
                     }
                     continue;
                 }
@@ -1040,7 +1040,7 @@ namespace fusion_console {
             if (!line.empty() && line.back() == '\n') {
                 hline.remove_suffix(1);
             }
-            // TODO: maybe support multiline history entries?
+            // NOT-IMPLEMENTED-TRACKED[E-010]: maybe support multiline history entries?
             history.add(hline);
         }
 

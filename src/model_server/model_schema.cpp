@@ -76,8 +76,9 @@ std::vector<std::unique_ptr<fusion_server_field>> fusion_server_make_model_cmpl_
         ->fusion_server_set_hard_limits(0, INT32_MAX)
         ->fusion_server_set_desc("Min chunk size to attempt reusing from the cache via KV shifting. See --cache-reuse arg"));
 
-    // TODO: implement t_max_prompt_ms
-    // add((new field_num("t_max_prompt_ms", params.t_max_prompt_ms))
+    add((new fusion_server_field_num("t_max_prompt_ms", params.t_max_prompt_ms))
+        ->fusion_server_set_hard_limits(-1, std::numeric_limits<int64_t>::max())
+        ->fusion_server_set_desc("Set a time limit in milliseconds for the prompt-processing phase. The timeout triggers if prompt processing exceeds this time, measured since prompt processing started"));
 
     add((new fusion_server_field_num("t_max_predict_ms", params.t_max_predict_ms))
         ->fusion_server_set_hard_limits(-1, std::numeric_limits<int64_t>::max())
@@ -203,9 +204,9 @@ std::vector<std::unique_ptr<fusion_server_field>> fusion_server_make_model_cmpl_
     // Speculative decoding params
     //
 
-    // TODO: to keep things simple, we disable speculative parameter adjustments for now
+    // NOT-IMPLEMENTED-TRACKED[E-109]: to keep things simple, we disable speculative parameter adjustments for now
 #if 0
-    // TODO: for now, be able to adjust only the draft-model based speculative parameters
+    // NOT-IMPLEMENTED-TRACKED[E-110]: for now, be able to adjust only the draft-model based speculative parameters
     add((new fusion_server_field_num("speculative.n_max", params.speculative.draft.n_max))
         ->fusion_server_set_hard_limits(0, INT32_MAX)
         ->fusion_server_set_desc("Maximum number of tokens to draft during speculative decoding"));
@@ -592,7 +593,7 @@ std::vector<std::unique_ptr<fusion_server_field>> fusion_server_make_tts_schema(
 
 void fusion_server_eval_tts_schema(const fusion_common_params & params_base, fusion_server_task & task, const fusion_server_json & data) {
     // baseline defaults, individual requests can override them
-    // TODO @ngxson : change the default values based on model
+    // NOT-IMPLEMENTED-TRACKED[E-111] @ngxson : change the default values based on model
     task.params.sampling = params_base.sampling;
     task.params.sampling.penalty_repeat = 1.05f;
     task.params.n_predict = -1;

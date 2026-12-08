@@ -729,7 +729,7 @@ fusion_server_json fusion_server_convert_transcriptions_to_chatcmpl(
         const fusion_common_chat_templates * tmpls,
         const std::map<std::string, fusion_server_uploaded_file> & in_files,
         std::vector<fusion_server_raw_buffer> & out_files) {
-    // TODO @ngxson : this function may need to be improved in the future
+    // NOT-IMPLEMENTED-TRACKED[E-055] @ngxson : this function may need to be improved in the future
     // handle input files
     out_files.clear();
     auto it = in_files.find("file");

@@ -307,7 +307,7 @@ struct fusion_mtmd_image_tokens {
         uint32_t nz = batch_f32.entries.size();
         if (n_temporal_merge > 1) {
             // [QWEN_VIDEO] this logic is quite ugly, it's mostly to make qwen-vl temporal merge work, can be improved in the future
-            // TODO: simplify this by repeating the last frame until it fits the temporal merge
+            // NOT-IMPLEMENTED-TRACKED[E-016]: simplify this by repeating the last frame until it fits the temporal merge
             if (nz % n_temporal_merge != 0) {
                 nz = nz / n_temporal_merge + 1;
             } else {
@@ -477,7 +477,7 @@ struct fusion_mtmd_input_chunk {
             return tokens_image->can_batch_with(*other.tokens_image);
         }
 
-        // TODO: allow batching audio chunks of the same size
+        // NOT-IMPLEMENTED-TRACKED[E-017]: allow batching audio chunks of the same size
 
         return false;
     }
@@ -898,7 +898,7 @@ struct fusion_mtmd_context {
     // batching
     int32_t batch_max_tokens;
 
-    // TODO @ngxson : add timings
+    // NOT-IMPLEMENTED-TRACKED[E-018] @ngxson : add timings
 
     fusion_mtmd_context(const char * mmproj_fname,
                    const fusion_mtmd_text_model * text_model,
@@ -1630,7 +1630,7 @@ struct fusion_mtmd_context {
 private:
     fusion_mtmd_text_token lookup_token(const std::string & token_text) {
         if (vocab == nullptr) {
-            // TODO @ngxson : this case is currently hit by fusion_mtmd_get_memory_usage
+            // NOT-IMPLEMENTED-TRACKED[E-019] @ngxson : this case is currently hit by fusion_mtmd_get_memory_usage
             // but we should reconsider this if this case is needed in other places in the future
             return FUSION_MTMD_TEXT_TOKEN_NULL;
         }
@@ -1706,7 +1706,7 @@ struct fusion_mtmd_tokenizer {
     using part = fusion_mtmd_internal_part;
     std::vector<part> parts;
     // these will be freed when fusion_mtmd_tokenizer finishes
-    std::vector<fusion_mtmd::bitmap> bm_from_lazy; // TODO @ngxson : refactor, free bm_from_lazy progressively
+    std::vector<fusion_mtmd::bitmap> bm_from_lazy; // NOT-IMPLEMENTED-TRACKED[E-020] @ngxson : refactor, free bm_from_lazy progressively
     std::vector<const char *> text_from_lazy;
 
     // [LFM3_OMNI] the audio pieces of a video are joined back and encoded as one clip, each piece takes its rows
@@ -1966,7 +1966,7 @@ struct fusion_mtmd_tokenizer {
                 add_text(fusion_mtmd_format("image %ux%u<|media_content|>", bitmaps[0]->nx, bitmaps[0]->ny), true);
             }
 
-            // TODO @ngxson : this is quite hacky because preprocessor only support batch with one single element, that need to be fixed in the future (e.g. by changing the preprocessor interface always take single input)
+            // NOT-IMPLEMENTED-TRACKED[E-021] @ngxson : this is quite hacky because preprocessor only support batch with one single element, that need to be fixed in the future (e.g. by changing the preprocessor interface always take single input)
 
             fusion_mtmd_image_preproc_out preproc_out;
 
@@ -2107,7 +2107,7 @@ struct fusion_mtmd_tokenizer {
                 if (ctx->proj_type_v() == FUSION_MTMD_PROJECTOR_TYPE_DEEPSEEK4V) {
                     // the text model perceives input in blocks of N tokens (N = COMPRESS_PAD_TO = 4, same as the CSA compress ratio)
                     // image need to be aligned to block size, while adding IMAGE_PAD embeddings to the beginning
-                    // TODO @ngxson : maybe refactor this in the future
+                    // NOT-IMPLEMENTED-TRACKED[E-022] @ngxson : maybe refactor this in the future
                     constexpr int32_t align = 4;
                     size_t n_past = 0;
                     for (const auto & e : cur.entries) {
@@ -2223,7 +2223,7 @@ struct fusion_mtmd_tokenizer {
                 const float * samples = nullptr;
                 size_t n_samples = 0;
                 if (bitmap->is_placeholder()) {
-                    // TODO @ngxson : skip underlay processing if bitmap is placeholder
+                    // NOT-IMPLEMENTED-TRACKED[E-023] @ngxson : skip underlay processing if bitmap is placeholder
                     QUANT_TENSOR_ASSERT(bitmap->ny == 1);
 
                     dummy.resize(bitmap->nx);
@@ -2286,7 +2286,7 @@ struct fusion_mtmd_tokenizer {
                 cur.entries.emplace_back(std::move(chunk));
             } else
             // consider each mel_spec as a separate audio chunk
-            // TODO: maybe support batching, but this may come with memory cost
+            // NOT-IMPLEMENTED-TRACKED[E-024]: maybe support batching, but this may come with memory cost
             for (size_t i = 0; i < source->entries.size(); i++) {
                 fusion_mtmd_image_f32 mel_f32 = source->entries[i];
 
@@ -3378,7 +3378,7 @@ fusion_mtmd_gen_inp fusion_mtmd_gen_inp_default(const fusion_mtmd_context * ctx)
             // https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/blob/main/generation_config.json
             inp.top_k = 50;
             inp.top_p = 1.0f;
-            inp.temp  = 0.9f; // TODO: handle this on graph
+            inp.temp  = 0.9f; // NOT-IMPLEMENTED-TRACKED[E-025]: handle this on graph
             break;
         case FUSION_MTMD_PROJECTOR_TYPE_POCKETTTS_GEN:
             // https://github.com/kyutai-labs/pocket-tts/blob/main/pocket_tts/default_parameters.py
@@ -4604,7 +4604,7 @@ static int32_t fusion_mtmd_gen_audio_process_impl(fusion_mtmd_context * ctx, fus
     }
 
     // gen_wav has no hidden-state input, the batch entry is an unused placeholder
-    // TODO @ngxson : some models in the future may require hidden-state input, need to update this code later
+    // NOT-IMPLEMENTED-TRACKED[E-026] @ngxson : some models in the future may require hidden-state input, need to update this code later
     fusion_mtmd_image_f32 dummy;
     dummy.set_size({1, 1}, false, true);
     dummy.cpy_buf(std::vector<float>(1, 0.0f));
@@ -5447,7 +5447,7 @@ void fusion_mtmd_debug_preprocess_image(fusion_mtmd_context * ctx, const std::ve
     LOG_INF("%s: preprocessed image to batch_f32 with %d entries\n", __func__, (int)batch_f32.entries.size());
     for (size_t i = 0; i < batch_f32.entries.size(); i++) {
         LOG_INF("%s: entry %zu has nx=%d, ny=%d\n", __func__, i, batch_f32.entries[i].nx(), batch_f32.entries[i].ny());
-        // TODO: better way to dump entry content?
+        // NOT-IMPLEMENTED-TRACKED[E-027]: better way to dump entry content?
     }
 }
 

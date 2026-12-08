@@ -608,7 +608,7 @@ quant_tensor_tensor * fusion_mtmd_graph::build_attn(
         v = quant_tensor_cont(ctx0, v);
 
         quant_tensor_tensor * kq = quant_tensor_mul_mat(ctx0, k, q);
-        // TODO: this most likely requires QUANT_TENSOR_PREC_BF16, but will enable it later to avoid scope-creep
+        // NOT-IMPLEMENTED-TRACKED[E-030]: this most likely requires QUANT_TENSOR_PREC_BF16, but will enable it later to avoid scope-creep
         // quant_tensor_prec_set_acc(kq, QUANT_TENSOR_PREC_BF16);
 
         kq = quant_tensor_soft_max_ext(ctx0, kq, kq_mask, kq_scale, 0.0f);
@@ -1192,7 +1192,7 @@ std::unique_ptr<fusion_mtmd_graph> fusion_mtmd_get_graph_builder(fusion_mtmd_sub
 
     builder->img_batch = &imgs;
 
-    // TODO [QWEN_VIDEO]: improve this in the future
+    // NOT-IMPLEMENTED-TRACKED[E-031] [QWEN_VIDEO]: improve this in the future
     builder->n_batch = imgs.entries.size();
 
     return builder;

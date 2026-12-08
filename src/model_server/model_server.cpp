@@ -515,7 +515,7 @@ static int fusion_server_run_measure(fusion_common_params & params, fusion_serve
 
     const std::string model_name = params.model.get_name();
 
-    // TODO: mmproj is not in fusion_model_get_memory_breakdown, a multimodal model is underestimated
+    // NOT-IMPLEMENTED-TRACKED[E-112]: mmproj is not in fusion_model_get_memory_breakdown, a multimodal model is underestimated
     fusion_server_json payload;
     try {
         fusion_common_memory_reports m = fusion_common_measure_memory(params);

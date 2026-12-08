@@ -152,6 +152,15 @@ set(_long_timeout    300)
 add_quant_test_full(test_tensor     test_tensor.cpp     quant_core                              ${_default_timeout})
 set_tests_properties(test_tensor     PROPERTIES LABELS "core")
 
+# engine-TODO completion slice (docs/engine-todo-census.md): jinja UTF-8
+# codepoint handling, whitespace split, case_sensitive filters, repetition.
+add_quant_test_full(test_jinja_fixes test_jinja_fixes.cpp fusion-common ${_default_timeout})
+set_tests_properties(test_jinja_fixes PROPERTIES LABELS "core")
+
+# engine-TODO completion slice: eagle3 draft-model auto-detection.
+add_quant_test_full(test_speculative_eagle3 test_speculative_eagle3.cpp fusion-common ${_default_timeout})
+set_tests_properties(test_speculative_eagle3 PROPERTIES LABELS "core")
+
 # ggml-TODO completion slice (docs/ggml-todo-census.md): UE4M3 rounding /
 # validation, NVFP4 scale validation, vec_cvar_f32 tail widths.
 add_quant_test_full(test_ggmltodo_fixes test_ggmltodo_fixes.cpp quant-tensor quant-tensor-cpu ${_default_timeout})
@@ -475,6 +484,14 @@ set_tests_properties(test_kv_cache_full PROPERTIES LABELS "inference")
 # KV completion slice: server slot lifecycle over the model_shim runtime
 # (needs the shim header dir, which the shared macro does not add).
 add_quant_test_full(test_kv_server_lifecycle test_kv_server_lifecycle.cpp quant_model_server ${_default_timeout})
+
+# engine-TODO completion slice: t_max_prompt_ms schema field registration + range.
+add_quant_test_full(test_model_schema_tmaxprompt test_model_schema_tmaxprompt.cpp quant_model_server ${_default_timeout})
+set_tests_properties(test_model_schema_tmaxprompt PROPERTIES LABELS "inference")
+target_include_directories(test_model_schema_tmaxprompt PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/model_server
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
 target_include_directories(test_kv_server_lifecycle PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server)
 set_tests_properties(test_kv_server_lifecycle PROPERTIES LABELS "inference")
 

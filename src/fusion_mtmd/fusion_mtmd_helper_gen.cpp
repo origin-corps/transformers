@@ -2232,7 +2232,7 @@ private:
         }
     }
 
-    // TODO: reuse the samplers of common (top-k, temperature, penalties) instead of this one
+    // NOT-IMPLEMENTED-TRACKED[E-037]: reuse the samplers of common (top-k, temperature, penalties) instead of this one
     int32_t sample(const float * l, size_t n_vocab) {
         if (temp <= 0.0f) {
             return (int32_t) (std::max_element(l, l + n_vocab) - l);
