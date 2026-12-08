@@ -48,6 +48,7 @@
 #include "adapters/model_wire.h"
 #include "context/fusion_context.h"
 #include "fusion/common/fusion_core_seam_bindings.h"
+#include "fusion/common/fusion_json.h"
 #include "quant/arch_model.h"
 #include "quant/arch_registry.h"
 #include "quant/gguf_min.h"
@@ -248,6 +249,9 @@ struct fusion_model_context {
     // creation (wire name -> buffer owned by the model, which outlives
     // the context). Per decode only inp_tokens/inp_pos change.
     std::unordered_map<std::string, quant::FusionExecutorInput> gguf_weight_inputs;
+    // LoRA per-context patched weight copies (name -> W' = W + scale *
+    // B@A merged F32); overrides gguf_weight_inputs when non-empty.
+    std::unordered_map<std::string, std::vector<float>> lora_patched;
     float gguf_inp_token_f = 0.0f;
     float gguf_inp_pos_f = 0.0f;
     int32_t gguf_inp_token_i = 0;
@@ -1487,6 +1491,14 @@ bool run_one_gguf(fusion_model_context * ctx, FusionSeqState & ss, fusion_model_
                   bool has_inp_embd, bool has_inp_tokens, std::vector<float> & logits) {
     const int32_t n_embd = ctx->model->n_embd;
     auto inputs = ctx->gguf_weight_inputs;
+    // LoRA per-context patched weight copies override base weights.
+    for (auto & [name, patched] : ctx->lora_patched) {
+        auto it = inputs.find(name);
+        if (it == inputs.end()) continue;
+        it->second.data = patched.data();
+        it->second.n_elements = (int64_t) patched.size();
+        it->second.idata = nullptr;
+    }
 
     // inp_pos scratch (synchronous read inside executor.run).
     ctx->gguf_inp_pos_f = static_cast<float>(pos);
@@ -1780,6 +1792,206 @@ int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * 
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// LoRA adapters (slice/runtime-blockers)
+// ---------------------------------------------------------------------------
+#ifdef FUSION_SERVER_HAS_EXECUTOR
+namespace {
+
+bool lora_ends_with(const std::string & s, const std::string & suffix) {
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+struct LoraMatrix {
+    std::vector<float> data; // row-major
+    size_t rows = 0;         // A: rank x in ; B: out x rank
+    size_t cols = 0;
+};
+
+using LoraTargetMatrices = std::map<std::string, LoraMatrix>;
+
+bool read_lora_safetensors(const std::string & path, LoraTargetMatrices & into_a, LoraTargetMatrices & into_b, std::string & error) {
+    const std::string kA = ".lora_a", kB = ".lora_b";
+    std::ifstream in(path, std::ios::binary);
+    if (!in) { error = "cannot open safetensors adapter '" + path + "'"; return false; }
+    uint64_t header_len = 0;
+    unsigned char lenbuf[8];
+    if (!in.read(reinterpret_cast<char *>(lenbuf), 8)) { error = "truncated safetensors header length"; return false; }
+    for (int i = 0; i < 8; i++) header_len |= (uint64_t) lenbuf[i] << (8 * i);
+    if (header_len == 0 || header_len > (1u << 28)) { error = "implausible safetensors header length"; return false; }
+    std::string header_text((size_t) header_len, '\0');
+    if (!in.read(header_text.data(), (std::streamsize) header_len)) { error = "truncated safetensors header"; return false; }
+    const uint64_t payload_base = 8 + header_len;
+
+    fusion_json header;
+    try { header = fusion_json::parse(header_text); }
+    catch (const std::exception & e) { error = std::string("safetensors JSON header: ") + e.what(); return false; }
+    if (!header.is_object()) { error = "safetensors header is not an object"; return false; }
+
+    in.seekg(0, std::ios::end);
+    const std::streamoff file_size = in.tellg();
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> raw((size_t) (file_size > 0 ? file_size : 0));
+    if (!raw.empty() && !in.read(reinterpret_cast<char *>(raw.data()), (std::streamsize) raw.size())) {
+        error = "failed reading safetensors payload"; return false;
+    }
+
+    for (const auto & [key, info] : header.items()) {
+        bool is_a = false, is_b = false;
+        std::string target;
+        if (lora_ends_with(key, kA)) { is_a = true; target = key.substr(0, key.size() - kA.size()); }
+        else if (lora_ends_with(key, kB)) { is_b = true; target = key.substr(0, key.size() - kB.size()); }
+        else continue;
+        if (target.empty()) { error = "safetensors key '" + key + "' has empty target"; return false; }
+        if (!info.contains("dtype") || info.at("dtype").get<std::string>() != "F32") { error = "safetensors tensor '" + key + "' is not F32"; return false; }
+        if (!info.contains("shape") || !info.contains("data_offsets")) { error = "safetensors tensor '" + key + "' missing shape/data_offsets"; return false; }
+        std::vector<int> shape;
+        try { shape = info.at("shape").get<std::vector<int>>(); } catch (...) { error = "bad shape for '" + key + "'"; return false; }
+        if (shape.empty()) { error = "safetensors tensor '" + key + "' has empty shape"; return false; }
+        if (shape.size() > 2) { error = "safetensors tensor '" + key + "' is not a 2-D matrix"; return false; }
+        size_t n_elements = 1;
+        for (int d : shape) { if (d < 0) { error = "negative dim"; return false; } n_elements *= (size_t) d; }
+        uint64_t begin_off = 0, end_off = 0;
+        const auto & offs = info.at("data_offsets");
+        if (offs.size() != 2) { error = "bad data_offsets for '" + key + "'"; return false; }
+        try { begin_off = offs.at(0).get<unsigned long long>(); end_off = offs.at(1).get<unsigned long long>(); }
+        catch (...) { error = "bad data_offsets values for '" + key + "'"; return false; }
+        if (end_off < begin_off || (end_off - begin_off) != n_elements * sizeof(float)) { error = "safetensors tensor '" + key + "' byte length != elements*4"; return false; }
+        if (payload_base + end_off > raw.size()) { error = "safetensors tensor '" + key + "' payload out of range"; return false; }
+        LoraMatrix m;
+        m.data.resize(n_elements);
+        std::memcpy(m.data.data(), raw.data() + payload_base + begin_off, n_elements * sizeof(float));
+        m.rows = (size_t) shape[0];
+        m.cols = shape.size() >= 2 ? (size_t) shape[1] : 1;
+        if (is_a) into_a[target] = std::move(m); else (void) is_b, into_b[target] = std::move(m);
+    }
+    return true;
+}
+
+bool read_lora_gguf(const std::string & path, LoraTargetMatrices & into_a, LoraTargetMatrices & into_b, std::string & error) {
+    const std::string kA = ".lora_a", kB = ".lora_b";
+    ModelWireFile wire;
+    quant::adapters::ModelWireIoResult io;
+    quant::adapters::read_model_wire_file(path, wire, io);
+    if (!io.ok) { error = "unsupported adapter container in '" + path + "': " + io.error; return false; }
+    for (const auto & tensor : wire.tensors) {
+        bool is_a = false, is_b = false;
+        std::string target;
+        if (lora_ends_with(tensor.name, kA)) { is_a = true; target = tensor.name.substr(0, tensor.name.size() - kA.size()); }
+        else if (lora_ends_with(tensor.name, kB)) { is_b = true; target = tensor.name.substr(0, tensor.name.size() - kB.size()); }
+        else continue;
+        if (target.empty()) { error = "GGUF adapter key '" + tensor.name + "' has empty target"; return false; }
+        std::vector<float> f32; std::vector<int32_t> i32; bool is_i32=false; std::string derr;
+        if (!decode_wire_tensor(tensor, f32, i32, is_i32, derr)) { error = "GGUF adapter tensor '" + tensor.name + "': " + derr; return false; }
+        if (is_i32) { error = "GGUF adapter tensor '" + tensor.name + "' is not F32"; return false; }
+        for (float v : f32) { if (!std::isfinite(v)) { error = "GGUF adapter tensor '" + tensor.name + "' has non-finite value"; return false; } }
+        LoraMatrix m;
+        m.data = std::move(f32);
+        const auto & dims = tensor.dimensions;
+        if (dims.size() >= 2) { m.cols = (size_t) dims[0]; m.rows = (size_t) dims[1]; }
+        else { m.rows = m.data.size(); m.cols = 1; }
+        if (m.rows * m.cols != m.data.size()) { error = "GGUF adapter tensor '" + tensor.name + "' shape/element mismatch"; return false; }
+        if (is_a) into_a[target] = std::move(m); else into_b[target] = std::move(m);
+    }
+    return true;
+}
+
+bool read_lora_adapter_file(const std::string & path, LoraTargetMatrices & into_a, LoraTargetMatrices & into_b, std::string & error) {
+    if (path.empty()) { error = "empty adapter path"; return false; }
+    { std::ifstream probe(path, std::ios::binary); if (!probe) { error = "cannot open adapter file '" + path + "'"; return false; } }
+    if (lora_ends_with(path, ".safetensors")) return read_lora_safetensors(path, into_a, into_b, error);
+    return read_lora_gguf(path, into_a, into_b, error);
+}
+
+bool find_weight_matrix(const fusion_model_context * ctx, const std::string & name,
+                        size_t & in_dim, size_t & out_dim, std::vector<float> * base_out, std::string & error) {
+    for (const auto & node : ctx->graph->nodes()) {
+        if (node.op != quant::FusionOp::kWeight || node.output.name != name) continue;
+        if (node.output.type != quant::ArchElemType::F32) { error = "weight '" + name + "' is not F32"; return false; }
+        in_dim = (size_t) node.output.ne_dim(0);
+        out_dim = (size_t) node.output.ne_dim(1);
+        const size_t n = in_dim * out_dim;
+        if (n == 0) { error = "weight '" + name + "' has zero size"; return false; }
+        if (base_out != nullptr) {
+            auto * model = const_cast<fusion_model *>(ctx->model);
+            auto it = model->weights_f32.find(name);
+            if (it == model->weights_f32.end() || it->second.size() < n) { error = "weight '" + name + "' base F32 buffer missing/short"; return false; }
+            base_out->assign(it->second.begin(), it->second.begin() + (std::ptrdiff_t) n);
+        }
+        return true;
+    }
+    error = "unknown target '" + name + "': no recorded F32 weight tensor named '" + name + "'";
+    return false;
+}
+
+} // namespace
+
+bool fusion_model_set_lora_adapters(fusion_model_context * ctx, const std::vector<fusion_model_adapter_lora> & adapters,
+                                    std::string * error) {
+    auto fail = [&](const std::string & msg) -> bool {
+        if (error != nullptr) *error = msg;
+        std::fprintf(stderr, "fusion_model_set_lora_adapters: %s\n", msg.c_str());
+        return false;
+    };
+    if (ctx == nullptr) return fail("null context");
+    if (ctx->model == nullptr || ctx->model->kind != fusion_model_container_kind::kGguf) return fail("LoRA adapters require a GGUF model context");
+    if (ctx->graph == nullptr) return fail("context has no recorded graph");
+
+    std::unordered_map<std::string, std::vector<float>> patched;
+
+    for (const auto & adapter : adapters) {
+        LoraTargetMatrices a_mats, b_mats;
+        std::string err;
+        if (!read_lora_adapter_file(adapter.path, a_mats, b_mats, err)) return fail(err);
+        const float scale = adapter.scale;
+
+        for (const auto & [target, a] : a_mats) {
+            auto bit = b_mats.find(target);
+            if (bit == b_mats.end()) return fail("adapter target '" + target + "': .lora_a present but .lora_b missing");
+            const LoraMatrix & b = bit->second;
+            size_t in_dim=0, out_dim=0; std::vector<float> base; std::string werr;
+            if (!find_weight_matrix(ctx, target, in_dim, out_dim, &base, werr)) return fail(werr);
+            if (a.cols != in_dim) return fail("adapter target '" + target + "': A cols " + std::to_string(a.cols) + " != in " + std::to_string(in_dim));
+            if (b.rows != out_dim) return fail("adapter target '" + target + "': B rows " + std::to_string(b.rows) + " != out " + std::to_string(out_dim));
+            if (a.rows != b.cols) return fail("adapter target '" + target + "': rank mismatch A.rows=" + std::to_string(a.rows) + " B.cols=" + std::to_string(b.cols));
+            const size_t rank = a.rows;
+            if (a.data.size() != rank * in_dim) return fail("adapter target '" + target + "': A element count mismatch");
+            if (b.data.size() != out_dim * rank) return fail("adapter target '" + target + "': B element count mismatch");
+
+            std::vector<float> merged;
+            auto pit = patched.find(target);
+            merged = (pit != patched.end()) ? pit->second : base;
+            // W' = W + scale * B@A ; W row-major out x in ; A rank x in ; B out x rank
+            for (size_t r = 0; r < out_dim; r++) {
+                for (size_t c = 0; c < in_dim; c++) {
+                    float acc = 0.0f;
+                    for (size_t k = 0; k < rank; k++) acc += b.data[r * rank + k] * a.data[k * in_dim + c];
+                    merged[r * in_dim + c] += scale * acc;
+                }
+            }
+            patched[target] = std::move(merged);
+        }
+        for (const auto & [target, b] : b_mats) {
+            (void) b;
+            if (a_mats.find(target) == a_mats.end()) return fail("adapter target '" + target + "': .lora_b present but .lora_a missing");
+        }
+    }
+
+    ctx->lora_patched = std::move(patched);
+    ctx->gguf_seqs.clear();
+    ctx->seq_ranges.clear();
+    ctx->seq_last_token.clear();
+    ctx->logits_by_pos.clear();
+    ctx->output_positions.clear();
+    return true;
+}
+#else
+bool fusion_model_set_lora_adapters(fusion_model_context *, const std::vector<fusion_model_adapter_lora> &, std::string * error) {
+    if (error != nullptr) *error = "LoRA adapters require FUSION_SERVER_HAS_EXECUTOR";
+    return false;
+}
+#endif
 
 int32_t fusion_model_decode(fusion_model_context * ctx, fusion_model_batch batch) {
     if (ctx == nullptr) {
