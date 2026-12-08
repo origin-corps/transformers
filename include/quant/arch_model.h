@@ -142,6 +142,10 @@ struct FusionArchHyperparams {
     // "rope.freq_base_swa"); equal to rope_freq_base_train when unset.
     float rope_freq_base_train_swa = 10000.0f;
     float expert_weights_scale = 1.0f;
+    // GroveMoE chunk-expert routing (additive; 0 = unused by other archs)
+    float expert_group_scale = 0.0f;
+    uint32_t n_group_experts = 0;
+    uint32_t n_ff_chexp = 0;
     float ssm_norm_eps = 0.0f;
     // Granite-family graph scales (0 = scale not applied by this arch)
     float f_embedding_scale = 0.0f;
