@@ -25,6 +25,13 @@
 #endif
 #include <memory>
 #include <vector>
+#if !defined(_WIN32)
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1434,6 +1441,143 @@ std::string Flywheel::generate_test_program(const std::string& code, const std::
     return harness.str();
 }
 
+namespace {
+
+// Runs argv directly (never through a shell): no command-string building,
+// no sh -c layer, no escape_path quoting to get wrong. stdout/stderr go to
+// the given files (empty path = inherit). Polls with a deadline and kills
+// the child (and its process group on POSIX) on expiry.
+// Returns the child's exit code, 124 on timeout, -1 on spawn failure.
+int flywheel_exec(const std::vector<std::string>& argv, double timeout_sec,
+                  const std::string& stdout_path, const std::string& stderr_path) {
+    if (argv.empty() || argv[0].empty()) return -1;
+    const double timeout_eff = (timeout_sec > 0.0) ? timeout_sec : 10.0;
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    (void)timeout_eff; (void)stdout_path; (void)stderr_path;
+    return -1;  // no fork/exec on iOS
+#elif defined(_WIN32)
+    for (const auto& a : argv)
+        if (a.find('"') != std::string::npos) return -1;
+    std::string cmd;
+    for (size_t i = 0; i < argv.size(); ++i) {
+        if (i) cmd += ' ';
+        if (argv[i].find_first_of(" \t") != std::string::npos)
+            cmd += "\"" + argv[i] + "\"";
+        else
+            cmd += argv[i];
+    }
+    HANDLE h_out = INVALID_HANDLE_VALUE, h_err = INVALID_HANDLE_VALUE;
+    if (!stdout_path.empty())
+        h_out = CreateFileA(stdout_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                            nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (!stderr_path.empty())
+        h_err = CreateFileA(stderr_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                            nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if ((!stdout_path.empty() && h_out == INVALID_HANDLE_VALUE) ||
+        (!stderr_path.empty() && h_err == INVALID_HANDLE_VALUE)) {
+        if (h_out != INVALID_HANDLE_VALUE) CloseHandle(h_out);
+        if (h_err != INVALID_HANDLE_VALUE) CloseHandle(h_err);
+        return -1;
+    }
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    if (!stdout_path.empty()) { si.dwFlags |= STARTF_USESTDHANDLES; si.hStdOutput = h_out; }
+    if (!stderr_path.empty()) { si.dwFlags |= STARTF_USESTDHANDLES; si.hStdError = h_err; }
+    ZeroMemory(&pi, sizeof(pi));
+    std::vector<char> cmd_buf(cmd.begin(), cmd.end());
+    cmd_buf.push_back('\0');
+    // Job-object containment: single active process, killed when the job
+    // handle closes (no orphaned grandchildren survive a timeout).
+    HANDLE h_job = CreateJobObjectA(nullptr, nullptr);
+    if (h_job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
+        ZeroMemory(&lim, sizeof(lim));
+        lim.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        lim.BasicLimitInformation.ActiveProcessLimit = 1;
+        SetInformationJobObject(h_job, JobObjectExtendedLimitInformation, &lim, sizeof(lim));
+    }
+    BOOL ok = CreateProcessA(nullptr, cmd_buf.data(), nullptr, nullptr, TRUE,
+                             CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
+    if (!ok) {
+        if (h_job) CloseHandle(h_job);
+        if (h_out != INVALID_HANDLE_VALUE) CloseHandle(h_out);
+        if (h_err != INVALID_HANDLE_VALUE) CloseHandle(h_err);
+        return -1;
+    }
+    if (h_job) AssignProcessToJobObject(h_job, pi.hProcess);
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::duration<double>(timeout_eff);
+    int exit_code = -1;
+    for (;;) {
+        DWORD rc = WaitForSingleObject(pi.hProcess, 50);
+        if (rc == WAIT_OBJECT_0) {
+            DWORD code = 0;
+            if (GetExitCodeProcess(pi.hProcess, &code)) exit_code = (int)code;
+            break;
+        }
+        if (rc != WAIT_TIMEOUT) break;
+        if (std::chrono::steady_clock::now() >= deadline) {
+            TerminateProcess(pi.hProcess, 124);
+            WaitForSingleObject(pi.hProcess, 2000);
+            exit_code = 124;
+            break;
+        }
+    }
+    CloseHandle(pi.hProcess);
+    if (h_job) CloseHandle(h_job);
+    if (h_out != INVALID_HANDLE_VALUE) CloseHandle(h_out);
+    if (h_err != INVALID_HANDLE_VALUE) CloseHandle(h_err);
+    return exit_code;
+#else
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        setsid();
+        if (!stdout_path.empty()) {
+            int fd = open(stdout_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (fd >= 0) { dup2(fd, STDOUT_FILENO); close(fd); }
+        }
+        if (!stderr_path.empty()) {
+            int fd = open(stderr_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (fd >= 0) { dup2(fd, STDERR_FILENO); close(fd); }
+        }
+        std::vector<char*> args;
+        args.reserve(argv.size() + 1);
+        for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+        args.push_back(nullptr);
+        execvp(args[0], args.data());
+        _exit(127);
+    }
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::duration<double>(timeout_eff);
+    for (;;) {
+        int status = 0;
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) {
+            if (WIFEXITED(status)) return WEXITSTATUS(status);
+            if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+            return -1;
+        }
+        if (r < 0 && errno != EINTR) return -1;
+        if (std::chrono::steady_clock::now() >= deadline) {
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            int st = 0;
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            return 124;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+#endif
+}
+
+}  // namespace
+
 // ========================================================================
 // run_with_timeout: execute a binary and capture output with timeout
 // ========================================================================
@@ -1447,63 +1591,10 @@ bool Flywheel::run_with_timeout(const std::string& binary, double timeout_sec,
     std::error_code ec;
     fs::create_directories(sandbox_dir, ec);
 
-#ifdef _WIN32
-    // P17: honor timeout_sec on Windows via CreateProcess + polling wait
-    // (no infinite wait; kills the child with exit 124 on expiry, like timeout(1)).
-    auto start = std::chrono::steady_clock::now();
-    double timeout_eff = (timeout_sec > 0.0) ? timeout_sec : 10.0;
-    auto deadline = start + std::chrono::duration<double>(timeout_eff);
-    std::string cmd = "cmd.exe /c \"\"" + binary + "\" > \"" + stdout_file.string() + "\" 2> \"" + stderr_file.string() + "\"\"";
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    ZeroMemory(&pi, sizeof(pi));
-    std::vector<char> cmd_buf(cmd.begin(), cmd.end());
-    cmd_buf.push_back('\0');
-    if (!CreateProcessA(nullptr, cmd_buf.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        exit_code = -1;
-    } else {
-        CloseHandle(pi.hThread);
-        exit_code = -1;
-        for (;;) {
-            DWORD rc = WaitForSingleObject(pi.hProcess, 50); // 50ms poll slice
-            if (rc == WAIT_OBJECT_0) {
-                DWORD code = 0;
-                if (GetExitCodeProcess(pi.hProcess, &code)) exit_code = (int)code;
-                break;
-            }
-            if (rc != WAIT_TIMEOUT) break; // WAIT_FAILED / abandoned: stop waiting
-            if (std::chrono::steady_clock::now() >= deadline) {
-                TerminateProcess(pi.hProcess, 124);
-                WaitForSingleObject(pi.hProcess, 2000);
-                DWORD code = 124;
-                if (GetExitCodeProcess(pi.hProcess, &code)) exit_code = (int)code;
-                else exit_code = 124;
-                break;
-            }
-        }
-        CloseHandle(pi.hProcess);
-    }
-    auto end = std::chrono::steady_clock::now();
-#else
-    std::string cmd = "timeout " + std::to_string((int)timeout_sec) + " " + escape_path(binary) +
-                      " > " + escape_path(stdout_file.string()) +
-                      " 2> " + escape_path(stderr_file.string()) + "; exit $?";
-    // On Linux, timeout returns 124 if the command timed out
-    auto start = std::chrono::steady_clock::now();
-#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-    exit_code = -1;  // std::system unavailable on iOS
-    (void)cmd;
-#else
-    exit_code = std::system(("sh -c " + escape_path(cmd)).c_str());
-#endif
-    auto end = std::chrono::steady_clock::now();
-
-    // Parse the exit code from the shell
-    // timeout returns 124 when the command is killed
-#endif
+    // Direct exec (fork/execvp on POSIX, CreateProcess on Windows) with a
+    // polling deadline: no shell anywhere in the path. 124 on timeout.
+    exit_code = flywheel_exec({binary}, timeout_sec,
+                              stdout_file.string(), stderr_file.string());
 
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -1810,17 +1901,15 @@ bool Flywheel::sandbox_benchmark(const std::string& code, const std::string& tas
     }
 
 #ifdef _WIN32
-    std::string compile_cmd = "cl.exe /nologo /EHsc /O2 /Fe\"" + exe_path.string() + "\" \"" + src_path.string() + "\" 2>&1";
+    const std::vector<std::string> compile_argv = {
+        "cl.exe", "/nologo", "/EHsc", "/O2",
+        "/Fe" + exe_path.string(), src_path.string()};
 #else
-    std::string compile_cmd = "g++ -x c++ -std=c++20 -O2 -o \"" + exe_path.string() + "\" \"" + src_path.string() + "\" 2>&1";
+    const std::vector<std::string> compile_argv = {
+        "g++", "-x", "c++", "-std=c++20", "-O2", "-o",
+        exe_path.string(), src_path.string()};
 #endif
-
-#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-    int compile_ret = -1;  // std::system unavailable on iOS
-    (void)compile_cmd;
-#else
-    int compile_ret = std::system(compile_cmd.c_str());
-#endif
+    const int compile_ret = flywheel_exec(compile_argv, 120.0, "", "");
     if (compile_ret != 0 || !fs::exists(exe_path)) {
         ops_per_sec = 0;
         avg_latency_ms = 0;
@@ -1834,19 +1923,7 @@ bool Flywheel::sandbox_benchmark(const std::string& code, const std::string& tas
     std::string stdout_file = (sandbox_dir / "bench_stdout.txt").string();
     std::string stderr_file = (sandbox_dir / "bench_stderr.txt").string();
 
-#ifdef _WIN32
-    std::string run_cmd = "cmd.exe /c \"\"" + exe_path.string() + "\" > \"" + stdout_file + "\" 2> \"" + stderr_file + "\"\"" ;
-    std::system(run_cmd.c_str());
-#else
-    std::string run_cmd = "timeout 30 " + escape_path(exe_path.string()) +
-                          " > " + escape_path(stdout_file) +
-                          " 2> " + escape_path(stderr_file);
-#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-    (void)run_cmd;  // std::system unavailable on iOS; outputs stay empty
-#else
-    std::system(("sh -c " + escape_path(run_cmd)).c_str());
-#endif
-#endif
+    flywheel_exec({exe_path.string()}, 30.0, stdout_file, stderr_file);
 
     stdout_out = read_file_contents(stdout_file);
     stderr_out = read_file_contents(stderr_file);
@@ -1921,17 +1998,17 @@ SandboxResult Flywheel::sandbox_compile_and_test(const std::string& code, const 
     auto compile_start = std::chrono::steady_clock::now();
 
 #ifdef _WIN32
-    std::string compile_cmd = "cl.exe /nologo /EHsc /Fe\"" + exe_path.string() + "\" \"" + src_path.string() + "\" 2>&1";
+    const std::vector<std::string> compile_argv = {
+        "cl.exe", "/nologo", "/EHsc",
+        "/Fe" + exe_path.string(), src_path.string()};
 #else
-    std::string compile_cmd = "g++ -x c++ -std=c++20 -o \"" + exe_path.string() + "\" \"" + src_path.string() + "\" 2>&1";
+    const std::vector<std::string> compile_argv = {
+        "g++", "-x", "c++", "-std=c++20", "-o",
+        exe_path.string(), src_path.string()};
 #endif
-
-#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-    int compile_ret = -1;  // std::system unavailable on iOS
-    (void)compile_cmd;
-#else
-    int compile_ret = std::system(compile_cmd.c_str());
-#endif
+    const std::string compile_stderr_path = (sandbox_dir / "compile_stderr.txt").string();
+    const int compile_ret =
+        flywheel_exec(compile_argv, 120.0, "", compile_stderr_path);
     auto compile_end = std::chrono::steady_clock::now();
     result.runtime_ms = (double)std::chrono::duration_cast<std::chrono::milliseconds>(compile_end - compile_start).count();
 
