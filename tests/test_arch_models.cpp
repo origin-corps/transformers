@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 58, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 59, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 99, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 98, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -1227,6 +1227,30 @@ int main() {
                 check(graph->node_count(FusionOp::kMulMatId) == 2, "grovemoe main+chunk moe nodes");
                 check(graph->node_count(FusionOp::kRope) == 2, "grovemoe rope nodes");
                 check(graph->node_count(FusionOp::kScale) >= 1, "grovemoe group scale node");
+            }
+        }
+
+        // llada-moe (non-causal cacheless attention + per-head QK norms + pure MoE)
+        {
+            MockArchSpec spec;
+            spec.wire = "llada-moe";
+            spec.include_output = true;
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.qk_norm_q_dim = 8;
+            spec.qk_norm_k_dim = 8;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("llada-moe factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "llada-moe factory creates model");
+            check(std::string(arch_wire_name(QuantArch::LladaMoe)) == "llada-moe", "wire name llada-moe");
+            if (res.model) {
+                check(!res.model->hparams().causal_attn, "llada-moe non-causal");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "llada-moe logits dims");
+                check(graph->node_count(FusionOp::kAttnNoCache) == 2, "llada-moe cacheless attn nodes");
+                check(graph->node_count(FusionOp::kAttn) == 0, "llada-moe no cached attn");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "llada-moe moe nodes");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 4, "llada-moe qk rms norms");
             }
         }
 
