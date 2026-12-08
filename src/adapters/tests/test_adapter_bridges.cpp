@@ -4,7 +4,9 @@
 #include "adapters/adapter_core.h"
 #include "adapters/ptq_bridge.h"
 #include "adapters/gguf_bridge.h"
+#include "adapters/gguf_runtime.h"
 #include "adapters/safetensors_bridge.h"
+#include "quant/model.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +18,7 @@
 #include <string>
 #include <algorithm>
 #include <random>
+#include <filesystem>
 
 #include "quant/quant_format.h"
 #include "quant/block_codec.h"
@@ -398,6 +401,203 @@ static void test_target_bpw_honored() {
           "L5: file BPW moves monotonically with the target (4.5 < 8.5)");
 }
 
+// ========================================================================
+// GGUF runtime loader (DEFECTS I-4): tiny llama-arch GGUF fixture written
+// byte-by-byte (v3, 32-byte alignment), loaded through the plug-and-play
+// runtime path (no conversion), around a Q8_0-quantized lm_head.
+// ========================================================================
+namespace {
+
+struct GgufTestWriter {
+    std::vector<uint8_t> buf;
+    void u32(uint32_t v) { for (int i = 0; i < 4; ++i) buf.push_back((uint8_t)(v >> (8 * i))); }
+    void u64(uint64_t v) { for (int i = 0; i < 8; ++i) buf.push_back((uint8_t)(v >> (8 * i))); }
+    void f32(float v) { uint32_t b; std::memcpy(&b, &v, 4); u32(b); }
+    void str(const std::string& s) {
+        u64(s.size());
+        buf.insert(buf.end(), s.begin(), s.end());
+    }
+    void kv_str(const std::string& k, const std::string& v) { str(k); u32(8); str(v); }
+    void kv_u32(const std::string& k, uint32_t v) { str(k); u32(4); u32(v); }
+    void kv_f32(const std::string& k, float v) { str(k); u32(6); f32(v); }
+};
+
+struct GgufTestTensor {
+    std::string name;
+    std::vector<uint64_t> dims;  // GGUF order (dim0 contiguous)
+    uint32_t type;
+    std::vector<uint8_t> data;
+};
+
+std::vector<uint8_t> f32_bytes(const std::vector<float>& vals) {
+    std::vector<uint8_t> out(vals.size() * 4);
+    std::memcpy(out.data(), vals.data(), out.size());
+    return out;
+}
+
+std::vector<float> ramp(size_t n, float step) {
+    std::vector<float> v(n);
+    for (size_t i = 0; i < n; ++i) v[i] = step * (float)i;
+    return v;
+}
+
+bool write_test_gguf(const std::string& path, uint32_t attn_q_type) {
+    // Geometry: hidden 8, heads 2, kv 1, head_dim 4, ffn 16, vocab 12, 1 layer.
+    std::vector<GgufTestTensor> tensors;
+    auto add_f32 = [&](const std::string& name, std::vector<uint64_t> dims,
+                       const std::vector<float>& vals) {
+        tensors.push_back({name, std::move(dims), 0, f32_bytes(vals)});
+    };
+    add_f32("token_embd.weight", {8, 12}, ramp(96, 0.01f));
+    add_f32("output_norm.weight", {8}, std::vector<float>(8, 1.0f));
+    add_f32("blk.0.attn_norm.weight", {8}, std::vector<float>(8, 1.0f));
+    add_f32("blk.0.ffn_norm.weight", {8}, std::vector<float>(8, 1.0f));
+    if (attn_q_type == 0) {
+        add_f32("blk.0.attn_q.weight", {8, 8}, ramp(64, 0.02f));
+    } else {
+        // Placeholder bytes; the loader must reject on type before reading.
+        tensors.push_back({"blk.0.attn_q.weight", {8, 8}, attn_q_type,
+                           std::vector<uint8_t>(64, 0)});
+    }
+    add_f32("blk.0.attn_k.weight", {8, 4}, ramp(32, 0.03f));
+    add_f32("blk.0.attn_v.weight", {8, 4}, ramp(32, 0.04f));
+    add_f32("blk.0.attn_output.weight", {8, 8}, ramp(64, 0.05f));
+    add_f32("blk.0.ffn_gate.weight", {8, 16}, ramp(128, 0.06f));
+    add_f32("blk.0.ffn_up.weight", {8, 16}, ramp(128, 0.07f));
+    add_f32("blk.0.ffn_down.weight", {16, 8}, ramp(128, 0.08f));
+    {
+        // output.weight as Q8_0: 3 blocks x (fp16 scale 0.5 + 32 int8).
+        std::vector<uint8_t> q8;
+        for (int b = 0; b < 3; ++b) {
+            q8.push_back(0x00); q8.push_back(0x38);  // fp16 0.5 (LE 0x3800)
+            for (int j = 0; j < 32; ++j) q8.push_back((uint8_t)(int8_t)(j - 16));
+        }
+        tensors.push_back({"output.weight", {8, 12}, 8, q8});  // type 8 = Q8_0
+    }
+
+    auto serialize = [&](const std::vector<uint64_t>& offsets) {
+        GgufTestWriter w;
+        w.buf.insert(w.buf.end(), {'G', 'G', 'U', 'F'});
+        w.u32(3);
+        w.u64(tensors.size());
+        w.u64(10);  // kv count below
+        w.kv_str("general.architecture", "llama");
+        w.kv_u32("llama.context_length", 128);
+        w.kv_u32("llama.embedding_length", 8);
+        w.kv_u32("llama.block_count", 1);
+        w.kv_u32("llama.feed_forward_length", 16);
+        w.kv_u32("llama.attention.head_count", 2);
+        w.kv_u32("llama.attention.head_count_kv", 1);
+        w.kv_u32("llama.attention.key_length", 4);
+        w.kv_u32("llama.attention.value_length", 4);
+        w.kv_f32("llama.attention.layer_norm_rms_epsilon", 1e-5f);
+        // NOTE: kv count must equal entries written (11 incl. rope.freq_base
+        // written as 12th?) - recount: arch, ctx, embd, blocks, ffn, heads,
+        // kv_heads, key_len, value_len, eps = 10. rope added separately
+        // would break the count, so freq_base is intentionally omitted
+        // (loader default 10000 applies).
+        for (size_t i = 0; i < tensors.size(); ++i) {
+            w.str(tensors[i].name);
+            w.u32((uint32_t)tensors[i].dims.size());
+            for (uint64_t d : tensors[i].dims) w.u64(d);
+            w.u32(tensors[i].type);
+            w.u64(offsets[i]);
+        }
+        return w.buf;
+    };
+
+    std::vector<uint64_t> offsets(tensors.size(), 0);
+    std::vector<uint8_t> header = serialize(offsets);
+    const size_t align = 32;
+    uint64_t rel = 0;
+    for (size_t i = 0; i < tensors.size(); ++i) {
+        const uint64_t aligned = (rel + align - 1) / align * align;
+        offsets[i] = aligned;
+        rel = aligned + tensors[i].data.size();
+    }
+    header = serialize(offsets);
+    std::vector<uint8_t> file = header;
+    // GGUF readers align the tensor-data region up to `alignment` (32):
+    // pad after the infos before placing tensor bytes at their offsets.
+    const size_t data_start = (header.size() + align - 1) / align * align;
+    if (file.size() < data_start) file.resize(data_start, 0);
+    for (size_t i = 0; i < tensors.size(); ++i) {
+        const size_t want = data_start + (size_t)offsets[i];
+        if (file.size() < want) file.resize(want, 0);
+        file.insert(file.end(), tensors[i].data.begin(), tensors[i].data.end());
+    }
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.write((const char*)file.data(), (std::streamsize)file.size());
+    return f.good();
+}
+
+}  // namespace
+
+static void test_gguf_runtime() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "quant_gguf_runtime_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string path = (dir / "tiny-llama.gguf").string();
+
+    check(write_test_gguf(path, 0), "GGUF runtime: fixture written");
+    check(model_file_is_gguf(path), "GGUF runtime: magic sniff");
+
+    quant::DenseModel model;
+    std::string err;
+    const bool ok = load_dense_from_gguf(path, model, err);
+    check(ok, "GGUF runtime: load_dense_from_gguf succeeds");
+    if (!ok) std::fprintf(stderr, "  err: %s\n", err.c_str());
+    if (ok) {
+        check(model.config.hidden_size == 8, "GGUF runtime: hidden from metadata");
+        check(model.config.num_heads == 2 && model.config.num_kv_heads == 1,
+              "GGUF runtime: GQA head counts from metadata");
+        check(model.config.vocab_size == 12, "GGUF runtime: vocab from token_embd");
+        const float* emb = model.tok_embeddings->weight.data<float>();
+        check(std::fabs(emb[5] - 0.05f) < 1e-6f, "GGUF runtime: token_embd values");
+        const float* lm = model.lm_head->weight.data<float>();
+        check(std::fabs(lm[0] - (-8.0f)) < 1e-4f, "GGUF runtime: Q8_0 lm_head dequant[0]");
+        check(std::fabs(lm[31] - 7.5f) < 1e-4f, "GGUF runtime: Q8_0 lm_head dequant[31]");
+        check(std::fabs(lm[32] - (-8.0f)) < 1e-4f, "GGUF runtime: Q8_0 block1 start");
+        const float* kw = model.layers[0]->attention.k_proj.weight.data<float>();
+        check(std::fabs(kw[31] - 31 * 0.03f) < 1e-5f, "GGUF runtime: attn_k values");
+
+        // Forward smoke: two tokens through the GGUF-loaded model.
+        quant::Tensor ids(quant::Shape{1, 2});
+        quant::Tensor pos(quant::Shape{1, 2});
+        ids.data<float>()[0] = 3.0f; ids.data<float>()[1] = 4.0f;
+        pos.data<float>()[0] = 0.0f; pos.data<float>()[1] = 1.0f;
+        quant::Tensor logits = model.forward(ids, pos, nullptr);
+        bool finite = logits.numel() > 0;
+        for (int64_t i = 0; i < logits.numel(); ++i)
+            finite = finite && std::isfinite(logits.data<float>()[i]);
+        check(finite, "GGUF runtime: forward produces finite logits");
+    }
+
+    // load_model_any dispatch on the same GGUF file.
+    {
+        quant::DenseModel m2;
+        std::string e2;
+        check(load_model_any(path, m2, &e2), "GGUF runtime: load_model_any GGUF");
+    }
+
+    // Unsupported GGML type (Q4_K = 12) must fail loud, never zero-load.
+    {
+        const std::string bad_path = (dir / "tiny-llama-bad.gguf").string();
+        check(write_test_gguf(bad_path, 12), "GGUF runtime: bad fixture written");
+        quant::DenseModel m3;
+        std::string e3;
+        const bool ok_bad = load_dense_from_gguf(bad_path, m3, e3);
+        check(!ok_bad, "GGUF runtime: Q4_K fixture rejected");
+        check(e3.find("Q4_K") != std::string::npos,
+              "GGUF runtime: rejection names the type");
+    }
+
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     std::fprintf(stdout, "========================================\n");
     std::fprintf(stdout, "  ADAPTER-EDITION SMOKE TESTS\n");
@@ -412,6 +612,7 @@ int main() {
     test_llama_loader();
     test_moe_loader();
     test_block_fp8_loader();
+    test_gguf_runtime();
 
     std::fprintf(stdout, "\n========================================\n");
     if (g_failures == 0)

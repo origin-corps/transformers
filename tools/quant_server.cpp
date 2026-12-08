@@ -3,6 +3,7 @@
 #include "quant/generator.h"
 #include "quant/production_socket.h"
 #include "quant/http_parse.h"
+#include "adapters/gguf_runtime.h"
 #include "quant/detail/cli_parse.h"
 #include <iostream>
 #include <string>
@@ -675,7 +676,9 @@ int main(int argc, char** argv) {
     // Load model
     quant::DenseModel model;
     try {
-        model.load(args.model_path);
+        std::string load_err;
+        if (!quant::adapters::load_model_any(args.model_path, model, &load_err))
+            throw std::runtime_error(load_err);
     } catch (const std::exception& e) {
         std::cerr << "Error loading model: " << e.what() << "\n";
         return 1;
@@ -687,9 +690,11 @@ int main(int argc, char** argv) {
         args.model_dir = std::filesystem::path(args.model_path).parent_path().string();
     quant::Qwen35Tokenizer tokenizer;
     try {
-        if (!tokenizer.load_from_dir(args.model_dir)) {
+        if (!tokenizer.load_from_dir(args.model_dir) &&
+            !(quant::adapters::model_file_is_gguf(args.model_path) &&
+              tokenizer.load_from_gguf(args.model_path))) {
             std::cerr << "Error: failed to load tokenizer from " << args.model_dir
-                      << " (expected tokenizer.json)\n";
+                      << " (expected tokenizer.json or embedded GGUF tokenizer)\n";
             return 1;
         }
         std::cout << "Tokenizer loaded (" << tokenizer.vocab_size() << " vocab)"

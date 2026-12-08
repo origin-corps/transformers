@@ -189,7 +189,7 @@ add_library(quant_engine
   src/trainer/code_gen.cpp
 )
 target_include_directories(quant_engine PUBLIC include engines/inference engines/quant)
-target_link_libraries(quant_engine PUBLIC quant_inference quant_tokenizer)
+target_link_libraries(quant_engine PUBLIC quant_inference quant_tokenizer quant_adapter)
 
 
 
@@ -428,7 +428,7 @@ if(QUANT_BUILD_TOOLS)
     src/server/json_parser.cpp
   )
   target_include_directories(quant_infer PRIVATE engines/inference)
-  target_link_libraries(quant_infer PRIVATE quant_engine quant_tokenizer)
+  target_link_libraries(quant_infer PRIVATE quant_engine quant_tokenizer quant_adapter)
 
   # ============================================================================
   # transformers-cli — ONE CLI exposing ALL Transformers-Fusion repo
@@ -529,7 +529,7 @@ if(QUANT_BUILD_TOOLS)
   target_link_libraries(quant_format_list PRIVATE quant_format)
 
   add_executable(quant_serve tools/serve.cpp)
-  target_link_libraries(quant_serve PRIVATE quant_production quant_model quant_tokenizer)
+  target_link_libraries(quant_serve PRIVATE quant_production quant_model quant_tokenizer quant_adapter)
 
   add_executable(quant_quantize tools/quantize.cpp)
   target_link_libraries(quant_quantize PRIVATE quant_format quant_kernel)
@@ -538,7 +538,7 @@ if(QUANT_BUILD_TOOLS)
     src/tokenizer/qwen35_tokenizer.cpp
     src/server/json_parser.cpp
   )
-  target_link_libraries(quant_server PRIVATE quant_model quant_tokenizer)
+  target_link_libraries(quant_server PRIVATE quant_model quant_tokenizer quant_adapter)
 
   add_executable(quant_evaluate tools/evaluate.cpp
     src/tokenizer/qwen35_tokenizer.cpp

@@ -8,6 +8,7 @@
 #include <vector>
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 namespace quant {
 
@@ -33,6 +34,11 @@ public:
     Tensor forward(const Tensor& input_ids, const Tensor& positions,
                    KVCache* cache = nullptr) override;
     void load(const std::string& quant_path) override;
+    // Strict-assign a name -> Tensor map (native .quant names, e.g.
+    // "layers.0.attention.q_proj.weight") onto the already-built layers.
+    // Shared by load() and the adapters GGUF runtime loader. Throws with
+    // every missing/shape-mismatched required tensor listed.
+    void load_weights_from_map(const std::unordered_map<std::string, Tensor>& weights);
     void save(const std::string& quant_path) const override;
     void save_quantized(const std::string& quant_path, Format fmt) const;
     int64_t param_count() const override;
