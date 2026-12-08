@@ -3018,6 +3018,7 @@ const std::vector<ArchSpec>& specs() {
             spec.hf_archs = {"GraniteMoeForCausalLM", "GraniteMoeSharedForCausalLM", "granitemoe"};
             spec.rules = llama_family_rules(false, false, false);
             spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.router.layer", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.router", "blk.{bid}.ffn_gate_inp"});
             spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.output_linear", "blk.{bid}.ffn_down_exps"});
             spec.rules.push_back({"model.layers.{bid}.shared_mlp.output_linear", "blk.{bid}.ffn_down_shexp"});
             spec.tokenizer_model = "llama";
@@ -6391,14 +6392,18 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             report.skipped_tensors.push_back(name);
             continue;
         } else if (spec->id == SpecId::GraniteMoe &&
-                   ends_with(name, "block_sparse_moe.input_linear.weight")) {
-            // Pinned GraniteMoeModel splits the merged JetMoe input_linear
-            // [n_expert, 2*ff, hidden] into stacked gate/up expert tensors.
+                   (ends_with(name, "block_sparse_moe.input_linear.weight") ||
+                    ends_with(name, "block_sparse_moe.experts.gate_up_proj") ||
+                    ends_with(name, "block_sparse_moe.experts.gate_up_proj.weight"))) {
+            // Pinned GraniteMoeModel splits the merged expert tensor
+            // [n_expert, 2*ff, hidden] (JetMoe input_linear in older
+            // checkpoints, experts.gate_up_proj in current HF modeling)
+            // into stacked gate/up expert tensors.
             split_handled = true;
             auto bid = extract_block_id(name);
             const uint64_t ff_dim = cfg.u64({"intermediate_size"}).value_or(0);
             if (!bid || tensor.shape.size() != 3 || ff_dim == 0 || tensor.shape[1] != 2 * ff_dim) {
-                fail("granitemoe input_linear tensor is malformed: " + name);
+                fail("granitemoe fused expert tensor is malformed: " + name);
                 return;
             }
             const uint64_t n_exp = tensor.shape[0];
@@ -6455,6 +6460,14 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             auto bid = extract_block_id(name);
             if (!bid) { fail("granitemoe shared output_linear tensor has an unparseable block id: " + name); return; }
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down.weight", tensor.shape, emitted);
+        } else if (spec->id == SpecId::GraniteMoe &&
+                   ends_with(name, "block_sparse_moe.experts.down_proj")) {
+            // Current HF modeling stores routed down experts as one bare
+            // 3D Parameter (no .weight suffix); emit with the wire suffix.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("granitemoe experts.down_proj has an unparseable block id: " + name); return; }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down_exps.weight", tensor.shape, emitted);
         } else if (spec->id == SpecId::GraniteMoeSwa &&
                    (ends_with(name, "block_sparse_moe.experts.gate_up_proj") ||
                     ends_with(name, "block_sparse_moe.input_linear.weight"))) {
