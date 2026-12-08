@@ -115,6 +115,9 @@ struct FusionDenseArchOptions {
     enum class SharedExpert : int32_t { kNone = 0, kPlain, kSigmoidGate };
     SharedExpert shared_expert = SharedExpert::kNone;
     bool moe_norm_w = true;
+    // Wave-7 (w4b) additive extension, default 1 (unchanged): scale the
+    // (routed + shared) MoE output sum when a plain shared expert ran.
+    float moe_shared_sum_scale = 1.0f;
     bool use_hp_attn_scale = false; // f_attention_scale wins over 1/sqrt(head)
     bool pre_attn_norm = true;
     bool post_attn_norm = false;
@@ -834,6 +837,40 @@ public:
 class FusionMinicpm5MoeModel final : public FusionArchModelBase {
 public:
     FusionMinicpm5MoeModel() : FusionArchModelBase(QuantArch::Minicpm5Moe) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionNemotronHModel final : public FusionArchModelBase {
+public:
+    FusionNemotronHModel() : FusionArchModelBase(QuantArch::NemotronH) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    // Per-layer block kind probed from the manifest tensor table:
+    // 0 = Mamba2, 1 = attention (no RoPE), 2 = FFN block (dense or MoE).
+    std::vector<int> block_kind_;
+    uint32_t moe_latent_size_ = 0; // moe_latent_size metadata; 0 = n_embd
+};
+
+class FusionNemotronHMoeModel final : public FusionArchModelBase {
+public:
+    FusionNemotronHMoeModel() : FusionArchModelBase(QuantArch::NemotronHMoe) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    std::vector<int> block_kind_; // 0=Mamba2, 1=attention, 2=FFN block (as NemotronH)
+    uint32_t moe_latent_size_ = 0;
+};
+
+class FusionCohere2MoeModel final : public FusionArchModelBase {
+public:
+    FusionCohere2MoeModel() : FusionArchModelBase(QuantArch::Cohere2moe) {}
     void load_arch_hparams(FusionArchLoader& ml) override;
     void load_arch_tensors(FusionArchLoader& ml) override;
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
