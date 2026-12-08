@@ -179,6 +179,53 @@ int main() {
 
     // ---- reload through Fusion's own safetensors reader (non-empty U8/I32/F32)
     // verify at least one exported tensor reads back through shipped tooling.
+
+    // ---- import back into live cache structures (structural equivalence)
+    std::vector<fusion_server_prompt_cache_state> imported;
+    std::string ierr;
+    CHECK(fusion_server_prompt_cache_import_safetensors(out_path, imported, ierr),
+          ierr.empty() ? "import returns true" : ierr.c_str());
+    CHECK(imported.size() == 2, "import reconstructs 2 states");
+    if (imported.size() == 2) {
+        const auto& i0 = imported[0];
+        CHECK(i0.prompt.tokens.fusion_server_get_tokens_raw() == toks, "imported tokens verbatim (incl. placeholders)");
+        CHECK(i0.prompt.tokens.has_mtmd, "imported has_mtmd preserved");
+        CHECK(i0.data.main == std::vector<uint8_t>({0xAA, 0xBB, 0xCC, 0x00, 0xFF, 0x55, 0x01}), "imported data_main verbatim");
+        CHECK(i0.data.drft == std::vector<uint8_t>({0xDE, 0xAD, 0xBE, 0xEF}), "imported data_drft verbatim");
+        CHECK(i0.prompt.checkpoints.size() == 1, "imported checkpoint count");
+        if (!i0.prompt.checkpoints.empty()) {
+            const auto& ic = *i0.prompt.checkpoints.front();
+            CHECK(ic.n_tokens == 3 && ic.id_task == 77 && ic.pos_min == 4 && ic.pos_max == 6, "imported checkpoint scalars");
+            CHECK(ic.data_tgt == ckpt->data_tgt && ic.data_dft == ckpt->data_dft && ic.data_spec == ckpt->data_spec,
+                  "imported checkpoint payloads verbatim");
+        }
+        CHECK(i0.prompt.fusion_server_lora.size() == 2, "imported lora count");
+        if (i0.prompt.fusion_server_lora.size() == 2) {
+            const auto& la = i0.prompt.fusion_server_lora[0];
+            const auto& lb = i0.prompt.fusion_server_lora[1];
+            CHECK(la.path == "adapters/a.safetensors" && la.scale == 0.5f && la.task_name == "taskA" && la.prompt_prefix == "prefix-A",
+                  "imported lora[0] config + scale");
+            CHECK(lb.path == "adapters/b.safetensors" && lb.scale == 1.25f, "imported lora[1] config + scale");
+        }
+        const auto& i1 = imported[1];
+        CHECK(i1.prompt.tokens.size() == 0 && i1.data.main.empty() && i1.data.drft.empty() &&
+                  i1.prompt.checkpoints.empty() && i1.prompt.fusion_server_lora.empty(),
+              "imported empty state reconstructs empty");
+    }
+
+    // failure cases: missing file leaves out_states untouched; garbage fails loudly
+    {
+        std::vector<fusion_server_prompt_cache_state> sentinel(1);
+        std::string ferr;
+        CHECK(!fusion_server_prompt_cache_import_safetensors((tmp / "nope.safetensors").string(), sentinel, ferr),
+              "missing file import fails");
+        CHECK(sentinel.size() == 1, "out_states unchanged on failure");
+        const std::string garbage = (tmp / "garbage.safetensors").string();
+        { std::ofstream g(garbage, std::ios::binary); g << "NOPE not safetensors at all ----"; }
+        CHECK(!fusion_server_prompt_cache_import_safetensors(garbage, sentinel, ferr), "garbage import fails loudly");
+        CHECK(sentinel.size() == 1, "out_states unchanged on garbage failure");
+    }
+
     printf("\n=================================================================\n");
     printf("%d checks, %d failures\n", checks, failures);
     return failures > 0 ? 1 : 0;
