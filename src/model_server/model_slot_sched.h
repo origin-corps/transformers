@@ -127,6 +127,15 @@ struct fusion_server_prompt_cache {
 // Returns false + `error` on write failure. Never partial-claims success.
 bool fusion_server_prompt_cache_export_safetensors(const fusion_server_prompt_cache & cache, const std::string & path, std::string & error);
 
+// Import a prompt cache written by the export above. Reconstructs tokens
+// (media placeholders preserved; media chunks themselves were never
+// serialized), main/draft state bytes, checkpoints, LoRA config and
+// has_mtmd. On any format/bounds error returns false with `error` and
+// leaves `out_states` unchanged. Restoring state bytes into a live
+// runtime is the caller's job via fusion_model_state_seq_set_data_ext
+// (GGUF contexts support it; checkpoint load_tgt/load_dft remain stubs).
+bool fusion_server_prompt_cache_import_safetensors(const std::string & path, std::vector<fusion_server_prompt_cache_state> & out_states, std::string & error);
+
 // what the scheduler needs to know about a slot
 struct fusion_server_slot_info {
     int id = -1;
