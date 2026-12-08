@@ -3030,7 +3030,153 @@ int main() {
     }
     }
 
-    if (failures == 0) {
+    
+    // ---- named input: raw F16 words via hdata (no F32 conversion) ----
+    // w F16 [2,1] words {1.0,1.0}; x {3,4} F32; out = 7.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        quant::FusionTensor w;
+        w.present = true;
+        w.type = quant::ArchElemType::F16;
+        w.name = "w_raw16";
+        w.ne = {2, 1, 1, 1};
+        w.nb = {2, 4, 4, 4};
+        const int32_t iw = graph.push_node(quant::FusionOp::kInput, {}, w);
+        auto x = graph.input_tensor("x_raw16", 2);
+        quant::FusionTensor out;
+        out.present = true;
+        out.type = quant::ArchElemType::F32;
+        out.ne = {1, 1, 1, 1};
+        out.nb = {4, 4, 4, 4};
+        out.id = graph.push_node(quant::FusionOp::kMulMat, {iw, x.id}, out);
+        graph.t_logits = out;
+        const uint16_t words[2] = {0x3c00, 0x3c00}; // fp16 1.0, 1.0
+        const float xd[2] = {3.0f, 4.0f};
+        Inputs inputs;
+        quant::FusionExecutorInput wi;
+        wi.n_elements = 2;
+        wi.hdata = words;
+        inputs["w_raw16"] = wi;
+        inputs["x_raw16"] = {xd, 2};
+        std::vector<float> logits;
+        if (run_case("named_input_raw_f16", graph, inputs, logits)) {
+            check_vec("named_input_raw_f16", logits, {7.0}, 1e-2);
+        }
+    }
+
+    // ---- quantized (Q8_0) state snapshot round-trip ----
+    // state Q8_0 [32,1] packed ones; cpy(state,state) marks it written;
+    // mul_mat(state, ones32) -> 32. Snapshot bytes must equal input;
+    // run2 feeds snapshot via state_in and reproduces 32.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        quant::FusionTensor state;
+        state.present = true;
+        state.type = quant::ArchElemType::Q8_0;
+        state.name = "q8_state";
+        state.ne = {32, 1, 1, 1};
+        state.nb = {2, 34, 34, 34};
+        const int32_t ist = graph.push_node(quant::FusionOp::kInput, {}, state);
+        quant::FusionTensor cp;
+        cp.present = true;
+        cp.type = quant::ArchElemType::Q8_0;
+        cp.name = "q8_cpy";
+        cp.ne = {32, 1, 1, 1};
+        cp.nb = {2, 34, 34, 34};
+        cp.id = graph.push_node(quant::FusionOp::kCpy, {ist, ist}, cp);
+        auto ones = graph.input_tensor("ones32", 32);
+        quant::FusionTensor out;
+        out.present = true;
+        out.type = quant::ArchElemType::F32;
+        out.ne = {1, 1, 1, 1};
+        out.nb = {4, 4, 4, 4};
+        out.id = graph.push_node(quant::FusionOp::kMulMat, {cp.id, ones.id}, out);
+        graph.t_logits = out;
+        unsigned char packed[34] = {};
+        packed[0] = 0x00; packed[1] = 0x3c;
+        for (int i = 2; i < 34; ++i) packed[i] = 1;
+        float ones_data[32];
+        for (int i = 0; i < 32; ++i) ones_data[i] = 1.0f;
+        Inputs inputs;
+        inputs["q8_state"] = {reinterpret_cast<const float *>(packed), 32};
+        inputs["ones32"] = {ones_data, 32};
+        quant::FusionExecutor exec;
+        std::vector<float> logits;
+        std::string error;
+        quant::FusionStateMap state_out;
+        quant::FusionExecutorRunOptions opt;
+        opt.state_out = &state_out;
+        const bool ok1 = exec.run(graph, inputs, logits, &error, nullptr, opt);
+        CHECK(ok1);
+        if (!ok1) std::printf("executor failed: %s\n", error.c_str());
+        auto it = state_out.find("q8_state");
+        CHECK(it != state_out.end());
+        if (it != state_out.end()) {
+            CHECK(it->second.type == quant::ArchElemType::Q8_0);
+            CHECK(it->second.bytes.size() == 34);
+            CHECK(it->second.elem_count == 32);
+            CHECK(std::memcmp(it->second.bytes.data(), packed, 34) == 0);
+            quant::FusionExecutorRunOptions opt2;
+            opt2.state_in = &state_out;
+            const bool ok2 = exec.run(graph, inputs, logits, &error, nullptr, opt2);
+            CHECK(ok2);
+            if (!ok2) std::printf("executor failed: %s\n", error.c_str());
+            if (ok2) check_vec("q8_state_run2", logits, {32.0}, 1e-2);
+        }
+    }
+
+    // ---- rwkv_wkv7 with Q8_0 v input (cast dequantizes to F32) ----
+    // S=32; v Q8_0 all-ones (scale 1); k=r=1, w=a=b=0 F32; s=0.
+    // y_i = 32; state rows all 1.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto r = graph.input_tensor("r7q", 32, 1, 1);
+        auto w = graph.input_tensor("w7q", 32, 1, 1);
+        auto k = graph.input_tensor("k7q", 32, 1, 1);
+        quant::FusionTensor vt;
+        vt.present = true;
+        vt.type = quant::ArchElemType::Q8_0;
+        vt.name = "v7q";
+        vt.ne = {32, 1, 1, 1};
+        vt.nb = {2, 34, 34, 34};
+        const int32_t iv = graph.push_node(quant::FusionOp::kInput, {}, vt);
+        auto kk = graph.input_tensor("kk7q", 32, 1, 1);
+        auto ka = graph.input_tensor("ka7q", 32, 1, 1);
+        auto s = graph.input_tensor("s7q", 1024, 1);
+        quant::FusionTensor out;
+        out.present = true;
+        out.type = quant::ArchElemType::F32;
+        out.ne = {32, 33, 1, 1};
+        out.nb = {4, 128, 4224, 4224};
+        out.id = graph.push_node(quant::FusionOp::kRwkvWkv7,
+                                 {r.id, w.id, k.id, iv, kk.id, ka.id, s.id}, out);
+        graph.t_logits = out;
+        float ones[32], zeros[32];
+        for (int i = 0; i < 32; ++i) { ones[i] = 1.0f; zeros[i] = 0.0f; }
+        static float svals[1024];
+        unsigned char packed[34] = {};
+        packed[0] = 0x00; packed[1] = 0x3c;
+        for (int i = 2; i < 34; ++i) packed[i] = 1;
+        Inputs inputs;
+        inputs["r7q"] = {ones, 32};
+        inputs["w7q"] = {zeros, 32};
+        inputs["k7q"] = {ones, 32};
+        inputs["v7q"] = {reinterpret_cast<const float *>(packed), 32};
+        inputs["kk7q"] = {zeros, 32};
+        inputs["ka7q"] = {zeros, 32};
+        inputs["s7q"] = {svals, 1024};
+        std::vector<float> logits;
+        if (run_case("rwkv_wkv7_q8", graph, inputs, logits)) {
+            std::vector<double> expected;
+            for (int i = 0; i < 32; ++i) expected.push_back(32.0);
+            for (int i = 0; i < 32 * 32; ++i) expected.push_back(1.0);
+            check_vec("rwkv_wkv7_q8", logits, expected, 1e-2);
+        }
+    }
+if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;
     }
