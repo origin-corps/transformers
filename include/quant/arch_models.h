@@ -680,4 +680,12 @@ private:
     float clamp_kqv_ = 0.0f; // attention.clamp_kqv: symmetric Q/K/V clamp when > 0
 };
 
+class FusionAfmoeModel final : public FusionArchModelBase {
+public:
+    FusionAfmoeModel() : FusionArchModelBase(QuantArch::Afmoe) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 } // namespace quant
