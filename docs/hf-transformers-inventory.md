@@ -6,7 +6,7 @@ submodule). This register enumerates every modeling family directory in
 the pinned reference checkout and maps it against Fusion's arch catalog
 (186 entries in `include/quant/arch_catalog.h`, incl. the `Unknown`
 sentinel) and the HF converter specs in
-`src/adapters/src/hf_model_converter.cpp` (54 spec blocks, **50 unique
+`src/adapters/src/hf_model_converter.cpp` (82 spec blocks, **75 unique
 wire architectures**).
 
 ## Provenance / pin evidence
@@ -49,15 +49,15 @@ below and are not counted as mapped HF families.
 
 | Category | HF family dirs |
 |---|---:|
-| CONVERTER (wire has HF->wire converter spec) | 39 |
+| CONVERTER (wire has HF->wire converter spec) | 42 |
 | CATALOG-BUILDER (implemented builder, no converter spec) | 1 |
 | CATALOG-PENDING (catalog wire only) | 65 |
-| **Mapped subtotal** | **105** |
-| GAP-TEXT | 322 |
+| **Mapped subtotal** | **108** |
+| GAP-TEXT | 319 |
 | GAP-VISION/MM | 88 |
 | GAP-AUDIO | 36 |
 | GAP-SEQ2SEQ | 18 |
-| **GAP subtotal** | **464** |
+| **GAP subtotal** | **461** |
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
@@ -80,7 +80,9 @@ converter's former private parser/view/tokenizer blocks:
   to `FusionArchHyperparams`. GAP text-decoder families newly mapped:
   `mistral`->llama, `mixtral`->llama-MoE, `internlm3`->llama,
   `olmo3`->olmo2, `phi`->phi2, `gpt_bigcode`->starcoder2 (plus the
-  already-converted text families through the same generic extraction).
+  already-converted text families through the same generic extraction);
+  this slice adds `cohere`->command-r, `ministral`->qwen2,
+  `helium`->llama.
   Sliding-window/weight-tying values with no Fusion hyperparameter slot
   are reported in the mapping result, not dropped.
 - `adapters/hf_tokenizer_spec.h/.cpp` - `tokenizer.json` loader
@@ -310,7 +312,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `clvp` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `code_llama` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `codegen` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `cohere` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `cohere` | CONVERTER | `command-r` | converter `CohereForCausalLM` + converter-side SpecId `Cohere`; Cohere v1 (`use_qk_norm=false`) parallel-residual LN llama layout, interleaved rope, no ffn_norm, output tied; `logit_scale`, `attention.layer_norm_epsilon`; qk-norm/`Cohere2` + `use_qk_norm=true` variants are proven blockers |
 | `cohere_asr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `cohere_compass` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `colmodernvbert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -397,7 +399,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `granitemoeshared` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `grounding_dino` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `gte` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `helium` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `helium` | CONVERTER | `llama` | converter `HeliumForCausalLM` + converter-side SpecId `Helium`; plain llama backbone, checkpoint q/k already interleaved-rope ordered (no permute_qk), RMSNorm no +1, untied output, no biases, silu |
 | `herbert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `hgnet_v2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `hiera` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -440,7 +442,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `minicpmv4_6` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minicpmv4_7` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minimax` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `ministral` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `ministral` | CONVERTER | `qwen2` | converter `MinistralForCausalLM` + `MinistralModel` aliases on `qwen2`; qwen2 dense llama layout; sliding window / `layer_types` recorded but no Fusion SWA slot; no attention bias in HF checkpoints |
 | `ministral3` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mlcd` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mllama` | GAP-TEXT | `-` | no catalog wire / no converter spec |
