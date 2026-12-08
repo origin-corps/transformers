@@ -476,6 +476,11 @@ void quant_tensor_backend_tensor_set_async(quant_tensor_backend_t backend, struc
 void quant_tensor_backend_tensor_get_async(quant_tensor_backend_t backend, const struct quant_tensor_tensor * tensor, void * data, size_t offset, size_t size) {
     QUANT_TENSOR_ASSERT(backend);
     QUANT_TENSOR_ASSERT(tensor);
+
+    if (size == 0) {
+        return;
+    }
+
     QUANT_TENSOR_ASSERT(tensor->data != NULL && "tensor not allocated");
     QUANT_TENSOR_ASSERT(offset + size <= quant_tensor_nbytes(tensor) && "tensor read out of bounds");
 
@@ -1697,9 +1702,20 @@ void quant_tensor_backend_sched_split_graph(quant_tensor_backend_sched_t sched, 
     for (int i = 0; i < graph->n_nodes; i++) {
         struct quant_tensor_tensor * node = graph->nodes[i];
         int * cur_backend_id = &tensor_backend_id(node);
-        if (node->view_src != NULL && *cur_backend_id == -1) {
-            *cur_backend_id = tensor_backend_id(node->view_src);
-            SET_CAUSE(node, "4.vsrc");
+        if (node->view_src != NULL) {
+            const int view_backend_id = tensor_backend_id(node->view_src);
+            if (view_backend_id != -1 && (*cur_backend_id == -1 || !quant_tensor_backend_sched_buffer_supported(sched, node->view_src, *cur_backend_id))) {
+                // An in-place result must be written to the original buffer even if the scheduler copies its inputs.
+                *cur_backend_id = -1;
+                quant_tensor_backend_sched_set_if_supported(sched, node, view_backend_id, cur_backend_id);
+                for (int b = 0; b < sched->n_backends && *cur_backend_id == -1; b++) {
+                    if (quant_tensor_backend_sched_buffer_supported(sched, node->view_src, b)) {
+                        quant_tensor_backend_sched_set_if_supported(sched, node, b, cur_backend_id);
+                    }
+                }
+                QUANT_TENSOR_ASSERT(*cur_backend_id != -1);
+                SET_CAUSE(node, "4.vsrc");
+            }
         }
         for (int j = 0; j < QUANT_TENSOR_MAX_SRC; j++) {
             struct quant_tensor_tensor * src = node->src[j];
