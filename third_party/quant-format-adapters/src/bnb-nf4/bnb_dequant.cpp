@@ -102,4 +102,29 @@ bool dequant_bnb_4bit(const BnbInput& in, std::vector<float>& out, std::string& 
     return true;
 }
 
+bool dequant_bnb_8bit(const Bnb8Input& in, std::vector<float>& out, std::string& error) {
+    out.clear();
+    if (in.rows == 0 || in.cols == 0) {
+        error = "bnb 8bit adapter: rows/cols must be positive";
+        return false;
+    }
+    if (in.codes.size() != in.rows * in.cols) {
+        error = "bnb 8bit adapter: codes must hold rows*cols int8 values";
+        return false;
+    }
+    if (in.row_scales.size() != in.rows) {
+        error = "bnb 8bit adapter: row_scales must hold one absmax per row";
+        return false;
+    }
+    out.resize(static_cast<size_t>(in.rows * in.cols));
+    for (uint64_t r = 0; r < in.rows; ++r) {
+        const double scale = static_cast<double>(in.row_scales[static_cast<size_t>(r)]);
+        for (uint64_t c = 0; c < in.cols; ++c) {
+            const size_t idx = static_cast<size_t>(r * in.cols + c);
+            out[idx] = static_cast<float>(static_cast<double>(in.codes[idx]) * scale / 127.0);
+        }
+    }
+    return true;
+}
+
 } // namespace quant_format_adapters
