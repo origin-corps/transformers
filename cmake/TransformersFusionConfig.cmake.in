@@ -1,0 +1,29 @@
+@PACKAGE_INIT@
+# TransformersFusion CMake package config.
+# Consumer usage:
+#   find_package(TransformersFusion REQUIRED)
+#   target_link_libraries(app PRIVATE TransformersFusion::quant_format ...)
+# Public include root: <prefix>/include (quant/, context/, fusion/, ...).
+
+include(CMakeFindDependencyMacro)
+
+# Threads::Threads appears in exported link interfaces (fusion-common,
+# quant_model_server); locate it before pulling in targets.
+find_dependency(Threads)
+
+# Tensor-core (QUANT_TENSOR_CORE=ON) builds quant-tensor-cpu with OpenMP;
+# its exported link interface references OpenMP::OpenMP_C / OpenMP::OpenMP_CXX.
+if(@QUANT_TENSOR_CORE@)
+  find_dependency(OpenMP)
+  # quant-tensor-cpu's exported interface references OpenMP::OpenMP_C. On a
+  # CXX-only consumer project FindOpenMP cannot probe C, so no OpenMP::OpenMP_C
+  # target exists. C and CXX OpenMP runtimes are the same shared runtime on
+  # supported platforms; alias C -> CXX when only CXX was found.
+  if(NOT TARGET OpenMP::OpenMP_C AND TARGET OpenMP::OpenMP_CXX)
+    add_library(OpenMP::OpenMP_C ALIAS OpenMP::OpenMP_CXX)
+  endif()
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/TransformersFusionTargets.cmake")
+
+check_required_components(TransformersFusion)
