@@ -249,6 +249,10 @@ void Tensor::fill(float val) {
             memset(data(), (int)(nib | (nib << 4)), (size_t)size_bytes());
             break;
         }
+        case DType::U16:
+            // U16 fill is not implemented; explicit case keeps -Wswitch
+            // honest while preserving current no-op behavior.
+            break;
     }
 }
 
