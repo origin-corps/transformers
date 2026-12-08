@@ -135,7 +135,9 @@ namespace {
 // Build a tiny qwen3 GGUF with known F32 tensors. dims are given in
 // Fusion order {ne0..}; write_gguf takes GGUF wire order (innermost
 // first = reversed), payloads are contiguous Fusion row-major.
-bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_embd_out = nullptr) {
+bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_embd_out = nullptr,
+                           std::vector<float> * output_weight_out = nullptr,
+                           const std::vector<float> * output_weight_override = nullptr) {
     using namespace fusion_mtmd_synth;
     const int64_t E = N_EMBD, V = N_VOCAB, FF = 32, HD = 4, NH = 4, NHKV = 2;
     const int64_t HQ = HD * NH, GQA = HD * NHKV;
@@ -169,7 +171,15 @@ bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_em
         tensors.push_back(std::move(t));
     }
     add("output_norm.weight", {E}, true);
-    add("output.weight", {E, V});
+    {   // output.weight Fusion {E,V}; wire reversed; optional override
+        TensorSpec t; t.name = "output.weight";
+        t.dims = {V, E};
+        const size_t n = (size_t) (E * V);
+        t.data = fill((int64_t) n); // consume rng slots; restored layout parity across builds
+        if (output_weight_override != nullptr) t.data = *output_weight_override;
+        if (output_weight_out != nullptr) *output_weight_out = t.data;
+        tensors.push_back(std::move(t));
+    }
     const std::string p = "blk.0.";
     add(p + "attn_norm.weight", {E}, true);
     add(p + "attn_q.weight", {E, HQ});
@@ -393,6 +403,106 @@ int main() {
             fusion_model_context_destroy(ctx3);
             fusion_model_destroy(m3);
         }
+
+        fusion_model_context_destroy(ctx1); fusion_model_destroy(m1);
+        fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
+    }
+
+    // =============== (4) LoRA: W' = W + scale * B@A ===============
+    {
+        const int32_t in_dim = N_EMBD;
+        const int32_t out_dim = N_VOCAB;
+        const int32_t rank = 2;
+        const float scale = 0.5f;
+        std::vector<float> A((size_t) rank * in_dim);
+        std::vector<float> B((size_t) out_dim * rank);
+        for (size_t i = 0; i < A.size(); i++) A[i] = 0.03f * (float) ((int) (i % 7) - 3);
+        for (size_t i = 0; i < B.size(); i++) B[i] = 0.04f * (float) ((int) (i % 5) - 2);
+
+        const std::string lora_model1 = tmp + "\\lora_base.gguf";
+        const std::string lora_model2 = tmp + "\\lora_merged.gguf";
+        std::vector<float> base_output;
+        CHECK(build_tiny_qwen3_gguf(lora_model1, nullptr, &base_output, nullptr));
+        CHECK(!base_output.empty());
+
+        // reference merged weights
+        std::vector<float> merged = base_output;
+        for (int32_t r = 0; r < out_dim; r++) {
+            for (int32_t c = 0; c < in_dim; c++) {
+                float acc = 0.0f;
+                for (int32_t k = 0; k < rank; k++) acc += B[(size_t) r * rank + k] * A[(size_t) k * in_dim + c];
+                merged[(size_t) r * in_dim + c] += scale * acc;
+            }
+        }
+        CHECK(build_tiny_qwen3_gguf(lora_model2, nullptr, nullptr, &merged));
+
+        // adapter safetensors
+        const std::string adapter_path = tmp + "\\adapter.safetensors";
+        {
+            const std::string target = "output.weight";
+            const std::string key_a = target + ".lora_a";
+            const std::string key_b = target + ".lora_b";
+            size_t offA = 0, offB = A.size() * sizeof(float);
+            std::string shpA = "[" + std::to_string(rank) + "," + std::to_string(in_dim) + "]";
+            std::string shpB = "[" + std::to_string(out_dim) + "," + std::to_string(rank) + "]";
+            std::string json = std::string("{\"") + key_a + "\":{\"dtype\":\"F32\",\"shape\":" + shpA +
+                ",\"data_offsets\":[0," + std::to_string(offB) + "]},\"" +
+                key_b + "\":{\"dtype\":\"F32\",\"shape\":" + shpB +
+                ",\"data_offsets\":[" + std::to_string(offB) + "," + std::to_string(offB + B.size() * sizeof(float)) + "]}}";
+            std::ofstream f(adapter_path, std::ios::binary);
+            uint64_t hlen = json.size();
+            unsigned char lenbuf[8]; for (int i = 0; i < 8; i++) lenbuf[i] = (unsigned char) ((hlen >> (8 * i)) & 0xff);
+            f.write(reinterpret_cast<const char *>(lenbuf), 8);
+            f.write(json.data(), (std::streamsize) json.size());
+            f.write(reinterpret_cast<const char *>(A.data()), (std::streamsize) (A.size() * sizeof(float)));
+            f.write(reinterpret_cast<const char *>(B.data()), (std::streamsize) (B.size() * sizeof(float)));
+            (void) offA;
+        }
+
+        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7};
+        const size_t n = toks.size();
+        std::vector<fusion_model_pos> poss(n); for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+
+        auto run_seq = [&](fusion_model_context * ctx) -> std::vector<std::vector<float>> {
+            std::vector<fusion_model_seq_id> seqs(n, 0);
+            std::vector<int8_t> outputs(n, 1);
+            auto b = make_batch(seqs, toks, poss, outputs);
+            auto ext = b.render_ext();
+            if (fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) != 0) return {};
+            std::vector<std::vector<float>> out(n);
+            for (size_t p = 0; p < n; p++) out[p] = logits_at(ctx, (int32_t) p);
+            return out;
+        };
+
+        std::string err;
+        fusion_model * m1 = fusion_model_load_gguf(lora_model1.c_str(), &err);
+        fusion_model_context * ctx1 = fusion_model_create_context(m1, 512, 512, 512, 512);
+        // prime some state, then verify adapter change clears it
+        {
+            std::vector<fusion_model_seq_id> seqs(1, 0); std::vector<fusion_model_token> t1(1, 3);
+            std::vector<fusion_model_pos> p1(1, 0); std::vector<int8_t> o1(1, 1);
+            auto b = make_batch(seqs, t1, p1, o1); auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx1, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+            CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx1), 0) == 0);
+        }
+        fusion_model_adapter_lora adapter; adapter.path = adapter_path; adapter.scale = scale;
+        std::vector<fusion_model_adapter_lora> adapters{adapter};
+        std::string lerr;
+        CHECK(fusion_model_set_lora_adapters(ctx1, adapters, &lerr));
+        if (!lerr.empty()) std::printf(" lora err: %s\n", lerr.c_str());
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx1), 0) == -1); // state cleared
+        auto got_lora = run_seq(ctx1);
+
+        fusion_model * m2 = fusion_model_load_gguf(lora_model2.c_str(), &err);
+        fusion_model_context * ctx2 = fusion_model_create_context(m2, 512, 512, 512, 512);
+        auto want_merged = run_seq(ctx2);
+
+        bool lora_ok = !got_lora.empty() && got_lora.size() == want_merged.size();
+        if (lora_ok) {
+            for (size_t p = 0; p < n; p++) lora_ok &= bitwise_eq(got_lora[p], want_merged[p]);
+        }
+        CHECK(lora_ok);
+        if (!lora_ok) { for (size_t p = 0; p < n && p < got_lora.size(); p++) if (!bitwise_eq(got_lora[p], want_merged[p])) std::printf(" lora pos %zu differs\n", p); }
 
         fusion_model_context_destroy(ctx1); fusion_model_destroy(m1);
         fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
