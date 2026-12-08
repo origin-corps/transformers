@@ -37,7 +37,7 @@ quant_tensor_tensor * fusion_mtmd_graph_fish_s2_spkenc::conv(quant_tensor_tensor
 }
 
 // x + sin(alpha * x)^2 / alpha, beta = 1 / alpha is folded at conversion
-// TODO @ngxson: on Metal, residual codes match the reference less often than on CPU (89-98% vs 99%), maybe the fast-math sin
+// NOT-IMPLEMENTED-TRACKED[E-054] @ngxson: on Metal, residual codes match the reference less often than on CPU (89-98% vs 99%), maybe the fast-math sin
 quant_tensor_tensor * fusion_mtmd_graph_fish_s2_spkenc::snake(quant_tensor_tensor * x, quant_tensor_tensor * alpha, quant_tensor_tensor * beta) const {
     quant_tensor_tensor * s = quant_tensor_sqr(ctx0, quant_tensor_sin(ctx0, quant_tensor_mul(ctx0, x, alpha)));
     return quant_tensor_add(ctx0, x, quant_tensor_mul(ctx0, s, beta));

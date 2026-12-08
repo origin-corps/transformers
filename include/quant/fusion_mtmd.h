@@ -312,10 +312,10 @@ FUSION_MTMD_API fusion_mtmd_input_chunk * fusion_mtmd_input_chunk_load(const cha
 //
 // the instance will be constructed via fusion_mtmd_tokenize()
 // it will be freed along with fusion_mtmd_input_chunk
-FUSION_MTMD_API size_t       fusion_mtmd_image_tokens_get_n_tokens(const fusion_mtmd_image_tokens * image_tokens); // TODO: deprecate
-FUSION_MTMD_API const char * fusion_mtmd_image_tokens_get_id      (const fusion_mtmd_image_tokens * image_tokens); // TODO: deprecate
+FUSION_MTMD_API size_t       fusion_mtmd_image_tokens_get_n_tokens(const fusion_mtmd_image_tokens * image_tokens); // NOT-IMPLEMENTED-TRACKED[E-004]: deprecate
+FUSION_MTMD_API const char * fusion_mtmd_image_tokens_get_id      (const fusion_mtmd_image_tokens * image_tokens); // NOT-IMPLEMENTED-TRACKED[E-005]: deprecate
 // number of temporal positions (equals to max(t,h,w) for M-RoPE; equals to n_tokens otherwise)
-FUSION_MTMD_API fusion_mtmd_text_pos    fusion_mtmd_image_tokens_get_n_pos   (const fusion_mtmd_image_tokens * image_tokens); // TODO: deprecate
+FUSION_MTMD_API fusion_mtmd_text_pos    fusion_mtmd_image_tokens_get_n_pos   (const fusion_mtmd_image_tokens * image_tokens); // NOT-IMPLEMENTED-TRACKED[E-006]: deprecate
 
 DEPRECATED(FUSION_MTMD_API size_t fusion_mtmd_image_tokens_get_nx(const fusion_mtmd_image_tokens * image_tokens),
            "use fusion_mtmd_image_tokens_get_decoder_pos() instead");

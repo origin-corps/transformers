@@ -102,7 +102,7 @@ quant_tensor_cgraph * fusion_mtmd_graph_conformer::build() {
             quant_tensor_tensor * Q_bias_v = quant_tensor_add(ctx0, Qcur, layer.pos_bias_v);
             Q_bias_v               = quant_tensor_permute(ctx0, Q_bias_v, 0, 2, 1, 3);
 
-            // TODO @ngxson : some cont can/should be removed when quant_tensor_mul_mat support these cases
+            // NOT-IMPLEMENTED-TRACKED[E-051] @ngxson : some cont can/should be removed when quant_tensor_mul_mat support these cases
             quant_tensor_tensor * Kcur = build_mm(layer.k_w, cur);
             Kcur               = quant_tensor_add(ctx0, Kcur, layer.k_b);
             Kcur               = quant_tensor_reshape_3d(ctx0, Kcur, d_head, n_head, Kcur->ne[1]);
@@ -168,7 +168,7 @@ quant_tensor_cgraph * fusion_mtmd_graph_conformer::build() {
             cb(x, "conformer.layers.{}.conv.pointwise_conv1", il);
 
             // quant_tensor_glu doesn't support sigmoid
-            // TODO @ngxson : support this ops in quant_tensor
+            // NOT-IMPLEMENTED-TRACKED[E-052] @ngxson : support this ops in quant_tensor
             {
                 int64_t       d    = x->ne[0] / 2;
                 quant_tensor_tensor * gate = quant_tensor_sigmoid(ctx0, quant_tensor_cont(ctx0, quant_tensor_view_2d(ctx0, x, d, x->ne[1], x->nb[1], d * x->nb[0])));
@@ -199,7 +199,7 @@ quant_tensor_cgraph * fusion_mtmd_graph_conformer::build() {
         cb(cur, "conformer.layers.{}.norm_feed_forward2", il);
 
         cur = build_ffn(cur, layer.ff_up_1_w, layer.ff_up_1_b, nullptr, nullptr, layer.ff_down_1_w, layer.ff_down_1_b,
-                        FFN_SILU, il);  // TODO(tarek): read activation for ffn from hparams
+                        FFN_SILU, il);  // NOT-IMPLEMENTED-TRACKED[E-053](tarek): read activation for ffn from hparams
         cb(cur, "conformer.layers.{}.feed_forward2.linear2", il);
 
         residual = quant_tensor_add(ctx0, residual, quant_tensor_scale(ctx0, cur, fc_factor));

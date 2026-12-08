@@ -404,7 +404,7 @@ static bool log_mel_spectrogram(
         std::fill(samples_padded.begin() + n_samples + stage_2_pad, samples_padded.begin() + n_samples + stage_1_pad + 2 * stage_2_pad, 0);
         // reflective pad 200 samples at the beginning of audio
         if (n_samples < stage_2_pad + 1) {
-            // TODO: Handle short audio differently or return error
+            // NOT-IMPLEMENTED-TRACKED[E-028]: Handle short audio differently or return error
             return false;
         }
         std::reverse_copy(samples + 1, samples + 1 + stage_2_pad, samples_padded.begin());
@@ -428,7 +428,7 @@ static bool log_mel_spectrogram(
     }
 
     // pad hann window if it's smaller than frame_size
-    // TODO: probably unnecessary here? (or better doing it in g_cache?)
+    // NOT-IMPLEMENTED-TRACKED[E-029]: probably unnecessary here? (or better doing it in g_cache?)
     std::vector<float> hann_window_padded;
     if (params.hann_window_size < frame_size) {
         hann_window_padded.resize(frame_size);
