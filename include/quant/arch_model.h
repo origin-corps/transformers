@@ -137,10 +137,26 @@ struct FusionArchHyperparams {
     bool use_kq_norm = false;
     bool rope_enabled = true; // false on layers/archs whose rope pattern is off
     bool parallel_residual = false; // attn + ffn branches sum into the residual in parallel
-    // upstream rope scaling: 0 = none, longrope selects rope factor tensors
+    // upstream rope scaling: 0 = none, 1 = linear, 2 = yarn, 3 = longrope
     int32_t rope_scaling_type_train = 0;
-    int32_t rope_mode = 0; // 0 = interleaved-normal, 2 = neox-style (qwen v1)
+    int32_t rope_mode = 0; // 0 = interleaved-normal, 2 = neox-style, 8/24/40 mrope/vision
+    static constexpr int32_t kRopeScalingNone = 0;
+    static constexpr int32_t kRopeScalingLinear = 1;
+    static constexpr int32_t kRopeScalingYarn = 2;
     static constexpr int32_t kRopeScalingLongrope = 3;
+    // RoPE scaling knobs (wire keys rope.scaling.*; additive, defaults
+    // leave unscaled rope unchanged). rope_freq_scale_train = 1/factor.
+    float rope_freq_scale_train = 1.0f;
+    float rope_yarn_ext_factor = -1.0f;   // -1 = auto; 0 disables yarn correction
+    float rope_yarn_attn_factor = 1.0f;
+    float rope_yarn_beta_fast = 32.0f;
+    float rope_yarn_beta_slow = 1.0f;
+    uint32_t n_ctx_orig_yarn = 0;         // 0 = n_ctx_train
+    std::array<int32_t, 4> rope_mrope_sections{0, 0, 0, 0};
+    // Attention extras (wire keys attention.max_alibi_bias,
+    // attn_logit_softcapping; 0 = disabled).
+    float max_alibi_bias = 0.0f;
+    float attn_logit_softcap = 0.0f;
 
     std::string arch_wire;
 
