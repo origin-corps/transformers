@@ -151,6 +151,10 @@ struct FusionDenseArchOptions {
     // applied only when the layer actually carries the norm tensors
     // (variants where they are optional; default keeps graphs unchanged).
     bool qk_norm_optional = false;
+    // Wave-6 (w4b) additive extension, default on: record attention as
+    // cache-backed (kAttn) vs stateless (kAttnNoCache) for diffusion
+    // archs whose attention has no KV cache.
+    bool attn_use_cache = true;
 };
 
 class FusionDenseBackboneGraph final : public FusionArchGraphContext {
@@ -744,6 +748,14 @@ private:
 class FusionGrovemoeModel final : public FusionArchModelBase {
 public:
     FusionGrovemoeModel() : FusionArchModelBase(QuantArch::Grovemoe) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionLladaMoeModel final : public FusionArchModelBase {
+public:
+    FusionLladaMoeModel() : FusionArchModelBase(QuantArch::LladaMoe) {}
     void load_arch_hparams(FusionArchLoader& ml) override;
     void load_arch_tensors(FusionArchLoader& ml) override;
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;

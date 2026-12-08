@@ -237,7 +237,7 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 q = scale(q, 1.0f / std::sqrt(static_cast<float>(n_embd_head)));
             }
 
-            cur = build_attn(layer.t("wo"), layer.t("wo_b"), q, k, v, kq_scale, il, true,
+            cur = build_attn(layer.t("wo"), layer.t("wo_b"), q, k, v, kq_scale, il, opt.attn_use_cache,
                              opt.attn_sinks ? layer.t("attn_sinks") : FusionTensor::absent(),
                              hp.swa_window(static_cast<uint32_t>(il)),
                              hp.f_attn_logit_softcapping,
