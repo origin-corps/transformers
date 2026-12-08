@@ -605,6 +605,18 @@ static void test_dist_seed_paths() {
     }
 }
 
+// Pinned `llama_sampler_dist_apply` size==0 sets selected=-1; the
+// seam's shared size==0 guard must route Dist here without returning
+// early. Other samplers are unaffected. Nothing is drawn.
+static void test_dist_empty_candidates() {
+    auto * s = sops->init_dist(12345);
+    fusion_token_data_array arr{ nullptr, 0, 77, false };
+    sops->sampler_apply(s, &arr);
+    CHECK(arr.size == 0);
+    CHECK(arr.selected == -1);
+    sops->sampler_free(s);
+}
+
 // Pinned `llama_sampler_dist_apply` outputs captured from a scratch
 // build of pinned llama.cpp @4f96610 `llama_sampler_init_dist(12345)`
 // on identical inputs; original order + ids + size + probs + logits +
@@ -781,6 +793,7 @@ int main() {
     test_dry_exotic();
     test_temp_ext_graph_domain();
     test_dist_seed_paths();
+    test_dist_empty_candidates();
     test_dist_pinned_fixed_seed();
     test_dist_reset_full_replay();
     test_dist_random_distribution();
