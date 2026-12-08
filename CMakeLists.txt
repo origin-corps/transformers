@@ -1074,7 +1074,7 @@ set(FUSION_INSTALL_LIBRARIES
   # core engine
   quant_config quant_core quant_math quant_format quant_kernel quant_model
   quant_arch_models quant_inference quant_tokenizer quant_wire_dequant
-  quant_model_wire quant_format_adapters quant_trainer quant_engine quant_dense quant_moe
+  quant_model_wire quant_format_adapters quant_trainer quant_engine quant_dense quant_moe quant_adapter
   quant_gpu quant_backend quant_moe_variants quant_distributed
   quant_inference_opt quant_moe_enhance quant_agi quant_multimodal
   quant_production quant_inferno quant_thread_safety quant_gle

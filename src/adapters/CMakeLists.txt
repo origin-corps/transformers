@@ -52,8 +52,10 @@ set(ADAPTER_SOURCES
 
 add_library(quant_adapter STATIC ${ADAPTER_SOURCES})
 target_include_directories(quant_adapter PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/adapters>
 )
 target_link_libraries(quant_adapter PUBLIC
     quant_core
