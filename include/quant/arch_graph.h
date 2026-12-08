@@ -312,7 +312,8 @@ public:
                                FusionTensor up_exps_b = FusionTensor::absent(),
                                FusionTensor down_exps_b = FusionTensor::absent(),
                                FusionTensor precomp_probs = FusionTensor::absent(),
-                               bool weights_before_ffn = false) const; // llama4 ordering
+                               bool weights_before_ffn = false, // llama4 ordering
+                               float chunk_remap_divisor = 0.0f) const; // grovemoe chunk id remap (recorded in fparams[1])
     struct Qkv {
         FusionTensor q;
         FusionTensor k;
