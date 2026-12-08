@@ -518,7 +518,37 @@ fusion_model_batch_ext * fusion_common_batch::get_sub_batch(int32_t off, int32_t
     batch->logits = batch->logits_store.data();
     batch->n_seq_id = batch->n_seq_id_store.data();
     batch->seq_id = batch->seq_id_ptr_store.data();
-    batch->embd = nullptr; // embedding rows are read from token.embd by render callers; token batches only
+    batch->embd_store.clear();
+    {
+        // Embedding-input rendering: per-position embd rows (n_embd
+        // each) for tokens carrying fusion_model_embd rows (add_embd /
+        // set_embd / add_embd_row; embd_row selects a row inside
+        // token.embd.data). Homogeneous embd batches (every position
+        // supplies an embd row; id==FUSION_MODEL_TOKEN_NULL allowed)
+        // render batch->embd; token batches leave it null (gathered
+        // rendering happens in the runtime from tok_embd).
+        bool all_embd = count > 0;
+        for (int32_t i = 0; i < count; ++i) {
+            const token & t = tokens[static_cast<size_t>(off + i)];
+            if (t.embd.data == nullptr || t.embd.n_embd == 0) { all_embd = false; break; }
+        }
+        if (all_embd) {
+            for (int32_t i = 0; i < count; ++i) {
+                const token & t = tokens[static_cast<size_t>(off + i)];
+                const size_t n_embd = t.embd.n_embd;
+                const size_t row = t.embd_row >= 0 ? static_cast<size_t>(t.embd_row) : 0;
+                if (t.embd.n_rows == 0 || row < t.embd.n_rows) {
+                    const float * src = t.embd.data + row * n_embd;
+                    batch->embd_store.insert(batch->embd_store.end(), src, src + n_embd);
+                } else {
+                    batch->embd_store.insert(batch->embd_store.end(), n_embd, 0.0f);
+                }
+            }
+            batch->embd = batch->embd_store.data();
+        } else {
+            batch->embd = nullptr;
+        }
+    }
     for (int32_t i = 0; i < count; ++i) {
         const token & t = tokens[static_cast<size_t>(off + i)];
         batch->attn_scope_store[static_cast<size_t>(i)] = t.attn_scope;
