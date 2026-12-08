@@ -1042,7 +1042,7 @@ jobs:
           Write-Host "HIP SDK installer exit code: $($p.ExitCode)"
           $rocmRoot = "C:\Program Files\AMD\ROCm"
           $hipcc = Get-ChildItem $rocmRoot -Recurse -Filter hipcc.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          $amdhip = Get-ChildItem $rocmRoot -Recurse -Filter amdhip64.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+          $amdhip = Get-ChildItem $rocmRoot -Recurse -Filter "amdhip64*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $hipcc -or -not $amdhip) {
             Write-Error "HIP SDK payload missing after install (hipcc=$($hipcc.FullName) amdhip64=$($amdhip.FullName))"
             if (Test-Path "$env:TEMP\hip-install.log") { Get-Content "$env:TEMP\hip-install.log" -Tail 40 }
@@ -1073,6 +1073,10 @@ jobs:
           $rtc = Get-ChildItem "transformers-$TAG\rocm-runtime\hiprtc*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($rtc -and -not (Test-Path "transformers-$TAG\rocm-runtime\hiprtc.dll")) {
             Copy-Item $rtc.FullName "transformers-$TAG\rocm-runtime\hiprtc.dll"
+          }
+          $hipdll = Get-ChildItem "transformers-$TAG\rocm-runtime\amdhip64*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($hipdll -and -not (Test-Path "transformers-$TAG\rocm-runtime\amdhip64.dll")) {
+            Copy-Item $hipdll.FullName "transformers-$TAG\rocm-runtime\amdhip64.dll"
           }
           if (-not (Get-ChildItem "transformers-$TAG\rocm-runtime\amdhip64*.dll")) { Write-Error "FAIL: no HIP runtime libs staged"; exit 1 }
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
