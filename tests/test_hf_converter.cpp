@@ -3390,6 +3390,59 @@ void test_granitemoe() {
     check(meta_is_f32(file, "granitemoe.attention.scale", 1.5f), "granitemoe attention multiplier");
 }
 
+// GraniteMoeShared (GAP-TEXT): same granitemoe wire; current HF modeling
+// stores routed experts as fused experts.gate_up_proj/down_proj Parameters
+// and the router as router.weight (older JetMoe checkpoints use
+// input_linear/output_linear + router.layer, covered by test_granitemoe).
+void test_granitemoe_shared() {
+    char config[1024];
+    std::snprintf(config, sizeof(config),
+                  "{\"architectures\":[\"GraniteMoeSharedForCausalLM\"],\"model_type\":\"granitemoeshared\","
+                  "\"hidden_size\":8,\"intermediate_size\":16,"
+                  "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+                  "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+                  "\"num_local_experts\":2,\"num_experts_per_tok\":1,\"shared_intermediate_size\":8}");
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.block_sparse_moe.router.weight", {2, 8}, seq(450, 16)},
+        {"model.layers.0.block_sparse_moe.experts.gate_up_proj", {2, 32, 8}, seq(500, 512)},
+        {"model.layers.0.block_sparse_moe.experts.down_proj", {2, 8, 16}, seq(1500, 256)},
+        {"model.layers.0.shared_mlp.input_linear.weight", {16, 8}, seq(2000, 128)},
+        {"model.layers.0.shared_mlp.output_linear.weight", {8, 8}, seq(2100, 64)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+    };
+    const auto dir = make_fixture_dir("fixture_granitemoe_shared", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_granitemoe_shared.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "granitemoe"), "granitemoe-shared wire arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "granitemoe-shared q permuted (granite layout)");
+    check(file.find_tensor("blk.0.ffn_gate_inp.weight") != nullptr, "granitemoe-shared router.weight -> ffn_gate_inp");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}) &&
+              rows_match(read_f32(*gate_exps), 8, 0, seq(500, 8)) &&
+              rows_match(read_f32(*gate_exps), 8, 16, seq(756, 8)),
+          "granitemoe-shared gate_up_proj split gate experts");
+    const auto* up_exps = file.find_tensor("blk.0.ffn_up_exps.weight");
+    check(up_exps != nullptr && rows_match(read_f32(*up_exps), 8, 0, seq(628, 8)),
+          "granitemoe-shared gate_up_proj split up experts");
+    const auto* down_exps = file.find_tensor("blk.0.ffn_down_exps.weight");
+    check(down_exps != nullptr && down_exps->dimensions == std::vector<uint64_t>({16, 8, 2}),
+          "granitemoe-shared experts.down_proj -> down_exps");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "granitemoe-shared gate shexp");
+    check(file.find_tensor("blk.0.ffn_up_shexp.weight") != nullptr, "granitemoe-shared up shexp");
+    check(file.find_tensor("blk.0.ffn_down_shexp.weight") != nullptr, "granitemoe-shared down shexp");
+    check(meta_is_u32(file, "granitemoe.expert_shared_feed_forward_length", 8), "granitemoe-shared shared ff");
+}
+
 void test_granitemoe_swa() {
     char config[1024];
     std::snprintf(config, sizeof(config),
@@ -4239,6 +4292,7 @@ int main() {
     test_jais();
     test_jais2();
     test_granitemoe();
+    test_granitemoe_shared();
     test_granitemoe_swa();
     test_exaone4();
     test_exaone_moe();

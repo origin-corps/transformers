@@ -94,9 +94,9 @@ bool parse_hf_pretrained_config(const std::string& text, HfPretrainedConfig& out
     out.num_attention_heads = view.u64({"num_attention_heads", "n_head", "num_heads", "n_heads"});
     out.num_key_value_heads = view.u64({"num_key_value_heads", "num_kv_heads", "n_kv_heads", "num_query_groups"});
     out.intermediate_size = view.u64({"intermediate_size", "n_inner", "ffn_dim", "n_ff"});
-    out.num_experts = view.u64({"num_experts", "n_expert", "num_local_experts", "num_expert"});
+    out.num_experts = view.u64({"num_experts", "n_expert", "num_local_experts", "num_expert", "n_routed_experts"});
     out.num_experts_per_tok = view.u64({"num_experts_per_tok", "n_expert_used", "num_selected_experts"});
-    out.shared_expert_intermediate_size = view.u64({"shared_expert_intermediate_size"});
+    out.shared_expert_intermediate_size = view.u64({"shared_expert_intermediate_size", "shared_intermediate_size"});
     out.max_position_embeddings = view.u64({"max_position_embeddings", "max_seq_len", "n_positions", "seq_length"});
     out.sliding_window = view.u64({"sliding_window"});
     out.head_dim = view.u64({"head_dim"});
@@ -241,6 +241,8 @@ HfArchMapping hf_config_to_arch_hparams(const HfPretrainedConfig& cfg) {
         {"command-r", "command-r", "command-r alias for the cohere backbone"},
         {"ministral", "qwen2", "ministral qwen2-style dense decoder (sliding window recorded but has no Fusion SWA slot)"},
         {"helium", "llama", "helium dense llama backbone; checkpoint q/k already in interleaved-rope layout; no +1 norms; untied output"},
+        {"granitemoeshared", "granitemoe", "granitemoeshared on the granitemoe backbone (shared expert from shared_intermediate_size; fused gate_up experts split by converter)"},
+        {"sarvam_moe", "bailingmoe2", "sarvam_moe shares the bailingmoe2 wire (full rotary; expert-bias zero-mean normalization in converter)"},
     };
     const FamilyRule* rule = nullptr;
     for (const FamilyRule& candidate : kRules) {
