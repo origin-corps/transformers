@@ -13,6 +13,12 @@ carried markers). Line numbers below refer to the pre-slice tree at `a79dba6`.
 - `src/backend/**`: **0 before, 0 after** (verified by scan).
 - After: **0 bare TODO/FIXME/XXX/HACK markers** in scope. Verify:
   `rg -n "\b(TODO|FIXME|XXX|HACK)\b" third_party/tensor-core/src third_party/tensor-core/include src/backend` (no hits).
+- Full-scope note: **[docs/engine-todo-census.md](engine-todo-census.md)** is the
+  companion census covering Fusion `src/**` + `include/**` (140 baseline markers),
+  verifying **0** across `src`, `include`, and `third_party/tensor-core`; the two
+  root `third_party/tensor-core/CMakeLists.txt` markers found in a full scan (outside
+  this wave's original scope) were dispositioned there. `After: 0` above refers only to
+  this document's narrower tensor-core scope, not to `src/**` + `include/**`.
 
 ### Before, by area
 
