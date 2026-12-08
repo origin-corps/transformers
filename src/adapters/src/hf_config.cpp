@@ -237,6 +237,10 @@ HfArchMapping hf_config_to_arch_hparams(const HfPretrainedConfig& cfg) {
         {"smollm3", "smollm3", "smollm3 backbone"},
         {"olmoe", "olmoe", "olmoe backbone"},
         {"seed_oss", "seed_oss", "seed-oss backbone"},
+        {"cohere", "command-r", "cohere parallel-residual layer-norm decoder on the command-r backbone (logit_scale; interleaved rope; layer_norm_eps)"},
+        {"command-r", "command-r", "command-r alias for the cohere backbone"},
+        {"ministral", "qwen2", "ministral qwen2-style dense decoder (sliding window recorded but has no Fusion SWA slot)"},
+        {"helium", "llama", "helium dense llama backbone; checkpoint q/k already in interleaved-rope layout; no +1 norms; untied output"},
     };
     const FamilyRule* rule = nullptr;
     for (const FamilyRule& candidate : kRules) {
