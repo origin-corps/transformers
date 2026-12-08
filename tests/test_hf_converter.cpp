@@ -3963,6 +3963,8 @@ void test_nemotron_spm() {
     check(meta_is_str(file, "tokenizer.ggml.model", "llama"), "nemotron spm tokenizer model");
     check(meta_is_u32(file, "tokenizer.ggml.padding_token_id", 0), "nemotron spm pad id 0");
     check(meta_is_u32(file, "tokenizer.ggml.unknown_token_id", 1), "nemotron spm unk id 1");
+}
+
 // ---- checkpoint format adapters (extended): GPTQ synthetic checkpoint ----
 // Hand-packed 4-bit GPTQ parts (qweight/qzeros/scales, contiguous groups of
 // 4) for q_proj/gate_proj of a llama fixture; every other tensor plain F32.
