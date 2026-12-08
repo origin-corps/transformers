@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 73, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 80, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 84, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 77, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -2586,6 +2586,280 @@ int main() {
                 }
                 check(alibi_seen, "mpt alibi max bias recorded");
                 check(pos_seen, "mpt learned position rows label");
+            }
+        }
+
+        {
+            // apertus: xIELU sequential FFN with per-layer parameters
+            MockArchSpec spec;
+            spec.wire = "apertus";
+            spec.seq_ffn = true;
+            spec.qk_norm_q_dim = 8;
+            spec.qk_norm_k_dim = 8;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            auto xielu_arr = [](std::vector<float> v) {
+                FusionKvValue kv;
+                kv.kind = FusionKvValue::Kind::kArrF32;
+                kv.arr_f32 = std::move(v);
+                return kv;
+            };
+            manifest.kv["xielu.alpha_n"] = xielu_arr({0.1f, 0.2f});
+            manifest.kv["xielu.alpha_p"] = xielu_arr({0.3f, 0.4f});
+            manifest.kv["xielu.beta"] = xielu_arr({1.0f, 1.0f});
+            manifest.kv["xielu.eps"] = xielu_arr({0.01f, 0.01f});
+            auto res = make_arch_model(QuantArch::Apertus, manifest);
+            if (!res.model) std::printf("apertus error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "apertus factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "apertus logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "apertus attn nodes");
+                check(graph->node_count(FusionOp::kXielu) == 2, "apertus xielu nodes");
+                int xi = 0;
+                bool params_ok = true;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op != FusionOp::kXielu) continue;
+                    if (xi == 0 && (n.fparams[0] != 0.1f || n.fparams[1] != 0.3f)) params_ok = false;
+                    if (xi == 1 && (n.fparams[0] != 0.2f || n.fparams[1] != 0.4f)) params_ok = false;
+                    ++xi;
+                }
+                check(params_ok, "apertus per-layer xielu parameters");
+            }
+        }
+        {
+            // spark2_5: per-head sigmoid attention gate + SWA windows
+            MockArchSpec spec;
+            spec.wire = "spark2_5";
+            spec.n_layer = 4;
+            spec.attn_gate = true;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["spark2_5.attention.sliding_window"] = FusionKvValue::make_u32(64);
+            {
+                FusionKvValue pat;
+                pat.kind = FusionKvValue::Kind::kArrU32;
+                pat.arr_u32 = {1, 0, 1, 0};
+                manifest.kv["spark2_5.attention.sliding_window_pattern"] = pat;
+            }
+            auto res = make_arch_model(QuantArch::Spark25, manifest);
+            if (!res.model) std::printf("spark2_5 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "spark2_5 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "spark2_5 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 4, "spark2_5 attn nodes");
+                int gate_labels = 0, swa = 0, full = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.label.find("attn_gate@") != std::string::npos) ++gate_labels;
+                    if (n.op == FusionOp::kAttn) {
+                        if (n.iparams[0] == 64) ++swa; else ++full;
+                    }
+                }
+                check(gate_labels == 4, "spark2_5 attn gate per layer");
+                check(swa == 2 && full == 2, "spark2_5 per-layer windows");
+            }
+        }
+        {
+            // talkie: weightless norms + embedding-skip scale per block
+            MockArchSpec spec;
+            spec.wire = "talkie";
+            spec.qk_norm_2d = true;
+            spec.qk_norm_q_dim = 1;
+            spec.layer_out_scale = true;
+            spec.include_output = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("talkie error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "talkie factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "talkie logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "talkie attn nodes");
+                check(graph->node_count(FusionOp::kRope) == 4, "talkie rope nodes");
+                int skip_labels = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.label.find("embd_skip") != std::string::npos) ++skip_labels;
+                }
+                check(skip_labels == 2, "talkie embedding-skip per layer");
+            }
+        }
+        {
+            // nanbeige: physical layers loop twice with shared weights +
+            // loop norm between loops
+            MockArchSpec spec;
+            spec.wire = "nanbeige";
+            spec.n_layer = 2;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["nanbeige.num_loops"] = FusionKvValue::make_u32(2);
+            auto res = make_arch_model(QuantArch::Nanbeige, manifest);
+            if (!res.model) std::printf("nanbeige error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "nanbeige factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "nanbeige logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 4, "nanbeige looped attn nodes");
+                int loop_norms = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.label.find("loop_norm") != std::string::npos) ++loop_norms;
+                }
+                check(loop_norms == 1, "nanbeige loop norm between loops");
+            }
+        }
+        {
+            // deci: per-layer shapes — normal / attention-free / linear+FFN-free
+            MockGgufWriter w;
+            w.add_str("general.architecture", "deci");
+            w.add_str("general.name", "mock-deci");
+            w.add_u32("deci.context_length", 128);
+            w.add_u32("deci.embedding_length", 32);
+            w.add_u32("deci.block_count", 3);
+            w.add_u32("deci.vocab_size", 50);
+            w.add_u32("deci.attention.key_length", 8);
+            w.add_u32("deci.attention.value_length", 8);
+            w.add_u32("deci.rope.dimension_count", 8);
+            w.add_f32("deci.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32_array("deci.attention.head_count", {4, 0, 4});
+            w.add_u32_array("deci.attention.head_count_kv", {2, 0, 0});
+            w.add_u32_array("deci.feed_forward_length", {64, 64, 0});
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            // layer 0: normal attention + FFN
+            w.add_tensor("blk.0.attn_norm.weight", {32});
+            w.add_tensor("blk.0.attn_q.weight", {32, 32});
+            w.add_tensor("blk.0.attn_k.weight", {32, 16});
+            w.add_tensor("blk.0.attn_v.weight", {32, 16});
+            w.add_tensor("blk.0.attn_output.weight", {32, 32});
+            w.add_tensor("blk.0.ffn_norm.weight", {32});
+            w.add_tensor("blk.0.ffn_gate.weight", {32, 64});
+            w.add_tensor("blk.0.ffn_up.weight", {32, 64});
+            w.add_tensor("blk.0.ffn_down.weight", {64, 32});
+            // layer 1: attention-free, FFN only
+            w.add_tensor("blk.1.ffn_norm.weight", {32});
+            w.add_tensor("blk.1.ffn_gate.weight", {32, 64});
+            w.add_tensor("blk.1.ffn_up.weight", {32, 64});
+            w.add_tensor("blk.1.ffn_down.weight", {64, 32});
+            // layer 2: linear attention (wo only), FFN-free
+            w.add_tensor("blk.2.attn_norm.weight", {32});
+            w.add_tensor("blk.2.attn_output.weight", {32, 32});
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("deci error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "deci factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "deci logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 1, "deci single attention layer");
+                check(graph->node_count(FusionOp::kRope) == 2, "deci rope nodes");
+                check(graph->node_count(FusionOp::kSilu) == 2, "deci ffn layers (2 of 3)");
+            }
+        }
+        {
+            // minicpm3: MLA LoRA Q/KV, shared rope key, split rope concat
+            MockGgufWriter w;
+            w.add_str("general.architecture", "minicpm3");
+            w.add_str("general.name", "mock-minicpm3");
+            w.add_u32("minicpm3.context_length", 128);
+            w.add_u32("minicpm3.embedding_length", 32);
+            w.add_u32("minicpm3.block_count", 2);
+            w.add_u32("minicpm3.feed_forward_length", 64);
+            w.add_u32("minicpm3.attention.head_count", 4);
+            w.add_u32("minicpm3.attention.key_length", 8);
+            w.add_u32("minicpm3.attention.value_length", 8);
+            w.add_u32("minicpm3.rope.dimension_count", 4);
+            w.add_f32("minicpm3.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("minicpm3.vocab_size", 50);
+            w.add_u32("minicpm3.attention.q_lora_rank", 4);
+            w.add_u32("minicpm3.attention.kv_lora_rank", 4);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q_a_norm.weight", {4});
+                w.add_tensor(b + "attn_kv_a_norm.weight", {4});
+                w.add_tensor(b + "attn_q_a.weight", {32, 4});
+                w.add_tensor(b + "attn_q_b.weight", {4, 32});
+                w.add_tensor(b + "attn_kv_a_mqa.weight", {32, 8});
+                w.add_tensor(b + "attn_kv_b.weight", {4, 48});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("minicpm3 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "minicpm3 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "minicpm3 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "minicpm3 attn nodes");
+                check(graph->node_count(FusionOp::kRope) >= 4, "minicpm3 rope nodes (Q slice + shared K)");
+                check(graph->node_count(FusionOp::kConcat) >= 4, "minicpm3 concat nodes");
+                check(graph->node_count(FusionOp::kRepeat) == 2, "minicpm3 shared-key repeat nodes");
+            }
+        }
+        {
+            // plamo2: hybrid — 2 Mamba layers + 2 attention layers
+            MockGgufWriter w;
+            w.add_str("general.architecture", "plamo2");
+            w.add_str("general.name", "mock-plamo2");
+            w.add_u32("plamo2.context_length", 128);
+            w.add_u32("plamo2.embedding_length", 32);
+            w.add_u32("plamo2.block_count", 4);
+            w.add_u32("plamo2.feed_forward_length", 16);
+            w.add_u32("plamo2.attention.head_count", 4);
+            w.add_u32("plamo2.attention.key_length", 8);
+            w.add_u32("plamo2.attention.value_length", 8);
+            w.add_u32("plamo2.rope.dimension_count", 8);
+            w.add_f32("plamo2.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("plamo2.vocab_size", 50);
+            w.add_u32_array("plamo2.attention.head_count_kv", {0, 0, 2, 2});
+            w.add_u32("plamo2.ssm.conv_kernel", 4);
+            w.add_u32("plamo2.ssm.inner_size", 32);
+            w.add_u32("plamo2.ssm.state_size", 4);
+            w.add_u32("plamo2.ssm.time_step_rank", 4);
+            w.add_u32("plamo2.ssm.group_count", 0);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 4; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                if (i < 2) {
+                    w.add_tensor(b + "ssm_in.weight", {32, 64});
+                    w.add_tensor(b + "ssm_conv1d.weight", {4, 32});
+                    w.add_tensor(b + "ssm_x.weight", {32, 72});
+                    w.add_tensor(b + "ssm_dt.weight", {64, 4});
+                    w.add_tensor(b + "ssm_dt.bias", {4});
+                    w.add_tensor(b + "ssm_a", {4});
+                    w.add_tensor(b + "ssm_d", {4});
+                    w.add_tensor(b + "ssm_out.weight", {32, 32});
+                    w.add_tensor(b + "ssm_dt_norm", {64});
+                    w.add_tensor(b + "ssm_b_norm", {4});
+                    w.add_tensor(b + "ssm_c_norm", {4});
+                } else {
+                    w.add_tensor(b + "attn_qkv.weight", {32, 64});
+                    w.add_tensor(b + "attn_q_norm.weight", {8, 4});
+                    w.add_tensor(b + "attn_k_norm.weight", {8, 2});
+                    w.add_tensor(b + "attn_output.weight", {32, 32});
+                }
+                w.add_tensor(b + "attn_post_norm", {32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_up.weight", {32, 32});
+                w.add_tensor(b + "ffn_down.weight", {16, 32});
+                w.add_tensor(b + "ffn_post_norm", {32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("plamo2 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "plamo2 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "plamo2 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "plamo2 attention layers");
+                check(graph->node_count(FusionOp::kSsmConv) == 2, "plamo2 mamba conv layers");
+                check(graph->node_count(FusionOp::kSsmScan) == 2, "plamo2 mamba scan layers");
+                check(graph->node_count(FusionOp::kRope) >= 4, "plamo2 rope nodes");
+                check(graph->node_count(FusionOp::kSwigluSplit) >= 6, "plamo2 swiglu nodes (mamba z + FFN)");
             }
         }
 

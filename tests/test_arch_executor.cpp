@@ -2817,6 +2817,97 @@ int main() {
             CHECK(it2 != state_out2.end());
             if (it2 != state_out2.end()) {
                 CHECK(it2->second.h16.size() == 2 && it2->second.h16[0] == 0x4400 && it2->second.h16[1] == 0x4800);
+    // ---- xIELU activation: numeric ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 4, 1, 1);
+        graph.t_logits = graph.xielu(x, 0.25f, 1.5f, 0.8f, 0.05f);
+        const float xv[4] = {-2.0f, -0.5f, 0.5f, 2.0f};
+        Inputs inputs;
+        inputs["x"] = {xv, 4};
+        std::vector<float> out;
+        if (run_case("xielu", graph, inputs, out)) {
+            auto softplus = [](double v) { return std::log1p(std::exp(v)); };
+            const double cn = 0.8 + softplus(0.25);
+            const double cp = softplus(1.5);
+            std::vector<double> expect;
+            for (float v : xv) {
+                if (v > 0) {
+                    expect.push_back(cp * v * v + 0.8 * v);
+                } else {
+                    const double m = std::min(static_cast<double>(v), 0.05);
+                    expect.push_back((std::expm1(m) - v) * cn + 0.8 * v);
+                }
+            }
+            check_vec("xielu_values", out, expect, 1e-4);
+        }
+    }
+
+    // ---- per-head attention gate (Spark-style core gating): numeric ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", 4, 1, 1);
+        auto k = graph.input_tensor("k", 4, 1, 1);
+        auto v = graph.input_tensor("v", 4, 1, 1);
+        auto x = graph.input_tensor("x", 4, 1, 1);
+        auto wgate = graph.input_tensor("wgate", 4, 1, 1);
+        auto wo = graph.input_tensor("wo", 4, 4, 1);
+        auto core = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(), q, k, v, 1.0f,
+                                     0, false);
+        auto gate = graph.sigmoid(graph.build_lora_mm(wgate, x));
+        auto core3 = graph.reshape_3d(core, 4, 1, 1);
+        auto gate3 = graph.reshape_3d(gate, 1, 1, 1);
+        auto gated = graph.reshape_2d(graph.mul(core3, gate3), 4, 1);
+        graph.t_logits = graph.mul_mat(wo, gated);
+        const float zeros[4] = {};
+        const float v_data[4] = {1, 2, 3, 4};
+        const float ones[4] = {1, 1, 1, 1};
+        const float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        Inputs inputs;
+        inputs["q"] = {zeros, 4};
+        inputs["k"] = {zeros, 4};
+        inputs["v"] = {v_data, 4};
+        inputs["x"] = {zeros, 4};
+        inputs["wgate"] = {ones, 4};
+        inputs["wo"] = {ident, 16};
+        std::vector<float> out;
+        if (run_case("attn_gate", graph, inputs, out)) {
+            // single key => core == v; gate == sigmoid(0) == 0.5 for the one head
+            check_vec("attn_gate_values", out, {0.5, 1.0, 1.5, 2.0}, 1e-4);
+        }
+    }
+
+    // ---- rope on trailing dims via slice+rope+concat (MiniCPM3-style) ----
+    {
+        StubModel model;
+        model.hparams().n_rot_ = 4;
+        model.hparams().rope_mode = 0;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 8, 1, 2);
+        auto pos = graph.input_tensor("inp_pos", 2);
+        const int64_t row = x.row_size();
+        auto nope = graph.view_3d(x, 4, 1, 2, row, x.nb_dim(1), 0);
+        auto slice = graph.view_3d(x, 4, 1, 2, row, x.nb_dim(1), 4 * x.element_size());
+        auto roped = graph.build_rope(slice, pos, 0);
+        graph.t_logits = graph.concat(nope, roped, 0);
+        const float xv[16] = {1, 2, 3, 4, 1, 0, 2, 0, 5, 6, 7, 8, 1, 2, 3, 4};
+        const float pv[2] = {0.0f, 1.0f};
+        Inputs inputs;
+        inputs["x"] = {xv, 16};
+        inputs["inp_pos"] = {pv, 2};
+        std::vector<float> out;
+        if (run_case("rope_slice_concat", graph, inputs, out)) {
+            CHECK(out.size() == 16);
+            if (out.size() == 16) {
+                // token0 (pos 0) untouched; token1 nope dims untouched
+                const std::vector<float> prefix(out.begin(), out.begin() + 12);
+                check_vec("rope_slice_concat_prefix", prefix, {1, 2, 3, 4, 1, 0, 2, 0, 5, 6, 7, 8}, 1e-4);
+                const double n0 = std::sqrt(static_cast<double>(out[12]) * out[12] + static_cast<double>(out[13]) * out[13]);
+                const double n1 = std::sqrt(static_cast<double>(out[14]) * out[14] + static_cast<double>(out[15]) * out[15]);
+                CHECK(std::abs(n0 - std::sqrt(5.0)) < 1e-4);
+                CHECK(std::abs(n1 - 5.0) < 1e-4);
             }
         }
     }
@@ -2886,6 +2977,7 @@ int main() {
         }
     }
 if (failures == 0) {
+    if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;
     }

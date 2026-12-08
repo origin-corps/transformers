@@ -155,6 +155,17 @@ struct FusionDenseArchOptions {
     // cache-backed (kAttn) vs stateless (kAttnNoCache) for diffusion
     // archs whose attention has no KV cache.
     bool attn_use_cache = true;
+    // Wave-6 additive extensions, default off: per-head sigmoid attention
+    // gate applied to the attention core before the output projection
+    // (gate tensor role wqkv_gate, input = the attention-normed tensor).
+    bool attn_gate = false;
+    // Add mul(embedding_skip, layer_output_scale) after each block's
+    // residual sum, where embedding_skip is the (normed) embedding output.
+    bool embd_skip_scale = false;
+    // Weight-looping decoders: apply the output norm to the residual stream
+    // every loop_period layers (except after the last layer), unless the
+    // hyperparams skip the loop-final norm. 0 = off.
+    uint32_t loop_period = 0;
 };
 
 class FusionDenseBackboneGraph final : public FusionArchGraphContext {
@@ -521,6 +532,65 @@ public:
     void load_arch_hparams(FusionArchLoader& ml) override;
     void load_arch_tensors(FusionArchLoader& ml) override;
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionApertusModel final : public FusionArchModelBase {
+public:
+    FusionApertusModel() : FusionArchModelBase(QuantArch::Apertus) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionSpark25Model final : public FusionArchModelBase {
+public:
+    FusionSpark25Model() : FusionArchModelBase(QuantArch::Spark25) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionTalkieModel final : public FusionArchModelBase {
+public:
+    FusionTalkieModel() : FusionArchModelBase(QuantArch::Talkie) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionNanbeigeModel final : public FusionArchModelBase {
+public:
+    FusionNanbeigeModel() : FusionArchModelBase(QuantArch::Nanbeige) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionDeciModel final : public FusionArchModelBase {
+public:
+    FusionDeciModel() : FusionArchModelBase(QuantArch::Deci) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionMiniCpm3Model final : public FusionArchModelBase {
+public:
+    FusionMiniCpm3Model() : FusionArchModelBase(QuantArch::Minicpm3) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionPlamo2Model final : public FusionArchModelBase {
+public:
+    FusionPlamo2Model() : FusionArchModelBase(QuantArch::Plamo2) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    std::vector<bool> recurrent_; // per-layer Mamba (true) vs attention (false)
 };
 
 class FusionMellumModel final : public FusionArchModelBase {
