@@ -355,6 +355,38 @@ void test_arch_mapping() {
     check(sarvam.hp.n_expert == 4 && sarvam.hp.n_expert_used == 6 && sarvam.hp.n_head_kv_ == 1,
           "sarvam_moe expert geometry");
 
+    // GAP family: granitemoe_swa -> granite_swa MoE branch (hparams-level).
+    const auto granitemoe_swa = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "granitemoe_swa", "architectures": ["GraniteMoeSWAForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "num_local_experts": 4, "num_experts_per_tok": 2,
+        "shared_intermediate_size": 16, "sliding_window": 4096,
+        "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
+    })", "granitemoe_swa"));
+    check(granitemoe_swa.ok && granitemoe_swa.wire_arch == "granite_swa",
+          "granitemoe_swa (GAP) maps to granite_swa");
+    check(granitemoe_swa.hp.n_expert == 4 && granitemoe_swa.hp.n_ff_shexp == 16 &&
+              granitemoe_swa.sliding_window && *granitemoe_swa.sliding_window == 4096,
+          "granitemoe_swa expert/sliding geometry");
+
+    // GAP family: granitemoehybrid -> granitehybrid (hparams-level; ssm
+    // sizes + recurrent pattern have no FusionArchHyperparams slot and are
+    // emitted as converter metadata instead).
+    const auto granitemoehybrid = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "granitemoehybrid", "architectures": ["GraniteMoeHybridForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "num_local_experts": 4, "num_experts_per_tok": 2,
+        "shared_intermediate_size": 16,
+        "layer_types": ["mamba", "attention"],
+        "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
+    })", "granitemoehybrid"));
+    check(granitemoehybrid.ok && granitemoehybrid.wire_arch == "granitehybrid",
+          "granitemoehybrid (GAP) maps to granitehybrid");
+    check(granitemoehybrid.hp.n_expert == 4 && granitemoehybrid.hp.n_ff_shexp == 16,
+          "granitemoehybrid expert geometry");
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,
