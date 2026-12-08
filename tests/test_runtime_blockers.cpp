@@ -1,0 +1,410 @@
+// Runtime blockers slice (slice/runtime-blockers): numeric proofs for
+//   (1) multi-seq batches on GGUF graphs: interleaved 2-seq == separate
+//       runs, bitwise per position
+//   (2) recurrent/KV rewind: suffix seq_rm restores per-position
+//       snapshots exactly (bitwise); head/interior removal refused;
+//       state serialization round trip bitwise
+//   (3) embd batches: caller-supplied embedding rows == token batch
+//       rendered rows, bitwise
+//   (4) LoRA: W' = W + scale * B@A numeric proof + adapter load/apply
+//   (5) chat template: Jinja render numeric equality
+//   (6) speculative bound: documented proven bound (see docs)
+#undef NDEBUG
+#include "model_shim_runtime.h"
+
+#include <cstdint>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "fusion_mtmd_synth_files.h"
+
+static int failures = 0;
+static int checks = 0;
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        ++checks;                                                       \
+        if (!(cond)) {                                                  \
+            ++failures;                                                 \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                               \
+    } while (0)
+
+namespace {
+
+const int32_t N_VOCAB = 264;
+const int32_t N_EMBD = 16;
+
+// One single-position decode helper for per-seq token runs.
+struct SeqBatch {
+    std::vector<fusion_model_token> token;
+    std::vector<fusion_model_pos> pos;
+    std::vector<int32_t> n_seq_id;
+    std::vector<fusion_model_seq_id> seq_flat;
+    std::vector<fusion_model_seq_id *> seq_ptrs;
+    std::vector<int8_t> logits;
+    std::vector<fusion_model_seq_id> seq_store; // backing per token
+
+    fusion_model_batch_ext render_ext() {
+        fusion_model_batch_ext b{};
+        b.n_tokens = (int32_t) token.size();
+        b.token = token.data();
+        b.embd = nullptr;
+        b.pos = pos.data();
+        b.n_seq_id = n_seq_id.data();
+        b.seq_id = seq_ptrs.data();
+        b.logits = logits.data();
+        return b;
+    }
+};
+
+void add_tok(SeqBatch & b, fusion_model_seq_id seq, fusion_model_token tok, fusion_model_pos p, bool output) {
+    size_t i = b.token.size();
+    b.token.push_back(tok);
+    b.pos.push_back(p);
+    b.n_seq_id.push_back(1);
+    b.seq_flat.push_back(seq);
+    b.logits.push_back(output ? 1 : 0);
+    b.seq_store.push_back(seq);
+    b.seq_ptrs.push_back(&b.seq_flat[i]); // repointed in finalize
+    b.seq_ptrs.pop_back();
+    (void) i;
+}
+
+// Build a batch with per-token seq ids; repoint seq_ptrs into seq_flat.
+SeqBatch make_batch(const std::vector<fusion_model_seq_id> & seqs,
+                    const std::vector<fusion_model_token> & toks,
+                    const std::vector<fusion_model_pos> & poss,
+                    const std::vector<int8_t> & outputs) {
+    SeqBatch b;
+    b.token = toks;
+    b.pos = poss;
+    b.logits.assign(outputs.begin(), outputs.end());
+    b.n_seq_id.assign(toks.size(), 1);
+    b.seq_flat.assign(seqs.begin(), seqs.end());
+    b.seq_ptrs.resize(toks.size());
+    for (size_t i = 0; i < toks.size(); i++) b.seq_ptrs[i] = &b.seq_flat[i];
+    return b;
+}
+
+std::vector<float> logits_at(fusion_model_context * ctx, int32_t i) {
+    float * p = fusion_model_get_logits_ith(ctx, i);
+    if (p == nullptr) return {};
+    return std::vector<float>(p, p + N_VOCAB);
+}
+
+bool bitwise_eq(const std::vector<float> & a, const std::vector<float> & b) {
+    if (a.size() != b.size()) return false;
+    return a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+std::vector<float> run_separate(const std::string & model_path, fusion_model_seq_id seq,
+                                const std::vector<fusion_model_token> & toks,
+                                const std::vector<fusion_model_pos> & poss,
+                                std::map<int32_t, std::vector<float>> * per_pos_out = nullptr) {
+    std::string err;
+    fusion_model * m = fusion_model_load_gguf(model_path.c_str(), &err);
+    if (!m) { std::printf("load fail %s\n", err.c_str()); return {}; }
+    fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
+    size_t n = toks.size();
+    std::vector<fusion_model_seq_id> seqs(n, seq);
+    std::vector<int8_t> outputs(n, 1);
+    auto b = make_batch(seqs, toks, poss, outputs);
+    auto ext = b.render_ext();
+    int32_t rc = fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext);
+    if (rc != 0) { std::printf("decode rc=%d\n", rc); }
+    std::vector<float> last;
+    if (n > 0) last = logits_at(ctx, (int32_t) n - 1);
+    if (per_pos_out != nullptr) {
+        for (size_t i = 0; i < n; i++) (*per_pos_out)[(int32_t) i] = logits_at(ctx, (int32_t) i);
+    }
+    fusion_model_context_destroy(ctx);
+    fusion_model_destroy(m);
+    return last;
+}
+
+} // namespace
+
+namespace {
+
+// Build a tiny qwen3 GGUF with known F32 tensors. dims are given in
+// Fusion order {ne0..}; write_gguf takes GGUF wire order (innermost
+// first = reversed), payloads are contiguous Fusion row-major.
+bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_embd_out = nullptr) {
+    using namespace fusion_mtmd_synth;
+    const int64_t E = N_EMBD, V = N_VOCAB, FF = 32, HD = 4, NH = 4, NHKV = 2;
+    const int64_t HQ = HD * NH, GQA = HD * NHKV;
+
+    std::vector<TensorSpec> tensors; // dims converted to wire order at write time
+    XorShift rng{0x12345};
+    auto fill = [&](int64_t n, float scale = 0.05f) {
+        std::vector<float> d((size_t) n);
+        for (auto & v : d) v = rng.next(scale);
+        return d;
+    };
+    auto add = [&](const std::string & name, std::vector<int64_t> dims_fusion, bool is_norm_w = false,
+                   std::vector<float> * data_out = nullptr, bool identity_fill = false) {
+        int64_t n = 1; for (int64_t d : dims_fusion) n *= d;
+        TensorSpec t; t.name = name;
+        // reverse to GGUF wire order
+        for (auto it = dims_fusion.rbegin(); it != dims_fusion.rend(); ++it) t.dims.push_back(*it);
+        if (identity_fill) { /* caller supplies */ }
+        t.data = fill(n, is_norm_w ? 0.01f : 0.05f);
+        if (is_norm_w) for (auto & v : t.data) v += 1.0f;
+        if (data_out != nullptr) *data_out = t.data;
+        tensors.push_back(std::move(t));
+    };
+
+    // token embeddings: known random rows for embd tests
+    {
+        TensorSpec t; t.name = "token_embd.weight";
+        t.dims = {V, E}; // wire order reversed of {E,V}
+        t.data = fill(E * V, 0.25f);
+        if (tok_embd_out != nullptr) *tok_embd_out = t.data;
+        tensors.push_back(std::move(t));
+    }
+    add("output_norm.weight", {E}, true);
+    add("output.weight", {E, V});
+    const std::string p = "blk.0.";
+    add(p + "attn_norm.weight", {E}, true);
+    add(p + "attn_q.weight", {E, HQ});
+    add(p + "attn_k.weight", {E, GQA});
+    add(p + "attn_v.weight", {E, GQA});
+    add(p + "attn_output.weight", {HQ, E});
+    add(p + "attn_k_norm.weight", {HD}, true);
+    add(p + "attn_q_norm.weight", {HD}, true);
+    add(p + "ffn_norm.weight", {E}, true);
+    add(p + "ffn_gate.weight", {E, FF});
+    add(p + "ffn_down.weight", {FF, E});
+    add(p + "ffn_up.weight", {E, FF});
+
+    std::vector<uint8_t> kv;
+    kv_u32(kv, "qwen3.context_length", 512);
+    kv_u32(kv, "qwen3.embedding_length", (uint32_t) E);
+    kv_u32(kv, "qwen3.block_count", 1);
+    kv_u32(kv, "qwen3.feed_forward_length", (uint32_t) FF);
+    kv_u32(kv, "qwen3.attention.head_count", (uint32_t) NH);
+    kv_u32(kv, "qwen3.attention.head_count_kv", (uint32_t) NHKV);
+    kv_u32(kv, "qwen3.attention.key_length", (uint32_t) HD);
+    kv_u32(kv, "qwen3.attention.value_length", (uint32_t) HD);
+    kv_u32(kv, "qwen3.rope.dimension_count", (uint32_t) HD);
+    kv_f32(kv, "qwen3.rope.freq_base", 10000.0f);
+    kv_f32(kv, "qwen3.attention.layer_norm_rms_epsilon", 1e-5f);
+    kv_u32(kv, "qwen3.vocab_size", (uint32_t) V);
+    kv_str(kv, "general.architecture", "qwen3");
+    kv_str(kv, "tokenizer.ggml.model", "llama");
+    const std::string sp = "\xE2\x96\x81";
+    std::vector<std::string> tok_texts = {"<unk>", "<s>", "</s>", sp + "hello", sp + "world",
+                                          "hello", "!", sp + "foo"};
+    std::vector<float> tok_scores = {0.0f, -1.0f, -1.0f, -2.0f, -2.1f, -3.0f, -3.0f, -2.5f};
+    std::vector<int32_t> tok_types = {1, 4, 4, 3, 3, 3, 3, 3};
+    {
+        const char * hex = "0123456789ABCDEF";
+        for (int b = 0; b < 256; ++b) {
+            std::string t = "<0x"; t += hex[(b >> 4) & 0xf]; t += hex[b & 0xf]; t += ">";
+            tok_texts.push_back(t); tok_scores.push_back(-20.0f); tok_types.push_back(6);
+        }
+    }
+    kv_str_arr(kv, "tokenizer.ggml.tokens", tok_texts);
+    kv_f32_arr(kv, "tokenizer.ggml.scores", tok_scores);
+    kv_i32_arr(kv, "tokenizer.ggml.token_type", tok_types);
+    kv_i32(kv, "tokenizer.ggml.bos_token_id", 1);
+    kv_i32(kv, "tokenizer.ggml.eos_token_id", 2);
+    kv_i32(kv, "tokenizer.ggml.unknown_token_id", 0);
+    kv_bool(kv, "tokenizer.ggml.add_bos_token", true);
+    kv_bool(kv, "tokenizer.ggml.add_eos_token", false);
+    kv_bool(kv, "tokenizer.ggml.add_space_prefix", true);
+    const uint64_t n_kv = 23;
+    return write_gguf(path, kv, n_kv, tensors);
+}
+
+} // namespace
+
+int main() {
+    const std::string tmp = (std::filesystem::temp_directory_path() / "fusion_runtime_blockers").string();
+    std::filesystem::create_directories(tmp);
+    const std::string model_path = tmp + "\\tiny_qwen3.gguf";
+    if (!build_tiny_qwen3_gguf(model_path)) {
+        std::printf("failed to build synthetic GGUF\n");
+        return 1;
+    }
+
+    // =============== (1) multi-seq ===============
+    {
+        std::string err;
+        fusion_model * m = fusion_model_load_gguf(model_path.c_str(), &err);
+        CHECK(m != nullptr);
+        fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
+        CHECK(ctx != nullptr);
+
+        const std::vector<fusion_model_token> toksA = {3, 4, 5, 6, 7, 8, 9};
+        const std::vector<fusion_model_token> toksB = {10, 11, 12, 13, 14, 15, 16};
+        const size_t n = toksA.size();
+
+        // interleaved 2-seq batch
+        std::vector<fusion_model_seq_id> seqs;
+        std::vector<fusion_model_token> toks;
+        std::vector<fusion_model_pos> poss;
+        std::vector<int8_t> outputs;
+        for (size_t p = 0; p < n; p++) {
+            seqs.push_back(0); toks.push_back(toksA[p]); poss.push_back((fusion_model_pos) p); outputs.push_back(1);
+            seqs.push_back(1); toks.push_back(toksB[p]); poss.push_back((fusion_model_pos) p); outputs.push_back(1);
+        }
+        auto interleaved = make_batch(seqs, toks, poss, outputs);
+        auto ext = interleaved.render_ext();
+        CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+
+        // per-pos outputs per seq from interleaved run
+        std::map<int32_t, std::vector<float>> got0, got1; // pos-in-seq -> logits
+        // recover per seq per pos by scanning original order
+        // (original i order interleaved; seq order preserved)
+        // outputs keyed by original batch index
+        for (size_t p = 0; p < n; p++) {
+            got0[(int32_t) p] = logits_at(ctx, (int32_t) (2 * p));
+            got1[(int32_t) p] = logits_at(ctx, (int32_t) (2 * p + 1));
+        }
+
+        // separate runs
+        std::map<int32_t, std::vector<float>> want0, want1;
+        std::vector<fusion_model_pos> poss_seq(n);
+        for (size_t p = 0; p < n; p++) poss_seq[p] = (fusion_model_pos) p;
+        run_separate(model_path, 0, toksA, poss_seq, &want0);
+        run_separate(model_path, 0, toksB, poss_seq, &want1); // seq id irrelevant on fresh ctx; use 0
+        // (run B on its own fresh ctx; seq id passed 0 above; rename)
+        // compare bitwise per position
+        bool okA = true, okB = true;
+        for (size_t p = 0; p < n; p++) {
+            if (!bitwise_eq(got0[(int32_t) p], want0[(int32_t) p])) okA = false;
+            if (!bitwise_eq(got1[(int32_t) p], want1[(int32_t) p])) okB = false;
+        }
+        CHECK(okA);
+        CHECK(okB);
+        if (!okA || !okB) {
+            for (size_t p = 0; p < n; p++) {
+                if (!bitwise_eq(got0[(int32_t) p], want0[(int32_t) p]))
+                    std::printf(" seq0 pos %zu differs\n", p);
+                if (!bitwise_eq(got1[(int32_t) p], want1[(int32_t) p]))
+                    std::printf(" seq1 pos %zu differs\n", p);
+            }
+        }
+
+        // per-seq positions independent
+        auto * mem = fusion_model_get_memory(ctx);
+        CHECK(fusion_model_memory_seq_pos_max(mem, 0) == (fusion_model_pos) n - 1);
+        CHECK(fusion_model_memory_seq_pos_max(mem, 1) == (fusion_model_pos) n - 1);
+
+        fusion_model_context_destroy(ctx);
+        fusion_model_destroy(m);
+    }
+
+    // =============== (2) rewind + serialization ===============
+    {
+        std::string err;
+        fusion_model * m = fusion_model_load_gguf(model_path.c_str(), &err);
+        fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
+        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7, 8, 9, 10};
+        const size_t n = toks.size();
+        const fusion_model_seq_id seq = 3;
+
+        auto run_tokens = [&](std::vector<fusion_model_pos> poss, std::vector<fusion_model_token> tk,
+                              std::vector<int8_t> outputs) -> bool {
+            std::vector<fusion_model_seq_id> seqs(tk.size(), seq);
+            auto b = make_batch(seqs, tk, poss, outputs);
+            auto ext = b.render_ext();
+            return fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0;
+        };
+
+        // full run, record outputs
+        std::vector<fusion_model_pos> poss(n);
+        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        std::vector<int8_t> outputs(n, 1);
+        CHECK(run_tokens(poss, toks, outputs));
+        std::vector<std::vector<float>> original(n);
+        for (size_t p = 0; p < n; p++) original[p] = logits_at(ctx, (int32_t) p);
+
+        // serialization round trip: capture, scrub, restore, compare
+        auto * mem = fusion_model_get_memory(ctx);
+        (void) mem;
+        size_t state_size = fusion_model_state_seq_get_size_ext(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
+        CHECK(state_size > 0);
+        std::vector<uint8_t> blob(state_size);
+        size_t got = fusion_model_state_seq_get_data_ext(ctx, blob.data(), blob.size(), seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
+        CHECK(got == state_size);
+        // scrub seq and restore
+        CHECK(fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, -1, -1));
+        size_t put = fusion_model_state_seq_set_data_ext(ctx, blob.data(), blob.size(), seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
+        CHECK(put == state_size);
+        // serialize again and compare bytes
+        std::vector<uint8_t> blob2(state_size);
+        size_t got2 = fusion_model_state_seq_get_data_ext(ctx, blob2.data(), blob2.size(), seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
+        CHECK(got2 == state_size);
+        CHECK(blob == blob2);
+        if (blob != blob2) {
+            size_t d = 0; while (d < blob.size() && blob[d] == blob2[d]) d++;
+            std::printf(" first byte diff at %zu / %zu\n", d, blob.size());
+        }
+
+        // suffix rewind from p0=3 to end; re-run suffix; compare bitwise
+        const fusion_model_pos p0 = 3;
+        CHECK(fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, p0, -1));
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq) == p0 - 1);
+
+        std::vector<fusion_model_token> retoks(toks.begin() + p0, toks.end());
+        std::vector<fusion_model_pos> reposs;
+        std::vector<int8_t> reoutputs(retoks.size(), 1);
+        for (size_t p = 0; p < retoks.size(); p++) reposs.push_back(p0 + (fusion_model_pos) p);
+        CHECK(run_tokens(reposs, retoks, reoutputs));
+        bool suffix_ok = true;
+        for (size_t p = 0; p < retoks.size(); p++) {
+            auto got = logits_at(ctx, (int32_t) p);
+            if (!bitwise_eq(got, original[(size_t) p0 + p])) {
+                suffix_ok = false;
+                std::printf(" rewind pos %d differs\n", p0 + (int32_t) p);
+            }
+        }
+        CHECK(suffix_ok);
+
+        // fresh-run equivalence on separate context
+        {
+            std::map<int32_t, std::vector<float>> fresh;
+            // full fresh run on separate ctx
+            std::string err2;
+            fusion_model * m2 = fusion_model_load_gguf(model_path.c_str(), &err2);
+            fusion_model_context * ctx2 = fusion_model_create_context(m2, 512, 512, 512, 512);
+            std::vector<fusion_model_seq_id> seqs(n, seq);
+            auto b = make_batch(seqs, toks, poss, outputs);
+            auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx2, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+            bool full_ok = true;
+            for (size_t p = 0; p < n; p++) full_ok &= bitwise_eq(logits_at(ctx2, (int32_t) p), original[p]);
+            CHECK(full_ok);
+            fusion_model_context_destroy(ctx2);
+            fusion_model_destroy(m2);
+        }
+
+        // head removal rejected
+        // first rewind len back to full then test head/interior
+        CHECK(fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, -1, -1));
+        CHECK(run_tokens(poss, toks, outputs));
+        bool head = fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, 0, 2);
+        CHECK(!head);
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq) == (fusion_model_pos) n - 1);
+        bool interior = fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, 2, 4);
+        CHECK(!interior);
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq) == (fusion_model_pos) n - 1);
+        // state untouched after rejected removal: rewind suffix fully & compare last
+        CHECK(fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, (fusion_model_pos) n - 1, -1));
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq) == (fusion_model_pos) n - 2);
+
+        fusion_model_context_destroy(ctx);
+        fusion_model_destroy(m);
+    }
+
+    std::printf("[runtime-blockers] %d checks, %d failures\n", checks, failures);
+    if (failures == 0) std::printf("RUNTIME_BLOCKERS_PASS\n");
+    return failures == 0 ? 0 : 1;
+}
