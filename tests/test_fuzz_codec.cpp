@@ -295,8 +295,8 @@ const CapRow& cap_for(quant::Format f) {
         std::to_string((int)f));
 }
 
-// Enumerate every LIVE codec format (Operation Clean ladder: 69 live ids
-// inside a 105-slot id space; the 36 retired ids are not encodable).
+// Enumerate every LIVE codec format (live ladder: 138 valid ids inside a
+// 180-slot id space; retired/quarantined ids are not encodable).
 std::vector<quant::Format> supported_formats() {
     std::vector<quant::Format> out;
     out.reserve((size_t)quant::FORMAT_COUNT);
@@ -325,9 +325,9 @@ void roundtrip(quant::Format fmt, const std::vector<float>& w,
     // Budget contract (include/quant/block_codec.h): the stored payload never
     // exceeds ceil(claimed_bpw * n / 8) bytes — for FULL blocks and for tail
     // blocks alike. The former "+1 container-alignment byte" allowance was
-    // removed by Operation Clean task S3: after the L2 codec rewire every one
-    // of the 69 live formats fits the strict budget (measured: 0/1794
-    // format x size combinations over budget), so the allowance only hid
+    // removed by Operation Clean task S3: after the L2 codec rewire every
+    // live format fits the strict budget (measured: 0/1794 format x size
+    // combinations over budget at the S3 point), so the allowance only hid
     // regressions. Any overrun now FAILS instead of passing.
     const size_t claimed = quant::block_claimed_bytes(fmt, (uint32_t)n);
     FUZZ_REQUIRE(idx.size() + cb.size() <= claimed,
