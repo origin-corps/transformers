@@ -1265,6 +1265,32 @@ int main() {
         }
     }
 
+    // Rollback short history (upstream Kw = min(n_tok, K) rule):
+    // n_rs_seq=2 (K=3), conv_x [3,1], n_cols=2 -> n_tok=1, Kw=1:
+    // only slot0 (current [2,3]) written; slots 1,2 keep sentinels.
+    {
+        StubModel model;
+        quant::FusionArchCparams cp;
+        cp.n_rs_seq = 2;
+        quant::FusionArchGraphContext graph(model, quant::FusionUbatch{}, cp);
+        quant::FusionRecurrentState rs;
+        quant::FusionGraphInputRs inp;
+        inp.mctx = &rs;
+        auto state = graph.input_tensor("cstate_short", 6, 1);
+        auto conv_x = graph.input_tensor("convx_short", 3, 1, 1);
+        graph.build_conv_state_store(&inp, state, conv_x, 2, 0);
+        graph.t_logits = graph.reshape_2d(state, 6, 1);
+        const float sd[6] = {9, 9, 9, 9, 9, 9};
+        const float cd[3] = {1, 2, 3};
+        Inputs inputs;
+        inputs["cstate_short"] = {sd, 6};
+        inputs["convx_short"] = {cd, 3};
+        std::vector<float> logits;
+        if (run_case("state_store_rollback_short", graph, inputs, logits)) {
+            check_vec("state_store_rollback_short", logits, {2, 3, 9, 9, 9, 9}, 1e-6);
+        }
+    }
+
     // ---- gelu (tanh approximation): 0.5*x*(1+tanh(sqrt(2/pi)*x*(1+0.044715*x^2))) ----
     {
         StubModel model;
@@ -2687,7 +2713,179 @@ int main() {
         }
     }
 
-    if (failures == 0) {
+    
+    // ---- named input: quantized Q8_0 packed bytes ----
+    // One Q8_0 block: fp16 scale 1.0, qs all 1 -> row of 32 ones.
+    // x = ones[32] F32; out = 32.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        quant::FusionTensor w;
+        w.present = true;
+        w.type = quant::ArchElemType::Q8_0;
+        w.name = "w_q8";
+        w.ne = {32, 1, 1, 1};
+        w.nb = {2, 34, 34, 34};
+        const int32_t iw = graph.push_node(quant::FusionOp::kInput, {}, w);
+        auto x = graph.input_tensor("x_q8", 32);
+        quant::FusionTensor out;
+        out.present = true;
+        out.type = quant::ArchElemType::F32;
+        out.ne = {1, 1, 1, 1};
+        out.nb = {4, 4, 4, 4};
+        out.id = graph.push_node(quant::FusionOp::kMulMat, {iw, x.id}, out);
+        graph.t_logits = out;
+        unsigned char packed[34] = {};
+        packed[0] = 0x00; packed[1] = 0x3c; // fp16 1.0
+        for (int i = 2; i < 34; ++i) packed[i] = 1;
+        float ones[32];
+        for (int i = 0; i < 32; ++i) ones[i] = 1.0f;
+        Inputs inputs;
+        inputs["w_q8"] = {reinterpret_cast<const float *>(packed), 32};
+        inputs["x_q8"] = {ones, 32};
+        std::vector<float> logits;
+        if (run_case("named_input_q8_0", graph, inputs, logits)) {
+            // 32-term F32 accumulation in blocked vec_dot: bound ~2e-3.
+            check_vec("named_input_q8_0", logits, {32.0}, 1e-2);
+        }
+    }
+
+    // ---- F16 state snapshot round-trip ----
+    // state F16 [2] {1,2}; scaled = scale(state,2) cpy back into state.
+    // state_out must hold F16 bits of {2,4}; run2 feeds it via state_in
+    // (h16 -> F32 conversion) and scales again -> {4,8}.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        quant::FusionTensor state;
+        state.present = true;
+        state.type = quant::ArchElemType::F16;
+        state.name = "f16_state";
+        state.ne = {2, 1, 1, 1};
+        state.nb = {2, 4, 4, 4};
+        const int32_t ist = graph.push_node(quant::FusionOp::kInput, {}, state);
+        quant::FusionTensor scaled;
+        scaled.present = true;
+        scaled.type = quant::ArchElemType::F16;
+        scaled.name = "scaled_state";
+        scaled.ne = {2, 1, 1, 1};
+        scaled.nb = {2, 4, 4, 4};
+        std::array<float, 4> sf{2.0f, 0.0f, 0.0f, 0.0f};
+        scaled.id = graph.push_node(quant::FusionOp::kScale, {ist}, scaled, {}, sf);
+        quant::FusionTensor wrote;
+        wrote.present = true;
+        wrote.type = quant::ArchElemType::F16;
+        wrote.name = "wrote_state";
+        wrote.ne = {2, 1, 1, 1};
+        wrote.nb = {2, 4, 4, 4};
+        wrote.id = graph.push_node(quant::FusionOp::kCpy, {scaled.id, ist}, wrote);
+        auto eye = graph.input_tensor("eye2", 2, 2);
+        quant::FusionTensor fin;
+        fin.present = true;
+        fin.type = quant::ArchElemType::F32;
+        fin.ne = {2, 1, 1, 1};
+        fin.nb = {4, 8, 8, 8};
+        fin.id = graph.push_node(quant::FusionOp::kMulMat, {eye.id, wrote.id}, fin);
+        graph.t_logits = fin;
+        const float sd[2] = {1.0f, 2.0f};
+        const float eye_data[4] = {1, 0, 0, 1};
+        Inputs inputs;
+        inputs["f16_state"] = {sd, 2};
+        inputs["eye2"] = {eye_data, 4};
+        quant::FusionExecutor exec;
+        std::vector<float> logits;
+        std::string error;
+        quant::FusionStateMap state_out;
+        quant::FusionExecutorRunOptions opt;
+        opt.state_out = &state_out;
+        const bool ok1 = exec.run(graph, inputs, logits, &error, nullptr, opt);
+        CHECK(ok1);
+        if (!ok1) std::printf("executor failed: %s\n", error.c_str());
+        auto it = state_out.find("f16_state");
+        CHECK(it != state_out.end());
+        if (it != state_out.end()) {
+            CHECK(it->second.type == quant::ArchElemType::F16);
+            CHECK(it->second.h16.size() == 2 && it->second.h16[0] == 0x4000 && it->second.h16[1] == 0x4400);
+            quant::FusionStateMap state_out2;
+            quant::FusionExecutorRunOptions opt2;
+            opt2.state_in = &state_out;
+            opt2.state_out = &state_out2;
+            const bool ok2 = exec.run(graph, inputs, logits, &error, nullptr, opt2);
+            CHECK(ok2);
+            if (!ok2) std::printf("executor failed: %s\n", error.c_str());
+            auto it2 = state_out2.find("f16_state");
+            CHECK(it2 != state_out2.end());
+            if (it2 != state_out2.end()) {
+                CHECK(it2->second.h16.size() == 2 && it2->second.h16[0] == 0x4400 && it2->second.h16[1] == 0x4800);
+            }
+        }
+    }
+
+    // ---- rwkv_wkv7 with F16 inputs (kernel F32-only -> cast path) ----
+    // S=4, a=b=w=0, k=r=1, v=[1,2,3,4]: y_i = 4*v_i, state rows v_i.
+    // Result cast back to F16, then identity mul_mat (F32) to logits.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        quant::FusionTensor rt, wt, kt, vt, kkt, kat, stt;
+        auto mk = [&](quant::FusionTensor & t, const char * name, int64_t n0) {
+            t.present = true;
+            t.type = quant::ArchElemType::F16;
+            t.name = name;
+            t.ne = {n0, 1, 1, 1};
+            t.nb = {2, 2 * n0, 2 * n0, 2 * n0};
+            t.id = graph.push_node(quant::FusionOp::kInput, {}, t);
+        };
+        mk(rt, "r7f", 4); mk(wt, "w7f", 4); mk(kt, "k7f", 4);
+        mk(vt, "v7f", 4); mk(kkt, "kk7f", 4); mk(kat, "ka7f", 4);
+        mk(stt, "s7f", 16);
+        quant::FusionTensor out;
+        out.present = true;
+        out.type = quant::ArchElemType::F16;
+        out.ne = {4, 5, 1, 1};
+        out.nb = {2, 8, 40, 40};
+        out.id = graph.push_node(quant::FusionOp::kRwkvWkv7,
+                                 {rt.id, wt.id, kt.id, vt.id, kkt.id, kat.id, stt.id}, out);
+        quant::FusionTensor flat;
+        flat.present = true;
+        flat.type = quant::ArchElemType::F16;
+        flat.name = "flat7f";
+        flat.ne = {20, 1, 1, 1};
+        flat.nb = {2, 40, 40, 40};
+        flat.id = graph.push_node(quant::FusionOp::kReshape, {out.id}, flat);
+        auto eye = graph.input_tensor("eye7f", 20, 20);
+        quant::FusionTensor fin;
+        fin.present = true;
+        fin.type = quant::ArchElemType::F32;
+        fin.ne = {20, 1, 1, 1};
+        fin.nb = {4, 80, 80, 80};
+        fin.id = graph.push_node(quant::FusionOp::kMulMat, {eye.id, flat.id}, fin);
+        graph.t_logits = fin;
+        const float ones[4] = {1, 1, 1, 1};
+        const float zeros[4] = {0, 0, 0, 0};
+        const float vvals[4] = {1, 2, 3, 4};
+        const float svals[16] = {};
+        float eye_data[400] = {};
+        for (int i = 0; i < 20; ++i) eye_data[i * 20 + i] = 1.0f;
+        Inputs inputs;
+        inputs["r7f"] = {ones, 4};
+        inputs["w7f"] = {zeros, 4};
+        inputs["k7f"] = {ones, 4};
+        inputs["v7f"] = {vvals, 4};
+        inputs["kk7f"] = {zeros, 4};
+        inputs["ka7f"] = {zeros, 4};
+        inputs["s7f"] = {svals, 16};
+        inputs["eye7f"] = {eye_data, 400};
+        std::vector<float> logits;
+        if (run_case("rwkv_wkv7_f16", graph, inputs, logits)) {
+            std::vector<double> expected;
+            for (int i = 0; i < 4; ++i) expected.push_back(4.0 * (i + 1));
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 4; ++j) expected.push_back(i + 1);
+            check_vec("rwkv_wkv7_f16", logits, expected, 1e-2);
+        }
+    }
+if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;
     }

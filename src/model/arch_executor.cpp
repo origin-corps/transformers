@@ -47,6 +47,9 @@ struct ExecutorState {
     // Executor-owned byte buffers (generated masks) copied into tensors
     // after allocation; kept alive in this state until the graph ran.
     std::vector<std::pair<quant_tensor_tensor *, std::vector<uint8_t>>> owned_fills;
+    // F32 conversions of F16/BF16 state inputs, kept alive until compute
+    // (pending_copies may reference them after allocation).
+    std::vector<std::vector<float>> owned_floats;
     // Results of state_store nodes, expanded into the compute graph in
     // recorded order before the logits expansion (state write-back must
     // be computed even when no live value depends on it).
@@ -302,6 +305,24 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                     resolved.n_elements = out.n_elements();
                     resolved.data = state_src->f32.empty() ? nullptr : state_src->f32.data();
                     resolved.idata = state_src->i32.empty() ? nullptr : state_src->i32.data();
+                    if ((out.type == ArchElemType::F16 || out.type == ArchElemType::BF16) &&
+                        !state_src->h16.empty()) {
+                        // Convert raw 16-bit state words to F32; the F16/
+                        // BF16 branch below converts back losslessly for
+                        // representable values.
+                        std::vector<float> conv(state_src->h16.size());
+                        if (out.type == ArchElemType::F16) {
+                            quant_tensor_fp16_to_fp32_row(
+                                reinterpret_cast<const quant_tensor_fp16_t *>(state_src->h16.data()),
+                                conv.data(), static_cast<int64_t>(conv.size()));
+                        } else {
+                            quant_tensor_bf16_to_fp32_row(
+                                reinterpret_cast<const quant_tensor_bf16_t *>(state_src->h16.data()),
+                                conv.data(), static_cast<int64_t>(conv.size()));
+                        }
+                        st.owned_floats.push_back(std::move(conv));
+                        resolved.data = st.owned_floats.back().data();
+                    }
                     if (out.type == ArchElemType::F32 && !resolved.data && out.n_elements() > 0) {
                         return fail("executor: state input '" + out.name + "' has no F32 data");
                     }
@@ -366,8 +387,14 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                     }
                     st.owned_fills.emplace_back(result, std::move(bytes));
                 } else {
-                    return fail("executor: named inputs support F32/I32/F16/BF16 element types only (node " +
-                                std::to_string(ni) + ", op '" + fusion_op_name(node.op) + "')");
+                    // Quantized types (Q8_0/Q4_0/Q4_K/Q5_K/Q6_K/Q8_K):
+                    // `data` carries the packed block bytes; element
+                    // count was checked above, byte count comes from the
+                    // allocated tensor (pending_copies memcpy nbytes).
+                    if (!resolved.data) {
+                        return fail("executor: input '" + out.name + "' has no packed quantized data");
+                    }
+                    st.pending_copies.emplace_back(result, resolved.data);
                 }
                 break;
             }
@@ -1154,7 +1181,29 @@ case FusionOp::kMulMatId: {
                 // Head sizes that are not a multiple of the widest SIMD
                 // step route inside tensor-core to a scalar per-channel
                 // recurrence (numerically identical); no longer rejected.
-                if (ok) result = quant_tensor_rwkv_wkv7(ctx, r, w, k, v, kk, ka, s);
+                // The kernel is F32-only: F16/BF16 inputs are cast to F32
+                // (lossless widening), and the packed [y | state] result
+                // is cast back when the recorded output is 16-bit.
+                if (ok) {
+                    auto to_f32 = [&](quant_tensor_tensor * t) {
+                        return (t && t->type != QUANT_TENSOR_TYPE_F32)
+                                   ? quant_tensor_cast(ctx, t, QUANT_TENSOR_TYPE_F32)
+                                   : t;
+                    };
+                    auto * r32 = to_f32(r);
+                    auto * w32 = to_f32(w);
+                    auto * k32 = to_f32(k);
+                    auto * v32 = to_f32(v);
+                    auto * a32 = to_f32(kk);
+                    auto * b32 = to_f32(ka);
+                    auto * s32 = to_f32(s);
+                    if (r32 && w32 && k32 && v32 && a32 && b32 && s32) {
+                        result = quant_tensor_rwkv_wkv7(ctx, r32, w32, k32, v32, a32, b32, s32);
+                    }
+                    if (result && out.type != ArchElemType::F32) {
+                        result = quant_tensor_cast(ctx, result, to_tensor_type(out.type));
+                    }
+                }
                 break;
             }
             case FusionOp::kRecurrentRead: {
@@ -1194,13 +1243,13 @@ case FusionOp::kMulMatId: {
                 const int64_t n_cols = node.iparams[0];
                 const int64_t offs = node.iparams[1];   // byte offset into per-seq state
                 const int64_t head = node.iparams[2];
-                // Rollback replay (n_rs_seq > 0): in addition to the
-                // current conv state, keep n_rs_seq extra *newest-first*
-                // rollback snapshots. Slot r (1..n_rs_seq) holds the
-                // overlapping conv window that was current r tokens
-                // earlier; all snapshots are derivable from conv_x alone
-                // (windows slide left one token per slot, clamping at
-                // conv_x start when history is shorter than r).
+                // Rollback replay (n_rs_seq > 0), upstream layout
+                // (llama-graph.cpp build_conv_state_store, TAG_RECURRENT_
+                // ROLLBACK_SPLITS): K = n_rs_seq+1 slots; only
+                // Kw = min(n_seq_tokens, K) windows are written; slot j
+                // (0 = newest) holds the window starting at column
+                // n_seq_tokens - j; slots >= Kw are left unwritten. All
+                // snapshots are overlapping slices of conv_x alone.
                 const int64_t n_rs_seq = graph.cparams().n_rs_seq;
                 if (n_cols <= 0 || head < 0 || cxd.ne_dim(0) < n_cols ||
                     std_.ne_dim(0) < n_cols * cxd.ne_dim(1)) {
@@ -1238,10 +1287,16 @@ case FusionOp::kMulMatId: {
                         st.write_destinations.push_back(cell);
                     }
                     // Rollback snapshots (newest-first): slot r gets the
-                    // conv_x window starting r tokens earlier (clamped).
-                    for (int64_t r = 1; r <= n_rs_seq && result; ++r) {
+                    // conv_x window starting r tokens earlier. Only
+                    // Kw = min(n_tok, K) windows exist; higher slots are
+                    // unwritten (upstream leaves them untouched).
+                    const int64_t n_slots = n_rs_seq > 0 ? std::min<int64_t>(n_tok, n_rs_seq + 1) : 1;
+                    if (n_rs_seq > 0 && n_tok < 1) {
+                        return fail("executor: state_store rollback replay needs at least one"
+                                    " new token at node " + std::to_string(ni));
+                    }
+                    for (int64_t r = 1; r < n_slots && result; ++r) {
                         int64_t src_row = n_tok - r;
-                        if (src_row < 0) src_row = 0;
                         auto * snapshot = quant_tensor_view_3d(
                             ctx, conv_x, n_cols, cxd.ne_dim(1), n_seqs,
                             static_cast<size_t>(conv_x->nb[1]), static_cast<size_t>(conv_x->nb[2]),
@@ -1437,9 +1492,12 @@ case FusionOp::kMulMatId: {
             } else if (rec.type == ArchElemType::I32) {
                 snap.i32.assign(static_cast<const int32_t *>(rec.tensor->data),
                                 static_cast<const int32_t *>(rec.tensor->data) + n);
+            } else if (rec.type == ArchElemType::F16 || rec.type == ArchElemType::BF16) {
+                snap.h16.assign(static_cast<const uint16_t *>(rec.tensor->data),
+                                static_cast<const uint16_t *>(rec.tensor->data) + n);
             } else {
                 return fail("executor: state snapshot for '" + rec.name +
-                            "' supports F32/I32 tensors only");
+                            "' supports F32/I32/F16/BF16 tensors only");
             }
             snapshots.emplace_back(rec.name, std::move(snap));
         }
