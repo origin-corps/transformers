@@ -834,6 +834,90 @@ int main() {
         fusion_model_context_destroy(ctx3); fusion_model_destroy(m3);
     }
 
+    // =============== (7) prompt checkpoint load_tgt/load_dft ===============
+    {
+        std::string err;
+        fusion_model * m = fusion_model_load_gguf(model_path.c_str(), &err);
+        fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
+        const fusion_model_seq_id seq = 5;
+        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7};
+        const size_t n = toks.size();
+        std::vector<fusion_model_pos> poss(n);
+        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        {
+            std::vector<fusion_model_seq_id> seqs(n, seq);
+            std::vector<int8_t> outputs(n, 1);
+            auto b = make_batch(seqs, toks, poss, outputs);
+            auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+        }
+        fusion_common_prompt_checkpoint ckpt;
+        ckpt.update_pos((int64_t) n, 0, (fusion_model_pos) n - 1);
+        ckpt.update_tgt(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+        CHECK(!ckpt.data_tgt.empty());
+        CHECK(ckpt.data_tgt.size() == fusion_model_state_seq_get_size_ext(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+
+        // continuation reference at pos n
+        const fusion_model_token cont_tok = 11;
+        std::vector<float> cont_want;
+        {
+            std::vector<fusion_model_seq_id> seqs2{seq};
+            std::vector<fusion_model_token> t2{cont_tok};
+            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
+            std::vector<int8_t> o2{1};
+            auto b = make_batch(seqs2, t2, p2, o2);
+            auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+            cont_want = logits_at(ctx, 0);
+        }
+        CHECK(!cont_want.empty());
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq) == (fusion_model_pos) n);
+
+        // load rolls ctx back to the checkpoint; re-fold is bitwise
+        CHECK(ckpt.load_tgt(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq) == (fusion_model_pos) n - 1);
+        {
+            std::vector<fusion_model_seq_id> seqs2{seq};
+            std::vector<fusion_model_token> t2{cont_tok};
+            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
+            std::vector<int8_t> o2{1};
+            auto b = make_batch(seqs2, t2, p2, o2);
+            auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+            CHECK(bitwise_eq(logits_at(ctx, 0), cont_want));
+        }
+
+        // cross-context load into a fresh ctx reproduces the continuation
+        fusion_model * m2 = fusion_model_load_gguf(model_path.c_str(), &err);
+        fusion_model_context * ctx2 = fusion_model_create_context(m2, 512, 512, 512, 512);
+        CHECK(ckpt.load_tgt(ctx2, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+        {
+            std::vector<fusion_model_seq_id> seqs2{seq};
+            std::vector<fusion_model_token> t2{cont_tok};
+            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
+            std::vector<int8_t> o2{1};
+            auto b = make_batch(seqs2, t2, p2, o2);
+            auto ext = b.render_ext();
+            CHECK(fusion_model_process(ctx2, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
+            CHECK(bitwise_eq(logits_at(ctx2, 0), cont_want));
+        }
+
+        // failure edges: tampered blob rejected without mutating ctx;
+        // null/empty semantics match server call sites
+        fusion_common_prompt_checkpoint bad = ckpt;
+        bad.data_tgt[0] ^= 0xFF; // corrupt FSQ1 magic -> strict deserialize rejects
+        const fusion_model_pos before = fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq);
+        CHECK(!bad.load_tgt(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq) == before);
+        fusion_common_prompt_checkpoint empty_ckpt;
+        CHECK(!empty_ckpt.load_tgt(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+        CHECK(!ckpt.load_tgt(nullptr, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+        CHECK(ckpt.load_dft(nullptr, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+
+        fusion_model_context_destroy(ctx); fusion_model_destroy(m);
+        fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
+    }
+
     std::printf("[runtime-blockers] %d checks, %d failures\n", checks, failures);
     if (failures == 0) std::printf("RUNTIME_BLOCKERS_PASS\n");
     return failures == 0 ? 0 : 1;
