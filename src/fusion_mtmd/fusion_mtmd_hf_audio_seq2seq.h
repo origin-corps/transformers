@@ -61,6 +61,8 @@ struct fusion_mtmd_hf_family_info {
     const char * fusion_path;  // builder/trunk that covers (or would cover) it
     int          status;       // fusion_mtmd_hf_family_status
     const char * blocker;      // exact missing op/step; "" when none
+    const char * wire;         // provisioning spec: tensors/inputs a GGUF wire
+                               // for this family must supply (loader/graph names)
 };
 
 const fusion_mtmd_hf_family_info * fusion_mtmd_hf_family_table(size_t * count);
@@ -126,6 +128,10 @@ struct fusion_mtmd_hf_seq2seq_config {
     float   eps      = 1e-5f;
     int     norm_kind = FUSION_MTMD_HF_NORM_RMS_PRE;
     int     act       = FUSION_MTMD_HF_ACT_RELU;
+    // Attention-logit softcap (T5Gemma style): when > 0, scores are mapped
+    // through cap * tanh(scale * scores / cap) before softmax (scale folded
+    // in, soft_max_ext scale = 1). 0 disables. Existing tanh op only.
+    float   softcap   = 0.0f;
 };
 
 struct fusion_mtmd_hf_attn_weights {
@@ -137,6 +143,10 @@ struct fusion_mtmd_hf_attn_weights {
     quant_tensor_tensor * v_b = nullptr;
     quant_tensor_tensor * o_w = nullptr;
     quant_tensor_tensor * o_b = nullptr;
+    // Optional per-head Q/K RMSNorm weights [d_head] (Gemma/T5Gemma style),
+    // applied after reshape to [d_head, n_head, n_pos] when non-null.
+    quant_tensor_tensor * q_norm_w = nullptr;
+    quant_tensor_tensor * k_norm_w = nullptr;
     // Optional caller-owned additive score bias / mask, layout matching the
     // kq tensor [n_kv, n_q, n_head] (broadcast rules of soft_max_ext apply).
     // nullptr -> bidirectional (encoder) / unmasked cross-attention.
@@ -207,3 +217,31 @@ quant_tensor_tensor * fusion_mtmd_hf_build_decoder_stack(
         quant_tensor_tensor * inp, quant_tensor_tensor * enc_out,
         quant_tensor_tensor * pos_embd,
         quant_tensor_tensor * final_norm_w, quant_tensor_tensor * final_norm_b);
+
+// ---------------------------------------------------------------------------
+// RVQ + length-regulator helpers (existing ops only: mul_mat, sub, argmax,
+// get_rows). These close the *lookup/expand* part of the RVQ-codec and
+// FastSpeech2 rows; the surrounding codec/variance stacks stay blocked
+// (see the registry), and no sparse/graph-dynamic op is introduced.
+// ---------------------------------------------------------------------------
+
+// Nearest-codebook lookup for one RVQ stage.
+//   x:        [d, n] vectors to quantize (quant_tensor layout, ne0 = d)
+//   codebook: [d, C] code vectors as columns
+//   code_bias: optional [C, 1] caller tensor of -0.5*||c||^2 (broadcast
+//              over n); nullptr assumes unit-norm codes. Nearest neighbour
+//              argmin ||x-c||^2 == argmax (x.c - 0.5||c||^2).
+// Returns the selected code vectors [d, n] (get_rows on argmax indices).
+// Residual for the next stage is caller-side: sub(x, selected).
+quant_tensor_tensor * fusion_mtmd_hf_rvq_lookup(
+        quant_tensor_context * ctx,
+        quant_tensor_tensor * x, quant_tensor_tensor * codebook,
+        quant_tensor_tensor * code_bias);
+
+// Length-regulator expand with caller-supplied indices:
+// idx is an I32 1-D tensor of source-token indices (host-side durations
+// expanded to indices; in-graph duration->index expansion remains the
+// FastSpeech2 blocker). Returns get_rows(x, idx): [d, len(idx)].
+quant_tensor_tensor * fusion_mtmd_hf_expand_by_indices(
+        quant_tensor_context * ctx,
+        quant_tensor_tensor * x, quant_tensor_tensor * idx_i32);
