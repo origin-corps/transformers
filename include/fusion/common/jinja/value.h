@@ -170,8 +170,11 @@ struct value_t {
     virtual bool is_hashable() const { return false; }
     virtual bool is_immutable() const { return true; }
     virtual hasher unique_hash() const noexcept = 0;
-    // NOT-IMPLEMENTED-TRACKED[E-003]: C++20 <=> operator
-    // NOTE: We are treating == as equivalent (for normal comparisons) and != as strict nonequal (for strict (is) comparisons)
+    // NOTE: We are treating == as equivalent (for normal comparisons) and != as strict nonequal (for strict (is) comparisons).
+    // There is deliberately no C++20 <=> ordering operator: ==/!= above are
+    // intentionally asymmetric, and cross-kind ordering is undefined in
+    // Jinja semantics, so a three-way comparison could not be made
+    // consistent with them. Ordering goes through value_compare() instead.
     virtual bool operator==(const value_t & other) const { return equivalent(other); }
     virtual bool operator!=(const value_t & other) const { return nonequal(other); }
 

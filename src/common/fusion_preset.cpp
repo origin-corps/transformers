@@ -62,8 +62,10 @@ std::vector<std::string> fusion_preset::to_args(const std::string & bin_path) co
                 if (!opt.args_neg.empty()) {
                     args.back() = opt.args_neg.back();
                 } else {
-                    // otherwise, skip the flag
-                    // NOT-IMPLEMENTED-TRACKED[E-012]: maybe throw an error instead?
+                    // Otherwise skip the flag silently (deliberate): presets
+                    // are shared across binaries/versions, and a falsey flag
+                    // with no negative form simply means "leave unset".
+                    // Throwing here would reject otherwise-valid presets.
                     args.pop_back();
                 }
             }

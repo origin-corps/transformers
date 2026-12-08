@@ -44,11 +44,18 @@ struct fusion_mtmd_audio_cache {
 
     std::vector<float> hann_window;
 
+    // hann_window zero-padded (centered) to a frame size at init time, so
+    // log_mel_spectrogram does not rebuild it on every call; empty when not
+    // precomputed (callers fall back to padding locally).
+    std::vector<float> hann_window_padded;
+
     fusion_mtmd_audio_mel_filters filters;
 
     void fill_sin_cos_table(uint32_t n);
 
     void fill_hann_window(uint32_t length, bool periodic);
+
+    void fill_hann_window_padded(uint32_t frame_size);
 
     // Build mel filterbank matrix [n_mel × n_fft_bins] at runtime.
     // n_fft_bins must be (N_fft / 2 + 1). Example: if N_fft=512 -> n_fft_bins=257.
