@@ -64,6 +64,16 @@ Converter scope limits, stated honestly (tracked follow-ups, not silent gaps):
 
 ## 2. Examples inventory (pinned `examples/`, 29 directories + 2 files)
 
+Final-wave-2 re-audit (rebase onto integrator `d56c944`): the 18
+RUNTIME-BLOCKED rows below were rechecked against the current tree. No
+`llama.h`-compatible public API exists (`include/` has no `llama.h`; the
+`fusion_model_*` decode surface lives in server-internal
+`src/model_server/model_shim_runtime.h`, not a public example SDK), and
+server speculative state remains a stub
+(`fusion_common_speculative_get_state` returns false in
+`model_shim_misc.cpp`). The rows therefore stand unchanged; user-visible
+behaviour is covered by the server/tools equivalents named per row.
+
 Final-wave disposition (slice/server-tests): every upstream example now has
 an explicit row below — TRANSLATED (built + tested here), RUNTIME-BLOCKED
 with the named missing Fusion surface (no fake `llama.h` runtime is

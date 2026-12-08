@@ -2843,6 +2843,7 @@ int main() {
             check_vec("xielu_values", out, expect, 1e-4);
         }
     }
+    }
 
     // ---- per-head attention gate (Spark-style core gating): numeric ----
     {
@@ -2878,6 +2879,7 @@ int main() {
             check_vec("attn_gate_values", out, {0.5, 1.0, 1.5, 2.0}, 1e-4);
         }
     }
+    }
 
     // ---- rope on trailing dims via slice+rope+concat (MiniCPM3-style) ----
     {
@@ -2910,6 +2912,7 @@ int main() {
                 CHECK(std::abs(n1 - 5.0) < 1e-4);
             }
         }
+    }
     }
 
     // ---- rwkv_wkv7 with F16 inputs (kernel F32-only -> cast path) ----
@@ -2976,7 +2979,7 @@ int main() {
             check_vec("rwkv_wkv7_f16", logits, expected, 1e-2);
         }
     }
-if (failures == 0) {
+
     if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;

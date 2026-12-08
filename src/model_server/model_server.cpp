@@ -198,7 +198,11 @@ static bool fusion_server_prepare_params(fusion_common_params & params, fusion_s
 // ---------------------------------------------------------------------------
 // Ollama-style pull verb + registry-compatible manifest/blob serving for
 // local files. Scope bound (documented, not claimed):
-//   - local regular files only; no remote registry downloads;
+//   - local regular files only; no remote registry downloads. Proven
+//     bound: the vendored cpp-httplib target is built without
+//     CPPHTTPLIB_OPENSSL_SUPPORT (third_party/cpp-httplib/CMakeLists.txt),
+//     so no HTTPS client surface exists in-tree and model_models.cpp
+//     throws on any HTTPS URL; Ollama's registry is HTTPS-only.
 //   - name resolution order: explicit existing local model path; current
 //     model match (path/filename/stem); `models_dir` + name(+known ext);
 //   - known model extensions only; names containing `..`, `/`, `\`, `:`
