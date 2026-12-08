@@ -260,7 +260,8 @@ loud drop, tied lm_head, logit_scale/sliding_window/vocab/rope-dim;
 Cohere2Moe + Cohere2Vision deferred, listed below).
 
 Delivered in the converters wave 6 slice (rebased onto integrator tip
-`698df31`): 4 further specs (94 total, 87 distinct wire architectures) —
+`698df31`): 4 further specs (94 total on that base; 88 distinct wire
+architectures after the integrator union) —
 whole-file completions of `gpt_oss.py` (MXFP4 expert blocks/scales
 repacked to wire type 39 via the pinned nibble-layout transform, gate_up
 even/odd slicing, `*_blocks_blocks` name normalization, sinks; dense
