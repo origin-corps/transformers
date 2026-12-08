@@ -161,6 +161,7 @@ struct fusion_model_batch_ext {
     // fields above at them; the raw pointers are invalidated by the next
     // render, never by unrelated mutation while a batch is being decoded.
     std::vector<fusion_model_token> token_store;
+    std::vector<float> embd_store; // rendered per-position embd rows (n_embd each) when present
     std::vector<fusion_model_pos> pos_store;
     std::vector<int8_t> logits_store;
     std::vector<int32_t> n_seq_id_store;
