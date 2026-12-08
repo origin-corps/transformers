@@ -287,7 +287,6 @@ void fusion_server_queue::fusion_server_yield_to_queue(std::function<void()> && 
 }
 
 void fusion_server_queue::fusion_server_start_loop(int64_t idle_sleep_ms) {
-    running = true;
     time_last_task = fusion_tensor_time_ms();
 
     // spawn the worker thread used by yield_to_queue()
