@@ -884,6 +884,18 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+class FusionLagunaModel final : public FusionArchModelBase {
+public:
+    FusionLagunaModel() : FusionArchModelBase(QuantArch::Laguna) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    std::vector<int64_t> head_counts_; // per-layer query heads probed from attn_q dims
+    std::vector<int64_t> gate_widths_; // per-layer gate output width (per-head vs per-element)
+};
+
 class FusionLfm2MoeModel final : public FusionArchModelBase {
 public:
     FusionLfm2MoeModel() : FusionArchModelBase(QuantArch::Lfm2moe) {}
