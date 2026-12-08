@@ -5,8 +5,10 @@
 // fill at tiny dims) pushed through the real generic encoder/decoder graph
 // builder in this tree. Passing proves graph execution numerics for the
 // covered configurations (BART-style post-LN/GELU, T5-style RMS-pre/ReLU,
-// uMT5-style RMS-pre/gated-GELU, Pegasus-style pre-LN/GELU) plus the
-// bidirectional / causal / cross-attention semantics. It does NOT verify
+// uMT5-style RMS-pre/gated-GELU, Pegasus-style pre-LN/GELU, T5Gemma-style
+// RMS-pre/gated-GELU+qk-norm+softcap+window-mask) plus the bidirectional /
+// causal / cross-attention semantics, RVQ lookup, and expand-by-indices
+// helpers. It does NOT verify
 // real checkpoint weights:
 // no GGUF wire provisioning for these families exists yet (the registry in
 // fusion_mtmd_hf_audio_seq2seq.cpp states, per family, exactly what is
@@ -129,9 +131,29 @@ void check_registry() {
               fusion_mtmd_hf_family_lookup("led")->status == FUSION_MTMD_HF_BLOCKED_OP,
           "led: proven-blocker row (local-window attention op)");
     check(fusion_mtmd_hf_family_lookup("t5gemma") != nullptr &&
-              fusion_mtmd_hf_family_lookup("t5gemma")->status == FUSION_MTMD_HF_BLOCKED_OP,
-          "t5gemma: proven-blocker row (attention-logit softcap op)");
+              fusion_mtmd_hf_family_lookup("t5gemma")->status == FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
+          "t5gemma: generic builder verified (softcap + qk-norm + window mask, case E)");
+    check(fusion_mtmd_hf_family_lookup("t5gemma2") != nullptr &&
+              fusion_mtmd_hf_family_lookup("t5gemma2")->status == FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
+          "t5gemma2: generic builder verified (same config as t5gemma)");
     check(fusion_mtmd_hf_family_lookup("does_not_exist") == nullptr, "unknown family lookup fails cleanly");
+    bool wire_ok = true;
+    for (size_t i = 0; i < n; i++) {
+        if (!table[i].wire || !table[i].wire[0]) {
+            wire_ok = false;
+            std::printf("    row without wire provisioning spec: %s\n", table[i].hf_name);
+        }
+    }
+    check(wire_ok, "every row carries a wire provisioning spec");
+    const auto * granite = fusion_mtmd_hf_family_lookup("granite_speech");
+    check(granite && std::strstr(granite->wire, "TN_ATTN_REL_POS_EMB") != nullptr &&
+              std::strstr(granite->wire, "TN_QF_PROJ") != nullptr,
+          "granite_speech wire spec names Shaw-RPE + QFormer tensors");
+    const auto * whisper = fusion_mtmd_hf_family_lookup("whisper");
+    check(whisper && std::strstr(whisper->wire, "conv1d_1") != nullptr,
+          "whisper wire spec names conv1d trunk tensors");
+    check(n_generic == 15 && n_existing == 2 && n_formula == 22 && n_blocked == 15,
+          "status split pinned: generic=15 existing=2 formula=22 blocked=15");
     std::printf("  status counts: generic=%d existing=%d formula=%d blocked=%d\n",
                 n_generic, n_existing, n_formula, n_blocked);
 }
@@ -450,11 +472,15 @@ struct SeqCase {
     uint64_t seed_ctr = 1000;
     uint64_t next_seed() { return seed_ctr += 0x9e3779b97f4a7c15ull; }
 
-    void provision_attn(fusion_mtmd_hf_attn_weights & a, bool biases) {
+    void provision_attn(fusion_mtmd_hf_attn_weights & a, bool biases, bool qk_norm = false) {
         a.q_w = synth.make(kEmbd, kEmbd, 0.05f, 0.0f, next_seed());
         a.k_w = synth.make(kEmbd, kEmbd, 0.05f, 0.0f, next_seed());
         a.v_w = synth.make(kEmbd, kEmbd, 0.05f, 0.0f, next_seed());
         a.o_w = synth.make(kEmbd, kEmbd, 0.05f, 0.0f, next_seed());
+        if (qk_norm) {
+            a.q_norm_w = synth.vec(kEmbd / kHead, 0.01f, 1.0f, next_seed());
+            a.k_norm_w = synth.vec(kEmbd / kHead, 0.01f, 1.0f, next_seed());
+        }
         if (biases) {
             a.q_b = synth.vec(kEmbd, 0.01f, 0.0f, next_seed());
             a.k_b = synth.vec(kEmbd, 0.01f, 0.0f, next_seed());
@@ -483,7 +509,8 @@ struct SeqCase {
 };
 
 SeqCase make_case(fusion_mtmd_backends & backends, int norm_kind, int act, bool biases, bool gated,
-                  bool with_pos, bool cross_bias_on, bool enc_bias_on) {
+                  bool with_pos, bool cross_bias_on, bool enc_bias_on,
+                  bool qk_norm = false, bool band_mask = false) {
     SeqCase c;
     c.cfg.n_embd    = kEmbd;
     c.cfg.n_head    = kHead;
@@ -501,12 +528,15 @@ SeqCase make_case(fusion_mtmd_backends & backends, int norm_kind, int act, bool 
         c.pos_tgt = c.synth.make(kEmbd, kTgt, 0.05f, 0.0f, c.next_seed());
     }
 
-    // Causal mask in kq layout [n_kv, n_q]: element (kv, q) lives at q*n_kv+kv.
+    // Decoder mask in kq layout [n_kv, n_q]: element (kv, q) at q*n_kv+kv.
+    // band_mask: causal + sliding window of 2 (kv in [q-1, q]) — the dense
+    // additive-mask form of T5Gemma/LED-style local attention semantics.
     {
         std::vector<float> mask((size_t) kTgt * (size_t) kTgt, 0.0f);
         for (int64_t q = 0; q < kTgt; q++) {
             for (int64_t kv = 0; kv < kTgt; kv++) {
-                mask[(size_t) q * (size_t) kTgt + (size_t) kv] = kv > q ? -1e9f : 0.0f;
+                const bool allowed = band_mask ? (kv <= q && kv >= q - 1) : (kv <= q);
+                mask[(size_t) q * (size_t) kTgt + (size_t) kv] = allowed ? 0.0f : -1e9f;
             }
         }
         c.causal_mask = c.synth.make(kTgt, kTgt, 0.0f, 0.0f, 7);
@@ -522,7 +552,7 @@ SeqCase make_case(fusion_mtmd_backends & backends, int norm_kind, int act, bool 
     for (int il = 0; il < 2; il++) {
         fusion_mtmd_hf_encoder_layer_weights L{};
         c.provision_norm(L.norm1_w, L.norm1_b, biases);
-        c.provision_attn(L.attn, biases);
+        c.provision_attn(L.attn, biases, qk_norm);
         if (il == 0 && enc_bias_on) {
             L.attn.score_bias = c.enc_rel_bias;
         }
@@ -533,10 +563,10 @@ SeqCase make_case(fusion_mtmd_backends & backends, int norm_kind, int act, bool 
     for (int il = 0; il < 2; il++) {
         fusion_mtmd_hf_decoder_layer_weights L{};
         c.provision_norm(L.norm1_w, L.norm1_b, biases);
-        c.provision_attn(L.self_attn, biases);
+        c.provision_attn(L.self_attn, biases, qk_norm);
         L.self_attn.score_bias = c.causal_mask;
         c.provision_norm(L.norm2_w, L.norm2_b, biases);
-        c.provision_attn(L.cross_attn, biases);
+        c.provision_attn(L.cross_attn, biases, qk_norm);
         if (il == 0 && cross_bias_on) {
             L.cross_attn.score_bias = c.cross_bias;
         }
@@ -549,6 +579,76 @@ SeqCase make_case(fusion_mtmd_backends & backends, int norm_kind, int act, bool 
     // One allocation pass now that every tensor of the case exists.
     c.synth.alloc();
     return c;
+}
+
+void check_rvq_expand(fusion_mtmd_backends & backends) {
+    std::printf("RVQ lookup + expand_by_indices (existing ops):\n");
+    SynthTensors synth;
+    synth.init(backends.backend_cpu);
+
+    // Codebook [d=4, C=3]: c0=(1,0,0,0) c1=(0,1,0,0) c2=(0,0,1,0).
+    auto * codebook = synth.make(4, 3, 0.0f, 0.0f, 1);
+    synth.stage(codebook, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+    auto * bias = synth.make(3, 1, 0.0f, 0.0f, 2);
+    synth.stage(bias, {-0.5f, -0.5f, -0.5f});
+    // x [4, 2]: col0 near c1, col1 near c2.
+    auto * x = synth.make(4, 2, 0.0f, 0.0f, 3);
+    synth.stage(x, {0.1f, 0.9f, 0, 0, 0, 0, 0.8f, 0});
+    // Expand tensors created pre-alloc so the buffer covers them.
+    auto * xe = synth.make(2, 3, 0.0f, 0.0f, 4);
+    synth.stage(xe, {1, 2, 3, 4, 5, 6}); // cols (1,2) (3,4) (5,6)
+    auto * idx = quant_tensor_new_tensor_1d(synth.ctx, QUANT_TENSOR_TYPE_I32, 6);
+    synth.alloc();
+    const int32_t idx_host[6] = {0, 0, 1, 2, 2, 2};
+    quant_tensor_backend_tensor_set(idx, idx_host, 0, quant_tensor_nbytes(idx));
+
+    std::vector<float> o1, o2;
+    const bool ok1 = run_graph(backends,
+                               [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                                   return fusion_mtmd_hf_rvq_lookup(ctx, x, codebook, bias);
+                               },
+                               o1);
+    check(ok1, "rvq_lookup graph builds + computes");
+    const std::vector<float> expect_rvq = {0, 1, 0, 0, 0, 0, 1, 0};
+    check(o1 == expect_rvq, "rvq_lookup selects exact nearest codes (c1, c2)");
+    check(run_graph(backends,
+                    [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                        return fusion_mtmd_hf_rvq_lookup(ctx, x, codebook, bias);
+                    },
+                    o2) &&
+              o1 == o2,
+          "rvq_lookup is deterministic");
+
+    // Perturbation: move col0 next to c0 -> selection flips to c0.
+    write_tensor(x, {1, 0.1f, 0, 0, 0, 0, 0.8f, 0});
+    std::vector<float> o3;
+    check(run_graph(backends,
+                    [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                        return fusion_mtmd_hf_rvq_lookup(ctx, x, codebook, bias);
+                    },
+                    o3),
+          "rvq_lookup computes after input perturbation");
+    check(o3.size() == 8 && o3[0] == 1.0f && o3[1] == 0.0f,
+          "rvq_lookup selection flips to c0 after perturbation");
+    // Restore col0 (not needed further, but keep host copy honest).
+    write_tensor(x, {0.1f, 0.9f, 0, 0, 0, 0, 0.8f, 0});
+
+    std::vector<float> e1, e2;
+    check(run_graph(backends,
+                    [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                        return fusion_mtmd_hf_expand_by_indices(ctx, xe, idx);
+                    },
+                    e1),
+          "expand_by_indices graph builds + computes");
+    const std::vector<float> expect_exp = {1, 2, 1, 2, 3, 4, 5, 6, 5, 6, 5, 6};
+    check(e1 == expect_exp, "expand_by_indices repeats columns per durations [2,1,3]");
+    check(run_graph(backends,
+                    [&](quant_tensor_context * ctx) -> quant_tensor_tensor * {
+                        return fusion_mtmd_hf_expand_by_indices(ctx, xe, idx);
+                    },
+                    e2) &&
+              e1 == e2,
+          "expand_by_indices is deterministic");
 }
 
 bool run_full(fusion_mtmd_backends & backends, SeqCase & c, std::vector<float> & out) {
@@ -734,6 +834,53 @@ int main() {
                            true, false, true, false, false);
         check_seq2seq_case("case D Pegasus-style LN_PRE/GELU", backends, c, false);
     }
+    // Case E: T5Gemma-style (RMS pre-norm + gated GELU, qk-norm, attention
+    // logit softcap, causal sliding-window mask of width 2). Proves the
+    // t5gemma/t5gemma2 config executes; sparse/ring execution is NOT
+    // claimed (dense additive-mask semantics only, per registry).
+    {
+        auto c = make_case(backends, FUSION_MTMD_HF_NORM_RMS_PRE, FUSION_MTMD_HF_ACT_GELU_ERF,
+                           false, true, false, false, false, true, true);
+        c.cfg.softcap = 5.0f;
+        check_seq2seq_case("case E T5Gemma-style RMS_PRE/gated-GELU+qknorm+softcap+window", backends, c, false);
+        // Softcap probe: amplify decoder layer-0 self Q x8 so scores are
+        // large; softcap on/off must differ (and both stay finite).
+        auto * qw = c.dec_layers[0].self_attn.q_w;
+        const auto qw_host = read_tensor(qw);
+        std::vector<float> qw_big = qw_host;
+        for (auto & v : qw_big) {
+            v *= 8.0f;
+        }
+        write_tensor(qw, qw_big);
+        std::vector<float> o_nocap, o_cap;
+        c.cfg.softcap = 0.0f;
+        check(run_full(backends, c, o_nocap) && all_finite(o_nocap), "case E computes with softcap off (amplified Q)");
+        c.cfg.softcap = 5.0f;
+        check(run_full(backends, c, o_cap) && all_finite(o_cap), "case E computes with softcap on (amplified Q)");
+        const float dcap = max_abs_diff(o_nocap, o_cap, 0, o_nocap.size());
+        char msg[192];
+        std::snprintf(msg, sizeof(msg), "softcap reaches scores: on/off max diff %.3g", (double) dcap);
+        check(dcap > 1e-3f, msg);
+        write_tensor(qw, qw_host);
+        // Window locality: with band width 2 over 2 layers, perturbing
+        // target token 0 must not move position 3, but must move position 1.
+        std::vector<float> obase;
+        check(run_full(backends, c, obase), "case E base computes (window probe)");
+        auto saved = c.tgt_host;
+        std::vector<float> junk;
+        perturb_token(c, false, 0, 5.0f, junk);
+        std::vector<float> opert;
+        check(run_full(backends, c, opert), "case E computes after token-0 perturbation");
+        const float dw3 = max_abs_diff(obase, opert, (size_t) 3 * (size_t) kEmbd, obase.size());
+        const float dw1 = max_abs_diff(obase, opert, (size_t) kEmbd, (size_t) 2 * (size_t) kEmbd);
+        std::snprintf(msg, sizeof(msg), "window: position 3 untouched by token 0 (max diff %.3g)", (double) dw3);
+        check(dw3 == 0.0f, msg);
+        std::snprintf(msg, sizeof(msg), "window: position 1 moves with token 0 (max diff %.3g)", (double) dw1);
+        check(dw1 > 1e-3f, msg);
+        write_tensor(c.tgt_emb, saved);
+        c.tgt_host = saved;
+    }
+    check_rvq_expand(backends);
 
     std::printf("summary: %d checks, %d failures\n", g_checks, g_failures);
     if (g_failures) {
