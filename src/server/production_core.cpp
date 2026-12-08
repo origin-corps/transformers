@@ -295,6 +295,10 @@ ModelHTTPServer::~ModelHTTPServer() { stop(); }
 
 void ModelHTTPServer::set_thread_pool_size(int n) { inner_->set_thread_pool_size(n); }
 
+void ModelHTTPServer::set_bind_host(const std::string& host) { inner_->set_bind_host(host); }
+
+void ModelHTTPServer::set_auth_token(const std::string& token) { inner_->set_auth_token(token); }
+
 void ModelHTTPServer::set_timeout_seconds(int sec) { inner_->set_timeout_seconds(sec); }
 
 void ModelHTTPServer::set_max_body_size(size_t bytes) {
