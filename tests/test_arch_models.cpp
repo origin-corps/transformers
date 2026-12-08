@@ -780,6 +780,72 @@ int main() {
             }
         }
 
+        // lfm2 (hybrid shortconv + attention; per-layer pattern; LFM2 norms)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 4;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_shortconv = 4;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "lfm2";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-lfm2");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".shortconv_l_cache", n_shortconv);
+            w.add_u32_array(a + ".attention.recurrent_layers", {1, 1, 1, 0, });
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("token_embd_norm.weight", {n_embd}); // LFM2 output norm name
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                const bool is_recr = i < 3; // pattern {1,1,1,0}
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_gate.weight", {n_embd, n_ff});
+                w.add_tensor(b + "ffn_down.weight", {n_ff, n_embd});
+                w.add_tensor(b + "ffn_up.weight", {n_embd, n_ff});
+                if (is_recr) {
+                    w.add_tensor(b + "shortconv.conv.weight", {n_shortconv, n_embd});
+                    w.add_tensor(b + "shortconv.in_proj.weight", {n_embd, 3 * n_embd});
+                    w.add_tensor(b + "shortconv.out_proj.weight", {n_embd, n_embd});
+                } else {
+                    w.add_tensor(b + "attn_q.weight", {n_embd, n_embd});
+                    w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_q_norm.weight", {n_embd_head});
+                    w.add_tensor(b + "attn_k_norm.weight", {n_embd_head});
+                    w.add_tensor(b + "attn_output.weight", {n_embd, n_embd});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("lfm2 factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "lfm2 factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Lfm2)) == "lfm2", "wire name lfm2");
+            if (res.model) {
+                check(res.model->hparams().n_shortconv_l_cache == 4, "lfm2 shortconv cache");
+                check(res.model->n_layers() == 4, "lfm2 n_layer");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "lfm2 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 1, "lfm2 one attention layer");
+                check(graph->node_count(FusionOp::kSsmConv) == 3, "lfm2 shortconv layers");
+                check(graph->node_count(FusionOp::kRecurrentRead) == 3, "lfm2 conv reads");
+                check(graph->node_count(FusionOp::kRope) == 2, "lfm2 rope (attention q/k)");
+                check(graph->node_count(FusionOp::kMulMatId) == 0, "lfm2 dense (no moe)");
+            }
+        }
+
         // llama (dense, tok_embd output fallback)
         {
             MockArchSpec spec;
