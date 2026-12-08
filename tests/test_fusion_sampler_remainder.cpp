@@ -534,6 +534,90 @@ static void test_dry_exotic() {
     }
 }
 
+// ------------------------------------------------------------------- temp
+// Pinned llama_sampler_temp_apply -> llama_sampler_temp_impl
+// (@4f96610 lines 266-292, 2028-2032): temp <= 0 keeps only the FIRST
+// argmax (strictly-greater scan; ties lose) and sets the rest to -inf;
+// temp > 0 divides every logit. Order, size, sorted flag, and stale p
+// are untouched in both branches.
+static void test_temp_nonpositive() {
+    // temp == 0: argmax (logit 2) kept, others -inf, sentinel p kept.
+    {
+        auto * s = sops->init_temp(0.0f);
+        std::vector<fusion_token_data> data = { { 0, 2.0f, 0.777f }, { 1, -1.0f, 0.777f }, { 2, 0.5f, 0.777f } };
+        fusion_token_data_array arr{ data.data(), data.size(), -1, false };
+        sops->sampler_apply(s, &arr);
+        CHECK(arr.size == 3 && !arr.sorted);
+        CHECK(data[0].id == 0 && data[1].id == 1 && data[2].id == 2);
+        CHECK_NEAR(data[0].logit, 2.0, 1e-6);
+        CHECK(data[1].logit == kNinf && data[2].logit == kNinf);
+        CHECK_NEAR(data[1].p, 0.777, 1e-6);
+        sops->sampler_free(s);
+    }
+    // temp < 0 with an argmax tie: first max (index 1) kept; the equal
+    // logit at index 2 is not strictly greater, so it is masked.
+    {
+        auto * s = sops->init_temp(-2.5f);
+        std::vector<fusion_token_data> data = {
+            { 0, -1.0f, 0.777f }, { 1, 3.0f, 0.777f }, { 2, 3.0f, 0.777f }, { 3, -5.0f, 0.777f }
+        };
+        fusion_token_data_array arr{ data.data(), data.size(), -1, false };
+        sops->sampler_apply(s, &arr);
+        CHECK(data[0].logit == kNinf);
+        CHECK_NEAR(data[1].logit, 3.0, 1e-6);
+        CHECK(data[2].logit == kNinf && data[3].logit == kNinf);
+        sops->sampler_free(s);
+    }
+    // temp > 0 regression: plain division, -inf stays -inf, p untouched.
+    {
+        auto * s = sops->init_temp(2.0f);
+        std::vector<fusion_token_data> data = { { 0, 2.0f, 0.777f }, { 1, -1.0f, 0.777f }, { 2, kNinf, 0.777f } };
+        fusion_token_data_array arr{ data.data(), data.size(), -1, false };
+        sops->sampler_apply(s, &arr);
+        CHECK_NEAR(data[0].logit, 1.0, 1e-6);
+        CHECK_NEAR(data[1].logit, -0.5, 1e-6);
+        CHECK(data[2].logit == kNinf);
+        CHECK_NEAR(data[0].p, 0.777, 1e-6);
+        sops->sampler_free(s);
+    }
+    // temp == 0, single candidate: kept unchanged.
+    {
+        auto * s = sops->init_temp(0.0f);
+        std::vector<fusion_token_data> data = { { 7, -3.0f, 0.777f } };
+        fusion_token_data_array arr{ data.data(), data.size(), -1, false };
+        sops->sampler_apply(s, &arr);
+        CHECK_NEAR(data[0].logit, -3.0, 1e-6);
+        sops->sampler_free(s);
+    }
+    // Adjacent, already pinned via scale_temp: temp-ext delta <= 0 with
+    // temp <= 0 takes the same temp_impl argmax path (no p recompute).
+    {
+        auto * s = sops->init_temp_ext(-1.0f, 0.0f, 1.0f);
+        std::vector<fusion_token_data> data = { { 0, 2.0f, 0.777f }, { 1, -1.0f, 0.777f } };
+        fusion_token_data_array arr{ data.data(), data.size(), -1, false };
+        sops->sampler_apply(s, &arr);
+        CHECK_NEAR(data[0].logit, 2.0, 1e-6);
+        CHECK(data[1].logit == kNinf);
+        CHECK_NEAR(data[1].p, 0.777, 1e-6);
+        sops->sampler_free(s);
+    }
+    // Adjacent dyn_temp == 0: temp=0, delta=0.5 -> min_temp=max(0,-0.5)
+    // =0, max_temp=0.5; one-hot softmax (others -inf) gives H=0, so
+    // dyn = 0 + 0.5*powf(0,1) = 0 -> temp_impl(0) argmax-only, then the
+    // pinned double renormalization yields p=[1,0,0].
+    {
+        auto * s = sops->init_temp_ext(0.0f, 0.5f, 1.0f);
+        std::vector<fusion_token_data> data = { { 0, 5.0f, 0.0f }, { 1, kNinf, 0.0f }, { 2, kNinf, 0.0f } };
+        fusion_token_data_array arr{ data.data(), data.size(), -1, true };
+        sops->sampler_apply(s, &arr);
+        CHECK_NEAR(data[0].logit, 5.0, 1e-6);
+        CHECK(data[1].logit == kNinf && data[2].logit == kNinf);
+        CHECK_NEAR(data[0].p, 1.0, 1e-6);
+        CHECK_NEAR(data[1].p, 0.0, 1e-6);
+        sops->sampler_free(s);
+    }
+}
+
 // ------------------------------------------------------- temp-ext (graph
 // domain) + default-seed / dist reset
 static void test_temp_ext_graph_domain() {
@@ -791,6 +875,7 @@ int main() {
     test_typical();
     test_infill();
     test_dry_exotic();
+    test_temp_nonpositive();
     test_temp_ext_graph_domain();
     test_dist_seed_paths();
     test_dist_empty_candidates();
