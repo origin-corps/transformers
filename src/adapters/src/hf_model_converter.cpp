@@ -494,6 +494,7 @@ enum class SpecId {
     BailingMoe, BailingMoe2, SarvamMoe,
     Spark2_5, Ernie4_5, Ernie4_5_Moe, Plm, Ricursive, HrmText, Talkie, Jais, Jais2,
     GraniteMoe, GraniteMoeSwa, Exaone4, ExaoneMoe, MiniCpm3, MiniCpm5Moe,
+    Cohere, Helium,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -603,7 +604,8 @@ const std::vector<ArchSpec>& specs() {
             ArchSpec spec;
             spec.id = SpecId::Qwen2;
             spec.wire_arch = "qwen2";
-            spec.hf_archs = {"Qwen2ForCausalLM", "Qwen2Model", "KORMoForCausalLM", "qwen2"};
+            spec.hf_archs = {"Qwen2ForCausalLM", "Qwen2Model", "KORMoForCausalLM", "qwen2",
+                             "MinistralForCausalLM", "MinistralModel", "ministral"};
             spec.rules = llama_family_rules(false, false, true);
             spec.tokenizer_model = "gpt2";
             spec.legacy_meta = true;
@@ -2136,6 +2138,41 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
         }
+        {   // cohere (parallel-residual layer-norm llama layout, interleaved rope,
+            // no qk norms on Cohere v1, logit_scale; output tied to token_embd;
+            // single attention-normed input per layer, no ffn_norm)
+            ArchSpec spec;
+            spec.id = SpecId::Cohere;
+            spec.wire_arch = "command-r";
+            spec.hf_archs = {"CohereForCausalLM", "cohere", "CommandRForCausalLM"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.tie_skip_lm_head = true;
+            out.push_back(std::move(spec));
+        }
+        {   // helium (llama backbone; HF checkpoints store interleaved-rope
+            // q/k layout, so no permute_qk; rms norms without +1; untied output;
+            // no attention/mlp biases; silu)
+            ArchSpec spec;
+            spec.id = SpecId::Helium;
+            spec.wire_arch = "llama";
+            spec.hf_archs = {"HeliumForCausalLM", "helium"};
+            spec.rules = llama_family_rules(false, false, true);
+            spec.tokenizer_model = "llama";
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -2572,6 +2609,10 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             if (auto head_dim = cfg.u64({"head_dim"})) {
                 meta_u32(file, arch_key(arch, ".rope.dimension_count"), *head_dim);
             }
+            break;
+        }
+        case SpecId::Cohere: {
+            if (auto v = cfg.f64({"logit_scale"})) meta_f32(file, arch_key(arch, ".logit_scale"), *v);
             break;
         }
         case SpecId::MiniCpm: {
