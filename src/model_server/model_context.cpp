@@ -5791,6 +5791,10 @@ fusion_server_json fusion_server_routes::fusion_server_get_model_info() const {
     return fusion_server_get_res_model_info(*meta);
 }
 
+const fusion_common_params & fusion_server_routes::fusion_server_get_params() const {
+    return params;
+}
+
 // body of /tts and /v1/audio/speech; multipart form fields arrive as strings, the numeric and boolean params get their types back
 static fusion_server_json fusion_server_parse_tts_body(const fusion_server_http_req & req) {
     fusion_server_json body = fusion_server_json::parse(req.body);

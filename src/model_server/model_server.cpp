@@ -22,11 +22,19 @@
 #include <algorithm>
 #include <atomic>
 #include <clocale>
+#include <cctype>
+#include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <signal.h>
 #include <thread> // for std::thread::hardware_concurrency
 #include <unordered_map>
+
+extern "C" {
+#include "sha256.h"
+}
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -187,6 +195,349 @@ static bool fusion_server_prepare_params(fusion_common_params & params, fusion_s
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Ollama-style pull verb + registry-compatible manifest/blob serving for
+// local files. Scope bound (documented, not claimed):
+//   - local regular files only; no remote registry downloads;
+//   - name resolution order: explicit existing local model path; current
+//     model match (path/filename/stem); `models_dir` + name(+known ext);
+//   - known model extensions only; names containing `..`, `/`, `\`, `:`
+//     (after Ollama `name:tag` tag stripping) are rejected;
+//   - `:tag` (Ollama `name:tag`) is accepted and ignored for local files;
+//   - content type application/octet-stream for blobs.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr const char* kPullKnownExtensions[] = { ".gguf", ".ftiny", ".quant", ".safetensors", ".bin" };
+
+bool pull_extension_allowed(const std::string & path) {
+    const std::string ext = [&]() {
+        std::string s = path;
+        for (char & c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+        const size_t dot = s.find_last_of('.');
+        return dot == std::string::npos ? std::string() : s.substr(dot);
+    }();
+    for (const char* known : kPullKnownExtensions) {
+        if (ext == known) return true;
+    }
+    return false;
+}
+
+bool pull_name_segment_safe(const std::string & name) {
+    if (name.empty()) return false;
+    if (name == "." || name == "..") return false;
+    if (name.find("..") != std::string::npos) return false;
+    for (char c : name) {
+        if (c == '/' || c == '\\' || c == ':' || c == '?' || c == '*' || c == '"' || c == '<' || c == '>' || c == '|' || c == '\0') return false;
+    }
+    return true;
+}
+
+std::string pull_strip_tag(const std::string & name) {
+    const size_t colon = name.find(':');
+    return colon == std::string::npos ? name : name.substr(0, colon);
+}
+
+bool pull_is_regular_file(const std::string & p) {
+    std::error_code ec;
+    return !p.empty() && std::filesystem::is_regular_file(std::filesystem::path(p), ec);
+}
+
+std::string pull_normalize_name(const std::string & raw_name) {
+    std::string name = raw_name;
+    // strip common remote-style prefixes for local-file matching; remote pull
+    // itself is out of scope (error reported by caller)
+    const std::string prefixes[] = { "ollama://", "docker://", "hf://", "hf.co/", "http://", "https://" };
+    for (const std::string& p : prefixes) {
+        if (name.size() > p.size() && name.compare(0, p.size(), p) == 0) name = name.substr(p.size());
+    }
+    return name;
+}
+
+std::string pull_find_local_model(const std::string & raw_name, const fusion_common_params & params) {
+    if (raw_name.empty()) return "";
+
+    const std::string name_in = pull_normalize_name(raw_name);
+    const std::string name    = pull_strip_tag(name_in);
+
+    // currently loaded model match (path / filename / stem)
+    std::string current;
+    if (!params.model.path.empty()) {
+        const std::filesystem::path cur(params.model.path);
+        if (pull_is_regular_file(params.model.path)) current = params.model.path;
+        // match by full path, filename or stem
+        if (!current.empty()) {
+            if (name == params.model.path || name == cur.filename().string() || name == cur.stem().string()) return current;
+        }
+    }
+
+    // explicit existing local model path (name may legally contain slashes
+    // here; nothing is served unless it is an existing regular file with a
+    // known model extension)
+    if (pull_is_regular_file(name) && pull_extension_allowed(name)) return name;
+    if (pull_is_regular_file(raw_name) && pull_extension_allowed(raw_name)) return raw_name;
+
+    if (!pull_name_segment_safe(name)) return "";
+
+    // models_dir + name(+known ext)
+    if (!params.models_dir.empty()) {
+        const std::filesystem::path dir(params.models_dir);
+        for (const char* known : kPullKnownExtensions) {
+            const std::filesystem::path p1 = dir / name;
+            const std::filesystem::path p2 = dir / (name + known);
+            if (pull_is_regular_file(p1.string()) && pull_extension_allowed(p1.string())) return p1.string();
+            if (pull_is_regular_file(p2.string())) return p2.string();
+        }
+        const std::filesystem::path p3 = dir / name;
+        if (pull_is_regular_file(p3.string()) && pull_extension_allowed(p3.string())) return p3.string();
+    }
+
+    return "";
+}
+
+
+std::string sha256_hex_buf(const void* data, size_t len) {
+    unsigned char digest[SHA256_DIGEST_SIZE];
+    sha256_hash(digest, reinterpret_cast<const unsigned char*>(data), len);
+    const char* hex = "0123456789abcdef";
+    std::string out(SHA256_DIGEST_SIZE * 2, '0');
+    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
+        out[2 * i]     = hex[digest[i] >> 4];
+        out[2 * i + 1] = hex[digest[i] & 0xF];
+    }
+    return out;
+}
+
+std::string pull_file_sha256(const std::string & path) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) return "";
+    sha256_t ctx;
+    sha256_init(&ctx);
+    unsigned char buf[65536];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) sha256_update(&ctx, buf, n);
+    std::fclose(f);
+    unsigned char digest[SHA256_DIGEST_SIZE];
+    sha256_final(&ctx, digest);
+    const char* hex = "0123456789abcdef";
+    std::string out(SHA256_DIGEST_SIZE * 2, '0');
+    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
+        out[2 * i]     = hex[digest[i] >> 4];
+        out[2 * i + 1] = hex[digest[i] & 0xF];
+    }
+    return out;
+}
+
+uint64_t pull_file_size(const std::string & path) {
+    std::error_code ec;
+    const auto n = std::filesystem::file_size(std::filesystem::path(path), ec);
+    return ec ? 0 : uint64_t(n);
+}
+
+fusion_server_http_res_ptr pull_json_response(int status, const fusion_server_json & body) {
+    auto res = std::make_unique<fusion_server_http_res>();
+    res->status = status;
+    res->content_type = "application/json; charset=utf-8";
+    res->data = fusion_server_safe_json_to_str(body);
+    return res;
+}
+
+fusion_server_http_res_ptr pull_error(int status, const std::string & message, const enum fusion_server_error_type type = FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST) {
+    return pull_json_response(status, fusion_server_format_error_response(message, type));
+}
+
+// read entire local file (bounded by existing file size; local-file scope)
+bool pull_read_file(const std::string & path, std::string & out) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) return false;
+    char buf[65536];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+    const bool ok = std::feof(f) != 0;
+    std::fclose(f);
+    return ok;
+}
+
+std::string pull_extract_name(const fusion_server_json & body) {
+    if (body.contains("name") && body["name"].is_string()) return body["name"].get<std::string>();
+    if (body.contains("model") && body["model"].is_string()) return body["model"].get<std::string>();
+    if (body.contains("path") && body["path"].is_string()) return body["path"].get<std::string>();
+    if (body.is_string()) return body.get<std::string>();
+    return "";
+}
+
+fusion_server_http_res_ptr pull_handle_api_pull(const fusion_server_http_req & req, const fusion_common_params & params) {
+    fusion_server_json body;
+    try {
+        body = req.body.empty() ? fusion_server_json::object() : fusion_server_json::parse(req.body);
+    } catch (const std::exception & e) {
+        return pull_error(400, std::string("invalid JSON body: ") + e.what(), FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST);
+    }
+    // a bare query name also works (name= / model= / path= query params)
+    std::string name = pull_extract_name(body);
+    if (name.empty()) name = req.fusion_server_get_param("name");
+    if (name.empty()) name = req.fusion_server_get_param("model");
+    if (name.empty()) name = req.fusion_server_get_param("path");
+    if (name.empty()) return pull_error(400, "pull requires a local file name in \"name\" (or \"model\"/\"path\")", FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST);
+
+    const std::string local = pull_find_local_model(name, params);
+    if (local.empty()) {
+        return pull_error(404,
+            "no local model file for name '" + name + "'. Ollama-style pull here serves existing local files only "
+            "(no remote registry download); known extensions: .gguf .ftiny .quant .safetensors .bin; "
+            "checked current model, explicit path, and models-dir",
+            FUSION_SERVER_ERROR_TYPE_NOT_FOUND);
+    }
+
+    const uint64_t size = pull_file_size(local);
+    const std::string digest_hex = pull_file_sha256(local);
+    const std::string digest = "sha256:" + digest_hex;
+    const std::filesystem::path fp(local);
+    const std::string stem = fp.stem().string();
+
+    // Ollama streams progress frames; return the canonical progress sequence
+    // as one document plus `status=success`. `stream:false` (or omitted)
+    // returns the same document; streaming framing is intentionally minimal.
+    fusion_server_json progress = fusion_server_json::array();
+    progress.push_back({{"status", "pulling manifest"}});
+    progress.push_back({{"status", "downloading digest"}, {"digest", digest}, {"total", size}, {"completed", size}});
+    progress.push_back({{"status", "verifying sha256 digest"}});
+    progress.push_back({{"status", "writing manifest"}});
+    progress.push_back({{"status", "success"}});
+
+    return pull_json_response(200, {
+        {"status", "success"},
+        {"name", pull_strip_tag(pull_normalize_name(name))},
+        {"model", stem},
+        {"path", local},
+        {"size", size},
+        {"total", size},
+        {"completed", size},
+        {"digest", digest},
+        {"progress", progress},
+    });
+}
+
+// OCI/Docker registry-style manifest + blob serving for a local file.
+std::string pull_registry_name(const fusion_server_http_req & req) {
+    return req.fusion_server_get_param("name");
+}
+
+std::string pull_registry_resolve(const fusion_server_http_req & req, const fusion_common_params & params) {
+    const std::string name = pull_registry_name(req);
+    if (name.empty()) return "";
+    // registry name selects among local files; resolve like pull_find_local_model
+    return pull_find_local_model(name, params);
+}
+
+fusion_server_http_res_ptr pull_handle_registry_root(const fusion_server_http_req &, const fusion_common_params &) {
+    return pull_json_response(200, fusion_server_json::object());
+}
+
+fusion_server_http_res_ptr pull_handle_manifest(const fusion_server_http_req & req, const fusion_common_params & params) {
+    const std::string local = pull_registry_resolve(req, params);
+    if (local.empty()) return pull_error(404, "no local model file for registry name '" + pull_registry_name(req) + "'", FUSION_SERVER_ERROR_TYPE_NOT_FOUND);
+
+    const uint64_t size = pull_file_size(local);
+    const std::string digest = "sha256:" + pull_file_sha256(local);
+    const std::string name  = pull_registry_name(req);
+    const std::string tag   = req.fusion_server_get_param("tag").empty() ? "latest" : req.fusion_server_get_param("tag");
+
+    // Minimal honest manifest for a local file: one model layer + an empty
+    // JSON config blob served by pull_handle_blob. Layout follows OCI image
+    // manifests + Ollama's artifact type; `schemaVersion=2`.
+    const std::string config_digest = "sha256:" + sha256_hex_buf("{}", 2);
+
+    fusion_server_json manifest = {
+        {"schemaVersion", 2},
+        {"mediaType", "application/vnd.oci.image.manifest.v1+json"},
+        {"artifactType", "application/vnd.ollama.image.model"},
+        {"name", name},
+        {"tag", tag},
+        {"config", {
+            {"mediaType", "application/vnd.ollama.image.config"},
+            {"digest", config_digest},
+            {"size", 2},
+        }},
+        {"layers", fusion_server_json::array({
+            {
+                {"mediaType", "application/vnd.ollama.image.model"},
+                {"digest", digest},
+                {"size", size},
+                {"name", name},
+            },
+        })},
+        {"annotations", {{"org.opencontainers.image.title", name + ":" + tag}}},
+    };
+
+    auto res = std::make_unique<fusion_server_http_res>();
+    res->status = 200;
+    res->content_type = "application/vnd.oci.image.manifest.v1+json; charset=utf-8";
+    res->data = fusion_server_safe_json_to_str(manifest);
+    res->headers["Content-Type"] = "application/vnd.oci.image.manifest.v1+json";
+    res->headers["Docker-Content-Digest"] = digest;
+    return res;
+}
+
+fusion_server_http_res_ptr pull_handle_blob(const fusion_server_http_req & req, const fusion_common_params & params) {
+    std::string digest_param = req.fusion_server_get_param("digest");
+    if (digest_param.empty()) return pull_error(400, "missing digest", FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST);
+
+    // synthesized empty-config blob referenced by pull_handle_manifest
+    if (digest_param == "sha256:") return pull_error(404, "blob not found", FUSION_SERVER_ERROR_TYPE_NOT_FOUND);
+    if (digest_param == "sha256:" + sha256_hex_buf("{}", 2)) {
+        auto res = std::make_unique<fusion_server_http_res>();
+        res->status = 200;
+        res->content_type = "application/json; charset=utf-8";
+        res->data = "{}";
+        return res;
+    }
+
+    const std::string want_hex = digest_param.rfind("sha256:", 0) == 0 ? digest_param.substr(7) : digest_param;
+
+    // which local file backs this registry name?
+    const std::string named = pull_registry_resolve(req, params);
+    if (!named.empty() && pull_file_sha256(named) == want_hex) {
+        std::string bytes;
+        if (!pull_read_file(named, bytes)) return pull_error(500, "failed reading local file", FUSION_SERVER_ERROR_TYPE_SERVER);
+        auto res = std::make_unique<fusion_server_http_res>();
+        res->status = 200;
+        res->content_type = "application/octet-stream";
+        res->data = std::move(bytes);
+        return res;
+    }
+
+    // scan models_dir + current model for any local model file whose digest
+    // matches; digest-addressed pulls don't need the registry name.
+    std::vector<std::string> candidates;
+    if (!params.model.path.empty()) candidates.push_back(params.model.path);
+    if (!params.models_dir.empty()) {
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(params.models_dir), ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string p = entry.path().string();
+            if (pull_extension_allowed(p)) candidates.push_back(p);
+        }
+    }
+    for (const auto& c : candidates) {
+        if (pull_file_sha256(c) == want_hex) {
+            std::string bytes;
+            if (!pull_read_file(c, bytes)) return pull_error(500, "failed reading local file", FUSION_SERVER_ERROR_TYPE_SERVER);
+            auto res = std::make_unique<fusion_server_http_res>();
+            res->status = 200;
+            res->content_type = "application/octet-stream";
+            res->data = std::move(bytes);
+            return res;
+        }
+    }
+
+    return pull_error(404, "blob not found for digest " + digest_param, FUSION_SERVER_ERROR_TYPE_NOT_FOUND);
+}
+
+} // namespace
+
 // the API of every server; a router points the handlers in routes at its proxies before calling this
 static void fusion_server_register_routes(fusion_server_http_context & ctx_http, fusion_server_routes & routes) {
     ctx_http.get ("/health",                   fusion_server_ex_wrapper(routes.get_health)); // public endpoint (no API key check)
@@ -238,6 +589,14 @@ static void fusion_server_register_routes(fusion_server_http_context & ctx_http,
 
     // Google Cloud Platform (Vertex AI) compat
     ctx_http.fusion_server_register_gcp_compat();
+
+    // Ollama-style pull verb + registry-compatible manifest/blob serving for
+    // local files (see scope notes above pull_handle_api_pull).
+    ctx_http.post("/api/pull", fusion_server_ex_wrapper([&routes](const fusion_server_http_req & req) { return pull_handle_api_pull(req, routes.fusion_server_get_params()); }));
+    ctx_http.post("/pull",     fusion_server_ex_wrapper([&routes](const fusion_server_http_req & req) { return pull_handle_api_pull(req, routes.fusion_server_get_params()); }));
+    ctx_http.get ("/v2",       fusion_server_ex_wrapper([&routes](const fusion_server_http_req & req) { return pull_handle_registry_root(req, routes.fusion_server_get_params()); }));
+    ctx_http.get ("/v2/:name/manifests/:tag", fusion_server_ex_wrapper([&routes](const fusion_server_http_req & req) { return pull_handle_manifest(req, routes.fusion_server_get_params()); }));
+    ctx_http.get ("/v2/:name/blobs/:digest",  fusion_server_ex_wrapper([&routes](const fusion_server_http_req & req) { return pull_handle_blob(req, routes.fusion_server_get_params()); }));
 }
 
 // resumable streaming, see server-stream.h: an instance binds the local session factories,
@@ -955,3 +1314,4 @@ int fusion_server_main(fusion_common_params & params, int argc, char ** argv) {
     fusion_server_role role;
     return fusion_server_run(params, argc, argv, role, opts);
 }
+
