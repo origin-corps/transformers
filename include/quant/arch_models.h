@@ -907,6 +907,17 @@ private:
     std::vector<bool> recurrent_; // per-layer shortconv (true) vs attention (false), probed from manifest
 };
 
+class FusionMaionCoderModel final : public FusionArchModelBase {
+public:
+    FusionMaionCoderModel() : FusionArchModelBase(QuantArch::MaionCoder) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    uint32_t moe_latent_size_ = 0;
+};
+
 class FusionLfm2MoeModel final : public FusionArchModelBase {
 public:
     FusionLfm2MoeModel() : FusionArchModelBase(QuantArch::Lfm2moe) {}
