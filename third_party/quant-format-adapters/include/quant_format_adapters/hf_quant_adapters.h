@@ -83,10 +83,33 @@ struct AwqInput {
 
 bool dequant_awq(const AwqInput& in, std::vector<float>& out, std::string& error);
 
+// ---- AWQ "gemv" packing adapter (AutoAWQ WQLinear_GEMV) -------------------
+// Row-wise identity packing (the "gemm" order above does NOT apply):
+//   qweight [out, in/pack] int32 — code(out,i) at word i/pack, slot i%pack.
+//   qzeros  [out, zeros_words] int32 — zero(out,g) at word g/pack, slot g%pack
+//     (absent = symmetric fixed zero 2^(bits-1), only when zero_point=false
+//     as declared by the converter).
+//   scales  [out, scales_width] float — padded rows; entry (out,g) is used,
+//     scales_width >= groups. Spec: `.ref/autoawq/awq/modules/linear/gemv.py`
+//     `WQLinear_GEMV.from_linear` (identity order_map, 4-bit only upstream).
+struct AwqGemvInput {
+    int bits = 4;
+    int64_t group_size = 128; // -1 = one group over all inputs
+    uint64_t in_features = 0;
+    uint64_t out_features = 0;
+    Int32Words qweight;
+    Int32Words qzeros;
+    bool has_qzeros = false;
+    std::vector<float> scales; // [out, scales_width]
+    uint64_t scales_width = 0;
+};
+
+bool dequant_awq_gemv(const AwqGemvInput& in, std::vector<float>& out, std::string& error);
+
 // ---- bitsandbytes 4-bit adapter (NF4 / FP4 blockwise) -----------------------
 // Packed layout: uint8 [rows, ceil(cols/2)], two 4-bit codes per byte,
-// even flat index in the HIGH nibble, odd in the low nibble (canonical
-// bitsandbytes packing; see README assumption note). Flat row-major element
+// even flat index in the HIGH nibble, odd in the low nibble (bitsandbytes
+// default-backend pack/unpack, see README). Flat row-major element
 // i uses absmax block i/blocksize (blocksize 64 canonical):
 //   W[i] = quant_map[code[i]] * absmax[i / blocksize]
 // quant_map empty selects the built-in public codebook (NF4 quantile table /
@@ -135,11 +158,57 @@ bool dequant_fp8(const std::vector<uint8_t>& codes, uint64_t rows, uint64_t cols
                  Fp8ScaleMode mode, const std::vector<float>& scales, uint64_t block_rows,
                  uint64_t block_cols, std::vector<float>& out, std::string& error);
 
-// ---- EXL3 detection (dequant proven-blocker, see README/docs) ---------------
-// EXL3 checkpoint tensors carry a ".trellis" packed-code tensor per linear.
-// The trellis decode exists in the pinned reference only as CUDA tensor-core
-// fragment kernels, so this adapter detects EXL3 checkpoints and reports the
-// blocker instead of guessing values. No dequant values are invented.
+// ---- bitsandbytes 8-bit adapter (LLM.int8 vectorwise) ----------------------
+// Packed layout: weight int8 [rows, cols] (codes widened to int32 by the
+// caller), row absmax scales SCB [rows] (Linear8bitLt._save_to_state_dict
+// stores SCB beside the int8 weight). Dequant is row-wise:
+//   W[r,c] = codes[r,c] * SCB[r] / 127
+// Spec: `.ref/bitsandbytes/.../functional.py` int8_vectorwise_quant/dequant
+// (threshold 0 for stored weights: Int8Params._quantize discards outlier
+// columns) and `.ref/transformers/.../bitsandbytes.py`
+// dequantize_bnb_weight (`weight.data * SCB * 7.874015718698502e-3`).
+struct Bnb8Input {
+    uint64_t rows = 0;
+    uint64_t cols = 0;
+    std::vector<int32_t> codes;       // [rows, cols] int8 codes, sign-widened
+    std::vector<float> row_scales;    // [rows] absmax per row
+};
+
+bool dequant_bnb_8bit(const Bnb8Input& in, std::vector<float>& out, std::string& error);
+
+// ---- EXL3 trellis adapter -----------------------------------------------------
+// Per-linear checkpoint tensors (`.ref/exllamav3` loader + conversion):
+//   trellis [tiles_k, tiles_n, 16K] int16 packed ring bitstream; K = width/16
+//     bits per weight (integer or half-integer .5 steps; half rates use the
+//     mul1 codebook). suh [tiles_k*16] fp16, svh [tiles_n*16] fp16 — or the
+//     packed-sign variants su/sv (see unpack_exl3_bf).
+//   Codebook selected by marker tensors `.mcg` / `.mul1` (I32 scalars whose
+//     presence selects the table; neither present = 3inst).
+// Dense dequant (independent reference `.ref/exllamav3/tests/testlib/
+// trellis.py` dequant()): tile windows -> codebook values -> tile_perm placement
+// -> 128x128 Sylvester Hadamard on both dims -> diag(suh) * ... * diag(svh).
+enum class Exl3Codebook { ThreeInst, Mcg, Mul1 };
+
+struct Exl3Input {
+    std::vector<uint16_t> trellis; // [tiles_k, tiles_n, tile_words] row-major
+    uint64_t tiles_k = 0;
+    uint64_t tiles_n = 0;
+    uint64_t tile_words = 0; // 16*K uint16 per tile
+    std::vector<float> suh;  // [tiles_k*16]
+    std::vector<float> svh;  // [tiles_n*16]
+    Exl3Codebook codebook = Exl3Codebook::ThreeInst;
+};
+
+// Packed-sign unpack (EXL3Linear.unpack_bf): each uint16 expands LSB-first to
+// 16 values +/-1 (bit 0 -> +1, bit 1 -> -1).
+bool unpack_exl3_bf(const std::vector<uint16_t>& words, std::vector<float>& values);
+
+// One 16-bit trellis window -> codebook value (fp16-rounded, returned as float).
+float exl3_decode_window(uint16_t window, Exl3Codebook codebook);
+
+bool dequant_exl3(const Exl3Input& in, std::vector<float>& out, std::string& error);
+
+// EXL3 checkpoint detection helpers (tensor-name level).
 bool is_exl3_trellis_tensor_name(const std::string& name);
 std::string exl3_adapter_blocker_reason();
 
