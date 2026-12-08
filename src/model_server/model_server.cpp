@@ -777,7 +777,7 @@ static bool fusion_server_on_listening(fusion_server_http_context & ctx_http, co
     return true;
 }
 
-// throttled download progress, shared by the download worker and single-model mode
+// throttled download progress, shared by the download worker and the model instances
 struct fusion_server_download_progress : public fusion_common_download_callback {
     // called under the lock, the files are downloaded in parallel threads
     std::function<void(const fusion_common_download_progress &)> on_progress;
@@ -812,6 +812,22 @@ struct fusion_server_download_progress : public fusion_common_download_callback 
     }
 };
 
+// download messages a child sends to the router, see fusion_server_models::fusion_server_handle_child_state()
+static void fusion_server_notify_download_progress(fusion_server_role & role, const fusion_common_download_progress & p) {
+    role.fusion_server_notify_to_router(fusion_server_state_to_str(FUSION_SERVER_STATE_DOWNLOADING), {
+        {"url", p.url},
+        {"downloaded", p.downloaded},
+        {"total", p.total},
+    });
+}
+
+// ends the download phase; the router acts on the role of the child that sent it
+static void fusion_server_notify_download_result(fusion_server_role & role, bool ok) {
+    role.fusion_server_notify_to_router(fusion_server_state_to_str(FUSION_SERVER_STATE_DOWNLOADING), {
+        {"result", ok ? "download_finished" : "download_failed"},
+    });
+}
+
 //
 // download worker: a child of the router that pulls a model into the cache and reports the progress
 //
@@ -826,11 +842,7 @@ static int fusion_server_run_download(fusion_common_params & params, fusion_serv
 
     fusion_server_download_progress dl;
     dl.on_progress = [&role](const fusion_common_download_progress & p) {
-        role.fusion_server_notify_to_router(fusion_server_state_to_str(FUSION_SERVER_STATE_DOWNLOADING), {
-            {"url", p.url},
-            {"downloaded", p.downloaded},
-            {"total", p.total},
-        });
+        fusion_server_notify_download_progress(role, p);
     };
     dl.fusion_server_should_stop = [cancelled]() {
         return cancelled->load(std::memory_order_relaxed);
@@ -846,9 +858,7 @@ static int fusion_server_run_download(fusion_common_params & params, fusion_serv
         ok = false;
     }
 
-    role.fusion_server_notify_to_router(fusion_server_state_to_str(FUSION_SERVER_STATE_DOWNLOADING), {
-        {"result", ok ? "download_finished" : "download_failed"},
-    });
+    fusion_server_notify_download_result(role, ok);
 
     // router should send CMD_ROUTER_TO_CHILD_EXIT after receiving the result
     if (signal_thread.joinable()) {
@@ -1104,6 +1114,13 @@ static int fusion_server_run_instance(fusion_common_params & params, fusion_serv
         fusion_model_backend_free();
     };
 
+    shutdown_handler = [&](int) {
+        sse_stopping.store(true);
+        mcp_mgr.shutdown();
+        // this will unblock start_loop()
+        ctx_server.terminate();
+    };
+
     // start the HTTP server before downloading and loading the model to be able to serve /health and /models/sse requests
     if (!ctx_http.start()) {
         clean_up();
@@ -1111,7 +1128,7 @@ static int fusion_server_run_instance(fusion_common_params & params, fusion_serv
         return 1;
     }
 
-    // -hf / docker: download if needed and resolve the local path. a child resolves what the router downloaded
+    // -hf / docker: download if needed and resolve the local path; a router child relays the transfer to the router, a single-model server to its own SSE clients
     if (opts.resolve_model) {
         fusion_server_json progress = fusion_server_json::object(); // url -> {done, total}, the same shape as the router sends
         fusion_server_download_progress dl;
@@ -1123,15 +1140,28 @@ static int fusion_server_run_instance(fusion_common_params & params, fusion_serv
                 {"done",  p.downloaded},
                 {"total", p.total},
             };
-            notify("download_progress", {{"progress", progress}});
+            if (managed) {
+                fusion_server_notify_download_progress(role, p);
+            } else {
+                notify("download_progress", {{"progress", progress}});
+            }
         };
         try {
-            fusion_common_models_handler_apply(models_handler, params, managed ? nullptr : &dl);
+            fusion_common_models_handler_apply(models_handler, params, &dl);
             if (!progress.empty()) {
-                notify("download_finished");
+                if (managed) {
+                    // the router ends the download feed, the instance keeps loading the model
+                    fusion_server_notify_download_result(role, true);
+                } else {
+                    notify("download_finished");
+                }
             }
         } catch (const std::exception & e) {
             FUSION_SRV_ERR("failed to download model: %s\n", e.what());
+            if (managed) {
+                // unconditional: the router client must see the result even when no file was downloaded yet
+                fusion_server_notify_download_result(role, false);
+            }
             notify("download_failed");
             notify_status(FUSION_SERVER_MODEL_STATUS_UNLOADED, {{"exit_code", 1}});
             clean_up();
@@ -1182,13 +1212,6 @@ static int fusion_server_run_instance(fusion_common_params & params, fusion_serv
         }
         notify_status(FUSION_SERVER_MODEL_STATUS_LOADED, data);
     }
-
-    shutdown_handler = [&](int) {
-        sse_stopping.store(true);
-        mcp_mgr.shutdown();
-        // this will unblock start_loop()
-        ctx_server.terminate();
-    };
 
     fusion_server_signal_handlers sig_handlers;
     if (opts.install_signal_handlers) {
