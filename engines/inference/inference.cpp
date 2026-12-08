@@ -1,4 +1,5 @@
 #include "inference.h"
+#include "adapters/gguf_runtime.h"
 #include "quant/qwen35_tokenizer.h"
 #include "quant/random.h"
 #include <chrono>
@@ -91,15 +92,24 @@ Status InferenceEngine::load(const std::string& quant_path) {
         if (owns_model_) { delete model_; model_ = nullptr; owns_model_ = false; }
         if (owns_tokenizer_) { delete tokenizer_; tokenizer_ = nullptr; owns_tokenizer_ = false; }
 
-        QuantReader reader(quant_path);
-        auto config_data = reader.read_config();
+        std::unique_ptr<DenseModel> model;
+        if (adapters::model_file_is_gguf(quant_path)) {
+            // Plug-and-play GGUF runtime (DEFECTS I-4): no conversion step.
+            model = std::make_unique<DenseModel>();
+            std::string err;
+            if (!adapters::load_dense_from_gguf(quant_path, *model, err))
+                return Status::error(err);
+        } else {
+            QuantReader reader(quant_path);
+            auto config_data = reader.read_config();
 
-        TransformerConfig model_cfg;
-        Status s = deserialize_config(config_data, model_cfg);
-        if (!s) return s;
+            TransformerConfig model_cfg;
+            Status s = deserialize_config(config_data, model_cfg);
+            if (!s) return s;
 
-        auto model = std::make_unique<DenseModel>(model_cfg);
-        model->load(quant_path);
+            model = std::make_unique<DenseModel>(model_cfg);
+            model->load(quant_path);
+        }
 
         // Tokenizer resolution (DEFECTS I-2): prefer tokenizer.json in the
         // model dir via Qwen35Tokenizer (same resolution as quant_infer /
@@ -117,6 +127,17 @@ Status InferenceEngine::load(const std::string& quant_path) {
                 loaded_json = false;
             }
             if (loaded_json) tokenizer = std::move(qwen_tok);
+        }
+        if (!tokenizer && adapters::model_file_is_gguf(quant_path)) {
+            // Embedded GGUF tokenizer (tokens/merges inside the model file).
+            auto qwen_tok = std::make_unique<Qwen35Tokenizer>();
+            bool loaded_gguf = false;
+            try {
+                loaded_gguf = qwen_tok->load_from_gguf(quant_path);
+            } catch (...) {
+                loaded_gguf = false;
+            }
+            if (loaded_gguf) tokenizer = std::move(qwen_tok);
         }
         if (!tokenizer) {
             std::string vocab_path = quant_path;
@@ -136,7 +157,7 @@ Status InferenceEngine::load(const std::string& quant_path) {
         }
 
         EngineConfig cfg;
-        cfg.max_seq_len = (std::min)(model_cfg.max_seq_len, (int64_t)2048);
+        cfg.max_seq_len = (std::min)(model->config.max_seq_len, (int64_t)2048);
         cfg.use_kv_cache = true;
         cfg.sampler.max_tokens = 2048;
         init(model.release(), tokenizer.release(), cfg);
