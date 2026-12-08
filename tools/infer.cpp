@@ -3,7 +3,9 @@
 #include "quant/generator.h"
 #include "quant/random.h"
 #include "inference.h"
+#if defined(QUANT_TOOLS_GGUF_RUNTIME)
 #include "adapters/gguf_runtime.h"
+#endif
 #include "quant/detail/cli_parse.h"
 
 #include <iostream>
@@ -103,9 +105,13 @@ int main(int argc, char** argv) {
 
     quant::DenseModel model;
     try {
+#if defined(QUANT_TOOLS_GGUF_RUNTIME)
         std::string load_err;
         if (!quant::adapters::load_model_any(model_path, model, &load_err))
             throw std::runtime_error(load_err);
+#else
+        model.load(model_path);
+#endif
     } catch (const std::exception& e) {
         std::cerr << "Error loading model: " << e.what() << std::endl;
         return 1;
@@ -113,9 +119,12 @@ int main(int argc, char** argv) {
 
     quant::Qwen35Tokenizer tokenizer;
     try {
-        if (!tokenizer.load_from_dir(model_dir) &&
-            !(quant::adapters::model_file_is_gguf(model_path) &&
-              tokenizer.load_from_gguf(model_path))) {
+        bool tok_ok = tokenizer.load_from_dir(model_dir);
+#if defined(QUANT_TOOLS_GGUF_RUNTIME)
+        if (!tok_ok && quant::adapters::model_file_is_gguf(model_path))
+            tok_ok = tokenizer.load_from_gguf(model_path);
+#endif
+        if (!tok_ok) {
             std::cerr << "Error: failed to load tokenizer from " << model_dir
                       << " (no tokenizer.json, no embedded GGUF tokenizer)" << std::endl;
             return 1;
