@@ -209,7 +209,7 @@ public:
     ~fusion_server_tokens() = default;
 
     // Prevent copying
-    // TODO: server_tokens should be copyable - remove this:
+    // NOT-IMPLEMENTED-TRACKED[E-064]: server_tokens should be copyable - remove this:
     fusion_server_tokens(const fusion_server_tokens&) = delete;
     fusion_server_tokens& operator=(const fusion_server_tokens&) = delete;
 
@@ -434,14 +434,14 @@ fusion_server_tokens fusion_server_tokenize_oai_content_array(
     bool parse_special,
     const fusion_mtmd_helper_init_opt & init_opt);
 
-// TODO: move it to server-task.cpp
+// NOT-IMPLEMENTED-TRACKED[E-065]: move it to server-task.cpp
 fusion_server_json fusion_server_format_embeddings_response_oaicompat(
     const fusion_server_json & request,
     const std::string & model_name,
     const fusion_server_json & embeddings,
     bool use_base64 = false);
 
-// TODO: move it to server-task.cpp
+// NOT-IMPLEMENTED-TRACKED[E-066]: move it to server-task.cpp
 fusion_server_json fusion_server_format_response_rerank(
         const fusion_server_json & request,
         const std::string & model_name,
@@ -631,7 +631,7 @@ bool fusion_server_is_valid_utf8(const std::string & str);
 
 //
 // formatting output responses
-// TODO: move these to server-task.cpp
+// NOT-IMPLEMENTED-TRACKED[E-067]: move these to server-task.cpp
 //
 
 fusion_model_tokens fusion_server_format_prompt_infill(

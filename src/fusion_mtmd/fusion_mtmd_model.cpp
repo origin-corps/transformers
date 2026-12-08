@@ -482,7 +482,7 @@ struct fusion_mtmd_model_loader {
                 case FUSION_MTMD_PROJECTOR_TYPE_PIXTRAL:
                     {
                         // ref: https://huggingface.co/mistral-community/pixtral-12b/blob/main/preprocessor_config.json
-                        // TODO: verify the image_min_tokens
+                        // NOT-IMPLEMENTED-TRACKED[E-038]: verify the image_min_tokens
                         hparams.n_merge = 1; // the original pixtral does not use patch merging
                         hparams.image_resize_algo = RESIZE_ALGO_BICUBIC;
                         hparams.rope_theta = 10000.0f;
@@ -552,7 +552,7 @@ struct fusion_mtmd_model_loader {
                         hparams.image_resize_algo = RESIZE_ALGO_BICUBIC;
                         hparams.rope_theta = 10000.0f;
                         get_u32(KEY_PROJ_SCALE_FACTOR, hparams.n_merge, false);
-                        // TODO: check kimivl preprocessor for exact values
+                        // NOT-IMPLEMENTED-TRACKED[E-039]: check kimivl preprocessor for exact values
                         hparams.set_limit_image_tokens(8, 1024);
                         hparams.set_default_max_patches();
                     } break;
@@ -1071,7 +1071,7 @@ struct fusion_mtmd_model_loader {
                     } break;
                 case FUSION_MTMD_PROJECTOR_TYPE_LFM3A_GEN:
                     {
-                        // TODO: CUDA has no flash attention kernel for the depthformer head dim 32, enable it once it does
+                        // NOT-IMPLEMENTED-TRACKED[E-040]: CUDA has no flash attention kernel for the depthformer head dim 32, enable it once it does
                         model.flash_attn_auto = false;
 
                         // fixed by LiquidCodecConfig, head counts come from the tensors
@@ -1101,7 +1101,7 @@ struct fusion_mtmd_model_loader {
                     } break;
                 case FUSION_MTMD_PROJECTOR_TYPE_QWEN3TTS_GEN:
                     {
-                        // TODO: hardcoded for now, read from code_predictor_config instead
+                        // NOT-IMPLEMENTED-TRACKED[E-041]: hardcoded for now, read from code_predictor_config instead
                         hparams.rope_theta = 1000000.0f;
 
                         // reference encoder: mimi with the stride-2 downsample of the 12.5 Hz tokenizer
@@ -1537,7 +1537,7 @@ struct fusion_mtmd_model_loader {
             throw std::runtime_error(fusion_mtmd_format("%s: failed to open %s\n", __func__, fname.c_str()));
         }
 
-        // TODO @ngxson : support both audio and video in the future
+        // NOT-IMPLEMENTED-TRACKED[E-042] @ngxson : support both audio and video in the future
         const char * prefix = model.modality == FUSION_MTMD_MODALITY_AUDIO ? "a"
                              : model.modality == FUSION_MTMD_MODALITY_GEN_AUDIO ? "a.gen.code"
                              : "v";
@@ -1962,7 +1962,7 @@ struct fusion_mtmd_model_loader {
                     model.mm_0_b = get_tensor(fusion_mtmd_format(TN_LLAVA_PROJ, 0, "bias"));
                     model.mm_3_w = get_tensor(fusion_mtmd_format(TN_LLAVA_PROJ, 3, "weight"), model.proj_type == FUSION_MTMD_PROJECTOR_TYPE_MLP_NORM);
                     if (model.mm_3_w) {
-                        // TODO: this is a hack to support Yi-type llava
+                        // NOT-IMPLEMENTED-TRACKED[E-043]: this is a hack to support Yi-type llava
                         model.proj_type = FUSION_MTMD_PROJECTOR_TYPE_MLP_NORM;
                         model.mm_1_w = get_tensor(fusion_mtmd_format(TN_LLAVA_PROJ, 1, "weight"));
                         model.mm_1_b = get_tensor(fusion_mtmd_format(TN_LLAVA_PROJ, 1, "bias"));
@@ -4709,7 +4709,7 @@ fusion_mtmd_models fusion_mtmd_model_load(const char * fname, const fusion_mtmd_
         res.v = load(FUSION_MTMD_MODALITY_VISION);
     }
 
-    // TODO: we don't support audio for Gemma 3N, but GGUF contains audio tensors
+    // NOT-IMPLEMENTED-TRACKED[E-044]: we don't support audio for Gemma 3N, but GGUF contains audio tensors
     // we can remove this check when we implement audio support for Gemma 3N
     const bool skip_audio = res.v && res.v->proj_type == FUSION_MTMD_PROJECTOR_TYPE_GEMMA3NV;
     if (loader.has_audio && !skip_audio) {
@@ -5398,7 +5398,7 @@ int fusion_mtmd_model::n_mmproj_embd() const {
     }
 }
 
-// TODO @ngxson : this is no longer correct with fusion_mtmd_batch API
+// NOT-IMPLEMENTED-TRACKED[E-045] @ngxson : this is no longer correct with fusion_mtmd_batch API
 // this was only meant to be used by qwen-vl-based models, to fuse 2 input images into one (qwen-vl video support)
 // this logic should be refactored in near future to distinctly handle "merge frames" and "batching"
 int fusion_mtmd_model::n_temporal_merge() const {

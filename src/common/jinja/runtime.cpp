@@ -6,7 +6,9 @@
 #include "fusion/common/jinja/runtime.h"
 #include "fusion/common/jinja/value.h"
 #include "fusion/common/jinja/utils.h"
+#include "fusion/common/fusion_unicode.h"
 
+#include <algorithm>
 #include <exception>
 #include <string>
 #include <vector>
@@ -21,6 +23,21 @@ namespace fusion_jinja {
 
 void enable_debug(bool enable) {
     g_fusion_jinja_debug = enable;
+}
+
+// Split a UTF-8 string into codepoints. Invalid or truncated sequences are
+// kept as single-byte units, so no input byte is ever lost and valid
+// sequences are never split.
+static std::vector<std::string> utf8_codepoints(const std::string & s) {
+    std::vector<std::string> out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        size_t n = fusion_utf8_sequence_length(static_cast<unsigned char>(s[i]));
+        n = std::max<size_t>(1, std::min(n, s.size() - i));
+        out.push_back(s.substr(i, n));
+        i += n;
+    }
+    return out;
 }
 
 static value_string exec_statements(const statements & stmts, context & ctx) {
@@ -297,7 +314,6 @@ static value exec_binary_op(context & ctx, const token & op, value left_val, val
     }
 
     // Python-style string repetition
-    // TODO: support array/tuple repetition (e.g., [1, 2] * 3 → [1, 2, 1, 2, 1, 2])
     if (op.value == "*" &&
             ((is_val<value_string>(left_val) && is_val<value_int>(right_val)) ||
              (is_val<value_int>(left_val) && is_val<value_string>(right_val)))) {
@@ -311,6 +327,28 @@ static value exec_binary_op(context & ctx, const token & op, value left_val, val
             res->val_str.append(str);
         }
         return res;
+    }
+
+    // Python-style array/tuple repetition (e.g., [1, 2] * 3 -> [1, 2, 1, 2, 1, 2])
+    if (op.value == "*" &&
+            ((is_val<value_array>(left_val) && is_val<value_int>(right_val)) ||
+             (is_val<value_int>(left_val) && is_val<value_array>(right_val)))) {
+        const value & seq_val = is_val<value_array>(left_val) ? left_val : right_val;
+        const auto & arr = seq_val->as_array();
+        const int64_t repeat = is_val<value_int>(right_val) ? right_val->as_int() : left_val->as_int();
+        if (repeat > 0 && !arr.empty() &&
+                static_cast<uint64_t>(repeat) > 16000000ULL / arr.size()) {
+            throw std::runtime_error("array repetition result too large");
+        }
+        std::vector<value> out;
+        if (repeat > 0) {
+            out.reserve(arr.size() * static_cast<size_t>(repeat));
+            for (int64_t i = 0; i < repeat; ++i) {
+                out.insert(out.end(), arr.begin(), arr.end());
+            }
+        }
+        return is_val<value_tuple>(seq_val) ? mk_val<value_tuple>(std::move(out))
+                                            : mk_val<value_array>(std::move(out));
     }
 
     // String membership
@@ -565,16 +603,13 @@ value for_statement::execute_impl(context & ctx) const {
     }
 
     if (is_val<value_string>(iterable_val)) {
-        // FIXME: byte-based iteration splits UTF-8 codepoints in multibyte strings
+        // Iterate by UTF-8 codepoint so multibyte characters stay intact.
         // iterable_val is rebound below, so hold an explicit reference to the source
         const value str_owner = iterable_val;
         const auto * str_val = cast_val<value_string>(str_owner);
         std::vector<value> chars;
-        chars.reserve(str_val->val_str.length());
-        for (size_t i = 0; i < str_val->val_str.length(); ++i) {
-            if (auto byte = str_val->val_str.byte_at(i)) {
-                chars.push_back(mk_val<value_string>(std::string(1, *byte)));
-            }
+        for (auto & cp : utf8_codepoints(str_val->val_str.str())) {
+            chars.push_back(mk_val<value_string>(std::move(cp)));
         }
         iterable_val = mk_val<value_array>(std::move(chars));
     }
@@ -988,22 +1023,19 @@ value member_expression::execute_impl(context & ctx) const {
                 } else if (static_cast<uint64_t>(index) < count) {
                     val = arr->as_array().at(static_cast<size_t>(index));
                 }
-            } else { // value_string
-                // FIXME: byte-based indexing splits UTF-8 codepoints in multibyte strings
+            } else { // value_string: index by UTF-8 codepoint
                 const auto * str = cast_val<value_string>(object);
-                const auto len = str->val_str.length();
+                const auto cps = utf8_codepoints(str->val_str.str());
+                const int64_t len = static_cast<int64_t>(cps.size());
                 if (index < 0) {
                     // Avoid negating INT64_MIN.
                     const uint64_t distance = static_cast<uint64_t>(-(index + 1)) + 1;
-                    index = distance <= len
+                    index = distance <= static_cast<uint64_t>(len)
                         ? static_cast<int64_t>(len - distance)
                         : -1;
                 }
-                if (index >= 0 && static_cast<uint64_t>(index) < len) {
-                    const auto byte = str->val_str.byte_at(static_cast<size_t>(index));
-                    if (byte) {
-                        val = mk_val<value_string>(std::string(1, *byte));
-                    }
+                if (index >= 0 && index < len) {
+                    val = mk_val<value_string>(cps[static_cast<size_t>(index)]);
                 }
             }
 

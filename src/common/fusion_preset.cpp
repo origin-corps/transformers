@@ -63,7 +63,7 @@ std::vector<std::string> fusion_preset::to_args(const std::string & bin_path) co
                     args.back() = opt.args_neg.back();
                 } else {
                     // otherwise, skip the flag
-                    // TODO: maybe throw an error instead?
+                    // NOT-IMPLEMENTED-TRACKED[E-012]: maybe throw an error instead?
                     args.pop_back();
                 }
             }
@@ -373,8 +373,7 @@ struct local_model {
     std::string path_draft;
 };
 
-// TODO @ngxson: handle "eagle3-" when it's supported by fusion_speculative_types_from_gguf()
-static const char * draft_prefixes[] = { "mtp-", "dspark-", "dflash-" };
+static const char * draft_prefixes[] = { "mtp-", "dspark-", "dflash-", "eagle3-" };
 
 static bool is_mmproj_file(const std::string & fname) {
     return fname.find("mmproj") != std::string::npos;

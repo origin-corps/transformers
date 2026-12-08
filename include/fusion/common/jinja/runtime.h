@@ -781,7 +781,7 @@ struct rethrown_exception : public std::exception {
 //////////////////////
 
 static void gather_string_parts_recursive(const value & val, value_string & parts, int depth = 0) {
-    // TODO: probably allow print value_none as "None" string? currently this breaks some templates
+    // NOT-IMPLEMENTED-TRACKED[E-002]: probably allow print value_none as "None" string? currently this breaks some templates
     if (is_val<value_string>(val)) {
         const auto & str_val = cast_val<value_string>(val)->val_str;
         parts->val_str.append(str_val);

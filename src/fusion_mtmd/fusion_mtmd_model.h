@@ -1616,7 +1616,7 @@ struct fusion_mtmd_model {
     // max number of output tokens per image, -1 if not dynamic size
     int image_max_tokens() const;
 
-    // TODO @ngxson : this is no longer correct with fusion_mtmd_batch API
+    // NOT-IMPLEMENTED-TRACKED[E-046] @ngxson : this is no longer correct with fusion_mtmd_batch API
     int n_temporal_merge() const;
 
     // read a chatterbox tensor by name as F32, returns the element count (0 if not found), out may be null to query the size

@@ -31,7 +31,7 @@ struct fusion_server_prompt {
     std::list<std::shared_ptr<const fusion_common_prompt_checkpoint>> checkpoints;
 
     // the lora config that the tokens were processed with, it follows the state to the prompt cache and back
-    // TODO: slot files do not store it
+    // NOT-IMPLEMENTED-TRACKED[E-113]: slot files do not store it
     std::vector<fusion_common_adapter_lora_info> fusion_server_lora;
 
     void clear() {

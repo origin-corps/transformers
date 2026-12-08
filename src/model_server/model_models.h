@@ -39,7 +39,7 @@
  *  └────────unloaded─────────┘
  */
 enum fusion_server_model_status {
-    // TODO: also add downloading state when the logic is added
+    // NOT-IMPLEMENTED-TRACKED[E-107]: also add downloading state when the logic is added
     FUSION_SERVER_MODEL_STATUS_DOWNLOADING,
     FUSION_SERVER_MODEL_STATUS_INCOMPLETE, // a download that never finished, listed without an instance
     FUSION_SERVER_MODEL_STATUS_DOWNLOADED,
@@ -400,7 +400,7 @@ public:
     // raw input must starts with CMD_CHILD_TO_ROUTER_STATE, followed by a JSON string
     // called from the monitor thread
     // payload per state:
-    //     state = loading     -> payload = {} (TODO: add progress info)
+    //     state = loading     -> payload = {} (NOT-IMPLEMENTED-TRACKED[E-108]: add progress info)
     //     state = ready       -> payload = model_info (json) with a "memory" field, or {} if wakeup from sleeping
     //     state = sleeping    -> payload = {}
     //     state = measuring   -> payload = {result: "measured", min, max} or {result: "failed", error}

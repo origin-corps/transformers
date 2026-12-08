@@ -197,6 +197,11 @@ std::vector<fusion_speculative_type> fusion_speculative_types_from_gguf(const st
                        fusion_speculative_type_to_str(FUSION_SPECULATIVE_TYPE_DRAFT_DFLASH).c_str());
         return { FUSION_SPECULATIVE_TYPE_DRAFT_DFLASH };
     }
+    if (arch == "eagle3") {
+        FUSION_LOG_INF("auto-detected speculative type '%s' from the draft model metadata\n",
+                       fusion_speculative_type_to_str(FUSION_SPECULATIVE_TYPE_DRAFT_EAGLE3).c_str());
+        return { FUSION_SPECULATIVE_TYPE_DRAFT_EAGLE3 };
+    }
     if (!have_block_count || block_count == 0) {
         return {};
     }

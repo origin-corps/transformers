@@ -119,10 +119,10 @@ fusion_mtmd_backends::fusion_mtmd_backends(quant_tensor_backend_dev_t device, in
 }
 
 // hash of the op, type and shape of every node and its sources
-// TODO: this is a stopgap: no single input is the worst case of every node (e.g. wide vs tall images),
+// NOT-IMPLEMENTED-TRACKED[E-047]: this is a stopgap: no single input is the worst case of every node (e.g. wide vs tall images),
 //       so a graph with the same node count can need another layout than the last one
 //       remove it once gallocr keeps the per-node max size over several reserved graphs of the same topology,
-//       then the warmup can reserve a few extreme shapes (see also the n_seqs > 1 TODO in fusion_mtmd_text_context::sched_reserve)
+//       then the warmup can reserve a few extreme shapes (see also the n_seqs > 1 NOT-IMPLEMENTED-TRACKED[E-048] in fusion_mtmd_text_context::sched_reserve)
 static uint64_t fusion_mtmd_graph_signature(quant_tensor_cgraph * gf) {
     uint64_t sig = 0xcbf29ce484222325ull; // FNV-1a
     auto mix = [&sig](uint64_t v) {
@@ -210,7 +210,7 @@ fusion_mtmd_image_f32_batch fusion_mtmd_subcontext::get_dummy_batch() const {
         img.set_size({sz, sz}, false, false);
         LOG_INF("%s: warmup with image size = %d x %d\n", __func__, sz, sz);
     } else if (model.modality == FUSION_MTMD_MODALITY_GEN_AUDIO) {
-        // TODO: improve this, move to per-model impl
+        // NOT-IMPLEMENTED-TRACKED[E-049]: improve this, move to per-model impl
         const int n_embd = model.n_mmproj_embd();
         img.set_size({n_embd, 1}, false, true);
         LOG_INF("%s: warmup with one gen-audio step\n", __func__);

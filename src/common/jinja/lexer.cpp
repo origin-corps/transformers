@@ -187,10 +187,6 @@ lexer_result lexer::tokenize(const std::string & source) {
                 size_t current = end;
                 while (current > start) {
                     char c = src[current - 1];
-                    if (current == 1) {
-                        end = 0; // Trim from the start of the string
-                        break;
-                    }
                     if (c == '\n') {
                         end = current; // Trim from the start of the line
                         break;
@@ -199,6 +195,10 @@ lexer_result lexer::tokenize(const std::string & source) {
                         break; // Found non-whitespace before newline, keep
                     }
                     --current;
+                    if (current == start) {
+                        end = start; // Trim the whole chunk (all whitespace back to its start)
+                        break;
+                    }
                 }
             }
 
@@ -233,8 +233,10 @@ lexer_result lexer::tokenize(const std::string & source) {
             }
         }
 
-        // Possibly consume a comment
-        // TODO: handle lstrip/rstrip for comments? (not important for now)
+        // Possibly consume a comment. Whitespace control for comments
+        // ({#- / -#}) is handled by the generic block logic above: text
+        // before a comment is rstripped by the lstrip-block check and text
+        // after it by the is_rstrip_block check (both include '#').
         if (src[pos] == '{' && next_pos_is( {'#'} )) {
             start_pos = pos;
             pos += 2; // Skip the opening {#

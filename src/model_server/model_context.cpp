@@ -321,7 +321,7 @@ struct fusion_server_slot {
     bool spec_is_replay = false;
     std::mt19937 spec_synth_rng;
 
-    // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
+    // NOT-IMPLEMENTED-TRACKED[E-068]: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
     //       see (pinned upstream reference)
     std::unique_ptr<const fusion_server_task> task;
     std::unique_ptr<const fusion_server_task> task_prev; // used for debugging
@@ -572,7 +572,7 @@ struct fusion_server_slot {
         }
 
         // lfm3 d1 has no memory, its prompt is read as one flat ubatch and the short convs would mix the sequences
-        // TODO: batch them along the sequence dimension, this needs ubatches of sequences with unequal lengths
+        // NOT-IMPLEMENTED-TRACKED[E-069]: batch them along the sequence dimension, this needs ubatches of sequences with unequal lengths
         if (task->fusion_server_decision.no_batching || other_slot.task->fusion_server_decision.no_batching) {
             return false;
         }
@@ -931,7 +931,7 @@ static int fusion_server_encode_mtmd_chunk(const fusion_server_slot & slot, fusi
         // if res != 0, batch is full or chunk is not compatible -> this loop breaks
     }
 
-    // TODO @ngxson : move this log line to debug when it become more stable
+    // NOT-IMPLEMENTED-TRACKED[E-070] @ngxson : move this log line to debug when it become more stable
     FUSION_SLT_TRC(slot, "encoding mtmd batch from idx = %zu, n_chunks = %d\n", idx, n_added);
 
     res = fusion_mtmd_batch_encode(mbatch.get());
@@ -1917,7 +1917,7 @@ private:
     }
 
     // return true if at least one slot has been cleared
-    // TODO: improve logic
+    // NOT-IMPLEMENTED-TRACKED[E-071]: improve logic
     //       - smarter decision which slot to clear (LRU or longest prompt?)
     //       - move slot to level 2 cache instead of removing?
     //       - instead of purging, try to store and resume later?
@@ -2010,7 +2010,7 @@ private:
         size_t alora_invocation_start = task.tokens.size();
         if (fusion_server_lora_all_alora(slot.fusion_server_lora)) {
             const auto & enabled_ids = fusion_server_lora_get_enabled_ids(slot.fusion_server_lora);
-            // TODO: This will error out if a user requests two aloras, but only
+            // NOT-IMPLEMENTED-TRACKED[E-072]: This will error out if a user requests two aloras, but only
             // provides the activation string for one. We could, instead search
             // for all requested alora activation strings and then either keep
             // only the last one, or reject if multiple are found.
@@ -2113,13 +2113,13 @@ private:
 
             bool use_backend_sampling = task.params.sampling.backend_sampling;
 
-            // TODO: getting pre sampling logits is not yet supported with backend sampling
+            // NOT-IMPLEMENTED-TRACKED[E-073]: getting pre sampling logits is not yet supported with backend sampling
             use_backend_sampling &= !need_pre_sample_logits;
 
-            // TODO: check verify if this actually works with TTS
+            // NOT-IMPLEMENTED-TRACKED[E-074]: check verify if this actually works with TTS
             use_backend_sampling &= task.type != FUSION_SERVER_TASK_TYPE_TTS;
 
-            // TODO: tmp until backend sampling is fully implemented
+            // NOT-IMPLEMENTED-TRACKED[E-075]: tmp until backend sampling is fully implemented
             if (use_backend_sampling) {
                 fusion_model_set_sampler(ctx_tgt, slot.id, fusion_common_sampler_get(slot.smpl.get()));
             } else {
@@ -2258,7 +2258,7 @@ private:
             // require that each new line has a whitespace prefix (i.e. indentation) of at least slot.params.n_indent
             if (slot.task->params.n_indent > 0) {
                 // check the current indentation
-                // TODO: improve by not doing it more than once for each new line
+                // NOT-IMPLEMENTED-TRACKED[E-076]: improve by not doing it more than once for each new line
                 if (slot.last_nl_pos > 0) {
                     size_t pos = slot.last_nl_pos;
 
@@ -2816,7 +2816,7 @@ private:
         cur.id_task = id_task;
 
         // [TAG_CHECKPOINTS_FIX_POS_MIN]
-        // TODO: here we incorrectly deterimne that the saved checkpoint data covers the [pos_min, pos_max] range
+        // NOT-IMPLEMENTED-TRACKED[E-077]: here we incorrectly deterimne that the saved checkpoint data covers the [pos_min, pos_max] range
         //       this is not true for SWA models: (pinned upstream reference)
         cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
 
@@ -3416,7 +3416,7 @@ private:
                 } break;
             case FUSION_SERVER_TASK_TYPE_GET_LORA:
                 {
-                    // TODO @ngxson : make lora_adapters a dedicated member of server_context
+                    // NOT-IMPLEMENTED-TRACKED[E-078] @ngxson : make lora_adapters a dedicated member of server_context
                     auto & loras = params_base.lora_adapters;
                     auto res = std::make_unique<fusion_server_task_result_get_lora>();
                     res->id = task.id;
@@ -3447,7 +3447,7 @@ private:
                     for (size_t i = 0; i < new_loras.size(); ++i) {
                         FUSION_SRV_TRC("set lora adapter idx=%zu scale=%f\n", i, new_loras[i].scale);
                     }
-                    // TODO @ngxson : make lora_adapters a dedicated member of server_context
+                    // NOT-IMPLEMENTED-TRACKED[E-079] @ngxson : make lora_adapters a dedicated member of server_context
                     params_base.lora_adapters = new_loras;
                     auto res = std::make_unique<fusion_server_task_result_apply_lora>();
                     res->id = task.id;
@@ -3665,7 +3665,7 @@ private:
             auto & alora_scale       = batch.alora_scale;
             auto & alora_disabled_id = batch.alora_disabled_id;
 
-            // TODO @ngxson : alora handling is too messy, need to refactor it to be more clear and maintainable
+            // NOT-IMPLEMENTED-TRACKED[E-080] @ngxson : alora handling is too messy, need to refactor it to be more clear and maintainable
             // apply lora, only need to do it once per batch
             fusion_common_set_adapter_lora(ctx_tgt, slot_batched->fusion_server_lora);
 
@@ -3685,7 +3685,7 @@ private:
             const int32_t n_tokens = std::min(n_batch, batch.size() - off);
             try {
                 scoped_timer t(t_decode, n_decode);
-                // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
+                // NOT-IMPLEMENTED-TRACKED[E-081] @ngxson : maybe handle n_batch == 1 here instead of inside decode()
 
                 batch.fusion_server_render(off, n_tokens);
                 bool ok = decode(n_batch, off);
@@ -3812,7 +3812,7 @@ private:
 
     void pre_decode() {
         // apply context-shift if needed
-        // TODO: simplify and improve
+        // NOT-IMPLEMENTED-TRACKED[E-082]: simplify and improve
         iterate(slots, [&](fusion_server_slot & slot) {
             if (slot.task && (slot.task->type == FUSION_SERVER_TASK_TYPE_TTS || slot.task->type == FUSION_SERVER_TASK_TYPE_REALTIME)) {
                 // TTS and realtime conversation slots drive their own decode loop, never enter the shared batch
@@ -3974,7 +3974,7 @@ private:
 
             slot.stats.n_draft_tokens += draft.size();
 
-            // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
+            // NOT-IMPLEMENTED-TRACKED[E-083]: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
             const bool use_ckpt_dft = ctx_dft_seq_rm_type == FUSION_COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 
             if (ctx_dft) {
@@ -4064,7 +4064,7 @@ private:
                     // used to determine the number of tokens added to the batch for the current slot
                     const auto n_tokens_prev = batch.size();
 
-                    // TODO: maybe move branch to outside of this loop in the future
+                    // NOT-IMPLEMENTED-TRACKED[E-084]: maybe move branch to outside of this loop in the future
                     if (slot.state == SLOT_STATE_STARTED) {
                         slot.stats.fusion_server_update_prompt_start();
 
@@ -4100,7 +4100,7 @@ private:
                             return;
                         }
 
-                        // TODO: support memory-less logits computation
+                        // NOT-IMPLEMENTED-TRACKED[E-085]: support memory-less logits computation
                         // a decision reads its logits from the one batch of its prompt
                         if (slot.task->fusion_server_need_logits() && !fusion_model_get_memory(ctx_tgt) && slot.task->type != FUSION_SERVER_TASK_TYPE_DECISION) {
                             send_error(slot, "the current context does not support logits computation. skipping", FUSION_SERVER_ERROR_TYPE_SERVER);
@@ -4433,7 +4433,7 @@ private:
                             ctx_tgt_seq_rm_type == FUSION_COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                             n_swa > 0);
 
-                    // TODO: do the same for all models, then remove process_mtmd_chunk()
+                    // NOT-IMPLEMENTED-TRACKED[E-086]: do the same for all models, then remove process_mtmd_chunk()
                     if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                         if (!add_prompt_mixed(slot)) {
                             return;
@@ -4492,6 +4492,14 @@ private:
 
                     // add prompt tokens for processing in the current batch
                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
+                        // enforce the prompt-processing time limit (t_max_prompt_ms)
+                        if (slot.task->params.t_max_prompt_ms > 0 && slot.stats.t_start > 0 &&
+                                (fusion_tensor_time_us() - slot.stats.t_start) / 1000 > slot.task->params.t_max_prompt_ms) {
+                            FUSION_SLT_ERR(slot, "prompt processing time limit exceeded, t_max_prompt_ms = %d ms\n", (int) slot.task->params.t_max_prompt_ms);
+                            send_error(slot, "prompt processing time limit exceeded", FUSION_SERVER_ERROR_TYPE_SERVER);
+                            slot.fusion_server_release();
+                            return; // the slot is done, skip it entirely
+                        }
                         // get next token to process
                         fusion_model_token cur_tok = input_tokens[slot.prompt.n_tokens()];
                         if (cur_tok == FUSION_MODEL_TOKEN_NULL) {
@@ -4599,7 +4607,7 @@ private:
                     const auto pos_max = fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx_tgt), slot.id);
 
                     // nothing to checkpoint yet
-                    // TODO: is this check needed?
+                    // NOT-IMPLEMENTED-TRACKED[E-087]: is this check needed?
                     if (do_checkpoint && pos_min < 0) {
                         do_checkpoint = false;
                     }
@@ -4629,7 +4637,7 @@ private:
     }
 
     // see (pinned upstream reference)
-    // TODO @ngxson : maybe remove this once we use "mixed" batch everywhere
+    // NOT-IMPLEMENTED-TRACKED[E-088] @ngxson : maybe remove this once we use "mixed" batch everywhere
     bool use_mixed_batch() const {
         return !fusion_model_get_memory(ctx_tgt) || !fusion_model_get_causal_attn(ctx_tgt);
     }
@@ -4703,7 +4711,7 @@ private:
             n_empty_consecutive = 0;
         }
 
-        // TODO @ngxson : dft model may have different n_embd than the tgt model, so we check & reject if that's the case
+        // NOT-IMPLEMENTED-TRACKED[E-089] @ngxson : dft model may have different n_embd than the tgt model, so we check & reject if that's the case
         // this case is not currently used by any models, but may need to be supported in the future
         if (spec && batch.has_embd()) {
             if (fusion_model_model_n_embd_inp(model_dft) != fusion_model_model_n_embd_inp(model_tgt)) {
@@ -4732,7 +4740,7 @@ private:
                 std::string err;
 
                 if (n_batch == 1 && ret == 1) {
-                    // TODO: try to terminate only the largest active slot/sequence and continue with the rest
+                    // NOT-IMPLEMENTED-TRACKED[E-090]: try to terminate only the largest active slot/sequence and continue with the rest
                     //       need to remove the tokens from the current batch too
                     err = "Context size has been exceeded.";
                 }
@@ -4742,11 +4750,11 @@ private:
                 }
 
                 if (ret < -1) {
-                    // TODO: update slot state based on fusion_model_memory_seq_pos_min() and fusion_model_memory_seq_pos_max()
+                    // NOT-IMPLEMENTED-TRACKED[E-091]: update slot state based on fusion_model_memory_seq_pos_min() and fusion_model_memory_seq_pos_max()
                     err = "Compute error.";
                 }
 
-                // TODO: handle ret == 2 (abort) when we start aborting
+                // NOT-IMPLEMENTED-TRACKED[E-092]: handle ret == 2 (abort) when we start aborting
 
                 if (!err.empty()) {
                     FUSION_SRV_ERR("%s off = %d, n_batch = %d, ret = %d\n", err.c_str(), off, n_batch, ret);
@@ -4780,7 +4788,7 @@ private:
             metrics_post_decode(off, batch.view.size(), fusion_server_has_output);
         }
 
-        // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
+        // NOT-IMPLEMENTED-TRACKED[E-093]: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
         //       for now, always re-evaluate for simplicity
         //       ref: (pinned upstream reference)
         if (spec) {
@@ -4792,7 +4800,7 @@ private:
             if (!ok) {
                 FUSION_SRV_ERR("%s", "failed to process speculative batch\n");
 
-                // TODO: handle error
+                // NOT-IMPLEMENTED-TRACKED[E-094]: handle error
                 throw std::runtime_error("failed to process speculative batch");
             }
         }
@@ -4831,7 +4839,7 @@ private:
             return idx >= off && idx < off + n_batch_tokens;
         };
 
-        // TODO @ngxson : it's tricky to make sub-batch compatible with common_sampler_sample_and_accept_n,
+        // NOT-IMPLEMENTED-TRACKED[E-095] @ngxson : it's tricky to make sub-batch compatible with common_sampler_sample_and_accept_n,
         // so for now we will throw an error in this case: (pinned upstream reference)
         iterate(slots, [&](fusion_server_slot & slot) {
             for (auto & i : slot.spec_i_batch) {
@@ -4927,7 +4935,7 @@ private:
             fusion_server_completion_token_output result;
             result.tok          = id;
             result.text_to_send = fusion_common_token_to_piece(slot.ctx_tgt, result.tok, accept_special_token(slot, result.tok));
-            result.prob         = 1.0f; // TODO: set it here instead of doing inside populate_token_probs
+            result.prob         = 1.0f; // NOT-IMPLEMENTED-TRACKED[E-096]: set it here instead of doing inside populate_token_probs
 
             if (slot.task->params.sampling.n_probs > 0) {
                 populate_token_probs(slot, result, slot.task->params.post_sampling_probs, params_base.special, tok_idx);
@@ -5375,7 +5383,7 @@ std::unique_ptr<fusion_server_res_generator> fusion_server_routes::handle_comple
         std::vector<fusion_server_task> tasks;
 
         const auto & prompt = data.at("prompt");
-        // TODO: this log can become very long, put it behind a flag or think about a more compact format
+        // NOT-IMPLEMENTED-TRACKED[E-097]: this log can become very long, put it behind a flag or think about a more compact format
         //SRV_DBG("Prompt: %s\n", prompt.is_string() ? prompt.get<std::string>().c_str() : prompt.dump(2).c_str());
 
         if (!params.path_prompts_log_dir.empty()) {
@@ -5395,14 +5403,14 @@ std::unique_ptr<fusion_server_res_generator> fusion_server_routes::handle_comple
             // chat path, only the media markers from the chat template are replaced by files
             inputs.push_back(fusion_server_process_mtmd_chat_prompt(ctx_server.mctx, chat_session, files, ctx_server.init_opt));
         } else if (res_type != FUSION_SERVER_TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr) {
-            // OAI compatible path with MTMD and a raw prompt string. TODO It can be moved to the path below.
+            // OAI compatible path with MTMD and a raw prompt string. NOT-IMPLEMENTED-TRACKED[E-098] It can be moved to the path below.
             inputs.push_back(fusion_server_process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt));
         } else {
             // Everything else, including multimodal completions.
             inputs = fusion_server_tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, prompt, true, true, ctx_server.init_opt);
         }
 
-        // tasks.reserve(inputs.size()); // TODO: this is inaccurate due to child tasks
+        // tasks.reserve(inputs.size()); // NOT-IMPLEMENTED-TRACKED[E-099]: this is inaccurate due to child tasks
 
         for (size_t i = 0; i < inputs.size(); i++) {
             fusion_server_task task = fusion_server_task(type);
@@ -6048,7 +6056,7 @@ void fusion_server_routes::fusion_server_init_routes() {
             params.n_predict,
             meta->slot_n_ctx,
             params.spm_infill,
-            tokenized_prompts[0].fusion_server_get_tokens() // TODO: this could maybe be multimodal.
+            tokenized_prompts[0].fusion_server_get_tokens() // NOT-IMPLEMENTED-TRACKED[E-100]: this could maybe be multimodal.
         );
 
         std::vector<fusion_server_raw_buffer> files; // dummy
@@ -7340,7 +7348,7 @@ std::unique_ptr<fusion_server_res_generator> fusion_server_routes::fusion_server
     fusion_server_json prompt = body_parsed.at("prompt");
     // SRV_DBG("prompt = %s\n", prompt.dump().c_str());
 
-    // TODO @ngxson : refactor this code block, move this to server-common and reuse it in other places
+    // NOT-IMPLEMENTED-TRACKED[E-101] @ngxson : refactor this code block, move this to server-common and reuse it in other places
     size_t n_tokens;
     if (ctx_server.mctx != nullptr) {
         n_tokens = fusion_server_process_mtmd_chat_prompt(ctx_server.mctx, session, files, ctx_server.init_opt, true).size();
