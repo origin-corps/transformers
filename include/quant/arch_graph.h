@@ -284,9 +284,13 @@ public:
     // ---- shared builder helpers (ported from the upstream graph context) ----
     FusionTensor build_lora_mm(FusionTensor w, FusionTensor x) const;
     FusionTensor build_norm(FusionTensor x, FusionTensor w, FusionTensor b, FusionNormType type, int il) const;
+    // Optional per-channel activation scales (sequential FFN only):
+    // the activated up projection is divided by them before the down
+    // projection. Absent keeps the plain activation.
     FusionTensor build_ffn(FusionTensor x, FusionTensor up, FusionTensor up_b,
                            FusionTensor gate, FusionTensor gate_b, FusionTensor down, FusionTensor down_b,
-                           FusionFfnAct act, int il) const;
+                           FusionFfnAct act, int il,
+                           FusionTensor act_scales = FusionTensor::absent()) const;
     // Expert biases (gate/up/down, appended to the mul_mat_id node in that
     // order when present, mask recorded in iparams[5]) and a precomputed
     // router-probs tensor (computed by the caller on an earlier tensor,

@@ -43,23 +43,58 @@ namespace {
 void build_qkv_full_norm(FusionDenseBackboneGraph& self, const FusionArchLayer& layer, FusionTensor x,
                          const FusionArchHyperparams& hp, int64_t n_head, int64_t n_head_kv,
                          FusionNormType qk_type, int il, FusionTensor& out_q, FusionTensor& out_k,
-                         FusionTensor& out_v) {
+                         FusionTensor& out_v, bool only_if_present = false) {
     const int64_t n_tokens_v = x.ne_dim(1);
+    const int64_t head_k = hp.n_embd_head_k();
+
+    if (layer.has("wqkv")) {
+        // Fused QKV path: norm the full-width Q/K slices before the head
+        // reshape, matching the separate path below.
+        FusionTensor qkv = self.mul_mat(layer.t("wqkv"), x);
+        const FusionTensor qkv_b = layer.t("wqkv_b");
+        if (qkv_b.present) {
+            qkv = self.add(qkv, qkv_b);
+        }
+        const int64_t n_q = head_k * n_head;
+        const int64_t n_k = head_k * n_head_kv;
+        const int64_t row_bytes = qkv.row_size();
+        FusionTensor q = self.view_2d(qkv, n_q, n_tokens_v, qkv.nb_dim(1), 0);
+        if (!only_if_present || layer.has("attn_q_norm")) {
+            q = self.build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), qk_type, il);
+            self.cb(q, "Qcur_normed", il);
+        }
+        out_q = self.reshape_3d(q, head_k, n_head, n_tokens_v);
+        FusionTensor k = self.view_2d(qkv, n_k, n_tokens_v, qkv.nb_dim(1), arch_row_size(qkv.type, n_q));
+        if (!only_if_present || layer.has("attn_k_norm")) {
+            k = self.build_norm(k, layer.t("attn_k_norm"), layer.t("attn_k_norm_b"), qk_type, il);
+            self.cb(k, "Kcur_normed", il);
+        }
+        out_k = self.reshape_3d(k, head_k, n_head_kv, n_tokens_v);
+        (void) row_bytes;
+        out_v = self.view_3d(qkv, hp.n_embd_head_v(), n_head_kv, n_tokens_v, row_bytes, qkv.nb_dim(1),
+                             arch_row_size(qkv.type, n_q + n_k));
+        return;
+    }
+
     FusionTensor q = self.mul_mat(layer.t("wq"), x);
     if (layer.t("wq_b").present) {
         q = self.add(q, layer.t("wq_b"));
     }
-    q = self.build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), qk_type, il);
-    self.cb(q, "Qcur_normed", il);
-    out_q = self.reshape_3d(q, hp.n_embd_head_k(), n_head, n_tokens_v);
+    if (!only_if_present || layer.has("attn_q_norm")) {
+        q = self.build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), qk_type, il);
+        self.cb(q, "Qcur_normed", il);
+    }
+    out_q = self.reshape_3d(q, head_k, n_head, n_tokens_v);
 
     FusionTensor k = self.mul_mat(layer.t("wk"), x);
     if (layer.t("wk_b").present) {
         k = self.add(k, layer.t("wk_b"));
     }
-    k = self.build_norm(k, layer.t("attn_k_norm"), layer.t("attn_k_norm_b"), qk_type, il);
-    self.cb(k, "Kcur_normed", il);
-    out_k = self.reshape_3d(k, hp.n_embd_head_k(), n_head_kv, n_tokens_v);
+    if (!only_if_present || layer.has("attn_k_norm")) {
+        k = self.build_norm(k, layer.t("attn_k_norm"), layer.t("attn_k_norm_b"), qk_type, il);
+        self.cb(k, "Kcur_normed", il);
+    }
+    out_k = self.reshape_3d(k, head_k, n_head_kv, n_tokens_v);
 
     FusionTensor v = self.mul_mat(layer.t("wv"), x);
     if (layer.t("wv_b").present) {
@@ -152,7 +187,8 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
             FusionTensor k;
             FusionTensor v;
             if (opt.qk_norm == FusionDenseArchOptions::QkNorm::kFullBeforeReshape) {
-                build_qkv_full_norm(*this, layer, cur, hp, n_head, n_head_kv, opt.norm_type, il, q, k, v);
+                build_qkv_full_norm(*this, layer, cur, hp, n_head, n_head_kv, opt.norm_type, il, q, k, v,
+                                    opt.qk_norm_only_if_present);
             } else {
                 auto qkv = build_qkv(layer, cur, n_embd_head, n_head, n_head_kv, il);
                 q = qkv.q;
@@ -313,7 +349,8 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
             cb(cur, "ffn_out", il);
         } else if (opt.seq_ffn) {
             cur = build_ffn(ffn_cur, layer.t("ffn_up"), layer.t("ffn_up_b"), FusionTensor::absent(),
-                            FusionTensor::absent(), layer.t("ffn_down"), layer.t("ffn_down_b"), opt.ffn_act, il);
+                            FusionTensor::absent(), layer.t("ffn_down"), layer.t("ffn_down_b"), opt.ffn_act, il,
+                            opt.ffn_act_scales ? layer.t("ffn_act") : FusionTensor::absent());
             cb(cur, "ffn_out", il);
         } else {
             cur = build_ffn(ffn_cur, layer.t("ffn_up"), layer.t("ffn_up_b"), layer.t("ffn_gate"),
