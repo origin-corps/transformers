@@ -9,6 +9,7 @@
 #include <iostream>
 #include <iomanip>
 #include <mutex>
+#include <stdexcept>
 #include <unordered_set>
 #include <queue>
 
@@ -506,16 +507,31 @@ void UnigramTokenizer::save(const std::string& path) const {
 }
 
 void UnigramTokenizer::load(const std::string& path) {
+    // A1 HIGH (DEFECTS.md): this loader trusted vs/len from the file. A
+    // negative or oversized length turned into a huge resize, and len==0 hit
+    // `token[0]` on an empty vector (UB). Every field is now read-checked and
+    // bounded; corrupt files fail loud instead of corrupting the vocabulary.
     std::ifstream f(path, std::ios::binary);
-    int vs; f.read((char*)&vs, sizeof(vs));
-    pieces_.resize(vs);
+    if (!f) throw std::runtime_error("UnigramTokenizer::load: cannot open " + path);
+    int vs = 0;
+    if (!f.read((char*)&vs, sizeof(vs)))
+        throw std::runtime_error("UnigramTokenizer::load: truncated vocab header");
+    if (vs < 0 || vs > (1 << 24))
+        throw std::runtime_error("UnigramTokenizer::load: invalid vocab size");
+    pieces_.resize((size_t)vs);
     token_to_id_.clear();
     for (int i = 0; i < vs; i++) {
-        int len; f.read((char*)&len, sizeof(len));
-        pieces_[i].token.resize(len);
-        f.read(&pieces_[i].token[0], len);
-        f.read((char*)&pieces_[i].log_prob, sizeof(double));
-        f.read((char*)&pieces_[i].id, sizeof(int));
+        int len = 0;
+        if (!f.read((char*)&len, sizeof(len)))
+            throw std::runtime_error("UnigramTokenizer::load: truncated piece length");
+        if (len < 0 || len > (1 << 26))
+            throw std::runtime_error("UnigramTokenizer::load: invalid piece length");
+        pieces_[i].token.resize((size_t)len);
+        if (len > 0 && !f.read(pieces_[i].token.data(), len))
+            throw std::runtime_error("UnigramTokenizer::load: truncated piece bytes");
+        if (!f.read((char*)&pieces_[i].log_prob, sizeof(double)) ||
+            !f.read((char*)&pieces_[i].id, sizeof(int)))
+            throw std::runtime_error("UnigramTokenizer::load: truncated piece fields");
         token_to_id_[pieces_[i].token] = pieces_[i].id;
     }
 }

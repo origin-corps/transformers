@@ -12,6 +12,8 @@
 #include <random>
 #include <sstream>
 #include <cstdio>
+#include <limits>
+#include <stdexcept>
 namespace quant {
 
 // H3: unified epsilon shared with inference_opt.cpp / inference_speculative.cpp
@@ -259,8 +261,20 @@ bool RequestScheduler::has_next() const { return !queue_.empty(); }
 // D13: Memory pool — thread-safe pool allocator
 // ===========================================================================
 InferenceMemoryPool::InferenceMemoryPool(size_t block_size, int64_t num_blocks)
-    : block_size_(block_size), capacity_(num_blocks),
-      pool_(block_size * num_blocks), free_list_(num_blocks, true) {}
+    : block_size_(block_size), capacity_(num_blocks) {
+    // A1 HIGH (DEFECTS.md): pool_(block_size * num_blocks) is size_t math. A
+    // zero/negative count or a wrapping product produced a vector smaller than
+    // the advertised capacity, so alloc() returned pointers past the end.
+    if (block_size == 0)
+        throw std::invalid_argument("InferenceMemoryPool: block_size must be > 0");
+    if (num_blocks <= 0)
+        throw std::invalid_argument("InferenceMemoryPool: num_blocks must be > 0");
+    if (block_size > std::numeric_limits<size_t>::max() / (size_t)num_blocks)
+        throw std::overflow_error(
+            "InferenceMemoryPool: block_size * num_blocks overflows size_t");
+    pool_.assign(block_size * (size_t)num_blocks, 0);
+    free_list_.assign((size_t)num_blocks, true);
+}
 
 void* InferenceMemoryPool::alloc() {
     std::lock_guard<std::mutex> lock(mtx_);
