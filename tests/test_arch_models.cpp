@@ -846,6 +846,82 @@ int main() {
             }
         }
 
+        // lfm2moe (shortconv+dense layer0, attention+MoE layer1)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 2;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_shortconv = 4, n_expert = 4;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "lfm2moe";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-lfm2moe");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32(a + ".expert_feed_forward_length", n_ff);
+            w.add_u32(a + ".expert_gating_func", 2); // sigmoid wire
+            w.add_u32(a + ".leading_dense_block_count", 1);
+            w.add_u32(a + ".shortconv_l_cache", n_shortconv);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32_array(a + ".attention.recurrent_layers", {1, 0});
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("token_embd_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                if (i == 0) {
+                    w.add_tensor(b + "ffn_gate.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down.weight", {n_ff, n_embd});
+                    w.add_tensor(b + "ffn_up.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "shortconv.conv.weight", {n_shortconv, n_embd});
+                    w.add_tensor(b + "shortconv.in_proj.weight", {n_embd, 3 * n_embd});
+                    w.add_tensor(b + "shortconv.out_proj.weight", {n_embd, n_embd});
+                } else {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+                    w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "exp_probs_b.bias", {n_expert});
+                    w.add_tensor(b + "attn_q.weight", {n_embd, n_embd});
+                    w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                    w.add_tensor(b + "attn_q_norm.weight", {n_embd_head});
+                    w.add_tensor(b + "attn_k_norm.weight", {n_embd_head});
+                    w.add_tensor(b + "attn_output.weight", {n_embd, n_embd});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("lfm2moe factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "lfm2moe factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Lfm2moe)) == "lfm2moe", "wire name lfm2moe");
+            if (res.model) {
+                check(res.model->hparams().n_layer_dense_lead == 1, "lfm2moe dense lead");
+                check(res.model->hparams().n_expert == 4, "lfm2moe n_expert");
+                // wire 2 (sigmoid) translated to Fusion kSigmoid == 1 storage
+                check(res.model->hparams().expert_gating_func == 1, "lfm2moe gating translated sigmoid");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "lfm2moe logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 1, "lfm2moe one attention layer");
+                check(graph->node_count(FusionOp::kSsmConv) == 1, "lfm2moe one shortconv layer");
+                check(graph->node_count(FusionOp::kMulMatId) == 1, "lfm2moe one MoE layer");
+                check(graph->node_count(FusionOp::kRecurrentRead) == 1, "lfm2moe conv read");
+            }
+        }
+
         // llama (dense, tok_embd output fallback)
         {
             MockArchSpec spec;
