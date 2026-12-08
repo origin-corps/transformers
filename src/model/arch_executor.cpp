@@ -924,7 +924,125 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             }
             
 case FusionOp::kMulMatId: {
-                // Five base inputs plus one extra per set expert-bias bit
+                // Sequential experts (iparams[7]=1, recorded by
+                // build_moe_ffn when no gate tensor exists): inputs are
+                // [up_exps, down_exps, x, probs] plus up/down biases
+                // (bias_mask bit1=up, bit2=down). act(up) then down.
+                if (node.iparams[7] != 0) {
+                    const int64_t seq_bias_mask = node.iparams[5];
+                    const int64_t seq_bias_count = ((seq_bias_mask & 2) != 0) + ((seq_bias_mask & 4) != 0);
+                    if ((seq_bias_mask & 1) != 0 || node.inputs.size() != 4 + static_cast<size_t>(seq_bias_count)) {
+                        return bad_inputs();
+                    }
+                    auto * seq_up_exp = in(0);
+                    auto * seq_down_exp = in(1);
+                    auto * seq_x = in(2);
+                    auto * seq_probs = in(3);
+                    auto * seq_up_b = (seq_bias_mask & 2) ? in(4) : nullptr;
+                    auto * seq_down_b = (seq_bias_mask & 4) ? in(4 + ((seq_bias_mask & 2) != 0)) : nullptr;
+                    const FusionTensor & seq_upd = input_desc(st, node, 0);
+                    const FusionTensor & seq_downd = input_desc(st, node, 1);
+                    const FusionTensor & seq_xd = input_desc(st, node, 2);
+                    const FusionTensor & seq_pd = input_desc(st, node, 3);
+                    const int64_t seq_n_expert = node.iparams[0];
+                    const int64_t seq_n_used = node.iparams[1];
+                    const int64_t seq_act = node.iparams[2];
+                    const bool seq_norm_w = node.iparams[3] != 0;
+                    const float seq_w_scale = node.fparams[0];
+                    const int64_t seq_tokens = seq_xd.ne_dim(0) > 0 ? seq_xd.n_elements() / seq_xd.ne_dim(0) : 0;
+                    if (seq_n_expert <= 0 || seq_n_used <= 0 || seq_n_used > seq_n_expert ||
+                        seq_pd.ne_dim(0) != seq_n_expert || seq_pd.n_elements() != seq_n_expert * seq_tokens ||
+                        seq_upd.ne_dim(2) != seq_n_expert || seq_upd.ne_dim(0) != seq_xd.ne_dim(0) ||
+                        seq_downd.ne_dim(0) != seq_upd.ne_dim(1) || node.iparams[6] != 0) {
+                        return bad_inputs();
+                    }
+                    if (!ok) {
+                        break;
+                    }
+                    auto * seq_ids = quant_tensor_argsort_top_k(ctx, seq_probs, static_cast<int>(seq_n_used));
+                    auto * seq_probs3 = quant_tensor_reshape_3d(ctx, seq_probs, 1, seq_n_expert, seq_tokens);
+                    auto * seq_weights = quant_tensor_get_rows(ctx, seq_probs3, seq_ids);
+                    if (node.iparams[4] == static_cast<int64_t>(FusionGatingFunc::kSoftmaxWeight) && seq_weights) {
+                        auto * w2 = quant_tensor_reshape_2d(ctx, seq_weights, seq_n_used, seq_tokens);
+                        auto * sm = quant_tensor_soft_max(ctx, w2);
+                        seq_weights = quant_tensor_reshape_3d(ctx, sm, 1, seq_n_used, seq_tokens);
+                    }
+                    if (seq_norm_w && seq_weights) {
+                        auto * w2 = quant_tensor_reshape_2d(ctx, seq_weights, seq_n_used, seq_tokens);
+                        auto * sum = quant_tensor_sum_rows(ctx, w2);
+                        auto * clamped = quant_tensor_clamp(
+                            ctx, sum, 6.103515625e-5f, std::numeric_limits<float>::infinity());
+                        auto * normed = quant_tensor_div(ctx, w2, clamped);
+                        seq_weights = quant_tensor_reshape_3d(ctx, normed, 1, seq_n_used, seq_tokens);
+                    }
+                    if (seq_w_scale != 0.0f && seq_w_scale != 1.0f && seq_weights) {
+                        seq_weights = quant_tensor_scale(ctx, seq_weights, seq_w_scale);
+                    }
+                    auto * seq_x3 = quant_tensor_reshape_3d(ctx, seq_x, seq_xd.ne_dim(0), 1, seq_tokens);
+                    auto * seq_up_id = quant_tensor_mul_mat_id(ctx, seq_up_exp, seq_x3, seq_ids);
+                    if (seq_up_b && seq_up_id) {
+                        seq_up_id = quant_tensor_add_id(ctx, seq_up_id, seq_up_b, seq_ids);
+                    }
+                    quant_tensor_tensor * seq_acted = nullptr;
+                    if (seq_up_id) {
+                        switch (seq_act) {
+                            case static_cast<int64_t>(FusionFfnAct::kSilu):
+                                seq_acted = quant_tensor_silu(ctx, seq_up_id);
+                                break;
+                            case static_cast<int64_t>(FusionFfnAct::kGelu):
+                                seq_acted = quant_tensor_gelu(ctx, seq_up_id);
+                                break;
+                            case static_cast<int64_t>(FusionFfnAct::kRelu):
+                                seq_acted = quant_tensor_relu(ctx, seq_up_id);
+                                break;
+                            case static_cast<int64_t>(FusionFfnAct::kSigmoid):
+                                seq_acted = quant_tensor_sigmoid(ctx, seq_up_id);
+                                break;
+                            case static_cast<int64_t>(FusionFfnAct::kNone):
+                                seq_acted = seq_up_id;
+                                break;
+                            case static_cast<int64_t>(FusionFfnAct::kReluSqr):
+                                seq_acted = quant_tensor_sqr(ctx, quant_tensor_relu(ctx, seq_up_id));
+                                break;
+                            default:
+                                return fail("executor: sequential mul_mat_id activation " + std::to_string(seq_act) +
+                                            " at node " + std::to_string(ni) + " unsupported");
+                        }
+                    }
+                    auto * seq_down_id = (seq_acted && seq_weights)
+                                             ? quant_tensor_mul_mat_id(ctx, seq_down_exp, seq_acted, seq_ids)
+                                             : nullptr;
+                    if (seq_down_b && seq_down_id) {
+                        seq_down_id = quant_tensor_add_id(ctx, seq_down_id, seq_down_b, seq_ids);
+                    }
+                    quant_tensor_tensor * seq_weighted =
+                        (seq_down_id && seq_weights) ? quant_tensor_mul(ctx, seq_down_id, seq_weights) : nullptr;
+                    if (!seq_weighted) {
+                        ok = false;
+                        break;
+                    }
+                    quant_tensor_tensor * seq_acc = nullptr;
+                    for (int64_t u = 0; u < seq_n_used; ++u) {
+                        auto * slice = quant_tensor_view_3d(
+                            ctx, seq_weighted, seq_downd.ne_dim(1), 1, seq_tokens,
+                            static_cast<size_t>(seq_weighted->nb[1]), static_cast<size_t>(seq_weighted->nb[2]),
+                            static_cast<size_t>(u * seq_downd.ne_dim(1) * seq_weighted->nb[0]));
+                        auto * slice2 = quant_tensor_reshape_2d(ctx, slice, seq_downd.ne_dim(1), seq_tokens);
+                        seq_acc = seq_acc ? quant_tensor_add(ctx, seq_acc, slice2) : slice2;
+                    }
+                    if (!seq_acc) {
+                        ok = false;
+                        break;
+                    }
+                    if (out.ne_dim(2) == 1 && out.ne_dim(3) == 1) {
+                        result = quant_tensor_reshape_2d(ctx, seq_acc, out.ne_dim(0), out.ne_dim(1));
+                    } else {
+                        result = quant_tensor_reshape_4d(ctx, seq_acc, out.ne_dim(0), out.ne_dim(1),
+                                                         out.ne_dim(2), out.ne_dim(3));
+                    }
+                    break;
+                }
+                // Five base inputs plus one extra per set expert-bias bit                // Five base inputs plus one extra per set expert-bias bit
                 // (iparams[5]: bit0 gate, bit1 up, bit2 down, in that order).
                 const int64_t bias_mask = node.iparams[5];
                 const int64_t bias_count = ((bias_mask & 1) != 0) + ((bias_mask & 2) != 0) + ((bias_mask & 4) != 0);
