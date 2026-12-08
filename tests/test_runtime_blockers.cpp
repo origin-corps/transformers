@@ -608,6 +608,59 @@ int main() {
             }
         }
 
+        // prompt-checkpoint load_tgt/load_dft live restore equivalence:
+        // capture a checkpoint from seq, scrub it, restore via the
+        // checkpoint API into a fresh seq, decode next token, compare.
+        {
+            fusion_common_prompt_checkpoint ckpt;
+            ckpt.update_pos((int64_t) n + 1, 0, (fusion_model_pos) n);
+            ckpt.update_tgt(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
+            ckpt.update_dft(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
+            CHECK(!ckpt.data_tgt.empty());
+            CHECK(ckpt.data_tgt == ckpt.data_dft);
+
+            const fusion_model_seq_id seq_ck = 10;
+            CHECK(ckpt.load_tgt(ctx, seq_ck, FUSION_MODEL_STATE_SEQ_FLAGS_NONE));
+            const fusion_model_token next_tok2 = 12;
+            const fusion_model_pos next_pos2 = (fusion_model_pos) (n + 1);
+            std::vector<int8_t> out2{1};
+            std::vector<float> logits_live;
+            {
+                std::vector<fusion_model_seq_id> s1{seq};
+                auto b1 = make_batch(s1, {next_tok2}, {next_pos2}, out2);
+                auto e1 = b1.render_ext();
+                CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e1) == 0);
+            }
+            logits_live = logits_at(ctx, 0);
+            {
+                std::vector<fusion_model_seq_id> s2{seq_ck};
+                auto b2 = make_batch(s2, {next_tok2}, {next_pos2}, out2);
+                auto e2 = b2.render_ext();
+                CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e2) == 0);
+            }
+            auto logits_ck = logits_at(ctx, 0);
+            CHECK(bitwise_eq(logits_live, logits_ck));
+
+            // load_dft into another fresh seq (same ctx as draft stand-in)
+            const fusion_model_seq_id seq_dk = 11;
+            CHECK(ckpt.load_dft(ctx, seq_dk, FUSION_MODEL_STATE_SEQ_FLAGS_NONE));
+            {
+                std::vector<fusion_model_seq_id> s3{seq_dk};
+                auto b3 = make_batch(s3, {next_tok2}, {next_pos2}, out2);
+                auto e3 = b3.render_ext();
+                CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e3) == 0);
+            }
+            auto logits_dk = logits_at(ctx, 0);
+            CHECK(bitwise_eq(logits_live, logits_dk));
+
+            // empty checkpoint loads as no-op success; garbage blob fails
+            fusion_common_prompt_checkpoint empty_ckpt;
+            CHECK(empty_ckpt.load_tgt(ctx, seq_ck, FUSION_MODEL_STATE_SEQ_FLAGS_NONE));
+            fusion_common_prompt_checkpoint bad_ckpt;
+            bad_ckpt.data_tgt = {0xDE, 0xAD, 0xBE, 0xEF};
+            CHECK(!bad_ckpt.load_tgt(ctx, seq_ck, FUSION_MODEL_STATE_SEQ_FLAGS_NONE));
+        }
+
         // suffix rewind from p0=3 to end; re-run suffix; compare bitwise
         const fusion_model_pos p0 = 3;
         CHECK(fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, p0, -1));
