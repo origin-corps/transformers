@@ -493,3 +493,131 @@ prefixes for a deprecation window, then drop the old — again an
 operator/observability decision.
 
 Round-2 session report: `report/ses_daf69151affezgwAt7xsEOXj91-20261207T135055Z.md`.
+
+---
+
+## 11. Delta addendum `07dd6a8..79eae3c` (sampler-remainder + hf-audio + ledger-w3 + hf-text)
+
+Standing-gate audit after two server restarts; interrupted checks
+were re-run or re-verified on the persisted tree, not carried over.
+Merge check: `79eae3c` parents `eae2716` + `f43ded8`; my branch
+merges are fast/clean (`5343d79`); diff `07dd6a8..79eae3c` = 22 files,
++2682/-96 (reports/docs/tests dominant).
+
+### 11.1 Sampler-remainder `07dd6a8` (+ Dist follow-up `9f555c4`) — PASS after mechanical fix
+
+- Pinned-form reads at `4f96610` (`.ref/llama.cpp` HEAD confirmed =
+  pin): `llama_sampler_min_p_apply:1756` (logit threshold
+  `max_logit + logf(p)`, unsorted filter then sorted fallback),
+  `llama_sampler_typical_apply:1917` (`|-log p - H|` scores,
+  cumulative cut), `llama_sampler_infill_apply:4077`
+  (EOG branch `3*p_eog*size > p_txt`, prefix merge, 0.2 pass,
+  EOT fallback, `1/(n_non_eog+1)` pass), `llama_sampler_temp_ext_apply:2140`
+  (dyn-temp formula + double renormalize), `get_rng_seed:341`
+  (random_device entropy else system_clock). Fusion leaves in
+  `src/common/fusion_core_seam_bindings.cpp` match these forms;
+  documented divergences (typical `p==0` 0·log0 limit vs pinned NaN;
+  temp-ext graph variant unreachable in this seam) are stated in
+  code comments, not hidden.
+- `9f555c4` Dist rewrite matches pinned `#if 1` form
+  (`llama_sampler_dist_apply:1157`): original order, float
+  `expf(logit-max_l)`, `sum_tgt=sum_cum*rnd`, `sum_run >= sum_tgt`,
+  renormalize in place, size==1 consumes one draw + `p=1`,
+  `std::mt19937` + `uniform_real_distribution<double>`. Only
+  `Kind::Dist` draws from `rng` (2 draw sites, both in
+  `pick_weighted`); `rng_ref` streams unaffected.
+- **ISSUE (minor, fixed by auditor `cd19bf5`):** the claimed
+  `size==0 -> selected=-1` branch in `pick_weighted` was unreachable
+  via `sampler_apply` because `apply_leaf` returned early on
+  `cur->size == 0` (reproduced: empty array kept `selected=77`;
+  integrator report disclosed the boundary at
+  `report/ses_...094849Z.md:29-31,164-166`). Fix routes size==0 for
+  `Kind::Dist` only; other kinds unchanged. New
+  `test_dist_empty_candidates` pins it.
+- **Pre-existing substantive (not in delta):** `Kind::Temp` with
+  `temp <= 0` is a no-op in Fusion
+  (`fusion_core_seam_bindings.cpp:774-783`, blame `0ccb4c9`,
+  ancestor of `080aa72`), whereas pinned `llama_sampler_temp_impl`
+  keeps only the argmax. `scale_temp` in the same file already
+  implements the pinned form. Reported to sampler owner; not
+  changed (behavioral, outside delta scope; needs pinned test).
+- Tests re-run post-restart `-j1`: `test_fusion_sampler_remainder`
+  ALL OK, `test_fusion_sampler_numerics` ALL OK. No grammar/seams.
+
+### 11.2 hf-audio `bd65406` (merged `13151e4`) — PASS (pending run in full rebuild)
+
+- New module `src/fusion_mtmd/fusion_mtmd_hf_audio_seq2seq.{h,cpp}` +
+  test + `docs/hf-audio-seq2seq.md`; CMake-only registration, no wire
+  or projector registration (honest scope in header/doc).
+- Registry: 54 rows = 36 GAP-AUDIO + 18 GAP-SEQ2SEQ; test asserts
+  counts, lookup identity, valid statuses, non-empty blocker text
+  for every `BLOCKED_OP` row. Formulas read directly:
+  conv1d floor form, whisper `(n+1)/2`, wav2vec2 7-layer stack,
+  conformer `n/2`, AST grid — invalid-input `-1` guards present.
+- Name-map: encoder branch before decoder branch is safe for
+  `encoder_attn` cross-attention spellings (decoder names fail the
+  encoder guard); unknown names return `"unknown"`.
+- Builder: mirrors existing mtmd attention layout, `1/sqrt(d)`
+  scale, caller-owned `score_bias`; causal = bias tensor presence.
+  Cases A/B/C + perturbation/bidirectional/cross/score-bias probes
+  in test; `main` returns 1 on any failure (no silent pass).
+- Provenance: zero `llama`/`ggml` tokens in the new module.
+
+### 11.3 AGI clamp `a159600` — PASS (coverage note)
+
+- `generate_new_tokens` window `context=min(64,max_seq_len)`;
+  absolute positions beyond the window wrap in the pre-existing
+  RoPE clamp (`src/model/transformer.cpp:236-240`, ASAN fix) —
+  behavior unchanged by this diff.
+- `ImageCaptioning`/`VisualQA`: image prefix clamped to
+  `max_seq_len-1(-q_tokens)`, question truncated to remaining
+  budget, generation loop breaks before forwarding at
+  `tokens.size() >= max_seq_len`. Edge `max_seq_len<=0` keeps
+  legacy path. No clamp-specific test added; existing
+  `test_multimodal_encoders` no-throw contracts cover the paths.
+
+### 11.4 Ledger wave-3 `bacdf84` (merged `eae2716`) — PASS
+
+- `python scripts/llama_todo_ledger.py --check` re-run: exit 0;
+  992 rows + 50 vendor; C1 58 / C2 14 / C3 906 / C4 14 (was
+  6/8/967/11 at `5ded1a3`); summary reconciles.
+- Spot-checked changed JSONL rows carry `evidence` + `reason` +
+  `wave` + `checked_at_commit=07dd6a8` (52 C1 rows). Not a 52-row
+  independent re-audit; script validation + spot checks.
+
+### 11.5 hf-text `f43ded8` (merged `79eae3c`) — PASS (pending run)
+
+- Additive only: `SpecId::Cohere/Helium` appended (no renumbering),
+  `hf_archs` appends, +4 `hf_config` rules, Cohere `logit_scale`
+  metadata case. No `arch_catalog` edits, no new wire beyond
+  existing `command-r`/`qwen2`/`llama` targets.
+- Supported-wire count 74→75 explained: only `command-r` is a new
+  wire (ministral→qwen2, helium→llama reuse existing wires).
+- Test changes additive except the explained count line and one
+  `contains(...)` clause extended with `command-r`; no assertions
+  removed or weakened. `test_cohere/test_ministral/test_helium`
+  assert tensor maps incl. no-permute and no-ffn_norm negatives.
+- Inventory counts reconcile: mapped 108 + GAP 461 + META 1 = 570;
+  CONVERTER 42 (was 39; +3 families). Ministral sliding-window
+  blocker recorded honestly in rule text (recorded, not claimed
+  honored).
+
+### 11.6 Cross-delta checks
+
+- Markers: 0 added TODO/FIXME/XXX/HACK lines in
+  `07dd6a8..79eae3c` (`src`/`include` diff scan).
+- Naming/provenance: no new llama/ggml identifiers in shipped code
+  (wire strings `"llama"` for helium target existing wire, exempt);
+  no renames in delta.
+- Scope damage: merges verified parent-by-parent; my branch diff vs
+  `79eae3c` = checklist + stale-comment fixes + `-Wswitch` fixes +
+  Dist size==0 fix + tests only.
+- Warning census at `79eae3c`: complete-tree `-j1` rebuild
+  (`.ztmp/build-quality-full-rebuild-79eae3c.log`); touched TUs
+  (`fusion_core_seam_bindings.cpp` etc.) compiled warning-free in
+  census so far. [Totals appended when rebuild completes.]
+- Integrator printed full non-grammar aggregate at `79eae3c`:
+  115/115 PASS (their gate; my targeted re-runs above are the
+  independent spot checks).
+
+Round-3 session report: see `report/` in this branch.
