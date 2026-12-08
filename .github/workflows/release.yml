@@ -996,29 +996,44 @@ jobs:
           fetch-depth: 0
       - name: Download HIP SDK (EULA POST session)
         shell: pwsh
+        timeout-minutes: 45
         run: |
           # AMD gates the HIP SDK installer behind an EULA form POST.
           # Replaying the plain form fields (parsed live from the page,
           # no JS/token involved) yields the real installer in one
           # session; verified end-to-end before this job existed.
+          # Datacenter IPs get Akamai-slow-dripped with curl's default UA,
+          # so send a browser UA with bounded retries/timeouts, and fall
+          # back to the direct download URL the POST redirects to.
           $file = "AMD-Software-PRO-Edition-26.Q3-Win11-For-HIP.exe"
           $page = "https://www.amd.com/en/developer/resources/rocm-hub/eula/licenses.html?filename=$file"
+          $direct = "https://download.amd.com/developer/eula/rocm-hub/$file"
+          $ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
           $cookies = "$env:TEMP\amd-cookies.txt"
-          curl.exe -s -c $cookies $page -o "$env:TEMP\eula.html"
-          if ($LASTEXITCODE -ne 0) { Write-Error "EULA page fetch failed"; exit 1 }
-          $html = Get-Content "$env:TEMP\eula.html" -Raw
-          $formstart = ([regex]::Match($html, 'name=":formstart" value="([^"]+)"')).Groups[1].Value
-          if (-not $formstart) { Write-Error "EULA :formstart field not found"; exit 1 }
-          curl.exe -s -b $cookies -c $cookies -L -e $page `
-            --data-urlencode ":formstart=$formstart" `
-            --data-urlencode "_charset_=utf-8" `
-            --data-urlencode ":redirect=/en/developer/resources/rocm-hub/eula/licenses.html" `
-            --data-urlencode "filename=$file" `
-            -o "$env:TEMP\hip-sdk.exe" `
-            "https://www.amd.com/en/developer/resources/rocm-hub/eula/licenses.html"
-          if ($LASTEXITCODE -ne 0) { Write-Error "HIP SDK download failed"; exit 1 }
-          $size = (Get-Item "$env:TEMP\hip-sdk.exe").Length
-          if ($size -lt 500MB) { Write-Error "HIP SDK download too small ($size bytes); EULA POST did not yield the installer"; exit 1 }
+          $exe = "$env:TEMP\hip-sdk.exe"
+          Remove-Item $exe -ErrorAction SilentlyContinue
+          curl.exe -s -A $ua --retry 3 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 300 -c $cookies $page -o "$env:TEMP\eula.html"
+          if ($LASTEXITCODE -eq 0) {
+            $html = Get-Content "$env:TEMP\eula.html" -Raw -ErrorAction SilentlyContinue
+            $formstart = ([regex]::Match($html, 'name=":formstart" value="([^"]+)"')).Groups[1].Value
+            if ($formstart) {
+              curl.exe -s -A $ua --retry 3 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 1800 -b $cookies -c $cookies -L -e $page `
+                --data-urlencode ":formstart=$formstart" `
+                --data-urlencode "_charset_=utf-8" `
+                --data-urlencode ":redirect=/en/developer/resources/rocm-hub/eula/licenses.html" `
+                --data-urlencode "filename=$file" `
+                -o $exe `
+                "https://www.amd.com/en/developer/resources/rocm-hub/eula/licenses.html"
+            }
+          }
+          $size = 0
+          if (Test-Path $exe) { $size = (Get-Item $exe).Length }
+          if ($size -lt 500MB) {
+            Write-Host "EULA flow incomplete ($size bytes); trying direct URL"
+            curl.exe -s -A $ua --retry 3 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 1800 -L -o $exe $direct
+            if (Test-Path $exe) { $size = (Get-Item $exe).Length }
+          }
+          if ($size -lt 500MB) { Write-Error "HIP SDK download too small ($size bytes); installer not obtained"; exit 1 }
           Write-Host "HIP SDK installer downloaded: $size bytes"
       - name: Install HIP SDK (silent)
         shell: pwsh
