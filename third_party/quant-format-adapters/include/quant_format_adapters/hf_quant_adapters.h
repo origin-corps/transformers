@@ -106,6 +106,28 @@ struct AwqGemvInput {
 
 bool dequant_awq_gemv(const AwqGemvInput& in, std::vector<float>& out, std::string& error);
 
+// ---- AWQ "gemv_fast" packing adapter (AutoAWQ WQLinear_GEMVFast) ------------
+// Kernel-interleaved layout, inverted exactly from `pack_intweight`
+// (`.ref/autoawq/awq/modules/linear/gemv_fast.py`): within each 32-wide K
+// block two fixed permutations, then 4 consecutive output rows interleaved
+// into int16 words (4 codes/word, 4-bit only). scales/qzeros are transposed
+// fp16 [padded_groups, out]; qzeros entries are already -(scale*zero):
+//   W[o,i] = code(o,i) * scales[g,out] + qzeros[g,out]   (g = i/group_size)
+struct AwqGemvFastInput {
+    int bits = 4;
+    int64_t group_size = 128;
+    uint64_t in_features = 0;
+    uint64_t out_features = 0;
+    std::vector<uint16_t> qweight; // [out/4, in] int16 packed words
+    std::vector<float> scales;     // [scales_rows, out]
+    uint64_t scales_rows = 0;
+    std::vector<float> qzeros;     // [scales_rows, out] -(scale*zero) values, or empty
+    bool has_qzeros = false;
+};
+
+bool dequant_awq_gemv_fast(const AwqGemvFastInput& in, std::vector<float>& out,
+                           std::string& error);
+
 // ---- bitsandbytes 4-bit adapter (NF4 / FP4 blockwise) -----------------------
 // Packed layout: uint8 [rows, ceil(cols/2)], two 4-bit codes per byte,
 // even flat index in the HIGH nibble, odd in the low nibble (bitsandbytes
@@ -187,7 +209,7 @@ bool dequant_bnb_8bit(const Bnb8Input& in, std::vector<float>& out, std::string&
 // Dense dequant (independent reference `.ref/exllamav3/tests/testlib/
 // trellis.py` dequant()): tile windows -> codebook values -> tile_perm placement
 // -> 128x128 Sylvester Hadamard on both dims -> diag(suh) * ... * diag(svh).
-enum class Exl3Codebook { ThreeInst, Mcg, Mul1 };
+enum class Exl3Codebook { ThreeInst, Mcg, Mul1, Q4nx, R4nx };
 
 struct Exl3Input {
     std::vector<uint16_t> trellis; // [tiles_k, tiles_n, tile_words] row-major
@@ -207,6 +229,26 @@ bool unpack_exl3_bf(const std::vector<uint16_t>& words, std::vector<float>& valu
 float exl3_decode_window(uint16_t window, Exl3Codebook codebook);
 
 bool dequant_exl3(const Exl3Input& in, std::vector<float>& out, std::string& error);
+
+// ---- EXL3 token-embedding trellis adapter ------------------------------------
+// Per-token rows of 256-wide groups (zero-padded, back-to-back), each group a
+// tail-biting mul1 ring: word 0 = fp16 scale bits, remaining words = LSB-first
+// uint16 bitstream (dim*K bits). Decode per group:
+//   values = mul1_decode(states) * scale -> FWHT-256 -> * signs[group]
+// Spec: `.ref/exllamav3/exllamav3/modules/quant/exl3_lib/ngram_codec.py`
+// (pack_rows/unpack_rows/dequant_rows) + `modules/embedding.py`
+// TableEmbedding (signs [groups,256], K = (row_words/groups - 1)/16).
+struct Exl3EmbeddingInput {
+    std::vector<uint16_t> trellis; // [vocab, groups * (1 + 16K)] int16 words
+    uint64_t vocab = 0;
+    uint64_t groups = 0;
+    uint64_t words_per_group = 0; // 1 + 16K
+    std::vector<float> signs;     // [groups, 256]
+    uint64_t hidden = 0;          // <= groups*256 (output trimmed to this)
+};
+
+bool dequant_exl3_embedding(const Exl3EmbeddingInput& in, std::vector<float>& out,
+                            std::string& error);
 
 // EXL3 checkpoint detection helpers (tensor-name level).
 bool is_exl3_trellis_tensor_name(const std::string& name);
