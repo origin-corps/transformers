@@ -390,6 +390,20 @@ foreach(_quant_backend OPENCL OPENVINO SYCL ROCM CANN HEXAGON MUSA WEBGPU VIRTGP
   endif()
 endforeach()
 
+# SYCL FP16 toggle: with QUANT_SYCL=ON under the Intel compiler (icpx/icx),
+# device kernels compile with -fsycl; QUANT_SYCL_FP16 additionally stores
+# half in device buffers (the linux SYCL FP16 release asset). Without the
+# Intel compiler the SYCL TU keeps its fail-loud no-kernel behavior.
+option(QUANT_SYCL_FP16 "SYCL device buffers/kernels use FP16 (requires QUANT_SYCL with icpx/icx)" OFF)
+if(QUANT_SYCL AND CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
+  target_compile_options(quant_gpu PRIVATE -fsycl)
+  target_link_options(quant_gpu PRIVATE -fsycl)
+  if(QUANT_SYCL_FP16)
+    target_compile_definitions(quant_gpu PRIVATE QUANT_SYCL_FP16)
+    target_compile_definitions(quant_backend PRIVATE QUANT_SYCL_FP16)
+  endif()
+endif()
+
 # Apple ObjC runtime: gpu_compute_metal.cpp calls objc_getClass/objc_msgSend/
 # sel_registerName directly (dynamic Metal dispatch, no Metal SDK needed).
 # These live in libobjc (/usr/lib) — NOT auto-linked for plain C++ targets,

@@ -1056,60 +1056,143 @@ public:
         try {
             sycl_ = &gpu::get_sycl_compute();
             if (!sycl_->is_initialized()) sycl_->init(0);
-            avail_ = sycl_ && sycl_->is_initialized();
+            avail_ = sycl_ && sycl_->is_initialized() && sycl_->has_device_kernels();
         } catch (...) { sycl_ = nullptr; avail_ = false; }
     }
     BackendType type() const override { return BackendType::GPU_SYCL; }
     const char* name() const override { return "GPU_SYCL"; }
 
-    // REAL ONLY verdict PARTIAL: USM alloc/upload/download/sync are REAL
-    // (Level-Zero PI); every compute kernel is CPU-only in
-    // gpu_compute_sycl.cpp (requires DPC++ to dispatch). Calling them as
-    // "SYCL GPU" would be FAKE, so they fail loud. Previous silent
-    // math:: fallback REMOVED.
-    void gemm(float, const Tensor&, const Tensor&, float, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "gemm", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "gemm", "SYCL device GEMM kernel not implemented (DPC++ compiler required)");
+    // REAL: every op below dispatches a real SYCL device kernel via
+    // GPUComputeSycl (alloc/upload/kernel/download per call, same pattern
+    // as the CUDA/Metal wrappers). Availability requires BOTH the PI
+    // device AND compiled-in device kernels (has_device_kernels): a
+    // non-DPC++ build reports unavailable and every op fails loud.
+    void gemm(float alpha, const Tensor& A, const Tensor& B, float beta, Tensor& C) override {
+        require_available(avail_, "GPU_SYCL", "gemm", "no SYCL GPU device kernels on this host");
+        void* dA = sycl_->alloc(A.numel() * sizeof(float));
+        void* dB = sycl_->alloc(B.numel() * sizeof(float));
+        void* dC = sycl_->alloc(C.numel() * sizeof(float));
+        if (!dA||!dB||!dC) {
+            if(dA)sycl_->free_buf(dA); if(dB)sycl_->free_buf(dB); if(dC)sycl_->free_buf(dC);
+            throw_unavailable("GPU_SYCL","gemm","device alloc failed");
+        }
+        sycl_->upload(A, dA);
+        sycl_->upload(B, dB);
+        if (beta != 0.0f) sycl_->upload(C, dC);
+        int64_t M = A.numel() / A.dim(A.rank() - 1);
+        int64_t N = B.dim(B.rank() - 1);
+        int64_t K = A.dim(A.rank() - 1);
+        sycl_->gemm(alpha, dA, dB, beta, dC, M, N, K);
+        sycl_->download(dC, C);
+        sycl_->free_buf(dA);
+        sycl_->free_buf(dB);
+        sycl_->free_buf(dC);
     }
-    void gemv(float, const Tensor&, const Tensor&, float, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "gemv", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "gemv", "SYCL device GEMV kernel not implemented (DPC++ compiler required)");
+    void gemv(float alpha, const Tensor& A, const Tensor& x, float beta, Tensor& y) override {
+        require_available(avail_, "GPU_SYCL", "gemv", "no SYCL GPU device kernels on this host");
+        void* dA=sycl_->alloc(A.numel()*sizeof(float));
+        void* dxb=sycl_->alloc(x.numel()*sizeof(float));
+        void* dy=sycl_->alloc(y.numel()*sizeof(float));
+        if(!dA||!dxb||!dy){ if(dA)sycl_->free_buf(dA); if(dxb)sycl_->free_buf(dxb); if(dy)sycl_->free_buf(dy);
+            throw_unavailable("GPU_SYCL","gemv","device alloc failed"); }
+        sycl_->upload(A,dA); sycl_->upload(x,dxb);
+        if (beta!=0.0f) sycl_->upload(y,dy);
+        sycl_->gemv(alpha,dA,dxb,beta,dy,A.numel()/A.dim(A.rank()-1),A.dim(A.rank()-1));
+        sycl_->download(dy,y);
+        sycl_->free_buf(dA); sycl_->free_buf(dxb); sycl_->free_buf(dy);
     }
-    void softmax(const Tensor&, Tensor&, int) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "softmax", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "softmax", "SYCL device softmax kernel not implemented");
+    void softmax(const Tensor& x, Tensor& y, int axis) override {
+        require_available(avail_, "GPU_SYCL", "softmax", "no SYCL GPU device kernels on this host");
+        if (axis!=1 && !(axis==-1 && x.rank()==2))
+            throw_unavailable("GPU_SYCL","softmax","only axis=1 2-D supported on device");
+        void* dxb=sycl_->alloc(x.numel()*sizeof(float));
+        void* dy=sycl_->alloc(y.numel()*sizeof(float));
+        if(!dxb||!dy){ if(dxb)sycl_->free_buf(dxb); if(dy)sycl_->free_buf(dy);
+            throw_unavailable("GPU_SYCL","softmax","device alloc failed"); }
+        sycl_->upload(x,dxb); sycl_->softmax(dxb,dy,x.dim(0),x.numel()/x.dim(0)); sycl_->download(dy,y);
+        sycl_->free_buf(dxb); sycl_->free_buf(dy);
     }
-    void layer_norm(const Tensor&, const Tensor&, const Tensor&, float, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "layer_norm", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "layer_norm", "SYCL device layer_norm kernel not implemented");
+    void layer_norm(const Tensor& x, const Tensor& g, const Tensor& bt, float e, Tensor& y) override {
+        require_available(avail_, "GPU_SYCL", "layer_norm", "no SYCL GPU device kernels on this host");
+        void* dxb=sycl_->alloc(x.numel()*sizeof(float));
+        void* dg=sycl_->alloc(g.numel()*sizeof(float));
+        void* db=sycl_->alloc(bt.numel()*sizeof(float));
+        void* dy=sycl_->alloc(y.numel()*sizeof(float));
+        if(!dxb||!dg||!db||!dy){
+            if(dxb)sycl_->free_buf(dxb); if(dg)sycl_->free_buf(dg);
+            if(db)sycl_->free_buf(db); if(dy)sycl_->free_buf(dy);
+            throw_unavailable("GPU_SYCL","layer_norm","device alloc failed"); }
+        sycl_->upload(x,dxb); sycl_->upload(g,dg); sycl_->upload(bt,db);
+        sycl_->layer_norm(dxb,dg,db,dy,e,x.dim(0),x.numel()/x.dim(0)); sycl_->download(dy,y);
+        sycl_->free_buf(dxb); sycl_->free_buf(dg); sycl_->free_buf(db); sycl_->free_buf(dy);
     }
-    void rms_norm(const Tensor&, const Tensor&, float, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "rms_norm", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "rms_norm", "SYCL device rms_norm kernel not implemented");
+    void rms_norm(const Tensor& x, const Tensor& g, float e, Tensor& y) override {
+        require_available(avail_, "GPU_SYCL", "rms_norm", "no SYCL GPU device kernels on this host");
+        void* dxb=sycl_->alloc(x.numel()*sizeof(float));
+        void* dg=sycl_->alloc(g.numel()*sizeof(float));
+        void* dy=sycl_->alloc(y.numel()*sizeof(float));
+        if(!dxb||!dg||!dy){
+            if(dxb)sycl_->free_buf(dxb); if(dg)sycl_->free_buf(dg); if(dy)sycl_->free_buf(dy);
+            throw_unavailable("GPU_SYCL","rms_norm","device alloc failed"); }
+        sycl_->upload(x,dxb); sycl_->upload(g,dg);
+        sycl_->rms_norm(dxb,dg,dy,e,x.dim(0),x.numel()/x.dim(0)); sycl_->download(dy,y);
+        sycl_->free_buf(dxb); sycl_->free_buf(dg); sycl_->free_buf(dy);
     }
-    void relu(const Tensor&, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "relu", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "relu", "SYCL device relu kernel not implemented");
+    void relu(const Tensor& x, Tensor& y) override {
+        require_available(avail_, "GPU_SYCL", "relu", "no SYCL GPU device kernels on this host");
+        void* dxb=sycl_->alloc(x.numel()*sizeof(float));
+        void* dy=sycl_->alloc(y.numel()*sizeof(float));
+        if(!dxb||!dy){ if(dxb)sycl_->free_buf(dxb); if(dy)sycl_->free_buf(dy);
+            throw_unavailable("GPU_SYCL","relu","device alloc failed"); }
+        sycl_->upload(x,dxb); sycl_->relu(dxb,dy,x.numel()); sycl_->download(dy,y);
+        sycl_->free_buf(dxb); sycl_->free_buf(dy);
     }
-    void gelu(const Tensor&, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "gelu", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "gelu", "SYCL device gelu kernel not implemented");
+    void gelu(const Tensor& x, Tensor& y) override {
+        require_available(avail_, "GPU_SYCL", "gelu", "no SYCL GPU device kernels on this host");
+        void* dxb=sycl_->alloc(x.numel()*sizeof(float));
+        void* dy=sycl_->alloc(y.numel()*sizeof(float));
+        if(!dxb||!dy){ if(dxb)sycl_->free_buf(dxb); if(dy)sycl_->free_buf(dy);
+            throw_unavailable("GPU_SYCL","gelu","device alloc failed"); }
+        sycl_->upload(x,dxb); sycl_->gelu(dxb,dy,x.numel()); sycl_->download(dy,y);
+        sycl_->free_buf(dxb); sycl_->free_buf(dy);
     }
-    void silu(const Tensor&, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "silu", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "silu", "SYCL device silu kernel not implemented");
+    void silu(const Tensor& x, Tensor& y) override {
+        require_available(avail_, "GPU_SYCL", "silu", "no SYCL GPU device kernels on this host");
+        void* dxb=sycl_->alloc(x.numel()*sizeof(float));
+        void* dy=sycl_->alloc(y.numel()*sizeof(float));
+        if(!dxb||!dy){ if(dxb)sycl_->free_buf(dxb); if(dy)sycl_->free_buf(dy);
+            throw_unavailable("GPU_SYCL","silu","device alloc failed"); }
+        sycl_->upload(x,dxb); sycl_->silu(dxb,dy,x.numel()); sycl_->download(dy,y);
+        sycl_->free_buf(dxb); sycl_->free_buf(dy);
     }
-    void add(const Tensor&, const Tensor&, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "add", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "add", "SYCL device add kernel not implemented");
+    void add(const Tensor& a, const Tensor& b, Tensor& c) override {
+        require_available(avail_, "GPU_SYCL", "add", "no SYCL GPU device kernels on this host");
+        void* da=sycl_->alloc(a.numel()*sizeof(float));
+        void* db=sycl_->alloc(b.numel()*sizeof(float));
+        void* dc=sycl_->alloc(c.numel()*sizeof(float));
+        if(!da||!db||!dc){ if(da)sycl_->free_buf(da); if(db)sycl_->free_buf(db); if(dc)sycl_->free_buf(dc);
+            throw_unavailable("GPU_SYCL","add","device alloc failed"); }
+        sycl_->upload(a,da); sycl_->upload(b,db); sycl_->add(da,db,dc,a.numel()); sycl_->download(dc,c);
+        sycl_->free_buf(da); sycl_->free_buf(db); sycl_->free_buf(dc);
     }
-    void mul(const Tensor&, const Tensor&, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "mul", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "mul", "SYCL device mul kernel not implemented");
+    void mul(const Tensor& a, const Tensor& b, Tensor& c) override {
+        require_available(avail_, "GPU_SYCL", "mul", "no SYCL GPU device kernels on this host");
+        void* da=sycl_->alloc(a.numel()*sizeof(float));
+        void* db=sycl_->alloc(b.numel()*sizeof(float));
+        void* dc=sycl_->alloc(c.numel()*sizeof(float));
+        if(!da||!db||!dc){ if(da)sycl_->free_buf(da); if(db)sycl_->free_buf(db); if(dc)sycl_->free_buf(dc);
+            throw_unavailable("GPU_SYCL","mul","device alloc failed"); }
+        sycl_->upload(a,da); sycl_->upload(b,db); sycl_->mul(da,db,dc,a.numel()); sycl_->download(dc,c);
+        sycl_->free_buf(da); sycl_->free_buf(db); sycl_->free_buf(dc);
     }
-    void scale(float, const Tensor&, Tensor&) override {
-        if (!avail_) throw_unavailable("GPU_SYCL", "scale", "no SYCL GPU runtime on this host");
-        throw_unavailable("GPU_SYCL", "scale", "SYCL device scale kernel not implemented");
+    void scale(float s, const Tensor& x, Tensor& y) override {
+        require_available(avail_, "GPU_SYCL", "scale", "no SYCL GPU device kernels on this host");
+        void* dxb=sycl_->alloc(x.numel()*sizeof(float));
+        void* dy=sycl_->alloc(y.numel()*sizeof(float));
+        if(!dxb||!dy){ if(dxb)sycl_->free_buf(dxb); if(dy)sycl_->free_buf(dy);
+            throw_unavailable("GPU_SYCL","scale","device alloc failed"); }
+        sycl_->upload(x,dxb); sycl_->scale(s,dxb,dy,x.numel()); sycl_->download(dy,y);
+        sycl_->free_buf(dxb); sycl_->free_buf(dy);
     }
     void copy(const Tensor& src, Tensor& dst) override { dst.copy_from(src); }
     void fill(Tensor& t, float val) override { t.fill(val); }

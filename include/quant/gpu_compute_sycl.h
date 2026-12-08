@@ -13,6 +13,10 @@ public:
 
     bool init(int64_t device_id = 0);
     bool is_initialized() const;
+    // True only when this translation unit was compiled by a SYCL compiler
+    // (DPC++) and a device queue exists, i.e. compute ops dispatch real
+    // device kernels instead of failing loud.
+    bool has_device_kernels() const;
     void shutdown();
 
     void* alloc(int64_t bytes);
