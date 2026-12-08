@@ -1125,7 +1125,7 @@ jobs:
             echo ""
             echo "**macOS/iOS:**"
             echo "- [macOS Apple Silicon (arm64)]($DL/transformers-$TAG-bin-macos-arm64.tar.gz)"
-            echo "- macOS Apple Silicon (arm64, KleidiAI enabled) [DISABLED](https://github.com/ggml-org/llama.cpp/pull/23780)"
+            echo "- macOS Apple Silicon (arm64, KleidiAI enabled) DISABLED"
             echo "- [macOS Intel (x64)]($DL/transformers-$TAG-bin-macos-x64.tar.gz)"
             echo "- [iOS XCFramework]($DL/transformers-$TAG-xcframework.zip)"
             echo ""
