@@ -61,9 +61,14 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Maincoder:
         case QuantArch::Openelm:
         case QuantArch::Cohere2:
+        case QuantArch::Gemma:
         case QuantArch::Gemma2:
+        case QuantArch::Gemma3:
+        case QuantArch::Refact:
+        case QuantArch::Mpt:
         case QuantArch::Jais:
         case QuantArch::Mellum:
+        case QuantArch::HunyuanDense:
         case QuantArch::Jais2:
         case QuantArch::Nemotron:
         case QuantArch::Gpt2:
@@ -191,7 +196,12 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Olmo:
             case QuantArch::Exaone4:
             case QuantArch::Plamo3:
+            case QuantArch::Gemma:
             case QuantArch::Gemma2:
+            case QuantArch::Gemma3:
+            case QuantArch::Refact:
+            case QuantArch::Mpt:
+            case QuantArch::HunyuanDense:
             case QuantArch::Cohere2:
             case QuantArch::Jais:
                 e.wave = 6;
@@ -263,8 +273,13 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::OpenaiMoe: return std::make_unique<FusionOpenaiMoeModel>();
         case QuantArch::Cohere2: return std::make_unique<FusionCohere2Model>();
         case QuantArch::CommandR: return std::make_unique<FusionCommandRModel>();
+        case QuantArch::Gemma: return std::make_unique<FusionGemmaModel>();
         case QuantArch::Gemma2: return std::make_unique<FusionGemma2Model>();
+        case QuantArch::Gemma3: return std::make_unique<FusionGemma3Model>();
+        case QuantArch::Refact: return std::make_unique<FusionRefactModel>();
+        case QuantArch::Mpt: return std::make_unique<FusionMptModel>();
         case QuantArch::Mellum: return std::make_unique<FusionMellumModel>();
+        case QuantArch::HunyuanDense: return std::make_unique<FusionHunyuanDenseModel>();
         case QuantArch::Stablelm: return std::make_unique<FusionStableLmModel>();
         case QuantArch::Maincoder: return std::make_unique<FusionMaincoderModel>();
         case QuantArch::Openelm: return std::make_unique<FusionOpenelmModel>();
