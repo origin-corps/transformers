@@ -93,6 +93,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Glm4Moe:
         case QuantArch::Jamba:
         case QuantArch::GraniteHybrid:
+        case QuantArch::Grovemoe:
             return true;
         default:
             return false;
@@ -213,6 +214,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Glm4Moe:
             case QuantArch::Jamba:
             case QuantArch::GraniteHybrid:
+            case QuantArch::Grovemoe:
                 e.wave = 5;
                 break;
             case QuantArch::GraniteSwa:
@@ -332,6 +334,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Glm4Moe: return std::make_unique<FusionGlm4MoeModel>();
         case QuantArch::Jamba: return std::make_unique<FusionJambaModel>();
         case QuantArch::GraniteHybrid: return std::make_unique<FusionGraniteHybridModel>();
+        case QuantArch::Grovemoe: return std::make_unique<FusionGrovemoeModel>();
         default: return nullptr;
     }
 }

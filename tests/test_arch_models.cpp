@@ -1165,6 +1165,71 @@ int main() {
             }
         }
 
+        // grovemoe (main + chunk experts chained, shared router probs)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 1;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_ff_chexp = 16, n_expert = 8, n_chunk = 4;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "grovemoe";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-grovemoe");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32(a + ".expert_feed_forward_length", n_ff);
+            w.add_u32(a + ".expert_chunk_feed_forward_length", n_ff_chexp);
+            w.add_f32(a + ".expert_group_scale", 0.5f);
+            w.add_u32(a + ".experts_per_group", 2);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            const std::string b = "blk.0.";
+            w.add_tensor(b + "attn_norm.weight", {n_embd});
+            w.add_tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head});
+            w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+            w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+            w.add_tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd});
+            w.add_tensor(b + "attn_q_norm.weight", {n_embd_head});
+            w.add_tensor(b + "attn_k_norm.weight", {n_embd_head});
+            w.add_tensor(b + "ffn_norm.weight", {n_embd});
+            w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+            w.add_tensor(b + "ffn_gate_exps.weight", {n_embd, n_ff, n_expert});
+            w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+            w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+            w.add_tensor(b + "ffn_gate_chexps.weight", {n_embd, n_ff_chexp, n_chunk});
+            w.add_tensor(b + "ffn_down_chexps.weight", {n_ff_chexp, n_embd, n_chunk});
+            w.add_tensor(b + "ffn_up_chexps.weight", {n_embd, n_ff_chexp, n_chunk});
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("grovemoe factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "grovemoe factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Grovemoe)) == "grovemoe", "wire name grovemoe");
+            if (res.model) {
+                check(res.model->hparams().n_group_experts == 2, "grovemoe experts_per_group");
+                check(res.model->hparams().expert_group_scale == 0.5f, "grovemoe group scale");
+                check(res.model->hparams().n_ff_chexp == 16, "grovemoe chunk ff");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "grovemoe logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 1, "grovemoe attn node");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "grovemoe main+chunk moe nodes");
+                check(graph->node_count(FusionOp::kRope) == 2, "grovemoe rope nodes");
+                check(graph->node_count(FusionOp::kScale) >= 1, "grovemoe group scale node");
+            }
+        }
+
         // llama (dense, tok_embd output fallback)
         {
             MockArchSpec spec;
