@@ -34,6 +34,7 @@ RUN cmake -B build -G Ninja \
     -DQUANT_BUILD_TESTS=ON \
     -DQUANT_BUILD_BENCHMARKS=ON \
     -DQUANT_BUILD_TOOLS=ON \
+    -DQUANT_BUILD_ADAPTERS=ON \
     -DCMAKE_CXX_STANDARD=20 \
     && cmake --build build --parallel $(nproc)
 
