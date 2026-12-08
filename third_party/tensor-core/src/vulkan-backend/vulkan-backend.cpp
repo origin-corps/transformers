@@ -5448,7 +5448,8 @@ vk_device quant_tensor_vk_get_device(size_t idx) {
                             getenv("QUANT_TENSOR_VK_DISABLE_MULTI_ADD") == nullptr;
 
         device->shader_int64 = device_features2.features.shaderInt64;
-        device->buffer_device_address = vk12_features.bufferDeviceAddress;
+        // Disable BDA on MoltenVK due to https://github.com/KhronosGroup/MoltenVK/issues/2876
+        device->buffer_device_address = vk12_features.bufferDeviceAddress && device->driver_id != vk::DriverId::eMoltenvk;
         device->vulkan_memory_model = vk12_features.vulkanMemoryModel;
         device->shader_clock = shader_clock_support && shader_clock_features.shaderDeviceClock;
 
