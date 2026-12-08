@@ -87,6 +87,93 @@ void func_args::ensure_kwargs(std::initializer_list<const char *> names) const {
     }
 }
 
+// Split a UTF-8 string into codepoints. Invalid or truncated sequences are
+// kept as single-byte units, so no input byte is ever lost and valid
+// sequences are never split.
+static std::vector<std::string> utf8_codepoints(const std::string & s) {
+    std::vector<std::string> out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        size_t n = fusion_utf8_sequence_length(static_cast<unsigned char>(s[i]));
+        n = std::max<size_t>(1, std::min(n, s.size() - i));
+        out.push_back(s.substr(i, n));
+        i += n;
+    }
+    return out;
+}
+
+// For case-insensitive comparisons: ASCII-fold string values (bytes >= 0x80
+// are left unchanged, so UTF-8 multibyte sequences stay intact). Non-string
+// values pass through unchanged.
+static value folded_cmp_value(const value & v, bool case_sensitive) {
+    if (case_sensitive || !is_val<value_string>(v)) {
+        return v;
+    }
+    std::string s = v->as_string().str();
+    for (char & c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return mk_val<value_string>(std::move(s));
+}
+
+// Python str.split()/rsplit() with no separator: split on runs of
+// whitespace, dropping leading/trailing empty pieces. maxsplit < 0 means
+// unlimited; the unsplit remainder keeps its internal whitespace.
+static std::vector<std::string> split_whitespace(const std::string & str, int64_t maxsplit, bool from_right) {
+    std::vector<std::pair<size_t, size_t>> spans;
+    for (size_t i = 0; i < str.size();) {
+        while (i < str.size() && std::isspace(static_cast<unsigned char>(str[i]))) {
+            ++i;
+        }
+        if (i >= str.size()) {
+            break;
+        }
+        const size_t begin = i;
+        while (i < str.size() && !std::isspace(static_cast<unsigned char>(str[i]))) {
+            ++i;
+        }
+        spans.emplace_back(begin, i);
+    }
+    std::vector<std::string> out;
+    const auto token = [&](const std::pair<size_t, size_t> & sp) {
+        return str.substr(sp.first, sp.second - sp.first);
+    };
+    if (maxsplit < 0 || static_cast<int64_t>(spans.size()) <= maxsplit) {
+        for (const auto & sp : spans) {
+            out.push_back(token(sp));
+        }
+        return out;
+    }
+    if (maxsplit == 0) {
+        std::string whole = str.substr(spans.front().first);
+        if (from_right) {
+            while (!whole.empty() && std::isspace(static_cast<unsigned char>(whole.back()))) {
+                whole.pop_back();
+            }
+        }
+        out.push_back(std::move(whole));
+        return out;
+    }
+    if (!from_right) {
+        for (int64_t i = 0; i < maxsplit; ++i) {
+            out.push_back(token(spans[static_cast<size_t>(i)]));
+        }
+        out.push_back(str.substr(spans[static_cast<size_t>(maxsplit)].first));
+    } else {
+        const size_t head_tokens = spans.size() - static_cast<size_t>(maxsplit);
+        std::string head = str.substr(spans.front().first,
+                                      spans[head_tokens].first - spans.front().first);
+        while (!head.empty() && std::isspace(static_cast<unsigned char>(head.back()))) {
+            head.pop_back();
+        }
+        out.push_back(std::move(head));
+        for (size_t i = head_tokens; i < spans.size(); ++i) {
+            out.push_back(token(spans[i]));
+        }
+    }
+    return out;
+}
+
 /**
  * Function that mimics Python's array slicing.
  */
@@ -436,7 +523,7 @@ const func_builtins & global_builtins() {
             args.ensure_vals<value_string>();
             std::string format = args.get_pos(0)->as_string().str();
             // get current time
-            // TODO: make sure this is the same behavior as Python's strftime
+            // NOT-IMPLEMENTED-TRACKED[E-013]: make sure this is the same behavior as Python's strftime
             char buf[100];
             if (std::strftime(buf, sizeof(buf), format.c_str(), std::localtime(&args.ctx.current_time))) {
                 return mk_val<value_string>(std::string(buf));
@@ -657,7 +744,7 @@ value apply_filter_by_name(context & ctx, std::string filter_id, value input, co
         filter_id = "strip";
     }
 
-    // TODO: Refactor filters so this coercion can be done automatically
+    // NOT-IMPLEMENTED-TRACKED[E-014]: Refactor filters so this coercion can be done automatically
     if (!input->is_undefined() && !is_val<value_string>(input) && (
         filter_id == "capitalize" ||
         filter_id == "lower" ||
@@ -825,12 +912,19 @@ const func_builtins & value_string_t::get_builtins() const {
                 throw raised_exception("split() first argument must be a string");
             }
             std::string str = val_input->as_string().str();
-            // FIXME: Support non-specified delimiter (split on consecutive (no leading or trailing) whitespace)
-            std::string delim = (args.count() > 1) ? args.get_pos(1)->as_string().str() : " ";
+            int64_t maxsplit = (args.count() > 2) ? args.get_pos(2)->as_int() : -1;
+            if (args.count() == 1 || args.get_pos(1)->is_undefined() || args.get_pos(1)->is_none()) {
+                // No separator: split on runs of whitespace (Python str.split()).
+                auto result = mk_val<value_array>();
+                for (auto & tok : split_whitespace(str, maxsplit, false)) {
+                    result->push_back(mk_val<value_string>(std::move(tok)));
+                }
+                return result;
+            }
+            std::string delim = args.get_pos(1)->as_string().str();
             if (delim.empty()) {
                 throw raised_exception("empty separator");
             }
-            int64_t maxsplit = (args.count() > 2) ? args.get_pos(2)->as_int() : -1;
             auto result = mk_val<value_array>();
             size_t pos = 0;
             std::string token;
@@ -852,12 +946,19 @@ const func_builtins & value_string_t::get_builtins() const {
                 throw raised_exception("rsplit() first argument must be a string");
             }
             std::string str = val_input->as_string().str();
-            // FIXME: Support non-specified delimiter (split on consecutive (no leading or trailing) whitespace)
-            std::string delim = (args.count() > 1) ? args.get_pos(1)->as_string().str() : " ";
+            int64_t maxsplit = (args.count() > 2) ? args.get_pos(2)->as_int() : -1;
+            if (args.count() == 1 || args.get_pos(1)->is_undefined() || args.get_pos(1)->is_none()) {
+                // No separator: split on runs of whitespace (Python str.rsplit()).
+                auto result = mk_val<value_array>();
+                for (auto & tok : split_whitespace(str, maxsplit, true)) {
+                    result->push_back(mk_val<value_string>(std::move(tok)));
+                }
+                return result;
+            }
+            std::string delim = args.get_pos(1)->as_string().str();
             if (delim.empty()) {
                 throw raised_exception("empty separator");
             }
-            int64_t maxsplit = (args.count() > 2) ? args.get_pos(2)->as_int() : -1;
             auto result = mk_val<value_array>();
             size_t pos = 0;
             std::string token;
@@ -991,32 +1092,34 @@ const func_builtins & value_string_t::get_builtins() const {
         }},
         {"slice", [](const func_args & args) -> value {
             args.ensure_count(1, 4);
-            args.ensure_vals<value_string, value_int, value_int, value_int>(true, true, false, false);
+            args.ensure_vals<value_string, value_int, value_int, value_int>(true, false, false, false);
 
-            auto arg0 = args.get_pos(1);
-            auto arg1 = args.get_pos(2, mk_val<value_undefined>());
-            auto arg2 = args.get_pos(3, mk_val<value_undefined>());
-
-            int64_t start, stop, step;
-            if (args.count() == 1) {
-                start = 0;
-                stop = arg0->as_int();
-                step = 1;
-            } else if (args.count() == 2) {
-                start = arg0->as_int();
-                stop = arg1->as_int();
-                step = 1;
-            } else {
-                start = arg0->as_int();
-                stop = arg1->as_int();
-                step = arg2->as_int();
+            // args[0] is the input; explicit args follow. (The previous
+            // mapping read past the supplied arities for count < 4.)
+            auto input = args.get_pos(0);
+            const auto cps = utf8_codepoints(input->as_string().str());
+            int64_t start = 0;
+            int64_t stop  = static_cast<int64_t>(cps.size());
+            int64_t step  = 1;
+            if (args.count() == 2) {
+                stop = args.get_pos(1)->as_int();
+            } else if (args.count() == 3) {
+                start = args.get_pos(1)->as_int();
+                stop  = args.get_pos(2)->as_int();
+            } else if (args.count() >= 4) {
+                start = args.get_pos(1)->as_int();
+                stop  = args.get_pos(2)->as_int();
+                step  = args.get_pos(3)->as_int();
             }
             if (step == 0) {
                 throw raised_exception("slice step cannot be zero");
             }
-            auto input = args.get_pos(0);
-            // FIXME: byte-based slicing splits UTF-8 codepoints in multibyte strings
-            auto sliced = slice(input->as_string().str(), start, stop, step);
+            // Slice by UTF-8 codepoint so multibyte characters stay intact.
+            const auto sliced_cps = slice(cps, start, stop, step);
+            std::string sliced;
+            for (const auto & cp : sliced_cps) {
+                sliced += cp;
+            }
             auto res = mk_val<value_string>(sliced);
             res->val_str.mark_input_based_on(input->as_string());
             return res;
@@ -1290,8 +1393,7 @@ const func_builtins & value_array_t::get_builtins() const {
             value val_reverse = args.get_kwarg_or_pos("reverse",        1);
             value val_case    = args.get_kwarg_or_pos("case_sensitive", 2);
             value attribute   = args.get_kwarg_or_pos("attribute",      3);
-            // FIXME: sorting is currently always case sensitive
-            //const bool case_sensitive = val_case->as_bool(); // undefined == false
+            const bool case_sensitive = val_case->as_bool(); // undefined == false
             const bool reverse = val_reverse->as_bool(); // undefined == false
             value undef = mk_val<value_undefined>();
             std::vector<value> arr = val->as_array(); // copy
@@ -1302,6 +1404,8 @@ const func_builtins & value_array_t::get_builtins() const {
                     val_a = get_attribute(a, attribute, undef);
                     val_b = get_attribute(b, attribute, undef);
                 }
+                val_a = folded_cmp_value(val_a, case_sensitive);
+                val_b = folded_cmp_value(val_b, case_sensitive);
                 return value_compare(val_a, val_b, reverse ? value_compare_op::gt : value_compare_op::lt);
             });
             return is_val<value_tuple>(val) ? mk_val<value_tuple>(std::move(arr)) : mk_val<value_array>(std::move(arr));
@@ -1318,8 +1422,7 @@ const func_builtins & value_array_t::get_builtins() const {
             args.ensure_vals<value_array>();
             value val_case    = args.get_kwarg_or_pos("case_sensitive", 1);
             value attribute   = args.get_kwarg_or_pos("attribute",      2);
-            // FIXME: min is currently always case sensitive
-            (void) val_case;
+            const bool case_sensitive = val_case->as_bool(); // undefined == false
             value undef = mk_val<value_undefined>();
             const auto & arr = args.get_pos(0)->as_array();
             if (arr.empty()) {
@@ -1333,7 +1436,8 @@ const func_builtins & value_array_t::get_builtins() const {
                     val_arr = get_attribute(val_arr, attribute, undef);
                     val_cmp = get_attribute(val_cmp, attribute, undef);
                 }
-                if (value_compare(val_arr, val_cmp, value_compare_op::lt)) {
+                if (value_compare(folded_cmp_value(val_arr, case_sensitive),
+                                  folded_cmp_value(val_cmp, case_sensitive), value_compare_op::lt)) {
                     result = item;
                 }
             }
@@ -1344,8 +1448,7 @@ const func_builtins & value_array_t::get_builtins() const {
             args.ensure_vals<value_array>();
             value val_case    = args.get_kwarg_or_pos("case_sensitive", 1);
             value attribute   = args.get_kwarg_or_pos("attribute",      2);
-            // FIXME: max is currently always case sensitive
-            (void) val_case;
+            const bool case_sensitive = val_case->as_bool(); // undefined == false
             value undef = mk_val<value_undefined>();
             const auto & arr = args.get_pos(0)->as_array();
             if (arr.empty()) {
@@ -1359,7 +1462,8 @@ const func_builtins & value_array_t::get_builtins() const {
                     val_arr = get_attribute(val_arr, attribute, undef);
                     val_cmp = get_attribute(val_cmp, attribute, undef);
                 }
-                if (value_compare(val_arr, val_cmp, value_compare_op::gt)) {
+                if (value_compare(folded_cmp_value(val_arr, case_sensitive),
+                                  folded_cmp_value(val_cmp, case_sensitive), value_compare_op::gt)) {
                     result = item;
                 }
             }
@@ -1371,8 +1475,7 @@ const func_builtins & value_array_t::get_builtins() const {
             value val       = args.get_pos(0);
             value val_case  = args.get_kwarg_or_pos("case_sensitive", 1);
             value attribute = args.get_kwarg_or_pos("attribute",      2);
-            // FIXME: unique is currently always case sensitive
-            //const bool case_sensitive = val_case->as_bool(); // undefined == false
+            const bool case_sensitive = val_case->as_bool(); // undefined == false
             value undef = mk_val<value_undefined>();
             std::vector<value> result;
             std::vector<value> seen;
@@ -1383,7 +1486,8 @@ const func_builtins & value_array_t::get_builtins() const {
                 }
                 bool dup = false;
                 for (const auto & s : seen) {
-                    if (value_compare(s, key, value_compare_op::eq)) {
+                    if (value_compare(folded_cmp_value(s, case_sensitive),
+                                      folded_cmp_value(key, case_sensitive), value_compare_op::eq)) {
                         dup = true;
                         break;
                     }
@@ -1489,16 +1593,19 @@ const func_builtins & value_object_t::get_builtins() const {
             value val_case    = args.get_kwarg_or_pos("case_sensitive", 1);
             value val_by      = args.get_kwarg_or_pos("by",             2);
             value val_reverse = args.get_kwarg_or_pos("reverse",        3);
-            // FIXME: sorting is currently always case sensitive
-            //const bool case_sensitive = val_case->as_bool(); // undefined == false
+            const bool case_sensitive = val_case->as_bool(); // undefined == false
             const bool reverse = val_reverse->as_bool(); // undefined == false
             const bool by_value = is_val<value_string>(val_by) && val_by->as_string().str() == "value" ? true : false;
             auto result = mk_val<value_object>(val_input); // copy
             std::sort(result->val_obj.begin(), result->val_obj.end(), [&](const auto & a, const auto & b) {
                 if (by_value) {
-                    return value_compare(a.second, b.second, reverse ? value_compare_op::gt : value_compare_op::lt);
+                    return value_compare(folded_cmp_value(a.second, case_sensitive),
+                                         folded_cmp_value(b.second, case_sensitive),
+                                         reverse ? value_compare_op::gt : value_compare_op::lt);
                 } else {
-                    return value_compare(a.first, b.first, reverse ? value_compare_op::gt : value_compare_op::lt);
+                    return value_compare(folded_cmp_value(a.first, case_sensitive),
+                                         folded_cmp_value(b.first, case_sensitive),
+                                         reverse ? value_compare_op::gt : value_compare_op::lt);
                 }
             });
             return result;
@@ -1637,7 +1744,7 @@ bool value_compare(const value & a, const value & b, value_compare_op op) {
             } catch (...) {}
         }
         // compare string and number
-        // TODO: not sure if this is the right behavior
+        // NOT-IMPLEMENTED-TRACKED[E-015]: not sure if this is the right behavior
         if ((is_val<value_string>(b) && (is_val<value_int>(a) || is_val<value_float>(a))) ||
             (is_val<value_string>(a) && (is_val<value_int>(b) || is_val<value_float>(b))) ||
             (is_val<value_string>(a) && is_val<value_string>(b))) {
@@ -1790,7 +1897,8 @@ static std::string float_json(double val) {
 }
 
 // recursively convert value to JSON string
-// TODO: avoid circular references
+// Circular references are bounded by the curr_lvl >= FUSION_JINJA_RECURSIVE_LIMIT
+// guard below, which throws instead of recursing forever.
 static void value_to_json_internal(std::ostringstream & oss, const value & val, int curr_lvl, int indent, const std::string_view item_sep, const std::string_view key_sep, bool sort_keys) {
     auto indent_str = [indent, curr_lvl]() -> std::string {
         return (indent > 0) ? std::string(curr_lvl * indent, ' ') : "";
@@ -1888,8 +1996,21 @@ std::string value_to_json(const value & val, int indent, const std::string_view 
     return oss.str();
 }
 
-// TODO: avoid circular references
+// Bounded by FUSION_JINJA_RECURSIVE_LIMIT: container reprs recurse through
+// this function, so a thread-local depth counter turns self-referential
+// values into a thrown error instead of unbounded recursion.
 std::string value_to_string_repr(const value & val) {
+    static thread_local int repr_depth = 0;
+    struct ReprDepthGuard {
+        int & depth;
+        explicit ReprDepthGuard(int & d) : depth(d) { ++depth; }
+        ~ReprDepthGuard() { --depth; }
+    };
+    ReprDepthGuard guard(repr_depth);
+    if (repr_depth > FUSION_JINJA_RECURSIVE_LIMIT) {
+        throw std::runtime_error("value is nested more than " +
+                                 std::to_string(FUSION_JINJA_RECURSIVE_LIMIT) + " levels deep");
+    }
     if (is_val<value_string>(val)) {
         const std::string val_str = val->as_string().str();
 
