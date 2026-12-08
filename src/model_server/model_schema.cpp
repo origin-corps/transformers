@@ -204,16 +204,15 @@ std::vector<std::unique_ptr<fusion_server_field>> fusion_server_make_model_cmpl_
     // Speculative decoding params
     //
 
-    // NOT-IMPLEMENTED-TRACKED[E-109]: to keep things simple, we disable speculative parameter adjustments for now
-#if 0
-    // NOT-IMPLEMENTED-TRACKED[E-110]: for now, be able to adjust only the draft-model based speculative parameters
+    // Draft-model based speculative parameters are adjustable per request.
+    // (Ngram lookup parameters below remain disabled.)
     add((new fusion_server_field_num("speculative.n_max", params.speculative.draft.n_max))
         ->fusion_server_set_hard_limits(0, INT32_MAX)
         ->fusion_server_set_desc("Maximum number of tokens to draft during speculative decoding"));
 
     add((new fusion_server_field_num("speculative.n_min", params.speculative.draft.n_min))
         ->fusion_server_set_hard_limits(0, INT32_MAX)
-        ->fusion_server_set_desc("Minimum number of draft tokens to use for speculative decoding");
+        ->fusion_server_set_desc("Minimum number of draft tokens to use for speculative decoding"));
 
     add((new fusion_server_field_num("speculative.p_min", params.speculative.draft.p_min))
         ->fusion_server_set_hard_limits(0.0f, 1.0f)
@@ -226,6 +225,8 @@ std::vector<std::unique_ptr<fusion_server_field>> fusion_server_make_model_cmpl_
             ctx.params.speculative.types = { fusion_common_speculative_type_from_name(data.at("speculative.type").get<std::string>()) };
         }));
 
+#if 0
+    // NOT-IMPLEMENTED-TRACKED[E-110]: enable per-request adjustment of the ngram lookup parameters.
     add((new fusion_server_field_num("speculative.ngram_size_n", params.speculative.ngram_simple.size_n))
         ->fusion_server_set_desc("Ngram size for lookup in ngram-based speculative decoding"));
 

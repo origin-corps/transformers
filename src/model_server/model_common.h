@@ -48,6 +48,10 @@ using fusion_server_json = fusion_common_json;
 
 using fusion_server_raw_buffer = std::vector<uint8_t>;
 
+// base64-decodes a request payload (media data URLs / raw strings); throws
+// fusion_base64_error on invalid characters. Defined in model_common.cpp.
+fusion_server_raw_buffer fusion_server_base64_decode_impl(const std::string & encoded_string);
+
 template <typename T>
 static T fusion_server_json_value(const fusion_server_json & body, const std::string & key, const T & default_value) {
     // Fallback null to default value
@@ -208,10 +212,10 @@ public:
     fusion_server_tokens() = default;
     ~fusion_server_tokens() = default;
 
-    // Prevent copying
-    // NOT-IMPLEMENTED-TRACKED[E-064]: server_tokens should be copyable - remove this:
-    fusion_server_tokens(const fusion_server_tokens&) = delete;
-    fusion_server_tokens& operator=(const fusion_server_tokens&) = delete;
+    // Copyable via deep clone (media chunks are unique_ptr-owned, so a copy
+    // clones each chunk; see model_common.cpp). Moves stay defaulted.
+    fusion_server_tokens(const fusion_server_tokens & other);
+    fusion_server_tokens& operator=(const fusion_server_tokens & other);
 
     // Allow moving (usually implicitly generated if members are movable)
     fusion_server_tokens(fusion_server_tokens&&) = default;

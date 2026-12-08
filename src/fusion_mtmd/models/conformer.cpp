@@ -82,7 +82,7 @@ quant_tensor_cgraph * fusion_mtmd_graph_conformer::build() {
         cur = build_norm(cur, layer.ff_norm_w, layer.ff_norm_b, NORM_TYPE_NORMAL, 1e-5, il);
         cb(cur, "conformer.layers.{}.norm_feed_forward1", il);
 
-        cur = build_ffn(cur, layer.ff_up_w, layer.ff_up_b, nullptr, nullptr, layer.ff_down_w, layer.ff_down_b, FFN_SILU,
+        cur = build_ffn(cur, layer.ff_up_w, layer.ff_up_b, nullptr, nullptr, layer.ff_down_w, layer.ff_down_b, hparams.ffn_op,
                         il);
         cb(cur, "conformer.layers.{}.feed_forward1.linear2", il);
 
@@ -199,7 +199,7 @@ quant_tensor_cgraph * fusion_mtmd_graph_conformer::build() {
         cb(cur, "conformer.layers.{}.norm_feed_forward2", il);
 
         cur = build_ffn(cur, layer.ff_up_1_w, layer.ff_up_1_b, nullptr, nullptr, layer.ff_down_1_w, layer.ff_down_1_b,
-                        FFN_SILU, il);  // NOT-IMPLEMENTED-TRACKED[E-053](tarek): read activation for ffn from hparams
+                        hparams.ffn_op, il);
         cb(cur, "conformer.layers.{}.feed_forward2.linear2", il);
 
         residual = quant_tensor_add(ctx0, residual, quant_tensor_scale(ctx0, cur, fc_factor));

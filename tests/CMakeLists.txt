@@ -161,6 +161,10 @@ set_tests_properties(test_jinja_fixes PROPERTIES LABELS "core")
 add_quant_test_full(test_speculative_eagle3 test_speculative_eagle3.cpp fusion-common ${_default_timeout})
 set_tests_properties(test_speculative_eagle3 PROPERTIES LABELS "core")
 
+# engine marker round 2 (docs/engine-todo-census.md): fusion_preset::to_env().
+add_quant_test_full(test_preset_env test_preset_env.cpp fusion-common ${_default_timeout})
+set_tests_properties(test_preset_env PROPERTIES LABELS "core")
+
 # ggml-TODO completion slice (docs/ggml-todo-census.md): UE4M3 rounding /
 # validation, NVFP4 scale validation, vec_cvar_f32 tail widths.
 add_quant_test_full(test_ggmltodo_fixes test_ggmltodo_fixes.cpp quant-tensor quant-tensor-cpu ${_default_timeout})
@@ -499,6 +503,20 @@ add_quant_test_full(test_kv_server_lifecycle test_kv_server_lifecycle.cpp quant_
 add_quant_test_full(test_model_schema_tmaxprompt test_model_schema_tmaxprompt.cpp quant_model_server ${_default_timeout})
 set_tests_properties(test_model_schema_tmaxprompt PROPERTIES LABELS "inference")
 target_include_directories(test_model_schema_tmaxprompt PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/model_server
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
+
+# engine marker round 2: speculative schema fields; base64 reuse + server_tokens copy.
+add_quant_test_full(test_model_schema_specfields test_model_schema_specfields.cpp quant_model_server ${_default_timeout})
+set_tests_properties(test_model_schema_specfields PROPERTIES LABELS "inference")
+target_include_directories(test_model_schema_specfields PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/model_server
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
+add_quant_test_full(test_server_base64_tokens test_server_base64_tokens.cpp quant_model_server ${_default_timeout})
+set_tests_properties(test_server_base64_tokens PROPERTIES LABELS "inference")
+target_include_directories(test_server_base64_tokens PRIVATE
     ${CMAKE_SOURCE_DIR}/src/model_server
     ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
     ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
