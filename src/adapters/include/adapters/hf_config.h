@@ -70,6 +70,12 @@ struct HfConfigView {
         }
         return std::nullopt;
     }
+    [[nodiscard]] std::optional<uint64_t> u64v(const std::vector<const char*>& keys) const {
+        for (const char* key : keys) {
+            if (auto v = json_u64(find(key))) return v;
+        }
+        return std::nullopt;
+    }
     [[nodiscard]] std::optional<double> f64(std::initializer_list<const char*> keys) const {
         for (const char* key : keys) {
             if (auto v = json_f64(find(key))) return v;
