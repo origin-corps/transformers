@@ -287,6 +287,44 @@ void test_arch_mapping() {
     check(gemma3.ok && gemma3.wire_arch == "gemma3", "gemma3 text config maps");
     check(gemma3.hp.n_embd_head_k_ == 256 && gemma3.hp.n_head_kv_ == 1, "gemma3 head geometry");
 
+    // GAP family: cohere -> command-r backbone (parallel-residual LN decoder).
+    const auto cohere = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "cohere", "architectures": ["CohereForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
+        "max_position_embeddings": 128, "rope_theta": 8000000.0,
+        "layer_norm_eps": 1e-5, "logit_scale": 0.0625, "tie_word_embeddings": true
+    })", "cohere"));
+    check(cohere.ok, "cohere (GAP) maps");
+    check(cohere.wire_arch == "command-r", "cohere backbone wire command-r");
+    check(cohere.hp.n_embd == 32 && cohere.hp.n_layer_all == 2 && cohere.hp.n_head_ == 4 &&
+              cohere.hp.n_head_kv_ == 4 && cohere.hp.n_ff == 64,
+          "cohere hparams geometry");
+    check(cohere.tie_word_embeddings && *cohere.tie_word_embeddings, "cohere tied embeddings recorded");
+
+    // GAP family: ministral -> qwen2 backbone.
+    const auto ministral = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "ministral", "architectures": ["MinistralForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "max_position_embeddings": 128, "rope_theta": 10000.0, "sliding_window": 8192
+    })", "ministral"));
+    check(ministral.ok && ministral.wire_arch == "qwen2", "ministral (GAP) maps to qwen2");
+    check(ministral.hp.n_head_kv_ == 2 && ministral.hp.n_embd_head_k_ == 8, "ministral geometry");
+    check(ministral.sliding_window && *ministral.sliding_window == 8192, "ministral sliding window recorded");
+    check_mock_graph(ministral, "ministral mock graph (qwen2 backbone)", false);
+
+    // GAP family: helium -> llama backbone.
+    const auto helium = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "helium", "architectures": ["HeliumForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
+        "max_position_embeddings": 4096, "rope_theta": 10000.0, "rms_norm_eps": 1e-8
+    })", "helium"));
+    check(helium.ok && helium.wire_arch == "llama", "helium (GAP) maps to llama");
+    check(helium.hp.f_norm_rms_eps == 1e-8f, "helium rms norm eps passthrough");
+    check_mock_graph(helium, "helium mock graph (llama backbone)", false);
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,

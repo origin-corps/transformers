@@ -2125,9 +2125,121 @@ void test_llama_embed() {
     check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "llama-embed q permuted");
 }
 
+// Cohere (GAP-TEXT): parallel-residual layer-norm llama layout, interleaved
+// rope checkpoint ordering (no permute_qk), no ffn_norm, output tied to
+// embeddings, logit_scale + attention.layer_norm_epsilon metadata.
+void test_cohere() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"CohereForCausalLM\"],\"model_type\":\"cohere\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":2,\"vocab_size\":5,\"max_position_embeddings\":128,"
+        "\"layer_norm_eps\":1e-5,\"logit_scale\":0.0625,\"tie_word_embeddings\":true,"
+        "\"rope_theta\":8000000.0}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.k_proj.weight", {8, 8}, seq(200, 64)},
+        {"model.layers.0.self_attn.v_proj.weight", {8, 8}, seq(300, 64)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.mlp.gate_proj.weight", {16, 8}, seq(500, 128)},
+        {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)},
+        {"model.layers.0.mlp.up_proj.weight", {16, 8}, seq(700, 128)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.norm.weight", {8}, seq(900, 8)},
+    };
+    const auto dir = make_fixture_dir("fixture_cohere", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_cohere.gguf", report, file)) return;
+    check(report.architecture == "command-r", "cohere arch detected");
+    check(meta_is_str(file, "general.architecture", "command-r"), "cohere wire arch");
+    // q/k are stored in interleaved-rope order in HF checkpoints; no permute.
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && read_f32(*q) == seq(0, 64), "cohere q_proj passthrough (interleaved checkpoint layout)");
+    check(file.find_tensor("blk.0.attn_qkv.weight") == nullptr, "cohere separate q/k/v (no forced fusion)");
+    check(file.find_tensor("blk.0.attn_norm.weight") != nullptr, "cohere input_layernorm -> attn_norm");
+    check(file.find_tensor("blk.0.attn_norm.weight")->dimensions == std::vector<uint64_t>({8}), "cohere attn_norm dims");
+    check(file.find_tensor("blk.0.attn_output.weight") != nullptr, "cohere o_proj -> attn_output");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "cohere gate_proj -> ffn_gate");
+    check(file.find_tensor("blk.0.ffn_up.weight") != nullptr, "cohere up_proj -> ffn_up");
+    check(file.find_tensor("blk.0.ffn_down.weight") != nullptr, "cohere down_proj -> ffn_down");
+    check(file.find_tensor("blk.0.ffn_norm.weight") == nullptr, "cohere has no ffn_norm");
+    check(file.find_tensor("blk.0.post_attention_norm.weight") == nullptr, "cohere has no post_attention_norm");
+    check(file.find_tensor("blk.0.attn_q_norm.weight") == nullptr, "cohere v1 has no qk norms");
+    check(file.find_tensor("output_norm.weight") != nullptr, "cohere model.norm -> output_norm");
+    check(file.find_tensor("output.weight") == nullptr, "cohere tied embeddings: no output.weight");
+    check(meta_is_f32(file, "command-r.logit_scale", 0.0625), "cohere logit_scale metadata");
+    check(meta_is_f32(file, "command-r.attention.layer_norm_epsilon", 1e-5), "cohere attention.layer_norm_epsilon");
+}
+
+// Ministral (GAP-TEXT): Qwen2-style dense decoder; converter `permute_qk`
+// flag unset (false); no attention/mlp bias in HF checkpoints; sliding window
+// has no Fusion SWA slot; full tensor map. q/k content passthrough verified;
+// HF checkpoint q/k ordering conversion is FusionQwen2's verified domain.
+void test_ministral() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"MinistralForCausalLM\"],\"model_type\":\"ministral\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-6,"
+        "\"sliding_window\":4096}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    const auto dir = make_fixture_dir("fixture_ministral", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_ministral.gguf", report, file)) return;
+    check(report.architecture == "qwen2", "ministral arch detected");
+    check(meta_is_str(file, "general.architecture", "qwen2"), "ministral wire arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && read_f32(*q) == seq(0, 64), "ministral q_proj NOT permuted");
+    check(file.find_tensor("blk.0.attn_q.bias") == nullptr, "ministral no attention bias");
+    check(file.find_tensor("blk.0.attn_k.weight") != nullptr, "ministral k_proj mapped");
+    check(file.find_tensor("blk.0.attn_v.weight") != nullptr, "ministral v_proj mapped");
+    check(file.find_tensor("blk.0.attn_output.weight") != nullptr, "ministral o_proj mapped");
+    check(file.find_tensor("blk.0.attn_norm.weight") != nullptr, "ministral input_layernorm");
+    check(file.find_tensor("blk.0.ffn_norm.weight") != nullptr, "ministral post_attention_layernorm -> ffn_norm");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr &&
+              file.find_tensor("blk.0.ffn_up.weight") != nullptr &&
+              file.find_tensor("blk.0.ffn_down.weight") != nullptr,
+          "ministral mlp mapped");
+    check(file.find_tensor("output_norm.weight") != nullptr, "ministral model.norm -> output_norm");
+    check(file.find_tensor("output.weight") != nullptr, "ministral lm_head mapped");
+    check(meta_is_f32(file, "qwen2.attention.layer_norm_rms_epsilon", 1e-6), "ministral rms eps");
+}
+
+// Helium (GAP-TEXT): plain llama layout but checkpoint q/k already in
+// interleaved-rope ordering, so permute_qk must NOT run; no +1 norms; untied.
+void test_helium() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"HeliumForCausalLM\"],\"model_type\":\"helium\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"vocab_size\":5,\"max_position_embeddings\":4096,\"rms_norm_eps\":1e-8}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors(); // has lm_head; llama fixture k/v shape ok
+    // helium kv heads = 1 in our config; fixture k/v are 4x8. Rebuild k/v 4x8 -> fine since rows are 4.
+    const auto dir = make_fixture_dir("fixture_helium", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_helium.gguf", report, file)) return;
+    check(report.architecture == "llama", "helium arch detected");
+    check(meta_is_str(file, "general.architecture", "llama"), "helium wire arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && read_f32(*q) == seq(0, 64), "helium q_proj NOT permuted (interleaved checkpoint layout)");
+    const auto* k = file.find_tensor("blk.0.attn_k.weight");
+    check(k != nullptr && read_f32(*k) == seq(200, 32), "helium k_proj NOT permuted (interleaved checkpoint layout)");
+    check(file.find_tensor("blk.0.attn_norm.weight") != nullptr, "helium input_layernorm");
+    check(file.find_tensor("blk.0.ffn_norm.weight") != nullptr, "helium post_attention_layernorm -> ffn_norm");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "helium gate_proj");
+    check(file.find_tensor("output.weight") != nullptr, "helium lm_head (untied output)");
+    check(meta_is_f32(file, "llama.attention.layer_norm_rms_epsilon", 1e-8), "helium rms eps");
+    // no +1 shift on norm weights (helium uses plain rmsnorm)
+    const auto* nw = file.find_tensor("model.layers.0.input_layernorm.weight");
+    (void)nw;
+    const auto* an = file.find_tensor("blk.0.attn_norm.weight");
+    check(an != nullptr && read_f32(*an) == seq(800, 8), "helium attn_norm weights not shifted +1");
+}
+
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 74, "supported wire arch count is 74 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 75, "supported wire arch count is 75 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2143,7 +2255,7 @@ void test_supported_registry() {
               contains("ernie4_5") && contains("ernie4_5-moe") && contains("plm") && contains("ricursive") &&
               contains("hrm_text") && contains("talkie") && contains("jais") && contains("jais2") &&
               contains("granitemoe") && contains("exaone4") && contains("exaone-moe") && contains("minicpm3") &&
-              contains("minicpm5_moe"),
+              contains("minicpm5_moe") && contains("command-r"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -3601,6 +3713,9 @@ int main() {
     test_exaone_moe();
     test_minicpm3();
     test_minicpm5_moe();
+    test_cohere();
+    test_ministral();
+    test_helium();
     test_supported_registry();
     test_unmapped_loud();
     if (failures != 0) {
