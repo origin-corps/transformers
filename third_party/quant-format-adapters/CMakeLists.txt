@@ -12,7 +12,8 @@ add_library(quant_format_adapters STATIC
 )
 add_library(quant_format_adapters_alias ALIAS quant_format_adapters)
 target_include_directories(quant_format_adapters PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_features(quant_format_adapters PRIVATE cxx_std_20)
 set_target_properties(quant_format_adapters PROPERTIES CXX_STANDARD 20)
 if(MSVC)
