@@ -70,7 +70,8 @@ struct fusion_mtmd_graph {
     // wrapper around quant_tensor_mul_mat, allow hooking (e.g. LoRA, clamping) depending on the model
     // tensor w should be the weight matrix, and tensor x should be the input
     virtual quant_tensor_tensor * build_mm(quant_tensor_tensor * w, quant_tensor_tensor * x) const;
-    // NOT-IMPLEMENTED-TRACKED[E-035]: build_mm(w, b, x) to support bias
+    // build_mm with optional bias: build_mm(w, x) followed by adding b (when non-null)
+    virtual quant_tensor_tensor * build_mm(quant_tensor_tensor * w, quant_tensor_tensor * b, quant_tensor_tensor * x) const;
 
     virtual bool support_batch() const {
         return false;

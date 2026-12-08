@@ -39,7 +39,6 @@
  *  └────────unloaded─────────┘
  */
 enum fusion_server_model_status {
-    // NOT-IMPLEMENTED-TRACKED[E-107]: also add downloading state when the logic is added
     FUSION_SERVER_MODEL_STATUS_DOWNLOADING,
     FUSION_SERVER_MODEL_STATUS_INCOMPLETE, // a download that never finished, listed without an instance
     FUSION_SERVER_MODEL_STATUS_DOWNLOADED,

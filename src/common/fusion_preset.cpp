@@ -98,6 +98,16 @@ std::string fusion_preset::to_ini() const {
     return ss.str();
 }
 
+std::map<std::string, std::string> fusion_preset::to_env() const {
+    std::map<std::string, std::string> envs;
+    for (const auto & [opt, value] : options) {
+        if (opt.env != nullptr) {
+            envs[opt.env] = value;
+        }
+    }
+    return envs;
+}
+
 void fusion_preset::set_option(const fusion_preset_context & ctx, const std::string & env, const std::string & value) {
     // try if option exists, update it
     for (auto & [opt, val] : options) {

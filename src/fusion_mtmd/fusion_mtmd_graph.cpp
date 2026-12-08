@@ -77,6 +77,11 @@ quant_tensor_tensor * fusion_mtmd_graph::build_mm(quant_tensor_tensor * w, quant
     return quant_tensor_mul_mat(ctx0, w, x);
 }
 
+quant_tensor_tensor * fusion_mtmd_graph::build_mm(quant_tensor_tensor * w, quant_tensor_tensor * b, quant_tensor_tensor * x) const {
+    quant_tensor_tensor * cur = build_mm(w, x);
+    return b ? quant_tensor_add(ctx0, cur, b) : cur;
+}
+
 void fusion_mtmd_graph::cb(quant_tensor_tensor * cur, const char * name, int il) const {
     if (il >= 0) {
         quant_tensor_format_name(cur, "%s-%d", name, il);
@@ -439,20 +444,18 @@ quant_tensor_tensor * fusion_mtmd_graph::build_ffn(
         ffn_op_type type_op,
         int il) const {
 
-    quant_tensor_tensor * tmp = up ? build_mm(up, cur) : cur;
+    quant_tensor_tensor * tmp = up ? build_mm(up, up_b, cur) : cur;
     cb(tmp, "ffn_up", il);
 
     if (up_b) {
-        tmp = quant_tensor_add(ctx0, tmp, up_b);
         cb(tmp, "ffn_up_b", il);
     }
 
     if (gate) {
-        cur = build_mm(gate, cur);
+        cur = build_mm(gate, gate_b, cur);
         cb(cur, "ffn_gate", il);
 
         if (gate_b) {
-            cur = quant_tensor_add(ctx0, cur, gate_b);
             cb(cur, "ffn_gate_b", il);
         }
     } else {
@@ -504,14 +507,12 @@ quant_tensor_tensor * fusion_mtmd_graph::build_ffn(
     }
 
     if (down) {
-        cur = build_mm(down, cur);
-    }
-
-    if (down_b) {
+        cur = build_mm(down, down_b, cur);
+        if (down_b) {
+            cb(cur, "ffn_down", il);
+        }
+    } else if (down_b) {
         cb(cur, "ffn_down", il);
-    }
-
-    if (down_b) {
         cur = quant_tensor_add(ctx0, cur, down_b);
     }
 

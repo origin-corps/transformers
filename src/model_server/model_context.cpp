@@ -931,7 +931,7 @@ static int fusion_server_encode_mtmd_chunk(const fusion_server_slot & slot, fusi
         // if res != 0, batch is full or chunk is not compatible -> this loop breaks
     }
 
-    // NOT-IMPLEMENTED-TRACKED[E-070] @ngxson : move this log line to debug when it become more stable
+    // Trace-level only (below debug): kept out of normal logs by verbosity gating.
     FUSION_SLT_TRC(slot, "encoding mtmd batch from idx = %zu, n_chunks = %d\n", idx, n_added);
 
     res = fusion_mtmd_batch_encode(mbatch.get());
@@ -4617,8 +4617,9 @@ private:
                     const auto pos_min = fusion_model_memory_seq_pos_min(fusion_model_get_memory(ctx_tgt), slot.id);
                     const auto pos_max = fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx_tgt), slot.id);
 
-                    // nothing to checkpoint yet
-                    // NOT-IMPLEMENTED-TRACKED[E-087]: is this check needed?
+                    // nothing to checkpoint yet: pos_min < 0 means the sequence
+                    // has no KV range (fusion_model_memory_seq_pos_min() == -1),
+                    // so a checkpoint would record an invalid position range.
                     if (do_checkpoint && pos_min < 0) {
                         do_checkpoint = false;
                     }
@@ -5420,8 +5421,6 @@ std::unique_ptr<fusion_server_res_generator> fusion_server_routes::handle_comple
             // Everything else, including multimodal completions.
             inputs = fusion_server_tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, prompt, true, true, ctx_server.init_opt);
         }
-
-        // tasks.reserve(inputs.size()); // NOT-IMPLEMENTED-TRACKED[E-099]: this is inaccurate due to child tasks
 
         for (size_t i = 0; i < inputs.size(); i++) {
             fusion_server_task task = fusion_server_task(type);
