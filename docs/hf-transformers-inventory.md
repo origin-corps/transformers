@@ -131,6 +131,20 @@ Implementing only the text tower (what the converter already does for
 `gemma3`/`qwen2vl` text_config) is recorded as CATALOG-PENDING, not as
 vision support.
 
+Verified against live code at integrator `d56c944` (hf-vision wave 2):
+`gemma3` is CONVERTER (spec in `hf_model_converter.cpp` with
+`Gemma3ForConditionalGeneration`, wire `gemma3`; text tower only);
+`clip`, `gemma3n`, `hunyuan_vl`, `qwen2vl`, `qwen3vl`, `qwen3vlmoe`
+are CATALOG-PENDING (wires present in `src/model/arch_wire_names.inc`,
+no `hf_archs` converter spec, not in `is_implemented_arch` in
+`arch_factory.cpp`). The 88 GAP-VISION/MM families have no catalog
+wire in the 186-wire catalog by construction, so there is no existing
+wire to map them onto; closing them needs a catalog-wire + builder +
+converter wave. The separate `fusion_mtmd` projector graphs for these
+families' multimodal towers are synthetic-verified in
+`docs/mtmd-runtime-verification.md` (73 types) - projector coverage is
+not quant-arch catalog coverage.
+
 ### Audio GAP (next-wave graph requirements)
 
 `whisper`-style and TTS/ASR families need a log-mel (or codec)
