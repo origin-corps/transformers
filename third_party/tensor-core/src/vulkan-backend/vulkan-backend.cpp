@@ -7817,6 +7817,11 @@ static bool quant_tensor_vk_should_use_mmvq(const vk_device& device, uint32_t m,
         return false;
     }
 
+    // On Mali (measured on G720) MMVQ is slower than the dequant shader, also for n > 1.
+    if (device->vendor_id == VK_VENDOR_ID_ARM) {
+        return false;
+    }
+
     // q6_k only has 2-byte alignment which makes it somewhat problematic,
     // using MMVQ is only a win on Intel.
     bool mmvq_q6 = device->vendor_id == VK_VENDOR_ID_INTEL;
@@ -12854,7 +12859,7 @@ static vk_op_rope_push_constants quant_tensor_vk_make_rope_constants(const quant
         (uint32_t)src0->ne[2],
         nb01, nb02, nb03,
         nb11, nb12, nb13,
-        0, 0, // a_offset, d_offset filled in by init_pushconst_tensor_offsets
+        0, 0, 0, 0, // tensor offsets filled in by init_pushconst_tensor_offsets
     };
 
     return rope;
@@ -12982,11 +12987,12 @@ void quant_tensor_vk_rms_norm(quant_tensor_backend_vk_context * ctx, vk_context&
 
         tensors[0] = rms->src[0];
         tensors[1] = other_src;
-        tensors[2] = mul;
+        // Binding 2 is unused.
         tensors[3] = rope->src[1]; // pos
         tensors[4] = rope->src[2]; // ff
-        tensors[5] = cgraph->nodes[node_idx + ctx->num_additional_fused_ops]; // dst
-        tensors[6] = do_set_rows ? tensors[5]->src[1] : nullptr;
+        quant_tensor_tensor * rope_dst = cgraph->nodes[node_idx + ctx->num_additional_fused_ops];
+        tensors[5] = rope_dst;
+        tensors[6] = do_set_rows ? rope_dst->src[1] : nullptr;
         const uint32_t set_rows_stride = do_set_rows ? tensors[5]->nb[1] / quant_tensor_type_size(tensors[5]->type) : 0;
 
         vk_op_rms_norm_mul_rope_push_constants pc;
@@ -13026,10 +13032,16 @@ void quant_tensor_vk_rms_norm(quant_tensor_backend_vk_context * ctx, vk_context&
             QUANT_TENSOR_ASSERT(buf[i] != nullptr);
         }
 
-        // a_offset is unused (the fused path reads from shared memory), but the rope/set_rows dst can be misaligned.
-        // Round the binding offset down to the storage buffer alignment; the in-element shift goes in pc.rope.d_offset.
-        pc.rope.d_offset = get_misalign_bytes(ctx, tensors[5]) / quant_tensor_type_size(tensors[5]->type);
-        offset[5] &= ~(size_t(ctx->device->properties.limits.minStorageBufferOffsetAlignment) - 1);
+        init_pushconst_tensor_offsets(ctx, pc.bin, src0, src1, nullptr, nullptr, dst);
+        // The RoPE input is in shared memory.
+        init_pushconst_tensor_offsets(ctx, pc.rope, nullptr, tensors[3], tensors[4], tensors[6], rope_dst);
+
+        const size_t alignment_mask = ctx->device->properties.limits.minStorageBufferOffsetAlignment - 1;
+        offset[0] &= ~alignment_mask;
+        offset[1] &= ~alignment_mask;
+        offset[3] &= ~alignment_mask;
+        offset[4] &= ~alignment_mask;
+        offset[5] &= ~alignment_mask;
 
         std::array<uint32_t, 3> elements;
         elements = { (uint32_t)rms->src[0]->ne[1], (uint32_t)rms->src[0]->ne[2], (uint32_t)rms->src[0]->ne[3] };
@@ -16316,6 +16328,11 @@ bool quant_tensor_vk_can_fuse_rms_norm_mul_rope(quant_tensor_backend_vk_context 
         return false;
     }
 
+    const quant_tensor_tensor *weight = mul->src[0] == rms ? mul->src[1] : mul->src[0];
+    if (weight->type != QUANT_TENSOR_TYPE_F32 || !quant_tensor_is_contiguous_rows(weight)) {
+        return false;
+    }
+
     // noncontig tensors aren't tested, and don't seem common in practice
     if (!quant_tensor_is_contiguous(rms) ||
         !quant_tensor_is_contiguous(mul) ||
@@ -16323,8 +16340,9 @@ bool quant_tensor_vk_can_fuse_rms_norm_mul_rope(quant_tensor_backend_vk_context 
         return false;
     }
 
-    // only norm/neox are handled in the shader
-    if (mode != QUANT_TENSOR_ROPE_TYPE_NEOX && mode != QUANT_TENSOR_ROPE_TYPE_NORMAL) {
+    // only norm/neox/mrope/imrope are handled in the shader
+    if (mode != QUANT_TENSOR_ROPE_TYPE_NEOX && mode != QUANT_TENSOR_ROPE_TYPE_NORMAL &&
+        mode != QUANT_TENSOR_ROPE_TYPE_MROPE && mode != QUANT_TENSOR_ROPE_TYPE_IMROPE) {
         return false;
     }
 
@@ -16605,6 +16623,8 @@ static quant_tensor_status quant_tensor_backend_vk_graph_compute(quant_tensor_ba
                 op_srcs_fused_elementwise[1] = true;
             } else if (quant_tensor_can_fuse_subgraph(cgraph, i, rms_norm_mul_rope_view_set_rows_pattern, { i + 4 }) &&
                        quant_tensor_check_edges(cgraph, i, rms_norm_mul_rope_view_set_rows_edges) &&
+                       // A second use would read an RMS_NORM or MUL result that the fused shader never stores.
+                       quant_tensor_node_get_use_count(cgraph, i) == 1 && quant_tensor_node_get_use_count(cgraph, i + 1) == 1 &&
                        quant_tensor_vk_can_fuse_rms_norm_mul_rope(ctx, cgraph, i) &&
                        quant_tensor_vk_can_fuse_rope_set_rows(ctx, cgraph, i + 2)) {
                 ctx->num_additional_fused_ops = 4;
