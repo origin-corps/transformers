@@ -1265,29 +1265,27 @@ int main() {
         }
     }
 
-    // Rollback short history (upstream Kw = min(n_tok, K) rule):
-    // n_rs_seq=2 (K=3), conv_x [3,1], n_cols=2 -> n_tok=1, Kw=1:
-    // only slot0 (current [2,3]) written; slots 1,2 keep sentinels.
-    {
-        StubModel model;
-        quant::FusionArchCparams cp;
-        cp.n_rs_seq = 2;
-        quant::FusionArchGraphContext graph(model, quant::FusionUbatch{}, cp);
-        quant::FusionRecurrentState rs;
-        quant::FusionGraphInputRs inp;
-        inp.mctx = &rs;
-        auto state = graph.input_tensor("cstate_short", 6, 1);
-        auto conv_x = graph.input_tensor("convx_short", 3, 1, 1);
-        graph.build_conv_state_store(&inp, state, conv_x, 2, 0);
-        graph.t_logits = graph.reshape_2d(state, 6, 1);
-        const float sd[6] = {9, 9, 9, 9, 9, 9};
-        const float cd[3] = {1, 2, 3};
-        Inputs inputs;
-        inputs["cstate_short"] = {sd, 6};
-        inputs["convx_short"] = {cd, 3};
-        std::vector<float> logits;
         if (run_case("state_store_rollback_short", graph, inputs, logits)) {
             check_vec("state_store_rollback_short", logits, {2, 3, 9, 9, 9, 9}, 1e-6);
+        }
+    }
+
+    // ---- softplus + sqrt (sqrt-softplus gating primitives) ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 4);
+        graph.t_logits = graph.sqrt(graph.softplus(x));
+        const float xd[4] = {-2.0f, 0.0f, 0.5f, 2.0f};
+        Inputs inputs;
+        inputs["x"] = {xd, 4};
+        std::vector<float> logits;
+        if (run_case("sqrt_softplus", graph, inputs, logits)) {
+            std::vector<double> expected;
+            for (double v : {-2.0, 0.0, 0.5, 2.0}) {
+                expected.push_back(std::sqrt(std::log(1.0 + std::exp(v))));
+            }
+            check_vec("sqrt_softplus", logits, expected, 1e-3);
         }
     }
 
