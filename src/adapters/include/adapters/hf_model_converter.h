@@ -11,7 +11,10 @@
 // per-architecture coverage register (done / partial / deferred).
 //
 // Scope: single-file or sharded (model.safetensors.index.json) safetensors
-// input with F32/F16/BF16 dtypes and either a tokenizer.json vocab export or
+// input with F32/F16/BF16 dtypes (plus packed GPTQ/AWQ/bitsandbytes-4bit and
+// FP8 checkpoints, dequantized to F32 by the third_party/quant-format-adapters
+// input-side adapters selected from config.json quantization_config; see
+// docs/hf-quant-adapters.md) and either a tokenizer.json vocab export or
 // a SentencePiece tokenizer.model binary (parsed directly: piece/score/type
 // triples, added_tokens.json and added_tokens_decoder overrides following
 // the pinned sentencepiece vocab builder, emitting tokenizer.ggml.pre,
@@ -46,9 +49,15 @@ struct HfMappedPair {
 struct HfConversionReport {
     bool ok = false;
     std::string architecture;
+    // Input-side checkpoint format adapter that dequantized packed weights
+    // before the normal pipeline ("gptq", "awq", "bitsandbytes-nf4",
+    // "bitsandbytes-fp4", "fp8"), or empty for a plain FP checkpoint.
+    // Adapters are input formats only; output wire/native types are the
+    // existing Fusion representations (no new format codes).
+    std::string quant_adapter;
     std::vector<std::string> errors;
     std::vector<std::string> unmapped_tensors;
-    std::vector<std::string> skipped_tensors; // filtered by the pinned class (e.g. gemma lm_head)
+    std::vector<std::string> skipped_tensors; // filtered by the pinned class (e.g. gemma lm_head), plus consumed quant sidecars (activation scales)
     std::vector<HfMappedPair> mapped;
 };
 

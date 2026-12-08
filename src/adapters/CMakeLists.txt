@@ -62,6 +62,13 @@ target_link_libraries(quant_adapter PUBLIC
     quant_kernel
     quant_model
 )
+# HF converter consumes the third_party checkpoint-format adapters
+# (GPTQ/AWQ/bitsandbytes/FP8 input-side dequantizers). Guarded: in a
+# standalone adapters-tree configure the parent project may not have
+# added the target yet.
+if(TARGET quant_format_adapters)
+    target_link_libraries(quant_adapter PUBLIC quant_format_adapters)
+endif()
 if(MSVC)
     target_compile_options(quant_adapter PRIVATE /W3 /utf-8 /DNOMINMAX)
 else()
