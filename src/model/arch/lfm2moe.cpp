@@ -16,8 +16,7 @@
 // Scope note: upstream interleaved-SWA variant is not in this slice;
 // full causal attention on attention layers. Expert gating reads
 // expert_gating_func (required) and is translated to the Fusion gating
-// enum storage used by FusionLfmBase::build_lfm_moe_ffn; wire code 4
-// (sqrt-softplus) has no Fusion IR op and fails loudly at load.
+// enum storage used by FusionLfmBase::build_lfm_moe_ffn.
 
 #include <quant/arch_models.h>
 
@@ -146,10 +145,6 @@ void FusionLfm2MoeModel::load_arch_hparams(FusionArchLoader& ml) {
     {
         uint32_t wire_gating = 0;
         ml.get_u32("expert_gating_func", wire_gating, true);
-        if (wire_gating == 4) {
-            throw std::runtime_error(
-                "lfm2moe: expert gating sqrt-softplus (wire 4) has no Fusion IR op in this slice");
-        }
         hp.expert_gating_func = static_cast<uint32_t>(fusion_gating_from_wire(wire_gating));
     }
     ml.get_f32("expert_weights_scale", hp.expert_weights_scale, false);
