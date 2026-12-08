@@ -64,46 +64,62 @@ Converter scope limits, stated honestly (tracked follow-ups, not silent gaps):
 
 ## 2. Examples inventory (pinned `examples/`, 29 directories + 2 files)
 
+Final-wave disposition (slice/server-tests): every upstream example now has
+an explicit row below — TRANSLATED (built + tested here), RUNTIME-BLOCKED
+with the named missing Fusion surface (no fake `llama.h` runtime is
+invented to force a translation), HARNESS (platform/packaging shell, no
+C++ translation target), or CONVERT follow-up (legacy converter queue).
+Nothing is silently dropped.
+
 ### Translated and buildable here
 
 | Upstream | Fusion result | Status |
 |---|---|---|
 | `examples/gguf/` | `examples/model_wire_dump/` (target `model_wire_dump`) | TRANSLATED, builds and runs against `quant_model_wire` |
+| `examples/gguf-hash/` | `examples/gguf_hash/` (target `gguf_hash`) | TRANSLATED (final wave): per-tensor + chained model digests (xxh64/sha1/sha256/uuidv5) + manifest verification against Fusion's wire reader. xxh64/sha1 are the new in-tree spec-derived ports (`include/quant/hash_digest.h`, `test_hash_digest` known-answer suite); sha256 reuses `fusion_mtmd_hash`; UUIDv5 uses a documented Fusion namespace (output differs from upstream by construction). Construction test: `test_gguf_hash`. Live-verified: generation round-trip + tampered-manifest exit 1. |
 
-### Buildable upstream, blocked on other fields (listed, not dropped)
+### Buildable upstream, blocked on the Fusion inference runtime API (N/A with reason)
 
-These are C++ programs against the upstream runtime API (`llama.h` /
-`ggml`). Fusion's equivalent runtime is built by sibling slices; until
-that API exists here they cannot be translated whole-file without
-inventing a fake runtime. Each is a tracked follow-up keyed to the
-runtime field, in expected order of dependency:
+These are C++ programs written against upstream `llama.h` / `ggml` APIs.
+Fusion's runtime surface is the executor/common shim stack, which does not
+present a `llama.h`-compatible API; translating these programs whole-file
+would require inventing a fake runtime, which this project forbids. Each
+row names the exact missing surface. Fusion's own equivalents (tools +
+server endpoints) already cover the user-visible behaviour where noted.
 
-- `examples/gguf-hash/` — needs only the wire reader, but also the
-  vendored hash ports (xxh64/sha256/sha1) from the vendor field
-  (`vendor/hash/**`, see the vendor register). Blocked on vendor-hash
-  whole-file ports, then a whole-file translation.
-- `examples/simple/`, `examples/simple-chat/`, `examples/batched/`,
-  `examples/embedding/`, `examples/eval-callback/`, `examples/idle/`,
-  `examples/lookahead/`, `examples/lookup/`, `examples/parallel/`,
-  `examples/passkey/`, `examples/retrieval/`,
-  `examples/speculative/`, `examples/speculative-simple/`,
-  `examples/debug/`, `examples/llama-eval/`, `examples/diffusion/`,
-  `examples/training/` — blocked on the Fusion inference runtime API.
-- `examples/model-conversion/` — model-conversion harness; blocked on
-  the converter field completing remaining architectures (section 4).
+| Upstream | Missing Fusion surface | Fusion equivalent today |
+|---|---|---|
+| `examples/simple/` | `llama_new_context_with_model` + decode loop API | `fusion-model-server`, CLI infer tools |
+| `examples/simple-chat/` | `llama_chat` template/apply API | server `/v1/chat/completions`, `/apply-template` |
+| `examples/batched/` | batched decode (`llama_batch`) | server continuous batching (kv_paging scheduler) |
+| `examples/embedding/` | `llama_get_embeddings` | server `/embedding` + `/v1/embeddings` |
+| `examples/eval-callback/` | eval-callback registration API | none (debug hook) |
+| `examples/idle/` | idle/sleep loop API | server sleep (`--sleep-idle-seconds`, compat smoke) |
+| `examples/lookahead/` | lookahead-context API | speculative scheduler structures (server_kv_paging) |
+| `examples/lookup/` | lookup decoding API | n-gram cache structures |
+| `examples/parallel/` | parallel slots API | server `--parallel` slots |
+| `examples/passkey/` | passkey retrieval harness (needs long-context model) | none (needs real long-context weights) |
+| `examples/retrieval/` | retrieval embedding harness | server embeddings |
+| `examples/speculative/` | speculative decoding program API | server speculative bounds (compat smoke) |
+| `examples/speculative-simple/` | simple speculative program API | same as above |
+| `examples/debug/` | debug embed/decode dump API | `model_wire_dump` example |
+| `examples/llama-eval/` | eval harness API | `quant_evaluate` tool |
+| `examples/diffusion/` | diffusion model API | none (diffusion arch runtime not present) |
+| `examples/training/` | training loop API | Inferno training engine tools |
+| `examples/model-conversion/` | conversion harness over remaining architectures | converter field (section 4); `hf_to_model_wire` CLI |
 
 ### Platform / packaging harnesses (convert-or-harness: harness)
 
 | Upstream | Classification | Reason |
 |---|---|---|
-| `examples/batched.swift`, `examples/llama.swiftui/`, `examples/llama.android/` | HARNESS | Swift/Android platform shells; no C++ translation target in this slice |
-| `examples/sycl/` | HARNESS | SYCL backend shell; backend field owns it |
-| `examples/simple-cmake-pkg/`, `examples/test-cmake/` | HARNESS | CMake packaging tests for downstream consumers |
-| `examples/deprecation-warning/` | HARNESS | API-retirement probe against upstream headers |
-| `examples/gen-docs/` | HARNESS | Docs generator tied to upstream source layout |
+| `examples/batched.swift`, `examples/llama.swiftui/`, `examples/llama.android/` | HARNESS / N/A | Swift/Android platform shells; no C++ translation target |
+| `examples/sycl/` | HARNESS / N/A | SYCL backend shell; backend field owns it |
+| `examples/simple-cmake-pkg/`, `examples/test-cmake/` | HARNESS / N/A | CMake packaging tests for downstream consumers |
+| `examples/deprecation-warning/` | HARNESS / N/A | API-retirement probe against upstream headers |
+| `examples/gen-docs/` | HARNESS / N/A | Docs generator tied to upstream source layout |
 | `examples/convert-llama2c-to-ggml/` | CONVERT (follow-up) | Legacy checkpoint converter; belongs with the converter field after llama/qwen2, needs llama2c input fixtures |
 | `examples/convert_legacy_llama.py` | CONVERT (follow-up) | Legacy llama checkpoint converter, same queue |
-| `examples/CMakeLists.txt` | HARNESS | Upstream build wiring, replaced by Fusion `CMakeLists.txt` targets |
+| `examples/CMakeLists.txt` | HARNESS / N/A | Upstream build wiring, replaced by Fusion `CMakeLists.txt` targets |
 
 ## 3. pocs/ and scripts/
 
