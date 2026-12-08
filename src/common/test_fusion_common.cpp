@@ -7,7 +7,9 @@
 #include "fusion/common/fusion_arg.h"
 #include "fusion/common/fusion_chat.h"
 #include "fusion/common/fusion_json.h"
+#include "fusion/common/fusion_json_schema.h"
 #include "fusion/common/fusion_schema_grammar.h"
+#include "fusion/common/jinja/value.h"
 
 #include <cstdio>
 #include <cstring>
@@ -66,6 +68,55 @@ int main() {
         CHECK(prompt.find("user: Hello") != std::string::npos);
         CHECK(prompt.find("assistant:") != std::string::npos);
         CHECK(params.generation_prompt.find("assistant:") != std::string::npos);
+    }
+
+    // --- jinja scalar/container comparison + float rendering ---
+    {
+        using fusion_jinja::mk_val;
+        using fusion_jinja::value;
+        using fusion_jinja::value_array;
+        using fusion_jinja::value_compare;
+        using fusion_jinja::value_compare_op;
+        using fusion_jinja::value_int;
+        using fusion_jinja::value_none;
+        using fusion_jinja::value_object;
+
+        value none = mk_val<value_none>();
+        value one = mk_val<value_int>(1);
+        value array = mk_val<value_array>();
+        value object = mk_val<value_object>();
+
+        CHECK(value_compare(none, none, value_compare_op::eq));
+        CHECK(!value_compare(none, none, value_compare_op::ne));
+        CHECK(value_compare(none, one, value_compare_op::ne));
+        CHECK(!value_compare(none, one, value_compare_op::eq));
+        CHECK(value_compare(array, mk_val<value_array>(), value_compare_op::eq));
+        CHECK(!value_compare(array, mk_val<value_array>(), value_compare_op::ne));
+        CHECK(value_compare(object, mk_val<value_object>(), value_compare_op::eq));
+        CHECK(!value_compare(object, mk_val<value_object>(), value_compare_op::ne));
+
+        CHECK(mk_val<fusion_jinja::value_float>(5e-7)->as_string().str() == "5e-07");
+        CHECK(mk_val<fusion_jinja::value_float>(40.6892494)->as_string().str() == "40.6892494");
+        CHECK(mk_val<fusion_jinja::value_float>(0.30000000000000004)->as_string().str() == "0.30000000000000004");
+        CHECK(mk_val<fusion_jinja::value_float>(1.0)->as_string().str() == "1.0");
+        CHECK(mk_val<fusion_jinja::value_float>(-0.0)->as_string().str() == "-0.0");
+    }
+
+    // --- json-schema oneOf/anyOf with root properties ---
+    {
+        auto doc_one = fusion_chat_schema_from_json(fusion_json::parse(
+            R"({"type":"object","properties":{"entity_id":{"type":"string"},"document_id":{"type":"string"}},"additionalProperties":false,"oneOf":[{"required":["entity_id"]},{"required":["document_id"]}]})"));
+        CHECK(doc_one.root->kind() == fusion_chat_schema::KIND_OBJECT);
+        if (doc_one.root->kind() == fusion_chat_schema::KIND_OBJECT) {
+            CHECK(static_cast<const fusion_chat_schema_object &>(*doc_one.root).properties.size() == 2);
+        }
+
+        auto doc_any = fusion_chat_schema_from_json(fusion_json::parse(
+            R"({"properties":{"a":{"type":"string"}},"anyOf":[{"required":["a"]}]})"));
+        CHECK(doc_any.root->kind() == fusion_chat_schema::KIND_OBJECT);
+        if (doc_any.root->kind() == fusion_chat_schema::KIND_OBJECT) {
+            CHECK(static_cast<const fusion_chat_schema_object &>(*doc_any.root).properties.size() == 1);
+        }
     }
 
     // --- arg parse smoke ---
