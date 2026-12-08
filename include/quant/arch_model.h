@@ -155,6 +155,27 @@ struct FusionArchHyperparams {
     // empty means each arch loader applies its own fallback rule.
     std::vector<uint32_t> n_ff_exp_arr;
 
+    // xIELU activation parameters (per-layer; scalar metadata broadcast to
+    // one entry per layer by the loader). Empty = arch is not xIELU.
+    std::vector<float> xielu_alpha_n_arr;
+    std::vector<float> xielu_alpha_p_arr;
+    std::vector<float> xielu_beta_arr;
+    std::vector<float> xielu_eps_arr;
+
+    // MLA-style LoRA ranks (attention.q_lora_rank / attention.kv_lora_rank).
+    uint32_t n_lora_q = 0;
+    uint32_t n_lora_kv = 0;
+
+    // Weight-looping decoder layout: physical layers repeat n_loops times;
+    // optionally skip the norm between loops. n_layer_phys() = n_layer()/n_loops.
+    uint32_t n_loops = 1;
+    bool skip_loop_final_norm = false;
+
+    // Optional per-layer head/FFN arrays (empty = scalar fields for all layers).
+    std::vector<uint32_t> n_head_arr;
+    std::vector<uint32_t> n_head_kv_arr;
+    std::vector<uint32_t> n_ff_arr;
+
     bool ssm_dt_b_c_rms = false;
     bool causal_attn = true;
     bool use_kq_norm = false;
@@ -201,7 +222,28 @@ struct FusionArchHyperparams {
         return false;
     }
     uint32_t n_layer() const { return n_layer_all; }
+    uint32_t n_layer_phys() const { return n_loops > 0 ? n_layer_all / n_loops : n_layer_all; }
     uint32_t n_head() const { return n_head_; }
+    // Per-layer shape queries: array entry wins when present (0 is a real
+    // value: attention-free / recurrent layers), else the scalar field.
+    uint32_t n_head_at(uint32_t il) const { return il < n_head_arr.size() ? n_head_arr[il] : n_head_; }
+    uint32_t n_head_kv_at(uint32_t il) const {
+        if (il < n_head_kv_arr.size()) return n_head_kv_arr[il];
+        return n_head_kv_ != 0 ? n_head_kv_ : n_head_;
+    }
+    uint32_t n_ff_at(uint32_t il) const { return il < n_ff_arr.size() ? n_ff_arr[il] : n_ff; }
+    bool xielu_at(uint32_t il, float& alpha_n, float& alpha_p, float& beta, float& eps) const {
+        if (xielu_alpha_n_arr.empty() || xielu_alpha_p_arr.empty() || xielu_beta_arr.empty() ||
+            xielu_eps_arr.empty()) {
+            return false;
+        }
+        auto pick = [il](const std::vector<float>& a) { return il < a.size() ? a[il] : a.back(); };
+        alpha_n = pick(xielu_alpha_n_arr);
+        alpha_p = pick(xielu_alpha_p_arr);
+        beta = pick(xielu_beta_arr);
+        eps = pick(xielu_eps_arr);
+        return true;
+    }
     uint32_t n_head_kv(uint32_t il = 0) const;
     uint32_t n_embd_head_k(uint32_t il = 0) const { (void) il; return n_embd_head_k_; }
     uint32_t n_embd_head_v(uint32_t il = 0) const { (void) il; return n_embd_head_v_; }

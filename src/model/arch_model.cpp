@@ -250,9 +250,29 @@ void FusionArchModelBase::load(const FusionFileManifest& manifest) {
     ml.get_u32("context_length", hp.n_ctx_train, false);
     ml.get_u32("embedding_length", hp.n_embd, true);
     ml.get_u32("block_count", hp.n_layer_all, true);
-    ml.get_u32("feed_forward_length", hp.n_ff, false);
-    ml.get_u32("attention.head_count", hp.n_head_, true);
-    ml.get_u32("attention.head_count_kv", hp.n_head_kv_, false);
+    // Per-layer shape arrays (scalar-or-array metadata): when the file
+    // carries an array, record it and seed the scalar from element 0.
+    if (const FusionKvValue* v = manifest.find_kv(ml.key("feed_forward_length"));
+        v != nullptr && v->kind == FusionKvValue::Kind::kArrU32) {
+        hp.n_ff_arr = v->arr_u32;
+        if (!hp.n_ff_arr.empty()) hp.n_ff = hp.n_ff_arr[0];
+    } else {
+        ml.get_u32("feed_forward_length", hp.n_ff, false);
+    }
+    if (const FusionKvValue* v = manifest.find_kv(ml.key("attention.head_count"));
+        v != nullptr && v->kind == FusionKvValue::Kind::kArrU32) {
+        hp.n_head_arr = v->arr_u32;
+        if (!hp.n_head_arr.empty()) hp.n_head_ = hp.n_head_arr[0];
+    } else {
+        ml.get_u32("attention.head_count", hp.n_head_, true);
+    }
+    if (const FusionKvValue* v = manifest.find_kv(ml.key("attention.head_count_kv"));
+        v != nullptr && v->kind == FusionKvValue::Kind::kArrU32) {
+        hp.n_head_kv_arr = v->arr_u32;
+        if (!hp.n_head_kv_arr.empty()) hp.n_head_kv_ = hp.n_head_kv_arr[0];
+    } else {
+        ml.get_u32("attention.head_count_kv", hp.n_head_kv_, false);
+    }
     ml.get_u32("attention.key_length", hp.n_embd_head_k_, false);
     ml.get_u32("attention.value_length", hp.n_embd_head_v_, false);
     ml.get_u32("rope.dimension_count", hp.n_rot_, false);
