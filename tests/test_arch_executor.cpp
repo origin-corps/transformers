@@ -2340,6 +2340,167 @@ int main() {
         }
     }
 
+    // LFM2 numeric check: single shortconv layer; conv recurrent state
+    // fed back; two single-token steps equal the one-shot run bitwise.
+    {
+        namespace Q = quant;
+        std::printf("case lfm2_two_step_vs_oneshot ...\n");
+        constexpr int64_t n_embd_l = 32;
+        constexpr int64_t n_vocab_l = 50;
+        constexpr int64_t n_ff_l = 64;
+        constexpr int64_t sc_l = 4;
+        constexpr int64_t conv_state_n_l = (sc_l - 1) * n_embd_l;
+
+        Q::FusionFileManifest fm;
+        const std::string a = "lfm2";
+        auto put_u32 = [&](const std::string & k, uint32_t v) { fm.kv[k] = Q::FusionKvValue::make_u32(v); };
+        auto put_f32 = [&](const std::string & k, float v) { fm.kv[k] = Q::FusionKvValue::make_f32(v); };
+        auto put_str = [&](const std::string & k, const std::string & v) { fm.kv[k] = Q::FusionKvValue::make_str(v); };
+        fm.kv[a + ".attention.recurrent_layers"] = [] {
+            Q::FusionKvValue v; v.kind = Q::FusionKvValue::Kind::kArrU32; v.arr_u32 = {1}; return v;
+        }();
+        put_str("general.architecture", a);
+        put_str("general.name", "numeric-lfm2");
+        put_u32(a + ".context_length", 128);
+        put_u32(a + ".embedding_length", n_embd_l);
+        put_u32(a + ".block_count", 1);
+        put_u32(a + ".feed_forward_length", n_ff_l);
+        put_u32(a + ".attention.head_count", 4);
+        put_u32(a + ".attention.head_count_kv", 4);
+        put_u32(a + ".attention.key_length", 8);
+        put_u32(a + ".attention.value_length", 8);
+        put_u32(a + ".vocab_size", n_vocab_l);
+        put_u32(a + ".shortconv_l_cache", sc_l);
+        put_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+
+        auto tensor = [&](const std::string & n, std::array<int64_t, 4> d) { fm.tensors[n] = d; };
+        tensor("token_embd.weight", {n_embd_l, n_vocab_l, 1, 1});
+        tensor("token_embd_norm.weight", {n_embd_l, 1, 1, 1});
+        tensor("output.weight", {n_embd_l, n_vocab_l, 1, 1});
+        tensor("blk.0.attn_norm.weight", {n_embd_l, 1, 1, 1});
+        tensor("blk.0.ffn_norm.weight", {n_embd_l, 1, 1, 1});
+        tensor("blk.0.ffn_gate.weight", {n_embd_l, n_ff_l, 1, 1});
+        tensor("blk.0.ffn_down.weight", {n_ff_l, n_embd_l, 1, 1});
+        tensor("blk.0.ffn_up.weight", {n_embd_l, n_ff_l, 1, 1});
+        tensor("blk.0.shortconv.conv.weight", {sc_l, n_embd_l, 1, 1});
+        tensor("blk.0.shortconv.in_proj.weight", {n_embd_l, 3 * n_embd_l, 1, 1});
+        tensor("blk.0.shortconv.out_proj.weight", {n_embd_l, n_embd_l, 1, 1});
+
+        auto res = Q::make_arch_model(Q::QuantArch::Lfm2, fm);
+        if (!res.model) {
+            std::printf("FAIL lfm2 model load: %s\n", res.error.c_str());
+            ++failures;
+        } else {
+            std::unordered_map<std::string, std::vector<float>> weights;
+            auto add_weight = [&](const std::string & name, size_t n, float scale, int seed, float constant = 0.0f) {
+                auto & v = weights[name];
+                v.assign(n, constant);
+                if (constant == 0.0f) {
+                    for (size_t i = 0; i < v.size(); ++i) {
+                        v[i] = scale * std::sin(0.7f * static_cast<float>(i + 1) + static_cast<float>(seed));
+                    }
+                }
+            };
+            add_weight("token_embd.weight", n_embd_l * n_vocab_l, 0.1f, 1);
+            add_weight("output.weight", n_embd_l * n_vocab_l, 0.1f, 2);
+            add_weight("token_embd_norm.weight", n_embd_l, 0.0f, 0, 1.0f);
+            add_weight("blk.0.attn_norm.weight", n_embd_l, 0.0f, 0, 1.0f);
+            add_weight("blk.0.ffn_norm.weight", n_embd_l, 0.0f, 0, 1.0f);
+            add_weight("blk.0.ffn_gate.weight", n_embd_l * n_ff_l, 0.1f, 3);
+            add_weight("blk.0.ffn_down.weight", n_ff_l * n_embd_l, 0.1f, 4);
+            add_weight("blk.0.ffn_up.weight", n_embd_l * n_ff_l, 0.1f, 5);
+            add_weight("blk.0.shortconv.conv.weight", sc_l * n_embd_l, 0.1f, 6);
+            add_weight("blk.0.shortconv.in_proj.weight", n_embd_l * 3 * n_embd_l, 0.1f, 7);
+            add_weight("blk.0.shortconv.out_proj.weight", n_embd_l * n_embd_l, 0.1f, 8);
+
+            auto base_inputs = [&]() {
+                Inputs in;
+                for (const auto & [name, v] : weights) {
+                    in[name] = Q::FusionExecutorInput{v.data(), static_cast<int64_t>(v.size())};
+                }
+                return in;
+            };
+            const std::string conv_key = "lfm2_conv_0";
+
+            std::vector<float> oneshot;
+            {
+                std::vector<float> tokens = {0.0f, 1.0f};
+                std::vector<float> pos = {0.0f, 1.0f};
+                auto in = base_inputs();
+                in["inp_tokens"] = Q::FusionExecutorInput{tokens.data(), 2};
+                in["inp_pos"] = Q::FusionExecutorInput{pos.data(), 2};
+                const float rs_ids[1] = {0.0f};
+                in["rs_ids"] = Q::FusionExecutorInput{rs_ids, 1};
+                Q::FusionStateMap st;
+                st[conv_key].f32.assign(conv_state_n_l, 0.0f);
+                Q::FusionExecutorRunOptions opts;
+                opts.state_in = &st;
+                opts.state_out = &st;
+                Q::FusionExecutor exec;
+                std::string error;
+                if (!exec.run(*res.model->build_arch_graph(Q::FusionUbatch{2, 2, 1}, {}), in, oneshot, &error, nullptr, opts)) {
+                    std::printf("FAIL lfm2 one-shot: %s\n", error.c_str());
+                    ++failures;
+                }
+            }
+            if (!oneshot.empty()) {
+                std::vector<float> stepped;
+                Q::FusionStateMap st;
+                st[conv_key].f32.assign(conv_state_n_l, 0.0f);
+                Q::FusionExecutor exec;
+                bool ok = true;
+                for (int step = 0; step < 2; ++step) {
+                    const float token = step == 0 ? 0.0f : 1.0f;
+                    const float pos_v = step == 0 ? 0.0f : 1.0f;
+                    auto in = base_inputs();
+                    in["inp_tokens"] = Q::FusionExecutorInput{&token, 1};
+                    in["inp_pos"] = Q::FusionExecutorInput{&pos_v, 1};
+                    const float rs_ids[1] = {0.0f};
+                    in["rs_ids"] = Q::FusionExecutorInput{rs_ids, 1};
+                    Q::FusionExecutorRunOptions opts;
+                    opts.state_in = &st;
+                    opts.state_out = &st;
+                    std::vector<float> logits;
+                    std::string error;
+                    if (!exec.run(*res.model->build_arch_graph(Q::FusionUbatch{1, 1, 1}, {}), in, logits, &error, nullptr, opts)) {
+                        std::printf("FAIL lfm2 step %d: %s\n", step, error.c_str());
+                        ++failures;
+                        ok = false;
+                        break;
+                    }
+                    stepped.insert(stepped.end(), logits.begin(), logits.end());
+                }
+                if (ok) {
+                    if (oneshot.size() != stepped.size()) {
+                        std::printf("FAIL lfm2_two_step_vs_oneshot: size got=%zu want=%zu\n", stepped.size(), oneshot.size());
+                        ++failures;
+                    } else {
+                        size_t mismatches = 0;
+                        double max_diff = 0.0;
+                        for (size_t i = 0; i < oneshot.size(); ++i) {
+                            if (oneshot[i] != stepped[i]) {
+                                ++mismatches;
+                                double d = std::abs(static_cast<double>(oneshot[i]) - static_cast<double>(stepped[i]));
+                                if (d > max_diff) max_diff = d;
+                                if (mismatches <= 5) {
+                                    std::printf("DIFF lfm2[%zu] got=%.9g want=%.9g\n", i, static_cast<double>(stepped[i]),
+                                                static_cast<double>(oneshot[i]));
+                                }
+                            }
+                        }
+                        if (mismatches != 0) {
+                            std::printf("FAIL lfm2_two_step_vs_oneshot: %zu/%zu mismatches max_diff=%g\n", mismatches,
+                                        oneshot.size(), max_diff);
+                            ++failures;
+                        } else {
+                            std::printf("ok: lfm2_two_step_vs_oneshot (%zu values bitwise)\n", oneshot.size());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;
