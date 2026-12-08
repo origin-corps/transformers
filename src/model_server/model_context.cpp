@@ -3493,6 +3493,9 @@ private:
             if (slot.is_processing()) {
                 send_error(slot, reason, FUSION_SERVER_ERROR_TYPE_SERVER);
                 slot.fusion_server_release();
+
+                // The failed batch may not have reached memory, so the cached prompt cannot be trusted.
+                slot.prompt_clear();
             }
         }
     }
