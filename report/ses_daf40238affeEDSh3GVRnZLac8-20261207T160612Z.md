@@ -543,3 +543,18 @@ sampler_numerics`.)
 - Real infill end-to-end FIM check belongs outside sampler if
   caller-side prefix/suffix pipeline is built; not part of pinned
   infill sampler itself.
+
+## Follow-up (20261208T094849Z)
+
+The separate `Dist` divergence listed above was implemented in
+follow-up Conventional commit on `slice/sampler-remainder`. `pick_
+weighted` now matches pinned `@4f96610 llama_sampler_dist_apply`
+original-order `sum_cum`, `sum_tgt=sum_cum*rnd`, `sum_run >= sum_tgt`,
+`sum_run`, `sum_cum` renormalization, `max_l`, `size==1`, `size==0`
+(inner; Fusion `apply_leaf` empty pre-return boundary recorded),
+`found`, `llama_sample_dist` form; `std::mt19937_64` replaced with
+`std::mt19937`. Fixed-seed outputs + reset replay + order/ids/size/
+probs verified against actual pinned upstream `4f96610`; random
+distribution tested. Construction `llama_sampler_init_empty` note
+still separate construction-level bound. See session report
+`ses_daf40238affeEDSh3GVRnZLac8-20261208T094849Z.md`. No push/PR.
