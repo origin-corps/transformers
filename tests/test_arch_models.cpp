@@ -756,6 +756,30 @@ int main() {
             }
         }
 
+        // deepseek (v1 MoE: dense lead + routed + shared expert + scale)
+        {
+            MockArchSpec spec;
+            spec.wire = "deepseek";
+            spec.include_output = false; // output.weight kTensorDuplicated fallback
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.n_ff_shexp = spec.n_ff;
+            spec.has_dense_lead = true;
+            spec.dense_lead = 1;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("deepseek factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "deepseek factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Deepseek)) == "deepseek", "wire name deepseek");
+            if (res.model) {
+                check(res.model->hparams().n_layer_dense_lead == 1, "deepseek dense lead");
+                check(res.model->hparams().n_expert_shared == 1, "deepseek expert_shared_count");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "deepseek logits");
+                check(graph->node_count(FusionOp::kMulMatId) == 1, "deepseek moe node");
+                check(graph->node_count(FusionOp::kAttn) == 2, "deepseek attn nodes");
+            }
+        }
+
         // llama (dense, tok_embd output fallback)
         {
             MockArchSpec spec;
