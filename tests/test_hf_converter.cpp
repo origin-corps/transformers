@@ -2239,7 +2239,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 75, "supported wire arch count is 75 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 79, "supported wire arch count is 79 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2255,7 +2255,8 @@ void test_supported_registry() {
               contains("ernie4_5") && contains("ernie4_5-moe") && contains("plm") && contains("ricursive") &&
               contains("hrm_text") && contains("talkie") && contains("jais") && contains("jais2") &&
               contains("granitemoe") && contains("exaone4") && contains("exaone-moe") && contains("minicpm3") &&
-              contains("minicpm5_moe") && contains("command-r"),
+              contains("minicpm5_moe") && contains("command-r") && contains("dbrx") && contains("chameleon") && contains("grok") &&
+              contains("nemotron"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -3627,6 +3628,343 @@ void test_minicpm5_moe() {
           "minicpm5 experts stacked");
 }
 
+void test_dbrx() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"DbrxForCausalLM\"],\"d_model\":4,\"n_heads\":1,\"n_layers\":1,"
+        "\"vocab_size\":5,\"max_seq_len\":128,\"norm_epsilon\":1e-5,"
+        "\"attn_config\":{\"kv_n_heads\":1,\"rope_theta\":10000.0,\"clip_qkv\":8.0},"
+        "\"ffn_config\":{\"ffn_hidden_size\":2,\"moe_num_experts\":2,\"moe_top_k\":1}}";
+    // n_expert=2, n_ff=2, n_embd=4. w2 checkpoint per expert viewed as
+    // (n_ff, n_embd); output per expert transposed (n_embd, n_ff).
+    std::vector<FixtureTensor> tensors = {
+        {"transformer.wte.weight", {5, 4}, seq(100, 20)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"transformer.norm_f.weight", {4}, seq(50, 4)},
+        {"transformer.blocks.0.norm_attn_norm.norm_1.weight", {4}, seq(60, 4)},
+        {"transformer.blocks.0.norm_attn_norm.attn.Wqkv.weight", {12, 4}, seq(0, 48)},
+        {"transformer.blocks.0.norm_attn_norm.attn.out_proj.weight", {4, 4}, seq(400, 16)},
+        {"transformer.blocks.0.norm_attn_norm.norm_2.weight", {4}, seq(70, 4)},
+        {"transformer.blocks.0.ffn.router.layer.weight", {2, 4}, seq(450, 8)},
+        {"transformer.blocks.0.ffn.experts.mlp.v1", {2, 2, 4}, seq(500, 16)},
+        {"transformer.blocks.0.ffn.experts.mlp.w1", {2, 2, 4}, seq(600, 16)},
+        {"transformer.blocks.0.ffn.experts.mlp.w2", {2, 2, 4}, seq(700, 16)},
+    };
+    const auto dir = make_fixture_dir("fixture_dbrx", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_dbrx.gguf", report, file)) {
+        return;
+    }
+    check(meta_is_str(file, "general.architecture", "dbrx"), "dbrx arch");
+    check(meta_is_u32(file, "dbrx.block_count", 1), "dbrx block_count");
+    check(meta_is_u32(file, "dbrx.context_length", 128), "dbrx context_length max_seq_len");
+    check(meta_is_u32(file, "dbrx.embedding_length", 4), "dbrx embedding_length");
+    check(meta_is_u32(file, "dbrx.feed_forward_length", 2), "dbrx feed_forward_length");
+    check(meta_is_u32(file, "dbrx.attention.head_count", 1), "dbrx head_count");
+    check(meta_is_u32(file, "dbrx.attention.head_count_kv", 1), "dbrx kv_n_heads");
+    check(meta_is_f32(file, "dbrx.rope.freq_base", 10000.0f), "dbrx rope_theta");
+    check(meta_is_f32(file, "dbrx.attention.clamp_kqv", 8.0f), "dbrx clamp_kqv");
+    check(meta_is_u32(file, "dbrx.expert_count", 2), "dbrx expert_count");
+    check(meta_is_u32(file, "dbrx.expert_used_count", 1), "dbrx expert_used_count");
+    check(meta_is_f32(file, "dbrx.attention.layer_norm_epsilon", 1e-5f), "dbrx layer_norm_epsilon 1e-5");
+    check(file.find_tensor("blk.0.attn_qkv.weight") != nullptr, "dbrx fused attn_qkv");
+    check(file.find_tensor("blk.0.attn_output_norm.weight") != nullptr, "dbrx attn_output_norm (norm_2)");
+    check(file.find_tensor("blk.0.ffn_gate_inp.weight") != nullptr, "dbrx router -> ffn_gate_inp");
+    const auto* up = file.find_tensor("blk.0.ffn_up_exps.weight");
+    check(up != nullptr && up->dimensions == std::vector<uint64_t>({4, 2, 2}), "dbrx ffn_up_exps dims");
+    const auto* gate = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate != nullptr && gate->dimensions == std::vector<uint64_t>({4, 2, 2}), "dbrx ffn_gate_exps dims");
+    const auto* down = file.find_tensor("blk.0.ffn_down_exps.weight");
+    check(down != nullptr && down->dimensions == std::vector<uint64_t>({2, 4, 2}), "dbrx ffn_down_exps dims");
+    // v1 up expert data passthrough: expert 0 [n_ff=2,n_embd=4] identity rows.
+    if (up != nullptr) {
+        const std::vector<float> data = read_f32(*up);
+        check(rows_match(data, 4, 0, {500.0f, 501.0f, 502.0f, 503.0f}) &&
+                  rows_match(data, 4, 1, {504.0f, 505.0f, 506.0f, 507.0f}),
+              "dbrx v1 experts untransposed");
+    }
+    // w2 expert 0 source viewed (n_ff=2 rows,n_embd=4); output B=A^T per expert.
+    // out per expert (n_embd=4,n_ff=2); GGML dims per expert {n_ff,n_embd};
+    // read_f32 rows are GGML-major; verify raw per-expert transposed layout.
+    if (down != nullptr) {
+        const std::vector<float> data = read_f32(*down);
+        // per expert output floats contiguous; expert 0 output B row-major (n_embd=4,n_ff=2)
+        // B[i][j] = A[j][i]; A row-major (n_ff=2,n_embd=4) base 700.
+        const float A[2][4] = {{700, 701, 702, 703}, {704, 705, 706, 707}};
+        bool w2_ok = data.size() >= 8;
+        for (int i = 0; i < 4 && w2_ok; ++i)
+            for (int j = 0; j < 2 && w2_ok; ++j)
+                if (data[static_cast<size_t>(i * 2 + j)] != A[j][i]) w2_ok = false;
+        check(w2_ok, "dbrx w2 inner transpose per expert");
+    }
+}
+
+void test_chameleon() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"ChameleonForConditionalGeneration\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,\"swin_norm\":true}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.push_back({"model.layers.0.self_attn.q_norm.weight", {1, 4}, {0.0f, 1.0f, 2.0f, 3.0f}});
+    tensors.push_back({"model.layers.0.self_attn.k_norm.weight", {1, 4}, {4.0f, 5.0f, 6.0f, 7.0f}});
+    // image tokenizer parts are dropped by pinned filter_tensors
+    tensors.push_back({"model.vqmodel.encoder.weight", {4}, seq(2000, 4)});
+    // llama_like_tensors uses kv=1; rebuild k/v shapes for kv=2
+    for (auto& t : tensors) {
+        if (t.name == "model.layers.0.self_attn.k_proj.weight") { t.shape = {8, 8}; t.values = seq(200, 64); }
+        if (t.name == "model.layers.0.self_attn.v_proj.weight") { t.shape = {8, 8}; t.values = seq(300, 64); }
+    }
+    const auto dir = make_fixture_dir("fixture_chameleon", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_chameleon.gguf", report, file)) {
+        return;
+    }
+    check(meta_is_str(file, "general.architecture", "chameleon"), "chameleon arch");
+    check(meta_is_bool(file, "chameleon.swin_norm", true), "chameleon swin_norm");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "chameleon q permuted (llama layout)");
+    const auto* k = file.find_tensor("blk.0.attn_k.weight");
+    check(k != nullptr, "chameleon k present");
+    const auto* q_norm = file.find_tensor("blk.0.attn_q_norm.weight");
+    check(q_norm != nullptr, "chameleon q_norm mapped");
+    if (q_norm != nullptr) {
+        const std::vector<float> data = read_f32(*q_norm);
+        // _reverse_hf_permute([0,1,2,3]) -> [0,2,1,3], replicated per head.
+        check(rows_match(data, 4, 0, {0.0f, 2.0f, 1.0f, 3.0f}) &&
+                  rows_match(data, 4, 1, {0.0f, 2.0f, 1.0f, 3.0f}),
+              "chameleon q_norm reverse-permute + repeat-interleave");
+    }
+    const auto* k_norm = file.find_tensor("blk.0.attn_k_norm.weight");
+    check(k_norm != nullptr, "chameleon k_norm mapped");
+    if (k_norm != nullptr) {
+        const std::vector<float> data = read_f32(*k_norm);
+        check(rows_match(data, 4, 0, {4.0f, 6.0f, 5.0f, 7.0f}) &&
+                  rows_match(data, 4, 1, {4.0f, 6.0f, 5.0f, 7.0f}),
+              "chameleon k_norm reverse-permute + repeat-interleave");
+    }
+}
+
+void test_grok() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"GrokForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":4,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":1,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"num_local_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":2,"
+        "\"attn_logit_softcapping\":30.0,\"router_logit_softcapping\":30.0,\"final_logit_softcapping\":30.0,"
+        "\"embedding_multiplier_scale\":1.5,\"output_multiplier_scale\":0.25,\"attn_output_multiplier\":0.5}";
+    std::vector<FixtureTensor> tensors = {
+        {"transformer.in_out_embed.weight", {5, 4}, seq(100, 20)},
+        {"transformer.rms_norm.weight", {4}, seq(50, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"transformer.decoder_layer.0.rms_norm.weight", {4}, seq(60, 4)},
+        {"transformer.decoder_layer.0.multi_head_attention.query.weight", {4, 4}, seq(0, 16)},
+        {"transformer.decoder_layer.0.multi_head_attention.key.weight", {4, 4}, seq(200, 16)},
+        {"transformer.decoder_layer.0.multi_head_attention.value.weight", {4, 4}, seq(300, 16)},
+        {"transformer.decoder_layer.0.multi_head_attention.linear.weight", {4, 4}, seq(400, 16)},
+        {"transformer.decoder_layer.0.rms_norm_1.weight", {4}, seq(70, 4)},
+        {"transformer.decoder_layer.0.rms_norm_2.weight", {4}, seq(80, 4)},
+        {"transformer.decoder_layer.0.rms_norm_3.weight", {4}, seq(90, 4)},
+        {"transformer.decoder_layer.0.router.weight", {2, 4}, seq(450, 8)},
+        {"transformer.decoder_layer.0.moe.0.linear.weight", {2, 4}, seq(500, 8)},
+        {"transformer.decoder_layer.0.moe.0.linear_1.weight", {4, 2}, seq(600, 8)},
+        {"transformer.decoder_layer.0.moe.0.linear_v.weight", {2, 4}, seq(700, 8)},
+        {"transformer.decoder_layer.0.moe.1.linear.weight", {2, 4}, seq(800, 8)},
+        {"transformer.decoder_layer.0.moe.1.linear_1.weight", {4, 2}, seq(900, 8)},
+        {"transformer.decoder_layer.0.moe.1.linear_v.weight", {2, 4}, seq(1000, 8)},
+    };
+    const auto dir = make_fixture_dir("fixture_grok", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_grok.gguf", report, file)) {
+        return;
+    }
+    check(meta_is_str(file, "general.architecture", "grok"), "grok arch");
+    check(meta_is_f32(file, "grok.attn_logit_softcapping", 30.0f), "grok attn_logit_softcapping");
+    check(meta_is_f32(file, "grok.router_logit_softcapping", 30.0f), "grok router_logit_softcapping");
+    check(meta_is_f32(file, "grok.final_logit_softcapping", 30.0f), "grok final_logit_softcapping");
+    check(meta_is_f32(file, "grok.embedding_scale", 1.5f), "grok embedding_scale");
+    check(meta_is_f32(file, "grok.logit_scale", 0.25f), "grok logit_scale");
+    check(meta_is_f32(file, "grok.attention.output_scale", 0.5f), "grok attention.output_scale");
+    check(meta_is_u32(file, "grok.expert_feed_forward_length", 2), "grok expert_feed_forward_length");
+    check(meta_is_u32(file, "grok.expert_count", 2), "grok expert_count");
+    const auto* gate = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate != nullptr && gate->dimensions == std::vector<uint64_t>({4, 2, 2}), "grok ffn_gate_exps stacked");
+    const auto* down = file.find_tensor("blk.0.ffn_down_exps.weight");
+    check(down != nullptr && down->dimensions == std::vector<uint64_t>({2, 4, 2}), "grok ffn_down_exps stacked");
+    const auto* up = file.find_tensor("blk.0.ffn_up_exps.weight");
+    check(up != nullptr && up->dimensions == std::vector<uint64_t>({4, 2, 2}), "grok ffn_up_exps stacked");
+    check(file.find_tensor("blk.0.ffn_gate_inp.weight") != nullptr, "grok router -> ffn_gate_inp");
+    check(file.find_tensor("blk.0.layer_output_norm.weight") != nullptr, "grok rms_norm_3 -> layer_output_norm");
+    check(file.find_tensor("blk.0.attn_output_norm.weight") != nullptr, "grok rms_norm_1 -> attn_output_norm");
+    check(file.find_tensor("blk.0.ffn_norm.weight") != nullptr, "grok rms_norm_2 -> ffn_norm");
+}
+
+void test_grok_shard_chunk_concat() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"GrokForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":4,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":1,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"num_local_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":2}";
+    const fs::path dir = "fixture_grok_shard";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    write_common_tokenizer(dir);
+
+    const std::string S1 = "shard-00001-of-00002.safetensors";
+    const std::string S2 = "shard-00002-of-00002.safetensors";
+
+    std::vector<FixtureTensor> shard1 = {
+        {"transformer.in_out_embed.weight", {5, 4}, seq(100, 20)},
+        {"transformer.rms_norm.weight", {4}, seq(50, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"transformer.decoder_layer.0.rms_norm.weight", {4}, seq(60, 4)},
+        {"transformer.decoder_layer.0.multi_head_attention.query.weight", {4, 4}, seq(0, 16)},
+        {"transformer.decoder_layer.0.multi_head_attention.key.weight", {4, 4}, seq(200, 16)},
+        {"transformer.decoder_layer.0.multi_head_attention.value.weight", {4, 4}, seq(300, 16)},
+        {"transformer.decoder_layer.0.multi_head_attention.linear.weight", {4, 4}, seq(400, 16)},
+        {"transformer.decoder_layer.0.rms_norm_1.weight", {4}, seq(70, 4)},
+        {"transformer.decoder_layer.0.rms_norm_2.weight", {4}, seq(80, 4)},
+        {"transformer.decoder_layer.0.router.weight", {2, 4}, seq(450, 8)},
+        // expert 0 `linear` (w1) chunked dim0 into two {1,4} pieces across shards
+        {"transformer.decoder_layer.0.moe.0.linear.weight", {1, 4}, {0, 1, 2, 3}},
+        {"transformer.decoder_layer.0.moe.1.linear.weight", {2, 4}, seq(800, 8)},
+        // expert 0 `linear_1` (w2) chunked dim1 into two {4,1} pieces across shards
+        {"transformer.decoder_layer.0.moe.0.linear_1.weight", {4, 1}, {10, 11, 12, 13}},
+        {"transformer.decoder_layer.0.moe.1.linear_1.weight", {4, 2}, seq(900, 8)},
+        {"transformer.decoder_layer.0.moe.0.linear_v.weight", {2, 4}, seq(1000, 8)},
+        {"transformer.decoder_layer.0.moe.1.linear_v.weight", {2, 4}, seq(1100, 8)},
+    };
+    std::vector<FixtureTensor> shard2 = {
+        {"transformer.decoder_layer.0.moe.0.linear.weight", {1, 4}, {4, 5, 6, 7}},
+        {"transformer.decoder_layer.0.moe.0.linear_1.weight", {4, 1}, {20, 21, 22, 23}},
+    };
+    write_safetensors(dir / S1, shard1);
+    write_safetensors(dir / S2, shard2);
+
+    // weight map (repeated cross-shard chunk names list one shard; all shards are read)
+    std::ostringstream map;
+    map << "{";
+    bool first = true;
+    for (const auto& t : shard1) { map << (first ? "" : ",") << "\"" << t.name << "\":\"" << S1 << "\""; first = false; }
+    for (const auto& t : shard2) {
+        bool seen = false;
+        for (const auto& a : shard1) seen = seen || a.name == t.name;
+        if (seen) continue;
+        map << (first ? "" : ",") << "\"" << t.name << "\":\"" << S2 << "\"";
+    }
+    map << "}";
+    write_text(dir / "model.safetensors.index.json", "{\"weight_map\":" + map.str() + "}");
+
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_grok_shard.gguf", report, file)) {
+        if (!report.errors.empty()) check(false, "grok shard error: " + report.errors.front());
+        return;
+    }
+    const auto* gate = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate != nullptr, "grok shard ffn_gate_exps present");
+    if (gate != nullptr) {
+        const std::vector<float> data = read_f32(*gate);
+        check(data.size() >= 8, "grok shard expert0 size");
+        bool ok = data.size() >= 8;
+        for (int i = 0; i < 8 && ok; ++i) ok = data[static_cast<size_t>(i)] == static_cast<float>(i);
+        check(ok, "grok shard expert0 `linear` dim0 chunks concatenated");
+    }
+    const auto* down = file.find_tensor("blk.0.ffn_down_exps.weight");
+    check(down != nullptr, "grok shard ffn_down_exps present");
+    if (down != nullptr) {
+        const std::vector<float> data = read_f32(*down);
+        // expert0 `linear_1` w2 dim1 chunks {4,1}+{4,1}->{4,2}; per expert raw layout preserved order
+        // expert0 output per-expert contiguous; verify merged raw per expert block equals [10,20,11,21,12,22,13,23]? 
+        // torch.cat dim1 on (4,1)+(4,1)->(4,2); row r has [a_r, b_r]; our chunks a={10,11,12,13}, b={20,21,22,23}
+        bool ok = data.size() >= 8;
+        const float expected[8] = {10, 20, 11, 21, 12, 22, 13, 23};
+        // GGML per expert dims reversed; raw contiguous per expert equals HF row-major (4,2)
+        for (int i = 0; i < 8 && ok; ++i) ok = data[static_cast<size_t>(i)] == expected[i];
+        check(ok, "grok shard expert0 `linear_1` dim1 chunks concatenated");
+    }
+}
+
+void test_nemotron() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"NemotronForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"norm_eps\":1e-5,\"layer_norm_eps\":1e-5,"
+        "\"rope_parameters\":{\"partial_rotary_factor\":0.5},\"factor\":1.5}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.mlp.up_proj.weight", {16, 8}, seq(700, 128)},
+        {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+    };
+    const auto dir = make_fixture_dir("fixture_nemotron", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_nemotron.gguf", report, file)) {
+        return;
+    }
+    check(meta_is_str(file, "general.architecture", "nemotron"), "nemotron arch");
+    check(meta_is_u32(file, "nemotron.vocab_size", 5), "nemotron vocab_size");
+    check(meta_is_f32(file, "nemotron.attention.layer_norm_epsilon", 1e-5f), "nemotron layer_norm_epsilon");
+    check(meta_is_u32(file, "nemotron.rope.dimension_count", 2), "nemotron partial rope dimension count");
+    check(meta_is_str(file, "nemotron.rope.scaling.type", "linear"), "nemotron rope scaling type linear");
+    check(meta_is_f32(file, "nemotron.rope.scaling.factor", 1.5f), "nemotron rope scaling factor");
+    // layernorm1p: norm weights shifted +1 (pinned modify_tensors *norm.weight check).
+    const auto* in_norm = file.find_tensor("blk.0.attn_norm.weight");
+    check(in_norm != nullptr, "nemotron attn_norm present");
+    if (in_norm != nullptr) {
+        const std::vector<float> data = read_f32(*in_norm);
+        check(!data.empty() && data[0] == 801.0f, "nemotron layernorm1p norm shift +1");
+    }
+    const auto* out_norm = file.find_tensor("output_norm.weight");
+    check(out_norm != nullptr, "nemotron output_norm present");
+    check(file.find_tensor("blk.0.ffn_down.weight") != nullptr, "nemotron ffn_down");
+    check(file.find_tensor("blk.0.ffn_up.weight") != nullptr, "nemotron ffn_up");
+}
+
+void test_nemotron_spm() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"NemotronForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"norm_eps\":1e-5}";
+    const fs::path dir = "fixture_nemotron_spm";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    std::string model;
+    append_spm_piece(model, "<unk>", 0.0f, 2);   // UNKNOWN
+    append_spm_piece(model, "<pad>", 0.0f, 3);   // CONTROL
+    append_spm_piece(model, "a", -1.0f, 1);
+    append_spm_piece(model, "b", -2.0f, 1);
+    append_spm_piece(model, "<eos>", 0.0f, 3);
+    write_binary(dir / "tokenizer.model", model);
+    write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<unk>\",\"eos_token\":\"<eos>\"}");
+    write_safetensors(dir / "model.safetensors", llama_like_tensors());
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_nemotron_spm.gguf", report, file)) return;
+    check(meta_is_str(file, "tokenizer.ggml.model", "llama"), "nemotron spm tokenizer model");
+    check(meta_is_u32(file, "tokenizer.ggml.padding_token_id", 0), "nemotron spm pad id 0");
+    check(meta_is_u32(file, "tokenizer.ggml.unknown_token_id", 1), "nemotron spm unk id 1");
+}
+
 } // namespace
 
 int main() {
@@ -3716,6 +4054,12 @@ int main() {
     test_cohere();
     test_ministral();
     test_helium();
+    test_dbrx();
+    test_chameleon();
+    test_grok();
+    test_grok_shard_chunk_concat();
+    test_nemotron();
+    test_nemotron_spm();
     test_supported_registry();
     test_unmapped_loud();
     if (failures != 0) {
