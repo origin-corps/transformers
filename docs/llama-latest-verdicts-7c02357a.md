@@ -110,6 +110,23 @@ Note: the integrator cherry-picked the round-1 commits onto d56c944
 - **Round-1 hardware gates unchanged:** no CUDA/Metal/SYCL/Hexagon
   device or toolchain appeared on this host.
 
+## Round 3: 882eca0e..ee3a8191 (6 commits, base 698df31)
+
+Integrator cherry-picked round-2 (8a9ce43..485b244); slice reset onto
+698df31 with no redo. Note: the rope host-side hunks in
+vulkan-backend.cpp landed inside the Mali commit (b75ac60) because both
+edits were in the working tree at commit time; content is complete, the
+split is cosmetic only.
+
+| Upstream | Verdict | Fusion evidence |
+|---|---|---|
+| ee3a8191 vulkan Mali MMVQ + dequantize-once | IMPLEMENTED | VK_VENDOR_ID_ARM + should_use_mmvq skip; mul_mat_vec.comp iter() restructured rows-outer (b75ac60) |
+| 60caf033 vulkan rope misalignment | IMPLEMENTED | push-constant pos/ff offsets, rms_norm fusion binding fixes, weight-contiguity + use-count guards, mrope/imrope fusion modes, shader offsets (b75ac60 host + 5f53f21 shaders) |
+| a420321a metal NORM fusion reuse guard | IMPLEMENTED | metal-backend-fusion.cpp use-count check (d4bea65); Metal unverifiable on host |
+| 7750660a common Apple mmap state allocator | IMPLEMENTED | fusion_no_init_allocator + fusion_common_state_data alias under __APPLE__ in model_shim_common.h (0ab3f0e) |
+| 7ec7912a CUDA MMQ stream-k JIWZ order | N/A-HARDWARE-ONLY | GB10-only performance variant (J==128 && GB10); no CUDA GPU/nvcc gate to verify the template refactor |
+| cb82de9b ui tools extension point | N/A-UI | ui/ only |
+
 ## Verification (host, -j1)
 
 - `cmake --build build-latest --target test_fusion_common quant_model_server test_json_schema -j1` PASS
