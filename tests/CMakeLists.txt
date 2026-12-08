@@ -508,6 +508,12 @@ target_include_directories(test_model_schema_tmaxprompt PRIVATE
 target_include_directories(test_kv_server_lifecycle PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server)
 set_tests_properties(test_kv_server_lifecycle PROPERTIES LABELS "inference")
 
+# Runtime blockers slice (slice/runtime-blockers): multi-seq, recurrent
+# rewind, embd batches, LoRA, chat template numeric proofs.
+add_quant_test_full(test_runtime_blockers test_runtime_blockers.cpp quant_model_server ${_default_timeout})
+target_include_directories(test_runtime_blockers PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server ${CMAKE_SOURCE_DIR}/src/common ${CMAKE_SOURCE_DIR}/tests)
+set_tests_properties(test_runtime_blockers PROPERTIES LABELS "inference")
+
 # ── Phase 11 missing tests B (J7) ──
 add_quant_test_full(test_autograd test_autograd.cpp quant_model ${_long_timeout})
 set_tests_properties(test_autograd PROPERTIES LABELS "training")
