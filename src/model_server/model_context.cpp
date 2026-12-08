@@ -1987,7 +1987,7 @@ private:
         }
         if (!ok) {
             kv_paging.release_sequence(slot.id);
-            FUSION_SLT_WRN(slot, "kv_paging: prompt tracking dropped (block pool exhausted)\n");
+            FUSION_SLT_WRN(slot, "%s", "kv_paging: prompt tracking dropped (block pool exhausted)\n");
         }
     }
 
