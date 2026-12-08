@@ -85,7 +85,17 @@ fusion_mtmd_text_pos fusion_mtmd_helper_get_n_pos(const fusion_mtmd_input_chunks
 }
 
 void fusion_mtmd_helper_image_get_decoder_pos(const fusion_mtmd_image_tokens * chunks, fusion_mtmd_text_pos pos_0, fusion_mtmd_decoder_pos * out_pos) {
+    // Internal implementation use of the deprecated count getter: this helper
+    // receives image tokens directly (no chunk), so the chunk-level
+    // replacement cannot be used here.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
     size_t n_tokens = fusion_mtmd_image_tokens_get_n_tokens(chunks);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
     for (size_t i = 0; i < n_tokens; i++) {
         out_pos[i] = fusion_mtmd_image_tokens_get_decoder_pos(chunks, pos_0, i);
     }
@@ -150,7 +160,7 @@ int32_t fusion_mtmd_helper_decode_image_chunk(
                 LOG_ERR("failed to decode chunk: image tokens are null\n");
                 return -1;
             }
-            const auto n_tokens = fusion_mtmd_image_tokens_get_n_tokens(image_tokens);
+            const auto n_tokens = fusion_mtmd_input_chunk_get_n_tokens(chunk);
             std::vector<fusion_mtmd_decoder_pos> rel_pos(n_tokens);
             fusion_mtmd_helper_image_get_decoder_pos(image_tokens, n_past, rel_pos.data());
             batch_embd.set_position_mrope_2d(rel_pos, seq_id);

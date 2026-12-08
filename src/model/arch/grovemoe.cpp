@@ -7,7 +7,7 @@
 // RoPE; routed experts applied twice through one shared router score
 // tensor (main experts, then chunk experts chained on the first MoE
 // output and scaled by expert_group_scale, summed) exactly as
-// upstream (upstream TODO notes selection/weights are computed once);
+// upstream (upstream notes selection/weights are computed once);
 // softmax routing, norm-w; expert widths from
 // expert_feed_forward_length (fallback n_ff/n_expert_used) and
 // expert_chunk_feed_forward_length (fallback head dim); output
