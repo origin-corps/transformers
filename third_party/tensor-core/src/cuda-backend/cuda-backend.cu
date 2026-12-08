@@ -4664,8 +4664,11 @@ static bool quant_tensor_backend_cuda_device_supports_op(quant_tensor_backend_de
         case QUANT_TENSOR_OP_FLASH_ATTN_EXT:
             // Q is read as F32 (a BF16 Q is not supported yet)
             return op->src[0]->type == QUANT_TENSOR_TYPE_F32 && quant_tensor_cuda_flash_attn_ext_supported(dev_ctx->device, op);
-        case QUANT_TENSOR_OP_FILL:
         case QUANT_TENSOR_OP_CUMSUM:
+            // only F32 is implemented, and rows must be contiguous (same as the CPU implementation)
+            return op->src[0]->type == QUANT_TENSOR_TYPE_F32 && op->type == QUANT_TENSOR_TYPE_F32 &&
+                op->src[0]->nb[0] == quant_tensor_type_size(op->src[0]->type) && op->nb[0] == quant_tensor_type_size(op->type);
+        case QUANT_TENSOR_OP_FILL:
         case QUANT_TENSOR_OP_TRI:
             return true;
         case QUANT_TENSOR_OP_DIAG:
