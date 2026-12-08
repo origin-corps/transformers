@@ -401,11 +401,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 45, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 53, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 112, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 104, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Unknown)) == "(unknown)", "wire name unknown sentinel");
@@ -639,6 +639,30 @@ int main() {
                 check(graph->node_count(FusionOp::kRmsNorm) >= 9, "olmo2 post/qk norm nodes");
                 check(graph->node_count(FusionOp::kRope) == 4, "olmo2 rope nodes");
                 check(graph->t_logits.ne_dim(0) == 50, "olmo2 logits dims");
+            }
+        }
+        {
+            // olmo2 optional sliding-window pattern (n_pattern=4)
+            MockArchSpec spec;
+            spec.wire = "olmo2";
+            spec.post_norms = true;
+            spec.qk_norm_q_dim = 32;
+            spec.qk_norm_k_dim = 16;
+            spec.include_output = true;
+            spec.n_layer = 4;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["olmo2.attention.sliding_window"] = FusionKvValue::make_u32(256);
+            auto res = make_arch_model(QuantArch::Olmo2, manifest);
+            check(res.model != nullptr, "olmo2 swa factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                int attn_swa = 0, attn_full = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op != FusionOp::kAttn) continue;
+                    if (n.iparams[0] == 256) ++attn_swa; else ++attn_full;
+                }
+                // pattern period 4: 3 SWA + 1 full per 4 layers
+                check(attn_swa == 3 && attn_full == 1, "olmo2 per-layer windows");
             }
         }
         {
@@ -1252,6 +1276,270 @@ int main() {
                     check(graph->node_count(FusionOp::kRmsNorm) == 9, "dots1 rms norm nodes");
                     check(graph->t_logits.ne_dim(0) == 50, "dots1 logits dims");
                 }
+            }
+        }
+
+        // ---- W6 sliding-window + dense pending cluster ----
+        {
+            // granite_swa: per-layer sliding windows, sinks, scales
+            MockArchSpec spec;
+            spec.wire = "granite_swa";
+            spec.n_layer = 4;
+            spec.attn_sinks = true;
+            // per-layer SWA pattern + sliding window are injected below via
+            // a custom writer; build_mock_dense_bytes cannot carry them.
+            auto base = parse_mock_gguf(build_mock_dense_bytes(spec));
+            base.kv["granite_swa.attention.sliding_window"] = FusionKvValue::make_u32(16);
+            {
+                FusionKvValue pat;
+                pat.kind = FusionKvValue::Kind::kArrU32;
+                pat.arr_u32 = {1, 0, 1, 0};
+                base.kv["granite_swa.attention.sliding_window_pattern"] = pat;
+            }
+            base.kv["granite_swa.attention.rope_pattern"] = [&] {
+                FusionKvValue p;
+                p.kind = FusionKvValue::Kind::kArrU32;
+                p.arr_u32 = {1, 1, 1, 1};
+                return p;
+            }();
+            auto res = make_arch_model(QuantArch::GraniteSwa, base);
+            if (!res.model) std::printf("granite_swa error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "granite_swa factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "granite_swa logits dims");
+                // per-layer windows recorded on kAttn
+                int64_t w0 = -1, w1 = -1, w2 = -1, w3 = -1;
+                int seen = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op != FusionOp::kAttn) continue;
+                    const int64_t w = n.iparams[0];
+                    if (seen == 0) w0 = w;
+                    if (seen == 1) w1 = w;
+                    if (seen == 2) w2 = w;
+                    if (seen == 3) w3 = w;
+                    ++seen;
+                }
+                check(seen == 4, "granite_swa attn nodes");
+                check(w0 == 16 && w1 == 0 && w2 == 16 && w3 == 0, "granite_swa per-layer windows");
+                check(graph->node_count(FusionOp::kAttn) == 4, "granite_swa sinks-carrying attn");
+                int sinks_nodes = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kAttn && n.inputs.size() >= 4) ++sinks_nodes;
+                }
+                check(sinks_nodes == 4, "granite_swa attn sinks per layer");
+            }
+        }
+        {
+            // olmo: norm-without-scale dense + no rope-scale clamps
+            MockArchSpec spec;
+            spec.wire = "olmo";
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("olmo error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "olmo factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "olmo logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "olmo attn nodes");
+                check(graph->node_count(FusionOp::kRope) == 4, "olmo rope nodes");
+                // no learned norm scales anywhere on OLMo norms
+                check(graph->node_count(FusionOp::kNorm) >= 4, "olmo layer-norm nodes");
+            }
+        }
+        {
+            // exaone4: pre norms removed, attn/ffn post norms, per-head qk norms
+            MockArchSpec spec;
+            spec.wire = "exaone4";
+            spec.post_norms = true;   // not used by our builder; harmless extras
+            spec.qk_norm_q_dim = 8;   // head dim 32/4=8
+            spec.qk_norm_k_dim = 8;
+            // rebuild without pre-norms; our builder requests attn_post_norm + ffn_post_norm
+            auto bytes = build_mock_dense_bytes(spec); // includes pre+post conflicts; use manifest filtering
+            (void) bytes;
+            // Construct manifest manually for exaone4 tensor table.
+            MockGgufWriter w;
+            w.add_str("general.architecture", "exaone4");
+            w.add_str("general.name", "mock-exaone4");
+            w.add_u32("exaone4.vocab_size", 50);
+            w.add_u32("exaone4.context_length", 128);
+            w.add_u32("exaone4.embedding_length", 32);
+            w.add_u32("exaone4.block_count", 2);
+            w.add_u32("exaone4.feed_forward_length", 64);
+            w.add_u32("exaone4.attention.head_count", 4);
+            w.add_u32("exaone4.attention.head_count_kv", 2);
+            w.add_u32("exaone4.attention.key_length", 8);
+            w.add_u32("exaone4.attention.value_length", 8);
+            w.add_u32("exaone4.rope.dimension_count", 8);
+            w.add_f32("exaone4.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_q_norm.weight", {8});
+                w.add_tensor(b + "attn_k_norm.weight", {8});
+                w.add_tensor(b + "attn_post_norm.weight", {32});
+                w.add_tensor(b + "ffn_post_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("exaone4 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "exaone4 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "exaone4 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "exaone4 attn nodes");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 4 + 1, "exaone4 post norms");
+            }
+        }
+        {
+            // plamo3: fused qkv, pre+post norms, seq swiglu, per-head qk norms
+            MockArchSpec spec;
+            spec.wire = "plamo3";
+            spec.fused_qkv = true;
+            spec.ffn_up_fused = true;
+            spec.seq_ffn = true;
+            spec.qk_norm_q_dim = 8;
+            spec.qk_norm_k_dim = 8;
+            spec.extra_post_norms = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("plamo3 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "plamo3 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "plamo3 logits dims");
+                check(graph->node_count(FusionOp::kSwigluSplit) >= 1, "plamo3 swiglu split nodes");
+                check(graph->node_count(FusionOp::kAttn) == 2, "plamo3 attn nodes");
+            }
+        }
+        {
+            // gemma2: pre+post norms, GELU, embedding/attn scale, softcap,
+            // per-layer sliding windows
+            MockArchSpec spec;
+            spec.wire = "gemma2";
+            spec.extra_post_norms = true;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["gemma2.attention.sliding_window"] = FusionKvValue::make_u32(32);
+            manifest.kv["gemma2.attn_logit_softcapping"] = FusionKvValue::make_f32(50.0f);
+            manifest.kv["gemma2.final_logit_softcapping"] = FusionKvValue::make_f32(30.0f);
+            auto res = make_arch_model(QuantArch::Gemma2, manifest);
+            if (!res.model) std::printf("gemma2 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "gemma2 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "gemma2 logits dims");
+                check(graph->node_count(FusionOp::kGelu) >= 1, "gemma2 gelu nodes");
+                check(graph->node_count(FusionOp::kTanh) >= 1, "gemma2 final softcap tanh");
+                int attn_seen = 0, w_swa = -1, w_dense = -1, softcap_seen = -1;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op != FusionOp::kAttn) continue;
+                    if (attn_seen == 0) { w_swa = (int) n.iparams[0]; softcap_seen = (int) n.fparams[1]; }
+                    if (attn_seen == 1) w_dense = (int) n.iparams[0];
+                    ++attn_seen;
+                }
+                check(attn_seen == 2, "gemma2 attn nodes");
+                check(w_swa == 32 && w_dense == 0, "gemma2 per-layer windows");
+                check(softcap_seen == 50, "gemma2 attn softcap recorded");
+                // embedding scale + post norms recorded
+                check(graph->node_count(FusionOp::kScale) >= 2, "gemma2 scale nodes");
+            }
+        }
+        {
+            // cohere2: parallel + shared attn norm, no-rope dense layers,
+            // per-layer windows, logit multiplier
+            MockArchSpec spec;
+            spec.wire = "cohere2";
+            spec.n_layer = 4;
+            spec.norm_bias = false;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["cohere2.attention.sliding_window"] = FusionKvValue::make_u32(64);
+            auto res = make_arch_model(QuantArch::Cohere2, manifest);
+            if (!res.model) std::printf("cohere2 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "cohere2 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "cohere2 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 4, "cohere2 attn nodes");
+                // pattern4: 3 SWA + 1 full; rope on SWA layers only
+                int rope_nodes = 0, swa_nodes = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kRope) ++rope_nodes;
+                }
+                (void) swa_nodes;
+                // 4-layer graph, kRope on SWA layers for q+k
+                check(rope_nodes == 6, "cohere2 per-layer rope (3 SWA layers x2)");
+                int attn_swa = 0, attn_full = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op != FusionOp::kAttn) continue;
+                    if (n.iparams[0] == 64) ++attn_swa; else ++attn_full;
+                }
+                check(attn_swa == 3 && attn_full == 1, "cohere2 per-layer windows");
+            }
+        }
+        {
+            // jais: layer-norm + biases, ALiBi, no rope, attention scale
+            MockArchSpec spec;
+            spec.wire = "jais";
+            spec.norm_bias = true;
+            spec.wo_bias = true;
+            spec.ff_bias = true;
+            spec.ff_gate_bias = true;
+            spec.include_output = true;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["jais.attention.max_alibi_bias"] = FusionKvValue::make_f32(8.0f);
+            auto res = make_arch_model(QuantArch::Jais, manifest);
+            if (!res.model) std::printf("jais error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "jais factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "jais logits dims");
+                check(graph->node_count(FusionOp::kRope) == 0, "jais has no rope");
+                check(graph->node_count(FusionOp::kAttn) == 2, "jais attn nodes");
+                bool alibi_seen = false, scale_ok = false;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op != FusionOp::kAttn) continue;
+                    if (n.fparams[2] == 8.0f) alibi_seen = true;
+                    // attention scale 1/head_dim = 1/8 (head_dim=32/4=8)
+                    if (n.fparams[0] == 1.0f / 8.0f) scale_ok = true;
+                }
+                check(alibi_seen, "jais alibi max bias recorded");
+                check(scale_ok, "jais attention scale 1/head_dim");
+            }
+        }
+
+        {
+            // mellum: MoE + per-head qk norms + per-layer sliding windows
+            MockArchSpec spec;
+            spec.wire = "mellum";
+            spec.n_layer = 4;
+            spec.n_expert = 4;
+            spec.n_expert_used = 2;
+            spec.qk_norm_q_dim = 8;
+            spec.qk_norm_k_dim = 8;
+            spec.wo_bias = true;
+            spec.include_output = true;
+            auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest.kv["mellum.attention.sliding_window"] = FusionKvValue::make_u32(128);
+            auto res = make_arch_model(QuantArch::Mellum, manifest);
+            if (!res.model) std::printf("mellum error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "mellum factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "mellum logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 4, "mellum attn nodes");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 8, "mellum per-head qk norms");
+                int attn_swa = 0, attn_full = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op != FusionOp::kAttn) continue;
+                    if (n.iparams[0] == 128) ++attn_swa; else ++attn_full;
+                }
+                check(attn_swa == 3 && attn_full == 1, "mellum per-layer windows");
             }
         }
 

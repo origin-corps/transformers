@@ -4,9 +4,9 @@
 // (pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843). Changed: Fusion naming
 // (FusionOlmo2Model); loaders over FusionArchLoader; graph recorded
 // via the shared backbone in post-norm mode with full-width Q/K norms
-// applied before the head reshape. Sliding-window cache selection and
-// per-layer rope-parameter variants are executor-side concerns; the
-// recorded graph program is the same either way; C++20.
+// applied before the head reshape. Optional sliding-window attention
+// (attention.sliding_window + pattern, per-layer rope base) is recorded
+// per layer from file metadata; C++20.
 
 #include <quant/arch_models.h>
 
@@ -15,6 +15,16 @@ namespace quant {
 void FusionOlmo2Model::load_arch_hparams(FusionArchLoader& ml) {
     auto& hp = hparams_;
     ml.get_f32("attention.layer_norm_rms_epsilon", hp.f_norm_rms_eps, true);
+
+    // Optional sliding-window attention: per-layer pattern period 4,
+    // separate rope base on SWA layers (no scaling differences in this
+    // executor); absent leaves hparams.n_swa == 0.
+    if (ml.get_u32("attention.sliding_window", hp.n_swa, false) && hp.n_swa > 0) {
+        load_swa_pattern(ml, hp, 4);
+        hp.rope_freq_base_train_swa = hp.rope_freq_base_train;
+        ml.get_f32("rope.freq_base_swa", hp.rope_freq_base_train_swa, false);
+    }
+
     switch (hp.n_layer()) {
         case 16: set_size_label("1B"); break;
         case 32: set_size_label("7B"); break;
@@ -63,6 +73,7 @@ std::unique_ptr<FusionArchGraphContext> FusionOlmo2Model::build_arch_graph(Fusio
     opt.pre_ffn_norm = false;
     opt.post_ffn_norm = true;
     opt.qk_norm = FusionDenseArchOptions::QkNorm::kFullBeforeReshape;
+    opt.rope_swa_base_from_hp = true;
     return std::make_unique<FusionDenseBackboneGraph>(*this, ubatch, cparams, opt);
 }
 

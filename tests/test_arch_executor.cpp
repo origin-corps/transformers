@@ -509,7 +509,7 @@ int main() {
         auto bias = graph.input_tensor("attn_bias", 2, 1);   // [n_kv, n_q]
         graph.t_logits = graph.build_attn(quant::FusionTensor::absent(),
                                           quant::FusionTensor::absent(), q, k, v, 1.0f, 0, false,
-                                          quant::FusionTensor::absent(), bias);
+                                          quant::FusionTensor::absent(), 0, 0.0f, 0.0f, bias);
         const float qd[4] = {1, 0, 0, 0};
         const float kd[8] = {1, 0, 0, 0, 1, 0, 0, 0};
         const float vd[8] = {10, 20, 30, 40, 50, 60, 70, 80};
@@ -1027,7 +1027,7 @@ int main() {
     }
 
     // Attention GQA: 2 query heads share 1 KV head, 1 query token.
-    // q·k scores [0,1] for both heads -> lo*v0 + hi*v1 per head.
+    // qÂ·k scores [0,1] for both heads -> lo*v0 + hi*v1 per head.
     {
         StubModel model;
         quant::FusionArchGraphContext graph(model);
@@ -1744,6 +1744,173 @@ int main() {
         const char * name = which == 0 ? "named_input_f16" : "named_input_bf16";
         if (run_case(name, graph, inputs, logits)) {
             check_vec(name, logits, {7.0}, 1e-2);
+        }
+    }
+
+
+    // ---- sliding-window attention: banded causal mask, numeric ----
+    {
+        const int64_t hd = 4;   // head dim
+        const int64_t n_tok = 4; // query + key tokens
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", hd, 1, n_tok);
+        auto k = graph.input_tensor("k", hd, 1, n_tok);
+        auto v = graph.input_tensor("v", hd, 1, n_tok);
+        graph.t_logits = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                          q, k, v, 1.0f / hd, 0, false,
+                                          quant::FusionTensor::absent(), /*window=*/2);
+        const float zeros[n_tok * hd] = {};
+        float v_data[n_tok * hd] = {};
+        for (int64_t j = 0; j < n_tok; ++j) v_data[j * hd + j] = 1.0f; // key j value e_j
+        Inputs inputs;
+        inputs["q"] = {zeros, static_cast<size_t>(n_tok * hd)};
+        inputs["k"] = {zeros, static_cast<size_t>(n_tok * hd)};
+        inputs["v"] = {v_data, static_cast<size_t>(n_tok * hd)};
+        std::vector<float> out;
+        if (run_case("attn_sliding_window", graph, inputs, out)) {
+            // query i (causal) attends keys j with i - 1 < j <= i when window=2
+            const std::vector<double> expect = {
+                1, 0, 0, 0,      // i=0 -> {0}
+                0.5, 0.5, 0, 0,  // i=1 -> {0,1}
+                0, 0.5, 0.5, 0,  // i=2 -> {1,2}
+                0, 0, 0.5, 0.5,  // i=3 -> {2,3}
+            };
+            check_vec("attn_sliding_window_values", out, expect, 1e-4);
+        }
+    }
+
+    // ---- attention logit soft-capping: numeric ----
+    {
+        const int64_t hd = 4;
+        auto run_softcap = [&](float cap, const char * label, std::vector<float> & out) {
+            StubModel model;
+            quant::FusionArchGraphContext graph(model);
+            auto q = graph.input_tensor("q", hd, 1, 1);
+            auto k = graph.input_tensor("k", hd, 1, 2);
+            auto v = graph.input_tensor("v", hd, 1, 2);
+            graph.t_logits = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                              q, k, v, 1.0f, 0, false,
+                                              quant::FusionTensor::absent(), 0, cap);
+            float q_data[hd] = {1, 0, 0, 0};
+            float k_data[2 * hd] = {2, 0, 0, 0, 1, 0, 0, 0}; // key0 logit 2, key1 logit 1
+            float v_data[2 * hd] = {1, 0, 0, 0, 0, 1, 0, 0}; // key0 e0, key1 e1
+            Inputs inputs;
+            inputs["q"] = {q_data, hd};
+            inputs["k"] = {k_data, 2 * hd};
+            inputs["v"] = {v_data, 2 * hd};
+            run_case(label, graph, inputs, out);
+        };
+        const double logit0 = 2.0, logit1 = 1.0;
+        auto weights = [](double a, double b, double & w0, double & w1) {
+            const double m = a > b ? a : b;
+            const double ea = std::exp(a - m), eb = std::exp(b - m);
+            w0 = ea / (ea + eb);
+            w1 = eb / (ea + eb);
+        };
+        std::vector<float> out_plain;
+        run_softcap(0.0f, "attn_logit_softcap_off", out_plain);
+        if (!out_plain.empty()) {
+            double w0, w1;
+            weights(logit0, logit1, w0, w1);
+            check_vec("attn_logit_softcap_off_values", out_plain, {w0, w1, 0, 0}, 1e-4);
+        }
+        std::vector<float> out_capped;
+        run_softcap(0.5f, "attn_logit_softcap_on", out_capped);
+        if (!out_capped.empty()) {
+            const double cap = 0.5;
+            const double s0 = cap * std::tanh(logit0 / cap);
+            const double s1 = cap * std::tanh(logit1 / cap);
+            double w0, w1;
+            weights(s0, s1, w0, w1);
+            check_vec("attn_logit_softcap_on_values", out_capped, {w0, w1, 0, 0}, 1e-4);
+        }
+    }
+
+    // ---- ALiBi (max_bias) numeric ----
+    {
+        const int64_t hd = 4;
+        auto run_alibi = [&](float max_bias, const char * label, std::vector<float> & out) {
+            StubModel model;
+            quant::FusionArchGraphContext graph(model);
+            auto q = graph.input_tensor("q", hd, 1, 2);
+            auto k = graph.input_tensor("k", hd, 1, 2);
+            auto v = graph.input_tensor("v", hd, 1, 2);
+            graph.t_logits = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                              q, k, v, 1.0f / hd, 0, false,
+                                              quant::FusionTensor::absent(), 0, 0.0f, max_bias);
+            const float zeros[2 * hd] = {};
+            float v_data[2 * hd] = {1, 0, 0, 0, 0, 1, 0, 0}; // key0 e0, key1 e1
+            Inputs inputs;
+            inputs["q"] = {zeros, 2 * hd};
+            inputs["k"] = {zeros, 2 * hd};
+            inputs["v"] = {v_data, 2 * hd};
+            run_case(label, graph, inputs, out);
+        };
+        std::vector<float> out_plain;
+        run_alibi(0.0f, "attn_alibi_off", out_plain);
+        // query1 output components (e0+e1)/2 halves when symmetric
+        std::vector<float> out_alibi;
+        run_alibi(8.0f, "attn_alibi_on", out_alibi);
+        if (!out_alibi.empty() && !out_plain.empty()) {
+            // query1 key0 vs key1 component at output rows 0,1 of query1
+            const size_t q1 = hd; // query1 column offset (hd per query)
+            const double k0_plain = out_plain[q1 + 0], k1_plain = out_plain[q1 + 1];
+            const double k0_alibi = out_alibi[q1 + 0], k1_alibi = out_alibi[q1 + 1];
+            CHECK(std::abs(k0_plain - k1_plain) < 1e-4);
+            CHECK(k0_alibi < k1_alibi); // ALiBi penalizes distant keys
+            // query1 with max_bias=8, 1 head, n_ctx_orig...: slope=2^-8,
+            // k1 logit 0, k0 logit -slope; k1_w = 1/(1+e^-slope).
+            const double slope = 1.0 / 256.0; // 2^(-max_bias / n_head_log2=1)=2^-8
+            const double w1 = 1.0 / (1.0 + std::exp(-slope));
+            const std::vector<float> got_alibi = {(float) k0_alibi, (float) k1_alibi};
+            check_vec("attn_alibi_weights", got_alibi, {1.0 - w1, w1}, 1e-3);
+            (void) k0_plain;
+            (void) k1_plain;
+        }
+    }
+
+    // ---- sliding window + KV-cache past+current concatenation ----
+    {
+        const int64_t hd = 4;
+        const int64_t past_tokens = 3;
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", hd, 1, 1);
+        auto k = graph.input_tensor("k", hd, 1, 1); // current key only; past comes from kv_in
+        auto v = graph.input_tensor("v", hd, 1, 1);
+        graph.t_logits = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                          q, k, v, 1.0f / hd, 0, /*use_cache=*/true,
+                                          quant::FusionTensor::absent(), /*window=*/2);
+        const float zeros[hd] = {};
+        float cur_v[hd] = {0, 0, 0, 1}; // current key value e3
+        Inputs inputs;
+        inputs["q"] = {zeros, hd};
+        inputs["k"] = {zeros, hd};
+        inputs["v"] = {cur_v, hd};
+
+        quant::FusionKvCache kv(1);
+        kv[0].head_dim = hd;
+        kv[0].n_head_kv = 1;
+        kv[0].n_tokens = past_tokens;
+        kv[0].k.assign(static_cast<size_t>(past_tokens * hd), 0.0f);
+        kv[0].v.assign(static_cast<size_t>(past_tokens * hd), 0.0f);
+        for (int64_t j = 0; j < past_tokens; ++j) kv[0].v[static_cast<size_t>(j * hd + j)] = 1.0f; // key j value e_j
+        // current key value e3 appended by executor; current key content irrelevant
+
+        quant::FusionExecutorRunOptions opts;
+        opts.kv_in = &kv;
+        quant::FusionExecutor exec;
+        std::vector<float> out;
+        std::string error;
+        std::printf("case attn_swa_kv_single_token ...\n");
+        std::fflush(stdout);
+        if (exec.run(graph, inputs, out, &error, nullptr, opts)) {
+            // n_kv = past + current = 4; query hi=3; window=2 -> keys {2,3}
+            check_vec("attn_swa_kv_single_token", out, {0, 0, 0.5, 0.5}, 1e-4);
+        } else {
+            std::printf("FAIL attn_swa_kv_single_token: %s\n", error.c_str());
+            ++failures;
         }
     }
 

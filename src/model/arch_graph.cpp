@@ -138,7 +138,7 @@ size_t FusionArchGraphContext::node_count(FusionOp op) const {
 }
 
 int32_t FusionArchGraphContext::push_node(FusionOp op, std::vector<int32_t> inputs, FusionTensor output,
-                                          std::array<int64_t, 8> iparams, std::array<float, 2> fparams) const {
+                                          std::array<int64_t, 8> iparams, std::array<float, 4> fparams) const {
     FusionArchNode node;
     node.op = op;
     node.inputs = std::move(inputs);
@@ -779,7 +779,8 @@ FusionArchGraphContext::Qkv FusionArchGraphContext::build_qkv(const FusionArchLa
     return out;
 }
 
-FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos, int il) const {
+FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos, int il,
+                                               float freq_base_override) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t ix = self->ensure_node(x).id;
     const int32_t ip = self->ensure_node(pos).id;
@@ -818,6 +819,8 @@ FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos
 
     FusionTensor out = x;
     out.nb = contiguous_strides(out.type, out.ne);
+    const float freq_base = freq_base_override > 0.0f ? freq_base_override
+                                                       : hp.rope_freq_base_train;
     out.id = self->push_node(FusionOp::kRope, in, out,
                              {static_cast<int64_t>(hp.n_rot()),
                               static_cast<int64_t>(mode),
@@ -827,7 +830,7 @@ FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos
                               static_cast<int64_t>(hp.rope_mrope_sections[1]),
                               static_cast<int64_t>(hp.rope_mrope_sections[2]),
                               static_cast<int64_t>(hp.rope_mrope_sections[3])},
-                             {hp.rope_freq_base_train, 0.0f});
+                             {freq_base, 0.0f, 0.0f, 0.0f});
     // Rope-scaling floats (additive; slots documented in arch_graph.h).
     FusionArchNode& node = self->nodes_.at(static_cast<size_t>(out.id));
     node.fparams_ext[0] = freq_scale;            // freq_scale
@@ -878,7 +881,8 @@ std::vector<float> bloom_alibi_slopes(int64_t n_head) {
 
 FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k,
                                                 FusionTensor v, float kq_scale, int /*il*/, bool use_cache,
-                                                FusionTensor attn_sinks, FusionTensor attn_bias) const {
+                                                FusionTensor attn_sinks, int64_t window, float logit_softcap,
+                                                float max_bias, FusionTensor attn_bias) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t iq = self->ensure_node(q).id;
     const int32_t ik = self->ensure_node(k).id;
@@ -897,15 +901,23 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     if (attn_bias.present) {
         attn_inputs.push_back(self->ensure_node(attn_bias).id);
     }
+    if (window < 0) {
+        fail("build_attn: negative sliding window");
+    }
     const auto& hp = model_.hparams();
+    // Explicit knobs win; zero falls back to the recorded hyperparameter
+    // (preserves HEAD-style callers/tests that only set hparams).
+    const float eff_softcap = logit_softcap != 0.0f ? logit_softcap : hp.attn_logit_softcap;
+    const float eff_max_bias = max_bias != 0.0f ? max_bias : hp.max_alibi_bias;
     const int64_t has_sinks = attn_sinks.present ? 1 : 0;
     const int64_t has_bias = attn_bias.present ? 1 : 0;
-    std::array<int64_t, 8> iparams{has_sinks, has_bias, 0, 0, 0, 0, 0, 0};
+    // iparams layout: [0]=window, [1]=has_sinks, [2]=has_bias.
+    std::array<int64_t, 8> iparams{window, has_sinks, has_bias, 0, 0, 0, 0, 0};
     core.id = self->push_node(use_cache ? FusionOp::kAttn : FusionOp::kAttnNoCache, attn_inputs, core,
-                              iparams, {kq_scale, 0.0f});
+                              iparams, {kq_scale, eff_softcap, eff_max_bias, 0.0f});
     FusionArchNode& node = self->nodes_.at(static_cast<size_t>(core.id));
-    node.fparams_ext[0] = hp.max_alibi_bias;    // max_bias
-    node.fparams_ext[1] = hp.attn_logit_softcap; // logit_softcap
+    node.fparams_ext[0] = eff_max_bias;    // max_bias (mirrors fparams[2])
+    node.fparams_ext[1] = eff_softcap;     // logit_softcap (mirrors fparams[1])
     if (model_.arch() == QuantArch::Bloom) {
         node.attn_slopes = bloom_alibi_slopes(q.ne_dim(1));
     }
