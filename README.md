@@ -94,6 +94,9 @@ in Quant, fine-tuned in Quant, served in Quant.
 - **The wire is sacred.** Old checkpoints decode or fail loudly — never silently reinterpret.
 - **Zero dead code** (D-07), with ~18 GPU backends documented as the explicit exception.
 - **Bench honesty** (D-14): measured numbers only; a false bench claim is a security claim.
+- **Provenance** (D-11/D-14): the production codec implements its own encoders; external
+  formats appear only as `[ref]` benchmark rows and attributed adapter import bridges
+  (GGUF/GGML, BitNet, binary baselines), never as silent production code.
 - **The ladder is the contract.** LADDER.md's 138-format table is what L1-L7 implement and T1
   pins.
 
