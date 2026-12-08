@@ -74,6 +74,42 @@ typo (absent file), plus the 9 UI rows above counted separately.
 Counts: 26 implemented rows (incl. 5bc3f57a partial), 1 already-present,
 9 UI, 19 hardware-only, 7 diverged, 5 scope = 65.
 
+## Round 2: 7c02357a..882eca0e (10 commits, base d56c944)
+
+Note: the integrator cherry-picked the round-1 commits onto d56c944
+(15ded4d..d97b8ea); this slice was reset onto d56c944 with no redo.
+
+| Upstream | Verdict | Fusion evidence |
+|---|---|---|
+| 882eca0e server checkpoint thinning | IMPLEMENTED | `src/model_server/model_context.cpp` create_checkpoint rewrite (13a96be) |
+| de96f03c rpc forget graph uids on free | IMPLEMENTED | `rpc-backend.cpp` dispatcher::free_buffer (a9e365b); host build PASS |
+| 66684104 argmax all-neg-inf | IMPLEMENTED | cuda `argmax.cu`, webgpu `argmax.wgsl`, metal `misc.metal`, header tie-break note (c4b1998); CUDA/Metal unverified on host |
+| 7b9a6d7e cuda fusion overlap may_alias | IMPLEMENTED | `fusion.cu` signature + 2 call sites + topk-moe logits (266d06d); CUDA unverified on host |
+| 99cb2135 vulkan PowerVR initial support | IMPLEMENTED | vendor define + FA subgroup_size=64 branch (ed08571); no PowerVR hardware gate |
+| 37e4de78 ui MCP built-in extension | N/A-UI | all files under ui/ + UI workflows/scripts; no server C++ touched |
+| 5e070c03 ui tool-result chaining | N/A-UI | ui/ only |
+| 6e782a1e sycl XMX enablement 2/4 | N/A-HARDWARE-ONLY | 16-file SYCL feature; no SYCL compiler on host; Fusion sycl XMX structure already diverged (esimd.hpp) |
+| 5f44d5c8 convert Mage-VL support | N/A-DIVERGED | Python `conversion/magevl.py` only; Fusion converters are C++ (no magevl spec in hf_model_converter). Runtime side already present: FUSION_MTMD_PROJECTOR_TYPE_MAGEVL + graph builder |
+| 4e79b861 doc contributor list | N/A-SCOPE | upstream CODEOWNERS/README only |
+
+## Revisit: diverged items against d56c944 analogs
+
+- **321f8bba grovemoe (REPORT-ONLY, w4b territory — not edited):** the
+  builder now exists (`src/model/arch/grovemoe.cpp`, w4b) and its
+  divisibility validation (upstream hunk 3) is already present
+  (grovemoe.cpp:151-155). Two upstream bugs remain in the builder graph:
+  (1) adjugate/chunk experts are fed `moe_out` (the first MoE's output)
+  instead of the shared input `ffn_cur`; (2) chunk top-k is clamped to
+  `min(n_expert_used, n_chunk_expert)` instead of preserving
+  `n_expert_used`. The generic routing-weights id-scaling (upstream
+  llama-graph hunk) likewise has no grovemoe-specific handling in
+  arch_graph/arch_executor. Fix belongs with w4b; flagged here for them.
+- **d9fdc03b qwen3-coder parser:** still no analog — no `parsers/` layer in
+  `src/common` and no qwen3-coder tool-call handling anywhere in src/include.
+  Verdict unchanged: N/A-DIVERGED.
+- **Round-1 hardware gates unchanged:** no CUDA/Metal/SYCL/Hexagon
+  device or toolchain appeared on this host.
+
 ## Verification (host, -j1)
 
 - `cmake --build build-latest --target test_fusion_common quant_model_server test_json_schema -j1` PASS
