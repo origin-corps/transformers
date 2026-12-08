@@ -815,12 +815,13 @@ static bool quant_tensor_cuda_topk_moe_fusion(const struct quant_tensor_cgraph *
 }
 
 // returns whether the write (out) nodes overwrite the read nodes in operation
+// may_alias is a src that the fused kernel reads completely before it writes over it
 static bool quant_tensor_cuda_check_fusion_memory_ranges(const quant_tensor_cgraph * cgraph,
                                                  const int           node_idx,
                                                  const int           node_count,
                                                  const int *         out_nodes,
                                                  const int           out_count,
-                                                 const bool          is_topk_moe = false) {
+                                                 const quant_tensor_tensor * may_alias = nullptr) {
     auto nodes_overlap = [&](const quant_tensor_tensor * a, const quant_tensor_tensor * b) {
         const int64_t a_start = (int64_t) a->data;
         const int64_t a_end   = a_start + quant_tensor_backend_buft_get_alloc_size(a->buffer->buft, a);
@@ -836,11 +837,6 @@ static bool quant_tensor_cuda_check_fusion_memory_ranges(const quant_tensor_cgra
     };
 
     bool is_ok = true;
-    // one block reads all logits before it writes, so logits may alias the out nodes
-    const quant_tensor_tensor * logits_may_alias = nullptr;
-    if (is_topk_moe && quant_tensor_nrows(cgraph->nodes[node_idx]) <= TOPK_MOE_ROWS_PER_BLOCK) {
-        logits_may_alias = cgraph->nodes[node_idx]->src[0];
-    }
 
     for (int i = 0; i < out_count; ++i) {
         const quant_tensor_tensor * dst = cgraph->nodes[out_nodes[i]];
@@ -853,7 +849,7 @@ static bool quant_tensor_cuda_check_fusion_memory_ranges(const quant_tensor_cgra
             for (int src_idx = 0; src_idx < QUANT_TENSOR_MAX_SRC; ++src_idx) {
                 const quant_tensor_tensor * src = cgraph->nodes[j]->src[src_idx];
 
-                if (!src || src->op == QUANT_TENSOR_OP_NONE || src == logits_may_alias) {
+                if (!src || src->op == QUANT_TENSOR_OP_NONE || src == may_alias) {
                     continue;
                 }
 
@@ -1065,8 +1061,10 @@ static bool quant_tensor_cuda_can_fuse(const struct quant_tensor_cgraph *       
         const quant_tensor_tensor * glu      = cgraph->nodes[node_idx + 2];
 
         if (quant_tensor_cuda_should_fuse_mul_mat(ffn_up, ffn_gate, glu)) {
+            // mmvq quantizes src1 into a pool buffer before the matmul writes, so the output may overlap src1
+            const bool src1_quantized = !quant_tensor_cuda_should_fuse_mul_mat_vec_f(ffn_up, ffn_gate) && quant_tensor_cuda_should_fuse_mul_mat_vec_q(ffn_up);
             int out_nodes[] = { node_idx + 2 };
-            return quant_tensor_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
+            return quant_tensor_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1, src1_quantized ? ffn_up->src[1] : nullptr);
         }
     }
 
@@ -1094,8 +1092,11 @@ static bool quant_tensor_cuda_can_fuse(const struct quant_tensor_cgraph *       
         const quant_tensor_tensor * rope     = cgraph->nodes[node_idx + 2];
 
         if (quant_tensor_cuda_should_fuse_rms_norm_mul_rope(rms_norm, mul, rope)) {
+            // a block reads its row before it writes it, so the output may be the norm input itself but must not overlap it otherwise
+            const quant_tensor_tensor * x = rms_norm->src[0];
+            const bool x_in_place = x->data == rope->data && quant_tensor_are_same_stride(x, rope);
             int out_nodes[] = { node_idx + 2 };
-            return quant_tensor_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
+            return quant_tensor_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1, x_in_place ? x : nullptr);
         }
         return false;
     }
@@ -2039,6 +2040,9 @@ int quant_tensor_cuda_try_fuse(quant_tensor_backend_cuda_context * cuda_ctx, qua
             const quant_tensor_tensor * denom   = nullptr;
             const quant_tensor_tensor * scale   = nullptr;
 
+            // one block reads all logits before it writes, so logits may alias the out nodes
+            const quant_tensor_tensor * logits_may_alias = quant_tensor_nrows(node) <= TOPK_MOE_ROWS_PER_BLOCK ? logits : nullptr;
+
             if (!args.delayed_softmax) {
                 int out_nodes[2];  // nodes which can't be elided
 
@@ -2078,7 +2082,7 @@ int quant_tensor_cuda_try_fuse(quant_tensor_backend_cuda_context * cuda_ctx, qua
 
                 if (quant_tensor_can_fuse_subgraph(cgraph, i, ops.size(), ops.data(), out_nodes, 2) &&
                         quant_tensor_cuda_should_use_topk_moe(node, logits, weights, ids) &&
-                        quant_tensor_cuda_check_fusion_memory_ranges(cgraph, i, ops.size(), out_nodes, 2, /*is_topk_moe=*/true)) {
+                        quant_tensor_cuda_check_fusion_memory_ranges(cgraph, i, ops.size(), out_nodes, 2, logits_may_alias)) {
                     quant_tensor_cuda_op_topk_moe(*cuda_ctx, logits, weights, ids, denom, scale, bias, args);
                     return ops.size() - 1;
                 }
@@ -2093,7 +2097,7 @@ int quant_tensor_cuda_try_fuse(quant_tensor_backend_cuda_context * cuda_ctx, qua
                 int out_nodes[2] = { i + 1, i + 5 };
                 if (quant_tensor_can_fuse_subgraph(cgraph, i, ops.size(), ops.data(), out_nodes, 2) &&
                         quant_tensor_cuda_should_use_topk_moe(softmax, logits, weights, ids) &&
-                        quant_tensor_cuda_check_fusion_memory_ranges(cgraph, i, ops.size(), out_nodes, 2, /*is_topk_moe=*/true)) {
+                        quant_tensor_cuda_check_fusion_memory_ranges(cgraph, i, ops.size(), out_nodes, 2, logits_may_alias)) {
                     quant_tensor_cuda_op_topk_moe(*cuda_ctx, logits, weights, ids, denom, scale, bias, args);
                     return ops.size() - 1;
                 }
