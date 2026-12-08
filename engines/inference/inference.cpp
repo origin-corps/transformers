@@ -1,4 +1,5 @@
 #include "inference.h"
+#include "quant/qwen35_tokenizer.h"
 #include "quant/random.h"
 #include <chrono>
 #include <cstring>
@@ -45,6 +46,16 @@ void InferenceEngine::init(Model* model, Tokenizer* tokenizer, const EngineConfi
 }
 
 static Status deserialize_config(const std::vector<uint8_t>& data, TransformerConfig& cfg) {
+    // Canonical form (DenseModel::save / DenseModel::load): the config
+    // block is a raw TransformerConfig dump. The legacy field-sequential
+    // layout below is kept for older files; size discriminates them
+    // (sequential layout is ~64 bytes, the raw struct is far larger).
+    // Previously only the sequential layout was parsed, so every
+    // DenseModel::save-produced file failed to load here (DEFECTS I-2).
+    if (data.size() >= sizeof(TransformerConfig)) {
+        std::memcpy(&cfg, data.data(), sizeof(TransformerConfig));
+        return Status::success();
+    }
     if (data.size() < sizeof(int64_t) * 6 + sizeof(float) * 2 + sizeof(int64_t) * 3 + sizeof(int8_t) + sizeof(int64_t) + sizeof(int8_t))
         return Status::error("Config data too small");
     const uint8_t* ptr = data.data();
@@ -90,17 +101,39 @@ Status InferenceEngine::load(const std::string& quant_path) {
         auto model = std::make_unique<DenseModel>(model_cfg);
         model->load(quant_path);
 
-        std::string vocab_path = quant_path;
-        size_t dot = vocab_path.rfind('.');
-        if (dot != std::string::npos)
-            vocab_path = vocab_path.substr(0, dot);
-        vocab_path += ".vocab";
+        // Tokenizer resolution (DEFECTS I-2): prefer tokenizer.json in the
+        // model dir via Qwen35Tokenizer (same resolution as quant_infer /
+        // quant_server / quant_serve), fall back to the legacy binary
+        // <model>.vocab BPETokenizer. Fail only when neither exists.
+        std::unique_ptr<Tokenizer> tokenizer;
+        const std::string model_dir =
+            std::filesystem::path(quant_path).parent_path().string();
+        {
+            auto qwen_tok = std::make_unique<Qwen35Tokenizer>();
+            bool loaded_json = false;
+            try {
+                loaded_json = qwen_tok->load_from_dir(model_dir);
+            } catch (...) {
+                loaded_json = false;
+            }
+            if (loaded_json) tokenizer = std::move(qwen_tok);
+        }
+        if (!tokenizer) {
+            std::string vocab_path = quant_path;
+            size_t dot = vocab_path.rfind('.');
+            if (dot != std::string::npos)
+                vocab_path = vocab_path.substr(0, dot);
+            vocab_path += ".vocab";
 
-        if (!std::filesystem::exists(vocab_path))
-            return Status::error("Vocabulary file not found: " + vocab_path);
+            if (!std::filesystem::exists(vocab_path))
+                return Status::error(
+                    "Tokenizer not found: no tokenizer.json in " + model_dir +
+                    " and no legacy vocab at " + vocab_path);
 
-        auto tokenizer = std::make_unique<BPETokenizer>();
-        tokenizer->load(vocab_path);
+            auto bpe = std::make_unique<BPETokenizer>();
+            bpe->load(vocab_path);
+            tokenizer = std::move(bpe);
+        }
 
         EngineConfig cfg;
         cfg.max_seq_len = (std::min)(model_cfg.max_seq_len, (int64_t)2048);
