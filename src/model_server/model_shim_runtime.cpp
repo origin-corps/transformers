@@ -2176,6 +2176,11 @@ int32_t fusion_model_detokenize(const fusion_model_vocab * vocab, const fusion_m
         }
         out += vocab->vocab.token_to_piece(id);
     }
+    // a required size that does not fit int32_t can only come from a malformed
+    // vocab with oversized token pieces; report overflow instead of wrapping
+    if (out.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        return std::numeric_limits<int32_t>::min();
+    }
     if (text == nullptr || text_len_max <= 0) {
         return static_cast<int32_t>(out.size());
     }
