@@ -162,7 +162,11 @@ add_library(quant_arch_models STATIC
   src/model/arch/codeshell.cpp
   src/model/arch/falcon.cpp
   src/model/arch/gptneox.cpp
+  src/model/arch/gemma.cpp
   src/model/arch/gemma2.cpp
+  src/model/arch/gemma3.cpp
+  src/model/arch/refact.cpp
+  src/model/arch/mpt.cpp
   src/model/arch/cohere2.cpp
   src/model/arch/starcoder2.cpp
   src/model/arch/bloom.cpp
@@ -181,6 +185,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/gpt2.cpp
   src/model/arch/starcoder.cpp
   src/model/arch/rnd1.cpp
+  src/model/arch/hunyuan_dense.cpp
   src/model/arch/hunyuan_moe.cpp
   src/model/arch/minimax_m2.cpp
   src/model/arch/phimoe.cpp

@@ -609,7 +609,7 @@ FusionTensor FusionArchGraphContext::build_norm(FusionTensor x, FusionTensor w, 
 
 FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, FusionTensor up_b,
                                                FusionTensor gate, FusionTensor gate_b, FusionTensor down, FusionTensor down_b,
-                                               FusionFfnAct act, int /*il*/) const {
+                                               FusionFfnAct act, int /*il*/, FusionTensor act_scales) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     // Sequential FFN (no gate branch): down(act(up(x))). Selected when the
     // caller passes an absent gate tensor, matching upstream FFN_SEQ archs.
@@ -628,6 +628,9 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
             case FusionFfnAct::kLimitedSwiglu:
                 fail("build_ffn: limited swiglu is an MoE expert activation in this slice");
                 break;
+        }
+        if (act_scales.present) {
+            cur = self->div(cur, act_scales);
         }
         cur = self->mul_mat(down, cur);
         if (down_b.present) {
