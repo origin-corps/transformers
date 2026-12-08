@@ -1477,7 +1477,7 @@ enum class SpecId {
     BailingMoe, BailingMoe2, SarvamMoe,
     Spark2_5, Ernie4_5, Ernie4_5_Moe, Plm, Ricursive, HrmText, Talkie, Jais, Jais2,
     GraniteMoe, GraniteMoeSwa, Exaone4, ExaoneMoe, MiniCpm3, MiniCpm5Moe,
-    Cohere, Helium,
+    Cohere, Helium, GraniteHybrid,
     Dbrx, Chameleon, Grok, Nemotron,
 };
 
@@ -3026,7 +3026,8 @@ const std::vector<ArchSpec>& specs() {
             spec.gen_rope_freqs = true;
             out.push_back(std::move(spec));
         }
-        {   // granitemoe-swa (wire arch granite_swa; fused gate_up experts kept fused)
+        {   // granitemoe-swa (wire arch granite_swa; fused gate_up/shared
+            // experts split like GraniteMoe for the MoE granite_swa builder)
             ArchSpec spec;
             spec.id = SpecId::GraniteMoeSwa;
             spec.wire_arch = "granite_swa";
@@ -3037,6 +3038,21 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "llama";
             spec.permute_qk = true;
             spec.gen_rope_freqs = true;
+            out.push_back(std::move(spec));
+        }
+        {   // granitemoehybrid (per-layer Mamba2/attention hybrid; fused
+            // routed experts + shared MLP split like GraniteMoe)
+            ArchSpec spec;
+            spec.id = SpecId::GraniteHybrid;
+            spec.wire_arch = "granitehybrid";
+            spec.hf_archs = {"GraniteMoeHybridForCausalLM", "granitemoehybrid"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.router", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mamba.in_proj", "blk.{bid}.ssm_in"});
+            spec.rules.push_back({"model.layers.{bid}.mamba.conv1d", "blk.{bid}.ssm_conv1d"});
+            spec.rules.push_back({"model.layers.{bid}.mamba.out_proj", "blk.{bid}.ssm_out"});
+            spec.tokenizer_model = "llama";
+            spec.permute_qk = true;
             out.push_back(std::move(spec));
         }
         {   // exaone4 (llama-style names, sliding window pattern variants)
@@ -3594,6 +3610,7 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
         case SpecId::GraniteSwa:
         case SpecId::GraniteMoe:
         case SpecId::GraniteMoeSwa:
+        case SpecId::GraniteHybrid:
         case SpecId::Nanbeige:
         case SpecId::Arcee:
         case SpecId::InternLm3:
@@ -3605,14 +3622,16 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             if (auto vocab = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *vocab);
             std::optional<uint64_t> rope_dim;
             if (spec.id == SpecId::Granite || spec.id == SpecId::GraniteSwa ||
-                spec.id == SpecId::GraniteMoe || spec.id == SpecId::GraniteMoeSwa) {
+                spec.id == SpecId::GraniteMoe || spec.id == SpecId::GraniteMoeSwa ||
+                spec.id == SpecId::GraniteHybrid) {
                 if (geom.hidden && geom.heads && *geom.heads != 0) rope_dim = *geom.hidden / *geom.heads;
             } else {
                 rope_dim = geom.head_dim;
             }
             if (rope_dim) meta_u32(file, arch_key(arch, ".rope.dimension_count"), *rope_dim);
             if (spec.id == SpecId::Granite || spec.id == SpecId::GraniteSwa ||
-                spec.id == SpecId::GraniteMoe || spec.id == SpecId::GraniteMoeSwa) {
+                spec.id == SpecId::GraniteMoe || spec.id == SpecId::GraniteMoeSwa ||
+                spec.id == SpecId::GraniteHybrid) {
                 if (auto v = cfg.f64({"attention_multiplier"})) meta_f32(file, arch_key(arch, ".attention.scale"), *v);
                 if (auto v = cfg.f64({"embedding_multiplier"})) meta_f32(file, arch_key(arch, ".embedding_scale"), *v);
                 if (auto v = cfg.f64({"residual_multiplier"})) meta_f32(file, arch_key(arch, ".residual_scale"), *v);
@@ -3623,9 +3642,11 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                 meta_bool(file, arch_key(arch, ".skip_loop_final_norm"),
                           cfg.boolean("skip_loop_final_norm").value_or(false));
             }
-            if (spec.id == SpecId::GraniteMoe || spec.id == SpecId::GraniteMoeSwa) {
+            if (spec.id == SpecId::GraniteMoe || spec.id == SpecId::GraniteMoeSwa ||
+                spec.id == SpecId::GraniteHybrid) {
                 if (auto v = cfg.u64({"shared_intermediate_size"})) {
                     meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *v);
+                    meta_u32(file, arch_key(arch, ".feed_forward_length_shexp"), *v);
                 }
             }
             if (spec.id == SpecId::GraniteSwa || spec.id == SpecId::GraniteMoeSwa) {
@@ -3643,6 +3664,27 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                 }
                 file.metadata.emplace_back(arch_key(arch, ".attention.sliding_window_pattern"),
                                            ModelWireValue::make_bool_array(pattern));
+            }
+            if (spec.id == SpecId::GraniteHybrid) {
+                if (auto v = cfg.u64({"mamba_d_conv"})) meta_u32(file, arch_key(arch, ".ssm.conv_kernel"), *v);
+                if (geom.hidden) {
+                    const double expand = cfg.f64({"mamba_expand"}).value_or(2.0);
+                    meta_u32(file, arch_key(arch, ".ssm.inner_size"),
+                             static_cast<uint64_t>(expand * static_cast<double>(*geom.hidden)));
+                }
+                if (auto v = cfg.u64({"mamba_d_state"})) meta_u32(file, arch_key(arch, ".ssm.state_size"), *v);
+                if (auto v = cfg.u64({"mamba_n_heads"})) meta_u32(file, arch_key(arch, ".ssm.time_step_rank"), *v);
+                if (auto v = cfg.u64({"mamba_n_groups"})) meta_u32(file, arch_key(arch, ".ssm.group_count"), *v);
+                const Json* layer_types = cfg.find("layer_types");
+                if (layer_types == nullptr) layer_types = cfg.find("layers_block_type");
+                if (layer_types != nullptr && layer_types->type == Json::Type::Array) {
+                    std::vector<uint32_t> recurrent;
+                    for (const Json& item : layer_types->array) {
+                        recurrent.push_back(item.type == Json::Type::String && item.str == "mamba" ? 1u : 0u);
+                    }
+                    file.metadata.emplace_back(arch_key(arch, ".attention.recurrent_layers"),
+                                               ModelWireValue::make_uint32_array(recurrent));
+                }
             }
             if (spec.id == SpecId::Apertus1p5) {
                 // Range-validated before conversion (see convert_hf_dir_to_model_wire).
@@ -6391,7 +6433,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             split_handled = true;
             report.skipped_tensors.push_back(name);
             continue;
-        } else if (spec->id == SpecId::GraniteMoe &&
+        } else if ((spec->id == SpecId::GraniteMoe || spec->id == SpecId::GraniteMoeSwa ||
+                    spec->id == SpecId::GraniteHybrid) &&
                    (ends_with(name, "block_sparse_moe.input_linear.weight") ||
                     ends_with(name, "block_sparse_moe.experts.gate_up_proj") ||
                     ends_with(name, "block_sparse_moe.experts.gate_up_proj.weight"))) {
@@ -6429,7 +6472,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             };
             emit_experts(collect(false), ".ffn_gate_exps.weight");
             emit_experts(collect(true), ".ffn_up_exps.weight");
-        } else if (spec->id == SpecId::GraniteMoe &&
+        } else if ((spec->id == SpecId::GraniteMoe || spec->id == SpecId::GraniteMoeSwa ||
+                    spec->id == SpecId::GraniteHybrid) &&
                    ends_with(name, "shared_mlp.input_linear.weight")) {
             split_handled = true;
             auto bid = extract_block_id(name);
@@ -6460,7 +6504,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             auto bid = extract_block_id(name);
             if (!bid) { fail("granitemoe shared output_linear tensor has an unparseable block id: " + name); return; }
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down.weight", tensor.shape, emitted);
-        } else if (spec->id == SpecId::GraniteMoe &&
+        } else if ((spec->id == SpecId::GraniteMoe || spec->id == SpecId::GraniteMoeSwa ||
+                    spec->id == SpecId::GraniteHybrid) &&
                    ends_with(name, "block_sparse_moe.experts.down_proj")) {
             // Current HF modeling stores routed down experts as one bare
             // 3D Parameter (no .weight suffix); emit with the wire suffix.
@@ -6468,37 +6513,45 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             auto bid = extract_block_id(name);
             if (!bid) { fail("granitemoe experts.down_proj has an unparseable block id: " + name); return; }
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down_exps.weight", tensor.shape, emitted);
-        } else if (spec->id == SpecId::GraniteMoeSwa &&
-                   (ends_with(name, "block_sparse_moe.experts.gate_up_proj") ||
-                    ends_with(name, "block_sparse_moe.input_linear.weight"))) {
-            // Kept fused: inference reads a single ffn_gate_up_exps tensor.
+        } else if (spec->id == SpecId::GraniteHybrid &&
+                   ends_with(name, ".mamba.conv1d.weight")) {
+            // HF Conv1d weight is [conv_dim, 1, d_conv]; wire layout is 2D.
             split_handled = true;
             auto bid = extract_block_id(name);
-            const uint64_t ff_dim = cfg.u64({"intermediate_size"}).value_or(0);
-            if (!bid || tensor.shape.size() != 3 || ff_dim == 0 || tensor.shape[1] != 2 * ff_dim) {
-                fail("granitemoe-swa fused gate_up tensor is malformed: " + name);
+            if (!bid || tensor.shape.size() != 3 || tensor.shape[1] != 1) {
+                fail("granitehybrid conv1d tensor is malformed: " + name);
                 return;
             }
-            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_gate_up_exps.weight", tensor.shape, emitted);
-        } else if (spec->id == SpecId::GraniteMoeSwa &&
-                   ends_with(name, "block_sparse_moe.experts.down_proj")) {
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ssm_conv1d.weight",
+                      {tensor.shape[0], tensor.shape[2]}, emitted);
+        } else if (spec->id == SpecId::GraniteHybrid &&
+                   (ends_with(name, ".mamba.A_log") || ends_with(name, ".mamba.D") ||
+                    ends_with(name, ".mamba.dt_bias") || ends_with(name, ".mamba.norm.weight"))) {
+            // Mamba2 side tensors: A/D emit as {n_heads, 1} so wire dims
+            // read {1, n_heads}; the gated norm weight emits grouped as
+            // {n_groups, d_inner / n_groups}.
             split_handled = true;
             auto bid = extract_block_id(name);
-            if (!bid) { fail("granitemoe-swa down_proj tensor has an unparseable block id: " + name); return; }
-            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down_exps.weight", tensor.shape, emitted);
-        } else if (spec->id == SpecId::GraniteMoeSwa &&
-                   ends_with(name, "shared_mlp.input_linear.weight")) {
-            // Kept fused as the single ffn_up_shexp tensor.
-            split_handled = true;
-            auto bid = extract_block_id(name);
-            const uint64_t shared_ff = cfg.u64({"shared_intermediate_size", "intermediate_size"}).value_or(0);
-            if (!bid || tensor.shape.empty() || shared_ff == 0 ||
-                tensor.shape[tensor.shape.size() - 2] != 2 * shared_ff) {
-                fail("granitemoe-swa shared input_linear tensor is malformed: " + name);
-                return;
+            if (!bid) { fail("granitehybrid mamba tensor has an unparseable block id: " + name); return; }
+            const std::string pre = "blk." + std::to_string(*bid);
+            if (ends_with(name, ".mamba.A_log")) {
+                emit_wire(tensor, pre + ".ssm_a.weight", {tensor.shape[0], 1}, emitted);
+            } else if (ends_with(name, ".mamba.D")) {
+                emit_wire(tensor, pre + ".ssm_d.weight", {tensor.shape[0], 1}, emitted);
+            } else if (ends_with(name, ".mamba.dt_bias")) {
+                emit_wire(tensor, pre + ".ssm_dt.bias", tensor.shape, emitted);
+            } else {
+                const uint64_t n_group = cfg.u64({"mamba_n_groups"}).value_or(0);
+                const double expand = cfg.f64({"mamba_expand"}).value_or(2.0);
+                const uint64_t d_inner = geom.hidden
+                    ? static_cast<uint64_t>(expand * static_cast<double>(*geom.hidden)) : 0;
+                if (n_group == 0 || d_inner == 0 || tensor.shape.size() != 1 || tensor.shape[0] != d_inner) {
+                    fail("granitehybrid mamba norm tensor is malformed: " + name);
+                    return;
+                }
+                emit_wire(tensor, pre + ".ssm_norm.weight", {n_group, d_inner / n_group}, emitted);
             }
-            emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_up_shexp.weight", tensor.shape, emitted);
-        } else if (spec->id == SpecId::GraniteMoeSwa &&
+        } else if ((spec->id == SpecId::GraniteMoeSwa || spec->id == SpecId::GraniteHybrid) &&
                    ends_with(name, "shared_mlp.output_linear.weight")) {
             split_handled = true;
             auto bid = extract_block_id(name);

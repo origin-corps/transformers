@@ -243,6 +243,8 @@ HfArchMapping hf_config_to_arch_hparams(const HfPretrainedConfig& cfg) {
         {"helium", "llama", "helium dense llama backbone; checkpoint q/k already in interleaved-rope layout; no +1 norms; untied output"},
         {"granitemoeshared", "granitemoe", "granitemoeshared on the granitemoe backbone (shared expert from shared_intermediate_size; fused gate_up experts split by converter)"},
         {"sarvam_moe", "bailingmoe2", "sarvam_moe shares the bailingmoe2 wire (full rotary; expert-bias zero-mean normalization in converter)"},
+        {"granitemoe_swa", "granite_swa", "granitemoe_swa MoE on the granite_swa backbone (sliding window + sinks; shared expert from shared_intermediate_size)"},
+        {"granitemoehybrid", "granitehybrid", "granitemoehybrid per-layer Mamba2/attention hybrid (recurrent pattern + ssm sizes have no FusionArchHyperparams slot; converter emits them as metadata)"},
     };
     const FamilyRule* rule = nullptr;
     for (const FamilyRule& candidate : kRules) {
