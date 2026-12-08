@@ -1263,9 +1263,32 @@ int main() {
                        0, 0, 0, 0, 0, 0, 0, 0},
                       1e-6);
         }
-    }
-
-        if (run_case("state_store_rollback_short", graph, inputs, logits)) {
+    // Rollback short history (upstream Kw = min(n_tok, K) rule):
+    // n_rs_seq=2 (K=3), conv_x [3,1], n_cols=2 -> n_tok=1, Kw=1:
+    // only slot0 (current [2,3]) written; slots 1,2 keep sentinels.
+    {
+        StubModel model;
+        quant::FusionArchCparams cp;
+        cp.n_rs_seq = 2;
+        quant::FusionArchGraphContext graph(model, quant::FusionUbatch{}, cp);
+        quant::FusionRecurrentState rs;
+        quant::FusionGraphInputRs inp;
+        inp.mctx = &rs;
+        auto state = graph.input_tensor("cstate_short", 6, 1);
+        auto conv_x = graph.input_tensor("convx_short", 3, 1, 1);
+        graph.build_conv_state_store(&inp, state, conv_x, 2, 0);
+        graph.t_logits = graph.reshape_2d(state, 6, 1);
+        const float sd[6] = {9, 9, 9, 9, 9, 9};
+        const float cd[3] = {1, 2, 3};
+        Inputs inputs;
+        inputs["cstate_short"] = {sd, 6};
+        inputs["convx_short"] = {cd, 3};
+        quant::FusionExecutor exec;
+        std::vector<float> logits;
+        std::string error;
+        const bool ok_run = exec.run(graph, inputs, logits, &error);
+        CHECK(ok_run);
+        if (ok_run) {
             check_vec("state_store_rollback_short", logits, {2, 3, 9, 9, 9, 9}, 1e-6);
         }
     }
@@ -2976,6 +2999,7 @@ int main() {
                 for (int j = 0; j < 4; ++j) expected.push_back(i + 1);
             check_vec("rwkv_wkv7_f16", logits, expected, 1e-2);
         }
+    }
     }
 
     if (failures == 0) {
