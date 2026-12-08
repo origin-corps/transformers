@@ -2,10 +2,10 @@
 // This file: DynamicBatcher (D11) + EmbeddingEndpoint (D18) + Reranker (D19)
 // + GrammarDecoder (D20), plus the file-local static helpers text_to_token_ids
 // and extract_hidden_state (used only by EmbeddingEndpoint/Reranker, moved with them).
-// NOTE: MultiQueryAttention / GroupedQueryAttention / SlidingWindowAttention / ALiBi
-// are declared in include/quant/inference_opt.h but have zero definitions anywhere
-// in the repo (verified by grep for "MultiQueryAttention::" etc. under src/),
-// so there are no bodies to move for them. Declarations stay in the header.
+// NOTE (updated 2026-12-08, DEFECTS I-1): MultiQueryAttention /
+// GroupedQueryAttention / SlidingWindowAttention / ALiBi were previously
+// declaration-only; real definitions now live in
+// src/inference/inference_attention.cpp.
 #include "quant/inference_opt.h"
 #include "quant/math.h"
 #include "quant/int8_quant.h"
@@ -22,6 +22,25 @@ namespace quant {
 // ===========================================================================
 // D11: Dynamic batching — variable batch sizes
 // ===========================================================================
+static std::vector<int> text_to_token_ids(const std::string& text, int vocab_size) {
+    std::vector<int> ids;
+    for (char c : text)
+        ids.push_back((int)(unsigned char)c % vocab_size);
+    if (ids.empty()) ids.push_back(0);
+    return ids;
+}
+
+// DEFECTS I-3: encode through the wired real tokenizer when present;
+// the byte-id mapping remains only as the documented no-tokenizer fallback.
+static std::vector<int> encode_with_tokenizer(Tokenizer* tok, const std::string& text,
+                                              int vocab_size) {
+    if (tok) {
+        auto ids = tok->encode(text);
+        if (!ids.empty()) return ids;
+    }
+    return text_to_token_ids(text, vocab_size);
+}
+
 DynamicBatcher::DynamicBatcher(Model* model) : model_(model) {}
 
 std::vector<std::string> DynamicBatcher::batch_generate(
@@ -36,9 +55,8 @@ std::vector<std::string> DynamicBatcher::batch_generate(
     std::vector<std::vector<int>> token_ids;
     size_t max_len = 0;
     for (auto& p : prompts) {
-        std::vector<int> ids;
-        for (char c : p) ids.push_back((int)(unsigned char)c);
-        if (ids.empty()) ids.push_back(0);
+        std::vector<int> ids =
+            encode_with_tokenizer(tokenizer_, p, (int)model_->vocab_size());
         token_ids.push_back(ids);
         max_len = std::max(max_len, ids.size());
     }
@@ -85,7 +103,11 @@ std::vector<std::string> DynamicBatcher::batch_generate(
         }
 
         std::string result;
-        for (int id : gen) result += std::to_string(id) + " ";
+        if (tokenizer_) {
+            result = tokenizer_->decode(gen);
+        } else {
+            for (int id : gen) result += std::to_string(id) + " ";
+        }
         results.push_back(result);
     }
 
@@ -96,14 +118,6 @@ std::vector<std::string> DynamicBatcher::batch_generate(
 // D18: Embedding endpoint — last hidden state extraction
 // ===========================================================================
 EmbeddingEndpoint::EmbeddingEndpoint(Model* model) : model_(model) {}
-
-static std::vector<int> text_to_token_ids(const std::string& text, int vocab_size) {
-    std::vector<int> ids;
-    for (char c : text)
-        ids.push_back((int)(unsigned char)c % vocab_size);
-    if (ids.empty()) ids.push_back(0);
-    return ids;
-}
 
 static Tensor extract_hidden_state(DenseModel* dm, const std::vector<int>& token_ids) {
     int64_t S = (int64_t)token_ids.size();
@@ -122,8 +136,16 @@ static Tensor extract_hidden_state(DenseModel* dm, const std::vector<int>& token
             mask.data<float>()[i * S + j] = 0.0f;
 
     Tensor h = dm->tok_embeddings->forward(input);
+    // Embedding::forward returns flat {B*S, hidden}; layers expect
+    // {B, S, hidden} (same reshape DenseModel::forward applies). Without
+    // this, embed()/score() threw "reshape: size mismatch" on any model.
+    if (h.rank() == 2) h = h.reshape(Shape{1, S, h.dim(1)});
+    // DEFECTS I-3: size the cache by KV heads (GQA), not query heads -
+    // same bug class as generator.cpp's kv_heads_for().
+    const int64_t kv_heads =
+        dm->config.num_kv_heads > 0 ? dm->config.num_kv_heads : dm->config.num_heads;
     KVCache cache((int)dm->layers.size(), dm->config.max_seq_len,
-                  dm->config.num_heads, dm->config.head_dim);
+                  kv_heads, dm->config.head_dim);
     for (size_t l = 0; l < dm->layers.size(); l++)
         h = dm->layers[l]->forward(h, positions, mask, cache, (int)l);
     h = dm->norm->forward(h);
@@ -140,7 +162,7 @@ Tensor EmbeddingEndpoint::embed(const std::string& text) {
         return fallback;
     }
 
-    auto ids = text_to_token_ids(text, (int)model_->vocab_size());
+    auto ids = encode_with_tokenizer(tokenizer_, text, (int)model_->vocab_size());
     Tensor hidden = extract_hidden_state(dm, ids);
     int64_t S = hidden.dim(1);
     int64_t D = hidden.dim(2);
@@ -191,8 +213,8 @@ float Reranker::score(const std::string& query, const std::string& document) {
     if (!dm) return 0.0f;
 
     // Cross-encoder: concatenate query + document tokens
-    auto q_ids = text_to_token_ids(query, (int)model_->vocab_size());
-    auto d_ids = text_to_token_ids(document, (int)model_->vocab_size());
+    auto q_ids = encode_with_tokenizer(tokenizer_, query, (int)model_->vocab_size());
+    auto d_ids = encode_with_tokenizer(tokenizer_, document, (int)model_->vocab_size());
 
     std::vector<int> combined = q_ids;
     combined.push_back(1); // [SEP]
