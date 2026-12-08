@@ -1118,12 +1118,10 @@ void PagedKVCacheBase::flush_to_disk() {
 }
 
 void PagedKVCacheBase::load_from_disk() {
-    // A1 HIGH (DEFECTS.md): same lock contract as flush_to_disk (worker race).
-    std::lock_guard<std::mutex> lock(async_mtx_);
-    // D6 W6/W7: header ABI frozen to void; per-block bool status is observed
-    // via state (on_disk==false == success). Failures keep block state.
-    // KV completion fix: *_locked calls require async_mtx_; use the public
-    // locking wrapper (the previous body invoked them unlocked).
+    // Snapshot on-disk ids under the lock, then reload through the
+    // public locking wrapper per block. No outer lock is held across
+    // the wrapper calls: async_mtx_ is non-recursive, so re-locking in
+    // load_from_disk(layer,id) while holding it aborts (0xc0000409).
     PAGED_KV_DLOG("D-lfd-enter" << std::endl);
     std::vector<std::pair<int, int64_t>> targets;
     {
