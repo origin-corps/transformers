@@ -501,6 +501,8 @@ bool fusion_model_memory_can_shift(fusion_model_memory_t mem);
 // shape mismatches, or non-F32 payloads; nothing is applied then.
 bool fusion_model_set_lora_adapters(fusion_model_context * ctx, const std::vector<fusion_model_adapter_lora> & adapters,
                                    std::string * error = nullptr);
+// True when per-context LoRA patched weights are currently applied.
+bool fusion_model_context_has_lora_patched(const fusion_model_context * ctx);
 
 size_t fusion_model_state_seq_get_data_ext(fusion_model_context * ctx, uint8_t * dst, size_t size, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags);
 size_t fusion_model_state_seq_get_size_ext(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags);

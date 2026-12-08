@@ -437,8 +437,23 @@ fusion_common_gguf_info fusion_common_get_gguf_info(const std::string & fname) {
 // ---------------------------------------------------------------------------
 
 fusion_common_context_seq_rm_type fusion_common_context_can_seq_rm(fusion_model_context *) {
-    // The tiny runtime has no checkpointable KV/state, so sequence
-    // removal supports no speculative/checkpoint workflow (honest NO).
+    // PROVEN BOUND (slice/runtime-blockers, item 6): the state
+    // prerequisites for checkpointed speculative decoding now exist
+    // and are proven bitwise on GGUF contexts (per-seq suffix rewind
+    // via per-position snapshots; FSQ1 state_seq_get/set round trip —
+    // tests/test_runtime_blockers.cpp). The remaining missing op is
+    // the speculative engine itself: fusion-common declares
+    // fusion_speculative_process/init/draft/accept/state DEFERRED-CORE
+    // (include/fusion/common/fusion_speculative.h:7-11,
+    // src/common/fusion_speculative.cpp:9-11) and the server shim's
+    // fusion_common_speculative_process returns false
+    // (model_shim_misc.cpp). Advertising PART/FULL here would make the
+    // server create a speculative context (model_context.cpp resets
+    // `spec` for any type != NO) whose every decode then throws
+    // "failed to process speculative batch" — worse than the honest
+    // NO, which warns "speculative decoding not supported by this
+    // context" and runs non-speculatively. Revisit when the core
+    // speculative engine lands; then GGUF contexts can return FULL.
     return FUSION_COMMON_CONTEXT_SEQ_RM_TYPE_NO;
 }
 
@@ -757,6 +772,14 @@ void fusion_common_set_adapter_lora(fusion_model_context * ctx, std::vector<fusi
     // F32 safetensors adapters); applies to GGUF recorded mul_mat
     // weight targets. Clears per-seq KV + recurrent state + snapshots
     // on any adapter change. Unsupported adapters fail loudly by name.
+    if (lora.empty() && !fusion_model_context_has_lora_patched(ctx)) {
+        // No adapters requested and none applied: silent no-op. (The
+        // server re-asserts the slot's list before every batch; an
+        // empty list must not spuriously fail/log on runtimes without
+        // LoRA, nor clear state. Clearing previously applied GGUF
+        // adapters goes through fusion_model_set_lora_adapters below.)
+        return;
+    }
     std::vector<fusion_model_adapter_lora> adapters;
     adapters.reserve(lora.size());
     for (const auto & info : lora) {
