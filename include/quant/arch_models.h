@@ -896,6 +896,17 @@ private:
     std::vector<int64_t> gate_widths_; // per-layer gate output width (per-head vs per-element)
 };
 
+class FusionLfm3Model final : public FusionArchModelBase {
+public:
+    FusionLfm3Model() : FusionArchModelBase(QuantArch::Lfm3) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    std::vector<bool> recurrent_; // per-layer shortconv (true) vs attention (false), probed from manifest
+};
+
 class FusionLfm2MoeModel final : public FusionArchModelBase {
 public:
     FusionLfm2MoeModel() : FusionArchModelBase(QuantArch::Lfm2moe) {}
