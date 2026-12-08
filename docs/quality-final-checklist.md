@@ -153,6 +153,8 @@ git diff <prev-tip> <merged-tip> -U0 | Select-String '\+.*(TODO|FIXME|XXX|HACK|S
   registration stubs); those are dispositions, not bare TODO/FIXME.
 - Ledger `--check` at `5ded1a3`: **check OK; 992 rows; 50 vendor
   rows; disjoint populations; every closure carries evidence+reason.**
+  Superseded by wave-3 at `79eae3c`: still check OK, closures now
+  C1 58 / C2 14 / C3 906 / C4 14 (re-run by auditor).
 
 ## 3. Naming census + compatibility analysis
 
@@ -285,9 +287,10 @@ must say which tip they measured; stale current claims must match live.
       non-zero on failure; re-run. **Not changed** (mechanical-only
       scope; cannot invent floor values).
 - [ ] **GGML todo ledger:** `docs/llama-todo-ledger.jsonl` **992**
-      rows + **50** vendor rows (disjoint); closures **C1 closed_verified
-      6 / C2 implemented_unverified 8 / C3 open_pending 967 /
-      C4 wontfix 11**; `scripts/llama_todo_ledger.py --check` exit 0;
+      rows + **50** vendor rows (disjoint); closures at `5ded1a3`
+      **C1 6 / C2 8 / C3 967 / C4 11**, superseded at `79eae3c` by
+      wave-3 to **C1 58 / C2 14 / C3 906 / C4 14**;
+      `scripts/llama_todo_ledger.py --check` exit 0;
       summary `docs/llama-todo-ledger-summary.md` matches; doc
       historical snapshots labeled with tip. (Baseline §1.5 snapshot
       at `a79dba6` shows older counts; current section shows match.)
