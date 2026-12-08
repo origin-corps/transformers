@@ -435,6 +435,9 @@ bool fusion_model_get_causal_attn(const fusion_model_context * ctx);
 // ADAPT-L3-POOLING: the pinned upstream getter shares its name with the enum
 // type; the Fusion shim spells it fusion_model_get_pooling_type.
 fusion_model_pooling_type fusion_model_get_pooling_type(const fusion_model_context * ctx);
+// Returns the number of chars/bytes written (or required when text is null or
+// text_len_max <= 0); returns INT32_MIN when the detokenized size exceeds the
+// int32_t limit (oversized token pieces), and -1 on invalid arguments.
 int32_t fusion_model_detokenize(const fusion_model_vocab * vocab, const fusion_model_token * tokens, int32_t n_tokens,
                                 char * text, int32_t text_len_max, bool remove_special, bool unparse_special);
 fusion_model_perf_context_data fusion_model_perf_context(const fusion_model_context * ctx);
