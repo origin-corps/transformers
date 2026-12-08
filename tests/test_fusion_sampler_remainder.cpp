@@ -605,6 +605,170 @@ static void test_dist_seed_paths() {
     }
 }
 
+// Pinned `llama_sampler_dist_apply` outputs captured from a scratch
+// build of pinned llama.cpp @4f96610 `llama_sampler_init_dist(12345)`
+// on identical inputs; original order + ids + size + probs + logits +
+// selected verified. Fixed-seed replay vs pinned upstream, not just
+// Fusion-internal replay. Expected values printed by pinned upstream
+// `%.9g`; checked here at 1e-5. No re-sorting inside Dist.
+static void test_dist_pinned_fixed_seed() {
+    const uint32_t seed = 12345;
+    auto apply = [&](fusion_core_sampler * s, std::vector<fusion_token_data> & data, bool sorted) {
+        fusion_token_data_array arr{data.data(), data.size(), -1, sorted};
+        sops->sampler_apply(s, &arr);
+        return arr;
+    };
+    // shuffled original-order probs id12=.125 id10=.5 id14=.05
+    // id11=.25 id13=.075; size 5; ids/order/logits preserved; selected
+    // index 3 (id 11); output p original probs (already summing 1).
+    {
+        auto * s = sops->init_dist(seed);
+        std::vector<fusion_token_data> data = {{12, std::log(0.125f), 0.31f}, {10, std::log(0.5f), 0.31f},
+                                               {14, std::log(0.05f), 0.31f},  {11, std::log(0.25f), 0.31f},
+                                               {13, std::log(0.075f), 0.31f}};
+        const std::vector<float> logits_before = {data[0].logit, data[1].logit, data[2].logit,
+                                                  data[3].logit, data[4].logit};
+        auto arr = apply(s, data, false);
+        CHECK(arr.size == 5 && !arr.sorted);
+        CHECK(arr.selected == 3);
+        CHECK(arr.data[arr.selected].id == 11);
+        const fusion_token ids_expect[] = {12, 10, 14, 11, 13};
+        const float p_expect[] = {0.125f, 0.5f, 0.049999997f, 0.25f, 0.0749999955f};
+        for (size_t i = 0; i < 5; ++i) {
+            CHECK(arr.data[i].id == ids_expect[i]);
+            CHECK_NEAR(arr.data[i].p, p_expect[i], 1e-5);
+            CHECK_NEAR(arr.data[i].logit, logits_before[i], 1e-6);
+        }
+        sops->sampler_free(s);
+    }
+    // sorted descending logits ids 10 .5,11 .25,12 .125,13 .075,
+    // 14 .05; selected index 3 (id 13); output renormalized p + stable
+    // ids/order/logits.
+    {
+        auto * s = sops->init_dist(seed);
+        std::vector<fusion_token_data> data = {{10, std::log(0.5f), 0.0f},  {11, std::log(0.25f), 0.0f},
+                                               {12, std::log(0.125f), 0.0f}, {13, std::log(0.075f), 0.0f},
+                                               {14, std::log(0.05f), 0.0f}};
+        auto arr = apply(s, data, true);
+        CHECK(arr.size == 5 && arr.sorted);
+        CHECK(arr.selected == 3);
+        CHECK(arr.data[arr.selected].id == 13);
+        const fusion_token ids_expect[] = {10, 11, 12, 13, 14};
+        const float p_expect[] = {0.5f, 0.25f, 0.125f, 0.0749999955f, 0.049999997f};
+        for (size_t i = 0; i < 5; ++i) {
+            CHECK(arr.data[i].id == ids_expect[i]);
+            CHECK_NEAR(arr.data[i].p, p_expect[i], 1e-5);
+        }
+        sops->sampler_free(s);
+    }
+    // size 1: order/size intact; one RNG draw consumed; p forced 1;
+    // selected 0. Fixed-seed replay next on a fresh pinned/Fusion
+    // stream reproduces (Fusion replay tested in test_dist_seed_paths;
+    // pinned size1 output captured at id42 logit ln(.7) selected id42
+    // printed %.9g as -0.356674969; logit not a checked output here
+    // because it is preserved, value printed by pinned harness).
+    {
+        auto * s = sops->init_dist(seed);
+        std::vector<fusion_token_data> data = {{42, std::log(0.7f), 0.0f}};
+        auto arr = apply(s, data, false);
+        CHECK(arr.size == 1);
+        CHECK(arr.selected == 0);
+        CHECK(arr.data[0].id == 42);
+        CHECK_NEAR(arr.data[0].p, 1.0, 1e-6);
+        CHECK_NEAR(arr.data[0].logit, std::log(0.7f), 1e-6);
+        sops->sampler_free(s);
+    }
+    // simple ids 0..3 probs .4 .3 .2 .1; selected id 2 (pinned pick).
+    {
+        auto * s = sops->init_dist(seed);
+        std::vector<fusion_token_data> data = {{0, std::log(0.4f), 0.0f}, {1, std::log(0.3f), 0.0f},
+                                               {2, std::log(0.2f), 0.0f}, {3, std::log(0.1f), 0.0f}};
+        auto arr = apply(s, data, false);
+        CHECK(arr.size == 4);
+        CHECK(arr.selected == 2);
+        CHECK(arr.data[arr.selected].id == 2);
+        const float p_expect[] = {0.400000006f, 0.299999982f, 0.199999988f, 0.100000001f};
+        for (size_t i = 0; i < 4; ++i) CHECK_NEAR(arr.data[i].p, p_expect[i], 1e-5);
+        sops->sampler_free(s);
+    }
+}
+
+// Random-distribution correctness (not just matching one pick): fixed
+// seed, N independent draws over ids 0..3 with probs .4/.3/.2/.1 in
+// original order; empirical frequencies match within .01; per-draw
+// probs sum to 1; ids/order/size unchanged; selected index valid.
+// Fixed-seed exact match vs pinned already tested above. N=40000,
+// tolerance .01 deterministic under this seeded stream.
+static void test_dist_random_distribution() {
+    auto * s = sops->init_dist(12345);
+    const int n_draws = 40000;
+    const int n_tokens = 4;
+    const double expect[n_tokens] = {0.4, 0.3, 0.2, 0.1};
+    long counts[n_tokens] = {0, 0, 0, 0};
+    for (int step = 0; step < n_draws; ++step) {
+        std::vector<fusion_token_data> data;
+        for (int i = 0; i < n_tokens; ++i) {
+            data.push_back({i, std::log(static_cast<float>(expect[static_cast<size_t>(i)])), 0.0f});
+        }
+        // logits ln(p), p=.4/.3/.2/.1 (already sums to 1); output
+        // order unchanged; size unchanged; output probs match p.
+        fusion_token_data_array arr{data.data(), data.size(), -1, false};
+        sops->sampler_apply(s, &arr);
+        CHECK(arr.size == static_cast<size_t>(n_tokens));
+        CHECK(arr.selected >= 0 && arr.selected < n_tokens);
+        CHECK(arr.data[arr.selected].id == arr.selected);
+        float p_sum = 0.0f;
+        for (int i = 0; i < n_tokens; ++i) {
+            CHECK(arr.data[i].id == i);
+            p_sum += arr.data[i].p;
+        }
+        CHECK_NEAR(p_sum, 1.0, 1e-5);
+        ++counts[arr.selected];
+    }
+    for (int i = 0; i < n_tokens; ++i) {
+        const double got = static_cast<double>(counts[i]) / n_draws;
+        if (std::fabs(got - expect[static_cast<size_t>(i)]) > 0.01) {
+            std::printf("FAIL %s:%d: token %d freq=%.6f expect %.6f\n", __FILE__, __LINE__, i, got, expect[i]);
+            ++failures;
+        }
+    }
+    sops->sampler_free(s);
+}
+
+// Full output replay across sampler_reset, not only selected replay:
+// ids/order, size, probs, logits, selected, sorted flag. Fixed seed.
+static void test_dist_reset_full_replay() {
+    auto * s = sops->init_dist(12345);
+    struct Snapshot {
+        std::vector<fusion_token_data> data;
+        size_t size;
+        int64_t selected;
+        bool sorted;
+    };
+    auto run = [&]() {
+        std::vector<fusion_token_data> data = {{0, std::log(0.4f), 0.0f}, {1, std::log(0.3f), 0.0f},
+                                               {2, std::log(0.2f), 0.0f}, {3, std::log(0.1f), 0.0f}};
+        const bool sorted = false;
+        fusion_token_data_array arr{data.data(), data.size(), -1, sorted};
+        sops->sampler_apply(s, &arr);
+        return Snapshot{data, arr.size, arr.selected, arr.sorted};
+    };
+    auto first = run();
+    (void)run();
+    sops->sampler_reset(s);
+    auto replay = run();
+    CHECK(first.size == replay.size);
+    CHECK(first.selected == replay.selected);
+    CHECK(first.sorted == replay.sorted);
+    CHECK(first.data.size() == replay.data.size());
+    for (size_t i = 0; i < first.data.size(); ++i) {
+        CHECK(first.data[i].id == replay.data[i].id);
+        CHECK_NEAR(first.data[i].p, replay.data[i].p, 1e-7);
+        CHECK_NEAR(first.data[i].logit, replay.data[i].logit, 1e-7);
+    }
+    sops->sampler_free(s);
+}
+
 int main() {
     sops = fusion_core_seam_sampler_ops();
     if (!sops) {
@@ -617,6 +781,9 @@ int main() {
     test_dry_exotic();
     test_temp_ext_graph_domain();
     test_dist_seed_paths();
+    test_dist_pinned_fixed_seed();
+    test_dist_reset_full_replay();
+    test_dist_random_distribution();
     if (failures == 0) {
         std::printf("test_fusion_sampler_remainder: ALL OK\n");
         return 0;
