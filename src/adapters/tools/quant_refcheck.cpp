@@ -34,6 +34,7 @@ static float bf16_to_fp32(uint16_t b) {
 
 struct TensorInfo {
     std::string shard;
+    int shard_idx = -1;      // index into shards_/headers_ (was: re-looked-up by name)
     int64_t off0;
     int64_t numel;
     std::vector<int64_t> shape;
@@ -57,14 +58,23 @@ public:
             return false;
         }
         const quant::JsonValue& wm = root["weight_map"];
+        // BUGFIX (D-2 build exposure): this loop used an undeclared `meta_` and
+        // assigned a fresh shards_.size() index to every tensor, so tensors in
+        // an already-seen shard pointed at the wrong header. Keep an explicit
+        // shard-name -> index map; map_ stays tensor-name -> shard index.
+        std::unordered_map<std::string, int> shard_index;
         for (const auto& kv : wm.obj) {
-            TensorInfo ti;
-            ti.shard = kv.second.as_string();
-            auto it = meta_.find(ti.shard);
-            map_[kv.first] = (int)shards_.size();
-            if (it == meta_.end()) {
-                shards_.push_back(ti.shard);
+            const std::string shard = kv.second.as_string();
+            auto it = shard_index.find(shard);
+            int idx;
+            if (it == shard_index.end()) {
+                idx = (int)shards_.size();
+                shards_.push_back(shard);
+                shard_index.emplace(shard, idx);
+            } else {
+                idx = it->second;
             }
+            map_[kv.first] = idx;
         }
         // parse each shard header once
         for (size_t i = 0; i < shards_.size(); i++) {
@@ -74,6 +84,7 @@ public:
             TensorInfo& ti = info_[kv.first];
             ti.shard = kv.second.as_string();
             int si = map_[kv.first];
+            ti.shard_idx = si;
             const auto& hdr = headers_[si];
             auto tit = hdr.obj.find(kv.first);
             if (tit == hdr.obj.end()) { fprintf(stderr, "refcheck: tensor %s not in shard\n", kv.first.c_str()); return false; }
@@ -90,10 +101,9 @@ public:
         auto it = info_.find(name);
         if (it == info_.end()) { fprintf(stderr, "refcheck: no tensor %s\n", name.c_str()); return false; }
         const TensorInfo& ti = it->second;
-        int si = map_[ti.shard];
-        const quant::JsonValue& hdr = headers_[si];
-        int64_t data_start = hdr["data_offsets"][1].as_int() + hdr["data_offsets"][0].as_int() - hdr["data_offsets"][0].as_int();
-        data_start = 8 + (int64_t)hdr_json_len_[si];
+        if (ti.shard_idx < 0) { fprintf(stderr, "refcheck: tensor %s has no shard index\n", name.c_str()); return false; }
+        int si = ti.shard_idx;
+        int64_t data_start = 8 + (int64_t)hdr_json_len_[si];
         int64_t byte_off = ti.off0 + elem_offset * 2;
         // BUGFIX (bug census): "\\" separator breaks POSIX + unchecked fseek
         // (wrong offset → silent bad comparison). filesystem join + fseek check.
@@ -160,7 +170,9 @@ int main(int argc, char** argv) {
     }
     std::string dir = argv[1];
     SfReader r;
-    if (!r.init(dir, dir + "\\model.safetensors.index.json")) { fprintf(stderr, "refcheck: init failed\n"); return 1; }
+    const std::string index_path =
+        (std::filesystem::path(dir) / "model.safetensors.index.json").string();
+    if (!r.init(dir, index_path)) { fprintf(stderr, "refcheck: init failed\n"); return 1; }
 
     // ---- load engine outputs ----
     std::vector<float> eng_h(4096), eng_t0(4096);
