@@ -89,6 +89,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Afmoe:
         case QuantArch::Deepseek:
         case QuantArch::Lfm2:
+        case QuantArch::Lfm2moe:
             return true;
         default:
             return false;
@@ -205,6 +206,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Afmoe:
             case QuantArch::Deepseek:
             case QuantArch::Lfm2:
+            case QuantArch::Lfm2moe:
                 e.wave = 5;
                 break;
             case QuantArch::GraniteSwa:
@@ -320,6 +322,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Afmoe: return std::make_unique<FusionAfmoeModel>();
         case QuantArch::Deepseek: return std::make_unique<FusionDeepseekModel>();
         case QuantArch::Lfm2: return std::make_unique<FusionLfm2Model>();
+        case QuantArch::Lfm2moe: return std::make_unique<FusionLfm2MoeModel>();
         default: return nullptr;
     }
 }
