@@ -1,5 +1,7 @@
 #include "inference.h"
+#if defined(QUANT_ENGINE_GGUF_RUNTIME)
 #include "adapters/gguf_runtime.h"
+#endif
 #include "quant/qwen35_tokenizer.h"
 #include "quant/random.h"
 #include <chrono>
@@ -93,13 +95,16 @@ Status InferenceEngine::load(const std::string& quant_path) {
         if (owns_tokenizer_) { delete tokenizer_; tokenizer_ = nullptr; owns_tokenizer_ = false; }
 
         std::unique_ptr<DenseModel> model;
+#if defined(QUANT_ENGINE_GGUF_RUNTIME)
         if (adapters::model_file_is_gguf(quant_path)) {
             // Plug-and-play GGUF runtime (DEFECTS I-4): no conversion step.
             model = std::make_unique<DenseModel>();
             std::string err;
             if (!adapters::load_dense_from_gguf(quant_path, *model, err))
                 return Status::error(err);
-        } else {
+        } else
+#endif
+        {
             QuantReader reader(quant_path);
             auto config_data = reader.read_config();
 
@@ -128,6 +133,7 @@ Status InferenceEngine::load(const std::string& quant_path) {
             }
             if (loaded_json) tokenizer = std::move(qwen_tok);
         }
+#if defined(QUANT_ENGINE_GGUF_RUNTIME)
         if (!tokenizer && adapters::model_file_is_gguf(quant_path)) {
             // Embedded GGUF tokenizer (tokens/merges inside the model file).
             auto qwen_tok = std::make_unique<Qwen35Tokenizer>();
@@ -139,6 +145,7 @@ Status InferenceEngine::load(const std::string& quant_path) {
             }
             if (loaded_gguf) tokenizer = std::move(qwen_tok);
         }
+#endif
         if (!tokenizer) {
             std::string vocab_path = quant_path;
             size_t dot = vocab_path.rfind('.');
