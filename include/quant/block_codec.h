@@ -26,9 +26,6 @@ namespace quant {
 //   QG_1_5         16b scale + n signs + (n/2-16) ref. ->  1.50 BPW
 //   Q1sparse         4B FP32 scale + k*3 records         ->  2.00 BPW
 //   QG1sparse     4B header (2xFP16) + k*3 records    ->  2.00 BPW
-//   QG_6_K_L        6b*(n) + per-16 int8 scales + FP16 d->  6.5625 BPW
-//                    (Q6_K scheme: full 256-block = 210 B exact;
-//                     per-16 scales only when they fit the tail budget)
 //
 // Among the GRP variants, QG2 / QG4 carry REAL per-group AFFINE
 // state (scale + min): QG2 stores a 4-bit scale and a 4-bit min per
