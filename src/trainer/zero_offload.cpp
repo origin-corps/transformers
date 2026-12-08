@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cmath>
+#include <stdexcept>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -131,10 +132,16 @@ int64_t ZeROOffloadManager::v_bytes_from_tensor(const Tensor& t) const {
 }
 
 Tensor ZeROOffloadManager::shard_gradient(const Tensor& grad, int64_t rank, int64_t world_size) {
+    if (world_size <= 0 || rank < 0 || rank >= world_size)
+        throw std::invalid_argument(
+            "ZeROOffloadManager::shard_gradient: rank/world_size out of range");
     int64_t total = grad.numel();
+    // Equal shards for ranks [0, world_size); the LAST rank also takes the
+    // remainder tail (end clamps to total), so nothing is dropped.
     int64_t shard_size = total / world_size;
     int64_t start = rank * shard_size;
     int64_t end = std::min(start + shard_size, total);
+    if (rank == world_size - 1) end = total;
 
     Tensor shard(Shape{end - start}, DType::F32);
     std::memcpy(shard.data(), static_cast<const char*>(grad.data()) + start * sizeof(float),
@@ -143,9 +150,14 @@ Tensor ZeROOffloadManager::shard_gradient(const Tensor& grad, int64_t rank, int6
 }
 
 Tensor ZeROOffloadManager::unshard_gradient(const Tensor& local_grad, int64_t rank, int64_t world_size) {
-    // In real distributed training, this would be all-gather
-    // Here we just return the local shard
-    return local_grad.clone();
+    (void)local_grad; (void)rank; (void)world_size;
+    // DEFECTS A2: this used to return a local clone while claiming to be an
+    // all-gather. ZeROOffloadManager owns no process group/transport, so a
+    // real all-gather cannot be performed from here; fail loud instead of
+    // silently returning wrong-shaped data as if unsharded.
+    throw std::runtime_error(
+        "ZeROOffloadManager::unshard_gradient: no process group attached; "
+        "all-gather unavailable (use DistributedContext all_reduce/gather)");
 }
 
 int64_t ZeROOffloadManager::bytes_offloaded() const { return total_offloaded_; }
