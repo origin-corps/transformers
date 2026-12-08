@@ -230,6 +230,11 @@ target_include_directories(quant_wire_dequant PUBLIC include)
 target_link_libraries(quant_wire_dequant PUBLIC quant_core)
 set_target_properties(quant_wire_dequant PROPERTIES CXX_STANDARD 20)
 
+# Input-side HF checkpoint format adapters (third_party home by operator
+# order): clean-room C++20 dequantizers GPTQ/AWQ/bitsandbytes-4bit/FP8 ->
+# F32 feeding the converter below. No Fusion format codes are added.
+add_subdirectory(third_party/quant-format-adapters)
+
 # Model wire file library (L8): reader/writer + HF converter core.
 # Placement under src/adapters is justified beside the existing bridge
 # loaders; the library is dependency-free so it wires into the main build
@@ -241,7 +246,7 @@ add_library(quant_model_wire
   src/adapters/src/hf_tokenizer_spec.cpp
 )
 target_include_directories(quant_model_wire PUBLIC src/adapters/include)
-target_link_libraries(quant_model_wire PUBLIC quant_core PRIVATE quant_wire_dequant)
+target_link_libraries(quant_model_wire PUBLIC quant_core PRIVATE quant_wire_dequant quant_format_adapters)
 
 add_library(quant_trainer
   src/trainer/optimizer.cpp

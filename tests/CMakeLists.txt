@@ -217,6 +217,10 @@ if(QUANT_BUILD_MODEL_SERVER)
 endif()
 add_quant_test_full(test_hf_converter test_hf_converter.cpp quant_model_wire ${_default_timeout})
 set_tests_properties(test_hf_converter PROPERTIES LABELS "core;wire")
+# Checkpoint format adapters (input-side): GPTQ/AWQ/bitsandbytes/FP8 synthetic
+# checkpoint exact-value proofs + converter end-to-end (third_party lib).
+add_quant_test_full(test_hf_quant_adapters test_hf_quant_adapters.cpp quant_model_wire quant_format_adapters ${_default_timeout})
+set_tests_properties(test_hf_quant_adapters PROPERTIES LABELS "core;wire")
 # HF wave: config/tokenizer spec readers + GAP hparams mapping (mock graphs).
 add_quant_test_full(test_hf_config test_hf_config.cpp quant_model_wire quant_arch_models quant_tokenizer ${_default_timeout})
 set_tests_properties(test_hf_config PROPERTIES LABELS "core;wire")
@@ -474,6 +478,9 @@ set_tests_properties(test_kv_server_lifecycle PROPERTIES LABELS "inference")
 # ── Phase 11 missing tests B (J7) ──
 add_quant_test_full(test_autograd test_autograd.cpp quant_model ${_long_timeout})
 set_tests_properties(test_autograd PROPERTIES LABELS "training")
+# Unsloth-derived recipe reviews (independent C++20 implementations; no Python/Triton paste).
+add_quant_test_full(test_unsloth_training test_unsloth_training.cpp quant_model ${_default_timeout})
+set_tests_properties(test_unsloth_training PROPERTIES LABELS "training")
 add_quant_test_full(test_optimizer test_optimizer.cpp quant_trainer ${_default_timeout})
 set_tests_properties(test_optimizer PROPERTIES LABELS "training")
 add_quant_test_full(test_code_gen test_code_gen.cpp quant_engine ${_long_timeout})
