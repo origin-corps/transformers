@@ -189,7 +189,9 @@ add_library(quant_engine
   src/trainer/code_gen.cpp
 )
 target_include_directories(quant_engine PUBLIC include engines/inference engines/quant)
-target_link_libraries(quant_engine PUBLIC quant_inference quant_tokenizer quant_adapter)
+target_link_libraries(quant_engine PUBLIC quant_inference quant_tokenizer)
+# quant_adapter is added later (conditional on QUANT_BUILD_ADAPTERS);
+# the engine->adapter GGUF link is attached there via if(TARGET ...).
 
 
 
@@ -701,6 +703,13 @@ set_target_properties(inferno_train_sim PROPERTIES CXX_STANDARD 20)
 # build compiles adapters + their tests and ctest runs them (DEFECTS.md D-2).
 if(QUANT_BUILD_ADAPTERS)
   add_subdirectory(src/adapters)
+  # GGUF runtime inside InferenceEngine is optional: configs without
+  # adapters (e.g. XCFramework slices with QUANT_BUILD_ADAPTERS=OFF)
+  # compile the engine without it instead of failing to link.
+  if(TARGET quant_adapter)
+    target_link_libraries(quant_engine PRIVATE quant_adapter)
+    target_compile_definitions(quant_engine PRIVATE QUANT_ENGINE_GGUF_RUNTIME)
+  endif()
 endif()
 
 # ===========================================================================
