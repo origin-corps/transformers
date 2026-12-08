@@ -4723,8 +4723,9 @@ private:
             n_empty_consecutive = 0;
         }
 
-        // NOT-IMPLEMENTED-TRACKED[E-089] @ngxson : dft model may have different n_embd than the tgt model, so we check & reject if that's the case
-        // this case is not currently used by any models, but may need to be supported in the future
+        // Deliberate limitation: a draft model with a different n_embd_inp
+        // cannot be combined with embedding batches in speculative decoding;
+        // reject loudly below instead of feeding mismatched embeddings.
         if (spec && batch.has_embd()) {
             if (fusion_model_model_n_embd_inp(model_dft) != fusion_model_model_n_embd_inp(model_tgt)) {
                 FUSION_SRV_ERR("%s", "unsupported batch.has_embd + spec case\n");
@@ -5395,8 +5396,6 @@ std::unique_ptr<fusion_server_res_generator> fusion_server_routes::handle_comple
         std::vector<fusion_server_task> tasks;
 
         const auto & prompt = data.at("prompt");
-        // NOT-IMPLEMENTED-TRACKED[E-097]: this log can become very long, put it behind a flag or think about a more compact format
-        //SRV_DBG("Prompt: %s\n", prompt.is_string() ? prompt.get<std::string>().c_str() : prompt.dump(2).c_str());
 
         if (!params.path_prompts_log_dir.empty()) {
             const auto file_path = std::filesystem::path(params.path_prompts_log_dir) / fusion_common_string_format("%012" PRId64 ".txt", fusion_tensor_time_ms());
@@ -6061,6 +6060,15 @@ void fusion_server_routes::fusion_server_init_routes() {
         std::string prompt = fusion_server_json_value(data, "prompt", std::string());
         std::vector<fusion_server_tokens> tokenized_prompts = fusion_server_tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, prompt, false, true, ctx_server.init_opt);
         FUSION_SRV_DBG("creating infill tasks, n_prompts = %d\n", (int) tokenized_prompts.size());
+
+        // FIM formatting splices raw prompt tokens; media placeholders would
+        // silently corrupt the infill prompt, so reject them instead.
+        for (const auto & tokenized_prompt : tokenized_prompts) {
+            if (tokenized_prompt.has_mtmd) {
+                res->error(fusion_server_format_error_response("infill does not support multimodal prompts", FUSION_SERVER_ERROR_TYPE_NOT_SUPPORTED));
+                return res;
+            }
+        }
         data["prompt"] = fusion_server_format_prompt_infill(
             ctx_server.vocab,
             data.at("input_prefix"),
@@ -6070,7 +6078,7 @@ void fusion_server_routes::fusion_server_init_routes() {
             params.n_predict,
             meta->slot_n_ctx,
             params.spm_infill,
-            tokenized_prompts[0].fusion_server_get_tokens() // NOT-IMPLEMENTED-TRACKED[E-100]: this could maybe be multimodal.
+            tokenized_prompts[0].fusion_server_get_tokens() // multimodal prompts rejected above
         );
 
         std::vector<fusion_server_raw_buffer> files; // dummy

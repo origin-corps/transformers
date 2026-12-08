@@ -222,8 +222,6 @@ struct fusion_mtmd_subcontext {
     // reserve the compute buffers for the given batch
     void warmup(const fusion_mtmd_image_f32_batch & batch);
 
-    // NOT-IMPLEMENTED-TRACKED[E-050]: remove encode_image() and always use batched version
-    bool encode_image(int n_threads, const fusion_mtmd_image_f32 * img, std::vector<float> & out_vec);
     bool encode_batch(int n_threads, const fusion_mtmd_image_f32_batch * imgs, std::vector<float> & out_batch_embd);
 
     // n_frames_max is the maximum number of encoder frames per encode() call, free the result with delete

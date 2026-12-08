@@ -736,14 +736,6 @@ bool fusion_mtmd_audio_log_mel(const fusion_mtmd_audio_mel_config & config, cons
     return true;
 }
 
-bool fusion_mtmd_subcontext::encode_image(int n_threads, const fusion_mtmd_image_f32 * img, std::vector<float> & out_vec) {
-    fusion_mtmd_image_f32_batch imgs;
-    fusion_mtmd_image_f32 img_copy = *img;
-    imgs.entries.push_back(std::move(img_copy));
-
-    return encode_batch(n_threads, &imgs, out_vec);
-}
-
 bool fusion_mtmd_subcontext::encode_batch(int n_threads, const fusion_mtmd_image_f32_batch * imgs_c_ptr, std::vector<float> & out_batch_embd) {
     fusion_mtmd_subctx_encode_params params;
     params.imgs = imgs_c_ptr;

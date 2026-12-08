@@ -1759,8 +1759,9 @@ fusion_server_json fusion_server_oaicompat_chat_params_parse(
         }
     }
 
-    // Handle "logprobs" field
-    // NOT-IMPLEMENTED-TRACKED[E-058]: The response format of this option is not yet OAI-compatible, but seems like no one really using it; We may need to fix it in the future
+    // Handle "logprobs" field (responses emit the OAI logprobs shape:
+    // {content: [{token, bytes, logprob, top_logprobs}]}; see
+    // fusion_server_task_result_cmpl_*::to_json_oaicompat in model_task.cpp)
     if (fusion_server_json_value(body, "logprobs", false)) {
         if (has_tools && stream) {
             throw std::invalid_argument("logprobs is not supported with tools + stream");
