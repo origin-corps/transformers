@@ -30,9 +30,6 @@ void FusionGlm4MoeModel::load_arch_hparams(FusionArchLoader& ml) {
     uint32_t wire_gating = 0;
     ml.get_u32("expert_gating_func", wire_gating, false);
     if (wire_gating == 0) wire_gating = 2; // upstream: NONE defaults to SIGMOID
-    if (wire_gating == 4) {
-        throw std::runtime_error("glm4moe: expert gating sqrt-softplus (wire 4) has no Fusion IR op in this slice");
-    }
     hp.expert_gating_func = wire_gating; // raw wire code; translated at graph build
     switch (hp.n_layer()) {
         case 46: set_size_label("106B-A12B"); break;

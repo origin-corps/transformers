@@ -623,6 +623,15 @@ int main() {
                 check(graph->node_count(FusionOp::kMulMatId) == 1, "bailingmoe2 moe nodes (1 moe layer)");
                 check(graph->node_count(FusionOp::kRmsNorm) >= 9, "bailingmoe2 rms norms incl q/k");
             }
+            // Same spec with sqrt-softplus gating (wire 4)
+            spec.gating_wire = 4;
+            auto res4 = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            check(res4.model != nullptr, "bailingmoe2 sqrt-softplus factory creates model");
+            if (res4.model) {
+                auto graph4 = res4.model->build_arch_graph(ub, {});
+                check(graph4->node_count(FusionOp::kSoftplus) == 1, "bailingmoe2 sqrt-softplus softplus node");
+                check(graph4->node_count(FusionOp::kSqrt) == 1, "bailingmoe2 sqrt-softplus sqrt node");
+            }
         }
 
         // dbrx (LayerNorm + fused QKV + clamp + attn_out_norm + pure MoE)

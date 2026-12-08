@@ -425,6 +425,8 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 }
                 break;
             }
+            case FusionOp::kSoftplus: { auto * a = in(0); if (ok) result = quant_tensor_softplus(ctx, a); break; }
+            case FusionOp::kSqrt: { auto * a = in(0); if (ok) result = quant_tensor_sqrt(ctx, a); break; }
             case FusionOp::kTanh: { auto * a = in(0); if (ok) result = quant_tensor_tanh(ctx, a); break; }
             case FusionOp::kRelu: { auto * a = in(0); if (ok) result = quant_tensor_relu(ctx, a); break; }
             case FusionOp::kExp: { auto * a = in(0); if (ok) result = quant_tensor_exp(ctx, a); break; }

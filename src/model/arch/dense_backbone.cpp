@@ -32,6 +32,7 @@ FusionGatingFunc fusion_gating_from_wire(uint32_t wire_code) {
         case 1: return FusionGatingFunc::kSoftmax;
         case 2: return FusionGatingFunc::kSigmoid;
         case 3: return FusionGatingFunc::kSoftmaxWeight;
+        case 4: return FusionGatingFunc::kSqrtSoftplus;
         default:
             throw std::runtime_error("dense backbone: unsupported expert gating code " +
                                      std::to_string(wire_code));
