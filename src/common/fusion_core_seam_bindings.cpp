@@ -281,10 +281,17 @@ struct fusion_core_sampler {
     int32_t i0 = 0;
     size_t sz0 = 0;
     uint32_t seed = 0;
-    std::mt19937_64 rng;
+    // Pinned `llama_sampler_dist` RNG stream (@4f96610): std::mt19937
+    // seeded through get_rng_seed; draws are std::uniform_real_distribution
+    // <double>. `rng` currently serves only Kind::Dist; other kinds that
+    // hold `seed` (xtc/mirostat/adaptive-p/logit-bias...) use `rng_ref`
+    // for pinned `std::mt19937` draws. (Seeding `rng` harmlessly in
+    // other kinds' init functions reproduces nothing because `rng` is
+    // not read there.)
+    std::mt19937 rng;
     // Pinned-reference RNG stream (word-size engine, reference distribution
     // calls) for xtc/mirostat/adaptive-p, so fixed seeds reproduce the
-    // reference draws draw-for-draw. Dist keeps the legacy stream above.
+    // reference draws draw-for-draw.
     std::mt19937 rng_ref;
     float temp_ext_exponent = 1.0f;
     std::vector<std::unique_ptr<fusion_core_sampler>> children;
@@ -492,18 +499,50 @@ void apply_grammar_leaf(fusion_core_sampler * s, fusion_token_data_array * cur) 
 }
 
 void pick_weighted(fusion_core_sampler * s, fusion_token_data_array * cur) {
-    ensure_probs(cur);
-    sort_desc_by_prob(cur);
+    // Pinned `llama_sampler_dist_apply` (@4f96610), no re-sorting:
+    // original candidate order; float p = expf(logit - max_l); `sum_cum`
+    // accumulated in original order; `sum_tgt = sum_cum * rnd`;
+    // `sum_run >= sum_tgt`; one uniform draw for size==1; renormalize in
+    // original order; `llama_sample_dist` equivalent.
+    if (cur->size == 0) {
+        cur->selected = -1;
+        return;
+    }
+    cur->selected = 0;
     std::uniform_real_distribution<double> dist(0.0, 1.0);
-    double r = dist(s->rng);
-    double acc = 0.0;
-    cur->selected = static_cast<int64_t>(cur->size) - 1;
-    for (size_t i = 0; i < cur->size; ++i) {
-        acc += cur->data[i].p;
-        if (r < acc) {
-            cur->selected = static_cast<int64_t>(i);
-            break;
+    if (cur->size == 1) {
+        (void)dist(s->rng); // keep RNG aligned; output prob is forced
+        cur->data[0].p = 1.0f;
+        return;
+    }
+    float max_l = cur->data[0].logit;
+    if (!cur->sorted) {
+        for (size_t i = 1; i < cur->size; ++i) {
+            max_l = std::max(max_l, cur->data[i].logit);
         }
+    }
+    double sum_cum = 0.0;
+    for (size_t i = 0; i < cur->size; ++i) {
+        const float p = std::expf(cur->data[i].logit - max_l);
+        cur->data[i].p = p;
+        sum_cum += p;
+    }
+    const double rnd = dist(s->rng);
+    const double sum_tgt = sum_cum * rnd;
+    double sum_run = 0.0;
+    bool found = false;
+    for (size_t i = 0; i < cur->size; ++i) {
+        if (!found) {
+            sum_run += cur->data[i].p;
+            if (sum_run >= sum_tgt) {
+                cur->selected = static_cast<int64_t>(i);
+                found = true;
+            }
+        }
+        cur->data[i].p /= sum_cum; // normalize in original order
+    }
+    if (!found) {
+        cur->selected = static_cast<int64_t>(cur->size) - 1; // fallback
     }
 }
 
