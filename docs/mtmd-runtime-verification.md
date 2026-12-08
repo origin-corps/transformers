@@ -19,6 +19,8 @@ host, and none are committed. `REAL_WEIGHT_VERIFIED=0` everywhere.
 | Projector graphs executed end-to-end (synthetic weights) | 66 types in 46 files | **synthetic-verified** |
 | Projector graphs executed end-to-end (synthetic weights) | 66 types in 46 files | **synthetic-verified** |
 | Projector files neither synthetic-executed nor real-executed | 27 files | **blocked-by-name** (per-file table below) |
+| Projector graphs executed end-to-end (synthetic weights) | 64 types in 42 files | **synthetic-verified** |
+| Projector files neither synthetic-executed nor real-executed | 31 files | **blocked-by-name** (per-file table below) |
 | Projector types with token-count formula checked | 94 of 100 | **shape-verified** (formula level) |
 | Projector name-map entries round-tripped | 99 of 99 | **verified** |
 | Real mmproj weight files executed | 0 | **unverified** (blocked: no real weights on host) |
@@ -113,6 +115,16 @@ several cases exercise a minimal-but-real subset; no claim of
 full-option coverage; no real-weight claim.
 
 The remaining 27 model files are neither synthetic-executed nor
+Audio follow-up wave (same slice): +4 types (QWEN3A bias-delta,
+MUSE_SPARK_AUDIO, VIBEVOICE_ASR, MIMO_AUDIO finite+deterministic)
+across 4 files (qwen3a, muse-spark-audio, vibevoice-asr, mimo-audio).
+Remaining blocked files are gen/streaming/speaker builders plus the
+bespoke conformer stacks (conformer.cpp LFM2A/D1OMNI_A pre-encode conv
+arrays + rel-pos bias layers; gemma4a.cpp streaming KV-state conformer;
+parakeet.cpp FastConformer; granite-speech.cpp conformer+qformer),
+each named per file below.
+
+The remaining 31 model files are neither synthetic-executed nor
 real-executed. Their blockers are named per file in the table below
 (named from each builder's required inputs in the
 `fusion_mtmd_get_graph_builder` dispatch and the builder bodies —
@@ -124,6 +136,8 @@ shape-verified at formula level (94 types, below).
 
 Last run on this host (union): `520 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=66 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+Last run on this host: `499 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=64 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 plus `fusion_mtmd_media_smoke`, `fusion_mtmd_text_glue` and the new
 `fusion_mtmd_cli_smoke` passing.
 
@@ -177,13 +191,14 @@ env-gated real-weight probe in the harness stays as-is (see bottom).
 | 39 | `mobilenetv5.cpp` | blocked: MobileNetV5 stem builder (GEMMA3NV) not provisioned | 0 |
 | 40 | `moshi.cpp` | blocked: SEANet+Mimi builder needs `mm_a_code_embd` + gen params | 0 |
 | 41 | `muse-glimmer.cpp` | verified (MUSE_GLIMMER) | 0 |
+| 35 | `mimo-audio.cpp` | verified (MIMO_AUDIO; conv1d stem + ViT + RVQ codebook + local transformer; 1 quantizer, windowed/full masks) | 0 |
 | 36 | `mimovl.cpp` | verified (MIMOVL; windowed ViT + sinks + SwiGLU merger; col/row reorder layers exercised) | 0 |
 | 37 | `minicpmv.cpp` | verified (MINICPMV resampler; MINICPMV4_6 + MINICPMV4_7 ViT-merger; MINICPM_OCR_1_0; anyres not exercised) | 0 |
 | 38 | `minimax-m3.cpp` | verified (MINIMAX_M3; merger-FFN + custom rope; spatial-merge trunk) | 0 |
 | 39 | `mobilenetv5.cpp` | verified (GEMMA3NV; MobileNetV5 stem + UIR + MSFA + Gemma3n projection; real stage layout synthetic-minimal) | 0 |
 | 40 | `moshi.cpp` | blocked: SEANet+Mimi builder needs `mm_a_code_embd` + gen params | 0 |
 | 41 | `muse-glimmer.cpp` | verified (MUSE_GLIMMER; sparse-window ViT + pixel-shuffle + adapter MLP) | 0 |
-| 42 | `muse-spark-audio.cpp` | blocked: audio-pyramid builder not provisioned | 0 |
+| 42 | `muse-spark-audio.cpp` | verified (MUSE_SPARK_AUDIO; causal conv pyramid, 2 stages x 1 block; finite+deterministic pinned, terminal RMS post-norm) | 0 |
 | 43 | `music3-gen.cpp` | blocked: gen builder needs `music3.pre_w` + gen_process/feats | 0 |
 | 44 | `nemotron-omni.cpp` | verified (NEMOTRON_OMNI) | 0 |
 | 45 | `nemotron-transcribe.cpp` | blocked: streaming windowed encoder needs `enc_state` + speaker blocks | 0 |
@@ -196,6 +211,7 @@ env-gated real-weight probe in the harness stays as-is (see bottom).
 | 52 | `pockettts-spkenc.cpp` | blocked: bespoke speaker encoder (`spk_proj_w`) not provisioned | 0 |
 | 53 | `qwen2vl.cpp` | verified (QWEN2VL, QWEN25VL) | 0 |
 | 54 | `qwen3a.cpp` | verified (QWEN3A) | 0 |
+| 54 | `qwen3a.cpp` | verified (QWEN3A; 3x stride-2 conv2d blocks + ViT + MLP projector; 100-frame chunk = 13 tokens) | 0 |
 | 55 | `qwen3tts-gen.cpp` | blocked: gen builder needs gen_process/top_k/top_p + code2wav tensors | 0 |
 | 56 | `qwen3tts-spkenc.cpp` | blocked: SE-Res2Net speaker encoder tensors not provisioned | 0 |
 | 57 | `qwen3vl.cpp` | verified (QWEN3VL) | 0 |
@@ -205,7 +221,7 @@ env-gated real-weight probe in the harness stays as-is (see bottom).
 | 61 | `soprano.cpp` | blocked: TTS builder needs `params->feats` frame count + projection_dim | 0 |
 | 62 | `step3vl.cpp` | verified (STEP3VL) | 0 |
 | 63 | `tiny-voca.cpp` | blocked: vocoder builder needs gen_process/feats | 0 |
-| 64 | `vibevoice-asr.cpp` | blocked: audio-pyramid builder (`audio_n_ctx`) not provisioned | 0 |
+| 64 | `vibevoice-asr.cpp` | verified (VIBEVOICE_ASR; dual ConvNeXt pyramids + connectors; 1 stage x 1 block per encoder; finite+deterministic pinned) | 0 |
 | 65 | `voxcpm2-gen.cpp` | blocked: gen builder needs `voxcpm2.enc_to_lm_w` + gen_process/feats | 0 |
 | 66 | `voxcpm2-spkenc.cpp` | blocked: bespoke LocEnc speaker encoder not provisioned | 0 |
 | 67 | `voxtral-rt.cpp` | verified (VOXTRAL_RT; fresh enc_state cold-start; streaming-window reuse not exercised) | 0 |
@@ -220,6 +236,7 @@ env-gated real-weight probe in the harness stays as-is (see bottom).
 
 Synthetic-verified: 46 files / 66 types. Blocked-by-name: 27 files.
 Synthetic-verified: 46 files / 66 types. Blocked-by-name: 27 files.
+Synthetic-verified: 42 files / 64 types. Blocked-by-name: 31 files.
 Shape-verified (formula level, all 73 files' types where a formula
 exists): 94 types (see next section).
 
