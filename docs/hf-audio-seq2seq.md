@@ -70,6 +70,24 @@ New bounded module `src/fusion_mtmd/fusion_mtmd_hf_audio_seq2seq.{h,cpp}`:
      encoder output, then FFN; same norm kinds; `pos_embd` add; final norm.
    - Bias-free and bias variants both; MHA (n_head == n_head_kv; GQA is a
      caller-side K/V repeat, no op needed) — see blocked notes per family.
+   - Optional per-head Q/K RMSNorm (`q_norm_w`/`k_norm_w`, Gemma style) and
+     attention-logit softcap (`cfg.softcap`: `cap * tanh(scale*scores/cap)`
+     before softmax, existing `tanh`/`scale` ops) — executed in case E.
+6. **Wire provisioning registration** — every registry row now carries a
+   `wire` field naming the tensors/inputs a GGUF wire for that family must
+   supply (derived from the landed graph files + `fusion_mtmd_model.cpp`
+   loaders, e.g. granite-speech `TN_INP_PROJ`/`TN_CTC_OUT`/`TN_QF_PROJ_*` +
+   Shaw-RPE `TN_ATTN_REL_POS_EMB` + run inputs `attn_dists`/`attn_mask`;
+   whisper `conv1d_1/2` + `position_embeddings`). Non-empty for all 54 rows
+   (test-pinned); this is a provisioning spec, not a shipped converter.
+7. **RVQ lookup + length-regulator expand helpers** (existing ops only):
+   `fusion_mtmd_hf_rvq_lookup(x, codebook, code_bias)` = `mul_mat` scores
+   (minus caller `-0.5||c||^2` bias) → `argmax` → `get_rows` (exact nearest
+   code selection + flip-on-perturbation + determinism tested); residual
+   chaining is caller-side `sub`. `fusion_mtmd_hf_expand_by_indices(x, idx)`
+   = `get_rows` with caller I32 indices (durations `[2,1,3]` repeat test).
+   These close the lookup/expand *parts* of the RVQ-codec and FastSpeech2
+   rows; the surrounding stacks remain blocked per-family (below).
 5. **Audio front-end reuse** (tests prove; no reimplementation):
    `fusion_mtmd_audio_cache::fill_hann_window`, `fill_mel_filterbank_matrix`
    (slaney-norm mel filterbank, `n_mel x (n_fft/2+1)`, monotonic argmax,
@@ -99,17 +117,18 @@ No new tensor-core op was added. The following proven blockers need ops in
 shared executor territory ("executor-gaps"); per instructions they are named
 precisely rather than half-built:
 
-- `RVQ nearest-codebook lookup` (argmax over codebook rows per RVQ stage;
-  per-stage codebook tensors) — EnCodec, HiggsAudioV2Tokenizer, WavTokenizer,
-  MusicGen(+Melody; plus delay-pattern per-codebook embeddings + chroma
-  conditioning for Melody), Bark token conditioning. Moshi/Mimi
-  paths in landed `moshi`/`pockettts` graphs keep RVQ host-side.
-- `attention-logit softcap` (tanh clamp `cap * tanh(scores / cap)` applied
-  to kq before softmax, optionally with per-layer scale) — T5Gemma, T5Gemma2;
-  plus sliding-window (local) decoder attention masks, which are
-  caller-constructible masks IF local attention can be expressed as additive
-  masks; HF uses ring-local buffers — verify against tensor-core `fattn`
-  capabilities at integrator.
+- `RVQ codec stacks` — the nearest-codebook lookup itself is now provided
+  (`fusion_mtmd_hf_rvq_lookup`, multi-stage chaining caller-side) —
+  EnCodec, HiggsAudioV2Tokenizer, WavTokenizer, MusicGen(+Melody; plus
+  delay-pattern per-codebook embeddings + chroma conditioning for Melody),
+  Bark token conditioning still need their SEANet/DAC conv encoder/decoder
+  provisioning + multi-stage wiring + ISTFT. Moshi/Mimi paths in landed
+  `moshi`/`pockettts` graphs keep RVQ host-side.
+- `attention-logit softcap` — now provided in the builder (`cfg.softcap`,
+  case E probes on/off divergence). Remaining for T5Gemma/T5Gemma2:
+  sliding-window *sparse/ring* execution (dense additive-mask semantics via
+  `score_bias` are verified in case E; ring-buffer execution is not
+  claimed) + wire provisioning.
 - `sparse attention` routing: BigBirdPegasus (block/random/sliding +
   first/last-global block index tables), LED + LongT5 (Longformer-style
   local windows + global-token routing / transient local+global scores) —
@@ -122,8 +141,10 @@ precisely rather than half-built:
   Named here because no builder in this slice computes buckets. UMT5 keeps
   per-layer (not shared) relative embeddings.
 - `length regulator` + `variance adaptor` (duration predictor + `expand`
-  repetition + pitch/energy prediction/injection) — FastSpeech2; bounded
-  data-dependent repeat/upsample op + conv predictors.
+  repetition + pitch/energy prediction/injection) — FastSpeech2; the
+  expand step with host-supplied indices is now provided
+  (`fusion_mtmd_hf_expand_by_indices`); remaining is the in-graph
+  duration→indices expansion op + variance adaptor conv predictors.
 - `vocoder` stacks: HiFiGAN (SpeechT5, VITS, FastSpeech2 tail),
   conv-transpose + weight-norm conv + leaky-ReLU + MRF / NSF vocoder heads;
   `fusion_mtmd_audio_streaming_istft` + `fusion_mtmd_audio_zonos3_synth`
@@ -148,8 +169,9 @@ precisely rather than half-built:
 
 `tests/test_fusion_mtmd_hf_audio_seq2seq.cpp`
 (`fusion_mtmd_hf_audio_seq2seq` ctest): 79 checks, 0 failures at `bd65406`;
-89 checks, 0 failures after the `LN_PRE` case-D follow-up (`slice/hf-audio`
-post-merge patch).
+89 checks after the `LN_PRE` case-D follow-up; **119 checks, 0 failures**
+after the softcap/qk-norm/RVQ/expand follow-up on integrator tip
+`d56c944` (registry split now generic=15 existing=2 formula=22 blocked=15).
 
 Family registry counts; formula tables incl. invalid inputs; name-map cases;
 mel checks; **case A BART-style `LN_POST` + GELU + biases + learned pos**;
@@ -157,7 +179,14 @@ mel checks; **case A BART-style `LN_POST` + GELU + biases + learned pos**;
 **case C uMT5-style `RMS_PRE` + gated-GELU**;
 **case D Pegasus-style `LN_PRE` + GELU + biases + learned pos** (added after
 `bd65406` merge at integrator `13151e4` to execute the `LN_PRE` branch the
-`pegasus`/`pegasus_x` registry rows claim); per case: build+compute,
+`pegasus`/`pegasus_x` registry rows claim);
+**case E T5Gemma-style `RMS_PRE` + gated-GELU + qk-norm + softcap +
+causal sliding-window mask** (softcap on/off divergence under amplified Q;
+window locality: token-0 perturbation leaves position 3 bitwise unchanged,
+moves position 1);
+**RVQ lookup** (exact nearest-code selection, determinism, flip on
+perturbation) + **expand_by_indices** (durations `[2,1,3]` repeats,
+determinism); per case: build+compute,
 shape `[n_embd, n_tgt]`, outputs finite, repeat **bitwise** deterministic;
 **causal** — perturbing last target token leaves earlier decoder outputs
 bitwise unchanged (max diff 0) while the perturbed position moves;
@@ -193,24 +222,24 @@ Columns: family | status | covering graph / verification | evidence / blocker.
 |---|---|---|---|
 | `audio_spectrogram_transformer` | FORMULA_NAME_ONLY | fusion_mtmd_graph::build_vit (mel patch ViT) | AST wire provisioning: patch-embed conv tensor names + cls/distill token layout not yet mapped to a projector type |
 | `audioflamingo3` | BLOCKED_OP | generic seq2seq decoder stack (encoder side pending) | AF3 audio encoder variant: FastConformer-family subsampling + adapter synthetic provisioning absent |
-| `bark` | BLOCKED_OP | fusion_mtmd_audio_streaming_istft (vocoder primitive only) | bark coarse/fine autoregressive token conditioning graph + spectrogram decoder head; no bark wire |
+| `bark` | BLOCKED_OP | fusion_mtmd_audio_streaming_istft (vocoder primitive only) | RVQ/semantic-token lookup helper provided; remaining: bark coarse/fine autoregressive conditioning graph + spectrogram decoder head; no bark wire |
 | `canary` | FORMULA_NAME_ONLY | conformer.cpp (parakeet layout) + generic decoder stack | FastConformer 8x-subsampling provisioning for the Canary wire (conformer.cpp covers the parakeet layout, not Canary) |
-| `encodec` | BLOCKED_OP | none | RVQ nearest-codebook lookup op (argmax over codebook rows) + SEANet encoder/decoder conv stack |
-| `fastspeech2_conformer` | BLOCKED_OP | generic encoder stack (frontend only) | length regulator (duration predictor + expand) and variance adaptor (pitch/energy) ops |
+| `encodec` | BLOCKED_OP | none | RVQ lookup op now provided (fusion_mtmd_hf_rvq_lookup); remaining: SEANet encoder/decoder provisioning + multi-stage RVQ wiring + ISTFT |
+| `fastspeech2_conformer` | BLOCKED_OP | generic encoder stack (frontend only) | expand_by_indices helper provided (host indices); remaining: in-graph duration -> indices expansion op + variance adaptor (pitch/energy) ops |
 | `gradium_phonon_tts` | BLOCKED_OP | none | phoneme-input TTS decoder + vocoder head graph |
 | `granite_speech` | FORMULA_NAME_ONLY | models/granite-speech.cpp (FUSION_MTMD_PROJECTOR_TYPE_GRANITE_SPEECH registered, name 'granite_speech') | synthetic provisioning case absent (Shaw-RPE Conformer + QFormer provisioning, attn_dists/attn_mask inputs, inventory name-norm miss in docs); wire pending |
 | `granite_speech5` | FORMULA_NAME_ONLY | models/granite-speech.cpp | synthetic provisioning case for granite-speech.cpp absent from fusion_mtmd_runtime_verify (graph file exists) |
 | `granite_speech_plus` | FORMULA_NAME_ONLY | models/granite-speech.cpp | synthetic provisioning case for granite-speech.cpp absent from fusion_mtmd_runtime_verify (graph file exists) |
 | `higgs_audio_v2` | VERIFIED_EXISTING_GRAPH | whisper-enc.cpp HIGGS_AUDIO projector head | audio tokenizer codec (DAC-style RVQ) not covered by the projector head verification |
-| `higgs_audio_v2_tokenizer` | BLOCKED_OP | none | RVQ nearest-codebook lookup op + DAC-style conv codec stack |
+| `higgs_audio_v2_tokenizer` | BLOCKED_OP | none | RVQ lookup op now provided (fusion_mtmd_hf_rvq_lookup); remaining: DAC-style conv codec provisioning |
 | `hubert` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | CNN feature-extractor wire provisioning (conv1d stride stack + group norm); ops exist, wire pending |
 | `kyutai_speech_to_text` | FORMULA_NAME_ONLY | models/moshi.cpp (streaming trunk exists) | streaming Mimi-codec + Depformer synthetic provisioning absent from fusion_mtmd_runtime_verify |
-| `musicgen` | BLOCKED_OP | generic seq2seq stack (T5 encoder side only) | EnCodec RVQ codes + delay-pattern autoregressive decoder (per-codebook delay embedding) op |
-| `musicgen_melody` | BLOCKED_OP | generic seq2seq stack (T5 encoder side only) | EnCodec RVQ codes + delay-pattern decoder + chroma conditioning input |
+| `musicgen` | BLOCKED_OP | generic seq2seq stack (T5 encoder side only) | RVQ lookup provided; remaining: EnCodec provisioning + delay-pattern autoregressive embedding/sampling (per-codebook delay) op |
+| `musicgen_melody` | BLOCKED_OP | generic seq2seq stack (T5 encoder side only) | RVQ lookup provided; remaining: EnCodec provisioning + delay-pattern decoder + chroma conditioning input |
 | `pe_audio` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack | PerceptionEncoder audio-variant wire provisioning (patch frontend + encoder names) |
 | `pe_audio_video` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack | PerceptionEncoder audio-video variant wire provisioning |
 | `pocket_tts_audio_tokenizer` | FORMULA_NAME_ONLY | models/pockettts-seanet.cpp | Mimi/SEANet synthetic provisioning absent from fusion_mtmd_runtime_verify (graph file exists); RVQ lookup stays host-side |
-| `qwen2_audio` | VERIFIED_EXISTING_GRAPH | whisper-enc.cpp QWEN2A projector head | - |
+| `qwen2_audio` | VERIFIED_EXISTING_GRAPH | whisper-enc.cpp QWEN2A projector head | — |
 | `sew` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | squeezed feature-extractor (reduced stride stack) wire provisioning; ops exist, wire pending |
 | `sew_d` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | SEW-D sliced-frontend wire provisioning; ops exist, wire pending |
 | `speech_encoder_decoder` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack | generic encoder/decoder pair fits the builder; concrete frontend (mel or waveform) wire provisioning pending |
@@ -225,9 +254,8 @@ Columns: family | status | covering graph / verification | evidence / blocker.
 | `wav2vec2_phoneme` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | CNN frontend + phoneme CTC head provisioning; ops exist, wire pending |
 | `wav2vec2_with_lm` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | host-side CTC + n-gram LM beam-search decoding (not a graph op); encoder wire provisioning pending |
 | `wavlm` | FORMULA_NAME_ONLY | fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula | CNN feature-extractor wire provisioning; ops exist, wire pending |
-| `wavtokenizer` | BLOCKED_OP | none | RVQ nearest-codebook lookup op + ISTFT decoder conditioning graph |
+| `wavtokenizer` | BLOCKED_OP | none | RVQ lookup provided; remaining: ISTFT decoder conditioning provisioning |
 | `whisper` | VERIFIED_GENERIC_BUILDER | whisper-enc.cpp encoder trunk (VERIFIED_EXISTING_GRAPH) + fusion_mtmd_hf_build_decoder_stack | clip-whisper wire provisioning (tensor-name mapping into GGUF) pending at integrator; both graph halves synthetic-verified |
-
 ## Per-family verdicts — GAP-SEQ2SEQ (18)
 
 Columns: family | status | covering graph / verification | evidence / blocker.
@@ -249,7 +277,7 @@ Columns: family | status | covering graph / verification | evidence / blocker.
 | `pegasus_x` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_PRE/GELU config) | learned-position provisioning pending at integrator; pos_embd caller-added input; extra attention blocks per checkpoint |
 | `plbart` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config) | wire provisioning pending at integrator (learned positional embeddings are caller-added inputs) |
 | `prophetnet` | BLOCKED_OP | generic seq2seq stack (decoder core only) | relative-position bias stream + future-ngram (n-gram) decoder prediction head ops |
-| `t5gemma` | BLOCKED_OP | generic seq2seq stack (core blocks fit; softcap does not) | attention-logit softcap op (tanh(clip) on scores before softmax) + sliding-window decoder attention -- flagged to executor-gaps/integrator |
-| `t5gemma2` | BLOCKED_OP | generic seq2seq stack (core blocks fit; softcap does not) | attention-logit softcap op (tanh(clip) on scores before softmax) + sliding-window decoder attention -- flagged to executor-gaps/integrator |
+| `t5gemma` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU + qk-norm + softcap + window-mask config) | wire provisioning pending at integrator; sliding-window semantics verified via dense additive mask, sparse/ring execution not claimed |
+| `t5gemma2` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU + qk-norm + softcap + window-mask config) | wire provisioning pending at integrator; sliding-window semantics verified via dense additive mask, sparse/ring execution not claimed |
 | `umt5` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU config) | T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); per-layer bias in UMT5; wire provisioning pending |
 

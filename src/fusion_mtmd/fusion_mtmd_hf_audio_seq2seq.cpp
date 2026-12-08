@@ -26,167 +26,222 @@ const fusion_mtmd_hf_family_info kFamilies[] = {
     // ---- GAP-AUDIO (36) ---------------------------------------------------
     {"audio_spectrogram_transformer", "GAP-AUDIO", "fusion_mtmd_graph::build_vit (mel patch ViT)",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "AST wire provisioning: patch-embed conv tensor names + cls/distill token layout not yet mapped to a projector type"},
+     "AST wire provisioning: patch-embed conv tensor names + cls/distill token layout not yet mapped to a projector type",
+     "patch conv2d [patch*patch x 1] + cls/distill tokens + ViT layers via build_vit; mel [n_mel x n_frames] input"},
     {"audioflamingo3", "GAP-AUDIO", "generic seq2seq decoder stack (encoder side pending)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "AF3 audio encoder variant: FastConformer-family subsampling + adapter synthetic provisioning absent"},
+     "AF3 audio encoder variant: FastConformer-family subsampling + adapter synthetic provisioning absent",
+     "FastConformer subsampling convs + adapter linear + LLM token embd; mel input"},
     {"bark", "GAP-AUDIO", "fusion_mtmd_audio_streaming_istft (vocoder primitive only)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "bark coarse/fine autoregressive token conditioning graph + spectrogram decoder head; no bark wire"},
+     "RVQ/semantic-token lookup helper provided; remaining: bark coarse/fine autoregressive conditioning graph + spectrogram decoder head; no bark wire",
+     "semantic embd + coarse embd + speaker embd; GPT trunk; spectrogram decoder convs + ISTFT head"},
     {"canary", "GAP-AUDIO", "conformer.cpp (parakeet layout) + generic decoder stack",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "FastConformer 8x-subsampling provisioning for the Canary wire (conformer.cpp covers the parakeet layout, not Canary)"},
+     "FastConformer 8x-subsampling provisioning for the Canary wire (conformer.cpp covers the parakeet layout, not Canary)",
+     "FastConformer conv subsample 8x + conformer layers + T5 decoder stack via role map; mel input"},
     {"encodec", "GAP-AUDIO", "none",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "RVQ nearest-codebook lookup op (argmax over codebook rows) + SEANet encoder/decoder conv stack"},
+     "RVQ lookup op now provided (fusion_mtmd_hf_rvq_lookup); remaining: SEANet encoder/decoder provisioning + multi-stage RVQ wiring + ISTFT",
+     "SEANet encoder convs + RVQ codebooks [n_q][d][C] + SEANet decoder conv_transpose + ISTFT"},
     {"fastspeech2_conformer", "GAP-AUDIO", "generic encoder stack (frontend only)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "length regulator (duration predictor + expand) and variance adaptor (pitch/energy) ops"},
+     "expand_by_indices helper provided (host indices); remaining: in-graph duration -> indices expansion op + variance adaptor (pitch/energy) ops",
+     "phoneme embd + conformer encoder + variance adaptor (dur/pitch/energy) + expand_by_indices + decoder convs"},
     {"gradium_phonon_tts", "GAP-AUDIO", "none",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "phoneme-input TTS decoder + vocoder head graph"},
+     "phoneme-input TTS decoder + vocoder head graph",
+     "phoneme input embd + TTS decoder + vocoder head"},
     {"granite_speech", "GAP-AUDIO", "models/granite-speech.cpp (FUSION_MTMD_PROJECTOR_TYPE_GRANITE_SPEECH registered, name 'granite_speech')",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "synthetic provisioning case absent (Shaw-RPE Conformer + QFormer provisioning, attn_dists/attn_mask inputs, inventory name-norm miss in docs); wire pending"},
+     "synthetic provisioning case absent (Shaw-RPE Conformer + QFormer provisioning, attn_dists/attn_mask inputs, inventory name-norm miss in docs); wire pending",
+     "TN_INP_PROJ w/b; per-layer TN_FFN_NORM(_1) TN_NORM_CONV TN_CONV_PW1/DW/NORM/PW2 TN_ATTN_REL_POS_EMB + generic q/k/v/o+ff; TN_CTC_OUT(_MID) w/b; TN_QF_PROJ query/norm/linear + 2 QFormer layers (self+cross attn); run inputs attn_dists I32 + attn_mask"},
     {"granite_speech5", "GAP-AUDIO", "models/granite-speech.cpp",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "synthetic provisioning case for granite-speech.cpp absent from fusion_mtmd_runtime_verify (graph file exists)"},
+     "synthetic provisioning case for granite-speech.cpp absent from fusion_mtmd_runtime_verify (graph file exists)",
+     "same granite-speech loader tensor set (TN_INP_PROJ/TN_CTC_OUT/TN_QF_PROJ_*); checkpoint hparams differ"},
     {"granite_speech_plus", "GAP-AUDIO", "models/granite-speech.cpp",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "synthetic provisioning case for granite-speech.cpp absent from fusion_mtmd_runtime_verify (graph file exists)"},
+     "synthetic provisioning case for granite-speech.cpp absent from fusion_mtmd_runtime_verify (graph file exists)",
+     "same granite-speech loader tensor set (TN_INP_PROJ/TN_CTC_OUT/TN_QF_PROJ_*); checkpoint hparams differ"},
     {"higgs_audio_v2", "GAP-AUDIO", "whisper-enc.cpp HIGGS_AUDIO projector head",
      FUSION_MTMD_HF_VERIFIED_EXISTING_GRAPH,
-     "audio tokenizer codec (DAC-style RVQ) not covered by the projector head verification"},
+     "audio tokenizer codec (DAC-style RVQ) not covered by the projector head verification",
+     "whisper trunk conv1d_1/2 w/b + position_embeddings + layers; HIGGS_AUDIO projector downsample_conv_w/b + mm_1/2 w/b"},
     {"higgs_audio_v2_tokenizer", "GAP-AUDIO", "none",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "RVQ nearest-codebook lookup op + DAC-style conv codec stack"},
+     "RVQ lookup op now provided (fusion_mtmd_hf_rvq_lookup); remaining: DAC-style conv codec provisioning",
+     "DAC conv encoder/decoder + RVQ codebooks [n_q][d][C]"},
     {"hubert", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "CNN feature-extractor wire provisioning (conv1d stride stack + group norm); ops exist, wire pending"},
+     "CNN feature-extractor wire provisioning (conv1d stride stack + group norm); ops exist, wire pending",
+     "7 conv1d feature extractor k[10,3,3,3,3,2,2] s[5,2,2,2,2,2,2] + groupnorm/gelu + encoder layers; waveform input"},
     {"kyutai_speech_to_text", "GAP-AUDIO", "models/moshi.cpp (streaming trunk exists)",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "streaming Mimi-codec + Depformer synthetic provisioning absent from fusion_mtmd_runtime_verify"},
+     "streaming Mimi-codec + Depformer synthetic provisioning absent from fusion_mtmd_runtime_verify",
+     "Mimi SEANet + RVQ codebooks + Depformer (models/moshi.cpp); streaming frame inputs"},
     {"musicgen", "GAP-AUDIO", "generic seq2seq stack (T5 encoder side only)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "EnCodec RVQ codes + delay-pattern autoregressive decoder (per-codebook delay embedding) op"},
+     "RVQ lookup provided; remaining: EnCodec provisioning + delay-pattern autoregressive embedding/sampling (per-codebook delay) op",
+     "EnCodec RVQ codes + T5 encoder via role map + delay-pattern decoder embd per codebook"},
     {"musicgen_melody", "GAP-AUDIO", "generic seq2seq stack (T5 encoder side only)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "EnCodec RVQ codes + delay-pattern decoder + chroma conditioning input"},
+     "RVQ lookup provided; remaining: EnCodec provisioning + delay-pattern decoder + chroma conditioning input",
+     "EnCodec codes + chroma [12 x T] conditioning + T5 encoder + delay decoder"},
     {"pe_audio", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "PerceptionEncoder audio-variant wire provisioning (patch frontend + encoder names)"},
+     "PerceptionEncoder audio-variant wire provisioning (patch frontend + encoder names)",
+     "PE patch conv frontend + ViT encoder layers; mel [n_mel x T] input"},
     {"pe_audio_video", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "PerceptionEncoder audio-video variant wire provisioning"},
+     "PerceptionEncoder audio-video variant wire provisioning",
+     "PE audio+video patch frontends + shared encoder"},
     {"pocket_tts_audio_tokenizer", "GAP-AUDIO", "models/pockettts-seanet.cpp",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "Mimi/SEANet synthetic provisioning absent from fusion_mtmd_runtime_verify (graph file exists); RVQ lookup stays host-side"},
+     "Mimi/SEANet synthetic provisioning absent from fusion_mtmd_runtime_verify (graph file exists); RVQ lookup stays host-side",
+     "Mimi/SEANet per models/pockettts-seanet.cpp; RVQ codebooks"},
     {"qwen2_audio", "GAP-AUDIO", "whisper-enc.cpp QWEN2A projector head",
-     FUSION_MTMD_HF_VERIFIED_EXISTING_GRAPH, ""},
+     FUSION_MTMD_HF_VERIFIED_EXISTING_GRAPH,
+     "",
+     "whisper trunk + mm_fc_w/b projection + Qwen2 LLM text glue"},
     {"sew", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "squeezed feature-extractor (reduced stride stack) wire provisioning; ops exist, wire pending"},
+     "squeezed feature-extractor (reduced stride stack) wire provisioning; ops exist, wire pending",
+     "squeezed conv feature extractor (reduced strides) + encoder layers; waveform input"},
     {"sew_d", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "SEW-D sliced-frontend wire provisioning; ops exist, wire pending"},
+     "SEW-D sliced-frontend wire provisioning; ops exist, wire pending",
+     "SEW-D sliced frontend convs + encoder layers; waveform input"},
     {"speech_encoder_decoder", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "generic encoder/decoder pair fits the builder; concrete frontend (mel or waveform) wire provisioning pending"},
+     "generic encoder/decoder pair fits the builder; concrete frontend (mel or waveform) wire provisioning pending",
+     "frontend (mel or wav2vec2 conv) + encoder/decoder stacks via role map"},
     {"speech_to_text", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "wav2vec2-style CNN frontend provisioning for the concrete checkpoint; builder side verified generically"},
+     "wav2vec2-style CNN frontend provisioning for the concrete checkpoint; builder side verified generically",
+     "wav2vec2 CNN frontend + encoder/decoder stacks via role map"},
     {"speecht5", "GAP-AUDIO", "generic seq2seq stack (encoder side only)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "HiFiGAN vocoder conv-transpose decoder head + speaker-embedding conditioning graph"},
+     "HiFiGAN vocoder conv-transpose decoder head + speaker-embedding conditioning graph",
+     "encoder + speaker embd + decoder + HiFiGAN conv_transpose vocoder stack"},
     {"unispeech", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "CNN feature-extractor wire provisioning; ops exist, wire pending"},
+     "CNN feature-extractor wire provisioning; ops exist, wire pending",
+     "conv feature extractor + encoder + CTC head; waveform input"},
     {"unispeech_sat", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "CNN feature-extractor wire provisioning; ops exist, wire pending"},
+     "CNN feature-extractor wire provisioning; ops exist, wire pending",
+     "conv feature extractor + encoder + speaker adapter; waveform input"},
     {"vits", "GAP-AUDIO", "none",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "flow-based decoder + stochastic duration posterior encoder + HiFiGAN vocoder ops"},
+     "flow-based decoder + stochastic duration posterior encoder + HiFiGAN vocoder ops",
+     "posterior encoder + WN flow + HiFiGAN decoder + text encoder"},
     {"wav2vec2", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "CNN feature-extractor wire provisioning (group-norm conv stack); ops exist, wire pending"},
+     "CNN feature-extractor wire provisioning (group-norm conv stack); ops exist, wire pending",
+     "conv feature extractor + groupnorm/gelu + encoder + CTC head; waveform input"},
     {"wav2vec2_bert", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + shared CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "shared CNN frontend + BERT-style encoder wire provisioning; ops exist, wire pending"},
+     "shared CNN frontend + BERT-style encoder wire provisioning; ops exist, wire pending",
+     "shared wav2vec2 CNN frontend + BERT-style encoder"},
     {"wav2vec2_conformer", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack (bidirectional) + conformer.cpp layout reference",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "conformer-block wire provisioning (relative-position attention per conformer.cpp); generic encoder verified, wire pending"},
+     "conformer-block wire provisioning (relative-position attention per conformer.cpp); generic encoder verified, wire pending",
+     "CNN frontend + conformer layers (rel-pos attn per conformer.cpp)"},
     {"wav2vec2_phoneme", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "CNN frontend + phoneme CTC head provisioning; ops exist, wire pending"},
+     "CNN frontend + phoneme CTC head provisioning; ops exist, wire pending",
+     "CNN frontend + encoder + phoneme CTC head"},
     {"wav2vec2_with_lm", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "host-side CTC + n-gram LM beam-search decoding (not a graph op); encoder wire provisioning pending"},
+     "host-side CTC + n-gram LM beam-search decoding (not a graph op); encoder wire provisioning pending",
+     "CNN frontend + encoder + CTC head; LM beam search host-side"},
     {"wavlm", "GAP-AUDIO", "fusion_mtmd_hf_build_encoder_stack + wav2vec2-style CNN frontend formula",
      FUSION_MTMD_HF_FORMULA_NAME_ONLY,
-     "CNN feature-extractor wire provisioning; ops exist, wire pending"},
+     "CNN feature-extractor wire provisioning; ops exist, wire pending",
+     "CNN feature extractor + encoder; rel-pos weights caller; waveform input"},
     {"wavtokenizer", "GAP-AUDIO", "none",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "RVQ nearest-codebook lookup op + ISTFT decoder conditioning graph"},
+     "RVQ lookup provided; remaining: ISTFT decoder conditioning provisioning",
+     "conv encoder + RVQ codebooks + ISTFT decoder conditioning"},
     {"whisper", "GAP-AUDIO", "whisper-enc.cpp encoder trunk (VERIFIED_EXISTING_GRAPH) + fusion_mtmd_hf_build_decoder_stack",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "clip-whisper wire provisioning (tensor-name mapping into GGUF) pending at integrator; both graph halves synthetic-verified"},
+     "clip-whisper wire provisioning (tensor-name mapping into GGUF) pending at integrator; both graph halves synthetic-verified",
+     "conv1d_1_w/b conv1d_2_w/b position_embeddings; enc layers ln_1/ln_2 q(no k bias)v/o; dec embed+self/cross attn+ffn via role map"},
 
     // ---- GAP-SEQ2SEQ (18) -------------------------------------------------
     {"bart", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)"},
+     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)",
+     "shared embed_tokens + learned pos embd enc/dec + per-layer self_attn+fc1/fc2+layer norms via role map"},
     {"barthez", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)"},
+     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)",
+     "shared embed_tokens + learned pos embd enc/dec + per-layer self_attn+fc1/fc2+layer norms via role map"},
     {"bartpho", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)"},
+     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)",
+     "shared embed_tokens + learned pos embd enc/dec + per-layer self_attn+fc1/fc2+layer norms via role map"},
     {"bigbird_pegasus", "GAP-SEQ2SEQ", "generic seq2seq stack (dense-attention approximation only)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "block-sparse attention op (block/random/sliding/first-last block index routing) -- executor-gaps territory, flagged to integrator"},
+     "block-sparse attention op (block/random/sliding/first-last block index routing) -- executor-gaps territory, flagged to integrator",
+     "T5-style stacks via role map + BigBird block indices (block size, landmark/global blocks) as mask/index inputs"},
     {"byt5", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/ReLU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); wire provisioning pending"},
+     "T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); wire provisioning pending",
+     "shared embed + SelfAttention q/k/v/o + DenseReluDense wi_0/wo + EncDecAttention + relative_attention_bias -> score_bias"},
     {"led", "GAP-SEQ2SEQ", "generic seq2seq stack (dense-attention approximation only)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "Longformer local-window sparse attention + global-token routing op -- executor-gaps territory, flagged to integrator"},
+     "Longformer local-window sparse attention + global-token routing op -- executor-gaps territory, flagged to integrator",
+     "BART-style stacks via role map + Longformer window/global score_bias inputs per layer"},
     {"longt5", "GAP-SEQ2SEQ", "generic seq2seq stack (dense-attention approximation only)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "LongT5 transient local+global attention op (local scores + global-token broadcast) -- executor-gaps territory, flagged to integrator"},
+     "LongT5 transient local+global attention op (local scores + global-token broadcast) -- executor-gaps territory, flagged to integrator",
+     "T5 stacks via role map + transient-global score_bias inputs per layer"},
     {"mbart", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)"},
+     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)",
+     "shared embed_tokens + learned pos embd enc/dec + per-layer self_attn+fc1/fc2+layer norms via role map"},
     {"mbart50", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)"},
+     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)",
+     "shared embed_tokens + learned pos embd enc/dec + per-layer self_attn+fc1/fc2+layer norms via role map"},
     {"mt5", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/ReLU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); wire provisioning pending"},
+     "T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); wire provisioning pending",
+     "shared embed + SelfAttention q/k/v/o + DenseReluDense wi_0/wo + EncDecAttention + shared layer0 relative_attention_bias -> score_bias"},
     {"myt5", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/ReLU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); wire provisioning pending"},
+     "T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); wire provisioning pending",
+     "shared embed + SelfAttention q/k/v/o + DenseReluDense wi_0/wo + EncDecAttention + relative_attention_bias -> score_bias"},
     {"pegasus", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_PRE/GELU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "learned-position provisioning pending at integrator; pos_embd caller-added input"},
+     "learned-position provisioning pending at integrator; pos_embd caller-added input",
+     "BART-style stacks LN_PRE + learned pos embd caller + fc1/fc2; final_layer_norms via role map"},
     {"pegasus_x", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_PRE/GELU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "learned-position provisioning pending at integrator; pos_embd caller-added input; extra attention blocks per checkpoint"},
+     "learned-position provisioning pending at integrator; pos_embd caller-added input; extra attention blocks per checkpoint",
+     "BART-style stacks LN_PRE + learned pos embd caller + extra attention blocks per checkpoint"},
     {"plbart", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (LN_POST/GELU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)"},
+     "wire provisioning pending at integrator (learned positional embeddings are caller-added inputs)",
+     "shared embed_tokens + learned pos embd enc/dec + per-layer self_attn+fc1/fc2+layer norms via role map"},
     {"prophetnet", "GAP-SEQ2SEQ", "generic seq2seq stack (decoder core only)",
      FUSION_MTMD_HF_BLOCKED_OP,
-     "relative-position bias stream + future-ngram (n-gram) decoder prediction head ops"},
-    {"t5gemma", "GAP-SEQ2SEQ", "generic seq2seq stack (core blocks fit; softcap does not)",
-     FUSION_MTMD_HF_BLOCKED_OP,
-     "attention-logit softcap op (tanh(clip) on scores before softmax) + sliding-window decoder attention -- flagged to executor-gaps/integrator"},
-    {"t5gemma2", "GAP-SEQ2SEQ", "generic seq2seq stack (core blocks fit; softcap does not)",
-     FUSION_MTMD_HF_BLOCKED_OP,
-     "attention-logit softcap op (tanh(clip) on scores before softmax) + sliding-window decoder attention -- flagged to executor-gaps/integrator"},
+     "relative-position bias stream + future-ngram (n-gram) decoder prediction head ops",
+     "encoder stacks + decoder self/cross attn + ngram embedding tables + future-ngram heads"},
+    {"t5gemma", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU + qk-norm + softcap + window-mask config)",
+     FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
+     "wire provisioning pending at integrator; sliding-window semantics verified via dense additive mask, sparse/ring execution not claimed",
+     "Gemma-style enc/dec stacks (RMS, gated gelu, q/k norm w) + softcap cfg + sliding-window score_bias masks"},
+    {"t5gemma2", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU + qk-norm + softcap + window-mask config)",
+     FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
+     "wire provisioning pending at integrator; sliding-window semantics verified via dense additive mask, sparse/ring execution not claimed",
+     "Gemma-style enc/dec stacks (RMS, gated gelu, q/k norm w) + softcap cfg + sliding-window score_bias masks"},
     {"umt5", "GAP-SEQ2SEQ", "fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU config)",
      FUSION_MTMD_HF_VERIFIED_GENERIC_BUILDER,
-     "T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); per-layer bias in UMT5; wire provisioning pending"},
+     "T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); per-layer bias in UMT5; wire provisioning pending",
+     "per-layer relative_attention_bias -> score_bias + gated DenseReluDense wi_0/wi_1/wo + EncDecAttention"},
 };
 
 } // namespace
@@ -483,6 +538,10 @@ quant_tensor_tensor * fusion_mtmd_hf_build_attention(
         q = quant_tensor_add(ctx, q, w.q_b);
     }
     q = quant_tensor_reshape_4d(ctx, q, d, h, n_q, 1);
+    if (w.q_norm_w) {
+        // Per-head RMSNorm over d_head (Gemma/T5Gemma qk-norm).
+        q = quant_tensor_mul(ctx, quant_tensor_rms_norm(ctx, q, cfg.eps), w.q_norm_w);
+    }
     q = quant_tensor_permute(ctx, q, 0, 2, 1, 3);
 
     quant_tensor_tensor * k = quant_tensor_mul_mat(ctx, w.k_w, kv_in);
@@ -490,6 +549,9 @@ quant_tensor_tensor * fusion_mtmd_hf_build_attention(
         k = quant_tensor_add(ctx, k, w.k_b);
     }
     k = quant_tensor_reshape_4d(ctx, k, d, h, n_kv, 1);
+    if (w.k_norm_w) {
+        k = quant_tensor_mul(ctx, quant_tensor_rms_norm(ctx, k, cfg.eps), w.k_norm_w);
+    }
     k = quant_tensor_permute(ctx, k, 0, 2, 1, 3);
 
     quant_tensor_tensor * v = quant_tensor_mul_mat(ctx, w.v_w, kv_in);
@@ -502,7 +564,16 @@ quant_tensor_tensor * fusion_mtmd_hf_build_attention(
 
     quant_tensor_tensor * kq = quant_tensor_mul_mat(ctx, k, q);
     const float scale = 1.0f / std::sqrt((float) d);
-    kq = quant_tensor_soft_max_ext(ctx, kq, w.score_bias, scale, 0.0f);
+    if (cfg.softcap > 0.0f) {
+        // T5Gemma logit softcap: cap * tanh(scale * scores / cap), then
+        // softmax with unit scale (scale already folded in). Existing
+        // tanh + scale ops only; no new tensor op.
+        kq = quant_tensor_scale(ctx, quant_tensor_tanh(ctx, quant_tensor_scale(ctx, kq, scale / cfg.softcap)),
+                                cfg.softcap);
+        kq = quant_tensor_soft_max_ext(ctx, kq, w.score_bias, 1.0f, 0.0f);
+    } else {
+        kq = quant_tensor_soft_max_ext(ctx, kq, w.score_bias, scale, 0.0f);
+    }
 
     quant_tensor_tensor * kqv = quant_tensor_mul_mat(ctx, v, kq);
     kqv = quant_tensor_permute(ctx, kqv, 0, 2, 1, 3);
@@ -609,4 +680,30 @@ quant_tensor_tensor * fusion_mtmd_hf_build_decoder_stack(
         cur = apply_norm(ctx, cfg, cur, final_norm_w, final_norm_b);
     }
     return cur;
+}
+
+quant_tensor_tensor * fusion_mtmd_hf_rvq_lookup(
+        quant_tensor_context * ctx,
+        quant_tensor_tensor * x, quant_tensor_tensor * codebook,
+        quant_tensor_tensor * code_bias) {
+    if (!ctx || !x || !codebook) {
+        return nullptr;
+    }
+    // scores [C, n]: mul_mat(codebook [d, C], x [d, n]) -> [C, n].
+    quant_tensor_tensor * scores = quant_tensor_mul_mat(ctx, codebook, x);
+    if (code_bias) {
+        scores = quant_tensor_sub(ctx, scores, code_bias);
+    }
+    // quant_tensor_argmax already returns I32 indices [n] (1-D over ne1).
+    quant_tensor_tensor * idx = quant_tensor_argmax(ctx, scores);
+    return quant_tensor_get_rows(ctx, codebook, idx);
+}
+
+quant_tensor_tensor * fusion_mtmd_hf_expand_by_indices(
+        quant_tensor_context * ctx,
+        quant_tensor_tensor * x, quant_tensor_tensor * idx_i32) {
+    if (!ctx || !x || !idx_i32) {
+        return nullptr;
+    }
+    return quant_tensor_get_rows(ctx, x, idx_i32);
 }
