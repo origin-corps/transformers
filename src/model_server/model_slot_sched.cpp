@@ -7,6 +7,7 @@
 #include "model_slot_sched.h"
 
 #include "model_shim_common.h"
+#include "model_shim_json.h"
 #include "model_shim_runtime.h"
 #include "model_shim_log.h"
 
@@ -704,5 +705,126 @@ bool fusion_server_prompt_cache_export_safetensors(const fusion_server_prompt_ca
     const int close_rc = std::fclose(f);
     if (written != out.size()) { error = "short write to: " + path; return false; }
     if (close_rc != 0) { error = "close failed on: " + path; return false; }
+    return true;
+}
+
+bool fusion_server_prompt_cache_import_safetensors(const std::string & path, std::vector<fusion_server_prompt_cache_state> & out_states, std::string & error) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) { error = "cannot open input file: " + path; return false; }
+    std::vector<uint8_t> file_bytes;
+    {
+        uint8_t buf[65536];
+        size_t n = 0;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) file_bytes.insert(file_bytes.end(), buf, buf + n);
+    }
+    std::fclose(f);
+    if (file_bytes.size() < 8) { error = "safetensors file too small: " + path; return false; }
+
+    uint64_t header_len = 0;
+    for (int i = 0; i < 8; i++) header_len |= uint64_t(file_bytes[size_t(i)]) << (8 * i);
+    if (header_len == 0 || header_len > file_bytes.size() - 8) { error = "safetensors header length out of range"; return false; }
+
+    fusion_server_json header;
+    try {
+        header = fusion_server_json::parse(std::string(reinterpret_cast<const char*>(file_bytes.data() + 8), size_t(header_len)));
+    } catch (const std::exception & e) {
+        error = std::string("safetensors header is not valid JSON: ") + e.what();
+        return false;
+    }
+    if (!header.is_object() || !header.contains("__metadata__")) { error = "missing __metadata__"; return false; }
+    const auto & meta = header["__metadata__"];
+    auto meta_str = [&](const std::string & key) -> std::string {
+        return (meta.contains(key) && meta[key].is_string()) ? meta[key].get<std::string>() : std::string();
+    };
+    if (meta_str("format") != "fusion-server-prompt-cache-v1") { error = "unsupported prompt-cache format tag"; return false; }
+    size_t n_states = 0;
+    try { n_states = size_t(std::stoull(meta_str("n_states"))); } catch (...) { error = "bad n_states metadata"; return false; }
+
+    const uint8_t* payload = file_bytes.data() + 8 + header_len;
+    const size_t payload_size = file_bytes.size() - 8 - size_t(header_len);
+
+    auto read_tensor = [&](const std::string & name, const char* want_dtype, std::vector<uint8_t> & bytes, std::string & dtype_out) -> bool {
+        if (!header.contains(name)) { error = "missing tensor: " + name; return false; }
+        const auto & t = header[name];
+        dtype_out = t.value("dtype", std::string());
+        if (dtype_out != want_dtype) { error = "tensor " + name + " dtype " + dtype_out + " != " + want_dtype; return false; }
+        if (!t.contains("data_offsets") || !t["data_offsets"].is_array() || t["data_offsets"].size() != 2) { error = "tensor " + name + " bad data_offsets"; return false; }
+        const uint64_t b = t["data_offsets"][0].get<uint64_t>();
+        const uint64_t e = t["data_offsets"][1].get<uint64_t>();
+        if (e < b || e > payload_size) { error = "tensor " + name + " offsets out of range"; return false; }
+        bytes.assign(payload + b, payload + e);
+        return true;
+    };
+
+    std::vector<fusion_server_prompt_cache_state> states;
+    states.reserve(n_states);
+    for (size_t idx = 0; idx < n_states; idx++) {
+        const std::string prefix = "cache" + std::to_string(idx) + ".";
+        fusion_server_prompt_cache_state state;
+        std::string dtype;
+
+        // tokens (I32)
+        {
+            std::vector<uint8_t> bytes;
+            if (!read_tensor(prefix + "tokens", "I32", bytes, dtype)) return false;
+            if (bytes.size() % sizeof(int32_t) != 0) { error = "tokens byte size not multiple of 4"; return false; }
+            std::vector<int32_t> toks(bytes.size() / sizeof(int32_t));
+            if (!toks.empty()) std::memcpy(toks.data(), bytes.data(), bytes.size());
+            const bool has_mtmd = meta_str(prefix + "has_mtmd") == "true";
+            state.prompt.tokens = fusion_server_tokens(toks, has_mtmd);
+        }
+        // state blobs (U8)
+        if (!read_tensor(prefix + "data_main", "U8", state.data.main, dtype)) return false;
+        if (!read_tensor(prefix + "data_drft", "U8", state.data.drft, dtype)) return false;
+
+        // checkpoints
+        for (size_t ck = 0;; ck++) {
+            const std::string cprefix = prefix + "checkpoint" + std::to_string(ck) + ".";
+            if (!header.contains(cprefix + "pos")) break;
+            auto ckpt = std::make_shared<fusion_common_prompt_checkpoint>();
+            {
+                std::vector<uint8_t> bytes;
+                if (!read_tensor(cprefix + "pos", "I64", bytes, dtype)) return false;
+                if (bytes.size() != 4 * sizeof(int64_t)) { error = "checkpoint pos tensor must have 4 int64 values"; return false; }
+                int64_t vals[4];
+                std::memcpy(vals, bytes.data(), sizeof(vals));
+                ckpt->n_tokens = vals[0];
+                ckpt->id_task = int(vals[1]);
+                ckpt->pos_min = fusion_model_pos(vals[2]);
+                ckpt->pos_max = fusion_model_pos(vals[3]);
+            }
+            if (!read_tensor(cprefix + "data_tgt", "U8", ckpt->data_tgt, dtype)) return false;
+            if (!read_tensor(cprefix + "data_dft", "U8", ckpt->data_dft, dtype)) return false;
+            if (!read_tensor(cprefix + "data_spec", "U8", ckpt->data_spec, dtype)) return false;
+            state.prompt.checkpoints.push_back(std::move(ckpt));
+        }
+
+        // LoRA: scales tensor authoritative; config strings from metadata
+        {
+            std::vector<uint8_t> bytes;
+            if (!read_tensor(prefix + "lora_scales", "F32", bytes, dtype)) return false;
+            if (bytes.size() % sizeof(float) != 0) { error = "lora_scales byte size not multiple of 4"; return false; }
+            std::vector<float> scales(bytes.size() / sizeof(float));
+            if (!scales.empty()) std::memcpy(scales.data(), bytes.data(), bytes.size());
+
+            fusion_server_json lora_meta;
+            const std::string lora_json_str = meta_str(prefix + "lora");
+            try { lora_meta = lora_json_str.empty() ? fusion_server_json::array() : fusion_server_json::parse(lora_json_str); }
+            catch (const std::exception & e) { error = std::string("bad lora metadata JSON: ") + e.what(); return false; }
+            if (!lora_meta.is_array() || lora_meta.size() != scales.size()) { error = "lora metadata/scales count mismatch"; return false; }
+            for (size_t li = 0; li < scales.size(); li++) {
+                fusion_common_adapter_lora_info info;
+                info.path = lora_meta[li].value("path", std::string());
+                info.scale = scales[li];
+                info.task_name = lora_meta[li].value("task_name", std::string());
+                info.prompt_prefix = lora_meta[li].value("prompt_prefix", std::string());
+                state.prompt.fusion_server_lora.push_back(std::move(info));
+            }
+        }
+
+        states.push_back(std::move(state));
+    }
+
+    out_states = std::move(states);
     return true;
 }

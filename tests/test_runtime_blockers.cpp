@@ -13,6 +13,7 @@
 #include "model_shim_chat.h"
 #include "model_shim_common.h"
 #include "model_shim_runtime.h"
+#include "model_slot_sched.h"
 
 #include "fusion/common/fusion_chat.h"
 
@@ -561,6 +562,50 @@ int main() {
         if (blob != blob2) {
             size_t d = 0; while (d < blob.size() && blob[d] == blob2[d]) d++;
             std::printf(" first byte diff at %zu / %zu\n", d, blob.size());
+        }
+
+        // prompt-cache safetensors export -> import -> live restore equivalence:
+        // wrap the live seq blob in a cache state, export to safetensors,
+        // import it back, restore the imported bytes into a FRESH seq id on
+        // the same context, then decode the next token on both seqs and
+        // require bitwise-identical logits.
+        {
+            fusion_server_prompt_cache cache(0, 0);
+            fusion_server_prompt_cache_state cs;
+            cs.prompt.tokens = fusion_server_tokens(toks, false);
+            cs.data.main = blob2;
+            cache.states.push_back(std::move(cs));
+            const std::string st_path = (std::filesystem::temp_directory_path() / "fusion_prompt_cache_live.safetensors").string();
+            std::string serr;
+            CHECK(fusion_server_prompt_cache_export_safetensors(cache, st_path, serr));
+            if (!serr.empty()) std::printf(" export err: %s\n", serr.c_str());
+            std::vector<fusion_server_prompt_cache_state> imported;
+            CHECK(fusion_server_prompt_cache_import_safetensors(st_path, imported, serr));
+            if (!serr.empty()) std::printf(" import err: %s\n", serr.c_str());
+            CHECK(imported.size() == 1 && imported[0].data.main == blob2);
+            if (imported.size() == 1) {
+                const fusion_model_seq_id seq2 = 9;
+                const auto& iblob = imported[0].data.main;
+                CHECK(fusion_model_state_seq_set_data_ext(ctx, iblob.data(), iblob.size(), seq2, FUSION_MODEL_STATE_SEQ_FLAGS_NONE) == iblob.size());
+                const fusion_model_token next_tok = 11;
+                const fusion_model_pos next_pos = (fusion_model_pos) n;
+                std::vector<int8_t> out1{1};
+                {
+                    std::vector<fusion_model_seq_id> s1{seq};
+                    auto b1 = make_batch(s1, {next_tok}, {next_pos}, out1);
+                    auto e1 = b1.render_ext();
+                    CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e1) == 0);
+                }
+                auto logits_seq = logits_at(ctx, 0);
+                {
+                    std::vector<fusion_model_seq_id> s2{seq2};
+                    auto b2 = make_batch(s2, {next_tok}, {next_pos}, out1);
+                    auto e2 = b2.render_ext();
+                    CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e2) == 0);
+                }
+                auto logits_restored = logits_at(ctx, 0);
+                CHECK(bitwise_eq(logits_seq, logits_restored));
+            }
         }
 
         // suffix rewind from p0=3 to end; re-run suffix; compare bitwise
