@@ -6,8 +6,8 @@
 // transpose to [out, in]). The interleave order generalizes to other pack
 // factors as interleave(first half, second half); that generalization for
 // bits 2/3 is assumption-tagged in the README (the reference only accepts
-// 4-bit). The "gemv" AWQ packing is not covered here and fails loudly in
-// the converter's config detection.
+// 4-bit). The "gemv" packing (dequant_awq_gemv below) follows AutoAWQ
+// WQLinear_GEMV.from_linear: row-wise identity packing, 4-bit only upstream.
 #include "quant_format_adapters/hf_quant_adapters.h"
 
 namespace quant_format_adapters {
@@ -106,6 +106,74 @@ bool dequant_awq(const AwqInput& in, std::vector<float>& out, std::string& error
             const float zero = zero_row != nullptr ? zero_row[static_cast<size_t>(o)] : fixed_zero;
             out[static_cast<size_t>(o * in.in_features + i)] =
                 (static_cast<float>(code) - zero) * scale_row[static_cast<size_t>(o)];
+        }
+    }
+    return true;
+}
+
+bool dequant_awq_gemv(const AwqGemvInput& in, std::vector<float>& out, std::string& error) {
+    out.clear();
+    if (in.bits != 2 && in.bits != 3 && in.bits != 4) {
+        error = "awq gemv adapter: bits must be 2, 3 or 4";
+        return false;
+    }
+    const uint32_t pack = 32u / static_cast<uint32_t>(in.bits);
+    if (32u % static_cast<uint32_t>(in.bits) != 0u || in.in_features == 0 ||
+        in.out_features == 0 || in.in_features % pack != 0) {
+        error = "awq gemv adapter: in_features must be a non-zero multiple of the pack factor";
+        return false;
+    }
+    const uint64_t in_words = in.in_features / pack;
+    if (in.qweight.shape.size() != 2 || in.qweight.shape[0] != in.out_features ||
+        in.qweight.shape[1] != in_words ||
+        in.qweight.words.size() != in.out_features * in_words) {
+        error = "awq gemv adapter: qweight shape must be [out, in/pack]";
+        return false;
+    }
+    const uint64_t group_eff = in.group_size > 0
+                                   ? static_cast<uint64_t>(in.group_size)
+                                   : in.in_features;
+    if (group_eff == 0 || in.in_features % group_eff != 0) {
+        error = "awq gemv adapter: in_features must be a multiple of group_size";
+        return false;
+    }
+    const uint64_t groups = in.in_features / group_eff;
+    if (in.scales_width < groups || in.scales.size() != in.out_features * in.scales_width) {
+        error = "awq gemv adapter: scales must hold [out, >= groups] values";
+        return false;
+    }
+    uint64_t zeros_words = 0;
+    if (in.has_qzeros) {
+        if (in.qzeros.shape.size() != 2 || in.qzeros.shape[0] != in.out_features) {
+            error = "awq gemv adapter: qzeros shape must be [out, zeros_words]";
+            return false;
+        }
+        zeros_words = in.qzeros.shape[1];
+        if (zeros_words < (groups + pack - 1) / pack ||
+            in.qzeros.words.size() != in.out_features * zeros_words) {
+            error = "awq gemv adapter: qzeros width must cover every group";
+            return false;
+        }
+    }
+
+    const uint32_t mask = (1u << in.bits) - 1u;
+    const float fixed_zero = static_cast<float>(1u << (in.bits - 1));
+    out.assign(static_cast<size_t>(in.out_features * in.in_features), 0.0f);
+    for (uint64_t o = 0; o < in.out_features; ++o) {
+        const uint32_t* qrow = in.qweight.words.data() + o * in_words;
+        const float* srow = in.scales.data() + o * in.scales_width;
+        const uint32_t* zrow =
+            in.has_qzeros ? in.qzeros.words.data() + o * zeros_words : nullptr;
+        for (uint64_t i = 0; i < in.in_features; ++i) {
+            const uint64_t g = i / group_eff;
+            const uint32_t code = (qrow[i / pack] >> ((i % pack) * static_cast<uint32_t>(in.bits))) & mask;
+            float zero = fixed_zero;
+            if (zrow != nullptr) {
+                zero = static_cast<float>(
+                    (zrow[g / pack] >> ((g % pack) * static_cast<uint32_t>(in.bits))) & mask);
+            }
+            out[static_cast<size_t>(o * in.in_features + i)] =
+                (static_cast<float>(code) - zero) * srow[static_cast<size_t>(g)];
         }
     }
     return true;

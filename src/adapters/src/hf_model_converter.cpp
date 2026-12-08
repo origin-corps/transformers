@@ -381,7 +381,7 @@ bool read_safetensors_dir_grok(const std::string& input_dir, std::vector<SourceT
 // docs/hf-quant-adapters.md — never guessed values.
 
 struct QuantConfigInfo {
-    enum class Kind { None, Gptq, Awq, Bnb4, Fp8 };
+    enum class Kind { None, Gptq, Awq, AwqGemv, Bnb4, Bnb8, Fp8, Exl3 };
     Kind kind = Kind::None;
     int bits = 0;
     int64_t group_size = 128;
@@ -419,19 +419,30 @@ bool parse_quantization_config(const HfConfigView& cfg, QuantConfigInfo& out, st
         return false;
     }
     const std::string method = lower_ascii(quant_str_field(qc, "quant_method"));
-    // EXL2/EXL3/QTIP name the trellis family; no verifiable codec spec exists
-    // in .ref (see third_party README proven-blocker rows) — fail by name.
+    // EXL2/QTIP remain proven blockers (no scalar codec spec in pinned refs;
+    // see third_party README). Classic EXL3 trellis has an independent
+    // scalar reference (exllamav3 tests/testlib/trellis.py) and is handled
+    // by the EXL3 adapter branch below.
     const std::string format_field =
         lower_ascii(quant_str_field(qc, "quant_format")) + " " +
         lower_ascii(quant_str_field(qc, "format"));
-    if (method.find("exl") != std::string::npos || method.find("qtip") != std::string::npos ||
-        format_field.find("exl2") != std::string::npos ||
-        format_field.find("exl3") != std::string::npos ||
-        format_field.find("qtip") != std::string::npos) {
+    const bool mentions_exl2 = method.find("exl2") != std::string::npos ||
+                               format_field.find("exl2") != std::string::npos;
+    const bool mentions_qtip = method.find("qtip") != std::string::npos ||
+                               format_field.find("qtip") != std::string::npos;
+    const bool mentions_exl3 = method == "exl3" || method == "exllamav3" ||
+                               method == "exllama_v3" ||
+                               method.find("exl3") != std::string::npos ||
+                               format_field.find("exl3") != std::string::npos;
+    if (mentions_exl2 || mentions_qtip) {
         error = "unsupported quantization_config quant_method '" + method +
-                "': EXL2/EXL3/QTIP checkpoint readers are proven blockers "
+                "': EXL2/QTIP checkpoint readers are proven blockers "
                 "(docs/hf-quant-adapters.md)";
         return false;
+    }
+    if (mentions_exl3) {
+        out.kind = QuantConfigInfo::Kind::Exl3;
+        return true;
     }
     if (method == "gptq") {
         const auto bits = quant_int_field(qc, "bits");
@@ -467,13 +478,25 @@ bool parse_quantization_config(const HfConfigView& cfg, QuantConfigInfo& out, st
         }
         std::string version = lower_ascii(quant_str_field(qc, "version"));
         if (version.empty()) version = lower_ascii(quant_str_field(qc, "format"));
-        if (!version.empty() && version != "gemm") {
-            error = "awq quantization_config: version '" + version +
-                    "' unsupported (only 'gemm' packing implemented; 'gemv' is a proven "
-                    "blocker, docs/hf-quant-adapters.md)";
+        if (version == "gemv_fast") {
+            error = "awq quantization_config: version 'gemv_fast' unsupported "
+                    "(interleaved kernel layout has no scalar dequant spec; "
+                    "docs/hf-quant-adapters.md)";
             return false;
         }
-        out.kind = QuantConfigInfo::Kind::Awq;
+        if (!version.empty() && version != "gemm" && version != "gemv") {
+            error = "awq quantization_config: version '" + version +
+                    "' unsupported (only 'gemm' and 'gemv' packing implemented; "
+                    "docs/hf-quant-adapters.md)";
+            return false;
+        }
+        if (version == "gemv" && *bits != 4) {
+            error = "awq quantization_config: 'gemv' packing spec is 4-bit only "
+                    "(AutoAWQ WQLinear_GEMV)";
+            return false;
+        }
+        out.kind = version == "gemv" ? QuantConfigInfo::Kind::AwqGemv
+                                     : QuantConfigInfo::Kind::Awq;
         out.bits = static_cast<int>(*bits);
         out.group_size = quant_int_field(qc, "group_size").value_or(128);
         if (out.group_size == 0 || out.group_size < -1) {
@@ -485,10 +508,8 @@ bool parse_quantization_config(const HfConfigView& cfg, QuantConfigInfo& out, st
     }
     if (method == "bitsandbytes") {
         if (quant_bool_field(qc, "load_in_8bit", false)) {
-            error = "bitsandbytes quantization_config: load_in_8bit unsupported "
-                    "(BNB 8-bit state dequant is a proven blocker, "
-                    "docs/hf-quant-adapters.md)";
-            return false;
+            out.kind = QuantConfigInfo::Kind::Bnb8;
+            return true;
         }
         if (!quant_bool_field(qc, "load_in_4bit", false)) {
             error = "bitsandbytes quantization_config: load_in_4bit is not true";
@@ -552,6 +573,18 @@ bool quant_tensor_words(const SourceTensor& tensor, quant_format_adapters::Int32
     out.words.resize(tensor.raw_bytes.size() / sizeof(uint32_t));
     if (!out.words.empty()) {
         std::memcpy(out.words.data(), tensor.raw_bytes.data(), tensor.raw_bytes.size());
+    }
+    return true;
+}
+
+bool quant_tensor_u16s(const SourceTensor& tensor, std::vector<uint16_t>& out, std::string& error) {
+    if (tensor.dtype != "I16") {
+        error = "expected I16 packed tensor, got '" + tensor.dtype + "' (" + tensor.name + ")";
+        return false;
+    }
+    out.resize(tensor.raw_bytes.size() / sizeof(uint16_t));
+    if (!out.empty()) {
+        std::memcpy(out.data(), tensor.raw_bytes.data(), tensor.raw_bytes.size());
     }
     return true;
 }
@@ -641,16 +674,23 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
     dropped.clear();
     adapter_name.clear();
 
-    for (const SourceTensor& tensor : input) {
-        if (qa::is_exl3_trellis_tensor_name(tensor.name)) {
-            error = "exl3 checkpoint adapter: " + qa::exl3_adapter_blocker_reason() +
-                    " (tensor '" + tensor.name + "')";
-            return false;
-        }
-    }
-
     QuantConfigInfo info;
     if (!parse_quantization_config(cfg, info, error)) return false;
+
+    bool has_trellis = false;
+    for (const SourceTensor& tensor : input) {
+        if (qa::is_exl3_trellis_tensor_name(tensor.name)) {
+            has_trellis = true;
+            break;
+        }
+    }
+    const bool use_exl3 = info.kind == QuantConfigInfo::Kind::Exl3 || has_trellis;
+    if (use_exl3 && info.kind != QuantConfigInfo::Kind::None &&
+        info.kind != QuantConfigInfo::Kind::Exl3) {
+        error = "exl3 checkpoint adapter: quantization_config declares a different "
+                "format but the checkpoint carries .trellis tensors";
+        return false;
+    }
 
     std::map<std::string, size_t> by_name;
     for (size_t i = 0; i < input.size(); ++i) by_name[input[i].name] = i;
@@ -661,7 +701,73 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
     std::set<std::string> consumed;
     bool saw_packed = false;
 
-    if (info.kind == QuantConfigInfo::Kind::Gptq) {
+    if (use_exl3) {
+        adapter_name = "exl3";
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            const std::string& name = input[ti].name;
+            if (!ends_with(name, ".trellis")) continue;
+            saw_packed = true;
+            const std::string prefix = name.substr(0, name.size() - 8); // strip ".trellis"
+            const SourceTensor& trellis_t = input[ti];
+            if (trellis_t.shape.size() != 3) {
+                error = "exl3 adapter: trellis tensor '" + name + "' must be 3-D "
+                        "[tiles_k, tiles_n, 16K]";
+                return false;
+            }
+            qa::Exl3Input ein;
+            ein.tiles_k = trellis_t.shape[0];
+            ein.tiles_n = trellis_t.shape[1];
+            ein.tile_words = trellis_t.shape[2];
+            if (!quant_tensor_u16s(trellis_t, ein.trellis, error)) return false;
+            auto read_scales = [&](const char* unpacked_suffix, const char* packed_suffix,
+                                   std::vector<float>& scales, const char* which) -> bool {
+                if (const SourceTensor* st = find_tensor(prefix + unpacked_suffix)) {
+                    if (!quant_tensor_floats(*st, scales, error)) return false;
+                    consumed.insert(st->name);
+                    return true;
+                }
+                if (const SourceTensor* st = find_tensor(prefix + packed_suffix)) {
+                    std::vector<uint16_t> words;
+                    if (!quant_tensor_u16s(*st, words, error)) return false;
+                    qa::unpack_exl3_bf(words, scales);
+                    consumed.insert(st->name);
+                    return true;
+                }
+                error = std::string("exl3 adapter: missing ") + which + " tensor for '" +
+                        prefix + "' (expected " + prefix + unpacked_suffix + " or " +
+                        prefix + packed_suffix + ")";
+                return false;
+            };
+            if (!read_scales(".suh", ".su", ein.suh, "suh/su")) return false;
+            if (!read_scales(".svh", ".sv", ein.svh, "svh/sv")) return false;
+            const SourceTensor* mcg_t = find_tensor(prefix + ".mcg");
+            const SourceTensor* mul1_t = find_tensor(prefix + ".mul1");
+            if (mcg_t != nullptr && mul1_t != nullptr) {
+                error = "exl3 adapter: ambiguous codebook markers (.mcg and .mul1) for '" +
+                        prefix + "'";
+                return false;
+            }
+            ein.codebook = mul1_t != nullptr   ? qa::Exl3Codebook::Mul1
+                           : mcg_t != nullptr ? qa::Exl3Codebook::Mcg
+                                              : qa::Exl3Codebook::ThreeInst;
+            if (mcg_t != nullptr) consumed.insert(mcg_t->name);
+            if (mul1_t != nullptr) consumed.insert(mul1_t->name);
+            std::vector<float> decoded;
+            if (!qa::dequant_exl3(ein, decoded, error)) {
+                error = "exl3 adapter ('" + prefix + "'): " + error;
+                return false;
+            }
+            output.push_back(make_f32_source(prefix + ".weight",
+                                             {ein.svh.size(), ein.suh.size()},
+                                             std::move(decoded)));
+            consumed.insert(name);
+        }
+        if (!saw_packed) {
+            error = "exl3 adapter: quantization_config declares exl3 but no .trellis "
+                    "tensors were found in the checkpoint";
+            return false;
+        }
+    } else if (info.kind == QuantConfigInfo::Kind::Gptq) {
         adapter_name = "gptq";
         for (size_t ti = 0; ti < input.size(); ++ti) {
             const std::string& name = input[ti].name;
@@ -777,6 +883,113 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
         if (!saw_packed) {
             error = "awq adapter: quantization_config declares awq but no .qweight "
                     "tensors were found in the checkpoint";
+            return false;
+        }
+    } else if (info.kind == QuantConfigInfo::Kind::AwqGemv) {
+        adapter_name = "awq-gemv";
+        const uint32_t pack = 32u / static_cast<uint32_t>(info.bits);
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            const std::string& name = input[ti].name;
+            if (!ends_with(name, ".qweight")) continue;
+            saw_packed = true;
+            const std::string prefix = name.substr(0, name.size() - 8);
+            const SourceTensor* scales_t = find_tensor(prefix + ".scales");
+            if (scales_t == nullptr) {
+                error = "awq gemv adapter: missing scales tensor for '" + prefix + "'";
+                return false;
+            }
+            if (scales_t->shape.size() != 2) {
+                error = "awq gemv adapter: scales for '" + prefix +
+                        "' must be 2-D [out, padded_groups]";
+                return false;
+            }
+            if (input[ti].shape.size() != 2) {
+                error = "awq gemv adapter: qweight for '" + prefix +
+                        "' must be 2-D [out, in/pack]";
+                return false;
+            }
+            qa::AwqGemvInput gin;
+            gin.bits = info.bits;
+            gin.group_size = info.group_size;
+            gin.out_features = input[ti].shape[0];
+            gin.in_features = input[ti].shape[1] * pack;
+            gin.scales_width = scales_t->shape[1];
+            if (!quant_tensor_words(input[ti], gin.qweight, error)) return false;
+            if (!quant_tensor_floats(*scales_t, gin.scales, error)) return false;
+            if (const SourceTensor* zeros_t = find_tensor(prefix + ".qzeros")) {
+                if (!quant_tensor_words(*zeros_t, gin.qzeros, error)) return false;
+                gin.has_qzeros = true;
+                consumed.insert(zeros_t->name);
+            } else if (info.zero_point) {
+                error = "awq gemv adapter: zero_point=true for '" + prefix +
+                        "' but no qzeros tensor exists";
+                return false;
+            }
+            std::vector<float> decoded;
+            if (!qa::dequant_awq_gemv(gin, decoded, error)) {
+                error = "awq gemv adapter ('" + prefix + "'): " + error;
+                return false;
+            }
+            output.push_back(make_f32_source(prefix + ".weight",
+                                             {gin.out_features, gin.in_features},
+                                             std::move(decoded)));
+            consumed.insert(name);
+            consumed.insert(scales_t->name);
+        }
+        if (!saw_packed) {
+            error = "awq gemv adapter: quantization_config declares awq/gemv but no "
+                    ".qweight tensors were found in the checkpoint";
+            return false;
+        }
+    } else if (info.kind == QuantConfigInfo::Kind::Bnb8) {
+        adapter_name = "bitsandbytes-8bit";
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            const std::string& name = input[ti].name;
+            if (!ends_with(name, ".SCB")) continue;
+            saw_packed = true;
+            // SCB key is prefix + "SCB" where prefix ends with '.', the
+            // int8 weight lives at prefix + "weight".
+            const std::string module_prefix = name.substr(0, name.size() - 3);
+            const std::string weight_name = module_prefix + "weight";
+            const SourceTensor* weight_t = find_tensor(weight_name);
+            if (weight_t == nullptr) {
+                error = "bnb 8bit adapter: SCB tensor '" + name + "' has no int8 weight '" +
+                        weight_name + "'";
+                return false;
+            }
+            if (weight_t->shape.size() != 2) {
+                error = "bnb 8bit adapter: weight '" + weight_name + "' must be 2-D";
+                return false;
+            }
+            if (weight_t->dtype != "I8") {
+                error = "bnb 8bit adapter: weight '" + weight_name +
+                        "' must be I8, got '" + weight_t->dtype + "'";
+                return false;
+            }
+            qa::Bnb8Input bin;
+            bin.rows = weight_t->shape[0];
+            bin.cols = weight_t->shape[1];
+            bin.codes.resize(weight_t->raw_bytes.size());
+            for (size_t i = 0; i < weight_t->raw_bytes.size(); ++i) {
+                bin.codes[i] = static_cast<int32_t>(static_cast<int8_t>(weight_t->raw_bytes[i]));
+            }
+            if (!quant_tensor_floats(input[ti], bin.row_scales, error)) return false;
+            std::vector<float> decoded;
+            if (!qa::dequant_bnb_8bit(bin, decoded, error)) {
+                error = "bnb 8bit adapter ('" + weight_name + "'): " + error;
+                return false;
+            }
+            output.push_back(
+                make_f32_source(weight_name, {bin.rows, bin.cols}, std::move(decoded)));
+            consumed.insert(weight_name);
+            consumed.insert(name);
+            if (const SourceTensor* fmt_t = find_tensor(module_prefix + "weight_format")) {
+                consumed.insert(fmt_t->name);
+            }
+        }
+        if (!saw_packed) {
+            error = "bnb 8bit adapter: quantization_config declares load_in_8bit but "
+                    "no .SCB tensors were found in the checkpoint";
             return false;
         }
     } else if (info.kind == QuantConfigInfo::Kind::Bnb4) {
