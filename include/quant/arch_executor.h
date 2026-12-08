@@ -61,19 +61,27 @@ struct FusionExecutorInput {
     // (positions / expert ids). When null, an I32 node's elements are
     // read through `data` reinterpreted as int32 storage.
     const int32_t * idata = nullptr;
+    // Optional raw 16-bit words for F16/BF16-typed nodes. When set, the
+    // words are copied as-is (no F32 conversion); takes precedence over
+    // `data` for those types.
+    const uint16_t * hdata = nullptr;
 };
 
 // One named state tensor carried between executor runs. Exactly one
 // payload holds the elements, matching `type`: f32 (F32), i32 (I32),
-// h16 (raw 16-bit words for F16/BF16).
+// h16 (raw 16-bit words for F16/BF16), bytes (packed quantized blocks;
+// elem_count records the element count, which bytes cannot imply).
 struct FusionStateTensor {
     ArchElemType type = ArchElemType::F32;
     std::vector<float> f32;
     std::vector<int32_t> i32;
     std::vector<uint16_t> h16;
+    std::vector<uint8_t> bytes;
+    int64_t elem_count = 0;
     int64_t n_elements() const {
         if (type == ArchElemType::I32) return static_cast<int64_t>(i32.size());
         if (type == ArchElemType::F16 || type == ArchElemType::BF16) return static_cast<int64_t>(h16.size());
+        if (!bytes.empty()) return elem_count;
         return static_cast<int64_t>(f32.size());
     }
 };
