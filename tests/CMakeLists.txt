@@ -223,6 +223,13 @@ set_tests_properties(test_wire_edge_cases PROPERTIES LABELS "core;wire")
 if(QUANT_BUILD_MODEL_SERVER)
   add_quant_test_full(test_server_kv_paging test_server_kv_paging.cpp quant_model_server ${_default_timeout})
   set_tests_properties(test_server_kv_paging PROPERTIES LABELS "inference")
+
+  add_quant_test_full(test_server_prompt_cache_export test_server_prompt_cache_export.cpp quant_model_server ${_default_timeout})
+  target_include_directories(test_server_prompt_cache_export PRIVATE
+      ${CMAKE_SOURCE_DIR}/src/model_server
+      ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
+      ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
+  set_tests_properties(test_server_prompt_cache_export PROPERTIES LABELS "inference")
 endif()
 add_quant_test_full(test_hf_converter test_hf_converter.cpp quant_model_wire ${_default_timeout})
 set_tests_properties(test_hf_converter PROPERTIES LABELS "core;wire")

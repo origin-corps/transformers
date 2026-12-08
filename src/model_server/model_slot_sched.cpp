@@ -11,6 +11,13 @@
 #include "model_shim_log.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 //
 // server_prompt
@@ -460,4 +467,242 @@ fusion_server_slot_plan fusion_server_slot_sched::fusion_server_select(const std
     update_cache = update_cache || prompt_cache->fusion_server_has_better(*ret->prompt, task.tokens, fusion_server_lora);
 
     return { ret->id, update_cache };
+}
+
+// ---------------------------------------------------------------------------
+// safetensors export
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string json_escape(const std::string & s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char tmp[8];
+                    std::snprintf(tmp, sizeof(tmp), "\\u%04x", c);
+                    out += tmp;
+                } else {
+                    out += char(c);
+                }
+        }
+    }
+    return out;
+}
+
+struct safetensors_tensor {
+    std::string name;
+    std::string dtype;               // F32 | I32 | I64 | U8
+    std::vector<uint64_t> shape;
+    std::vector<uint8_t> bytes;      // raw little-endian payload
+};
+
+template <typename T>
+void append_scalar_bytes(std::vector<uint8_t> & out, T value) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    const size_t off = out.size();
+    out.resize(off + sizeof(T));
+    std::memcpy(out.data() + off, &value, sizeof(T));
+}
+
+void append_blob_bytes(std::vector<uint8_t> & out, const void * data, size_t len) {
+    const size_t off = out.size();
+    out.resize(off + len);
+    if (len > 0 && data != nullptr) {
+        std::memcpy(out.data() + off, data, len);
+    }
+}
+
+std::vector<uint8_t> i32_bytes(const std::vector<int32_t> & values) {
+    std::vector<uint8_t> out;
+    out.reserve(values.size() * sizeof(int32_t));
+    for (int32_t v : values) append_scalar_bytes(out, v);
+    return out;
+}
+
+std::vector<uint8_t> i64_bytes(const std::vector<int64_t> & values) {
+    std::vector<uint8_t> out;
+    out.reserve(values.size() * sizeof(int64_t));
+    for (int64_t v : values) append_scalar_bytes(out, v);
+    return out;
+}
+
+std::vector<uint8_t> f32_bytes(const std::vector<float> & values) {
+    std::vector<uint8_t> out;
+    out.reserve(values.size() * sizeof(float));
+    for (float v : values) append_scalar_bytes(out, v);
+    return out;
+}
+
+std::string lora_json(const std::vector<fusion_common_adapter_lora_info> & loras) {
+    std::string out = "[";
+    bool first = true;
+    for (const auto & lora : loras) {
+        if (!first) out += ",";
+        first = false;
+        out += "{\"path\":\"" + json_escape(lora.path) + "\"";
+        out += ",\"scale\":" + std::to_string(lora.scale);
+        out += ",\"task_name\":\"" + json_escape(lora.task_name) + "\"";
+        out += ",\"prompt_prefix\":\"" + json_escape(lora.prompt_prefix) + "\"}";
+    }
+    out += "]";
+    return out;
+}
+
+void append_little_endian_u64(std::vector<uint8_t> & out, uint64_t value) {
+    for (int i = 0; i < 8; i++) out.push_back(uint8_t((value >> (8 * i)) & 0xFF));
+}
+
+} // namespace
+
+bool fusion_server_prompt_cache_export_safetensors(const fusion_server_prompt_cache & cache, const std::string & path, std::string & error) {
+    std::vector<safetensors_tensor> tensors;
+    std::vector<std::pair<std::string, std::string>> metadata; // __metadata__ string map
+
+    metadata.emplace_back("format", "fusion-server-prompt-cache-v1");
+    metadata.emplace_back("n_states", std::to_string(cache.states.size()));
+
+    size_t state_idx = 0;
+    for (const auto & state : cache.states) {
+        const std::string prefix = "cache" + std::to_string(state_idx) + ".";
+        const fusion_server_prompt & prompt = state.prompt;
+
+        // --- tokens (I32); FUSION_MODEL_TOKEN_NULL placeholders preserved
+        {
+            const auto & toks = prompt.tokens.fusion_server_get_tokens_raw();
+            safetensors_tensor t;
+            t.name = prefix + "tokens";
+            t.dtype = "I32";
+            t.shape = { toks.size() };
+            t.bytes = i32_bytes(toks);
+            tensors.push_back(std::move(t));
+        }
+
+        // --- main + draft runtime state bytes (U8 verbatim); empty legal
+        {
+            safetensors_tensor t;
+            t.name = prefix + "data_main";
+            t.dtype = "U8";
+            t.shape = { state.data.main.size() };
+            append_blob_bytes(t.bytes, state.data.main.data(), state.data.main.size());
+            tensors.push_back(std::move(t));
+        }
+        {
+            safetensors_tensor t;
+            t.name = prefix + "data_drft";
+            t.dtype = "U8";
+            t.shape = { state.data.drft.size() };
+            append_blob_bytes(t.bytes, state.data.drft.data(), state.data.drft.size());
+            tensors.push_back(std::move(t));
+        }
+
+        // --- checkpoints
+        size_t ckpt_idx = 0;
+        for (const auto & ckpt_ptr : prompt.checkpoints) {
+            if (!ckpt_ptr) continue;
+            const fusion_common_prompt_checkpoint & ckpt = *ckpt_ptr;
+            const std::string cprefix = prefix + "checkpoint" + std::to_string(ckpt_idx) + ".";
+
+            {
+                safetensors_tensor t;
+                t.name = cprefix + "pos"; // [n_tokens, id_task, pos_min, pos_max]
+                t.dtype = "I64";
+                t.shape = { 4 };
+                t.bytes = i64_bytes({ ckpt.n_tokens, int64_t(ckpt.id_task), int64_t(ckpt.pos_min), int64_t(ckpt.pos_max) });
+                tensors.push_back(std::move(t));
+            }
+            {
+                safetensors_tensor t; t.name = cprefix + "data_tgt"; t.dtype = "U8"; t.shape = { ckpt.data_tgt.size() };
+                append_blob_bytes(t.bytes, ckpt.data_tgt.data(), ckpt.data_tgt.size()); tensors.push_back(std::move(t));
+            }
+            {
+                safetensors_tensor t; t.name = cprefix + "data_dft"; t.dtype = "U8"; t.shape = { ckpt.data_dft.size() };
+                append_blob_bytes(t.bytes, ckpt.data_dft.data(), ckpt.data_dft.size()); tensors.push_back(std::move(t));
+            }
+            {
+                safetensors_tensor t; t.name = cprefix + "data_spec"; t.dtype = "U8"; t.shape = { ckpt.data_spec.size() };
+                append_blob_bytes(t.bytes, ckpt.data_spec.data(), ckpt.data_spec.size()); tensors.push_back(std::move(t));
+            }
+            ckpt_idx++;
+        }
+        metadata.emplace_back(prefix + "n_checkpoints", std::to_string(ckpt_idx));
+
+        // --- lora config: scales as F32 tensor; rest in __metadata__
+        {
+            std::vector<float> scales;
+            scales.reserve(prompt.fusion_server_lora.size());
+            for (const auto & lora : prompt.fusion_server_lora) scales.push_back(lora.scale);
+            safetensors_tensor t;
+            t.name = prefix + "lora_scales";
+            t.dtype = "F32";
+            t.shape = { scales.size() };
+            t.bytes = f32_bytes(scales);
+            tensors.push_back(std::move(t));
+        }
+        metadata.emplace_back(prefix + "lora", lora_json(prompt.fusion_server_lora));
+        metadata.emplace_back(prefix + "has_mtmd", prompt.tokens.has_mtmd ? "true" : "false");
+        metadata.emplace_back(prefix + "n_checkpoints_emitted", std::to_string(ckpt_idx));
+
+        state_idx++;
+    }
+
+    // --- assemble JSON header
+    std::string header = "{";
+    bool first = true;
+    {
+        header += "\"__metadata__\":{";
+        bool mfirst = true;
+        for (const auto & kv : metadata) {
+            if (!mfirst) header += ",";
+            mfirst = false;
+            header += "\"" + json_escape(kv.first) + "\":\"" + json_escape(kv.second) + "\"";
+        }
+        header += "}";
+        first = false;
+    }
+    (void)first;
+
+    uint64_t data_offset = 0;
+    std::vector<uint8_t> payload;
+    for (const auto & t : tensors) {
+        if (!first) header += ",";
+        first = false; // always false; comma logic starts after __metadata__
+        header += "\"" + json_escape(t.name) + "\":{";
+        header += "\"dtype\":\"" + t.dtype + "\",";
+        header += "\"shape\":[";
+        for (size_t i = 0; i < t.shape.size(); i++) {
+            if (i) header += ",";
+            header += std::to_string(t.shape[i]);
+        }
+        header += "],";
+        header += "\"data_offsets\":[" + std::to_string(data_offset) + "," + std::to_string(data_offset + t.bytes.size()) + "]}";
+        append_blob_bytes(payload, t.bytes.data(), t.bytes.size());
+        data_offset += t.bytes.size();
+    }
+    header += "}";
+
+    // --- write file: 8-byte LE header length + header + payload
+    std::vector<uint8_t> out;
+    out.reserve(8 + header.size() + payload.size());
+    append_little_endian_u64(out, uint64_t(header.size()));
+    append_blob_bytes(out, header.data(), header.size());
+    append_blob_bytes(out, payload.data(), payload.size());
+
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (f == nullptr) { error = "cannot open output file: " + path; return false; }
+    const size_t written = std::fwrite(out.data(), 1, out.size(), f);
+    const int close_rc = std::fclose(f);
+    if (written != out.size()) { error = "short write to: " + path; return false; }
+    if (close_rc != 0) { error = "close failed on: " + path; return false; }
+    return true;
 }
