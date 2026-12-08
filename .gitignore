@@ -89,6 +89,7 @@ grp_*.txt
 *.py
 !ci/gen_ctest_exclusions.py
 !scripts/llama_todo_ledger.py
+!tests/model_server_compat_smoke.py
 
 # Regression tracker is versioned despite global ps1 ignore
 !scripts/check_regression.ps1
