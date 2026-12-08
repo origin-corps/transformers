@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
+include(GNUInstallDirs)
 include(CTest)
 include(arch)
 include(compiler)
@@ -39,7 +40,15 @@ configure_file(
 )
 
 add_library(quant_config INTERFACE)
-target_include_directories(quant_config INTERFACE "${CMAKE_BINARY_DIR}")
+target_include_directories(quant_config INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+
+# Reusable public-include entry for exported targets: source include/ in-tree,
+# installed include/ dir for consumers.
+set(FUSION_PUBLIC_INCLUDE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 add_library(quant_core
   src/core/tensor.cpp
@@ -51,7 +60,7 @@ add_library(quant_core
   src/core/parquet_streamer.cpp
   src/core/telemetry.cpp
 )
-target_include_directories(quant_core PUBLIC include)
+target_include_directories(quant_core PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_core PUBLIC quant_config)
 
 add_library(quant_math
@@ -68,7 +77,7 @@ add_library(quant_math
 if(QUANT_AVX512)
   target_sources(quant_math PRIVATE src/math/math_avx512.cpp)
 endif()
-target_include_directories(quant_math PUBLIC include)
+target_include_directories(quant_math PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_math PUBLIC quant_core)
 
 add_library(quant_format
@@ -89,7 +98,7 @@ add_library(quant_format
   src/codec/quant_engines_quant8.cpp
   src/codec/quant_engines_quant.cpp
 )
-target_include_directories(quant_format PUBLIC include)
+target_include_directories(quant_format PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_format PUBLIC quant_math)
 
 add_library(quant_kernel
@@ -104,7 +113,7 @@ add_library(quant_kernel
   src/kernel/int8_quant.cpp
   src/kernel/kernel_production.cpp
 )
-target_include_directories(quant_kernel PUBLIC include)
+target_include_directories(quant_kernel PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_kernel PUBLIC quant_format)
 
 add_library(quant_model
@@ -121,7 +130,7 @@ add_library(quant_model
   src/model/autograd_grad.cpp
   src/kernel/flash_attention.cpp
 )
-target_include_directories(quant_model PUBLIC include)
+target_include_directories(quant_model PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_model PUBLIC quant_kernel)
 
 # Architecture models (W0-W2): catalog registry/factory, graph-builder IR,
@@ -211,7 +220,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/minicpm5_moe.cpp
   src/model/arch_factory.cpp
 )
-target_include_directories(quant_arch_models PUBLIC include)
+target_include_directories(quant_arch_models PUBLIC ${FUSION_PUBLIC_INCLUDE})
 set_target_properties(quant_arch_models PROPERTIES CXX_STANDARD 20)
 if(QUANT_TENSOR_CORE)
   target_sources(quant_arch_models PRIVATE src/model/arch_executor.cpp)
@@ -224,7 +233,7 @@ add_library(quant_inference
   src/inference/generator.cpp
   src/common/fusion_core_seam_bindings.cpp
 )
-target_include_directories(quant_inference PUBLIC include)
+target_include_directories(quant_inference PUBLIC ${FUSION_PUBLIC_INCLUDE})
 # generator.cpp includes quant/tokenizer.h (Tokenizer* members + calls):
 # the dependency must be declared or static-link order breaks. Found via
 # ASAN CI (2026-09-13): -fsanitize=undefined vptr checks keep a typeinfo
@@ -252,7 +261,7 @@ add_library(quant_tokenizer
   # to link). Archive members pull on demand, so per-exe copies stay safe.
   src/server/json_parser.cpp
 )
-target_include_directories(quant_tokenizer PUBLIC include)
+target_include_directories(quant_tokenizer PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_tokenizer PUBLIC quant_core)
 
 # Shared GGUF wire-tensor dequantizer (one implementation for the
@@ -260,7 +269,7 @@ target_link_libraries(quant_tokenizer PUBLIC quant_core)
 add_library(quant_wire_dequant STATIC
   src/model/wire_dequant.cpp
 )
-target_include_directories(quant_wire_dequant PUBLIC include)
+target_include_directories(quant_wire_dequant PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_wire_dequant PUBLIC quant_core)
 set_target_properties(quant_wire_dequant PROPERTIES CXX_STANDARD 20)
 
@@ -279,7 +288,9 @@ add_library(quant_model_wire
   src/adapters/src/hf_config.cpp
   src/adapters/src/hf_tokenizer_spec.cpp
 )
-target_include_directories(quant_model_wire PUBLIC src/adapters/include)
+target_include_directories(quant_model_wire PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/adapters/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(quant_model_wire PUBLIC quant_core PRIVATE quant_wire_dequant quant_format_adapters)
 
 add_library(quant_trainer
@@ -311,7 +322,7 @@ add_library(quant_trainer
   src/trainer/zero_optimizer_core.cpp
   src/trainer/zero_optimizer_mem.cpp
 )
-target_include_directories(quant_trainer PUBLIC include)
+target_include_directories(quant_trainer PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_trainer PUBLIC quant_model quant_inference quant_tokenizer quant_continual)
 
 add_library(quant_engine
@@ -321,7 +332,9 @@ add_library(quant_engine
   engines/quant/codec.cpp
   src/trainer/code_gen.cpp
 )
-target_include_directories(quant_engine PUBLIC include engines/inference engines/quant)
+target_include_directories(quant_engine PUBLIC ${FUSION_PUBLIC_INCLUDE}
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/engines/inference>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/engines/quant>)
 target_link_libraries(quant_engine PUBLIC quant_inference quant_tokenizer)
 # quant_adapter is added later (conditional on QUANT_BUILD_ADAPTERS);
 # the engine->adapter GGUF link is attached there via if(TARGET ...).
@@ -366,7 +379,8 @@ add_library(quant_dense
   engines/trainer/dense/mtp.cpp
   engines/trainer/dense/gradcheck.cpp
 )
-target_include_directories(quant_dense PUBLIC include engines/trainer/dense)
+target_include_directories(quant_dense PUBLIC ${FUSION_PUBLIC_INCLUDE}
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/engines/trainer/dense>)
 target_link_libraries(quant_dense PUBLIC quant_trainer quant_continual)
 
 add_library(quant_moe
@@ -379,29 +393,29 @@ add_library(quant_moe
   engines/trainer/moe/moe_pipeline.cpp
   engines/trainer/moe/moe_eval.cpp
 )
-target_include_directories(quant_moe PUBLIC include
-  engines/trainer/moe
+target_include_directories(quant_moe PUBLIC ${FUSION_PUBLIC_INCLUDE}
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/engines/trainer/moe>
 )
 target_link_libraries(quant_moe PUBLIC quant_model)
 
 # GPU compute library (Cross-platform, all 18 backends registered)
 if(WIN32)
   add_library(quant_gpu src/backend/gpu_compute.cpp src/backend/gpu_compute_full.cpp src/backend/gpu_compute_vulkan.cpp src/backend/gpu_compute_cuda.cpp src/backend/igpu_zero_copy.cpp src/backend/gpu_compute_sycl.cpp src/backend/gpu_compute_cann.cpp src/backend/gpu_compute_rpc.cpp src/backend/gpu_compute_metal.cpp src/backend/gpu_compute_openvino.cpp src/backend/gpu_compute_virtgpu.cpp src/backend/gpu_compute_webgpu.cpp src/backend/gpu_compute_zendnn.cpp src/backend/gpu_compute_hexagon.cpp src/backend/gpu_compute_hip.cpp src/backend/gpu_compute_musa.cpp src/backend/gpu_compute_opencl.cpp src/backend/gpu_compute_zdnn.cpp)
-  target_include_directories(quant_gpu PUBLIC include)
+  target_include_directories(quant_gpu PUBLIC ${FUSION_PUBLIC_INCLUDE})
   target_link_libraries(quant_gpu PUBLIC quant_core)
   target_link_libraries(quant_gpu PUBLIC d3d12 dxgi d3dcompiler)
   target_compile_definitions(quant_gpu PRIVATE QUANT_USE_DIRECTX)
   target_sources(quant_gpu PRIVATE src/backend/gpu_extras.cpp)
 else()
   add_library(quant_gpu src/backend/gpu_compute.cpp src/backend/gpu_compute_full.cpp src/backend/gpu_compute_vulkan.cpp src/backend/gpu_compute_cuda.cpp src/backend/igpu_zero_copy.cpp src/backend/gpu_compute_sycl.cpp src/backend/gpu_compute_cann.cpp src/backend/gpu_compute_rpc.cpp src/backend/gpu_compute_metal.cpp src/backend/gpu_compute_openvino.cpp src/backend/gpu_compute_virtgpu.cpp src/backend/gpu_compute_webgpu.cpp src/backend/gpu_compute_zendnn.cpp src/backend/gpu_compute_hexagon.cpp src/backend/gpu_compute_hip.cpp src/backend/gpu_compute_musa.cpp src/backend/gpu_compute_opencl.cpp src/backend/gpu_compute_zdnn.cpp)
-  target_include_directories(quant_gpu PUBLIC include)
+  target_include_directories(quant_gpu PUBLIC ${FUSION_PUBLIC_INCLUDE})
 endif()
 
 # Hardware backend abstraction
 add_library(quant_backend
   src/backend/backend.cpp
 )
-target_include_directories(quant_backend PUBLIC include)
+target_include_directories(quant_backend PUBLIC ${FUSION_PUBLIC_INCLUDE})
 # quant_kernel is required: backend.cpp:155 calls kernel::avx2_gemm. The
 # dependency was invisible while the AVX2 path was compiled out (see
 # .plan/inference-gauntlet/BASELINE.md §7) — with AVX2 enabled the link
@@ -421,7 +435,7 @@ add_library(quant_moe_variants
   src/model/mommoe_block.cpp
   src/model/native_quant_moe.cpp
 )
-target_include_directories(quant_moe_variants PUBLIC include)
+target_include_directories(quant_moe_variants PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_moe_variants PUBLIC quant_model quant_backend quant_trainer)
 
 # Distributed training (tensor parallelism, FSDP)
@@ -429,7 +443,7 @@ add_library(quant_distributed
   src/trainer/tensor_parallelism.cpp
   src/trainer/fsdp.cpp
 )
-target_include_directories(quant_distributed PUBLIC include)
+target_include_directories(quant_distributed PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_distributed PUBLIC quant_model quant_kernel)
 
 # Cat D: Inference optimization
@@ -442,14 +456,14 @@ add_library(quant_inference_opt
   src/inference/inference_lowprec.cpp
   src/inference/inference_serve.cpp
 )
-target_include_directories(quant_inference_opt PUBLIC include)
+target_include_directories(quant_inference_opt PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_inference_opt PUBLIC quant_model quant_inference)
 
 # Cat F: MoE enhancement
 add_library(quant_moe_enhance
   src/model/moe_enhance.cpp
 )
-target_include_directories(quant_moe_enhance PUBLIC include)
+target_include_directories(quant_moe_enhance PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_moe_enhance PUBLIC quant_model quant_moe_variants)
 
 # Cat G: AGI Pipeline
@@ -464,7 +478,7 @@ add_library(quant_agi
   src/agi/agi_guardrails.cpp
   src/agi/sandbox.cpp
 )
-target_include_directories(quant_agi PUBLIC include)
+target_include_directories(quant_agi PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_agi PUBLIC quant_trainer quant_model)
 
 # Cat H: Multi-Modal
@@ -485,9 +499,9 @@ add_library(quant_multimodal
   engines/trainer/multimodal/dense/video.cpp
   engines/trainer/multimodal/dense/cross_modal.cpp
 )
-target_include_directories(quant_multimodal PUBLIC include
-  engines/trainer/multimodal/dense
-  engines/trainer/multimodal/moe
+target_include_directories(quant_multimodal PUBLIC ${FUSION_PUBLIC_INCLUDE}
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/engines/trainer/multimodal/dense>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/engines/trainer/multimodal/moe>
 )
 target_link_libraries(quant_multimodal PUBLIC quant_model)
 target_link_libraries(quant_multimodal PUBLIC quant_tokenizer quant_trainer)
@@ -502,7 +516,7 @@ add_library(quant_production
   # src/server/json_parser.cpp moved to quant_tokenizer (JsonValue is the
   # schema/grammar surface); quant_production links quant_tokenizer PUBLIC.
 )
-target_include_directories(quant_production PUBLIC include)
+target_include_directories(quant_production PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_production PUBLIC quant_model quant_inference quant_tokenizer)
 if(WIN32)
   target_link_libraries(quant_production PUBLIC ws2_32)
@@ -718,7 +732,9 @@ if(QUANT_BUILD_MODEL_SERVER)
   # TU) and keep Windows headers lean (NOMINMAX) for the server targets.
   add_library(quant_cpp_httplib STATIC third_party/cpp-httplib/httplib.cpp)
   target_compile_definitions(quant_cpp_httplib PRIVATE NOMINMAX)
-  target_include_directories(quant_cpp_httplib PUBLIC third_party/cpp-httplib third_party)
+  target_include_directories(quant_cpp_httplib PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/cpp-httplib>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party>)
   target_link_libraries(quant_cpp_httplib PUBLIC Threads::Threads)
   if(WIN32)
     target_link_libraries(quant_cpp_httplib PUBLIC ws2_32)
@@ -759,7 +775,7 @@ if(QUANT_BUILD_MODEL_SERVER)
     src/model_server/model_shim_sampling.cpp
   )
   target_compile_definitions(quant_model_server PRIVATE NOMINMAX)
-  target_include_directories(quant_model_server PUBLIC include PRIVATE src/model_server third_party/fusion-json/include third_party/subprocess/include third_party/subprocess/include/sheredom third_party/fusion_mtmd_hash)
+  target_include_directories(quant_model_server PUBLIC ${FUSION_PUBLIC_INCLUDE} PRIVATE src/model_server third_party/fusion-json/include third_party/subprocess/include third_party/subprocess/include/sheredom third_party/fusion_mtmd_hash)
   target_link_libraries(quant_model_server PUBLIC quant_cpp_httplib fusion_json_vendor fusion_mtmd_hash Threads::Threads)
   # Real generation engines (see section comment above). fusion-common is
   # defined later in this file (same pattern as fusion_json_vendor above)
@@ -872,7 +888,9 @@ add_library(quant_inferno STATIC
   src/core/inferno_integration.cpp
   src/core/inferno_kernel.cpp
 )
-target_include_directories(quant_inferno PUBLIC include inferno)
+target_include_directories(quant_inferno PUBLIC ${FUSION_PUBLIC_INCLUDE}
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/inferno>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(quant_inferno PUBLIC quant_core quant_math quant_backend quant_kernel)
 set_target_properties(quant_inferno PROPERTIES CXX_STANDARD 20)
 
@@ -880,14 +898,16 @@ set_target_properties(quant_inferno PROPERTIES CXX_STANDARD 20)
 add_library(quant_thread_safety STATIC
   src/core/thread_safety.cpp
 )
-target_include_directories(quant_thread_safety PUBLIC include)
+target_include_directories(quant_thread_safety PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_thread_safety PUBLIC quant_core)
 
 # GLE telemetry — Gauntlet Loop Enhanced append-only event stream (PART-J)
 add_library(quant_gle STATIC
   src/gle/gle_telemetry.cpp
 )
-target_include_directories(quant_gle PUBLIC ${CMAKE_SOURCE_DIR}/src/gle)
+target_include_directories(quant_gle PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/src/gle>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 set_target_properties(quant_gle PROPERTIES CXX_STANDARD 20)
 
 # GLE report generator (markdown summary from events.jsonl)
@@ -898,7 +918,7 @@ target_link_libraries(gle_report PRIVATE quant_gle)
 add_library(quant_continual STATIC
   src/trainer/continual_engine.cpp
 )
-target_include_directories(quant_continual PUBLIC include)
+target_include_directories(quant_continual PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_continual PUBLIC quant_format quant_inferno)
 
 # Speculative decoding engine
@@ -906,7 +926,7 @@ add_library(quant_speculative STATIC
   src/inference/speculative_decoder.cpp
   src/inference/mtp_draft_model.cpp
 )
-target_include_directories(quant_speculative PUBLIC include)
+target_include_directories(quant_speculative PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_speculative PUBLIC quant_model quant_inferno)
 
 add_executable(bench_inferno inferno/inferno_bench.cpp)
@@ -997,23 +1017,149 @@ if(QUANT_BUILD_FUSION_COMMON)
 endif()
 
 # ===========================================================================
-# P2: install + packaging - `cmake --install` / CPack shipped nothing before
-# (zero install() rules). Tools + public headers + static libs install so a
-# user can `cmake --install build --prefix <dir>` and get a working tree.
+# P2 + install audit: complete install + packaging rules.
+#
+# `cmake --install build --prefix <dir>` produces a working tree:
+#   - public headers: include/quant + include/fusion + include/context,
+#     generated quant_config.h, shipped src-grown + vendored headers
+#   - libraries: every Fusion static/shared library + vendored link deps,
+#     exported as TransformersFusion::<target>; tensor-core (QUANT_TENSOR_CORE)
+#     installs itself + ships its own quant-tensor package
+#   - tools: every built CLI tool + benchmark + inferno/fusion tool
+#   - CMake package config: find_package(TransformersFusion REQUIRED)
 # ===========================================================================
-include(GNUInstallDirs)
-if(QUANT_BUILD_TOOLS)
-  install(TARGETS
-    quant_infer quant_train quant_finetune quant_convert quant_info
-    quant_bench quant_format_list quant_serve quant_quantize quant_server
-    quant_evaluate
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# ---- helpers: install + export when the target exists ---------------------
+function(fusion_install_library name)
+  if(TARGET ${name})
+    install(TARGETS ${name}
+      EXPORT TransformersFusionTargets
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+      # NOTE: no PUBLIC_HEADER destination here. quant-tensor (vendored)
+      # carries PUBLIC_HEADER paths relative to its own source dir and
+      # installs them via its own rule; passing a destination from this
+      # root scope would resolve them against the wrong directory.
+      INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  endif()
+endfunction()
+
+function(fusion_install_tool name)
+  if(TARGET ${name})
+    install(TARGETS ${name}
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
+endfunction()
+
+# ---- libraries --------------------------------------------------------------
+set(FUSION_INSTALL_LIBRARIES
+  # core engine
+  quant_config quant_core quant_math quant_format quant_kernel quant_model
+  quant_arch_models quant_inference quant_tokenizer quant_wire_dequant
+  quant_model_wire quant_trainer quant_engine quant_dense quant_moe
+  quant_gpu quant_backend quant_moe_variants quant_distributed
+  quant_inference_opt quant_moe_enhance quant_agi quant_multimodal
+  quant_production quant_inferno quant_thread_safety quant_gle
+  quant_continual quant_speculative
+  # shared/common layer
+  fusion-common
+  # vendored targets needed to satisfy static-link interfaces
+  httplib fusion_json_vendor fusion_subprocess
+  # model server (QUANT_BUILD_MODEL_SERVER)
+  quant_cpp_httplib quant_model_server fusion_mtmd_hash
+)
+foreach(_fusion_lib IN LISTS FUSION_INSTALL_LIBRARIES)
+  fusion_install_library(${_fusion_lib})
+endforeach()
+
+# Vendored tensor-core (QUANT_TENSOR_CORE=ON): also export + install the
+# tensor-core libs required by quant_arch_models / FusionExecutor. Tensor-core
+# ships its own quant-tensor package; this adds the static archives to this
+# export set so TransformersFusion::quant_arch_models links standalone.
+if(QUANT_TENSOR_CORE)
+  foreach(_fusion_tc
+      quant-tensor quant-tensor-base quant-tensor-cpu quant-tensor-rpc
+      quant-tensor-cpu-extra quant-tensor-openmp-c quant-tensor-openmp-cxx)
+    fusion_install_library(${_fusion_tc})
+  endforeach()
 endif()
+
+# ---- tools ------------------------------------------------------------------
+set(FUSION_INSTALL_TOOLS
+  # root CLI tools (QUANT_BUILD_TOOLS)
+  quant_infer quant_train train_64m quant_finetune quant_convert quant_bench
+  quant_info quant_format_list quant_serve quant_quantize quant_server
+  quant_evaluate generate_comparison_visuals hf_to_model_wire model_wire_dump
+  # model server (QUANT_BUILD_MODEL_SERVER)
+  fusion-model-server
+  # telemetry
+  gle_report
+  # inferno
+  inferno_info inferno_train_sim bench_inferno
+  # L7 Fusion tool suite (QUANT_BUILD_TOOLS; tensor-core-gated entries appear
+  # when QUANT_TENSOR_CORE=ON)
+  fusion-perplexity fusion-bench fusion-batched-bench fusion-fit-params
+  fusion-tuning fusion-tokenize fusion-completion fusion-cli
+  fusion-imatrix fusion-quantize fusion-gguf-split fusion-export-lora
+  fusion-cvector-generator fusion-results fusion-rpc
+  fusion-connect fusion-tts
+  # benchmarks (QUANT_BUILD_BENCHMARKS)
+  bench_kernels bench_inference bench_gemm_tiled bench_hotswap_lat
+  bench_throughput probe_mi_extraction bench_quality bench_all bench_hardware
+  bench_quant_quant bench_gpt2_inference bench_training bench_multimodal
+  bench_speed bench_poc bench_format_comparison
+)
+foreach(_fusion_tool IN LISTS FUSION_INSTALL_TOOLS)
+  fusion_install_tool(${_fusion_tool})
+endforeach()
+
+# ---- public headers ---------------------------------------------------------
 install(DIRECTORY include/quant DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        FILES_MATCHING PATTERN "*.h")
+install(DIRECTORY include/context DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        FILES_MATCHING PATTERN "*.h")
+install(DIRECTORY include/fusion DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         FILES_MATCHING PATTERN "*.h")
 # Generated header (not the .in template): version/feature macros live in the
 # configured copy at ${CMAKE_BINARY_DIR}/quant_config.h.
 install(FILES "${CMAKE_BINARY_DIR}/quant_config.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+# Headers whose source tree lives outside include/, shipped to keep the
+# exported targets' public include contracts whole:
+install(DIRECTORY src/adapters/include/adapters DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        FILES_MATCHING PATTERN "*.h")
+install(FILES inferno/inferno_scheduler.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES src/gle/gle_telemetry.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES engines/inference/inference.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES engines/quant/codec.h engines/quant/quantize.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+# Vendored sheredom/subprocess.h: required by fusion/common/fusion_subproc.h
+# when FUSION_SUBPROCESS=1 (set by the exported fusion-common target).
+install(FILES third_party/subprocess/include/sheredom/subprocess.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/sheredom)
+# Vendored httplib.h: required by fusion/common/fusion_http.h (includes
+# <httplib.h> unconditionally); shipping it keeps that public header
+# self-contained against the installed tree.
+install(FILES third_party/cpp-httplib/include/httplib.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+# ---- CMake package config ---------------------------------------------------
+include(CMakePackageConfigHelpers)
+configure_package_config_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/TransformersFusionConfig.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/TransformersFusionConfig.cmake
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/TransformersFusion)
+write_basic_package_version_file(
+  ${CMAKE_CURRENT_BINARY_DIR}/TransformersFusionConfigVersion.cmake
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMajorVersion)
+install(FILES
+  ${CMAKE_CURRENT_BINARY_DIR}/TransformersFusionConfig.cmake
+  ${CMAKE_CURRENT_BINARY_DIR}/TransformersFusionConfigVersion.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/TransformersFusion)
+install(EXPORT TransformersFusionTargets
+  NAMESPACE TransformersFusion::
+  FILE TransformersFusionTargets.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/TransformersFusion)
 set(CPACK_PACKAGE_NAME "Transformers-Fusion")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_VENDOR "ORIGIN Labs")
