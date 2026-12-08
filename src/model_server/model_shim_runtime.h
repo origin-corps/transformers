@@ -142,7 +142,12 @@ struct fusion_model_sampler;
 struct fusion_context;
 struct fusion_vocab;
 struct fusion_model_adapter_lora {
-    int dummy = 0;
+    // Minimal LoRA adapter reference: `path` names a GGUF or (minimal)
+    // safetensors adapter file carrying per-target `<target>.lora_a`
+    // (rank x in) / `<target>.lora_b` (out x rank) F32 matrices;
+    // `scale` multiplies the merged contribution W' = W + scale * B@A.
+    std::string path;
+    float scale = 1.0f;
 };
 struct fusion_model_memory;
 using fusion_model_memory_t = fusion_model_memory *;
@@ -486,6 +491,16 @@ bool fusion_model_memory_seq_cp(fusion_model_memory_t mem, fusion_model_seq_id s
 fusion_model_pos fusion_model_memory_seq_pos_min(fusion_model_memory_t mem, fusion_model_seq_id seq_id);
 fusion_model_pos fusion_model_memory_seq_pos_max(fusion_model_memory_t mem, fusion_model_seq_id seq_id);
 bool fusion_model_memory_can_shift(fusion_model_memory_t mem);
+
+// LoRA adapters (slice/runtime-blockers): replace any currently applied
+// adapters with `adapters` (empty clears). Per-context patched weight
+// copies implement W' = W + scale * B@A; adapters accumulate across
+// listed adapters on the original base weights. Clears per-seq KV /
+// recurrent state on any adapter change. Returns false with *error
+// (when non-null) on unreadable/unsupported adapters, unknown targets,
+// shape mismatches, or non-F32 payloads; nothing is applied then.
+bool fusion_model_set_lora_adapters(fusion_model_context * ctx, const std::vector<fusion_model_adapter_lora> & adapters,
+                                   std::string * error = nullptr);
 
 size_t fusion_model_state_seq_get_data_ext(fusion_model_context * ctx, uint8_t * dst, size_t size, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags);
 size_t fusion_model_state_seq_get_size_ext(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags);
