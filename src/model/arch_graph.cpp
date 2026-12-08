@@ -110,6 +110,8 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kDiv: return "div";
         case FusionOp::kGelu: return "gelu";
         case FusionOp::kXielu: return "xielu";
+        case FusionOp::kSoftplus: return "softplus";
+        case FusionOp::kSqrt: return "sqrt";
     }
     return "?";
 }
@@ -282,7 +284,6 @@ FusionTensor FusionArchGraphContext::tanh(FusionTensor a) const { return unary(*
 FusionTensor FusionArchGraphContext::relu(FusionTensor a) const { return unary(*this, FusionOp::kRelu, std::move(a)); }
 FusionTensor FusionArchGraphContext::exp(FusionTensor a) const { return unary(*this, FusionOp::kExp, std::move(a)); }
 FusionTensor FusionArchGraphContext::gelu(FusionTensor a) const { return unary(*this, FusionOp::kGelu, std::move(a)); }
-
 FusionTensor FusionArchGraphContext::xielu(FusionTensor a, float alpha_n, float alpha_p, float beta, float eps) const {
     a = ensure_node(std::move(a));
     FusionTensor out = a;
@@ -292,6 +293,8 @@ FusionTensor FusionArchGraphContext::xielu(FusionTensor a, float alpha_n, float 
     out.id = push_node(FusionOp::kXielu, {a.id}, out, {}, {alpha_n, alpha_p, beta, eps});
     return out;
 }
+FusionTensor FusionArchGraphContext::softplus(FusionTensor a) const { return unary(*this, FusionOp::kSoftplus, std::move(a)); }
+FusionTensor FusionArchGraphContext::sqrt(FusionTensor a) const { return unary(*this, FusionOp::kSqrt, std::move(a)); }
 FusionTensor FusionArchGraphContext::scale(FusionTensor a, float f) const { return unary(*this, FusionOp::kScale, std::move(a), f); }
 FusionTensor FusionArchGraphContext::clamp(FusionTensor a, float lo, float hi) const { return unary(*this, FusionOp::kClamp, std::move(a), lo, hi); }
 FusionTensor FusionArchGraphContext::rms_norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kRmsNorm, std::move(a), eps); }
@@ -713,6 +716,8 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
         logits = self->softmax(logits);
     } else if (gating == FusionGatingFunc::kSigmoid) {
         logits = self->sigmoid(logits);
+    } else if (gating == FusionGatingFunc::kSqrtSoftplus) {
+        logits = self->sqrt(self->softplus(logits));
     }
     // kSoftmaxWeight: scores stay raw in the graph; the executor applies
     // softmax over the selected experts' weights (see arch_executor).
