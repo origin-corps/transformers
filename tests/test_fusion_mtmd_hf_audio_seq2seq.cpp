@@ -5,8 +5,9 @@
 // fill at tiny dims) pushed through the real generic encoder/decoder graph
 // builder in this tree. Passing proves graph execution numerics for the
 // covered configurations (BART-style post-LN/GELU, T5-style RMS-pre/ReLU,
-// uMT5-style RMS-pre/gated-SiLU) plus the bidirectional / causal /
-// cross-attention semantics. It does NOT verify real checkpoint weights:
+// uMT5-style RMS-pre/gated-GELU, Pegasus-style pre-LN/GELU) plus the
+// bidirectional / causal / cross-attention semantics. It does NOT verify
+// real checkpoint weights:
 // no GGUF wire provisioning for these families exists yet (the registry in
 // fusion_mtmd_hf_audio_seq2seq.cpp states, per family, exactly what is
 // verified, what is formula/name-map only, and which exact op is missing).
@@ -576,8 +577,14 @@ bool run_encoder_only(fusion_mtmd_backends & backends, SeqCase & c, std::vector<
 void perturb_token(SeqCase & c, bool src_side, int64_t token, float delta, std::vector<float> & host_copy) {
     quant_tensor_tensor * t = src_side ? c.src_emb : c.tgt_emb;
     std::vector<float> & host = src_side ? c.src_host : c.tgt_host;
+    // Channel-varying perturbation (not a uniform offset): a uniform shift
+    // is exactly cancelled by LayerNorm mean-subtraction on the residual
+    // stream (found via case D LN_PRE, max diff ~4e-6), so it would make a
+    // vacuous sensitivity probe for pre-LN stacks. Mean ~0 pattern keeps
+    // the non-uniform component visible through every norm kind.
     for (int64_t d = 0; d < kEmbd; d++) {
-        host[(size_t) token * (size_t) kEmbd + (size_t) d] += delta;
+        const float f = (d % 3 == 0) ? 1.0f : ((d % 3 == 1) ? -0.5f : 0.25f);
+        host[(size_t) token * (size_t) kEmbd + (size_t) d] += delta * f;
     }
     write_tensor(t, host);
     host_copy = host;
@@ -716,6 +723,16 @@ int main() {
         auto c = make_case(backends, FUSION_MTMD_HF_NORM_RMS_PRE, FUSION_MTMD_HF_ACT_GELU_ERF,
                            false, true, false, false, false);
         check_seq2seq_case("case C uMT5-style RMS_PRE/gated-GELU", backends, c, false);
+    }
+
+    // Case D: Pegasus-style (pre-LN + GELU + biases + learned positions).
+    // Closes the evidence gap left by bd65406: the LN_PRE branch claimed
+    // by the pegasus/pegasus_x registry rows was never executed there
+    // (cases A-C covered LN_POST and RMS_PRE only).
+    {
+        auto c = make_case(backends, FUSION_MTMD_HF_NORM_LN_PRE, FUSION_MTMD_HF_ACT_GELU_ERF,
+                           true, false, true, false, false);
+        check_seq2seq_case("case D Pegasus-style LN_PRE/GELU", backends, c, false);
     }
 
     std::printf("summary: %d checks, %d failures\n", g_checks, g_failures);
