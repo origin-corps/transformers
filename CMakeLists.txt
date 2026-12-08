@@ -400,6 +400,9 @@ if(APPLE)
 endif()
 
 if(QUANT_BUILD_TOOLS)
+  add_executable(gen_ladder scripts/gen_ladder.cpp)
+  target_include_directories(gen_ladder PRIVATE include)
+
   add_executable(quant_infer tools/infer.cpp
     src/tokenizer/qwen35_tokenizer.cpp
     src/server/json_parser.cpp
