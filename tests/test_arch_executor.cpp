@@ -1087,6 +1087,34 @@ int main() {
         }
     }
 
+    // Sequential (gate-less) MoE: sigmoid probs, norm_w, both experts
+    // selected and identity; act=relu_sqr on up output only ->
+    // y = relu(x)^2 = [1, 4] for x=[1,2] (weights normalized to sum 1).
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto gate_w = graph.input_tensor("gatew", 2, 2);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        graph.t_logits = graph.build_moe_ffn(x, gate_w, up, quant::FusionTensor::absent(), down,
+                                             quant::FusionTensor::absent(), 2, 2,
+                                             quant::FusionFfnAct::kReluSqr, true, 1.0f,
+                                             quant::FusionGatingFunc::kSigmoid, 0);
+        const float xd[2] = {1, 2};
+        const float gw[4] = {2, 0, 0, 0};
+        const float ident2[8] = {1, 0, 0, 1, 1, 0, 0, 1}; // both experts identity
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["gatew"] = {gw, 4};
+        inputs["upe"] = {ident2, 8};
+        inputs["downe"] = {ident2, 8};
+        std::vector<float> logits;
+        if (run_case("mul_mat_id_seq", graph, inputs, logits)) {
+            check_vec("mul_mat_id_seq", logits, {1.0, 4.0}, 1e-3);
+        }
+    }
+
     // ---- MoE limited swiglu + expert biases + softmax-weight gating ----
     // Top-1 expert 0 (logit 10; selected-softmax weight = 1). Gate bias 0,
     // up bias +1 changes up {1,2}->{2,3}; gated = (g*sigmoid(1.702*g)) *
