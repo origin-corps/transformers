@@ -944,6 +944,10 @@ case FusionOp::kMulMatId: {
                 // [up_exps, down_exps, x, probs] plus up/down biases
                 // (bias_mask bit1=up, bit2=down). act(up) then down.
                 if (node.iparams[7] != 0) {
+                    if (node.fparams[1] > 0.5f) {
+                        return fail("executor: sequential mul_mat_id does not support chunk remap at node " +
+                                    std::to_string(ni));
+                    }
                     const int64_t seq_bias_mask = node.iparams[5];
                     const int64_t seq_bias_count = ((seq_bias_mask & 2) != 0) + ((seq_bias_mask & 4) != 0);
                     if ((seq_bias_mask & 1) != 0 || node.inputs.size() != 4 + static_cast<size_t>(seq_bias_count)) {
@@ -1083,8 +1087,15 @@ case FusionOp::kMulMatId: {
                 const bool norm_w = node.iparams[3] != 0;
                 const float w_scale = node.fparams[0];
                 const int64_t tokens = xd.ne_dim(0) > 0 ? xd.n_elements() / xd.ne_dim(0) : 0;
-                if (n_expert <= 0 || n_used <= 0 || n_used > n_expert || pd.ne_dim(0) != n_expert ||
-                    pd.n_elements() != n_expert * tokens || upd.ne_dim(2) != n_expert ||
+                // GroveMoE chunk remap (fparams[1] = group divisor): probs
+                // span the full expert width; selected ids are divided by
+                // the divisor (truncating, as upstream scale+cast) before
+                // gathering weights/experts from the chunk tensors.
+                const bool chunk_remap = node.fparams[1] > 0.5f;
+                const int64_t probs_width =
+                    chunk_remap ? n_expert * static_cast<int64_t>(node.fparams[1] + 0.5f) : n_expert;
+                if (n_expert <= 0 || n_used <= 0 || n_used > n_expert || pd.ne_dim(0) != probs_width ||
+                    pd.n_elements() != probs_width * tokens || upd.ne_dim(2) != n_expert ||
                     upd.ne_dim(0) != xd.ne_dim(0) || gated.ne_dim(0) != xd.ne_dim(0) ||
                     downd.ne_dim(0) != upd.ne_dim(1)) {
                     return bad_inputs();
@@ -1093,7 +1104,12 @@ case FusionOp::kMulMatId: {
                     break;
                 }
                 auto * ids = quant_tensor_argsort_top_k(ctx, probs, static_cast<int>(n_used));
-                auto * probs3 = quant_tensor_reshape_3d(ctx, probs, 1, n_expert, tokens);
+                if (chunk_remap && ids) {
+                    auto * ids_f = quant_tensor_cast(ctx, ids, QUANT_TENSOR_TYPE_F32);
+                    auto * ids_scaled = quant_tensor_scale(ctx, ids_f, 1.0f / node.fparams[1]);
+                    ids = quant_tensor_cast(ctx, ids_scaled, QUANT_TENSOR_TYPE_I32);
+                }
+                auto * probs3 = quant_tensor_reshape_3d(ctx, probs, 1, probs_width, tokens);
                 auto * weights = quant_tensor_get_rows(ctx, probs3, ids);
                 if (node.iparams[4] == static_cast<int64_t>(FusionGatingFunc::kSoftmaxWeight) && weights) {
                     // Raw scores travel in the probs slot; softmax is over

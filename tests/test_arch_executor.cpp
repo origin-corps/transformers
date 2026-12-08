@@ -1115,6 +1115,41 @@ int main() {
         }
     }
 
+    // GroveMoE chunk remap: full probs width 4, chunk experts 2,
+    // divisor 2, clamped k=1. Logits [0,0,3,0] -> top-1 id 2 -> chunk 1;
+    // norm-w makes the single weight 1; identity chunk experts ->
+    // y = silu(x)*x for x=[1,2].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto gate_w = graph.input_tensor("gatew", 2, 4);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto gate = graph.input_tensor("gatee", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        graph.t_logits = graph.build_moe_ffn(x, gate_w, up, gate, down, quant::FusionTensor::absent(),
+                                             2, 1, quant::FusionFfnAct::kSilu, true, 1.0f,
+                                             quant::FusionGatingFunc::kSoftmax, 0,
+                                             quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                             quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                             false, 2.0f);
+        const float xd[2] = {1, 2};
+        const float gw[8] = {0, 0, 0, 0, 3, 0, 0, 0}; // logits [0,0,3,0]
+        const float ident2[8] = {1, 0, 0, 1, 1, 0, 0, 1};
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["gatew"] = {gw, 8};
+        inputs["upe"] = {ident2, 8};
+        inputs["gatee"] = {ident2, 8};
+        inputs["downe"] = {ident2, 8};
+        std::vector<float> logits;
+        if (run_case("mul_mat_id_chunk_remap", graph, inputs, logits)) {
+            const double s1 = 1.0 / (1.0 + std::exp(-1.0));
+            const double s2 = 2.0 / (1.0 + std::exp(-2.0));
+            check_vec("mul_mat_id_chunk_remap", logits, {s1 * 1.0, s2 * 2.0}, 1e-3);
+        }
+    }
+
     // ---- MoE limited swiglu + expert biases + softmax-weight gating ----
     // Top-1 expert 0 (logit 10; selected-softmax weight = 1). Gate bias 0,
     // up bias +1 changes up {1,2}->{2,3}; gated = (g*sigmoid(1.702*g)) *
