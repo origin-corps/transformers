@@ -109,6 +109,7 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kCpy: return "cpy";
         case FusionOp::kDiv: return "div";
         case FusionOp::kGelu: return "gelu";
+        case FusionOp::kXielu: return "xielu";
     }
     return "?";
 }
@@ -281,6 +282,16 @@ FusionTensor FusionArchGraphContext::tanh(FusionTensor a) const { return unary(*
 FusionTensor FusionArchGraphContext::relu(FusionTensor a) const { return unary(*this, FusionOp::kRelu, std::move(a)); }
 FusionTensor FusionArchGraphContext::exp(FusionTensor a) const { return unary(*this, FusionOp::kExp, std::move(a)); }
 FusionTensor FusionArchGraphContext::gelu(FusionTensor a) const { return unary(*this, FusionOp::kGelu, std::move(a)); }
+
+FusionTensor FusionArchGraphContext::xielu(FusionTensor a, float alpha_n, float alpha_p, float beta, float eps) const {
+    a = ensure_node(std::move(a));
+    FusionTensor out = a;
+    out.id = -1;
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.name.clear();
+    out.id = push_node(FusionOp::kXielu, {a.id}, out, {}, {alpha_n, alpha_p, beta, eps});
+    return out;
+}
 FusionTensor FusionArchGraphContext::scale(FusionTensor a, float f) const { return unary(*this, FusionOp::kScale, std::move(a), f); }
 FusionTensor FusionArchGraphContext::clamp(FusionTensor a, float lo, float hi) const { return unary(*this, FusionOp::kClamp, std::move(a), lo, hi); }
 FusionTensor FusionArchGraphContext::rms_norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kRmsNorm, std::move(a), eps); }
@@ -609,7 +620,7 @@ FusionTensor FusionArchGraphContext::build_norm(FusionTensor x, FusionTensor w, 
 
 FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, FusionTensor up_b,
                                                FusionTensor gate, FusionTensor gate_b, FusionTensor down, FusionTensor down_b,
-                                               FusionFfnAct act, int /*il*/, FusionTensor act_scales) const {
+                                               FusionFfnAct act, int il, FusionTensor act_scales) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     // Sequential FFN (no gate branch): down(act(up(x))). Selected when the
     // caller passes an absent gate tensor, matching upstream FFN_SEQ archs.
@@ -625,6 +636,14 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
             case FusionFfnAct::kReluSqr: cur = self->sqr(self->relu(cur)); break;
             case FusionFfnAct::kSigmoid: cur = self->sigmoid(cur); break;
             case FusionFfnAct::kNone: break;
+            case FusionFfnAct::kXielu: {
+                float an = 0.0f, ap = 0.0f, beta = 0.0f, eps = 0.0f;
+                if (il < 0 || !model_.hparams().xielu_at(static_cast<uint32_t>(il), an, ap, beta, eps)) {
+                    fail("build_ffn: xielu activation needs per-layer xIELU parameters");
+                }
+                cur = self->xielu(cur, an, ap, beta, eps);
+                break;
+            }
             case FusionFfnAct::kLimitedSwiglu:
                 fail("build_ffn: limited swiglu is an MoE expert activation in this slice");
                 break;
@@ -653,6 +672,9 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
         case FusionFfnAct::kReluSqr: fail("build_ffn: relu_sqr is a sequential-FFN activation"); break;
         case FusionFfnAct::kSigmoid: cur = self->sigmoid(cur); break;
         case FusionFfnAct::kNone: break;
+        case FusionFfnAct::kXielu:
+            fail("build_ffn: xielu is a sequential-FFN activation");
+            break;
         case FusionFfnAct::kLimitedSwiglu:
             fail("build_ffn: limited swiglu is an MoE expert activation in this slice");
             break;
