@@ -7,7 +7,9 @@ add_library(fusion_mtmd_hash STATIC
     sha256.h
 )
 add_library(fusion_mtmd_hash_alias ALIAS fusion_mtmd_hash)
-target_include_directories(fusion_mtmd_hash PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(fusion_mtmd_hash PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_features(fusion_mtmd_hash PRIVATE cxx_std_20)
 
 if (CMAKE_C_COMPILER_ID STREQUAL "MSVC")
