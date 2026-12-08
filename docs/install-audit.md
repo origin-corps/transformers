@@ -187,3 +187,31 @@ Grammar/seam tests were not run (per task rules).
 - `third_party/fusion_mtmd_hash/CMakeLists.txt` — public include
   wrapped for export.
 - `docs/install-audit.md` — this document.
+
+## Addendum — re-verification on integrator tip `d56c944` (2026-12-08)
+
+The integrator cherry-picked this change as `f0d5d0b` onto the evolved
+tree and added the `quant_format_adapters` export fix
+(`96a7f5a`/`20b9ac4`/`9e5400d`: single export entry + public header
+install). `slice/install-audit` was moved to tip `d56c944` and
+re-verified from scratch (new build dir, integrator flags, tensor-core ON):
+
+- Clean configure from scratch: OK. Targeted `-j1` build of all install
+  targets: 558/558 OK. Install: 336 files (38 libs incl.
+  `quant_format_adapters.lib`, 240 headers).
+- External consumer against the new prefix: `CONSUMER-PASS` (same output).
+- Header self-containment: **240/240** standalone; token scan unchanged
+  (1 documented `llama_family_name`, wire strings only otherwise).
+
+### Remaining defect fixed: `fusion-imatrix` guard scope
+
+`tools/fusion/CMakeLists.txt` gated the whole tensor-core tools block on
+`NOT TARGET fusion-imatrix`. Root `CMakeLists.txt` defines `fusion-imatrix`
+(under `QUANT_BUILD_ADAPTERS=ON`), so with adapters ON the entire block —
+`fusion-quantize`, `fusion-gguf-split`, `fusion-export-lora`,
+`fusion-cvector-generator`, `fusion-results`, `fusion-rpc` — was silently
+skipped. The guard now scopes to `fusion-imatrix` creation only; the other
+tools build whenever `QUANT_TENSOR_CORE=ON`. Verified: clean configure with
+adapters OFF (default) and ON both generate without CMP0002 duplicate-target
+errors, and `fusion-quantize`/`fusion-gguf-split`/`fusion-export-lora`/
+`fusion-rpc` targets exist and install.
