@@ -228,6 +228,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/nemotron_h.cpp
   src/model/arch/nemotron_h_moe.cpp
   src/model/arch/cohere2moe.cpp
+  src/model/arch/exaone_moe.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC ${FUSION_PUBLIC_INCLUDE})

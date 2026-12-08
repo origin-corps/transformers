@@ -106,6 +106,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::NemotronH:
         case QuantArch::NemotronHMoe:
         case QuantArch::Cohere2moe:
+        case QuantArch::ExaoneMoe:
             return true;
         default:
             return false;
@@ -254,6 +255,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::NemotronH:
             case QuantArch::NemotronHMoe:
             case QuantArch::Cohere2moe:
+            case QuantArch::ExaoneMoe:
                 e.wave = 6;
                 break;
             default:
@@ -371,6 +373,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::NemotronH: return std::make_unique<FusionNemotronHModel>();
         case QuantArch::NemotronHMoe: return std::make_unique<FusionNemotronHMoeModel>();
         case QuantArch::Cohere2moe: return std::make_unique<FusionCohere2MoeModel>();
+        case QuantArch::ExaoneMoe: return std::make_unique<FusionExaoneMoeModel>();
         default: return nullptr;
     }
 }
