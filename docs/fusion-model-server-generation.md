@@ -16,7 +16,7 @@ loudly by name; no logits are ever fabricated.
 | `fusion_model_load_gguf()` (`model_shim_runtime.cpp`) | GGUF wire reader (`src/adapters/src/model_wire.cpp`) → `FusionFileManifest` + `MetadataCapture`; arch resolved via catalog/registry (`make_arch_model`); `quant::Vocab::from_metadata`; tensor payloads decoded to F32/I32 at load |
 | `fusion_model_create_context()` GGUF | Landed arch builder graph recorded once with single-position ubatch (`n_tokens=1`); every named weight input validated against decoded buffers at startup |
 | `fusion_model_process()` DECODE (tiny) | Recorded tiny graph on `quant::FusionExecutor` (`src/model/arch_executor.cpp`): `logits = scale(silu(rms_norm(mul_mat(out_w, tok_embd[token]))))` |
-| `fusion_model_process()` DECODE (GGUF) | Sequential single-position loop on `FusionExecutor` (slice/kv-state): every position runs with `inp_tokens=[token]`, `inp_pos=[absolute pos]`, prebuilt weight inputs, and the context-owned KV cache + named state maps threaded in place; logits stored only for output-flagged positions; multi-sequence batches and position gaps/rewinds fail loudly by name |
+| `fusion_model_process()` DECODE (GGUF) | Per-sequence sequential single-position loop on `FusionExecutor` (slice/kv-state + slice/runtime-blockers): every position runs with `inp_embd` row (gathered `tok_embd` or caller embd) and `inp_pos=[absolute pos]`, prebuilt weight inputs, and per-seq KV cache + named state maps threaded in place with per-position snapshots for suffix rewind; logits stored only for output-flagged positions; position gaps still fail loudly by name |
 | Executor state (slice/kv-state) | `FusionExecutorRunOptions` (`include/quant/arch_executor.h`): `state_in`/`state_out` named F32/I32 tensors (mutated inputs snapshotted after compute) and `kv_in`/`kv_out` per-`kAttn`-node K/V rows prepended/appended inside the executor |
 | Executor → sampler feed | `fusion_context_set_logits()` (`include/context/fusion_context.h`, defined in `src/common/fusion_core_seam_bindings.cpp`) |
 | `fusion_common_sampler_*` (`model_shim_sampling.cpp`) | `fusion_sampler_*` (`src/common/fusion_sampling.cpp`) over `fusion_core_seam_sampler_ops()`; shim params converted to `fusion_params_sampling` once per slot task |
@@ -109,16 +109,29 @@ positions fold K/V and recurrent state into the sequence; only
 logits storage stays output-only. Numerics: executor tests prove
 step-loop == one-shot bitwise for SSM scan, gated delta net, conv
 state_store, and causal attention with RoPE (see Evidence).
-Multi-sequence batches fail loudly (`missing op:
-batched-sequence graph ubatch`), as do position gaps/rewinds that
-the threaded cache cannot continue (`missing op: KV/state rewind`),
-no-cache attn nodes in a single-position graph, and `kWeight`
-inputs with no decoded buffer. A suffix `seq_rm` truncates the KV
-prefix exactly and resets named state to its zero template (exact
-for attention graphs; recurrent rewind remains unsupported and
-`can_seq_rm` stays NO). The MTMD text glue keeps its full-history
-replay path unchanged (it records multi-token ubatches and passes
-no KV/state options).
+Multi-sequence batches run as sequential per-sequence loops on the
+single-position graph (slice/runtime-blockers): per-seq KV cache +
+named recurrent state + position count are keyed by `seq_id`, batch
+positions group per sequence preserving per-sequence order, and
+interleaved 2-seq outputs are bitwise identical to separate per-seq
+runs (`tests/test_runtime_blockers.cpp`). Per-position snapshots of
+(KV, named state, length) are kept per sequence: a suffix `seq_rm`
+restores `snapshot[p0]` exactly (bitwise re-fold), full removal resets
+the sequence, and head/interior removal returns false rather than
+silently clearing state (recurrent state cannot be re-derived).
+`fusion_model_state_seq_get/set_data_ext` + `..._get_size_ext`
+serialize the snapshot list (FSQ1 little-endian blob) with a bitwise
+round trip. Position gaps still fail loudly by name
+(`missing op: KV/state rewind or gap`), as do no-cache attn nodes in a
+single-position graph and `kWeight` inputs with no decoded buffer.
+Graphs are recorded with `FusionArchCparams.inp_embd=true`: token
+batches render gathered `tok_embd` rows and caller-supplied embd
+batches (`batch->embd`, `token==nullptr`) feed raw rows — both bitwise
+equal (`missing op: embd input` is resolved for GGUF; the tiny runtime
+still rejects embd batches). `can_seq_rm` stays NO: see the
+speculative proven bound below. The MTMD text glue keeps its
+full-history replay path unchanged (it records multi-token ubatches
+and passes no KV/state options).
 
 ## Optimization passes
 
@@ -279,20 +292,40 @@ Remaining blockers:
    unsupported op '<op name>' at node N`); recorded rope scaling,
    flash-attention head_dim alignment and state_store rollback
    replay (`n_rs_seq != 0`) likewise fail by name.
-3. **Embedding-input batches.** A decode batch carrying embeddings
-   instead of token ids fails loudly
-   (`missing op: embd input to the executor graph`); multimodal
-   chunks therefore cannot generate through this runtime yet.
+3. **Embedding-input batches (resolved, slice/runtime-blockers).**
+   GGUF graphs record with `inp_embd=true`; `batch->embd` rows (raw or
+   rendered by `fusion_common_batch::get_sub_batch` for homogeneous
+   embd batches) and gathered `tok_embd` token rows both feed the
+   executor, bitwise equal. The tiny FTINY001 runtime still rejects
+   embd batches by name.
 4. **ENCODE batches** fail loudly (`missing op: encode graph`).
-5. **Speculative decoding / checkpoints.** `can_seq_rm == NO` (no
-   checkpointable state), so speculative decoding and prompt
-   checkpoints stay disabled; slot state save/load files report
-   unsupported by name instead of round-tripping state.
-6. **Chat templates.** GGUF `tokenizer.chat_template` is exposed via
-   `fusion_model_model_chat_template`, but rendering remains the
-   shim's plain `role: content` transcript (`model_shim_chat.cpp`);
-   template fidelity does not claim upstream parity.
-7. **Adapters.** LoRA application is unsupported by the recorded
-   graphs and warns by name when requested.
+5. **Speculative decoding / checkpoints (proven bound).** State
+   prerequisites now exist and are proven bitwise (per-seq snapshot
+   suffix rewind; FSQ1 `state_seq_get/set_data_ext` round trip), but
+   the speculative engine itself is DEFERRED-CORE in fusion-common
+   (`include/fusion/common/fusion_speculative.h`,
+   `src/common/fusion_speculative.cpp`): `fusion_common_speculative_process`
+   returns false in the shim, so advertising PART/FULL from
+   `fusion_common_context_can_seq_rm` would create a spec context whose
+   every decode throws `failed to process speculative batch`. It stays
+   honest NO (warns and runs non-speculatively) until the core engine
+   lands; slot state save/load *files* likewise remain unsupported by
+   name (in-memory get/set above is real).
+6. **Chat templates (resolved for Jinja, slice/runtime-blockers).**
+   When the model ships `tokenizer.chat_template` or an explicit
+   override is given, `model_shim_chat.cpp` renders through the real
+   fusion-common Jinja engine (`fusion_chat_templates_init/apply` in
+   `src/common/fusion_chat.cpp`), with caps converted
+   `fusion_json -> fusion_common_json`; template-less models keep the
+   plain `role: content` fallback unchanged. Legacy non-Jinja
+   templates remain deferred to the chat-parse slice (`--no-jinja`
+   falls back to the plain transcript in the shim).
+7. **Adapters (resolved, slice/runtime-blockers).** LoRA loads GGUF
+   (`<target>.lora_a`/`.lora_b`) and minimal F32 safetensors adapters
+   and applies merged weights `W' = W + scale * B@A` as per-context
+   patched copies; unknown targets/shape mismatches fail loudly by
+   name, and any adapter change clears per-seq KV/recurrent state.
+   Proven bitwise against a reference model with manually merged
+   weights (`tests/test_runtime_blockers.cpp`).
 
 UI severance is untouched: `GET /` remains the 404 JSON error.
