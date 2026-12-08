@@ -116,7 +116,7 @@ jobs:
             suffix: ubuntu-avx512-x64
             cc: gcc
             cxx: g++
-            defines: '-DCMAKE_C_FLAGS="-mavx512f -mavx512bw" -DCMAKE_CXX_FLAGS="-mavx512f -mavx512bw"'
+            defines: '-DCMAKE_C_FLAGS="-mavx2 -mfma -mavx512f -mavx512bw -mavx512vl" -DCMAKE_CXX_FLAGS="-mavx2 -mfma -mavx512f -mavx512bw -mavx512vl"'
           - os: ubuntu-24.04-arm
             suffix: ubuntu-arm64
             cc: gcc
