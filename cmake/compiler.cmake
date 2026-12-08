@@ -39,13 +39,12 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
   endif()
 
   if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    if(CMAKE_CROSSCOMPILING OR CMAKE_SYSTEM_PROCESSOR MATCHES "s390x")
-      # -march=native is invalid for s390x GCC (valid args are archNN/zNN) and
-      # meaningless when cross-compiling (it would bake in the HOST arch).
-      add_compile_options(-O3 -DNDEBUG -D_FORTIFY_SOURCE=2)
-    else()
-      add_compile_options(-O3 -DNDEBUG -march=native -D_FORTIFY_SOURCE=2)
-    endif()
+    # No -march=native (DEFECTS A2): it baked the BUILD host's ISA into
+    # shipped binaries (SIGILL on older CPUs) and is invalid for s390x
+    # GCC / meaningless when cross-compiling. SIMD selection happens via
+    # the QUANT_AVX2/QUANT_AVX512 options below (-mavx2 etc.), same as
+    # the Clang branch.
+    add_compile_options(-O3 -DNDEBUG -D_FORTIFY_SOURCE=2)
   elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_compile_options(-O0 -g -DQUANT_DEBUG)
   endif()
