@@ -104,7 +104,13 @@ int main() {
         const bool fma  = (l7[1] & (1u << 12)) != 0;
         const bool bmi2 = (l7[1] & (1u << 8)) != 0;
         const bool f16c = (l7[1] & (1u << 29)) != 0;   /* half<->float */
-        if (avx2 && fma && bmi2 && f16c && os_ok_ymm()) probe |= 1;
+        /* BMI2 dropped from bit1 (2026-12-08): no BMI2 intrinsics exist in
+           the tree (verified by grep), and requiring the bit made AVX2=OFF
+           on AVX-512 runners whose kernels still use FMA intrinsics under
+           __AVX2__ — a compile-time target mismatch once -march=native
+           stopped masking it. F16C stays: vec_fp32_to_fp16 uses it
+           unconditionally under QUANT_AVX2. */
+        if (avx2 && fma && f16c && os_ok_ymm()) probe |= 1;
         if (os_ok_zmm() && os_ok_ymm()) probe |= 2;
     }
     std::printf("%d\n", probe);
@@ -246,7 +252,10 @@ function(_arch_detect_cpu)
     endif()
   endif()
 
-  if(_avx512_bit AND _tool_avx512 AND NOT CMAKE_CROSSCOMPILING)
+  # AVX512 also requires the AVX2+FMA bit: kernel AVX2/FMA paths compile
+  # under __AVX2__ (defined by -mavx512* flags) and would SIGILL/mismatch
+  # on a hypothetical AVX-512-without-FMA3 CPU.
+  if(_avx512_bit AND _avx2_bit AND _tool_avx512 AND NOT CMAKE_CROSSCOMPILING)
     set(QUANT_AVX512 ON CACHE INTERNAL "AVX-512F/BW/VL: compile support AND live CPUID probe both passed")
     message(STATUS "ARCH: AVX-512F/BW/VL enabled (CPUID probe passed, toolchain accepts the flags)")
   else()

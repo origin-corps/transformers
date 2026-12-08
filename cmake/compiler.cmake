@@ -25,7 +25,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_definitions(-DQUANT_AVX2)
   endif()
   if(QUANT_AVX512)
-    add_compile_options(-mavx512f -mavx512bw -mavx512vl)
+    # -mavx2/-mfma included: kernels gate AVX2/FMA intrinsics on __AVX2__
+    # (predefined under -mavx512f), which does NOT imply FMA in GCC/Clang.
+    add_compile_options(-mavx2 -mfma -mavx512f -mavx512bw -mavx512vl)
     add_definitions(-DQUANT_AVX512)
   endif()
 
@@ -54,7 +56,9 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
     add_definitions(-DQUANT_AVX2)
   endif()
   if(QUANT_AVX512)
-    add_compile_options(-mavx512f -mavx512bw -mavx512vl)
+    # -mavx2/-mfma included: kernels gate AVX2/FMA intrinsics on __AVX2__
+    # (predefined under -mavx512f), which does NOT imply FMA in GCC/Clang.
+    add_compile_options(-mavx2 -mfma -mavx512f -mavx512bw -mavx512vl)
     add_definitions(-DQUANT_AVX512)
   endif()
 
