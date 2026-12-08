@@ -1,0 +1,114 @@
+// AWQ checkpoint adapter ("gemm" version) — clean-room implementation.
+// Packing semantics cross-checked against the pinned mlx-lm reference
+// (.ref/mlx-lm/mlx_lm/utils.py:108-186: qweight [in, out/pack], interleaved
+// unpack shifts [0,4,1,5,2,6,3,7]*bits for 4-bit, qzeros unpacked the same
+// way, symmetric fallback zero 2^(bits-1), dequant (q-zero)*scale then
+// transpose to [out, in]). The interleave order generalizes to other pack
+// factors as interleave(first half, second half); that generalization for
+// bits 2/3 is assumption-tagged in the README (the reference only accepts
+// 4-bit). The "gemv" AWQ packing is not covered here and fails loudly in
+// the converter's config detection.
+#include "quant_format_adapters/hf_quant_adapters.h"
+
+namespace quant_format_adapters {
+namespace {
+
+// Bit slot holding output element `elem` of one packed word. The reference
+// unpack extracts flat position k at shift O[k]*bits with
+// O = [0,4,1,5,2,6,3,7] at 4-bit (interleave first/second halves), so
+// element e lives at slot O[e]: even e -> e/2, odd e -> half + e/2.
+inline uint32_t slot_of_element(uint32_t elem, uint32_t pack) {
+    const uint32_t half = (pack + 1) / 2;
+    return (elem % 2 == 0) ? (elem / 2) : (half + elem / 2);
+}
+
+} // namespace
+
+bool dequant_awq(const AwqInput& in, std::vector<float>& out, std::string& error) {
+    out.clear();
+    if (in.bits != 2 && in.bits != 3 && in.bits != 4) {
+        error = "awq adapter: bits must be 2, 3 or 4";
+        return false;
+    }
+    const uint32_t pack = 32u / static_cast<uint32_t>(in.bits);
+    if (in.in_features == 0 || in.out_features == 0 || in.out_features % pack != 0) {
+        error = "awq adapter: out_features must be a non-zero multiple of the pack factor";
+        return false;
+    }
+    const uint64_t packed_out = in.out_features / pack;
+    if (in.qweight.shape.size() != 2 || in.qweight.shape[0] != in.in_features ||
+        in.qweight.shape[1] != packed_out ||
+        in.qweight.words.size() != in.in_features * packed_out) {
+        error = "awq adapter: qweight shape must be [in, out/pack]";
+        return false;
+    }
+    if (in.scale_groups == 0 || in.scales.size() != in.scale_groups * in.out_features) {
+        error = "awq adapter: scales must hold [groups, out] values";
+        return false;
+    }
+    if (in.has_qzeros &&
+        (in.qzeros.shape.size() != 2 || in.qzeros.shape[0] != in.scale_groups ||
+         in.qzeros.shape[1] != packed_out ||
+         in.qzeros.words.size() != in.scale_groups * packed_out)) {
+        error = "awq adapter: qzeros shape must be [groups, out/pack]";
+        return false;
+    }
+
+    const uint32_t mask = (1u << in.bits) - 1u;
+    const float fixed_zero = static_cast<float>(1u << (in.bits - 1));
+    out.assign(static_cast<size_t>(in.out_features * in.in_features), 0.0f);
+    // Decode the [groups, out] zero matrix once (independent of input row).
+    std::vector<float> zeros;
+    if (in.has_qzeros) {
+        zeros.assign(static_cast<size_t>(in.scale_groups * in.out_features), fixed_zero);
+        for (uint64_t g = 0; g < in.scale_groups; ++g) {
+            for (uint64_t o = 0; o < in.out_features; ++o) {
+                const uint32_t elem = static_cast<uint32_t>(o % pack);
+                const uint32_t shift = slot_of_element(elem, pack) *
+                                         static_cast<uint32_t>(in.bits);
+                const uint32_t word_col = static_cast<uint32_t>(o / pack);
+                zeros[static_cast<size_t>(g * in.out_features + o)] = static_cast<float>(
+                    (in.qzeros.words[static_cast<size_t>(g * packed_out + word_col)] >> shift) &
+                    mask);
+            }
+        }
+    }
+
+    // Output channel o lives in word column o/pack at bit slot
+    // slot_of_element(o%pack, pack) (see helper above).
+
+    for (uint64_t i = 0; i < in.in_features; ++i) {
+        uint64_t group = 0;
+        if (in.group_size > 0) {
+            group = i / static_cast<uint64_t>(in.group_size);
+        } else if (in.scale_groups == in.in_features) {
+            group = i; // per-input-column groups (group_size -1)
+        } else if (in.scale_groups != 1) {
+            error = "awq adapter: group_size -1 requires one scale group or one per input";
+            out.clear();
+            return false;
+        }
+        if (group >= in.scale_groups) {
+            error = "awq adapter: input feature maps past the last scale group";
+            out.clear();
+            return false;
+        }
+        const float* scale_row = in.scales.data() + group * in.out_features;
+        const float* zero_row =
+            zeros.empty() ? nullptr : zeros.data() + group * in.out_features;
+        for (uint64_t o = 0; o < in.out_features; ++o) {
+            const uint32_t elem = static_cast<uint32_t>(o % pack);
+            const uint32_t shift = slot_of_element(elem, pack) * static_cast<uint32_t>(in.bits);
+            const uint32_t word_col = static_cast<uint32_t>(o / pack);
+            const uint32_t code =
+                (in.qweight.words[static_cast<size_t>(i * packed_out + word_col)] >> shift) &
+                mask;
+            const float zero = zero_row != nullptr ? zero_row[static_cast<size_t>(o)] : fixed_zero;
+            out[static_cast<size_t>(o * in.in_features + i)] =
+                (static_cast<float>(code) - zero) * scale_row[static_cast<size_t>(o)];
+        }
+    }
+    return true;
+}
+
+} // namespace quant_format_adapters
