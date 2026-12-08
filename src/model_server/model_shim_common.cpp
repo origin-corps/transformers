@@ -848,12 +848,28 @@ void fusion_common_prompt_checkpoint::update_dft(fusion_model_context * ctx, fus
     }
 }
 
-bool fusion_common_prompt_checkpoint::load_tgt(fusion_model_context *, fusion_model_seq_id, fusion_model_state_seq_flags) const {
-    return false;
+// Checkpoint loads (slice/runtime-blockers): install the captured
+// FSQ1 state blob through fusion_model_state_seq_set_data_ext.
+// update_* above capture via state_seq_get_size/get_data, so a
+// GGUF checkpoint round-trips bitwise; tiny/other contexts capture
+// empty blobs and load fails cleanly (callers fall back to full
+// prompt re-processing). A null draft context loads trivially (no
+// draft state to restore), matching the server call sites.
+bool fusion_common_prompt_checkpoint::load_tgt(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags) const {
+    if (ctx == nullptr || data_tgt.empty()) {
+        return false;
+    }
+    return fusion_model_state_seq_set_data_ext(ctx, data_tgt.data(), data_tgt.size(), seq_id, flags) == data_tgt.size();
 }
 
-bool fusion_common_prompt_checkpoint::load_dft(fusion_model_context *, fusion_model_seq_id, fusion_model_state_seq_flags) const {
-    return false;
+bool fusion_common_prompt_checkpoint::load_dft(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags) const {
+    if (ctx == nullptr) {
+        return true;
+    }
+    if (data_dft.empty()) {
+        return false;
+    }
+    return fusion_model_state_seq_set_data_ext(ctx, data_dft.data(), data_dft.size(), seq_id, flags) == data_dft.size();
 }
 
 void fusion_common_prompt_checkpoint::clear_tgt() {
