@@ -511,7 +511,7 @@ set_tests_properties(test_kv_server_lifecycle PROPERTIES LABELS "inference")
 # Runtime blockers slice (slice/runtime-blockers): multi-seq, recurrent
 # rewind, embd batches, LoRA, chat template numeric proofs.
 add_quant_test_full(test_runtime_blockers test_runtime_blockers.cpp quant_model_server ${_default_timeout})
-target_include_directories(test_runtime_blockers PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server ${CMAKE_SOURCE_DIR}/src/common ${CMAKE_SOURCE_DIR}/tests)
+target_include_directories(test_runtime_blockers PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server ${CMAKE_SOURCE_DIR}/src/common ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/third_party/subprocess/include ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
 set_tests_properties(test_runtime_blockers PROPERTIES LABELS "inference")
 
 # ── Phase 11 missing tests B (J7) ──
