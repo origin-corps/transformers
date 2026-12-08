@@ -8,7 +8,10 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <sstream>
 #if defined(__APPLE__)
@@ -24,6 +27,59 @@ namespace quant {
 // ════════════════════════════════════════════════════════════════
 // SimpleJSON
 // ════════════════════════════════════════════════════════════════
+
+namespace {
+
+// DEFECTS A2: the bearer token used to be interpolated into the popen
+// command line (visible in every process listing, and a shell-quoting
+// hazard). Headers now travel through a curl -K config file in the temp
+// directory, deleted right after the process finishes; the command line
+// itself carries no secrets.
+std::string hf_write_curl_config(const std::vector<std::string>& headers) {
+    static std::atomic<unsigned long long> counter{0};
+    std::random_device rd;
+    const auto base = std::filesystem::temp_directory_path();
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const auto path = base / ("quant-curl-" + std::to_string(rd()) + "-" +
+                                  std::to_string(counter.fetch_add(1)) + ".conf");
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        if (!f) continue;
+        for (const auto& h : headers) f << "header = \"" << h << "\"\n";
+        f.flush();
+        if (f) return path.string();
+    }
+    return {};
+}
+
+std::string hf_shell_quote(const std::string& s) {
+#if defined(_WIN32)
+    if (s.find_first_of("\"\r\n") != std::string::npos) return {};
+    return "\"" + s + "\"";
+#else
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    out += "'";
+    return out;
+#endif
+}
+
+std::string hf_join_url(const std::string& host, const std::string& path) {
+    std::string base =
+        (host.find("://") != std::string::npos) ? host : "https://" + host;
+    if (path.empty()) return base;
+    if (base.back() == '/' && path.front() == '/') return base + path.substr(1);
+    if (base.back() != '/' && path.front() != '/') return base + "/" + path;
+    return base + path;
+}
+
+bool hf_token_ok(const std::string& token) {
+    return token.find_first_of("\"\r\n") == std::string::npos;
+}
+
+}  // namespace
 
 std::string SimpleJSON::find_string(const std::string& json, const std::string& key) {
     std::string search = "\"" + key + "\":\"";
@@ -194,32 +250,37 @@ std::vector<uint8_t> HTTPClient::range_request(const std::string& host, const st
     (void)host; (void)path; (void)start; (void)end;
     return {}; // popen() is unavailable on iOS: curl subprocess cannot run here
 #else
-    std::string url = (host.find("://") != std::string::npos) ? host : "https://" + host + path;
-    std::string range_str;
+    if (!hf_token_ok(auth_token_)) return {};
+    const std::string url = hf_join_url(host, path);
+    std::string range_hdr;
     if (start < 0) {
-        range_str = "Range: bytes=" + std::to_string(-start) + "\r\n";
+        // Suffix range: last (-start) bytes.
+        range_hdr = "Range: bytes=-" + std::to_string(-start);
     } else {
-        range_str = "Range: bytes=" + std::to_string(start) + "-";
-        if (end >= start) range_str += std::to_string(end);
-        range_str += "\r\n";
+        range_hdr = "Range: bytes=" + std::to_string(start) + "-";
+        if (end >= start) range_hdr += std::to_string(end);
     }
+    std::vector<std::string> headers{range_hdr};
+    if (!auth_token_.empty())
+        headers.push_back("Authorization: Bearer " + auth_token_);
+    const std::string cfg = hf_write_curl_config(headers);
+    const std::string qurl = hf_shell_quote(url);
+    const std::string qcfg = cfg.empty() ? std::string() : hf_shell_quote(cfg);
+    if (cfg.empty() || qurl.empty() || qcfg.empty()) return {};
     std::string cmd =
 #if defined(_WIN32)
-        "curl.exe -s -L -o - -H \"" + range_str + "\"";
+        "curl.exe -s -L -o - -K ";
 #else
-        "curl -s -L -o - -H \"" + range_str + "\"";
+        "curl -s -L -o - -K ";
 #endif
-    if (!auth_token_.empty()) {
-        cmd += " -H \"Authorization: Bearer " + auth_token_ + "\"";
-    }
-    cmd += " \"" + url + "\"";
-    
+    cmd += qcfg + " " + qurl;
+
 #if defined(_WIN32)
     FILE* pipe = _popen(cmd.c_str(), "rb");
 #else
     FILE* pipe = popen(cmd.c_str(), "r");
 #endif
-    if (!pipe) return {};
+    if (!pipe) { std::remove(cfg.c_str()); return {}; }
     std::vector<uint8_t> result;
     char buf[65536];
     size_t n;
@@ -230,6 +291,7 @@ std::vector<uint8_t> HTTPClient::range_request(const std::string& host, const st
 #else
     pclose(pipe);
 #endif
+    std::remove(cfg.c_str());
     return result;
 #endif
 }
@@ -239,23 +301,34 @@ int64_t HTTPClient::get_content_length(const std::string& host, const std::strin
     (void)host; (void)path;
     return -1; // popen() is unavailable on iOS
 #else
-    std::string url = "https://" + host + path;
-#if defined(_WIN32)
-    std::string cmd = "curl.exe -s -I -L";
-#else
-    std::string cmd = "curl -s -I -L";
-#endif
+    if (!hf_token_ok(auth_token_)) return -1;
+    const std::string url = hf_join_url(host, path);
+    std::string cfg;
     if (!auth_token_.empty()) {
-        cmd += " -H \"Authorization: Bearer " + auth_token_ + "\"";
+        cfg = hf_write_curl_config({"Authorization: Bearer " + auth_token_});
+        if (cfg.empty()) return -1;
     }
-    cmd += " \"" + url + "\"";
-    
+    const std::string qurl = hf_shell_quote(url);
+    const std::string qcfg = cfg.empty() ? std::string() : hf_shell_quote(cfg);
+    if (qurl.empty() || (!cfg.empty() && qcfg.empty())) {
+        if (!cfg.empty()) std::remove(cfg.c_str());
+        return -1;
+    }
+    std::string cmd =
+#if defined(_WIN32)
+        "curl.exe -s -I -L";
+#else
+        "curl -s -I -L";
+#endif
+    if (!cfg.empty()) cmd += " -K " + qcfg;
+    cmd += " " + qurl;
+
 #if defined(_WIN32)
     FILE* pipe = _popen(cmd.c_str(), "rb");
 #else
     FILE* pipe = popen(cmd.c_str(), "r");
 #endif
-    if (!pipe) return -1;
+    if (!pipe) { if (!cfg.empty()) std::remove(cfg.c_str()); return -1; }
     std::string hdr;
     char buf[1024];
     size_t n;
@@ -268,6 +341,7 @@ int64_t HTTPClient::get_content_length(const std::string& host, const std::strin
 #else
     pclose(pipe);
 #endif
+    if (!cfg.empty()) std::remove(cfg.c_str());
     // Parse Content-Length from headers
     size_t pos = hdr.find("Content-Length: ");
     if (pos == std::string::npos) pos = hdr.find("content-length: ");
@@ -287,23 +361,39 @@ std::vector<uint8_t> HTTPClient::get_binary(const std::string& host, const std::
     return {}; // popen() is unavailable on iOS
 #else
     // Use curl for downloads (Windows built-in curl.exe; system curl on POSIX).
-    std::string url = (https ? "https://" : "http://") + host + path;
-#if defined(_WIN32)
-    std::string cmd = "curl.exe -s -L -o -";
-#else
-    std::string cmd = "curl -s -L -o -";
-#endif
+    if (!hf_token_ok(auth_token_)) return {};
+    std::string bare = host;
+    const size_t scheme_pos = bare.find("://");
+    if (scheme_pos != std::string::npos) bare.erase(0, scheme_pos + 3);
+    const std::string url =
+        hf_join_url(std::string(https ? "https://" : "http://") + bare, path);
+    std::string cfg;
     if (!auth_token_.empty()) {
-        cmd += " -H \"Authorization: Bearer " + auth_token_ + "\"";
+        cfg = hf_write_curl_config({"Authorization: Bearer " + auth_token_});
+        if (cfg.empty()) return {};
     }
-    cmd += " \"" + url + "\"";
-    
+    const std::string qurl = hf_shell_quote(url);
+    const std::string qcfg = cfg.empty() ? std::string() : hf_shell_quote(cfg);
+    if (qurl.empty() || (!cfg.empty() && qcfg.empty())) {
+        if (!cfg.empty()) std::remove(cfg.c_str());
+        return {};
+    }
+    std::string cmd =
+#if defined(_WIN32)
+        "curl.exe -s -L -o -";
+#else
+        "curl -s -L -o -";
+#endif
+    if (!cfg.empty()) cmd += " -K " + qcfg;
+    cmd += " " + qurl;
+
 #if defined(_WIN32)
     FILE* pipe = _popen(cmd.c_str(), "rb");
 #else
     FILE* pipe = popen(cmd.c_str(), "r");
 #endif
     if (!pipe) {
+        if (!cfg.empty()) std::remove(cfg.c_str());
         fprintf(stderr, "    [curl] popen failed\n");
         return {};
     }
@@ -319,6 +409,7 @@ std::vector<uint8_t> HTTPClient::get_binary(const std::string& host, const std::
 #else
     int rc = pclose(pipe);
 #endif
+    if (!cfg.empty()) std::remove(cfg.c_str());
     if (rc != 0) {
         fprintf(stderr, "    [curl] exit %d, got %zu bytes\n", rc, result.size());
     }
