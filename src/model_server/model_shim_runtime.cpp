@@ -1208,7 +1208,12 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
             ubatch.n_tokens = 1;
             ubatch.n_seq_tokens = 1;
             ubatch.n_seqs = 1;
-            ctx->graph = model->arch_model->build_arch_graph(ubatch, quant::FusionArchCparams{});
+            // Embedding-input graph recording (slice/runtime-blockers
+            // embd batches): supply inp_embd rows per position; the
+            // server renders gathered tok_embd rows for token batches.
+            quant::FusionArchCparams cparams{};
+            cparams.inp_embd = true;
+            ctx->graph = model->arch_model->build_arch_graph(ubatch, cparams);
         } catch (const std::exception & e) {
             std::fprintf(stderr,
                          "fusion_model_create_context: GGUF arch '%s' graph build failed (arch '%s'): %s\n",
@@ -1267,13 +1272,23 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
             }
             if (node.op == quant::FusionOp::kInput) {
                 if (name == "inp_embd") {
-                    std::fprintf(stderr,
-                                 "fusion_model_create_context: GGUF arch '%s' graph requires "
-                                 "'%s' (embedding-input graph); missing op: embd input to the "
-                                 "executor graph (token batches only)\n",
-                                 model->arch_wire.c_str(), name.c_str());
-                    delete ctx;
-                    return nullptr;
+                    // Embedding-input mode (FusionArchCparams.inp_embd):
+                    // caller supplies one n_embd row per position; token
+                    // batches render gathered tok_embd rows. ne0 is the
+                    // embedding width, ne1 == n_tokens (1 here).
+                    const int64_t n_embd_expect = model->n_embd;
+                    if (node.output.ne_dim(0) != n_embd_expect || node.output.ne_dim(1) != 1) {
+                        std::fprintf(stderr,
+                                     "fusion_model_create_context: GGUF arch '%s' inp_embd shape "
+                                     "{%lld,%lld} != {%lld,1} (missing op: embd shape)\n",
+                                     model->arch_wire.c_str(),
+                                     static_cast<long long>(node.output.ne_dim(0)),
+                                     static_cast<long long>(node.output.ne_dim(1)),
+                                     static_cast<long long>(n_embd_expect));
+                        delete ctx;
+                        return nullptr;
+                    }
+                    continue;
                 }
                 // Any other runtime input (e.g. rs_ids, recurrent state
                 // inputs recorded via input_tensor) is sequence state:
@@ -1595,17 +1610,16 @@ int32_t decode_batch_gguf(fusion_model_context * ctx, const fusion_model_batch_e
                 ctx->seq_last_token[seq_id] = token;
             }
 
-            if (have_tokens) {
-                if (token == FUSION_MODEL_TOKEN_NULL) {
-                    std::fprintf(stderr, "fusion_model_process: token id FUSION_MODEL_TOKEN_NULL at position %d "
-                                 "(embedding-input batch requires embd rows with token==nullptr)\n", i);
-                    return -1;
-                }
+            const bool token_present = have_tokens && token != FUSION_MODEL_TOKEN_NULL;
+            if (token_present) {
                 if (token < 0 || token >= n_vocab) {
                     std::fprintf(stderr, "fusion_model_process: token id %d out of vocab range [0,%d) at position %d\n",
                                  token, n_vocab, i);
                     return -1;
                 }
+            } else if (!have_embd) {
+                std::fprintf(stderr, "fusion_model_process: position %d has neither token id nor embd row\n", i);
+                return -1;
             }
             if (pos < 0) {
                 std::fprintf(stderr, "fusion_model_process: negative position %d at batch position %d (GGUF rope)\n",
@@ -1624,14 +1638,15 @@ int32_t decode_batch_gguf(fusion_model_context * ctx, const fusion_model_batch_e
             // Build this position's embedding row.
             std::vector<float> embd_buf;
             const float * embd_row = nullptr;
-            if (have_embd && !have_tokens) {
-                // Raw embd rows: batch->embd is n_tokens x n_embd.
+            if (have_embd) {
+                // Caller-supplied raw embd rows: batch->embd is
+                // n_tokens x n_embd; explicit embd wins for this
+                // position (both gathered-token rows rendered by
+                // fusion_common_batch::get_sub_batch and raw embd rows
+                // are supported on inp_embd graphs). When a position
+                // has no embd row we fall back to token gathering.
                 embd_row = batch->embd + static_cast<size_t>(i) * static_cast<size_t>(n_embd);
-            } else if (have_embd) {
-                // Both supplied: explicit embd row wins (llama-style);
-                // token checked for range above.
-                embd_row = batch->embd + static_cast<size_t>(i) * static_cast<size_t>(n_embd);
-            } else if (has_inp_embd) {
+            } else if (token_present && has_inp_embd) {
                 // Gathered token rows rendered in place.
                 std::string gerr;
                 if (!tok_embd_row_for(model, token, embd_buf, gerr)) {
@@ -1797,11 +1812,14 @@ int32_t fusion_model_process(fusion_model_context * ctx, fusion_model_process_ty
         return -1;
     }
     if (batch->token == nullptr && batch->embd != nullptr) {
-        std::fprintf(stderr, "fusion_model_process: embedding-input batch; missing op: embd input to the "
-                             "executor graph (token batches only)\n");
-        return -1;
-    }
-    if (batch->token == nullptr) {
+        // Embedding-input batch: raw per-position embedding rows.
+        // Supported on GGUF embedding-input graphs (inp_embd); the tiny
+        // runtime has no embd input.
+        if (ctx->model == nullptr || ctx->model->kind != fusion_model_container_kind::kGguf) {
+            std::fprintf(stderr, "fusion_model_process: embedding-input batch; only GGUF inp_embd graphs accept embd rows\n");
+            return -1;
+        }
+    } else if (batch->token == nullptr) {
         std::fprintf(stderr, "fusion_model_process: decode batch carries neither tokens nor embeddings\n");
         return -1;
     }
