@@ -170,7 +170,7 @@ struct value_t {
     virtual bool is_hashable() const { return false; }
     virtual bool is_immutable() const { return true; }
     virtual hasher unique_hash() const noexcept = 0;
-    // TODO: C++20 <=> operator
+    // NOT-IMPLEMENTED-TRACKED[E-003]: C++20 <=> operator
     // NOTE: We are treating == as equivalent (for normal comparisons) and != as strict nonequal (for strict (is) comparisons)
     virtual bool operator==(const value_t & other) const { return equivalent(other); }
     virtual bool operator!=(const value_t & other) const { return nonequal(other); }

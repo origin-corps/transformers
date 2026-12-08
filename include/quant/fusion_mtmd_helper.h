@@ -64,7 +64,7 @@ struct fusion_mtmd_helper_video_init_params {
     int64_t timestamp_interval_ms; // interval for adding timestamp as text chunk (example: "[10m50.5s]"); <= 0 means no timestamp, defaulted to 5000ms
     bool no_soundtrack;          // frames only, also for models that hear the soundtrack of a video (LFM3-Omni)
     const struct fusion_mtmd_helper_video_decoder * decoder; // NULL means ffmpeg (requires FUSION_MTMD_VIDEO)
-    // TODO @ngxson : allow "placeholder" bitmap output for counting tokens
+    // NOT-IMPLEMENTED-TRACKED[E-007] @ngxson : allow "placeholder" bitmap output for counting tokens
 };
 
 FUSION_MTMD_API struct fusion_mtmd_helper_video_init_params fusion_mtmd_helper_video_init_params_default(void);

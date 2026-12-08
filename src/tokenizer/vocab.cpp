@@ -9,7 +9,8 @@
 // unk id drops the would-be unknown token instead of emitting kNoToken;
 // upstream's RWKV no-progress hang (prefix path with no terminal token)
 // emits unk and advances one byte; UGM metaspace_prepend_scheme is
-// ignored exactly as upstream ("TODO: honor metaspace_prepend_scheme");
+// ignored exactly as upstream (honoring it is tracked in
+// docs/engine-todo-census.md, ledger L8-0564);
 // the HybridDNA reserved-marker suffix is stripped from detokenized
 // pieces only, not from stored token text (see vocab.h).
 

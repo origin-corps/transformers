@@ -367,7 +367,7 @@ std::vector<size_t> fusion_server_lora_get_enabled_ids(const std::vector<fusion_
 }
 
 //
-// base64 utils (TODO: use the base64::decode from base64.hpp)
+// base64 utils (NOT-IMPLEMENTED-TRACKED[E-056]: use the base64::decode from base64.hpp)
 //
 
 static const std::string base64_chars =
@@ -1443,7 +1443,7 @@ void fusion_server_handle_media(
 
     if (fusion_common_string_starts_with(url, "http")) {
         // download remote image
-        // TODO @ngxson : maybe make these params configurable
+        // NOT-IMPLEMENTED-TRACKED[E-057] @ngxson : maybe make these params configurable
         fusion_common_remote_params params;
         params.max_size = 1024 * 1024 * 10; // 10MB
         params.timeout  = 10; // seconds
@@ -1799,7 +1799,7 @@ fusion_server_json fusion_server_oaicompat_chat_params_parse(
     }
 
     // Handle "logprobs" field
-    // TODO: The response format of this option is not yet OAI-compatible, but seems like no one really using it; We may need to fix it in the future
+    // NOT-IMPLEMENTED-TRACKED[E-058]: The response format of this option is not yet OAI-compatible, but seems like no one really using it; We may need to fix it in the future
     if (fusion_server_json_value(body, "logprobs", false)) {
         if (has_tools && stream) {
             throw std::invalid_argument("logprobs is not supported with tools + stream");
@@ -1985,7 +1985,7 @@ std::string fusion_server_safe_json_to_str(const fusion_server_json & data) {
     return fusion_common_json_dump_safe(data);
 }
 
-// TODO: reuse fusion_model_detokenize
+// NOT-IMPLEMENTED-TRACKED[E-059]: reuse fusion_model_detokenize
 template <class Iter>
 static std::string fusion_server_tokens_to_str(const fusion_model_vocab * ctx, Iter begin, Iter end) {
     std::string ret;
@@ -2127,7 +2127,7 @@ fusion_model_tokens fusion_server_format_prompt_infill(
         const bool spm_infill,
         const fusion_model_tokens & tokens_prompt
     ) {
-    // TODO: optimize this block by reducing memory allocations and movement
+    // NOT-IMPLEMENTED-TRACKED[E-060]: optimize this block by reducing memory allocations and movement
 
     // use FIM repo-level pattern:
     // ref: https://arxiv.org/pdf/2409.12186
@@ -2148,7 +2148,7 @@ fusion_model_tokens fusion_server_format_prompt_infill(
     auto tokens_suffix = fusion_server_tokenize_mixed(vocab, input_suffix, false, false);
 
     if (fusion_model_vocab_fim_rep(vocab) != FUSION_MODEL_TOKEN_NULL) {
-        // TODO: make project name an input
+        // NOT-IMPLEMENTED-TRACKED[E-061]: make project name an input
         static const auto k_fim_repo = fusion_common_tokenize(vocab, "myproject\n", false, false);
 
         extra_tokens.push_back(fusion_model_vocab_fim_rep(vocab));
@@ -2177,14 +2177,14 @@ fusion_model_tokens fusion_server_format_prompt_infill(
     }
 
     if (fusion_model_vocab_fim_sep(vocab) != FUSION_MODEL_TOKEN_NULL) {
-        // TODO: current filename
+        // NOT-IMPLEMENTED-TRACKED[E-062]: current filename
         static const auto k_fim_file = fusion_common_tokenize(vocab, "filename\n", false, false);
 
         extra_tokens.insert(extra_tokens.end(), fusion_model_vocab_fim_sep(vocab));
         extra_tokens.insert(extra_tokens.end(), k_fim_file.begin(), k_fim_file.end());
     }
 
-    // for now pick FIM context to fit in a batch (ratio prefix:suffix = 3:1, TODO: configurable?)
+    // for now pick FIM context to fit in a batch (ratio prefix:suffix = 3:1, NOT-IMPLEMENTED-TRACKED[E-063]: configurable?)
     const int n_prefix_take = std::min<int>(tokens_prefix.size(),                3*(n_batch/4));
     const int n_suffix_take = std::min<int>(tokens_suffix.size(), std::max<int>(0, (n_batch/4) - (2 + tokens_prompt.size())));
 

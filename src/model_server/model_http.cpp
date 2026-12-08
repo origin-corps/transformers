@@ -60,26 +60,6 @@ fusion_server_http_context::~fusion_server_http_context() {
     }
 }
 
-static void fusion_server_log_server_request(const httplib::Request & req, const httplib::Response & res) {
-    // skip logging requests that are regularly sent, to avoid log spam
-    if (req.path == "/health"
-        || req.path == "/v1/health"
-        || req.path == "/models"
-        || req.path == "/v1/models"
-        || req.path == "/props"
-        || req.path == "/metrics"
-    ) {
-        return;
-    }
-
-    // reminder: this function is not covered by httplib's exception handler; if someone does more complicated stuff, think about wrapping it in try-catch
-
-    FUSION_SRV_TRC("done request: %s %s %s %d\n", req.method.c_str(), req.path.c_str(), req.remote_addr.c_str(), res.status);
-
-    FUSION_SRV_DBG("request:  %s\n", req.body.c_str());
-    FUSION_SRV_DBG("response: %s\n", res.body.c_str());
-}
-
 static std::string fusion_server_ascii_lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
     return s;
@@ -271,7 +251,6 @@ bool fusion_server_http_context::fusion_server_init_listener(const fusion_common
 #endif
 
     srv->set_default_headers({{"Server", "llama.cpp"}});
-    // srv->set_logger(log_server_request); // TODO @ngxson : this is too spamy, no very useful; improve it in the future
     srv->set_exception_handler([](const httplib::Request &, httplib::Response & res, const std::exception_ptr & ep) {
         // this is fail-safe; exceptions should already handled by `ex_wrapper`
 

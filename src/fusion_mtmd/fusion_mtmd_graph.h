@@ -20,7 +20,7 @@
 
 struct build_vit_opts {
     quant_tensor_tensor * attn_mask = nullptr;
-    // TODO @ngxson : merge attn_mask and attn_mask_layers into one call
+    // NOT-IMPLEMENTED-TRACKED[E-032] @ngxson : merge attn_mask and attn_mask_layers into one call
     std::vector<quant_tensor_tensor *> attn_mask_layers; // one per layer
 
     // hook at layer output embeddings
@@ -49,10 +49,10 @@ struct fusion_mtmd_graph {
     const int n_layer;
     const int n_mmproj_embd;
     const float eps;
-    float kq_scale; // TODO: maybe move this to hparams
+    float kq_scale; // NOT-IMPLEMENTED-TRACKED[E-033]: maybe move this to hparams
     const fusion_mtmd_flash_attn_type flash_attn_type;
 
-    // TODO [QWEN_VIDEO]: improve this in the future
+    // NOT-IMPLEMENTED-TRACKED[E-034] [QWEN_VIDEO]: improve this in the future
     int n_batch = 1;
 
     quant_tensor_context_ptr ctx0_ptr;
@@ -70,7 +70,7 @@ struct fusion_mtmd_graph {
     // wrapper around quant_tensor_mul_mat, allow hooking (e.g. LoRA, clamping) depending on the model
     // tensor w should be the weight matrix, and tensor x should be the input
     virtual quant_tensor_tensor * build_mm(quant_tensor_tensor * w, quant_tensor_tensor * x) const;
-    // TODO: build_mm(w, b, x) to support bias
+    // NOT-IMPLEMENTED-TRACKED[E-035]: build_mm(w, b, x) to support bias
 
     virtual bool support_batch() const {
         return false;
