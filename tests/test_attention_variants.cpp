@@ -164,6 +164,78 @@ static void test_mqa_cache_equivalence() {
     for (int64_t i = 0; i < out2.numel(); ++i) assert(close_f(o2[i], of[2 * 8 + i]));
 }
 
+// DEFECTS I-3: DynamicBatcher/EmbeddingEndpoint/Reranker must encode
+// through a wired real tokenizer (byte ids only as documented fallback),
+// and extract_hidden_state must size its KV cache by KV heads.
+class FakeTokenizer final : public quant::Tokenizer {
+public:
+    std::vector<int> encode(const std::string& text) override {
+        std::vector<int> ids;
+        for (char c : text) ids.push_back(100 + (int)(unsigned char)c);
+        return ids;
+    }
+    std::string decode(const std::vector<int>& ids) override {
+        std::string out;
+        for (int id : ids) out += (id >= 100 && id < 356) ? (char)(id - 100) : '?';
+        return out;
+    }
+    int vocab_size() const override { return 1000; }
+    int bos_id() const override { return 0; }
+    int eos_id() const override { return 1; }
+};
+
+static void configure_small_gqa_model(quant::DenseModel& m) {
+    // NOTE: DenseModel(cfg) builds layers from cfg in the ctor; mutating
+    // m.config after default construction would NOT rebuild them.
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 1000;
+    cfg.hidden_size = 32;
+    cfg.num_layers = 1;
+    cfg.num_heads = 4;
+    cfg.num_kv_heads = 2;
+    cfg.head_dim = 8;
+    cfg.ffn_hidden_size = 64;
+    cfg.max_seq_len = 64;
+    m = quant::DenseModel(cfg);
+    m.init_weights();
+}
+
+static void test_embedding_tokenizer_wiring() {
+    quant::DenseModel model;
+    configure_small_gqa_model(model);
+    FakeTokenizer fake;
+    quant::EmbeddingEndpoint ep_tok(&model);
+    ep_tok.set_tokenizer(&fake);
+    quant::Tensor emb_tok = ep_tok.embed("ab");
+    assert(emb_tok.numel() == 32);
+    for (int64_t i = 0; i < emb_tok.numel(); ++i)
+        assert(std::isfinite(emb_tok.data<float>()[i]));
+
+    quant::EmbeddingEndpoint ep_byte(&model);
+    quant::Tensor emb_byte = ep_byte.embed("ab");
+    bool differs = false;
+    for (int64_t i = 0; i < 32; ++i)
+        if (!close_f(emb_tok.data<float>()[i], emb_byte.data<float>()[i])) differs = true;
+    assert(differs);
+}
+
+static void test_dynamic_batcher_and_reranker_tokenizer() {
+    quant::DenseModel model;
+    configure_small_gqa_model(model);
+    FakeTokenizer fake;
+
+    quant::DynamicBatcher db(&model);
+    db.set_tokenizer(&fake);
+    auto results = db.batch_generate({"ab"}, 2);
+    assert(results.size() == 1);
+    assert(results[0].rfind("ab", 0) == 0);
+
+    quant::Reranker rr(&model);
+    rr.set_tokenizer(&fake);
+    const float s = rr.score("ab", "cd");
+    assert(std::isfinite(s));
+}
+
 int main() {
     try {
         test_mqa_shared_kv_and_validation();
@@ -171,6 +243,8 @@ int main() {
         test_swa_window();
         test_alibi_bias_and_forward();
         test_mqa_cache_equivalence();
+        test_embedding_tokenizer_wiring();
+        test_dynamic_batcher_and_reranker_tokenizer();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "EXCEPTION: %s\n", e.what());
         return 2;

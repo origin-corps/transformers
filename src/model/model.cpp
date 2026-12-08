@@ -110,8 +110,12 @@ Tensor DenseModel::forward(const Tensor& input_ids, const Tensor& positions,
     KVCache local_cache;
     KVCache* active_cache = cache;
     if (!active_cache) {
+        // GQA: cache must be sized by KV heads, not query heads (same
+        // sizing rule as generator.cpp's kv_heads_for; DEFECTS I-3).
+        const int64_t kv_heads =
+            config.num_kv_heads > 0 ? config.num_kv_heads : config.num_heads;
         local_cache.init((int)config.num_layers, config.max_seq_len,
-                         config.num_heads, config.head_dim);
+                         kv_heads, config.head_dim);
         active_cache = &local_cache;
     }
 
@@ -433,7 +437,9 @@ std::vector<Tensor> DenseModel::mtp_forward(const Tensor& input_ids, const Tenso
         KVCache local_cache;
         KVCache* active_cache = cache;
         if (!active_cache) {
-            local_cache.init((int)config.num_layers, config.max_seq_len, config.num_heads, config.head_dim);
+            const int64_t kv_heads =
+                config.num_kv_heads > 0 ? config.num_kv_heads : config.num_heads;
+            local_cache.init((int)config.num_layers, config.max_seq_len, kv_heads, config.head_dim);
             active_cache = &local_cache;
         }
         Tensor causal_mask(Shape{1, 1, S, S});
