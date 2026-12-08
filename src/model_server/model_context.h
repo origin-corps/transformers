@@ -153,6 +153,9 @@ struct fusion_server_routes {
     // to be used in router mode
     fusion_server_json fusion_server_get_model_info() const;
 
+    // read-only access to server params for additive routes
+    const fusion_common_params & fusion_server_get_params() const;
+
 private:
     std::unique_ptr<fusion_server_res_generator> handle_completions_impl(
             const fusion_server_http_req & req,
