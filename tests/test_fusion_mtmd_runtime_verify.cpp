@@ -37,6 +37,7 @@
 #include "fusion_mtmd_impl.h"
 #include "fusion_mtmd_model.h"
 #include "fusion_mtmd_subcontext.h"
+#include "models/fusion_mtmd_models.h" // graph classes (soprano decode_spectrum)
 
 #include "quant_tensor.h"
 #include "quant_tensor_backend.h"
@@ -1497,6 +1498,313 @@ void case_qwen3a(fusion_mtmd_backends & backends) {
     s.finish(backends.backend_cpu);
     const auto img = make_image(100, 8, true);
     run_case_tail("QWEN3A", backends, m, img, true, 13, m.mm_2_b, PERTURB_BIAS_DELTA);
+}
+
+void case_dots3note_a(fusion_mtmd_backends & backends) {
+    if (!want_case("DOTS3NOTE_A")) return;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_DOTS3NOTE_A);
+    m.hparams.n_mel_bins = 8;
+    // REQUIRED: builder applies rope_ext with hparams.rope_theta; leaving it 0
+    // (base default) makes every output NaN (verified root cause of the
+    // reported all-NaN dots3note failure - provisioning bug, not a builder bug).
+    m.hparams.rope_theta = 10000.0f;
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], "dots3note_a.blk0", false, false);
+    // same 3x stride-2 conv2d stem as QWEN3A: [64, 8] -> 32x4 -> 16x2 -> 8x1
+    m.conv2d_1_w = s.make("dots3note_a.conv1.w", FillKind::Mat, {3, 3, 1, 4});
+    m.conv2d_1_b = s.make("dots3note_a.conv1.b", FillKind::Bias, {4});
+    m.conv2d_2_w = s.make("dots3note_a.conv2.w", FillKind::Mat, {3, 3, 4, 4});
+    m.conv2d_2_b = s.make("dots3note_a.conv2.b", FillKind::Bias, {4});
+    m.conv2d_3_w = s.make("dots3note_a.conv3.w", FillKind::Mat, {3, 3, 4, 4});
+    m.conv2d_3_b = s.make("dots3note_a.conv3.b", FillKind::Bias, {4});
+    m.conv_out_w = s.make("dots3note_a.conv_out.w", FillKind::Mat, {4, kEmbd});
+    m.mm_norm_pre_w = s.make("dots3note_a.mm_norm_pre.w", FillKind::NormW, {kEmbd});
+    m.mm_norm_pre_b = s.make("dots3note_a.mm_norm_pre.b", FillKind::Bias, {kEmbd});
+    m.mm_1_w = s.make("dots3note_a.mm1.w", FillKind::Mat, {kEmbd, kFF});
+    m.mm_1_b = s.make("dots3note_a.mm1.b", FillKind::Bias, {kFF});
+    m.mm_2_w = s.make("dots3note_a.mm2.w", FillKind::Mat, {kFF, kText});
+    m.mm_2_b = s.make("dots3note_a.mm2.b", FillKind::Bias, {kText});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(64, 8, true);
+    run_case_tail("DOTS3NOTE_A", backends, m, img, true, 8, m.mm_2_b, PERTURB_BIAS_DELTA);
+}
+
+// Separate verification style for gen builders: their contract is
+// feats -> feats/codes/audio, not embeddings, so drive subcontext::encode
+// with gen params and pin the generated outputs directly.
+void case_tiny_voca_gen(fusion_mtmd_backends & backends) {
+    if (!want_case("TINY_VOCA_GEN")) return;
+    constexpr int E = kEmbd;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_TINY_VOCA);
+    m.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    m.hparams.projection_dim = 2 * E; // harm+noise head widths E each
+    auto & tv = m.tiny_voca;
+    tv.dur_conv1_w = s.make("tiny_voca.dur1.w", FillKind::Mat, {3, E, E});
+    tv.dur_conv1_b = s.make("tiny_voca.dur1.b", FillKind::Bias, {E});
+    tv.dur_norm1_w = s.make("tiny_voca.dur_norm1.w", FillKind::NormW, {E});
+    tv.dur_norm1_b = s.make("tiny_voca.dur_norm1.b", FillKind::Bias, {E});
+    tv.dur_conv2_w = s.make("tiny_voca.dur2.w", FillKind::Mat, {3, E, E});
+    tv.dur_conv2_b = s.make("tiny_voca.dur2.b", FillKind::Bias, {E});
+    tv.dur_norm2_w = s.make("tiny_voca.dur_norm2.w", FillKind::NormW, {E});
+    tv.dur_norm2_b = s.make("tiny_voca.dur_norm2.b", FillKind::Bias, {E});
+    tv.dur_out_w = s.make("tiny_voca.dur_out.w", FillKind::Mat, {E, 2});
+    tv.dur_out_b = s.make("tiny_voca.dur_out.b", FillKind::Bias, {2});
+    tv.harm_w = s.make("tiny_voca.harm.w", FillKind::Mat, {E, E});
+    tv.harm_b = s.make("tiny_voca.harm.b", FillKind::Bias, {E});
+    tv.noise_w = s.make("tiny_voca.noise.w", FillKind::Mat, {E, E});
+    tv.noise_b = s.make("tiny_voca.noise.b", FillKind::Bias, {E});
+    s.finish(backends.backend_cpu);
+
+    fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+    fusion_mtmd_subcontext sub(m, backends, sp);
+
+    std::vector<float> feats((size_t) E * 2);
+    FillRng frng(4242);
+    for (auto & v : feats) {
+        v = frng.next(0.5f);
+    }
+    fusion_mtmd_image_f32_batch batch;
+    batch.is_audio = true;
+    batch.entries.push_back(make_image(1, 1, true));
+
+    auto run_gen = [&](fusion_mtmd_subctx_gen_process gp, std::vector<float> & out) {
+        fusion_mtmd_subctx_encode_params p;
+        p.n_threads   = 1;
+        p.imgs        = &batch;
+        p.out_embd    = nullptr;
+        p.gen_process = gp;
+        p.feats       = &feats;
+        p.out_feats   = &out;
+        return sub.encode(&p);
+    };
+
+    std::printf("TINY_VOCA_GEN (synthetic weights, gen contract):\n");
+    // LATENT_OUT: harm+noise heads over 2 frames -> [2E, 2] feats
+    std::vector<float> out1, out2;
+    check(run_gen(FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_OUT, out1), "TINY_VOCA_GEN: LATENT_OUT encode 1 succeeded");
+    check(run_gen(FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_OUT, out2), "TINY_VOCA_GEN: LATENT_OUT encode 2 succeeded");
+    check(out1.size() == (size_t) (2 * E * 2), "TINY_VOCA_GEN: LATENT_OUT feats shape [2E, 2 frames]");
+    check(all_finite(out1), "TINY_VOCA_GEN: LATENT_OUT feats finite");
+    check(out1 == out2, "TINY_VOCA_GEN: LATENT_OUT repeat encode bitwise deterministic");
+    // perturbation: +0.5 on harm bias shifts only the harm half (first E rows)
+    if (out1.size() == (size_t) (2 * E * 2)) {
+        std::vector<float> b;
+        read_tensor_f32(tv.harm_b, b);
+        for (auto & v : b) {
+            v += 0.5f;
+        }
+        write_tensor_f32(tv.harm_b, b);
+        std::vector<float> out3;
+        check(run_gen(FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_OUT, out3), "TINY_VOCA_GEN: encode after harm-bias perturbation succeeded");
+        bool ok = out3.size() == out1.size();
+        float max_err = 0.0f;
+        float noise_max = 0.0f;
+        if (ok) {
+            for (int t = 0; t < 2; t++) {
+                for (int i = 0; i < E; i++) {
+                    max_err = std::max(max_err, std::fabs(out3[(size_t) t * (2 * E) + i] - out1[(size_t) t * (2 * E) + i] - 0.5f));
+                    noise_max = std::max(noise_max, std::fabs(out3[(size_t) t * (2 * E) + E + i] - out1[(size_t) t * (2 * E) + E + i]));
+                }
+            }
+            ok = max_err < 1e-4f && noise_max < 1e-6f;
+        }
+        char msg[192];
+        std::snprintf(msg, sizeof(msg), "TINY_VOCA_GEN: +0.5 harm bias shifts harm rows only (max err %.2g, noise %.2g)", (double) max_err, (double) noise_max);
+        check(ok, msg);
+        if (ok) {
+            g_synthetic_verified++;
+        }
+    }
+    // LATENT_IN: duration predictor -> [2, 2] feats
+    std::vector<float> dout1, dout2;
+    const bool din_ok = run_gen(FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_IN, dout1) &&
+                        run_gen(FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_IN, dout2);
+    check(din_ok, "TINY_VOCA_GEN: LATENT_IN (duration) encodes succeeded");
+    check(dout1.size() == 4 && all_finite(dout1) && dout1 == dout2, "TINY_VOCA_GEN: duration feats [2,2] finite + deterministic");
+}
+
+void case_soprano_gen(fusion_mtmd_backends & backends) {
+    if (!want_case("SOPRANO_GEN")) return;
+    constexpr int E = kEmbd;
+    constexpr int NB = 5; // STFT bins; n_fft = 2*NB-2 = 8
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_SOPRANO);
+    m.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    m.hparams.projection_dim = E;
+    m.hparams.audio_hop_len = 2;
+    auto & v = m.vocos;
+    v.input_w = s.make("soprano.input.w", FillKind::Mat, {E, E});
+    v.input_b = s.make("soprano.input.b", FillKind::Bias, {E});
+    v.norm_w = s.make("soprano.norm.w", FillKind::NormW, {E});
+    v.norm_b = s.make("soprano.norm.b", FillKind::Bias, {E});
+    v.blocks.resize(1);
+    {
+        auto & b = v.blocks[0];
+        b.dwconv_w = s.make("soprano.blk0.dwconv.w", FillKind::Mat, {7, 1, E});
+        b.dwconv_b = s.make("soprano.blk0.dwconv.b", FillKind::Bias, {E});
+        b.norm_w = s.make("soprano.blk0.norm.w", FillKind::NormW, {E});
+        b.norm_b = s.make("soprano.blk0.norm.b", FillKind::Bias, {E});
+        b.pw1_w = s.make("soprano.blk0.pw1.w", FillKind::Mat, {E, kFF});
+        b.pw1_b = s.make("soprano.blk0.pw1.b", FillKind::Bias, {kFF});
+        b.pw2_w = s.make("soprano.blk0.pw2.w", FillKind::Mat, {kFF, E});
+        b.pw2_b = s.make("soprano.blk0.pw2.b", FillKind::Bias, {E});
+        b.gamma = s.make("soprano.blk0.gamma", FillKind::NormW, {E});
+    }
+    v.output_norm_w = s.make("soprano.output_norm.w", FillKind::NormW, {E});
+    v.output_norm_b = s.make("soprano.output_norm.b", FillKind::Bias, {E});
+    v.output_w = s.make("soprano.output.w", FillKind::Mat, {E, 2 * NB});
+    v.output_b = s.make("soprano.output.b", FillKind::Bias, {2 * NB});
+    s.finish(backends.backend_cpu);
+
+    fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+    fusion_mtmd_subcontext sub(m, backends, sp);
+    std::unique_ptr<fusion_mtmd_subctx_gen_state> gen_state(sub.gen_state_init(123));
+    std::vector<float> feats((size_t) E * 2);
+    FillRng frng(777);
+    for (auto & v2 : feats) {
+        v2 = frng.next(0.5f);
+    }
+    fusion_mtmd_image_f32_batch batch;
+    batch.is_audio = true;
+    batch.entries.push_back(make_image(1, 1, true));
+    auto run_gen = [&](std::vector<float> & spec) {
+        fusion_mtmd_subctx_encode_params p;
+        p.n_threads   = 1;
+        p.imgs        = &batch;
+        p.out_embd    = nullptr;
+        p.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_GEN_WAV;
+        p.feats       = &feats;
+        p.out_audio   = &spec;
+        p.gen_state   = gen_state.get(); // soprano has no state slots; graph is stateless
+        return sub.encode(&p);
+    };
+    std::printf("SOPRANO_GEN (synthetic weights, gen contract):\n");
+    std::vector<float> spec1, spec2;
+    check(run_gen(spec1), "SOPRANO_GEN: GEN_WAV encode 1 succeeded");
+    check(run_gen(spec2), "SOPRANO_GEN: GEN_WAV encode 2 succeeded");
+    // n_up = upscale(4) * (2-1) + 1 = 5 frames; spectrum [1, NB, 5] real+imag
+    check(spec1.size() == (size_t) (2 * NB * 5), "SOPRANO_GEN: spectrum size [2, NB, 5]");
+    check(all_finite(spec1), "SOPRANO_GEN: spectrum finite");
+    check(spec1 == spec2, "SOPRANO_GEN: repeat encode bitwise deterministic");
+    if (spec1.size() == (size_t) (2 * NB * 5) && all_finite(spec1)) {
+        std::vector<float> pcm;
+        fusion_mtmd_graph_soprano::decode_spectrum(m, spec1, pcm);
+        check(!pcm.empty() && all_finite(pcm), "SOPRANO_GEN: host ISTFT decode finite PCM");
+        g_synthetic_verified++;
+    }
+}
+
+void case_yue2_gen(fusion_mtmd_backends & backends) {
+    if (!want_case("YUE2_GEN")) return;
+    constexpr int E = kEmbd;
+    constexpr int NL = 64; // fusion_mtmd_graph_yue2_gen::n_latent
+    constexpr int C = kEmbd;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_YUE2_GEN);
+    m.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    m.hparams.projection_dim = E;
+    m.yue2.inp_w = s.make("yue2.inp.w", FillKind::Mat, {NL, E});
+    m.yue2.inp_b = s.make("yue2.inp.b", FillKind::Bias, {E});
+    m.yue2.out_w = s.make("yue2.out.w", FillKind::Mat, {E, NL});
+    m.yue2.out_b = s.make("yue2.out.b", FillKind::Bias, {NL});
+    // snake VAE (GEN_WAV): in conv -> 1 block (snake, depthwise transpose x2, 3 res units) -> post snake -> out conv
+    auto & vae = m.snake_vae;
+    vae.in_w = s.make("yue2.vae.in.w", FillKind::Mat, {7, NL, C});
+    vae.in_b = s.make("yue2.vae.in.b", FillKind::Bias, {C});
+    vae.blocks.resize(1);
+    {
+        auto & blk = vae.blocks[0];
+        blk.act.alpha = s.make("yue2.vae.blk.act_alpha", FillKind::Mat, {C});
+        blk.act.beta  = s.make("yue2.vae.blk.act_beta", FillKind::Mat, {C});
+        blk.up_w = s.make("yue2.vae.blk.up.w", FillKind::Mat, {4, C, C}); // [K, OC, IC], stride = K/2 = 2
+        blk.up_b = s.make("yue2.vae.blk.up.b", FillKind::Bias, {C});
+        blk.res.resize(3);
+        for (int r = 0; r < 3; r++) {
+            char tag[96];
+            std::snprintf(tag, sizeof(tag), "yue2.vae.res%d", r);
+            auto & ru = blk.res[r];
+            ru.act1.alpha = s.make((std::string(tag) + ".act1_alpha").c_str(), FillKind::Mat, {C});
+            ru.act1.beta  = s.make((std::string(tag) + ".act1_beta").c_str(), FillKind::Mat, {C});
+            ru.conv1_w = s.make((std::string(tag) + ".conv1.w").c_str(), FillKind::Mat, {7, C, C});
+            ru.conv1_b = s.make((std::string(tag) + ".conv1.b").c_str(), FillKind::Bias, {C});
+            ru.act2.alpha = s.make((std::string(tag) + ".act2_alpha").c_str(), FillKind::Mat, {C});
+            ru.act2.beta  = s.make((std::string(tag) + ".act2_beta").c_str(), FillKind::Mat, {C});
+            ru.conv2_w = s.make((std::string(tag) + ".conv2.w").c_str(), FillKind::Mat, {1, C, C});
+            ru.conv2_b = s.make((std::string(tag) + ".conv2.b").c_str(), FillKind::Bias, {C});
+        }
+    }
+    vae.post.alpha = s.make("yue2.vae.post_alpha", FillKind::Mat, {C});
+    vae.post.beta  = s.make("yue2.vae.post_beta", FillKind::Mat, {C});
+    vae.out_w = s.make("yue2.vae.out.w", FillKind::Mat, {7, C, 1});
+    vae.out_b = s.make("yue2.vae.out.b", FillKind::Bias, {1});
+    s.finish(backends.backend_cpu);
+
+    fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+    fusion_mtmd_subcontext sub(m, backends, sp);
+    std::unique_ptr<fusion_mtmd_subctx_gen_state> gen_state(sub.gen_state_init(7));
+    fusion_mtmd_image_f32_batch batch;
+    batch.is_audio = true;
+    batch.entries.push_back(make_image(1, 1, true));
+
+    std::vector<float> latent((size_t) NL * 2);
+    FillRng frng(99);
+    for (auto & v : latent) {
+        v = frng.next(0.5f);
+    }
+    std::vector<float> embd((size_t) E * 2);
+    for (auto & v : embd) {
+        v = frng.next(0.5f);
+    }
+    auto run_feats = [&](fusion_mtmd_subctx_gen_process gp, const std::vector<float> * in, std::vector<float> & out) {
+        fusion_mtmd_subctx_encode_params p;
+        p.n_threads   = 1;
+        p.imgs        = &batch;
+        p.out_embd    = nullptr;
+        p.gen_process = gp;
+        p.feats       = in;
+        p.out_feats   = &out;
+        p.gen_state   = gen_state.get();
+        return sub.encode(&p);
+    };
+
+    std::printf("YUE2_GEN (synthetic weights, gen contract):\n");
+    std::vector<float> o1, o2;
+    check(run_feats(FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_IN, &latent, o1), "YUE2_GEN: LATENT_IN encode 1 succeeded");
+    check(run_feats(FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_IN, &latent, o2), "YUE2_GEN: LATENT_IN encode 2 succeeded");
+    check(o1.size() == (size_t) (E * 2) && all_finite(o1) && o1 == o2, "YUE2_GEN: LATENT_IN feats [E,2] finite + deterministic");
+    std::vector<float> o3, o4;
+    check(run_feats(FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_OUT, &embd, o3), "YUE2_GEN: LATENT_OUT encode 1 succeeded");
+    check(run_feats(FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_OUT, &embd, o4), "YUE2_GEN: LATENT_OUT encode 2 succeeded");
+    check(o3.size() == (size_t) (NL * 2) && all_finite(o3) && o3 == o4, "YUE2_GEN: LATENT_OUT feats [NL,2] finite + deterministic");
+
+    std::vector<float> wav1, wav2;
+    auto run_wav = [&](std::vector<float> & out) {
+        fusion_mtmd_subctx_encode_params p;
+        p.n_threads   = 1;
+        p.imgs        = &batch;
+        p.out_embd    = nullptr;
+        p.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_GEN_WAV;
+        p.feats       = &latent;
+        p.out_audio   = &out;
+        p.gen_state   = gen_state.get();
+        return sub.encode(&p);
+    };
+    check(run_wav(wav1), "YUE2_GEN: GEN_WAV (snake_vae) encode 1 succeeded");
+    check(run_wav(wav2), "YUE2_GEN: GEN_WAV (snake_vae) encode 2 succeeded");
+    check(!wav1.empty() && all_finite(wav1) && wav1 == wav2, "YUE2_GEN: GEN_WAV audio finite + deterministic");
+    if (!wav1.empty() && all_finite(wav1)) {
+        g_synthetic_verified++;
+    }
 }
 
 void case_muse_spark_audio(fusion_mtmd_backends & backends) {
@@ -3332,6 +3640,10 @@ int main() {
     case_gemma3nv(backends);
     case_yasa2(backends);
     case_qwen3a(backends);
+    case_dots3note_a(backends);
+    case_tiny_voca_gen(backends);
+    case_soprano_gen(backends);
+    case_yue2_gen(backends);
     case_muse_spark_audio(backends);
     case_vibevoice_asr(backends);
     case_mimo_audio(backends);
