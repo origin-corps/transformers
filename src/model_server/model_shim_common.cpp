@@ -751,11 +751,27 @@ fusion_common_init_result_ptr fusion_common_init_from_params(fusion_common_param
     return result;
 }
 
-void fusion_common_set_adapter_lora(fusion_model_context *, std::vector<fusion_common_adapter_lora_info> & lora) {
-    if (!lora.empty()) {
-        FUSION_LOG_WRN("fusion_common_set_adapter_lora: LoRA adapters are not supported by this runtime "
-                       "(no adapter application in the recorded executor graph); ignoring %zu adapter(s)\n",
-                       lora.size());
+void fusion_common_set_adapter_lora(fusion_model_context * ctx, std::vector<fusion_common_adapter_lora_info> & lora) {
+    // LoRA adapters: per-context patched weight copies implementing
+    // W' = W + scale * B@A (GGUF `<target>.lora_a`/`.lora_b`; minimal
+    // F32 safetensors adapters); applies to GGUF recorded mul_mat
+    // weight targets. Clears per-seq KV + recurrent state + snapshots
+    // on any adapter change. Unsupported adapters fail loudly by name.
+    std::vector<fusion_model_adapter_lora> adapters;
+    adapters.reserve(lora.size());
+    for (const auto & info : lora) {
+        fusion_model_adapter_lora a;
+        a.path = info.path;
+        a.scale = info.scale;
+        adapters.push_back(std::move(a));
+    }
+    if (ctx == nullptr) {
+        if (!adapters.empty()) FUSION_LOG_WRN("fusion_common_set_adapter_lora: null context; %zu adapter(s) ignored\n", adapters.size());
+        return;
+    }
+    std::string err;
+    if (!fusion_model_set_lora_adapters(ctx, adapters, &err)) {
+        FUSION_LOG_ERR("fusion_common_set_adapter_lora: %s\n", err.c_str());
     }
 }
 
