@@ -596,6 +596,30 @@ private:
     std::vector<bool> recurrent_; // per-layer Mamba (true) vs attention (false)
 };
 
+class FusionChatglmModel final : public FusionArchModelBase {
+public:
+    FusionChatglmModel() : FusionArchModelBase(QuantArch::Chatglm) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionGlm4Model final : public FusionArchModelBase {
+public:
+    FusionGlm4Model() : FusionArchModelBase(QuantArch::Glm4) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionMistral3Model final : public FusionArchModelBase {
+public:
+    FusionMistral3Model() : FusionArchModelBase(QuantArch::Mistral3) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionMellumModel final : public FusionArchModelBase {
 public:
     FusionMellumModel() : FusionArchModelBase(QuantArch::Mellum) {}

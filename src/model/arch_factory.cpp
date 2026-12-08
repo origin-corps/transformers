@@ -73,6 +73,9 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Deci:
         case QuantArch::Minicpm3:
         case QuantArch::Plamo2:
+        case QuantArch::Chatglm:
+        case QuantArch::Glm4:
+        case QuantArch::Mistral3:
         case QuantArch::Jais:
         case QuantArch::Mellum:
         case QuantArch::HunyuanDense:
@@ -252,6 +255,9 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Deci:
             case QuantArch::Minicpm3:
             case QuantArch::Plamo2:
+            case QuantArch::Chatglm:
+            case QuantArch::Glm4:
+            case QuantArch::Mistral3:
             case QuantArch::HunyuanDense:
             case QuantArch::Cohere2:
             case QuantArch::Jais:
@@ -343,6 +349,9 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Deci: return std::make_unique<FusionDeciModel>();
         case QuantArch::Minicpm3: return std::make_unique<FusionMiniCpm3Model>();
         case QuantArch::Plamo2: return std::make_unique<FusionPlamo2Model>();
+        case QuantArch::Chatglm: return std::make_unique<FusionChatglmModel>();
+        case QuantArch::Glm4: return std::make_unique<FusionGlm4Model>();
+        case QuantArch::Mistral3: return std::make_unique<FusionMistral3Model>();
         case QuantArch::Mellum: return std::make_unique<FusionMellumModel>();
         case QuantArch::HunyuanDense: return std::make_unique<FusionHunyuanDenseModel>();
         case QuantArch::Stablelm: return std::make_unique<FusionStableLmModel>();
