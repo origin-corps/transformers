@@ -204,6 +204,65 @@ bool read_safetensors_file(const std::string& path, std::vector<SourceTensor>& t
 
 // Single-file model.safetensors, or sharded via model.safetensors.index.json
 // (weight_map tensor -> shard file). Shards are read in sorted name order.
+std::vector<float> to_floats(const SourceTensor& tensor);   // defined below
+void store_floats(SourceTensor& tensor, const std::vector<float>& values); // defined below
+
+// Concatenate `parts` along `dim` (row-major; all dims except `dim` equal).
+bool concat_tensors_along(const std::vector<const SourceTensor*>& parts, uint64_t dim, SourceTensor& out, std::string& error) {
+    if (parts.empty()) { error = "concat with no parts"; return false; }
+    const std::vector<uint64_t>& base_shape = parts[0]->shape;
+    if (dim >= base_shape.size()) { error = "concat dim out of range"; return false; }
+    for (const SourceTensor* p : parts) {
+        if (p->shape.size() != base_shape.size()) { error = "concat rank mismatch"; return false; }
+        for (size_t i = 0; i < base_shape.size(); ++i) {
+            if (i != dim && p->shape[i] != base_shape[i]) { error = "concat shape mismatch"; return false; }
+        }
+    }
+    uint64_t inner = 1;
+    for (size_t i = static_cast<size_t>(dim) + 1; i < base_shape.size(); ++i) inner *= base_shape[i];
+    uint64_t outer = 1;
+    for (size_t i = 0; i < static_cast<size_t>(dim); ++i) outer *= base_shape[i];
+    uint64_t total_dim = 0;
+    for (const SourceTensor* p : parts) total_dim += p->shape[static_cast<size_t>(dim)];
+
+    std::vector<uint64_t> out_shape = base_shape;
+    out_shape[static_cast<size_t>(dim)] = total_dim;
+    std::vector<float> out_floats;
+    uint64_t total_elems = inner * outer * total_dim;
+    out_floats.reserve(static_cast<size_t>(total_elems));
+    for (uint64_t o = 0; o < outer; ++o) {
+        for (const SourceTensor* p : parts) {
+            const uint64_t slices = p->shape[static_cast<size_t>(dim)];
+            const uint64_t count = slices * inner;
+            const std::vector<float> pf = to_floats(*p);
+            const uint64_t src_base = o * slices * inner;
+            for (uint64_t k = 0; k < count; ++k) out_floats.push_back(pf[static_cast<size_t>(src_base + k)]);
+        }
+    }
+    out = *parts[0];
+    out.shape = out_shape;
+    store_floats(out, out_floats);
+    return true;
+}
+
+// Which Grok per-expert projection chunk a tensor name carries, and the
+// torch.cat dimension pinned GrokModel uses (0 or 1); -1 = not a chunk.
+int grok_chunk_dim(const std::string& name) {
+    // Grok-1: transformer.decoder_layer.{bid}.moe.{xid}.{linear,linear_1,linear_v}.weight
+    if (name.find(".moe.") != std::string::npos) {
+        if (ends_with(name, ".linear.weight")) return 0;
+        if (ends_with(name, ".linear_1.weight")) return 1;
+        if (ends_with(name, ".linear_v.weight")) return 0;
+    }
+    // Grok-2: model.layers.{bid}.block_sparse_moe.experts.{xid}.{w1,w2,w3}.weight
+    if (name.find(".block_sparse_moe.experts.") != std::string::npos) {
+        if (ends_with(name, ".w1.weight")) return 0;
+        if (ends_with(name, ".w2.weight")) return 1;
+        if (ends_with(name, ".w3.weight")) return 0;
+    }
+    return -1;
+}
+
 bool read_safetensors_dir(const std::string& input_dir, std::vector<SourceTensor>& tensors, std::string& error) {
     const std::string single = input_dir + "/model.safetensors";
     if (file_exists(single)) return read_safetensors_file(single, tensors, error);
@@ -243,6 +302,58 @@ bool read_safetensors_dir(const std::string& input_dir, std::vector<SourceTensor
     if (tensors.size() != weight_map->object.size()) {
         error = "sharded safetensors tensor count disagrees with weight_map";
         return false;
+    }
+    return true;
+}
+
+// Grok sharded checkpoints split per-expert tensors into chunks that repeat
+// across shards; pinned GrokModel concatenates chunks per projection before
+// stacking. Read shards, then merge repeated Grok per-expert tensor chunks
+// (dim per pinned `_cur_expert` wid table). Non-Grok duplicates are an error.
+bool read_safetensors_dir_grok(const std::string& input_dir, std::vector<SourceTensor>& tensors, std::string& error) {
+    const std::string single = input_dir + "/model.safetensors";
+    if (file_exists(single)) return read_safetensors_file(single, tensors, error);
+    // Read every shard in the directory (repeated per-expert chunks are
+    // cross-shard duplicates a name->one-shard weight_map cannot express).
+    std::vector<std::string> shard_names;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(input_dir, ec)) {
+        if (!entry.is_regular_file()) continue;
+        const std::filesystem::path p = entry.path();
+        if (p.extension() != ".safetensors") continue;
+        shard_names.push_back(p.filename().string());
+    }
+    std::sort(shard_names.begin(), shard_names.end());
+    if (shard_names.empty()) {
+        error = "missing model.safetensors shards in input directory: " + input_dir;
+        return false;
+    }
+    std::vector<SourceTensor> raw;
+    for (const std::string& shard : shard_names) {
+        std::vector<SourceTensor> part;
+        if (!read_safetensors_file(input_dir + "/" + shard, part, error)) return false;
+        for (SourceTensor& tensor : part) raw.push_back(std::move(tensor));
+    }
+    // Group per name preserving first-seen order.
+    std::vector<std::string> order;
+    std::map<std::string, std::vector<size_t>> chunks;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (chunks[raw[i].name].empty()) order.push_back(raw[i].name);
+        chunks[raw[i].name].push_back(i);
+    }
+    for (const std::string& name : order) {
+        const std::vector<size_t>& idxs = chunks[name];
+        if (idxs.size() == 1) { tensors.push_back(std::move(raw[idxs[0]])); continue; }
+        const int dim = grok_chunk_dim(name);
+        if (dim < 0) { error = "duplicate tensor across safetensors shards: " + name; return false; }
+        std::vector<const SourceTensor*> parts;
+        for (size_t idx : idxs) parts.push_back(&raw[idx]);
+        SourceTensor merged;
+        if (!concat_tensors_along(parts, static_cast<uint64_t>(dim), merged, error)) {
+            error = "grok chunk concat failed for tensor " + name + ": " + error;
+            return false;
+        }
+        tensors.push_back(std::move(merged));
     }
     return true;
 }
@@ -452,6 +563,27 @@ std::vector<float> regroup_qkv_grouped(const std::vector<float>& data, uint64_t 
 
 } // namespace
 
+// Chameleon _reverse_hf_permute: take x[0] (first head_dim floats), reverse
+// the within-head interleave [view(2,k).t()], then replicate per head.
+std::vector<float> chameleon_reverse_hf_permute(const std::vector<float>& in, uint64_t n_heads, uint64_t hidden_dim) {
+    if (n_heads == 0 || in.empty()) return {};
+    const uint64_t head_dim = hidden_dim / n_heads;
+    if (head_dim == 0 || head_dim % 2 != 0) return {};
+    if (in.size() < head_dim) return {};
+    const uint64_t k = head_dim / 2;
+    std::vector<float> row(static_cast<size_t>(head_dim));
+    for (uint64_t a = 0; a < k; ++a) {
+        for (uint64_t b = 0; b < 2; ++b) {
+            row[static_cast<size_t>(a * 2 + b)] = in[static_cast<size_t>(b * k + a)];
+        }
+    }
+    std::vector<float> out(static_cast<size_t>(n_heads * head_dim));
+    for (uint64_t h = 0; h < n_heads; ++h) {
+        std::copy(row.begin(), row.end(), out.begin() + static_cast<std::ptrdiff_t>(h * head_dim));
+    }
+    return out;
+}
+
 bool permute_attention_rows(std::vector<float>& data, uint64_t rows, uint64_t cols, uint64_t n_head) {
     if (n_head == 0 || rows % (2 * n_head) != 0) return false;
     if (data.size() != rows * cols) return false;
@@ -495,6 +627,7 @@ enum class SpecId {
     Spark2_5, Ernie4_5, Ernie4_5_Moe, Plm, Ricursive, HrmText, Talkie, Jais, Jais2,
     GraniteMoe, GraniteMoeSwa, Exaone4, ExaoneMoe, MiniCpm3, MiniCpm5Moe,
     Cohere, Helium,
+    Dbrx, Chameleon, Grok, Nemotron,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -2173,6 +2306,107 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "llama";
             out.push_back(std::move(spec));
         }
+        {   // dbrx (Databricks DBRX: fused qkv, router, stacked experts,
+            // w2 inner transpose; clamp_kqv; layernorm epsilon; nested
+            // attn_config/ffn_config keys; norm_1/norm_2 attention norms)
+            ArchSpec spec;
+            spec.id = SpecId::Dbrx;
+            spec.wire_arch = "dbrx";
+            spec.hf_archs = {"DbrxForCausalLM", "dbrx"};
+            spec.rules = {
+                {"transformer.wte", "token_embd"},
+                {"lm_head", "output"},
+                {"transformer.norm_f", "output_norm"},
+                {"transformer.blocks.{bid}.norm_attn_norm.norm_1", "blk.{bid}.attn_norm"},
+                {"transformer.blocks.{bid}.norm_attn_norm.attn.Wqkv", "blk.{bid}.attn_qkv"},
+                {"transformer.blocks.{bid}.norm_attn_norm.attn.out_proj", "blk.{bid}.attn_output"},
+                {"transformer.blocks.{bid}.norm_attn_norm.norm_2", "blk.{bid}.attn_output_norm"},
+                {"transformer.blocks.{bid}.ffn.router.layer", "blk.{bid}.ffn_gate_inp"},
+                {"transformer.blocks.{bid}.ffn.experts.mlp.v1", "blk.{bid}.ffn_up_exps"},
+                {"transformer.blocks.{bid}.ffn.experts.mlp.w1", "blk.{bid}.ffn_gate_exps"},
+                {"transformer.blocks.{bid}.ffn.experts.mlp.w2", "blk.{bid}.ffn_down_exps"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.generic_meta = false;
+            out.push_back(std::move(spec));
+        }
+        {   // chameleon (LlamaModel-style, q/k permute, q/k-norm repeat-
+            // interleave reverse-permute, swin_norm; image tokenizer skipped)
+            ArchSpec spec;
+            spec.id = SpecId::Chameleon;
+            spec.wire_arch = "chameleon";
+            spec.hf_archs = {"ChameleonForConditionalGeneration", "ChameleonForCausalLM", "chameleon"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.tokenizer_model = "gpt2";
+            spec.permute_qk = true;
+            out.push_back(std::move(spec));
+        }
+        {   // grok (Grok-1 transformer.decoder_layer + Grok-2 model.layers
+            // checkpoint variants; per-expert stacking; softcapping, expert
+            // feed-forward, rope scaling, attn output scale, logit scales)
+            ArchSpec spec;
+            spec.id = SpecId::Grok;
+            spec.wire_arch = "grok";
+            spec.hf_archs = {"GrokForCausalLM", "Grok1ForCausalLM", "grok"};
+            spec.rules = {
+                {"transformer.in_out_embed", "token_embd"},
+                {"model.embed_tokens", "token_embd"},
+                {"transformer.rms_norm", "output_norm"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"transformer.decoder_layer.{bid}.rms_norm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.pre_attn_norm", "blk.{bid}.attn_norm"},
+                {"transformer.decoder_layer.{bid}.multi_head_attention.query", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"transformer.decoder_layer.{bid}.multi_head_attention.key", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"transformer.decoder_layer.{bid}.multi_head_attention.value", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"transformer.decoder_layer.{bid}.multi_head_attention.linear", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"transformer.decoder_layer.{bid}.rms_norm_1", "blk.{bid}.attn_output_norm"},
+                {"model.layers.{bid}.post_attn_norm", "blk.{bid}.attn_output_norm"},
+                {"transformer.decoder_layer.{bid}.rms_norm_2", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.pre_moe_norm", "blk.{bid}.ffn_norm"},
+                {"transformer.decoder_layer.{bid}.router", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.block_sparse_moe.gate", "blk.{bid}.ffn_gate_inp"},
+                {"transformer.decoder_layer.{bid}.rms_norm_3", "blk.{bid}.layer_output_norm"},
+                {"model.layers.{bid}.post_moe_norm", "blk.{bid}.post_ffw_norm"},
+                // Per-expert split produces these merged names; they map here.
+                {"transformer.decoder_layer.{bid}.moe.linear", "blk.{bid}.ffn_gate_exps"},
+                {"transformer.decoder_layer.{bid}.moe.linear_1", "blk.{bid}.ffn_down_exps"},
+                {"transformer.decoder_layer.{bid}.moe.linear_v", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.w1", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.w2", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.w3", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.experts = {
+                {"transformer.decoder_layer.{bid}.moe.{eid}.linear", "blk.{bid}.ffn_gate_exps", {"num_local_experts"}},
+                {"transformer.decoder_layer.{bid}.moe.{eid}.linear_1", "blk.{bid}.ffn_down_exps", {"num_local_experts"}},
+                {"transformer.decoder_layer.{bid}.moe.{eid}.linear_v", "blk.{bid}.ffn_up_exps", {"num_local_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps", {"num_local_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w2", "blk.{bid}.ffn_down_exps", {"num_local_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w3", "blk.{bid}.ffn_up_exps", {"num_local_experts"}},
+            };
+            spec.tokenizer_model = "llama";  // pinned GrokModel: sentencepiece when tokenizer.model present; gpt2 otherwise (see convert fn override)
+            spec.spm_tokenizer = true;       // pinned set_vocab picks _set_vocab_sentencepiece when tokenizer.model exists
+            out.push_back(std::move(spec));
+        }
+        {   // nemotron (NemotronForCausalLM; layernorm1p norm shift,
+            // squared-ReLU style tensor set, partial rope, rope scaling,
+            // layer-norm epsilon, vocab size; NemotronH etc. are separate
+            // classes in pinned nemotron.py, deferred)
+            ArchSpec spec;
+            spec.id = SpecId::Nemotron;
+            spec.wire_arch = "nemotron";
+            spec.hf_archs = {"NemotronForCausalLM", "nemotron"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.tokenizer_model = "llama";  // pinned NemotronModel.set_vocab picks sentencepiece when tokenizer.model exists
+            spec.spm_tokenizer = true;
+            spec.generic_meta = true;
+            spec.norm_plus_one = true;
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -3646,6 +3880,99 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Dbrx: {
+            // Pinned DbrxModel.set_gguf_parameters (custom-only, no super).
+            const Json* attn_config = cfg.find("attn_config");
+            const Json* ffn_config = cfg.find("ffn_config");
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            if (auto v = cfg.u64({"max_seq_len", "max_position_embeddings"})) {
+                meta_u32(file, arch_key(arch, ".context_length"), *v);
+            }
+            if (geom.hidden) meta_u32(file, arch_key(arch, ".embedding_length"), *geom.hidden);
+            if (auto v = obj_u64(ffn_config, {"ffn_hidden_size"})) {
+                meta_u32(file, arch_key(arch, ".feed_forward_length"), *v);
+            }
+            if (geom.heads) meta_u32(file, arch_key(arch, ".attention.head_count"), *geom.heads);
+            uint64_t kv_heads = geom.kv_heads.value_or(geom.heads.value_or(0));
+            if (auto v = obj_u64(attn_config, {"kv_n_heads"})) kv_heads = *v;
+            if (kv_heads != 0) meta_u32(file, arch_key(arch, ".attention.head_count_kv"), kv_heads);
+            if (auto v = obj_f64(attn_config, {"rope_theta"})) meta_f32(file, arch_key(arch, ".rope.freq_base"), *v);
+            if (auto v = obj_f64(attn_config, {"clip_qkv"})) {
+                meta_f32(file, arch_key(arch, ".attention.clamp_kqv"), *v);
+            }
+            if (auto v = obj_u64(ffn_config, {"moe_num_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            if (auto v = obj_u64(ffn_config, {"moe_top_k"})) meta_u32(file, arch_key(arch, ".expert_used_count"), *v);
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_epsilon"), 1e-5);  // pinned hardcodes 1e-5
+            break;
+        }
+        case SpecId::Chameleon: {
+            // Pinned ChameleonModel.set_gguf_parameters adds swin_norm.
+            meta_bool(file, arch_key(arch, ".swin_norm"), cfg.boolean("swin_norm").value_or(false));
+            break;
+        }
+        case SpecId::Grok: {
+            // Pinned GrokModel.set_gguf_parameters (on top of base).
+            meta_f32(file, arch_key(arch, ".attn_logit_softcapping"),
+                     cfg.f64({"attn_logit_softcapping"}).value_or(30.0));
+            meta_f32(file, arch_key(arch, ".router_logit_softcapping"),
+                     cfg.f64({"router_logit_softcapping"}).value_or(30.0));
+            if (auto v = cfg.f64({"final_logit_softcapping"}); v && *v != 0.0) {
+                meta_f32(file, arch_key(arch, ".final_logit_softcapping"), *v);
+            }
+            const uint64_t rope_dim = geom.head_dim.value_or(
+                (geom.hidden && geom.heads && *geom.heads != 0) ? *geom.hidden / *geom.heads : 0);
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            const std::string rope_type = lower_ascii(cfg.str("rope_type").value_or(""));
+            if (rope_type == "yarn" || rope_type == "original") {  // pinned treats "original" as "yarn"
+                meta_str(file, arch_key(arch, ".rope.scaling.type"), "yarn");
+                if (auto v = cfg.f64({"scaling_factor"})) meta_f32(file, arch_key(arch, ".rope.scaling.factor"), *v);
+                if (auto v = cfg.u64({"original_max_position_embeddings"})) {
+                    meta_u32(file, arch_key(arch, ".rope.scaling.original_context_length"), *v);
+                }
+                if (auto v = cfg.f64({"extrapolation_factor"})) {
+                    meta_f32(file, arch_key(arch, ".rope.scaling.yarn_ext_factor"), *v);
+                }
+                if (auto v = cfg.f64({"attn_factor"})) {
+                    meta_f32(file, arch_key(arch, ".rope.scaling.yarn_attn_factor"), *v);
+                }
+                if (auto v = cfg.f64({"beta_fast"})) meta_f32(file, arch_key(arch, ".rope.scaling.yarn_beta_fast"), *v);
+                if (auto v = cfg.f64({"beta_slow"})) meta_f32(file, arch_key(arch, ".rope.scaling.yarn_beta_slow"), *v);
+            }
+            if (auto v = cfg.u64({"attn_temperature_len"})) {
+                meta_u32(file, arch_key(arch, ".attention.temperature_length"), *v);
+            }
+            const double attn_output_scale = cfg.f64({"attn_output_multiplier"}).value_or(
+                rope_dim != 0 ? 1.0 / std::sqrt(static_cast<double>(rope_dim)) : 0.0);
+            meta_f32(file, arch_key(arch, ".attention.output_scale"), attn_output_scale);
+            if (auto v = cfg.f64({"embedding_multiplier_scale"})) meta_f32(file, arch_key(arch, ".embedding_scale"), *v);
+            if (auto v = cfg.f64({"output_multiplier_scale"})) meta_f32(file, arch_key(arch, ".logit_scale"), *v);
+            break;
+        }
+        case SpecId::Nemotron: {
+            // Pinned NemotronModel.set_gguf_parameters (on top of base).
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto eps = cfg.f64({"layer_norm_eps", "layer_norm_epsilon", "norm_epsilon", "norm_eps"})) {
+                meta_f32(file, arch_key(arch, ".attention.layer_norm_epsilon"), *eps);
+            }
+            // * Partial RoPE
+            const double rot_pct = partial_rotary_factor(cfg).value_or(1.0);
+            uint64_t head_dim = geom.head_dim.value_or(0);
+            if (head_dim == 0 && geom.hidden && geom.heads && *geom.heads != 0) head_dim = *geom.hidden / *geom.heads;
+            meta_u32(file, arch_key(arch, ".rope.dimension_count"),
+                     static_cast<uint64_t>(rot_pct * static_cast<double>(head_dim)));
+            // * RopeScaling for Nemotron
+            std::optional<double> rope_factor = cfg.f64({"factor"});
+            if (!rope_factor) rope_factor = cfg.rope_f64({"factor"});
+            if (!rope_factor) {
+                meta_str(file, arch_key(arch, ".rope.scaling.type"), "none");
+            } else {
+                meta_str(file, arch_key(arch, ".rope.scaling.type"), "linear");
+                meta_f32(file, arch_key(arch, ".rope.scaling.factor"), *rope_factor);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -3742,6 +4069,12 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
 
     const Geometry geom = read_geometry(cfg);
     uint64_t head_count_kv = geom.kv_heads.value_or(geom.heads.value_or(0));
+    if (spec->id == SpecId::Dbrx) {
+        // DBRX nests kv head count under attn_config.kv_n_heads.
+        if (const Json* attn_config = cfg.find("attn_config")) {
+            if (auto kv_n = obj_u64(attn_config, {"kv_n_heads"})) head_count_kv = *kv_n;
+        }
+    }
     if (spec->legacy_meta) {
         // Preserve the L8 required-field checks for llama/qwen2.
         auto required_u64 = [&cfg, &fail](const char* key) -> std::optional<uint64_t> {
@@ -4196,11 +4529,22 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if (!unknown_id) {
         if (auto v = cfg.u64({"unk_token_id"})) unknown_id = static_cast<uint32_t>(*v);
     }
+    if (spec->id == SpecId::Nemotron && use_spm) {
+        // Pinned NemotronModel.set_vocab adds pad id 0 / unk id 1 on the
+        // sentencepiece path (wins over config values).
+        pad_id = 0;
+        unknown_id = 1;
+    }
 
     // Phi3: GPT2Tokenizer checkpoints use the gpt2 vocab export instead of SPM.
     // Gemma3: sentencepiece when tokenizer.model is present, gpt2 otherwise.
     std::string tokenizer_model = spec->tokenizer_model;
     if (spec->id == SpecId::Gemma3 && !file_exists(input_dir + "/tokenizer.model")) {
+        tokenizer_model = "gpt2";
+    }
+    if ((spec->id == SpecId::Grok || spec->id == SpecId::Nemotron) && !use_spm) {
+        // Pinned GrokModel/NemotronModel: sentencepiece when tokenizer.model
+        // is present; GPT2-style vocab otherwise.
         tokenizer_model = "gpt2";
     }
     if (spec->id == SpecId::Phi3 || spec->id == SpecId::PhiMoe) {
@@ -4217,9 +4561,11 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
 
     std::vector<SourceTensor> source_tensors;
     std::string st_error;
-    if (!read_safetensors_dir(input_dir, source_tensors, st_error)) {
-        fail(st_error);
-        return;
+    {
+        const bool read_ok = spec->id == SpecId::Grok
+                                 ? read_safetensors_dir_grok(input_dir, source_tensors, st_error)
+                                 : read_safetensors_dir(input_dir, source_tensors, st_error);
+        if (!read_ok) { fail(st_error); return; }
     }
 
     // Phi3 long/short rope factors are generated from rope_parameters.
@@ -4445,6 +4791,19 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
         for (SourceTensor& tensor : appended) source_tensors.push_back(std::move(tensor));
+    }
+
+    // DBRX: expert tensor names carry no .weight suffix in checkpoints; the
+    // pinned modify_tensors appends it before name mapping.
+    if (spec->id == SpecId::Dbrx) {
+        for (SourceTensor& tensor : source_tensors) {
+            const bool expert_mlp = tensor.name.find("ffn.experts.mlp.v1") != std::string::npos ||
+                                    tensor.name.find("ffn.experts.mlp.w1") != std::string::npos ||
+                                    tensor.name.find("ffn.experts.mlp.w2") != std::string::npos;
+            if (expert_mlp && !ends_with(tensor.name, ".weight") && !ends_with(tensor.name, ".bias")) {
+                tensor.name += ".weight";
+            }
+        }
     }
 
     // StableLM: stack per-head q/k layernorms before the main mapping pass.
@@ -4757,6 +5116,11 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             continue;
         }
         if (spec->multimodal_skip && is_multimodal_skipped(name)) {
+            report.skipped_tensors.push_back(name);
+            continue;
+        }
+        if (spec->id == SpecId::Chameleon && starts_with(name, "model.vqmodel")) {
+            // Pinned ChameleonModel.filter_tensors drops the image tokenizer.
             report.skipped_tensors.push_back(name);
             continue;
         }
@@ -5461,6 +5825,19 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
             store_floats(tensor, floats);
         }
+        // Chameleon q/k-norm reverse-permute + per-head repeat-interleave.
+        if (spec->id == SpecId::Chameleon) {
+            const bool q_norm = ends_with(name, ".q_norm.weight") || ends_with(name, ".q_norm.bias");
+            const bool k_norm = ends_with(name, ".k_norm.weight") || ends_with(name, ".k_norm.bias");
+            if (q_norm || k_norm) {
+                const uint64_t n_heads = q_norm ? heads : kv;
+                std::vector<float> in = to_floats(tensor);
+                std::vector<float> out = chameleon_reverse_hf_permute(in, n_heads, hidden);
+                if (out.empty()) { fail("chameleon q/k-norm permute failed for tensor: " + name); return; }
+                store_floats(tensor, out);
+                tensor.shape = {n_heads, hidden / n_heads};  // shape is replaced; hf_shape read below
+            }
+        }
         // Jais: muP embed/output scaling (pinned JaisModel.modify_tensors).
         if (spec->id == SpecId::Jais &&
             (wire_name == "token_embd.weight" || wire_name == "output.weight")) {
@@ -5495,6 +5872,53 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
 
         std::vector<uint64_t> hf_shape = tensor.shape;
+
+        // DBRX pinned expert transforms: checkpoint experts are viewed as
+        // (n_expert, n_ff, n_embd); v1/w1 keep layout, w2 transposes the
+        // inner matrix per expert; output v1/w1 (n_expert,n_ff,n_embd),
+        // w2 (n_expert,n_embd,n_ff). Buffers are viewed raw, matching
+        // pinned `.view(...)` (checkpoint shape only supplies n_expert).
+        if (spec->id == SpecId::Dbrx &&
+            (name.find("ffn.experts.mlp.v1") != std::string::npos ||
+             name.find("ffn.experts.mlp.w1") != std::string::npos ||
+             name.find("ffn.experts.mlp.w2") != std::string::npos)) {
+            const bool permute_w2 = name.find("ffn.experts.mlp.w2") != std::string::npos;
+            const Json* ffn_config = cfg.find("ffn_config");
+            const uint64_t n_embd = hidden;
+            const uint64_t n_ff = obj_u64(ffn_config, {"ffn_hidden_size"}).value_or(0);
+            const uint64_t n_expert = !tensor.shape.empty() ? tensor.shape[0] : 0;
+            if (n_embd == 0 || n_ff == 0 || n_expert == 0) {
+                fail("dbrx expert tensor geometry is malformed: " + name); return;
+            }
+            std::vector<float> in = to_floats(tensor);
+            const uint64_t per_expert = n_ff * n_embd;
+            if (in.size() != n_expert * per_expert) {
+                fail("dbrx expert tensor has wrong element count: " + name); return;
+            }
+            std::vector<uint64_t> out_shape;
+            std::vector<float> out(in.size());
+            if (!permute_w2) {
+                out = in;
+                out_shape = {n_expert, n_ff, n_embd};
+            } else {
+                // view per expert as (n_ff, n_embd); transpose inner matrix.
+                for (uint64_t e = 0; e < n_expert; ++e) {
+                    const uint64_t base = e * per_expert;
+                    for (uint64_t i = 0; i < n_embd; ++i) {      // out row
+                        for (uint64_t j = 0; j < n_ff; ++j) {    // out col
+                            const float v = in[static_cast<size_t>(base + j * n_embd + i)];
+                            out[static_cast<size_t>(base + i * n_ff + j)] = v;
+                        }
+                    }
+                }
+                // out per expert laid out contiguously; reshape HF (n_expert,n_embd,n_ff).
+                out_shape = {n_expert, n_embd, n_ff};
+            }
+            store_floats(tensor, out);
+            tensor.shape = out_shape;
+            hf_shape = out_shape;
+        }
+
         if (spec->transpose_conv1d && tensor.shape.size() == 2 &&
             (ends_with(name, ".c_attn.weight") || ends_with(name, ".c_proj.weight") ||
              ends_with(name, ".c_fc.weight") || ends_with(name, ".c_fc2.weight"))) {

@@ -190,6 +190,29 @@ path. Known simplification carried over from earlier waves: BPE
 only, as before); the sentencepiece path emits scores/token_type because
 the pinned sentencepiece runtime consumes them.
 
+Delivered in the converters wave 4 slice: 4 further specs (84 total,
+78 distinct wire architectures) — whole-file completions of `dbrx.py`
+(stacked 3D experts v1/w1 passthrough + per-expert w2 inner transpose,
+`.weight` suffix append; fused attn_qkv; router; `norm_1`/`norm_2`;
+`attn_output_norm`; clamp_kqv; `max_seq_len`; nested `attn_config`
+(`kv_n_heads`, `rope_theta`, `clip_qkv`) / `ffn_config`
+(`ffn_hidden_size`, `moe_num_experts`, `moe_top_k`); custom DBRX
+metadata incl. hardcoded `attention.layer_norm_epsilon=1e-5`),
+`chameleon.py` (LlamaModel q/k permute; `_reverse_hf_permute`
+view(2,k).t + per-head repeat-interleave on q/k `norm` weight+bias;
+`chameleon.swin_norm`; `model.vqmodel` filter; gpt2 vocab),
+`grok.py` (Grok-1 `transformer.decoder_layer.*` + Grok-2 `model.layers`
+`block_sparse_moe` layouts; per-expert stacking `linear`/`linear_1`/
+`linear_v` + `w1`/`w2`/`w3`; per-projection chunk concatenation across
+shards (pinned `_cur_expert`, cat dims 0/1/0; directory shard scan
+instead of a name->one-shard weight_map which cannot express repeated
+chunks); `attn_logit_softcapping`, `router_logit_softcapping`,
+`final_logit_softcapping`, `expert_feed_forward_length`, yarn/original
+rope scaling keys, `attention.temperature_length`, `attention.output_scale`
+(default rope_dim^-0.5), `embedding_scale`, `logit_scale`; sentencepiece
+when `tokenizer.model`, GPT2-style otherwise); partial completion of
+`nemotron.py` (`NemotronModel`; remaining classes listed above).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -200,7 +223,7 @@ tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `pangu.py`, `olmo.py`, `gpt2.py`, `llada.py`, `smallthinker.py`,
 `spark2_5.py`, `arctic.py`, `plm.py`, `ricursive.py`, `hrm_text.py`,
 `talkie.py`, `jais.py`, `mellum.py`, `grovemoe.py`, `k2_horizon.py`,
-`laguna.py`, `bailingmoe.py` — 41 files.
+`laguna.py`, `bailingmoe.py`, `dbrx.py`, `chameleon.py`, `grok.py` — 44 files.
 Sentencepiece-tokenizer architectures among these (baichuan, bitnet,
 orion, internlm2/3, apertus, pangu-embedded, gemma-family and phi-family
 specs in partial files, ernie, arctic, minicpm3) now also convert from a
@@ -219,36 +242,34 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `minicpm.py` | MiniCPM dense, MiniCPM3, MiniCPM5MoE | MiniCPM-V 4.6/4.7 + OCR text towers (Qwen3.5 linear attention) and all MiniCPM vision mmproj classes |
 | `mistral.py` | dense MistralForCausalLM via the llama wire arch | mistral-format consolidated checkpoints, MistralMoe (deepseek2 arch) |
 | `ernie.py` | Ernie4.5 dense, Ernie4.5-MoE (text; SPM vocab, fused qkv/up_gate splits) | PaddleOCR text+vision classes |
+| `nemotron.py` | NemotronModel (layernorm1p norm shift; partial RoPE `rope.dimension_count`; linear/none rope scaling; `layer_norm_epsilon`; `vocab_size`; sentencepiece `pad`=0/`unknown`=1 + GPT2 vocab selection) | NemotronH hybrid (GraniteHybrid base unimplemented), NemotronHPuzzle, NemotronTranscribe, NemotronNanoV2VL/NemotronOmni vision+audio, LiLiCorr draft, SPM-style BPE `<0xXX>` byte retype |
 
 Wave-3 deferred candidates evaluated and deliberately not converted
 (missing upstream semantics in this converter's current shape, each a
-tracked follow-up, not a silent gap): `dbrx.py` (experts stored as one
-stacked 3D tensor whose w2 axis permute has no per-expert stacking
-equivalent), `gpt_oss.py` + `ergo.py` (MXFP4 block repacking of expert
-tensors), `wavtokenizer.py` (pinned `_set_vocab_none` — no vocab emission
-path exists in this converter), `grok.py` (expert weights arrive split
-across multiple tensors needing concatenation before stacking, plus
-two incompatible checkpoint layouts), `chatglm.py` (vocab built from the
-transformers slow-tokenizer SPM scores, not the tokenizer.json/BPE or
-plain SPM paths), `deci.py` (per-layer head-count arrays + block_configs
-linear-attention layers), `clover.py`/`beam.py`/`laguna`-class linear
-attention reducers (depend on unimplemented linear-attention partials
-in `qwen.py`), `chameleon.py` (q/k-norm repeat-interleave transform),
-`limite.py`/`metis.py`/`raon1_mini.py`/`zaya1.py` (per-tensor scale
-folding / Sinkhorn-generated tensors / packed hyper-connection parts
-with no existing handler shape), `jamba.py` (hybrid mamba+attention
-layers with per-layer head-count arrays), `hunyuan.py`/`minimax.py`/
-`mimo.py` (multi-class files mixing text MoE with continuous-batching
-tensor packing or audio/vision towers), `deepseek.py`/`deepseek41.py`/
-`xing.py`/`hy_v4*.py` (routed-expert + MLA + shared-expert family whose
-base classes are themselves unimplemented), `bert.py`/`t5.py`/
-encoder-decoder and embedding-only classes (non-causal architectures
-outside the causal TextModel converter scope), and all remaining
-MmprojModel/vision/audio classes (vision field owns them).
+tracked follow-up, not a silent gap): `gpt_oss.py` + `ergo.py` (MXFP4
+block repacking of expert tensors), `wavtokenizer.py` (pinned
+`_set_vocab_none` — no vocab emission path exists in this converter),
+`chatglm.py` (vocab built from the transformers slow-tokenizer SPM
+scores, not the tokenizer.json/BPE or plain SPM paths), `deci.py`
+(per-layer head-count arrays + block_configs linear-attention layers),
+`clover.py`/`beam.py`/`laguna`-class linear attention reducers (depend
+on unimplemented linear-attention partials in `qwen.py`; `laguna.py`
+itself is done), `limite.py`/`metis.py`/`raon1_mini.py`/`zaya1.py`
+(per-tensor scale folding / Sinkhorn-generated tensors / packed
+hyper-connection parts with no existing handler shape), `jamba.py`
+(hybrid mamba+attention layers with per-layer head-count arrays),
+`hunyuan.py`/`minimax.py`/`mimo.py` (multi-class files mixing text MoE
+with continuous-batching tensor packing or audio/vision towers),
+`deepseek.py`/`deepseek41.py`/`xing.py`/`hy_v4*.py` (routed-expert +
+MLA + shared-expert family whose base classes are themselves
+unimplemented), `bert.py`/`t5.py`/encoder-decoder and embedding-only
+classes (non-causal architectures outside the causal TextModel
+converter scope), and all remaining MmprojModel/vision/audio classes
+(vision field owns them).
 
-**Remaining**: of the 132 enumerated files below, 41 are whole-file
-done, 7 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **84 files are untouched** — each a
+**Remaining**: of the 132 enumerated files below, 44 are whole-file
+done, 8 are partial (above, excluding llama.py/qwen.py which L8 already
+counted as delivered-partial), and **80 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
