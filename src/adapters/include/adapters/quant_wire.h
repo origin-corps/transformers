@@ -38,11 +38,11 @@
 //   runtime loader), and mirrored F32 tensors additionally get
 //   DenseModel/MoEModel-name alias entries sharing the same blocks
 //   (token_embd.weight -> tok_embeddings.weight, blk.* -> layers.*,
+//   attn_*_bias -> attention.*_proj.bias, attn_*_norm -> attention.*_norm,
 //   ffn_gate_inp -> moe.router.weight, ffn_*_shexp -> shared_expert.*,
 //   stacked ffn_*_exps sliced per-expert). Eligibility is an allowlist of
-//   archs the native classes reproduce EXACTLY (llama dense, llama-wire
-//   MoE such as mixtral, qwen2moe) minus any file carrying QK-norm tensors
-//   (attn_q_norm/attn_k_norm — native classes have no QK norm); everything
+//   archs the native classes reproduce EXACTLY (llama, qwen2, qwen3,
+//   qwen2moe, qwen3moe; mixtral rides the llama wire arch); everything
 //   else gets NO aliases and fails native loads loudly by name (generic
 //   arch loader via quant_arch_load still consumes the wire section).
 //   Stacked tensors whose expert dim disagrees with "{arch}.expert_count"

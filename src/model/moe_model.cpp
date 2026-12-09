@@ -359,6 +359,10 @@ static std::vector<std::pair<std::string, Tensor>> collect_moe_named_tensors(con
         tensors.emplace_back(p + "attention.o_proj.weight", l.attention.o_proj.weight);
         if (l.attention.o_proj.bias.numel() > 0)
             tensors.emplace_back(p + "attention.o_proj.bias", l.attention.o_proj.bias);
+        if (l.attention.q_norm)
+            tensors.emplace_back(p + "attention.q_norm.weight", l.attention.q_norm->weight);
+        if (l.attention.k_norm)
+            tensors.emplace_back(p + "attention.k_norm.weight", l.attention.k_norm->weight);
 
         tensors.emplace_back(p + "moe.router.weight", l.moe->router_weight.weight);
 
@@ -488,6 +492,21 @@ void MoEModel::load(const std::string& quant_path) {
         assign(p + "attention.k_proj.weight", l.attention.k_proj.weight);
         assign(p + "attention.v_proj.weight", l.attention.v_proj.weight);
         assign(p + "attention.o_proj.weight", l.attention.o_proj.weight);
+        assign(p + "attention.q_proj.bias", l.attention.q_proj.bias);
+        assign(p + "attention.k_proj.bias", l.attention.k_proj.bias);
+        assign(p + "attention.v_proj.bias", l.attention.v_proj.bias);
+        assign(p + "attention.o_proj.bias", l.attention.o_proj.bias);
+        {
+            auto assign_qk = [&](const std::string& name, std::optional<RMSNorm>& dst) {
+                const auto it = loaded_weights.find(name);
+                if (it == loaded_weights.end()) return;
+                if (it->second.numel() != config.head_dim) return; // lenient, like assign
+                dst.emplace(config.head_dim, config.norm_eps);
+                dst->weight.copy_from(it->second);
+            };
+            assign_qk(p + "attention.q_norm.weight", l.attention.q_norm);
+            assign_qk(p + "attention.k_norm.weight", l.attention.k_norm);
+        }
 
         assign(p + "moe.router.weight", l.moe->router_weight.weight);
 
