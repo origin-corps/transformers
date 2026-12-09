@@ -1002,6 +1002,14 @@ private:
     uint32_t head_v_mla_ = 0; // attention.value_length_mla (0 = common head_v)
 };
 
+class FusionDreamModel final : public FusionArchModelBase {
+public:
+    FusionDreamModel() : FusionArchModelBase(QuantArch::Dream) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionLfm2MoeModel final : public FusionArchModelBase {
 public:
     FusionLfm2MoeModel() : FusionArchModelBase(QuantArch::Lfm2moe) {}
