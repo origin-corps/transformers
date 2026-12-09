@@ -4,6 +4,7 @@
 #include "quant/math.h"
 #include "quant/kernel.h"
 #include "quant/kv_cache.h"
+#include <optional>
 #include <vector>
 #include <memory>
 
@@ -96,6 +97,11 @@ public:
 class Attention {
 public:
     Linear q_proj, k_proj, v_proj, o_proj;
+    // Optional per-head Q/K RMSNorm (qwen3 family): applied over head_dim
+    // BEFORE RoPE (pinned build_norm -> build_rope order). Absent = no-op.
+    // Created on load when q/k norm tensors are present in the weight map.
+    std::optional<RMSNorm> q_norm;
+    std::optional<RMSNorm> k_norm;
     int64_t num_heads, num_kv_heads, head_dim;
     RotaryEmbedding rope;
     // L052: FP8 attention path (inference-only; training falls back to FP32).

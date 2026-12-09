@@ -246,7 +246,9 @@ F32-exact blocks; single-file safetensors carry no metadata to preserve.
 (llama-family MoE: qwen2moe/mixtral-style stacked experts sliced
 per-expert into native blocks, router + shared-expert aliases) load
 converter `.quant` files with bitwise-equal logits vs the wire path
-(proven for llama + qwen2moe + mixtral in `test_quant_wire`). Non-F32 wire tensors
+(proven for llama + qwen2 + qwen3 + qwen2moe + qwen3moe + mixtral in
+`test_quant_wire`; QK-norm is per-head RMSNorm applied before RoPE,
+mirroring the pinned `build_norm -> build_rope` order). Non-F32 wire tensors
 stay wire-section-only by design (never mislabelled); native loads then
 fail loud — `quant_wire_unmirrored_message()` names the first such
 tensor+type. Other architectures without a native model class fail loudly
@@ -264,7 +266,9 @@ loud by name, while the generic arch loader consumes the wire section):
 | llama (dense) | DenseModel | **Proven**: aliases + config, logits bitwise vs wire path |
 | mixtral (wire arch `llama`, MoE) | MoEModel | **Proven**: stacked experts sliced, router alias, logits bitwise |
 | qwen2moe | MoEModel | **Proven**: stacked experts + shared expert, logits bitwise |
-| qwen3moe / qwen3 (QK-norm tensors) | — | **Loud-fail by name**: no aliases (native classes lack QK norm); `quant_wire_unmirrored_message` names the reason |
+| qwen2 (dense, q/k/v/o biases) | DenseModel | **Proven**: wire biases assigned (`assign_opt`), logits bitwise vs wire path |
+| qwen3 (dense, QK-norm + q bias) | DenseModel | **Proven**: per-head QK RMSNorm before RoPE (pinned `build_norm -> build_rope` order), logits bitwise |
+| qwen3moe (QK-norm MoE) | MoEModel | **Proven**: QK-norm + stacked experts, logits bitwise vs wire-path MoEModel |
 | gemma2/gemma3 (softcap, sliding window, post-norms) | — | **Loud-fail by name**: no aliases; DenseModel::load throws naming missing tok_embeddings; generic `load_quant_arch_manifest` succeeds (arch `gemma2`) |
 | deepseek2/3 (MLA), glm4moe, olmoe, phimoe, dots1, ... (graph-only) | arch-graph executor via `quant_arch_load` QW01 carrier | Generic manifest path; no Dense/MoEModel aliases emitted |
 | HybridMoeModel files | HybridMoeModel | Own HMQ1-extension format; converter files fail its loader loudly by name (documented, unchanged) |
@@ -287,7 +291,7 @@ All `-j1`, targeted, Ninja/Release/clang, build dir `.ztmp/build-hfquant`:
 |---|---|
 | `test_hf_quant_adapters` (new) | passed — GPTQ 2/3/4/8-bit (act-order `g_idx`, per-channel −1, contiguous, symmetric, v2) exact values; AWQ 2/3/4-bit interleaved exact values incl. literal packed-word proof; AWQ `gemv` identity packing exact (adapter + llama e2e); AWQ `gemv_fast` interleaved packing exact vs independently derived forward pack (also cross-checked against a NumPy reimplementation of `pack_intweight`); BNB NF4 custom-map + built-in table, FP4 e2m1, double-quant nested absmax exact; BNB 8-bit row-absmax exact (adapter + llama e2e); FP8 E4M3FN/E5M2 decoders + scalar/per-row/block/flat-block scales exact; EXL3 codebook constants, all-zero/mixed-tile Hadamard references, half-rate mul1, q4nx zero/ones-stream references, r4nx zero-stream, embedding-ring decode (adapter + llama e2e), and llama e2e; converter end-to-end GPTQ-llama / AWQ-qwen2 / BNB-llama / FP8-qwen2 with exact wire values; loud failures for exl2/qtip/awq-gemv_fast-without-qweight/malformed-exl3 naming the format |
 | `test_hf_converter` (extended) | passed — all pre-existing arch sections plus new GPTQ synthetic-checkpoint section (exact wire values incl. llama q permutation) and exl2 loud-failure section |
-| `test_quant_wire` (new) | passed — ModelWireFile ↔ .quant bitwise roundtrip (all metadata types/arrays, F32/Q8_0/BF16-code tensors); native QuantReader valid+SHA+F32 mirror exact; .quant→GGUF→.quant bitwise; HF llama → .quant direct with wire tensors+metadata equal to GGUF path; DenseModel::load(.quant) logits bitwise equal GGUF-wire path; packed GPTQ HF → .quant exact gate values; qwen2moe HF → .quant with MoEModel::load logits bitwise equal wire-path MoEModel (per-expert native slices exact); mixtral HF → .quant MoEModel logits bitwise equal; gemma2 → .quant loud-fails DenseModel::load by name + generic arch manifest loads (arch gemma2) + peek helper; qwen3moe QK-norm carries no aliases (loud by name); uneven stacked experts rejected at write naming tensor+expert_count; llama peek arch/context; unmirrored-tensor loud message names tensor+wire type; loud failures (nested arrays, dup key/name, zero dim, alignment, version, oversized name, legacy .quant, corrupt footer, GGUF-to-quant-reader) |
+| `test_quant_wire` (new) | passed — ModelWireFile ↔ .quant bitwise roundtrip (all metadata types/arrays, F32/Q8_0/BF16-code tensors); native QuantReader valid+SHA+F32 mirror exact; .quant→GGUF→.quant bitwise; HF llama → .quant direct with wire tensors+metadata equal to GGUF path; DenseModel::load(.quant) logits bitwise equal GGUF-wire path; packed GPTQ HF → .quant exact gate values; qwen2moe HF → .quant with MoEModel::load logits bitwise equal wire-path MoEModel (per-expert native slices exact); mixtral HF → .quant MoEModel logits bitwise equal; gemma2 → .quant loud-fails DenseModel::load by name + generic arch manifest loads (arch gemma2) + peek helper; qwen2/qwen3 dense → .quant DenseModel logits bitwise equal wire path (biases assigned; QK-norm per-head-before-RoPE); qwen3moe → .quant MoEModel logits bitwise equal; uneven stacked experts rejected at write naming tensor+expert_count; llama peek arch/context; unmirrored-tensor loud message names tensor+wire type; loud failures (nested arrays, dup key/name, zero dim, alignment, version, oversized name, legacy .quant, corrupt footer, GGUF-to-quant-reader) |
 | `test_convert_matrix` (extended) | passed — GGUF → .quant wire container → GGUF values preserved; pre-existing hub checks unchanged |
 | `test_adapter_bridges` | passed — no regressions from converter/convert_matrix routing changes |
 
