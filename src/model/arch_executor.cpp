@@ -477,6 +477,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             case FusionOp::kRelu: { auto * a = in(0); if (ok) result = quant_tensor_relu(ctx, a); break; }
             case FusionOp::kExp: { auto * a = in(0); if (ok) result = quant_tensor_exp(ctx, a); break; }
             case FusionOp::kScale: { auto * a = in(0); if (ok) result = quant_tensor_scale(ctx, a, node.fparams[0]); break; }
+            case FusionOp::kScaleBias: { auto * a = in(0); if (ok) result = quant_tensor_scale_bias(ctx, a, node.fparams[0], node.fparams[1]); break; }
             case FusionOp::kClamp: { auto * a = in(0); if (ok) result = quant_tensor_clamp(ctx, a, node.fparams[0], node.fparams[1]); break; }
             case FusionOp::kRmsNorm: { auto * a = in(0); if (ok) result = quant_tensor_rms_norm(ctx, a, node.fparams[0]); break; }
             case FusionOp::kNorm: { auto * a = in(0); if (ok) result = quant_tensor_norm(ctx, a, node.fparams[0]); break; }

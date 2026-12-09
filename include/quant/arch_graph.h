@@ -95,6 +95,7 @@ enum class FusionOp : int32_t {
     kHadamardRot,
     kSoftplus,
     kSqrt,
+    kScaleBias,
 };
 
 const char* fusion_op_name(FusionOp op);
@@ -248,6 +249,7 @@ public:
     FusionTensor relu(FusionTensor a) const;
     FusionTensor exp(FusionTensor a) const;
     FusionTensor scale(FusionTensor a, float f) const;
+    FusionTensor scale_bias(FusionTensor a, float scale, float bias) const;
     FusionTensor clamp(FusionTensor a, float lo, float hi) const;
     FusionTensor rms_norm(FusionTensor a, float eps) const;
     FusionTensor norm(FusionTensor a, float eps) const;
