@@ -997,8 +997,8 @@ std::string fusion_docker_resolve_model(const std::string & docker) {
 
         std::string token = fusion_docker_get_token(repo);  // Get authentication token
 
-        // Get manifest
-        // NOT-IMPLEMENTED-TRACKED[E-011]: cache the manifest response so that it appears in the model list
+        // Get manifest (cached next to the downloaded model below, so the
+        // docker-resolved model appears in fusion_list_cached_models())
         const std::string    url_prefix = "https://registry-1.docker.io/v2/" + repo;
         std::string          manifest_url = url_prefix + "/manifests/" + tag;
         fusion_remote_params manifest_params;
@@ -1050,6 +1050,24 @@ std::string fusion_docker_resolve_model(const std::string & docker) {
         }
 
         FUSION_LOG_INF("%s: Downloaded Docker Model to: %s\n", __func__, local_path.c_str());
+
+        // Cache the manifest response next to the model (E-011): the flat
+        // cache file alone does not record which repo/tag it came from, so
+        // fusion_list_cached_models() could not list docker models offline.
+        {
+            const std::string sidecar_path = local_path + ".docker.json";
+            std::ofstream ofs(sidecar_path);
+            if (ofs) {
+                fusion_json sidecar = {
+                    {"repo", repo},
+                    {"tag", tag},
+                    {"manifest", fusion_json::parse(manifest_str)},
+                };
+                ofs << sidecar.dump();
+            } else {
+                FUSION_LOG_WRN("%s: failed to cache Docker manifest sidecar '%s'\n", __func__, sidecar_path.c_str());
+            }
+        }
         return local_path;
     } catch (const std::exception & e) {
         FUSION_LOG_ERR("%s: Docker Model download failed: %s\n", __func__, e.what());
@@ -1078,6 +1096,44 @@ std::vector<fusion_cached_model_info> fusion_list_cached_models() {
         }
     }
 
+    // Docker-resolved models live as flat cache files plus a
+    // "<model>.gguf.docker.json" manifest sidecar (see
+    // fusion_docker_resolve_model); list those whose model file remains.
+    {
+        std::error_code ec;
+        const auto cache_dir = fs_get_cache_file("").parent_path();
+        for (const auto & ent : std::filesystem::directory_iterator(cache_dir, ec)) {
+            if (ec || !ent.is_regular_file()) {
+                continue;
+            }
+            const std::string name = ent.path().filename().string();
+            const std::string suffix = ".gguf.docker.json";
+            if (name.size() <= suffix.size() ||
+                    name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+                continue;
+            }
+            std::ifstream ifs(ent.path());
+            if (!ifs) {
+                continue;
+            }
+            try {
+                fusion_json sidecar = fusion_json::parse(std::string(
+                    std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>()));
+                const std::string repo = sidecar.value("repo", std::string());
+                const std::string tag  = sidecar.value("tag", std::string());
+                const std::string docker_suffix = ".docker.json";
+                const std::string full_path = ent.path().string();
+                const std::string model_path = full_path.substr(0, full_path.size() - docker_suffix.size());
+                if (!repo.empty() && !tag.empty() && std::filesystem::exists(model_path) &&
+                        seen.insert(repo + ":" + tag).second) {
+                    result.push_back({repo, tag});
+                }
+            } catch (const std::exception &) {
+                continue; // malformed sidecar: never break the listing
+            }
+        }
+    }
+
     return result;
 }
 
@@ -1086,7 +1142,12 @@ std::string fusion_download_resolve_path(const std::string & hf_repo_with_tag, c
 
     auto files = fusion_hf_cache::get_cached_files(repo);
     if (files.empty()) {
-        return "";
+        // Docker-resolved flat cache file (see fusion_docker_resolve_model)
+        std::string model_filename = repo;
+        std::replace(model_filename.begin(), model_filename.end(), '/', '_');
+        model_filename += "_" + tag + ".gguf";
+        const std::string flat = fs_get_cache_file(model_filename).string();
+        return std::filesystem::exists(flat) ? flat : std::string();
     }
 
     if (!fusion_hf_file.empty()) {
