@@ -1613,7 +1613,7 @@ enum class SpecId {
     Plamo, Plamo2, Plamo3,
     Mimo2, Zaya1,
     Sarashina2, Xing40, Dots3Note,
-    HyV4,
+    HyV4, BailingMoe3,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -4516,6 +4516,68 @@ const std::vector<ArchSpec>& specs() {
             spec.tie_skip_lm_head = true;
             out.push_back(std::move(spec));
         }
+        {   // bailingmoe3 (BailingMoeV3Model: hybrid KDA linear-attention +
+            // MLA full-attention layers, routed+shared experts, NextN kept)
+            ArchSpec spec;
+            spec.id = SpecId::BailingMoe3;
+            spec.wire_arch = "bailingmoe3";
+            spec.hf_archs = {"BailingMoeV3ForCausalLM", "bailingmoe3"};
+            spec.rules = {
+                {"model.word_embeddings", "token_embd"},
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.attention.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.attention.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.attention.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.attention.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.attention.dense", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.attention.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.attention.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.attention.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.attention.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.attention.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.attention.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.attention.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.attention.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.attention.q_conv1d", "blk.{bid}.ssm_conv1d_q"},
+                {"model.layers.{bid}.attention.k_conv1d", "blk.{bid}.ssm_conv1d_k"},
+                {"model.layers.{bid}.attention.v_conv1d", "blk.{bid}.ssm_conv1d_v"},
+                {"model.layers.{bid}.self_attn.q_conv1d", "blk.{bid}.ssm_conv1d_q"},
+                {"model.layers.{bid}.self_attn.k_conv1d", "blk.{bid}.ssm_conv1d_k"},
+                {"model.layers.{bid}.self_attn.v_conv1d", "blk.{bid}.ssm_conv1d_v"},
+                {"model.layers.{bid}.attention.dt_proj", "blk.{bid}.ssm_dt"},
+                {"model.layers.{bid}.attention.A_log", "blk.{bid}.ssm_a"},
+                {"model.layers.{bid}.attention.o_norm", "blk.{bid}.ssm_norm"},
+                {"model.layers.{bid}.attention.b_proj", "blk.{bid}.ssm_beta"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.expert_bias", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+                {"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"},
+                {"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"},
+                {"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"},
+                {"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"},
+                {"model.layers.{bid}.shared_head.head", "blk.{bid}.nextn.shared_head_head"},
+                {"model.layers.{bid}.final_layernorm", "blk.{bid}.layer_output_norm"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -7405,6 +7467,89 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::BailingMoe3: {
+            // Pinned BailingMoeV3Model.set_gguf_parameters (on top of base
+            // with num_key_value_heads forced to 1 first).
+            meta_u32(file, arch_key(arch, ".attention.head_count_kv"), 1);
+            // Per-layer kv array overrides the scalar (pinned writes array).
+            {
+                const uint64_t layers = geom.layers.value_or(0);
+                const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+                const uint64_t total = layers + n_nextn;
+                const uint64_t group = cfg.u64({"layer_group_size"}).value_or(0);
+                if (group != 0 && total != 0) {
+                    std::vector<uint32_t> kv_arr;
+                    for (uint64_t i = 0; i < total; ++i) {
+                        const bool full_attn = i >= layers || (i + 1) % group == 0 ||
+                                               i >= (layers / group) * group;
+                        kv_arr.push_back(full_attn ? 1 : 0);
+                    }
+                    meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                }
+            }
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            meta_u32(file, arch_key(arch, ".ssm.conv_kernel"),
+                     cfg.u64({"short_conv_kernel_size"}).value_or(0));
+            if (auto v = cfg.u64({"head_dim"})) meta_u32(file, arch_key(arch, ".kda.head_dim"), *v);
+            meta_bool(file, arch_key(arch, ".kda.safe_gate"),
+                      cfg.boolean("kda_safe_gate").value_or(false));
+            if (auto v = cfg.f64({"kda_lower_bound"})) {
+                meta_f32(file, arch_key(arch, ".kda.gate_lower_bound"), *v);
+            }
+            const uint64_t kv_lora = cfg.u64({"kv_lora_rank"}).value_or(0);
+            const uint64_t rope_dim = cfg.u64({"qk_rope_head_dim"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"v_head_dim"}).value_or(0);
+            if (auto v = cfg.u64({"q_lora_rank"})) {
+                meta_u32(file, arch_key(arch, ".attention.q_lora_rank"), *v);
+            }
+            meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), kv_lora);
+            meta_u32(file, arch_key(arch, ".rope.dimension_count"), rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.key_length"), kv_lora + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.key_length_mla"), nope_dim + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length_mla"), v_dim);
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"moe_shared_expert_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *v);
+            }
+            meta_u32(file, arch_key(arch, ".expert_shared_count"),
+                     cfg.u64({"num_shared_experts"}).value_or(1));
+            if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), *v);
+            }
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            if (auto v = cfg.boolean("norm_topk_prob")) {
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"), *v);
+            }
+            auto pad_clamp = [&](const char* key, const char* suffix) {
+                const Json* arr = cfg.find(key);
+                if (arr == nullptr || arr->type != Json::Type::Array) return;
+                const uint64_t total = geom.layers.value_or(0) +
+                                       cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+                std::vector<float> values;
+                for (uint64_t i = 0; i < total; ++i) {
+                    if (i < arr->array.size()) {
+                        auto v = json_f64(&arr->array[static_cast<size_t>(i)]);
+                        values.push_back(v ? static_cast<float>(*v) : 0.0f);
+                    } else {
+                        values.push_back(0.0f);
+                    }
+                }
+                meta_f32_array(file, arch_key(arch, suffix), values);
+            };
+            pad_clamp("expert_swiglu_limit_list", ".swiglu_clamp_exp");
+            pad_clamp("share_expert_swiglu_limit_list", ".swiglu_clamp_shexp");
+            const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+            if (n_nextn > 0) {
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+                if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers + n_nextn);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -8005,6 +8150,30 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             !cfg.u64({"kv_lora_rank"}) || !cfg.u64({"qk_rope_head_dim"}) ||
             !cfg.u64({"qk_nope_head_dim"}) || !cfg.u64({"v_head_dim"})) {
             fail("hy_v4: config.json missing required MLA/MoE fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::BailingMoe3) {
+        // Pinned BailingMoeV3Model.set_gguf_parameters validation.
+        if (cfg.boolean("no_kda_lora").value_or(false)) {
+            fail("BailingMoeV3 KDA LoRA projections are not supported");
+            return;
+        }
+        if (!cfg.boolean("kda_safe_gate").value_or(false)) {
+            fail("BailingMoeV3 non-safe KDA gates are not supported");
+            return;
+        }
+        if (cfg.str("gated_attention_proj_granularity_type").value_or("") != "head_wise") {
+            fail("BailingMoeV3 requires head-wise attention gates");
+            return;
+        }
+        if (!cfg.u64({"layer_group_size"}) || !cfg.u64({"short_conv_kernel_size"}) ||
+            !cfg.u64({"head_dim"}) || !cfg.u64({"kv_lora_rank"}) || !cfg.u64({"qk_nope_head_dim"}) ||
+            !cfg.u64({"qk_rope_head_dim"}) || !cfg.u64({"v_head_dim"}) || !cfg.u64({"vocab_size"}) ||
+            !cfg.u64({"moe_intermediate_size"}) || !cfg.u64({"moe_shared_expert_intermediate_size"}) ||
+            !cfg.u64({"first_k_dense_replace"}) || !cfg.f64({"routed_scaling_factor"}) ||
+            !cfg.boolean("norm_topk_prob") || !cfg.f64({"kda_lower_bound"})) {
+            fail("bailingmoe3: config.json missing required KDA/MLA/MoE fields");
             return;
         }
     }
@@ -9099,6 +9268,17 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                  n.find(".hc_head.") != std::string::npos ||
                  (hc_tail && n.find(".hc_pre.") != std::string::npos))) {
                 tensor.name += ".weight";
+            }
+        }
+    }
+
+    // BailingMoe3 renames (pinned): expert_bias gains .bias; dt_bias ->
+    // dt_proj.bias (all applied before name mapping).
+    if (spec->id == SpecId::BailingMoe3) {
+        for (SourceTensor& tensor : source_tensors) {
+            if (ends_with(tensor.name, ".expert_bias")) tensor.name += ".bias";
+            if (ends_with(tensor.name, ".dt_bias")) {
+                tensor.name = tensor.name.substr(0, tensor.name.size() - 8) + ".dt_proj.bias";
             }
         }
     }
@@ -10682,7 +10862,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             };
             emit_part(collect(false), ".attn_q.weight");
             emit_part(collect(true), ".attn_gate.weight");
-        } else if ((spec->id == SpecId::BailingMoe2 || spec->id == SpecId::SarvamMoe) &&
+        } else if ((spec->id == SpecId::BailingMoe2 || spec->id == SpecId::SarvamMoe ||
+                    spec->id == SpecId::BailingMoe3) &&
                    ends_with(name, ".expert_bias") && !ends_with(name, ".expert_bias.bias")) {
             // Pinned filter appends ".bias" to expert_bias before mapping;
             // sarvam additionally zero-mean normalizes the bias here.
@@ -10832,6 +11013,67 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             };
             emit_half(false, ".ffn_gate_exps.weight");
             emit_half(true, ".ffn_up_exps.weight");
+        } else if (spec->id == SpecId::BailingMoe3 &&
+                   (ends_with(name, ".attention.f_proj.weight") || ends_with(name, ".attention.g_proj.weight"))) {
+            // Pinned branch-dependent routing: f_proj only on KDA layers;
+            // g_proj -> attn_gate (full) or ssm_g_a (linear).
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("bailingmoe3 f/g proj tensor has an unparseable block id: " + name); return; }
+            const uint64_t n_layer = geom.layers.value_or(0);
+            const uint64_t group = cfg.u64({"layer_group_size"}).value_or(0);
+            const bool full_attn = group != 0 &&
+                                   (*bid >= n_layer || (*bid + 1) % group == 0 ||
+                                    *bid >= (n_layer / group) * group);
+            if (ends_with(name, ".attention.f_proj.weight")) {
+                if (full_attn) {
+                    fail("unexpected f_proj on full-attention layer " + std::to_string(*bid));
+                    return;
+                }
+                emit_wire(tensor, "blk." + std::to_string(*bid) + ".ssm_f_a.weight", tensor.shape, emitted);
+            } else {
+                emit_wire(tensor,
+                          "blk." + std::to_string(*bid) + (full_attn ? ".attn_gate.weight" : ".ssm_g_a.weight"),
+                          tensor.shape, emitted);
+            }
+        } else if (spec->id == SpecId::BailingMoe3 &&
+                   name.find(".attention.kv_b_proj.weight") != std::string::npos) {
+            // Pinned split with view (n_head, v+nope, cols) then split [nope, v].
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t n_head = cfg.u64({"num_attention_heads"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"v_head_dim"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            if (!bid || tensor.shape.size() != 2 || n_head == 0 ||
+                tensor.shape[0] != n_head * (v_dim + nope_dim)) {
+                fail("bailingmoe3 kv_b_proj tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t cols = tensor.shape[1];
+            const uint64_t head_rows = v_dim + nope_dim;
+            std::vector<float> floats = to_floats(tensor);
+            std::vector<float> k_part;
+            std::vector<float> v_part;
+            for (uint64_t h = 0; h < n_head; ++h) {
+                const uint64_t base = h * head_rows;
+                k_part.reserve(k_part.size() + static_cast<size_t>(cols * nope_dim));
+                for (uint64_t c = 0; c < cols; ++c) {
+                    for (uint64_t r = 0; r < nope_dim; ++r) {
+                        k_part.push_back(floats[static_cast<size_t>((base + r) * cols + c)]);
+                    }
+                }
+                v_part.insert(v_part.end(),
+                              floats.begin() + static_cast<std::ptrdiff_t>((base + nope_dim) * cols),
+                              floats.begin() + static_cast<std::ptrdiff_t>((base + head_rows) * cols));
+            }
+            SourceTensor k_tensor;
+            k_tensor.name = name;
+            store_floats(k_tensor, k_part);
+            emit_wire(k_tensor, "blk." + std::to_string(*bid) + ".attn_k_b.weight", {n_head, cols, nope_dim}, emitted);
+            SourceTensor v_tensor;
+            v_tensor.name = name;
+            store_floats(v_tensor, v_part);
+            emit_wire(v_tensor, "blk." + std::to_string(*bid) + ".attn_v_b.weight", {n_head * v_dim, cols}, emitted);
         } else if ((spec->id == SpecId::Afmoe || spec->id == SpecId::Kolibri1) &&
                    ends_with(name, ".expert_bias")) {
             // Pinned AfmoeModel.filter_tensors appends ".bias" before mapping.
@@ -11421,6 +11663,22 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                     for (float& v : floats) v = static_cast<float>(static_cast<double>(v) * *rescale);
                     store_floats(tensor, floats);
                 }
+            }
+        }
+
+        // BailingMoe3 transforms (pinned): conv1d view (1,d_inner,1,d_conv);
+        // A_log exp reshape(-1,1).
+        if (spec->id == SpecId::BailingMoe3) {
+            if ((ends_with(name, ".q_conv1d.weight") || ends_with(name, ".k_conv1d.weight") ||
+                 ends_with(name, ".v_conv1d.weight")) && tensor.shape.size() >= 2) {
+                const uint64_t d_inner = tensor.shape[0];
+                const uint64_t d_conv = tensor.shape.back();
+                tensor.shape = {1, d_inner, 1, d_conv};
+            } else if (ends_with(name, ".A_log")) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = std::exp(static_cast<double>(v));
+                store_floats(tensor, floats);
+                tensor.shape = {static_cast<uint64_t>(floats.size()), 1};
             }
         }
 
