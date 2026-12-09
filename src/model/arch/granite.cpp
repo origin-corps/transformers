@@ -78,6 +78,10 @@ void FusionGraniteModel::load_arch_tensors(FusionArchLoader& /*ml*/) {
                            static_cast<int64_t>(hp.n_embd_v_gqa(static_cast<uint32_t>(i))), kTensorRequired);
         layer.set("wo", create_tensor(tn("attn_output", "weight", i), {n_embd_head_k * n_head, n_embd}, kTensorRequired));
         layer.set("wo_b", create_tensor(tn("attn_output", "bias", i), {n_embd}, kTensorNotRequired));
+        // Optional peri-layer post norms (HyperCLOVAX post_norm1/2 in the
+        // granite family); NotRequired so plain granite files are unchanged.
+        layer.set("attn_post_norm", create_tensor(tn("attn_post_norm", "weight", i), {n_embd}, kTensorNotRequired));
+        layer.set("ffn_post_norm", create_tensor(tn("ffn_post_norm", "weight", i), {n_embd}, kTensorNotRequired));
 
         layer.set("ffn_norm", create_tensor(tn("ffn_norm", "weight", i), {n_embd}, kTensorRequired));
 
@@ -118,6 +122,10 @@ std::unique_ptr<FusionArchGraphContext> FusionGraniteModel::build_arch_graph(Fus
     opt.use_hp_attn_scale = true;
     opt.moe_norm_w = true;
     opt.shared_expert = FusionDenseArchOptions::SharedExpert::kPlain;
+    if (hparams_.n_layer() > 0) {
+        opt.post_attn_norm = layer(0).has("attn_post_norm");
+        opt.post_ffn_norm = layer(0).has("ffn_post_norm");
+    }
     return std::make_unique<FusionDenseBackboneGraph>(*this, ubatch, cparams, opt);
 }
 

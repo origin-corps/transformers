@@ -49,15 +49,15 @@ below and are not counted as mapped HF families.
 
 | Category | HF family dirs |
 |---|---:|
-| CONVERTER (wire has HF->wire converter spec) | 49 |
+| CONVERTER (wire has HF->wire converter spec) | 51 |
 | CATALOG-BUILDER (implemented builder, no converter spec) | 1 |
 | CATALOG-PENDING (catalog wire only) | 65 |
-| **Mapped subtotal** | **115** |
-| GAP-TEXT | 312 |
+| **Mapped subtotal** | **117** |
+| GAP-TEXT | 310 |
 | GAP-VISION/MM | 88 |
 | GAP-AUDIO | 36 |
 | GAP-SEQ2SEQ | 18 |
-| **GAP subtotal** | **454** |
+| **GAP subtotal** | **452** |
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
@@ -305,7 +305,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `bit` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `blenderbot` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `blenderbot_small` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `blt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `blt` | GAP-TEXT | `-` | proven blocker: byte-latent composite (local encoder + patcher + global transformer with cross-attention decoder layers); not a single causal text decoder on any existing wire |
 | `bridgetower` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `bros` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `camembert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -314,7 +314,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `clap` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `clvp` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `code_llama` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `codegen` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `codegen` | GAP-TEXT | `-` | proven blocker: GPT-J lineage (parallel-residual block, fused `qkv_proj`, partial rotary_dim split q/k, `fc_in/fc_out` MLP with biases, `transformer.wte/h/ln_f` names); `gptj` wire has no implemented Fusion builder |
 | `cohere` | CONVERTER | `command-r` | converter `CohereForCausalLM` + converter-side SpecId `Cohere`; Cohere v1 (`use_qk_norm=false`) parallel-residual LN llama layout, interleaved rope, no ffn_norm, output tied; `logit_scale`, `attention.layer_norm_epsilon`; qk-norm/`Cohere2` + `use_qk_norm=true` variants are proven blockers |
 | `cohere_asr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `cohere_compass` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -408,7 +408,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `hiera` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `hunyuan_v1_dense` | GAP-TEXT | `-` | proven blocker: `hunyuan-dense` builder exists but records `rope_mode=0` (interleaved) + notes rope sections/scaling not recorded, while HF `rotate_half` is half-split with per-head query/key layernorms after rope (pinned llama.cpp conversion does not permute); qk-norm/rope layout equivalence not established |
 | `hunyuan_v1_moe` | GAP-TEXT | `-` | proven blocker: same qk-norm/rope layout issue as `hunyuan_v1_dense`, plus per-layer `moe_topk`/`num_experts` list variants and linear/dynamic rope validation; `hunyuan-moe` builder is standard-rope only |
-| `hyperclovax` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `hyperclovax` | CONVERTER | `granite` | converter `HyperCLOVAXForCausalLM` on `granite` (peri-layer `post_norm1`/`post_norm2` rules; granite builder probes post-norm presence additively); granite scales metadata reused; hf_config `hyperclovax`->granite |
 | `ibert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `ijepa` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `informer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -493,7 +493,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `pe_video` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `perceiver` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `perception_lm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `persimmon` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `persimmon` | GAP-TEXT | `-` | proven blocker: LayerNorm (not RMS) norms throughout, fused biased `query_key_value` + per-head LayerNorm q/k, biased `dense` output proj, relu2 `dense_h_to_4h` MLP; no persimmon wire/builder and no pinned llama.cpp registration |
 | `phi4_multimodal` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `phobert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `pi0` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -584,7 +584,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `unlimited_ocr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `upernet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `uvdoc` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `vaultgemma` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `vaultgemma` | CONVERTER | `gemma2` | converter `VaultGemmaForCausalLM` on `gemma2` (gemma2-norm rules fit its 2-norm layers; gemma2 builder post norms now probe-optional); metadata adds `attention.scale` from `query_pre_attn_scalar` + u32 sliding pattern from `layer_types`; hf_config `vaultgemma`->gemma2 |
 | `vibevoice` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `vibevoice_acoustic_tokenizer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `vibevoice_asr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
