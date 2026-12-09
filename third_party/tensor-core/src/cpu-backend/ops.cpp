@@ -1745,9 +1745,9 @@ static void quant_tensor_compute_forward_repeat_f32(
     const int nr2 = (int)(ne2/ne02);
     const int nr3 = (int)(ne3/ne03);
 
-    // QT-UNSUPPORTED-VARIANT: support for transposed / permuted tensors
-    QUANT_TENSOR_ASSERT(nb0  == sizeof(float));
-    QUANT_TENSOR_ASSERT(nb00 == sizeof(float));
+    // Transposed/permuted dim-0 layouts take the generic strided copy;
+    // the contiguous fast path is unchanged.
+    const bool contiguous_dim0 = (nb0 == sizeof(float) && nb00 == sizeof(float));
 
     // QT-PERF-UNVERIFIED: maybe this is not optimal?
     for                         (int i3 = 0; i3 < nr3;  i3++) {
@@ -1757,9 +1757,15 @@ static void quant_tensor_compute_forward_repeat_f32(
                     for         (int i1 = 0; i1 < nr1;  i1++) {
                         for     (int k1 = 0; k1 < ne01; k1++) {
                             for (int i0 = 0; i0 < nr0;  i0++) {
-                                quant_tensor_vec_cpy_f32(ne00,
-                                        (float *) ((char *)  dst->data + (i3*ne03 + k3)*nb3  + (i2*ne02 + k2)*nb2  + (i1*ne01 + k1)*nb1  + (i0*ne00)*nb0),
-                                        (float *) ((char *) src0->data + (          k3)*nb03 + (          k2)*nb02 + (          k1)*nb01));
+                                float *       y = (float *)       ((char *)  dst->data + (i3*ne03 + k3)*nb3  + (i2*ne02 + k2)*nb2  + (i1*ne01 + k1)*nb1  + (i0*ne00)*nb0);
+                                const float * x = (const float *) ((const char *) src0->data + (          k3)*nb03 + (          k2)*nb02 + (          k1)*nb01);
+                                if (contiguous_dim0) {
+                                    quant_tensor_vec_cpy_f32(ne00, y, x);
+                                } else {
+                                    for (int k0 = 0; k0 < ne00; ++k0) {
+                                        *(float *)       ((char *)       y + k0*nb0)  = *(const float *) ((const char *) x + k0*nb00);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1789,9 +1795,9 @@ static void quant_tensor_compute_forward_repeat_f16(
     const int nr2 = (int)(ne2/ne02);
     const int nr3 = (int)(ne3/ne03);
 
-    // QT-UNSUPPORTED-VARIANT: support for transposed / permuted tensors
-    QUANT_TENSOR_ASSERT(nb0  == sizeof(quant_tensor_fp16_t));
-    QUANT_TENSOR_ASSERT(nb00 == sizeof(quant_tensor_fp16_t));
+    // Transposed/permuted dim-0 layouts take the generic strided copy;
+    // the contiguous fast path is unchanged.
+    const bool contiguous_dim0 = (nb0 == sizeof(quant_tensor_fp16_t) && nb00 == sizeof(quant_tensor_fp16_t));
 
     // QT-PERF-UNVERIFIED: maybe this is not optimal?
     for                         (int i3 = 0; i3 < nr3;  i3++) {
@@ -1803,9 +1809,15 @@ static void quant_tensor_compute_forward_repeat_f16(
                             for (int i0 = 0; i0 < nr0;  i0++) {
                                 quant_tensor_fp16_t * y = (quant_tensor_fp16_t *) ((char *)  dst->data + (i3*ne03 + k3)*nb3  + (i2*ne02 + k2)*nb2  + (i1*ne01 + k1)*nb1  + (i0*ne00)*nb0);
                                 quant_tensor_fp16_t * x = (quant_tensor_fp16_t *) ((char *) src0->data + (          k3)*nb03 + (          k2)*nb02 + (          k1)*nb01);
-                                // quant_tensor_vec_cpy_f16(ne00, y, x)
-                                for (int i = 0; i < ne00; ++i) {
-                                    y[i]  = x[i];
+                                if (contiguous_dim0) {
+                                    // quant_tensor_vec_cpy_f16(ne00, y, x)
+                                    for (int i = 0; i < ne00; ++i) {
+                                        y[i]  = x[i];
+                                    }
+                                } else {
+                                    for (int k0 = 0; k0 < ne00; ++k0) {
+                                        *(quant_tensor_fp16_t *)       ((char *)       y + k0*nb0)  = *(quant_tensor_fp16_t *) ((char *) x + k0*nb00);
+                                    }
                                 }
                             }
                         }
@@ -1869,19 +1881,29 @@ static void quant_tensor_compute_forward_repeat_back_f32(
     const int nr2 = (int)(ne02/ne2);
     const int nr3 = (int)(ne03/ne3);
 
-    // QT-UNSUPPORTED-VARIANT: support for transposed / permuted tensors
-    QUANT_TENSOR_ASSERT(nb0  == sizeof(float));
-    QUANT_TENSOR_ASSERT(nb00 == sizeof(float));
+    // Transposed/permuted dim-0 layouts take generic strided zero/accumulate
+    // paths; the contiguous fast paths are unchanged.
+    const bool contiguous_dim0 = (nb0 == sizeof(float) && nb00 == sizeof(float));
 
     if (quant_tensor_is_contiguous(dst)) {
         quant_tensor_vec_set_f32(ne0*ne1*ne2*ne3, (float *)dst->data, 0);
-    } else {
+    } else if (nb0 == sizeof(float)) {
         for         (int k3 = 0; k3 < ne3; k3++) {
             for     (int k2 = 0; k2 < ne2; k2++) {
                 for (int k1 = 0; k1 < ne1; k1++) {
                     quant_tensor_vec_set_f32(ne0,
                         (float *) ((char *) dst->data + k1*nb1 + k2*nb2 + k3*nb3),
                         0);
+                }
+            }
+        }
+    } else {
+        for         (int k3 = 0; k3 < ne3; k3++) {
+            for     (int k2 = 0; k2 < ne2; k2++) {
+                for (int k1 = 0; k1 < ne1; k1++) {
+                    for (int k0 = 0; k0 < ne0; ++k0) {
+                        *(float *) ((char *) dst->data + k0*nb0 + k1*nb1 + k2*nb2 + k3*nb3) = 0.0f;
+                    }
                 }
             }
         }
@@ -1895,9 +1917,17 @@ static void quant_tensor_compute_forward_repeat_back_f32(
                     for         (int i1 = 0; i1 < nr1; i1++) {
                         for     (int k1 = 0; k1 < ne1; k1++) {
                             for (int i0 = 0; i0 < nr0; i0++) {
-                                quant_tensor_vec_acc_f32(ne0,
-                                        (float *) ((char *)  dst->data + (         k3)*nb3  + (         k2)*nb2  + (         k1)*nb1),
-                                        (float *) ((char *) src0->data + (i3*ne3 + k3)*nb03 + (i2*ne2 + k2)*nb02 + (i1*ne1 + k1)*nb01 + (i0*ne0)*nb00));
+                                float *       y = (float *)       ((char *)  dst->data + (         k3)*nb3  + (         k2)*nb2  + (         k1)*nb1);
+                                const float * x = (const float *) ((const char *) src0->data + (i3*ne3 + k3)*nb03 + (i2*ne2 + k2)*nb02 + (i1*ne1 + k1)*nb01 + (i0*ne0)*nb00);
+                                if (contiguous_dim0) {
+                                    quant_tensor_vec_acc_f32(ne0, y, x);
+                                } else {
+                                    for (int k0 = 0; k0 < ne0; ++k0) {
+                                        float *       yd = (float *)       ((char *)       y + k0*nb0);
+                                        const float * xd = (const float *) ((const char *) x + k0*nb00);
+                                        *yd += *xd;
+                                    }
+                                }
                             }
                         }
                     }
@@ -5883,7 +5913,8 @@ static void quant_tensor_compute_forward_diag_t(
         return;
     }
 
-    // QT-UNSUPPORTED-VARIANT: handle transposed/permuted matrices
+    // Transposed/permuted dim-0 layouts are handled by strided indexing
+    // below (contiguous fast path unchanged).
 
     QUANT_TENSOR_TENSOR_UNARY_OP_LOCALS
 
@@ -5893,20 +5924,29 @@ static void quant_tensor_compute_forward_diag_t(
     QUANT_TENSOR_ASSERT(ne02 == ne2);
     QUANT_TENSOR_ASSERT(ne03 == ne3);
 
-    QUANT_TENSOR_ASSERT(nb00 == sizeof(T));
-    QUANT_TENSOR_ASSERT(nb0  == sizeof(T));
+    const bool contiguous_dim0 = (nb0 == sizeof(T) && nb00 == sizeof(T));
 
     for (int i3 = 0; i3 < ne3; i3++) {
         for (int i2 = 0; i2 < ne2; i2++) {
             for (int i1 = 0; i1 < ne1; i1++) {
                 T * d = (T *)((char *)  dst->data + i3*nb3  + i2*nb2 + i1*nb1);
                 T * s = (T *)((char *) src0->data + i3*nb03 + i2*nb02);
-                for (int i0 = 0; i0 < i1; i0++) {
-                    d[i0] = 0;
-                }
-                d[i1] = s[i1];
-                for (int i0 = i1+1; i0 < ne0; i0++) {
-                    d[i0] = 0;
+                if (contiguous_dim0) {
+                    for (int i0 = 0; i0 < i1; i0++) {
+                        d[i0] = 0;
+                    }
+                    d[i1] = s[i1];
+                    for (int i0 = i1+1; i0 < ne0; i0++) {
+                        d[i0] = 0;
+                    }
+                } else {
+                    for (int i0 = 0; i0 < i1; i0++) {
+                        *(T *) ((char *) d + i0*nb0) = 0;
+                    }
+                    *(T *) ((char *) d + i1*nb0) = *(const T *) ((const char *) s + i1*nb00);
+                    for (int i0 = i1+1; i0 < ne0; i0++) {
+                        *(T *) ((char *) d + i0*nb0) = 0;
+                    }
                 }
             }
         }
@@ -6080,11 +6120,12 @@ static void quant_tensor_compute_forward_soft_max_ext_back_f32(
     const quant_tensor_tensor * src0 = dst->src[0];
     const quant_tensor_tensor * src1 = dst->src[1];
 
-    QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(src0));
-    QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(src1));
-    QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(dst));
     QUANT_TENSOR_ASSERT(quant_tensor_are_same_shape(src0, dst));
     QUANT_TENSOR_ASSERT(quant_tensor_are_same_shape(src1, dst));
+    // Rows are addressed via nb[1]; require flattenable higher dims.
+    QUANT_TENSOR_ASSERT((src0->ne[2] == 1 || src0->nb[2] == src0->nb[1]*(size_t) src0->ne[1]) && (src0->ne[3] == 1 || src0->nb[3] == src0->nb[1]*(size_t) src0->ne[1]*src0->ne[2]));
+    QUANT_TENSOR_ASSERT((src1->ne[2] == 1 || src1->nb[2] == src1->nb[1]*(size_t) src1->ne[1]) && (src1->ne[3] == 1 || src1->nb[3] == src1->nb[1]*(size_t) src1->ne[1]*src1->ne[2]));
+    QUANT_TENSOR_ASSERT((dst->ne[2] == 1 || dst->nb[2] == dst->nb[1]*(size_t) dst->ne[1]) && (dst->ne[3] == 1 || dst->nb[3] == dst->nb[1]*(size_t) dst->ne[1]*dst->ne[2]));
 
     float scale    = 1.0f;
     float max_bias = 0.0f;
@@ -6094,7 +6135,8 @@ static void quant_tensor_compute_forward_soft_max_ext_back_f32(
 
     QUANT_TENSOR_ASSERT(max_bias == 0.0f);
 
-    // QT-UNSUPPORTED-VARIANT: handle transposed/permuted matrices
+    // Transposed/permuted dim-0 layouts take the generic strided path.
+    const bool contiguous_dim0 = (src0->nb[0] == sizeof(float) && src1->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float));
 
     const int ith = params->ith;
     const int nth = params->nth;
@@ -6115,10 +6157,12 @@ static void quant_tensor_compute_forward_soft_max_ext_back_f32(
         float *dx = (float *)((char *) dst->data  + i1*dst->nb[1]);
 
 #ifndef NDEBUG
-        for (int i = 0; i < nc; ++i) {
-            //printf("p[%d] = %f\n", i, p[i]);
-            assert(!isnan(dy[i]));
-            assert(!isnan(y[i]));
+        if (contiguous_dim0) {
+            for (int i = 0; i < nc; ++i) {
+                //printf("p[%d] = %f\n", i, p[i]);
+                assert(!isnan(dy[i]));
+                assert(!isnan(y[i]));
+            }
         }
 #endif // NDEBUG
         // Jii = yi - yi*yi
@@ -6142,15 +6186,30 @@ static void quant_tensor_compute_forward_soft_max_ext_back_f32(
 
         // linear runtime, no additional memory
         float dot_y_dy = 0;
-        quant_tensor_vec_dot_f32(nc, &dot_y_dy, 0, y, 0, dy, 0, 1);
-        for (int i = 0; i < nc; i++) {
-            dx[i] = scale * (dy[i] - dot_y_dy) * y[i];
+        if (contiguous_dim0) {
+            quant_tensor_vec_dot_f32(nc, &dot_y_dy, 0, y, 0, dy, 0, 1);
+            for (int i = 0; i < nc; i++) {
+                dx[i] = scale * (dy[i] - dot_y_dy) * y[i];
+            }
+        } else {
+            for (int i = 0; i < nc; i++) {
+                const float yi  = *(const float *) ((const char *) y  + i*src1->nb[0]);
+                const float dyi = *(const float *) ((const char *) dy + i*src0->nb[0]);
+                dot_y_dy += yi*dyi;
+            }
+            for (int i = 0; i < nc; i++) {
+                const float yi  = *(const float *) ((const char *) y  + i*src1->nb[0]);
+                const float dyi = *(const float *) ((const char *) dy + i*src0->nb[0]);
+                *(float *) ((char *) dx + i*dst->nb[0]) = scale * (dyi - dot_y_dy) * yi;
+            }
         }
 
 #ifndef NDEBUG
-        for (int i = 0; i < nc; ++i) {
-            assert(!isnan(dx[i]));
-            assert(!isinf(dx[i]));
+        if (contiguous_dim0) {
+            for (int i = 0; i < nc; ++i) {
+                assert(!isnan(dx[i]));
+                assert(!isinf(dx[i]));
+            }
         }
 #endif // NDEBUG
     }
@@ -12388,13 +12447,15 @@ static void quant_tensor_compute_forward_cross_entropy_loss_f32(
 
     QUANT_TENSOR_ASSERT(src0->type == QUANT_TENSOR_TYPE_F32);
     QUANT_TENSOR_ASSERT(src1->type == QUANT_TENSOR_TYPE_F32);
-    QUANT_TENSOR_ASSERT(src0->nb[0] == quant_tensor_type_size(src0->type));
-    QUANT_TENSOR_ASSERT(src1->nb[0] == quant_tensor_type_size(src1->type));
     QUANT_TENSOR_ASSERT(quant_tensor_are_same_shape(src0, src1));
     QUANT_TENSOR_ASSERT(quant_tensor_is_scalar(dst));
     QUANT_TENSOR_ASSERT(dst->type == QUANT_TENSOR_TYPE_F32);
+    // Rows are addressed via nb[1]; require flattenable higher dims.
+    QUANT_TENSOR_ASSERT((src0->ne[2] == 1 || src0->nb[2] == src0->nb[1]*(size_t) src0->ne[1]) && (src0->ne[3] == 1 || src0->nb[3] == src0->nb[1]*(size_t) src0->ne[1]*src0->ne[2]));
+    QUANT_TENSOR_ASSERT((src1->ne[2] == 1 || src1->nb[2] == src1->nb[1]*(size_t) src1->ne[1]) && (src1->ne[3] == 1 || src1->nb[3] == src1->nb[1]*(size_t) src1->ne[1]*src1->ne[2]));
 
-    // QT-UNSUPPORTED-VARIANT: handle transposed/permuted matrices
+    // Transposed/permuted dim-0 layouts take the generic strided path.
+    const bool contiguous_dim0 = (src0->nb[0] == sizeof(float) && src1->nb[0] == sizeof(float));
     const int64_t nc = src0->ne[0];
     const int64_t nr = quant_tensor_nrows(src0);
 
@@ -12419,29 +12480,56 @@ static void quant_tensor_compute_forward_cross_entropy_loss_f32(
         const float * s1 = (const float *)((const char *) src1->data + i1*src1->nb[1]);
 
 #ifndef NDEBUG
-        for (int64_t i = 0; i < nc; ++i) {
-            //printf("p[%d] = %f\n", i, p[i]);
-            assert(!isnan(s0[i]));
-            assert(!isnan(s1[i]));
+        if (contiguous_dim0) {
+            for (int64_t i = 0; i < nc; ++i) {
+                //printf("p[%d] = %f\n", i, p[i]);
+                assert(!isnan(s0[i]));
+                assert(!isnan(s1[i]));
+            }
         }
 #endif // NDEBUG
 
-        float max = -INFINITY;
-        quant_tensor_vec_max_f32(nc, &max, s0);
-        const quant_tensor_float sum_softmax = quant_tensor_vec_log_soft_max_f32(nc, st, s0, max);
-        assert(sum_softmax >= 0.0);
+        if (contiguous_dim0) {
+            float max = -INFINITY;
+            quant_tensor_vec_max_f32(nc, &max, s0);
+            const quant_tensor_float sum_softmax = quant_tensor_vec_log_soft_max_f32(nc, st, s0, max);
+            assert(sum_softmax >= 0.0);
 
-        quant_tensor_vec_add1_f32(nc, st, st, -sum_softmax);
-        quant_tensor_vec_mul_f32(nc, st, st, s1);
+            quant_tensor_vec_add1_f32(nc, st, st, -sum_softmax);
+            quant_tensor_vec_mul_f32(nc, st, st, s1);
 
-        float sum_st = 0.0f;
-        quant_tensor_vec_sum_f32(nc, &sum_st, st);
-        sum_thread += sum_st;
+            float sum_st = 0.0f;
+            quant_tensor_vec_sum_f32(nc, &sum_st, st);
+            sum_thread += sum_st;
+        } else {
+            // Generic strided path: same term as the fast path,
+            // (x_i - max) - logsum, times target_i, summed.
+            float max = -INFINITY;
+            for (int64_t i = 0; i < nc; ++i) {
+                const float xi = *(const float *) ((const char *) s0 + i*src0->nb[0]);
+                if (xi > max) { max = xi; }
+            }
+            double sum_exp = 0.0;
+            for (int64_t i = 0; i < nc; ++i) {
+                const float xi = *(const float *) ((const char *) s0 + i*src0->nb[0]);
+                sum_exp += (double) expf(xi - max);
+            }
+            const float logsum = (float) log(sum_exp);
+            double sum_st = 0.0;
+            for (int64_t i = 0; i < nc; ++i) {
+                const float xi  = *(const float *) ((const char *) s0 + i*src0->nb[0]);
+                const float ti  = *(const float *) ((const char *) s1 + i*src1->nb[0]);
+                sum_st += (double) ((xi - max) - logsum) * (double) ti;
+            }
+            sum_thread += (float) sum_st;
+        }
 
 #ifndef NDEBUG
-        for (int64_t i = 0; i < nc; ++i) {
-            assert(!isnan(st[i]));
-            assert(!isinf(st[i]));
+        if (contiguous_dim0) {
+            for (int64_t i = 0; i < nc; ++i) {
+                assert(!isnan(st[i]));
+                assert(!isinf(st[i]));
+            }
         }
 #endif // NDEBUG
     }
@@ -12483,16 +12571,18 @@ static void quant_tensor_compute_forward_cross_entropy_loss_back_f32(
     const quant_tensor_tensor * src0f = dst->src[1]; // src0 of forward pass
     const quant_tensor_tensor * src1f = dst->src[2]; // src1 of forward pass
 
-    QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(dst));
-    QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(src0f));
-    QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(src1f));
-    QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(grad));
+    QUANT_TENSOR_ASSERT(quant_tensor_is_scalar(grad));
     QUANT_TENSOR_ASSERT(quant_tensor_are_same_shape(src0f, src1f) && quant_tensor_are_same_shape(src0f, dst));
+    // Rows are addressed via nb[1]; require flattenable higher dims.
+    QUANT_TENSOR_ASSERT((src0f->ne[2] == 1 || src0f->nb[2] == src0f->nb[1]*(size_t) src0f->ne[1]) && (src0f->ne[3] == 1 || src0f->nb[3] == src0f->nb[1]*(size_t) src0f->ne[1]*src0f->ne[2]));
+    QUANT_TENSOR_ASSERT((src1f->ne[2] == 1 || src1f->nb[2] == src1f->nb[1]*(size_t) src1f->ne[1]) && (src1f->ne[3] == 1 || src1f->nb[3] == src1f->nb[1]*(size_t) src1f->ne[1]*src1f->ne[2]));
+    QUANT_TENSOR_ASSERT((dst->ne[2] == 1 || dst->nb[2] == dst->nb[1]*(size_t) dst->ne[1]) && (dst->ne[3] == 1 || dst->nb[3] == dst->nb[1]*(size_t) dst->ne[1]*dst->ne[2]));
 
     const int64_t ith = params->ith;
     const int64_t nth = params->nth;
 
-    // QT-UNSUPPORTED-VARIANT: handle transposed/permuted matrices
+    // Transposed/permuted dim-0 layouts take the generic strided path.
+    const bool contiguous_dim0 = (src0f->nb[0] == sizeof(float) && src1f->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float));
     const int64_t nc = src0f->ne[0];
     const int64_t nr = quant_tensor_nrows(src0f);
 
@@ -12511,28 +12601,51 @@ static void quant_tensor_compute_forward_cross_entropy_loss_back_f32(
         const float * s1  = (const float *)((const char *) src1f->data + i1*src1f->nb[1]);
 
 #ifndef NDEBUG
-        for (int64_t i = 0; i < nc; ++i) {
-            //printf("p[%d] = %f\n", i, p[i]);
-            assert(!isnan(s0[i]));
-            assert(!isnan(s1[i]));
+        if (contiguous_dim0) {
+            for (int64_t i = 0; i < nc; ++i) {
+                //printf("p[%d] = %f\n", i, p[i]);
+                assert(!isnan(s0[i]));
+                assert(!isnan(s1[i]));
+            }
         }
 #endif // NDEBUG
 
-        // soft_max
-        float max = -INFINITY;
-        quant_tensor_vec_max_f32(nc, &max, s0);
-        const quant_tensor_float sum = quant_tensor_vec_soft_max_f32(nc, ds0, s0, max);
-        assert(sum > 0.0);
-        quant_tensor_vec_scale_f32(nc, ds0, 1.0/sum);
+        if (contiguous_dim0) {
+            // soft_max
+            float max = -INFINITY;
+            quant_tensor_vec_max_f32(nc, &max, s0);
+            const quant_tensor_float sum = quant_tensor_vec_soft_max_f32(nc, ds0, s0, max);
+            assert(sum > 0.0);
+            quant_tensor_vec_scale_f32(nc, ds0, 1.0/sum);
 
-        // grad(src0f) = (softmax(src0f) - src1f) * grad(cross_entropy_loss(src0f, src1f)) / nr
-        quant_tensor_vec_sub_f32(nc, ds0, ds0, s1);
-        quant_tensor_vec_scale_f32(nc, ds0, d_by_nr);
+            // grad(src0f) = (softmax(src0f) - src1f) * grad(cross_entropy_loss(src0f, src1f)) / nr
+            quant_tensor_vec_sub_f32(nc, ds0, ds0, s1);
+            quant_tensor_vec_scale_f32(nc, ds0, d_by_nr);
+        } else {
+            float max = -INFINITY;
+            for (int64_t i = 0; i < nc; ++i) {
+                const float xi = *(const float *) ((const char *) s0 + i*src0f->nb[0]);
+                if (xi > max) { max = xi; }
+            }
+            double sum_exp = 0.0;
+            for (int64_t i = 0; i < nc; ++i) {
+                const float xi = *(const float *) ((const char *) s0 + i*src0f->nb[0]);
+                sum_exp += (double) expf(xi - max);
+            }
+            for (int64_t i = 0; i < nc; ++i) {
+                const float xi  = *(const float *) ((const char *) s0 + i*src0f->nb[0]);
+                const float ti  = *(const float *) ((const char *) s1 + i*src1f->nb[0]);
+                const float pi  = (float) ((double) expf(xi - max) / sum_exp);
+                *(float *) ((char *) ds0 + i*dst->nb[0]) = (pi - ti) * d_by_nr;
+            }
+        }
 
 #ifndef NDEBUG
-        for (int64_t i = 0; i < nc; ++i) {
-            assert(!isnan(ds0[i]));
-            assert(!isinf(ds0[i]));
+        if (contiguous_dim0) {
+            for (int64_t i = 0; i < nc; ++i) {
+                assert(!isnan(ds0[i]));
+                assert(!isinf(ds0[i]));
+            }
         }
 #endif // NDEBUG
     }
