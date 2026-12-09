@@ -126,6 +126,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Beam:
         case QuantArch::Maple:
         case QuantArch::CloverMoe:
+        case QuantArch::Ergo:
             return true;
         default:
             return false;
@@ -294,6 +295,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Beam:
             case QuantArch::Maple:
             case QuantArch::CloverMoe:
+            case QuantArch::Ergo:
                 e.wave = 6;
                 break;
             default:
@@ -431,6 +433,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Beam: return std::make_unique<FusionBeamModel>();
         case QuantArch::Maple: return std::make_unique<FusionMapleModel>();
         case QuantArch::CloverMoe: return std::make_unique<FusionCloverMoeModel>();
+        case QuantArch::Ergo: return std::make_unique<FusionErgoModel>();
         default: return nullptr;
     }
 }
