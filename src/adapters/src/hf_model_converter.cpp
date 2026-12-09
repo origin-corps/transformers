@@ -3166,17 +3166,25 @@ const std::vector<ArchSpec>& specs() {
             spec.gen_rope_freqs = true;
             out.push_back(std::move(spec));
         }
-        {   // granitemoehybrid (per-layer Mamba2/attention hybrid; fused
-            // routed experts + shared MLP split like GraniteMoe)
+        {   // granitemoehybrid + bamba (per-layer Mamba2/attention hybrid;
+            // fused routed experts + shared MLP split like GraniteMoe.
+            // Bamba (dense MLP) shares this conversion in pinned
+            // llama.cpp GraniteHybridModel with disjoint tensor names:
+            // final_layernorm, pre_ff_layernorm, feed_forward.*)
             ArchSpec spec;
             spec.id = SpecId::GraniteHybrid;
             spec.wire_arch = "granitehybrid";
-            spec.hf_archs = {"GraniteMoeHybridForCausalLM", "granitemoehybrid"};
+            spec.hf_archs = {"GraniteMoeHybridForCausalLM", "granitemoehybrid", "BambaForCausalLM", "bamba"};
             spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.final_layernorm", "output_norm"});
             spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.router", "blk.{bid}.ffn_gate_inp"});
             spec.rules.push_back({"model.layers.{bid}.mamba.in_proj", "blk.{bid}.ssm_in"});
             spec.rules.push_back({"model.layers.{bid}.mamba.conv1d", "blk.{bid}.ssm_conv1d"});
             spec.rules.push_back({"model.layers.{bid}.mamba.out_proj", "blk.{bid}.ssm_out"});
+            spec.rules.push_back({"model.layers.{bid}.pre_ff_layernorm", "blk.{bid}.ffn_norm"});
+            spec.rules.push_back({"model.layers.{bid}.feed_forward.gate_proj", "blk.{bid}.ffn_gate"});
+            spec.rules.push_back({"model.layers.{bid}.feed_forward.up_proj", "blk.{bid}.ffn_up"});
+            spec.rules.push_back({"model.layers.{bid}.feed_forward.down_proj", "blk.{bid}.ffn_down"});
             spec.tokenizer_model = "llama";
             spec.permute_qk = true;
             out.push_back(std::move(spec));
@@ -3608,11 +3616,14 @@ const std::vector<ArchSpec>& specs() {
         }
         {   // chatglm (GlmForCausalLM/ChatGLMModel: transformer.-stripped
             // names, fused query_key_value, weightless-ish GLM layout;
-            // chatglm3 SPM vocab branch vs GPT2 vocab branch)
+            // chatglm3 SPM vocab branch vs GPT2 vocab branch. Modern HF
+            // `glm` modeling (model.* llama-style names, separate q/k/v,
+            // fused gate_up_proj) shares this wire; its disjoint tensor
+            // names are appended below.)
             ArchSpec spec;
             spec.id = SpecId::ChatGlm;
             spec.wire_arch = "chatglm";
-            spec.hf_archs = {"GlmForCausalLM", "ChatGLMModel", "ChatGLMForConditionalGeneration", "chatglm"};
+            spec.hf_archs = {"GlmForCausalLM", "ChatGLMModel", "ChatGLMForConditionalGeneration", "chatglm", "glm"};
             spec.rules = {
                 {"embedding.word_embeddings", "token_embd"},
                 {"final_layer_norm", "output_norm"},
@@ -3623,6 +3634,17 @@ const std::vector<ArchSpec>& specs() {
                 {"encoder.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
                 {"encoder.layers.{bid}.mlp.dense_h_to_4h", "blk.{bid}.ffn_up"},
                 {"encoder.layers.{bid}.mlp.dense_4h_to_h", "blk.{bid}.ffn_down"},
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.mlp.gate_up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
             };
             spec.tokenizer_model = "gpt2";  // chatglm3 SPM branch overrides to llama below
             spec.spm_tokenizer = true;
@@ -4097,7 +4119,9 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                 if (layer_types != nullptr && layer_types->type == Json::Type::Array) {
                     std::vector<uint32_t> recurrent;
                     for (const Json& item : layer_types->array) {
-                        recurrent.push_back(item.type == Json::Type::String && item.str == "mamba" ? 1u : 0u);
+                        recurrent.push_back(item.type == Json::Type::String &&
+                                                (item.str == "mamba" || item.str == "linear_attention")
+                                            ? 1u : 0u);
                     }
                     file.metadata.emplace_back(arch_key(arch, ".attention.recurrent_layers"),
                                                ModelWireValue::make_uint32_array(recurrent));
@@ -5589,21 +5613,25 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             uint64_t n_head_kv = cfg.u64({"multi_query_group_num", "num_key_value_heads"}).value_or(n_head);
             if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
             meta_u32(file, arch_key(arch, ".context_length"),
-                     cfg.u64({"seq_length"}).value_or(n_embed));
+                     cfg.u64({"seq_length", "max_position_embeddings"}).value_or(n_embed));
             if (n_embed != 0) meta_u32(file, arch_key(arch, ".embedding_length"), n_embed);
             uint64_t ffn = cfg.u64({"ffn_hidden_size", "intermediate_size"}).value_or(4 * n_embed);
             meta_u32(file, arch_key(arch, ".feed_forward_length"), ffn);
             if (n_head != 0) meta_u32(file, arch_key(arch, ".attention.head_count"), n_head);
             if (n_head_kv != 0) meta_u32(file, arch_key(arch, ".attention.head_count_kv"), n_head_kv);
             meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
-                     cfg.f64({"layernorm_epsilon"}).value_or(1e-5));
+                     cfg.f64({"layernorm_epsilon", "rms_norm_eps"}).value_or(1e-5));
             const uint64_t rope_dim = cfg.u64({"attention_dim"}).value_or(
                 n_head != 0 ? n_embed / n_head : 0);
             const double partial = cfg.rope_f64({"partial_rotary_factor"}).value_or(0.5);
             meta_u32(file, arch_key(arch, ".rope.dimension_count"),
                      static_cast<uint64_t>(static_cast<double>(rope_dim) * partial));
             double rope_freq = 10000.0;
-            if (auto ratio = cfg.f64({"rope_ratio"})) rope_freq *= *ratio;
+            if (auto theta = cfg.rope_f64({"rope_theta"})) {
+                rope_freq = *theta;
+            } else if (auto ratio = cfg.f64({"rope_ratio"})) {
+                rope_freq *= *ratio;
+            }
             meta_f32(file, arch_key(arch, ".rope.freq_base"), rope_freq);
             break;
         }
