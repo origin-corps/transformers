@@ -1706,6 +1706,10 @@ int32_t Vocab::tokenize(const char * text, int32_t text_len, TokenId * tokens, i
 std::string Vocab::detokenize(const std::vector<TokenId> & tokens, bool special) const {
     std::string result;
     bool remove_space = cfg_.add_space_prefix;
+    // Metaspace prepend_scheme "first": still remove the leading space of
+    // the first rendered piece when a skipped BOS consumed remove_space
+    // (upstream restricts this to BPE/SPM; honored for all vocab types).
+    const bool remove_first_space = cfg_.metaspace_prepend_scheme == MetaspacePrependScheme::First;
     if (!special && cfg_.add_bos && !tokens.empty() && tokens[0] == cfg_.bos_id) {
         remove_space = false;
     }
@@ -1718,7 +1722,7 @@ std::string Vocab::detokenize(const std::vector<TokenId> & tokens, bool special)
         }
         bool is_special_piece = has_attr(td.attr, TokenAttr::Control) && special;
         std::string piece = is_special_piece ? td.text : token_to_piece(id);
-        if (first && remove_space && !piece.empty() && piece[0] == ' ') {
+        if (first && (remove_space || remove_first_space) && !piece.empty() && piece[0] == ' ') {
             piece.erase(piece.begin());
         }
         result += piece;
