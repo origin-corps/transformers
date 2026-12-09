@@ -390,6 +390,34 @@ std::vector<fusion_common_sampler_type> fusion_common_sampler_types_from_chars(c
     return out;
 }
 
+void fusion_common_init_sampler_from_model(fusion_common_params_sampling & sampling,
+                                           const std::function<int32_t(const char *, char *, size_t)> & meta_val_str) {
+    fusion_params_sampling common_params = convert_sampling_params(sampling);
+    const std::vector<fusion_sampler_type> samplers_before = common_params.samplers;
+    fusion_init_sampler_from_model(common_params, meta_val_str);
+    // Copy back only the fields meta ingestion may change. Sampler types
+    // are pinned-identical across the two enums, so reverse-cast directly;
+    // keep the original list when ingestion left it unchanged (the forward
+    // conversion drops NONE entries, which must not be lost by accident).
+    sampling.top_k           = common_params.top_k;
+    sampling.top_p           = common_params.top_p;
+    sampling.min_p           = common_params.min_p;
+    sampling.xtc_probability = common_params.xtc_probability;
+    sampling.xtc_threshold   = common_params.xtc_threshold;
+    sampling.temp            = common_params.temp;
+    sampling.penalty_last_n  = common_params.penalty_last_n;
+    sampling.penalty_repeat  = common_params.penalty_repeat;
+    sampling.mirostat        = common_params.mirostat;
+    sampling.mirostat_tau    = common_params.mirostat_tau;
+    sampling.mirostat_eta    = common_params.mirostat_eta;
+    if (common_params.samplers != samplers_before) {
+        sampling.samplers.clear();
+        for (auto t : common_params.samplers) {
+            sampling.samplers.push_back(static_cast<fusion_common_sampler_type>(t));
+        }
+    }
+}
+
 void fusion_common_sampling_add_preserved_tokens(fusion_common_params_sampling & sampling, const fusion_model_vocab * vocab, const std::vector<std::string> & tokens) {
     const fusion_vocab * seam_vocab = fusion_model_vocab_seam(vocab);
     if (seam_vocab == nullptr) {
