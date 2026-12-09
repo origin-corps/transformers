@@ -29,11 +29,13 @@
 // typing comes from the manifest, exactly as on the GGUF-wire path, so
 // a model loaded either way executes identically.
 
+#include <quant/arch_executor.h>
 #include <quant/arch_model.h>
 #include <quant/arch_registry.h>
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace quant {
@@ -70,5 +72,37 @@ bool load_quant_arch_manifest(const std::string& path,
 // Factory: .quant path -> loaded arch model (resolves
 // general.architecture from the manifest config section).
 ArchFactoryResult make_arch_model_from_quant(const std::string& path);
+
+// ---- QW01 payload consumption (dequantize-on-load) ----
+//
+// Converter .quant files carry raw wire tensor payloads in the QW01
+// section. load_quant_arch_file dequantizes them (wire_dequant,
+// quant/wire_dequant.h) into owning F32/I32 buffers so a
+// converter-written file decodes end-to-end with no external weight
+// injection: build the model (make_arch_model_from_quant), build its
+// graph, feed quant_arch_payload_inputs() plus runtime inputs
+// (tokens/positions). Manifest tensor types in a payload load are
+// the decoded types (F32 for every float/quant code, I32 for code
+// 26), matching the server GGUF glue precedent.
+//
+// Supported payload codes (each numerically verified in
+// test_quant_arch_load): 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0,
+// 7 Q5_1, 8 Q8_0, 9 Q8_1, 26 I32, 30 BF16. Every other wire type
+// (K/IQ/TQ/MX/NVFP4/F8 families) fails loudly by name here even
+// though wire_dequant can decode it - extended only with per-type
+// numeric proof. QMN1 files carry no payloads and fail by name.
+struct QuantArchPayloads {
+    FusionFileManifest manifest; // decoded tensor types (F32/I32)
+    std::unordered_map<std::string, std::vector<float>> f32_tensors;
+    std::unordered_map<std::string, std::vector<int32_t>> i32_tensors;
+};
+
+bool load_quant_arch_file(const std::string& path, QuantArchPayloads& out,
+                          std::string* error);
+
+// Executor named-input views over payload buffers (buffers owned by
+// `payloads`, which must outlive the run).
+std::unordered_map<std::string, FusionExecutorInput> quant_arch_payload_inputs(
+    const QuantArchPayloads& payloads);
 
 } // namespace quant
