@@ -257,6 +257,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/minimax01.cpp
   src/model/arch/muse_spark.cpp
   src/model/arch/step35.cpp
+  src/model/arch/mimo2.cpp
   src/model/arch_factory.cpp
   src/model/quant_arch_load.cpp
 )
