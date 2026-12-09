@@ -114,6 +114,28 @@ int main() {
         auto ids = v.tokenize("hZ", false);
         check(!ids.empty() && ids.back() == 19, "spm byte fallback for unknown char");
         check(v.byte_to_token(0x5A) == 19 && v.token_to_byte(19) == 0x5A, "spm byte token round trip");
+        // metaspace_prepend_scheme: with a special-token fragment in the
+        // middle, First prepends the marker only on the first text
+        // fragment (trailing "world" stays unmarked -> plain token 23),
+        // while Never prepends after the special too (-> marked 13).
+        {
+            VocabConfig cfg = v.config();
+            // Plain (unmarked) merge chain so "world" is reachable by
+            // bigram merges without the metaspace marker (20..23).
+            cfg.tokens.push_back(TokenData{ "wo", -4.0f, TokenAttr::Normal });           // 20
+            cfg.tokens.push_back(TokenData{ "wor", -3.0f, TokenAttr::Normal });          // 21
+            cfg.tokens.push_back(TokenData{ "worl", -2.5f, TokenAttr::Normal });         // 22
+            cfg.tokens.push_back(TokenData{ "world", -1.0f, TokenAttr::Normal });        // 23 plain
+            cfg.tokens.push_back(TokenData{ "<spec>", 0.0f, TokenAttr::Control });       // 24
+            cfg.metaspace_prepend_scheme = MetaspacePrependScheme::First;
+            Vocab vf(cfg);
+            check_ids(vf.tokenize("hello<spec>world", false, true), { 8, 24, 23 },
+                      "spm metaspace First: no prepend after special");
+            cfg.metaspace_prepend_scheme = MetaspacePrependScheme::Never;
+            Vocab vn(cfg);
+            check_ids(vn.tokenize("hello<spec>world", false, true), { 8, 24, 13 },
+                      "spm metaspace Never: prepend after special");
+        }
     }
 
     // ---- BPE session ----

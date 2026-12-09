@@ -6595,7 +6595,7 @@ void fusion_server_routes::fusion_server_init_routes() {
         std::string content;
         if (body.count("tokens") != 0) {
             const fusion_model_tokens tokens = body.at("tokens").get<fusion_model_tokens>();
-            content = fusion_server_tokens_to_str(ctx_server.vocab, tokens);
+            content = fusion_common_detokenize(ctx_server.vocab, tokens);
         }
 
         res->ok(fusion_server_json{{"content", std::move(content)}});

@@ -672,7 +672,7 @@ FusionTensor FusionArchGraphContext::build_ffn(FusionTensor x, FusionTensor up, 
         case FusionFfnAct::kSilu: cur = self->silu(cur); break;
         case FusionFfnAct::kGelu: cur = self->gelu(cur); break;
         case FusionFfnAct::kRelu: cur = self->relu(cur); break;
-        case FusionFfnAct::kReluSqr: fail("build_ffn: relu_sqr is a sequential-FFN activation"); break;
+        case FusionFfnAct::kReluSqr: cur = self->sqr(self->relu(cur)); break;
         case FusionFfnAct::kSigmoid: cur = self->sigmoid(cur); break;
         case FusionFfnAct::kNone: break;
         case FusionFfnAct::kXielu:
