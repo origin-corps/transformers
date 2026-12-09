@@ -361,6 +361,78 @@ void test_qwen3() {
           "qwen3 has no attention.bias key (pinned writer does not emit one)");
 }
 
+// HyperCLOVAX (GAP-TEXT): granite-family decoder with peri-layer post
+// norms (post_norm1/post_norm2) and granite scales.
+void test_hyperclovax() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"HyperCLOVAXForCausalLM\"],\"model_type\":\"hyperclovax\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-6,"
+        "\"tie_word_embeddings\":false,\"use_post_norm\":true,"
+        "\"embedding_multiplier\":1.0,\"residual_multiplier\":0.5,\"logits_scaling\":2.0,"
+        "\"attention_multiplier\":0.25,\"rope_theta\":10000.0}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.push_back({"model.layers.0.post_norm1.weight", {8}, seq(3000, 8)});
+    tensors.push_back({"model.layers.0.post_norm2.weight", {8}, seq(3100, 8)});
+    const auto dir = make_fixture_dir("fixture_hyperclovax", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_hyperclovax.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "granite"), "hyperclovax wire arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "hyperclovax q permuted (granite layout)");
+    check(file.find_tensor("blk.0.attn_post_norm.weight") != nullptr, "hyperclovax post_norm1 -> attn_post_norm");
+    check(file.find_tensor("blk.0.ffn_post_norm.weight") != nullptr, "hyperclovax post_norm2 -> ffn_post_norm");
+    check(file.find_tensor("blk.0.attn_norm.weight") != nullptr, "hyperclovax input_layernorm");
+    check(meta_is_f32(file, "granite.attention.scale", 0.25f), "hyperclovax attention scale");
+    check(meta_is_f32(file, "granite.residual_scale", 0.5f), "hyperclovax residual scale");
+    check(meta_is_f32(file, "granite.logit_scale", 2.0f), "hyperclovax logit scale");
+}
+
+// VaultGemma (GAP-TEXT): gemma2 wire variant without post-attention /
+// post-feedforward norms; query_pre_attn_scalar attention scale and
+// per-layer sliding pattern metadata.
+void test_vaultgemma() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"VaultGemmaForCausalLM\"],\"model_type\":\"vaultgemma\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"head_dim\":4,\"vocab_size\":5,\"max_position_embeddings\":8192,"
+        "\"rms_norm_eps\":1e-6,\"tie_word_embeddings\":true,\"hidden_activation\":\"gelu_pytorch_tanh\","
+        "\"query_pre_attn_scalar\":256,\"attn_logit_softcapping\":50.0,\"final_logit_softcapping\":30.0,"
+        "\"sliding_window\":4096,\"layer_types\":[\"sliding_attention\"]}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.pre_feedforward_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.mlp.gate_proj.weight", {16, 8}, seq(500, 128)},
+        {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)},
+        {"model.layers.0.mlp.up_proj.weight", {16, 8}, seq(700, 128)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+    };
+    const auto dir = make_fixture_dir("fixture_vaultgemma", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_vaultgemma.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "gemma2"), "vaultgemma wire arch");
+    const auto* an = file.find_tensor("blk.0.attn_norm.weight");
+    check(an != nullptr && read_f32(*an).size() == 8 && read_f32(*an)[0] == 801.0f,
+          "vaultgemma attn_norm shifted +1");
+    check(file.find_tensor("blk.0.attn_post_norm.weight") == nullptr, "vaultgemma no attn_post_norm");
+    check(file.find_tensor("blk.0.ffn_post_norm.weight") == nullptr, "vaultgemma no ffn_post_norm");
+    check(file.find_tensor("blk.0.ffn_norm.weight") != nullptr, "vaultgemma pre_feedforward -> ffn_norm");
+    check(file.find_tensor("output.weight") == nullptr, "vaultgemma tied (skip lm_head absent is fine)");
+    check(meta_is_f32(file, "gemma2.attention.scale", 0.0625f), "vaultgemma attention scale from scalar 256");
+    check(meta_is_f32(file, "gemma2.attn_logit_softcapping", 50.0f), "vaultgemma attn softcap");
+    check(meta_is_u32(file, "gemma2.attention.sliding_window", 4096), "vaultgemma sliding window");
+    const auto* pat = file.find_metadata("gemma2.attention.sliding_window_pattern");
+    check(pat != nullptr && pat->array_value.size() == 1 && pat->array_value[0].as_unsigned().value_or(99) == 1,
+          "vaultgemma sliding pattern array");
+}
+
 // CWM (GAP-TEXT): Qwen2-attention/Llama-decoder dense llama layout with
 // llama3 rope scaling; converter generates rope_freqs tensors.
 void test_cwm() {
@@ -5212,6 +5284,8 @@ void test_quant_blockers_loud() {
 int main() {
     test_llama();
     test_cwm();
+    test_hyperclovax();
+    test_vaultgemma();
     test_qwen2();
     test_qwen3();
     test_granite();

@@ -248,6 +248,8 @@ HfArchMapping hf_config_to_arch_hparams(const HfPretrainedConfig& cfg) {
         {"glm", "chatglm", "glm (modern HF modeling) on the chatglm backbone (separate q/k/v, fused gate_up_proj, partial rotary 0.5 default; rms_norm_eps)"},
         {"bamba", "granitehybrid", "bamba dense-MLP hybrid shares the granitehybrid conversion (recurrent pattern from layers_block_type; no FusionArchHyperparams slot)"},
         {"cwm", "llama", "cwm dense llama backbone (llama3 rope scaling via converter rope_freqs; sliding_window/layer_types recorded but no Fusion SWA slot, as for mistral)"},
+        {"hyperclovax", "granite", "hyperclovax granite-family decoder with peri-layer post norms (use_post_norm tensors probed by builder; scales via granite metadata)"},
+        {"vaultgemma", "gemma2", "vaultgemma gemma2 variant without post-attention/post-ffw norms (builder probes post-norm presence; query_pre_attn_scalar scale + sliding pattern via converter metadata)"},
     };
     const FamilyRule* rule = nullptr;
     for (const FamilyRule& candidate : kRules) {
