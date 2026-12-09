@@ -1608,6 +1608,7 @@ enum class SpecId {
     GptOss, Ergo, Cohere2Moe, ChatGlm, VaultGemma,
     Mamba, Mamba2, FalconH1, Step35,
     Deepseek, Deepseek2, Deepseek32,
+    Glm4, Glm4Moe, GlmDsa, Glm4MoeLite,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -3929,6 +3930,143 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
         }
+        {   // glm4 (Glm4Model + GlmOCR: llama names with pre/post norms,
+            // partial rotary, mrope neox permute when mrope_section set)
+            ArchSpec spec;
+            spec.id = SpecId::Glm4;
+            spec.wire_arch = "glm4";
+            spec.hf_archs = {"Glm4ForCausalLM", "Glm4vForConditionalGeneration", "GlmOcrForConditionalGeneration", "glm4"};
+            spec.rules = llama_family_rules(true, false, false);
+            spec.rules.push_back({"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"});
+            spec.rules.push_back({"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"});
+            spec.rules.push_back({"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.head", "blk.{bid}.nextn.shared_head_head"});
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // glm4moe (Glm4MoeModel + SolarOpenModel: llama names, pre/post
+            // norms, q/k norms, routed+shared experts, sigmoid gating,
+            // NextN kept; no q/k permute (Neox already))
+            ArchSpec spec;
+            spec.id = SpecId::Glm4Moe;
+            spec.wire_arch = "glm4moe";
+            spec.hf_archs = {"Glm4MoeForCausalLM", "Glm4vMoeForConditionalGeneration", "SolarOpenForCausalLM", "glm4moe"};
+            spec.rules = llama_family_rules(true, true, false);
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"});
+            spec.rules.push_back({"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"});
+            spec.rules.push_back({"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.head", "blk.{bid}.nextn.shared_head_head"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // glm-dsa (GlmMoeDsaModel: DeepseekV2 MLA + DSA indexer +
+            // NextN kept; partial rotary applied to rope dim)
+            ArchSpec spec;
+            spec.id = SpecId::GlmDsa;
+            spec.wire_arch = "glm-dsa";
+            spec.hf_archs = {"GlmMoeDsaForCausalLM", "glm_dsa"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.self_attn.indexer.k_norm", "blk.{bid}.indexer.k_norm"},
+                {"model.layers.{bid}.self_attn.indexer.weights_proj", "blk.{bid}.indexer.proj"},
+                {"model.layers.{bid}.self_attn.indexer.wk", "blk.{bid}.indexer.attn_k"},
+                {"model.layers.{bid}.self_attn.indexer.wq_b", "blk.{bid}.indexer.attn_q_b"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction_bias", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+                {"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"},
+                {"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"},
+                {"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"},
+                {"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"},
+                {"model.layers.{bid}.shared_head.head", "blk.{bid}.nextn.shared_head_head"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.tie_skip_lm_head = true;
+            out.push_back(std::move(spec));
+        }
+        {   // glm4moe-lite (Glm4MoeLiteModel: DeepseekV2Model subclass,
+            // wire arch deepseek2, NextN kept instead of dropped)
+            ArchSpec spec;
+            spec.id = SpecId::Glm4MoeLite;
+            spec.wire_arch = "deepseek2";
+            spec.hf_archs = {"Glm4MoeLiteForCausalLM"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction_bias", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+                {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"},
+                {"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"},
+                {"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"},
+                {"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"},
+                {"model.layers.{bid}.shared_head.head", "blk.{bid}.nextn.shared_head_head"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.tie_skip_lm_head = true;
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -6217,6 +6355,149 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Glm4: {
+            // Pinned Glm4Model.set_gguf_parameters (on top of base).
+            const uint64_t rope_dim = cfg.u64({"head_dim"}).value_or(
+                (geom.hidden && geom.heads && *geom.heads != 0) ? *geom.hidden / *geom.heads : 0);
+            const double partial = cfg.rope_f64({"partial_rotary_factor"}).value_or(0.5);
+            if (rope_dim != 0) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"),
+                         static_cast<uint64_t>(static_cast<double>(rope_dim) * partial));
+            }
+            const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+            if (n_nextn > 0) {
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+                if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers + n_nextn);
+            }
+            break;
+        }
+        case SpecId::Glm4Moe: {
+            // Pinned Glm4MoeModel.set_gguf_parameters (on top of base).
+            const uint64_t rope_dim = cfg.u64({"head_dim"}).value_or(
+                (geom.hidden && geom.heads && *geom.heads != 0) ? *geom.hidden / *geom.heads : 0);
+            const double partial = cfg.rope_f64({"partial_rotary_factor"}).value_or(0.5);
+            if (rope_dim != 0) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"),
+                         static_cast<uint64_t>(static_cast<double>(rope_dim) * partial));
+            }
+            if (auto v = cfg.u64({"n_routed_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"n_shared_experts"})) meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+            if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), *v);
+            }
+            meta_u32(file, arch_key(arch, ".expert_gating_func"), 2); // SIGMOID
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            if (auto v = cfg.boolean("norm_topk_prob")) {
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"), *v);
+            }
+            const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+            if (n_nextn > 0) {
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+                if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers + n_nextn);
+            }
+            break;
+        }
+        case SpecId::GlmDsa: {
+            // Pinned GlmMoeDsaModel.set_gguf_parameters (DeepseekV2 base +
+            // partial rope dim + nextn + DSA indexer). Reuse deepseek2
+            // fields via the shared case logic replicated here.
+            meta_u32(file, arch_key(arch, ".attention.head_count_kv"), 1);
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"rms_norm_eps"}).value_or(1e-6));
+            const bool has_moe = cfg.find("n_routed_experts") != nullptr;
+            uint64_t leading_dense = 0;
+            if (auto v = cfg.u64({"first_k_dense_replace"})) leading_dense = *v;
+            else if (!has_moe) leading_dense = geom.layers.value_or(0);
+            meta_u32(file, arch_key(arch, ".leading_dense_block_count"), leading_dense);
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            const uint64_t kv_lora = cfg.u64({"kv_lora_rank"}).value_or(512);
+            const uint64_t rope_dim = cfg.u64({"qk_rope_head_dim"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"v_head_dim"}).value_or(0);
+            meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length"), kv_lora + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length_mla"), nope_dim + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length_mla"), v_dim);
+            if (auto v = cfg.u64({"moe_intermediate_size", "intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"n_routed_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            meta_u32(file, arch_key(arch, ".expert_shared_count"),
+                     cfg.u64({"n_shared_experts"}).value_or(0));
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            if (cfg.boolean("norm_topk_prob").value_or(false)) {
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"), true);
+            }
+            const double partial = cfg.rope_f64({"partial_rotary_factor"}).value_or(1.0);
+            meta_u32(file, arch_key(arch, ".rope.dimension_count"),
+                     static_cast<uint64_t>(static_cast<double>(rope_dim) * partial));
+            const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+            if (n_nextn > 0) {
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+                if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers + n_nextn);
+            }
+            if (auto v = cfg.u64({"index_n_heads"})) {
+                meta_u32(file, arch_key(arch, ".attention.indexer.head_count"), *v);
+            }
+            if (auto v = cfg.u64({"index_head_dim"})) {
+                meta_u32(file, arch_key(arch, ".attention.indexer.key_length"), *v);
+            }
+            if (auto v = cfg.u64({"index_topk"})) {
+                meta_u32(file, arch_key(arch, ".attention.indexer.top_k"), *v);
+            }
+            if (const Json* types = cfg.find("indexer_types");
+                types != nullptr && types->type == Json::Type::Array) {
+                std::vector<bool> flags;
+                for (const Json& item : types->array) {
+                    flags.push_back(item.type == Json::Type::String && item.str == "full");
+                }
+                meta_bool_array(file, arch_key(arch, ".attention.indexer.types"), flags);
+            }
+            break;
+        }
+        case SpecId::Glm4MoeLite: {
+            // DeepseekV2Model metadata with NextN kept (pinned
+            // Glm4MoeLiteModel: skip_mtp=False when nextn present).
+            meta_u32(file, arch_key(arch, ".attention.head_count_kv"), 1);
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"rms_norm_eps"}).value_or(1e-6));
+            const bool has_moe = cfg.find("n_routed_experts") != nullptr;
+            uint64_t leading_dense = 0;
+            if (auto v = cfg.u64({"first_k_dense_replace"})) leading_dense = *v;
+            else if (!has_moe) leading_dense = geom.layers.value_or(0);
+            meta_u32(file, arch_key(arch, ".leading_dense_block_count"), leading_dense);
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            const uint64_t kv_lora = cfg.u64({"kv_lora_rank"}).value_or(512);
+            const uint64_t rope_dim = cfg.u64({"qk_rope_head_dim"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"v_head_dim"}).value_or(0);
+            meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length"), kv_lora + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length_mla"), nope_dim + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length_mla"), v_dim);
+            if (auto v = cfg.u64({"moe_intermediate_size", "intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"n_routed_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            meta_u32(file, arch_key(arch, ".expert_shared_count"),
+                     cfg.u64({"n_shared_experts"}).value_or(0));
+            if (rope_dim != 0) meta_u32(file, arch_key(arch, ".rope.dimension_count"), rope_dim);
+            const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+            if (n_nextn > 0) {
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+                if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers + n_nextn);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -6625,6 +6906,21 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if (spec->id == SpecId::Deepseek32) {
         if (!cfg.u64({"index_n_heads"}) || !cfg.u64({"index_head_dim"}) || !cfg.u64({"index_topk"})) {
             fail("deepseek32: config.json missing indexer fields (index_n_heads/index_head_dim/index_topk)");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Glm4 || spec->id == SpecId::Glm4Moe) {
+        // Pinned Glm4/Glm4Moe set_gguf_parameters read head geometry.
+        if (!cfg.u64({"hidden_size"}) || !cfg.u64({"num_attention_heads"})) {
+            fail("glm: config.json missing hidden_size/num_attention_heads");
+            return;
+        }
+    }
+    if (spec->id == SpecId::GlmDsa) {
+        if (!cfg.u64({"index_n_heads"}) || !cfg.u64({"index_head_dim"}) || !cfg.u64({"index_topk"}) ||
+            !cfg.u64({"kv_lora_rank"}) || !cfg.u64({"qk_rope_head_dim"}) ||
+            !cfg.u64({"qk_nope_head_dim"}) || !cfg.u64({"v_head_dim"}) || !cfg.u64({"vocab_size"})) {
+            fail("glm-dsa: config.json missing required MLA/indexer fields");
             return;
         }
     }
@@ -8897,7 +9193,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 store_floats(tensor, floats);
             }
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".exp_probs_b.bias", tensor.shape, emitted);
-        } else if ((spec->id == SpecId::Deepseek2 || spec->id == SpecId::Deepseek32) &&
+        } else if ((spec->id == SpecId::Deepseek2 || spec->id == SpecId::Deepseek32 ||
+                    spec->id == SpecId::GlmDsa || spec->id == SpecId::Glm4MoeLite) &&
                    name.find(".self_attn.kv_b_proj.weight") != std::string::npos) {
             // Pinned DeepseekV2Model: fused kv_b_proj split into k_b
             // (transposed per head) and v_b along the head-dim axis.
@@ -9334,6 +9631,43 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
 
+        // Glm4 (pinned): M-RoPE Neox ordering when mrope_section is set
+        // (normal_to_neox on q/k weight+bias, partial-rotary aware).
+        if (spec->id == SpecId::Glm4 && cfg.rope_obj() != nullptr &&
+            cfg.rope_obj()->find("mrope_section") != nullptr &&
+            (ends_with(name, "q_proj.weight") || ends_with(name, "q_proj.bias") ||
+             ends_with(name, "k_proj.weight") || ends_with(name, "k_proj.bias"))) {
+            const bool is_q = ends_with(name, "q_proj.weight") || ends_with(name, "q_proj.bias");
+            const uint64_t n_heads_cfg = geom.heads.value_or(0);
+            const uint64_t n_kv_cfg = kv;
+            const uint64_t head_dim = geom.head_dim.value_or(0);
+            const double partial = cfg.rope_f64({"partial_rotary_factor"}).value_or(0.5);
+            const uint64_t rotary_dim = static_cast<uint64_t>(static_cast<double>(head_dim) * partial);
+            if (head_dim == 0 || rotary_dim % 2 != 0) {
+                fail("glm4: mrope neox permute requires even rotary dim: " + name);
+                return;
+            }
+            const uint64_t eff_heads = is_q ? n_heads_cfg : n_kv_cfg;
+            const uint64_t rows = tensor.shape.empty() ? 0 : tensor.shape[0];
+            const uint64_t cols = tensor.shape.size() > 1 ? tensor.shape[1] : 1;
+            if (eff_heads == 0 || rows != eff_heads * head_dim) {
+                fail("glm4: mrope neox tensor geometry disagrees with config: " + name);
+                return;
+            }
+            std::vector<float> in = to_floats(tensor);
+            std::vector<float> out(in.size());
+            for (uint64_t h = 0; h < eff_heads; ++h) {
+                for (uint64_t r = 0; r < head_dim; ++r) {
+                    uint64_t src_r = r;
+                    if (r < rotary_dim) src_r = (r % 2 == 0) ? (r / 2) : (rotary_dim / 2 + r / 2);
+                    std::copy(in.begin() + static_cast<std::ptrdiff_t>((h * head_dim + src_r) * cols),
+                              in.begin() + static_cast<std::ptrdiff_t>((h * head_dim + src_r + 1) * cols),
+                              out.begin() + static_cast<std::ptrdiff_t>((h * head_dim + r) * cols));
+                }
+            }
+            store_floats(tensor, out);
+        }
+
         // Deci: per-layer q/k permute (pinned DeciModel.permute with
         // per-layer head counts; q uses layer heads, k uses layer kv when
         // it differs, exactly like the pinned helper).
@@ -9668,6 +10002,45 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                     out_file.metadata.emplace_back("tokenizer.ggml.add_space_prefix",
                                                    ModelWireValue::make_bool(flag->boolean));
                 }
+            }
+        }
+    }
+    if (spec->id == SpecId::Glm4 || spec->id == SpecId::Glm4Moe || spec->id == SpecId::GlmDsa ||
+        spec->id == SpecId::Glm4MoeLite) {
+        // Pinned _set_vocab_glm / Glm4Model vocab specials (SolarOpen
+        // branch overrides bos/unk/eot targets).
+        bool solar = false;
+        if (const Json* a = cfg.find("architectures");
+            a != nullptr && a->type == Json::Type::Array && !a->array.empty() &&
+            a->array[0].type == Json::Type::String && a->array[0].str == "SolarOpenForCausalLM") {
+            solar = true;
+        }
+        if (solar) {
+            if (auto it = added_token_ids.find("<|startoftext|>"); it != added_token_ids.end()) {
+                bos_id = static_cast<uint32_t>(it->second);
+            }
+            if (auto it = added_token_ids.find("<unk>"); it != added_token_ids.end()) {
+                unknown_id = static_cast<uint32_t>(it->second);
+            }
+            if (auto it = added_token_ids.find("<|endoftext|>"); it != added_token_ids.end()) {
+                eos_id = static_cast<uint32_t>(it->second);
+                out_file.metadata.emplace_back("tokenizer.ggml.eot_token_id",
+                                               ModelWireValue::make_uint32(static_cast<uint32_t>(it->second)));
+            }
+        } else {
+            if (auto it = added_token_ids.find("[gMASK]"); it != added_token_ids.end()) {
+                bos_id = static_cast<uint32_t>(it->second);
+            }
+            if (auto it = added_token_ids.find("<|user|>"); it != added_token_ids.end()) {
+                out_file.metadata.emplace_back("tokenizer.ggml.eot_token_id",
+                                               ModelWireValue::make_uint32(static_cast<uint32_t>(it->second)));
+            }
+            if (auto it = added_token_ids.find("<|endoftext|>"); it != added_token_ids.end()) {
+                unknown_id = static_cast<uint32_t>(it->second);
+            }
+            if (auto it = added_token_ids.find("<|observation|>"); it != added_token_ids.end()) {
+                out_file.metadata.emplace_back("tokenizer.ggml.eom_token_id",
+                                               ModelWireValue::make_uint32(static_cast<uint32_t>(it->second)));
             }
         }
     }
