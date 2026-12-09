@@ -2029,6 +2029,68 @@ int main() {
         }
     }
 
+    // ---- attention temperature scaling of Q (log form): numeric ----
+    {
+        const int64_t hd = 4;
+        const int64_t n_tok = 4;
+        StubModel model;
+        model.hparams().f_attn_temp_scale = 0.1f;
+        model.hparams().f_attn_temp_offset = 1.0f;
+        model.hparams().n_attn_temp_floor_scale = 2;
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", hd, 1, n_tok);
+        auto k = graph.input_tensor("k", hd, 1, n_tok);
+        auto v = graph.input_tensor("v", hd, 1, n_tok);
+        graph.t_logits = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                          q, k, v, 1.0f, 0, false);
+        float qk_data[n_tok * hd] = {};
+        float v_data[n_tok * hd] = {};
+        for (int64_t j = 0; j < n_tok; ++j) {
+            qk_data[j * hd + 0] = 1.0f; // every query/token direction e0
+            v_data[j * hd + j] = 1.0f;  // value e_j
+        }
+        Inputs inputs;
+        inputs["q"] = {qk_data, static_cast<size_t>(n_tok * hd)};
+        inputs["k"] = {qk_data, static_cast<size_t>(n_tok * hd)};
+        inputs["v"] = {v_data, static_cast<size_t>(n_tok * hd)};
+        std::vector<float> out;
+        if (run_case("attn_temp_scale", graph, inputs, out)) {
+            // All K logits equal after scaling (same direction), so each
+            // query attends uniformly over its causal prefix regardless
+            // of scale. Instead verify scale magnitude via a 2-token
+            // discriminating case below.
+            CHECK(out.size() == static_cast<size_t>(n_tok * hd));
+        }
+        // Discriminating case: q0 direction e0, keys e0 and e1 distinct.
+        {
+            StubModel model2;
+            model2.hparams().f_attn_temp_scale = 0.1f;
+            model2.hparams().f_attn_temp_offset = 1.0f;
+            model2.hparams().n_attn_temp_floor_scale = 2;
+            quant::FusionArchGraphContext graph2(model2);
+            auto q2 = graph2.input_tensor("q", hd, 1, 2);
+            auto k2 = graph2.input_tensor("k", hd, 1, 2);
+            auto v2 = graph2.input_tensor("v", hd, 1, 2);
+            graph2.t_logits = graph2.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                                q2, k2, v2, 1.0f, 0, false);
+            const float qq[8] = {1, 0, 0, 0, 1, 0, 0, 0};
+            const float kk[8] = {1, 0, 0, 0, 0, 1, 0, 0};
+            const float vv[8] = {1, 0, 0, 0, 0, 1, 0, 0};
+            Inputs in2;
+            in2["q"] = {qq, 8};
+            in2["k"] = {kk, 8};
+            in2["v"] = {vv, 8};
+            std::vector<float> out2;
+            if (run_case("attn_temp_scale_discrim", graph2, in2, out2)) {
+                // token1 pos=1: scale = log(floor((1+1)/2)+1)*0.1+1 = log(2)*0.1+1
+                const double s = std::log(2.0) * 0.1 + 1.0;
+                const double e0 = std::exp(s), e1 = std::exp(0.0);
+                const double w0 = e0 / (e0 + e1), w1 = e1 / (e0 + e1);
+                check_vec("attn_temp_scale_discrim_values", out2, {1, 0, 0, 0, w0, w1, 0, 0}, 1e-4);
+            }
+        }
+    }
+
     // ---- attention logit soft-capping: numeric ----
     {
         const int64_t hd = 4;
