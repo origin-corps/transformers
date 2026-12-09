@@ -146,6 +146,16 @@ shape-verified at formula level (94 types, below).
 
 Last run on this host (union): `520 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=66 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+
+.quant round-trip (Pass G): MLP, GEMMA3 and QWEN2A provisioned tensor sets are
+serialized through adapters/quant_wire.h (QUA1 + QW01 wire section), read back
+bitwise (metadata + every tensor), rebuilt from read-back bytes, and re-encoded
+with embeddings bitwise equal to the direct encode. Counted separately
+(QUANT_ROUNDTRIP=3) so SYNTHETIC_VERIFIED is not double-counted. The mtmd GGUF
+loader cannot yet consume .quant (gguf_init_from_reader requires GGUF magic;
+fusion_mtmd_model.cpp loads via gguf_init_from_file), so loader consumption is
+not claimed.
+
 Last run on this host: `499 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=64 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 Last run on this host (hf-vision on integrator `d56c944` +4):
@@ -511,7 +521,7 @@ against the pinned tensor-core kernels) and
 greedy `/completion` variant. No grammar tests were run.
 
 Last run (final wave, `slice/mtmd-complete`): `fusion_mtmd_media_smoke`,
-`fusion_mtmd_runtime_verify` (714 checks, `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`),
+`fusion_mtmd_runtime_verify` (741 checks, `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`, `QUANT_ROUNDTRIP=3`),
 `fusion_mtmd_text_glue` (115 checks) and `fusion_mtmd_cli_smoke`
 (26 checks) pass (4/4). No grammar tests were run, and
 `test_fusion_seams` was not run (per wave rules).
