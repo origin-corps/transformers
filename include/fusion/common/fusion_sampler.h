@@ -16,6 +16,7 @@
 #include "fusion/common/fusion_core_seam.h"
 #include "fusion/common/fusion_params.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -72,6 +73,14 @@ std::vector<enum fusion_sampler_type> fusion_sampler_types_from_chars(const std:
 
 // add the strings that are a single token in the vocab to the preserved tokens
 void fusion_sampling_add_preserved_tokens(fusion_params_sampling & sampling, const fusion_vocab * vocab, const fusion_vocab_ops * ops, const std::vector<std::string> & tokens);
+
+// Apply GGUF sampling-meta defaults (general.sampling.*) to sparams for
+// fields the user did not set (user_sampling_config bits win), mirroring
+// pinned common_init_sampler_from_model @4f96610(common/common.cpp).
+// meta_val_str(key, buf, size) copies the meta value into buf and returns
+// its length (> 0), or <= 0 when the key is absent.
+void fusion_init_sampler_from_model(fusion_params_sampling & sparams,
+                                    const std::function<int32_t(const char *, char *, size_t)> & meta_val_str);
 
 // add grammar triggers, a trigger word that is a single token becomes a token trigger and must be a preserved token
 void fusion_sampling_add_grammar_triggers(fusion_params_sampling & sampling, const fusion_vocab * vocab, const fusion_vocab_ops * ops, std::vector<fusion_grammar_trigger> triggers);
