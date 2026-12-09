@@ -16,6 +16,7 @@
 #endif
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -490,11 +491,18 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             }
             case FusionOp::kReshape: {
                 auto * a = in(0);
+                if (ok && a && !quant_tensor_is_contiguous(a)) {
+                    // Strided views (e.g. fused BA split halves) must be
+                    // materialized before tensor-core reshape asserts.
+                    a = quant_tensor_cont(ctx, a);
+                }
                 if (ok) {
                     int nd = 4;
                     while (nd > 1 && out.ne[static_cast<size_t>(nd - 1)] == 1) --nd;
                     if (nd == 1) result = quant_tensor_reshape_1d(ctx, a, out.ne[0]);
-                    else if (nd == 2) result = quant_tensor_reshape_2d(ctx, a, out.ne[0], out.ne[1]);
+                    else if (nd == 2) {
+                        result = quant_tensor_reshape_2d(ctx, a, out.ne[0], out.ne[1]);
+                    }
                     else if (nd == 3) result = quant_tensor_reshape_3d(ctx, a, out.ne[0], out.ne[1], out.ne[2]);
                     else result = quant_tensor_reshape_4d(ctx, a, out.ne[0], out.ne[1], out.ne[2], out.ne[3]);
                 }
