@@ -536,6 +536,15 @@ target_include_directories(test_server_base64_tokens PRIVATE
 target_include_directories(test_kv_server_lifecycle PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server)
 set_tests_properties(test_kv_server_lifecycle PROPERTIES LABELS "inference")
 
+# .quant-first slice: native QUA1 serving (boot/tokenize/decode/checkpoint)
+# on the model-server shim runtime.
+add_quant_test_full(test_server_quant_serving test_server_quant_serving.cpp quant_model_server quant_format ${_default_timeout})
+target_include_directories(test_server_quant_serving PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/model_server
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
+set_tests_properties(test_server_quant_serving PROPERTIES LABELS "inference")
+
 # Runtime blockers slice (slice/runtime-blockers): multi-seq, recurrent
 # rewind, embd batches, LoRA, chat template numeric proofs.
 add_quant_test_full(test_runtime_blockers test_runtime_blockers.cpp quant_model_server quant_format ${_default_timeout})
