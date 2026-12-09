@@ -325,7 +325,7 @@ add_library(quant_model_wire
 target_include_directories(quant_model_wire PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/adapters/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-target_link_libraries(quant_model_wire PUBLIC quant_core PRIVATE quant_wire_dequant quant_format_adapters quant_format)
+target_link_libraries(quant_model_wire PUBLIC quant_core quant_wire_dequant PRIVATE quant_format_adapters quant_format)
 
 add_library(quant_trainer
   src/trainer/optimizer.cpp
