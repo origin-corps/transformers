@@ -3,6 +3,7 @@
 #include "quant/math.h"
 #include "quant/autograd.h"
 #include "quant/optimizer.h"
+#include "quant/qckpt_format.h"
 #include "quant/transformer.h"
 #include "quant/flash_attention.h"
 #include "quant/qat.h"
@@ -862,7 +863,44 @@ float Trainer::clip_gradients(float max_norm) {
     return total_norm;
 }
 
+namespace {
+bool ends_with_qckpt(const std::string& path) {
+    return path.size() >= 6 && path.compare(path.size() - 6, 6, ".qckpt") == 0;
+}
+std::unordered_map<const Tensor*, std::string> trainer_param_names(
+    const std::vector<Tensor*>& params) {
+    std::unordered_map<const Tensor*, std::string> names;
+    for (size_t i = 0; i < params.size(); ++i)
+        names[params[i]] = "param." + std::to_string(i);
+    return names;
+}
+} // namespace
+
 void Trainer::save_checkpoint(const std::string& path) {
+    if (ends_with_qckpt(path)) {
+        // Opt-in .qckpt (D-63): native blocks + inline optimizer section,
+        // no sidecar .opt file. DenseModel only (other model types loud-fail).
+        auto* dm = dynamic_cast<DenseModel*>(model_);
+        if (dm == nullptr)
+            throw std::runtime_error(
+                "Trainer::save_checkpoint: .qckpt unsupported for model type "
+                "(DenseModel required): " +
+                path);
+        std::vector<QckptSection> sections;
+        if (optimizer_) {
+            QckptOptimizerState state;
+            std::string error;
+            if (!qckpt_optimizer_from_adamw(*optimizer_, trainer_param_names(model_params_),
+                                            state, error))
+                throw std::runtime_error("Trainer::save_checkpoint: " + error);
+            std::vector<uint8_t> bytes;
+            if (!qckpt_serialize_optimizer(state, bytes, error))
+                throw std::runtime_error("Trainer::save_checkpoint: " + error);
+            sections.push_back({"optimizer.adamw", std::move(bytes)});
+        }
+        dm->save_qckpt(path, Format::Q_32, sections);
+        return;
+    }
     model_->save(path);
     if (!optimizer_) return;
     std::string opt_path = path + ".opt";
@@ -897,8 +935,61 @@ void Trainer::save_checkpoint(const std::string& path) {
 }
 
 void Trainer::load_checkpoint(const std::string& path) {
+    if (ends_with_qckpt(path)) {
+        auto* dm = dynamic_cast<DenseModel*>(model_);
+        if (dm == nullptr)
+            throw std::runtime_error(
+                "Trainer::load_checkpoint: .qckpt unsupported for model type "
+                "(DenseModel required): " +
+                path);
+        const auto sections = dm->load_qckpt(path);
+        // load_qckpt rebuilds layers: previously collected param pointers
+        // dangle. Recollect + repoint the optimizer before restoring state.
+        if (!model_params_.empty()) {
+            model_params_.clear();
+            collect_dense_params(dm, model_params_);
+            if (optimizer_) {
+                optimizer_->set_params(model_params_);
+                auto& engine = AutogradEngine::instance();
+                for (auto* p : model_params_) {
+                    p->requires_grad(true);
+                    engine.register_parameter(p);
+                }
+            }
+        }
+        std::string error;
+        if (!qckpt_require_sections(sections, {"optimizer.adamw", "trainer.meta"}, error))
+            throw std::runtime_error("Trainer::load_checkpoint: " + error);
+        if (optimizer_) {
+            const auto it = sections.find("optimizer.adamw");
+            if (it != sections.end()) {
+                QckptOptimizerState state;
+                if (!qckpt_parse_optimizer(it->second.data(), it->second.size(), state, error))
+                    throw std::runtime_error("Trainer::load_checkpoint: " + error);
+                std::unordered_map<std::string, Tensor*> by_name;
+                for (size_t i = 0; i < model_params_.size(); ++i)
+                    by_name["param." + std::to_string(i)] = model_params_[i];
+                if (!qckpt_restore_adamw(*optimizer_, state, by_name, error))
+                    throw std::runtime_error("Trainer::load_checkpoint: " + error);
+                step_ = static_cast<int>(state.step);
+            }
+        }
+        return;
+    }
     model_->load(path);
     if (!optimizer_) return;
+    // Same dangling-pointer hazard as the .qckpt branch: load() rebuilds
+    // layers, so collected param pointers must be refreshed before use.
+    if (auto* dm = dynamic_cast<DenseModel*>(model_); dm != nullptr && !model_params_.empty()) {
+        model_params_.clear();
+        collect_dense_params(dm, model_params_);
+        optimizer_->set_params(model_params_);
+        auto& engine = AutogradEngine::instance();
+        for (auto* p : model_params_) {
+            p->requires_grad(true);
+            engine.register_parameter(p);
+        }
+    }
     std::string opt_path = path + ".opt";
     FILE* fp = std::fopen(opt_path.c_str(), "rb");
     if (!fp) return;

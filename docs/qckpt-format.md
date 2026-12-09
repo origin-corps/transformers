@@ -1,0 +1,71 @@
+# `.qckpt` training checkpoint format — decision record (D-63)
+
+Operator-chosen training checkpoint format (2026-12-05, D-63): preserves the
+**native low-bit representation** (D-62 Sunforge persistence — parameters stay
+in their quantized block form; the container never materializes FP
+master-weight copies beyond the dequantized load path every other Fusion
+loader uses). This document is the wire-spec decision record; implementation
+is `include/quant/qckpt_format.h` + `src/codec/qckpt_format.cpp`, model
+integration in `DenseModel::save_qckpt/load_qckpt` and
+`MoEModel::save_qckpt/load_qckpt`, trainer opt-in in
+`Trainer::save_checkpoint/load_checkpoint` (`.qckpt` suffix).
+
+## Layout (all little-endian, no padding)
+
+| Section | Bytes |
+|---|---|
+| Header (24B packed) | magic `QCK1` · u32 version `(major<<22)\|(minor<<12)\|patch` (current 1.0.0) · u32 flags (bit0 = SHA trailer) · u32 num_tensors · u32 num_sections · u32 config_size |
+| Config blob | `config_size` caller bytes (DenseModel/MoEModel: `TransformerConfig` binary; MoE appends a `QMOE` verify block) |
+| Format table | u32 count + `FormatBlockEntry`[count] (same 9B packed entries as `.quant`) |
+| Tensor table | u32 count + `{u16 name_len, name, u32 block_start, u32 num_blocks}` |
+| Blocks | per block: u32 num_weights · u32 cb_bytes · codebook · u32 idx_bytes · indices (byte-identical framing to `QuantWriter` blocks; payloads from `quantize_block_all`, Format ids from the existing 138-format ladder — **no new Format ids**) |
+| Sections | u32 count + per section `{u16 name_len, name, u64 byte_len, bytes}` |
+| SHA256 trailer (32B, always written) | `SHA256("QCK1" ‖ u32le(generation=1) ‖ payload)`, payload = all bytes after header+config. Domain-separated D-45-style tag; `QCKPT_CONTRACT_GENERATION` bumps on any wire-contract change |
+
+## Reader rules (fail-closed, loud by name)
+
+- Major version must be 1; header/table counts cross-checked against on-disk
+  tables; every read bounds-checked (mirrors `QuantReader` hardening).
+- SHA256 verified when the tag bit is set; mismatch = load failure naming
+  the check. Untagged files (flag clear) load without integrity proof
+  (legacy tolerance, same as D-45).
+- Sections are opaque named blobs at container level. Known sections:
+  `optimizer.adamw` (`QOPT` payload — magic/version validated on parse) and
+  `trainer.meta` (opaque). `qckpt_require_sections()` fails loud naming the
+  first unsupported section; parsers fail loud on bad magic/version/truncation/
+  trailing bytes.
+
+## Optimizer section (`optimizer.adamw`, `QOPT` payload v1)
+
+`QOPT` · u32 version=1 · u64 step · f32 lr · f32 weight_decay · u32 count ·
+per param: name (u64 len+bytes) · m (u64 numel + f32 bytes; 0 = absent) ·
+v · u. Serialized/restored via `qckpt_optimizer_from_adamw` /
+`qckpt_restore_adamw` (`src/trainer/qckpt_optimizer_bridge.cpp`) so
+`quant_format` has no trainer dependency. Restore sets step/lr/weight-decay
+and copies moments by param name (unknown name or numel mismatch = loud).
+
+## Model/trainer integration
+
+- `DenseModel::save_qckpt(path, fmt, sections)` / `load_qckpt(path)`:
+  config = `TransformerConfig` blob; strict assign via the existing
+  `load_weights_from_map` (biases + QK-norms included); returns sections.
+- `MoEModel::save_qckpt/load_qckpt`: config blob appends a `QMOE` verify
+  block `{num_experts, top_k, expert_hidden_size, use_shared_expert}` —
+  load verifies against the member `moe_config` and fails loud naming the
+  mismatched field. (MoEModel's `.quant` load takes `moe_config` from the
+  member, never the file; `.qckpt` makes a mismatch explicit instead of
+  silent.)
+- `Trainer` (trainer_core): `.qckpt` suffix opts in — DenseModel only
+  (other model types throw by name); optimizer section uses `param.{i}`
+  index names in `model_params_` order; no `.opt` sidecar is written.
+  `NativeQuantTrainer` keeps its own legacy binary checkpoint (its
+  NativeFormat block store has no 138-format mapping — named follow-up,
+  not silently converted).
+
+## Non-goals / gaps
+
+- No new Format ids, no wire-type codes, no `.quant` changes (additive
+  container only; `.quant` files remain loadable exactly as before).
+- Section payloads beyond `optimizer.adamw`/`trainer.meta` are opaque by
+  design; new named sections need a parser + allowlist entry to be
+  consumed, otherwise `qckpt_require_sections` rejects them by name.
