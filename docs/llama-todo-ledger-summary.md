@@ -46,7 +46,7 @@
 ## Triage state
 
 - Seeded states: TODO rows `UNTRIAGED`; non-TODO rows (FIXME/XXX/HACK) `CONTEXT_READ` (exact marker line stored in row `text`). Closure waves replace these per row; `closure: null` means no closure wave has triaged the row yet.
-- Current triage_state counts: {'CLOSED_VERIFIED': 124, 'IMPLEMENTED_UNVERIFIED': 10, 'OPEN_PENDING': 825, 'WONTFIX': 33}
+- Current triage_state counts: {'CLOSED_VERIFIED': 125, 'IMPLEMENTED_UNVERIFIED': 10, 'OPEN_PENDING': 824, 'WONTFIX': 33}
 
 ## Closure execution (C1-C4)
 
@@ -56,13 +56,13 @@
 - C4 `wontfix`: closed with recorded rationale (scope exclusion / not applicable / fixture string).
 - Grammar-related rows: static evidence only; grammar tests are never run by ledger waves.
 
-- closed_verified (C1): 124
+- closed_verified (C1): 125
 - implemented_unverified (C2, still open): 10
-- open_pending (C3): 825
+- open_pending (C3): 824
 - wontfix (C4): 33
 - untriaged (closure null): 0
-- Closures executed (C1+C4): 157
-- Still open (C2+C3+untriaged): 835
+- Closures executed (C1+C4): 158
+- Still open (C2+C3+untriaged): 834
 
 | batch | closed_verified | implemented_unverified | open_pending | wontfix | untriaged |
 |---|---|---|---|---|---|
