@@ -158,6 +158,10 @@ struct FusionDenseArchOptions {
     // cache-backed (kAttn) vs stateless (kAttnNoCache) for diffusion
     // archs whose attention has no KV cache.
     bool attn_use_cache = true;
+    // Post-rope Q/K norms only on rope layers (default: every layer).
+    bool qk_norm_rope_layers_only = false;
+    // Attention temperature scaling only on no-rope layers (default: all).
+    bool attn_temp_no_rope_layers_only = false;
     // Wave-6 additive extensions, default off: per-head sigmoid attention
     // gate applied to the attention core before the output projection
     // (gate tensor role wqkv_gate, input = the attention-normed tensor).
@@ -594,6 +598,14 @@ public:
 
 private:
     std::vector<bool> recurrent_; // per-layer Mamba (true) vs attention (false)
+};
+
+class FusionLlama4Model final : public FusionArchModelBase {
+public:
+    FusionLlama4Model() : FusionArchModelBase(QuantArch::Llama4) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
 class FusionGrokModel final : public FusionArchModelBase {
