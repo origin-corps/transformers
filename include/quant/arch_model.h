@@ -166,6 +166,14 @@ struct FusionArchHyperparams {
     uint32_t n_mudd_ff = 0;
     std::vector<int32_t> mudd_tap_idx;
     std::array<float, 3> final_logit_sigmoid_capping{0.0f, 0.0f, 0.0f};
+    // Raon1Mini (additive): hyper-connection streams/eps/magnitude,
+    // SITU betas, latent RMS eps for Q/KV projections.
+    uint32_t dsv4_hc_mult = 0;
+    float dsv4_hc_eps = 0.0f;
+    float hc_magnitude = 0.0f;
+    float situ_beta = 0.0f;
+    float situ_linear_beta = 0.0f;
+    float f_norm_rms_eps_latent = 0.0f;
     // GroveMoE chunk-expert routing (additive; 0 = unused by other archs)
     float expert_group_scale = 0.0f;
     uint32_t n_group_experts = 0;
