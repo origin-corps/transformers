@@ -2549,6 +2549,120 @@ void case_quant_siglip3_bitwise(fusion_mtmd_backends & backends) {
     }
 }
 
+void case_quant_kimi31_mlpnorm_minicpm46_bitwise(fusion_mtmd_backends & backends) {
+    struct Row { fusion_mtmd_projector_type proj; const char * label; const char * proj_str; };
+    const Row rows[3] = {
+        {FUSION_MTMD_PROJECTOR_TYPE_KIMIK31,    "QUANT_KIMIK31_FILE", "kimik31"},
+        {FUSION_MTMD_PROJECTOR_TYPE_MLP_NORM,   "QUANT_MLPNORM_FILE", "mlp"},
+        {FUSION_MTMD_PROJECTOR_TYPE_MINICPMV4_6, "QUANT_MINICPM46_FILE", "minicpmv4_6"},
+    };
+    for (const auto & row : rows) {
+        if (!want_case(row.label)) {
+            continue;
+        }
+        SynthModel s;
+        s.init_ctx();
+        auto & m = s.model;
+        base_hparams(m, row.proj);
+        const bool is_mlp_norm = row.proj == FUSION_MTMD_PROJECTOR_TYPE_MLP_NORM;
+        m.hparams.n_layer = is_mlp_norm ? 2 : 1;
+        m.layers.resize(is_mlp_norm ? 2 : 1);
+        std::vector<quant_tensor_tensor *> ft;
+        auto T = [&](const char * name, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+            auto * t = s.make(name, kind, dims);
+            ft.push_back(t);
+            return t;
+        };
+        auto trunk = [&](int il, bool qkv_bias, bool ff_bias) {
+            char p[64];
+            std::snprintf(p, sizeof(p), "v.blk.%d", il);
+            auto & L = m.layers[il];
+            auto B = [&](const char * suf, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+                char nm[160];
+                std::snprintf(nm, sizeof(nm), "%s.%s", p, suf);
+                return T(nm, dims, kind);
+            };
+            L.ln_1_w = B("ln1.weight", {kEmbd}, FillKind::NormW);
+            L.ln_1_b = B("ln1.bias", {kEmbd}, FillKind::Bias);
+            L.q_w    = B("attn_q.weight", {kEmbd, kEmbd});
+            if (qkv_bias) L.q_b = B("attn_q.bias", {kEmbd}, FillKind::Bias);
+            L.k_w    = B("attn_k.weight", {kEmbd, kEmbd});
+            if (qkv_bias) L.k_b = B("attn_k.bias", {kEmbd}, FillKind::Bias);
+            L.v_w    = B("attn_v.weight", {kEmbd, kEmbd});
+            if (qkv_bias) L.v_b = B("attn_v.bias", {kEmbd}, FillKind::Bias);
+            L.o_w    = B("attn_out.weight", {kEmbd, kEmbd});
+            L.o_b    = B("attn_out.bias", {kEmbd}, FillKind::Bias);
+            L.ln_2_w = B("ln2.weight", {kEmbd}, FillKind::NormW);
+            L.ln_2_b = B("ln2.bias", {kEmbd}, FillKind::Bias);
+            L.ff_up_w   = B("ffn_up.weight", {kEmbd, kFF});
+            if (ff_bias) L.ff_up_b = B("ffn_up.bias", {kFF}, FillKind::Bias);
+            L.ff_down_w = B("ffn_down.weight", {kFF, kEmbd});
+            if (ff_bias) L.ff_down_b = B("ffn_down.bias", {kEmbd}, FillKind::Bias);
+        };
+        const bool is_k31 = row.proj == FUSION_MTMD_PROJECTOR_TYPE_KIMIK31;
+        const bool is_m46 = row.proj == FUSION_MTMD_PROJECTOR_TYPE_MINICPMV4_6;
+        trunk(0, !is_mlp_norm, !is_mlp_norm);
+        if (is_mlp_norm) {
+            trunk(1, false, false);
+        }
+        m.patch_embeddings_0 = T("v.patch_embd.weight", {kPatch, kPatch, 3, kEmbd});
+        if (is_k31) {
+            m.position_embeddings = T("v.position_embd.weight", {kEmbd, 4, 4}, FillKind::Pos);
+            m.mm_1_w = T("mm.1.weight", {kEmbd * 4, kFF});
+            m.mm_2_w = T("mm.2.weight", {kFF, kText});
+            m.mm_post_norm_w = T("mm.post_norm.weight", {kText}, FillKind::NormW);
+        } else if (is_mlp_norm) {
+            m.position_embeddings = T("v.position_embd.weight", {kEmbd, 16}, FillKind::Pos);
+            m.mm_0_w = T("mm.0.weight", {kEmbd, kFF});
+            m.mm_0_b = T("mm.0.bias", {kFF}, FillKind::Bias);
+            m.mm_1_w = T("mm.1.weight", {kFF}, FillKind::NormW);
+            m.mm_1_b = T("mm.1.bias", {kFF}, FillKind::Bias);
+            m.mm_3_w = T("mm.3.weight", {kFF, kFF});
+            m.mm_3_b = T("mm.3.bias", {kFF}, FillKind::Bias);
+            m.mm_4_w = T("mm.4.weight", {kFF}, FillKind::NormW);
+            m.mm_4_b = T("mm.4.bias", {kFF}, FillKind::Bias);
+        } else {
+            m.position_embeddings = T("v.position_embd.weight", {kEmbd, 70 * 70 + 1}, FillKind::Pos);
+            m.mm_input_norm_w = T("mm.input_norm.weight", {kEmbd * 4}, FillKind::NormW);
+            m.mm_input_norm_b = T("mm.input_norm.bias", {kEmbd * 4}, FillKind::Bias);
+            m.mm_ffn_up_w = T("mm.up.weight", {kEmbd * 4, kFF});
+            m.mm_ffn_up_b = T("mm.up.bias", {kFF}, FillKind::Bias);
+            m.mm_ffn_down_w = T("mm.down.weight", {kFF, kText});
+            m.mm_ffn_down_b = T("mm.down.bias", {kText}, FillKind::Bias);
+        }
+        s.finish(backends.backend_cpu);
+
+        const float mean[3] = {0, 0, 0};
+        const float stdv[3] = {1, 1, 1};
+        std::vector<fusion_mtmd_quant_manifest::KvEntry> kvs;
+        kvs.push_back(quant_kv_str("general.name", "synth-batch4"));
+        kvs.push_back(quant_kv_bool("clip.has_vision_encoder", true));
+        kvs.push_back(quant_kv_str("clip.projector_type", row.proj_str));
+        kvs.push_back(quant_kv_bool("clip.use_gelu", true));
+        kvs.push_back(quant_kv_u32("clip.vision.embedding_length", kEmbd));
+        kvs.push_back(quant_kv_u32("clip.vision.attention.head_count", kHead));
+        kvs.push_back(quant_kv_u32("clip.vision.attention.head_count_kv", kHead));
+        kvs.push_back(quant_kv_u32("clip.vision.feed_forward_length", kFF));
+        kvs.push_back(quant_kv_u32("clip.vision.block_count", (uint32_t) m.hparams.n_layer));
+        kvs.push_back(quant_kv_u32("clip.vision.projection_dim", kText));
+        kvs.push_back(quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f));
+        kvs.push_back(quant_kv_u32("clip.vision.image_size", 256));
+        kvs.push_back(quant_kv_u32("clip.vision.patch_size", kPatch));
+        kvs.push_back(quant_kv_arr_f32("clip.vision.image_mean", mean, 3));
+        kvs.push_back(quant_kv_arr_f32("clip.vision.image_std", stdv, 3));
+        if (is_k31) {
+            kvs.push_back(quant_kv_u32("clip.vision.projector.scale_factor", 2));
+        }
+        if (is_m46) {
+            const int32_t wa_idx[1] = {0};
+            kvs.push_back(quant_kv_u32("clip.vision.projector.scale_factor", 2));
+            kvs.push_back(quant_kv_arr_i32("clip.vision.wa_layer_indexes", wa_idx, 1));
+        }
+        auto man = quant_manifest_of(std::move(kvs), ft);
+        run_quant_file_case(row.label, backends, man, ft, row.proj, make_image(kImg, kImg, false), false);
+    }
+}
+
 void case_quant_granite4_bitwise(fusion_mtmd_backends & backends) {
     if (!want_case("QUANT_GRANITE4_FILE")) return;
     constexpr int E = kEmbd * 2; // 64: QFormer d_h=64
@@ -8284,6 +8398,7 @@ int main() {
     case_quant_granite4_bitwise(backends);
     case_quant_siglip2_bitwise(backends);
     case_quant_siglip3_bitwise(backends);
+    case_quant_kimi31_mlpnorm_minicpm46_bitwise(backends);
     case_quant_loud_fail(backends);
     case_quant_mlp_bitwise(backends);
     case_muse_spark_audio(backends);
