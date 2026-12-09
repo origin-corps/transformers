@@ -392,6 +392,12 @@ struct fusion_model_model_kv_override {
 // absolute position); multi-sequence batches fail loudly by name.
 fusion_model * fusion_model_load_tiny(const char * path, std::string * error);
 fusion_model * fusion_model_load_gguf(const char * path, std::string * error);
+// Native .quant (QUA1) loader: tensor/format/integrity sections are
+// read with quant::QuantReader today; arch/tokenizer metadata comes
+// from the hf-quants native container section (see
+// read_quant_container_metadata in model_shim_runtime.cpp — loud-fail
+// stub until that writer lands).
+fusion_model * fusion_model_load_quant(const char * path, std::string * error);
 fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_t n_ctx_total,
                                                    uint32_t n_ctx_seq, uint32_t n_batch, uint32_t n_ubatch);
 void fusion_model_destroy(fusion_model * model);

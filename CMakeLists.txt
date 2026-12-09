@@ -821,7 +821,7 @@ if(QUANT_BUILD_MODEL_SERVER)
   # reader (quant_model_wire) and the arch catalog/factory + graph
   # builders (quant_arch_models) even without the tensor-core executor;
   # without QUANT_TENSOR_CORE decode still fails loudly by name.
-  target_link_libraries(quant_model_server PRIVATE quant_model_wire quant_arch_models quant_wire_dequant)
+  target_link_libraries(quant_model_server PRIVATE quant_model_wire quant_arch_models quant_wire_dequant quant_format)
   if(QUANT_TENSOR_CORE)
     target_compile_definitions(quant_model_server PRIVATE FUSION_SERVER_HAS_EXECUTOR=1)
   endif()
