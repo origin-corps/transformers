@@ -407,27 +407,20 @@ TransformerConfig wire_config_blob(const ModelWireFile& file) {
 }
 
 // Native-class eligibility for dense aliases: only archs whose semantics
-// DenseModel/MoEModel reproduce EXACTLY (proven families: llama dense +
-// llama-wire-arch MoE such as mixtral, and qwen2moe). QK-norm archs
-// (qwen3moe/qwen3: attn_q_norm/attn_k_norm tensors) are excluded because
-// the native classes have no QK norm — aliasing them would load silently
-// wrong logits. Everything else stays wire-section-only for native load
-// (generic arch loader still consumes it) and fails loud there.
+// DenseModel/MoEModel reproduce EXACTLY. The allowlist covers llama dense,
+// llama-wire-arch MoE (mixtral), qwen2/qwen3 dense (wire biases + QK-norm
+// natively assigned/applied per-head-before-RoPE) and qwen2moe/qwen3moe
+// (stacked experts + router/shared + QK-norm). Everything else stays
+// wire-section-only for native load (generic arch loader still consumes
+// it) and fails loud there by name.
 bool native_alias_eligible(const ModelWireFile& file, std::string& reason) {
     const ModelWireValue* arch_v = file.find_metadata("general.architecture");
     const std::string arch = arch_v != nullptr ? arch_v->as_string().value_or("") : "";
-    for (const ModelWireTensor& t : file.tensors) {
-        if (t.name.find("attn_q_norm") != std::string::npos ||
-            t.name.find("attn_k_norm") != std::string::npos) {
-            reason = "architecture '" + arch +
-                     "' carries QK-norm tensors (attn_q_norm/attn_k_norm) which "
-                     "DenseModel/MoEModel cannot represent";
-            return false;
-        }
-    }
-    if (arch != "llama" && arch != "qwen2moe") {
+    if (arch != "llama" && arch != "qwen2" && arch != "qwen3" &&
+        arch != "qwen2moe" && arch != "qwen3moe") {
         reason = "architecture '" + arch +
-                 "' has no exact DenseModel/MoEModel mapping (allowlist: llama, qwen2moe)";
+                 "' has no exact DenseModel/MoEModel mapping "
+                 "(allowlist: llama, qwen2, qwen3, qwen2moe, qwen3moe)";
         return false;
     }
     return true;
@@ -447,6 +440,12 @@ std::string dense_alias_for(const std::string& wire_name) {
         {"attn_k.weight", "attention.k_proj.weight"},
         {"attn_v.weight", "attention.v_proj.weight"},
         {"attn_output.weight", "attention.o_proj.weight"},
+        {"attn_q.bias", "attention.q_proj.bias"},
+        {"attn_k.bias", "attention.k_proj.bias"},
+        {"attn_v.bias", "attention.v_proj.bias"},
+        {"attn_output.bias", "attention.o_proj.bias"},
+        {"attn_q_norm.weight", "attention.q_norm.weight"},
+        {"attn_k_norm.weight", "attention.k_norm.weight"},
         {"ffn_gate.weight", "ffn.gate_proj.weight"},
         {"ffn_up.weight", "ffn.up_proj.weight"},
         {"ffn_down.weight", "ffn.down_proj.weight"},
