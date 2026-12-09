@@ -1613,6 +1613,7 @@ enum class SpecId {
     Plamo, Plamo2, Plamo3,
     Mimo2, Zaya1,
     Sarashina2, Xing40, Dots3Note,
+    HyV4,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -4462,6 +4463,59 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
         }
+        {   // hy_v4 (HYV4Model: DeepSeek-V3 MLA + MoE with iHC tensors,
+            // gated MLA output, learnable sink, fused stacked gate_up
+            // experts, DSA indexer on full layers; MTP dropped)
+            ArchSpec spec;
+            spec.id = SpecId::HyV4;
+            spec.wire_arch = "hy_v4";
+            spec.hf_archs = {"HYV4ForCausalLM", "hy_v4"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.hc_head.hc_head_fn", "output_hc_fn"},
+                {"model.hc_head.hc_head_base", "output_hc_base"},
+                {"model.hc_head.hc_head_scale", "output_hc_scale"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.linear_gate", "blk.{bid}.attn_gate"},
+                {"model.layers.{bid}.self_attn.learnable_sink_param", "blk.{bid}.attn_sinks"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.self_attn.indexer.k_norm", "blk.{bid}.indexer.k_norm"},
+                {"model.layers.{bid}.self_attn.indexer.weights_proj", "blk.{bid}.indexer.proj"},
+                {"model.layers.{bid}.self_attn.indexer.wk", "blk.{bid}.indexer.attn_k"},
+                {"model.layers.{bid}.self_attn.indexer.wq_b", "blk.{bid}.indexer.attn_q_b"},
+                {"model.layers.{bid}.hc_attn_layer.hc_pre.hc_fn", "blk.{bid}.hc_attn_fn"},
+                {"model.layers.{bid}.hc_attn_layer.hc_pre.hc_base", "blk.{bid}.hc_attn_base"},
+                {"model.layers.{bid}.hc_attn_layer.hc_pre.hc_scale", "blk.{bid}.hc_attn_scale"},
+                {"model.layers.{bid}.hc_mlp_layer.hc_pre.hc_fn", "blk.{bid}.hc_ffn_fn"},
+                {"model.layers.{bid}.hc_mlp_layer.hc_pre.hc_base", "blk.{bid}.hc_ffn_base"},
+                {"model.layers.{bid}.hc_mlp_layer.hc_pre.hc_scale", "blk.{bid}.hc_ffn_scale"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction_bias", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.gate_proj.weight", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.tie_skip_lm_head = true;
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -7290,6 +7344,67 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::HyV4: {
+            // DeepseekV2Model metadata with derived leading-dense count
+            // (pinned pop of n_group/topk_group==1 keys is a no-op here:
+            // generic emission only writes them when present in config —
+            // suppress explicitly to mirror the pop).
+            meta_u32(file, arch_key(arch, ".attention.head_count_kv"), 1);
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"rms_norm_eps"}).value_or(1e-6));
+            uint64_t leading_dense = cfg.u64({"first_k_dense_replace"}).value_or(0);
+            if (const Json* types = cfg.find("mlp_layer_types");
+                types != nullptr && types->type == Json::Type::Array && !types->array.empty()) {
+                uint64_t lead = 0;
+                for (const Json& item : types->array) {
+                    if (item.type == Json::Type::String && item.str == "dense") ++lead;
+                    else break;
+                }
+                leading_dense = lead;
+            }
+            meta_u32(file, arch_key(arch, ".leading_dense_block_count"), leading_dense);
+            erase_meta_key(file, arch_key(arch, ".expert_group_count"));
+            erase_meta_key(file, arch_key(arch, ".expert_group_used_count"));
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            const uint64_t kv_lora = cfg.u64({"kv_lora_rank"}).value_or(512);
+            const uint64_t rope_dim = cfg.u64({"qk_rope_head_dim"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"v_head_dim"}).value_or(0);
+            meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length"), kv_lora + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length_mla"), nope_dim + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length_mla"), v_dim);
+            if (auto v = cfg.u64({"moe_intermediate_size", "intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"n_routed_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            meta_u32(file, arch_key(arch, ".expert_shared_count"),
+                     cfg.u64({"n_shared_experts"}).value_or(0));
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            if (rope_dim != 0) meta_u32(file, arch_key(arch, ".rope.dimension_count"), rope_dim);
+            // DSA indexer (full layers only; metadata mirrors deepseek32).
+            if (auto v = cfg.u64({"index_n_heads"})) {
+                meta_u32(file, arch_key(arch, ".attention.indexer.head_count"), *v);
+            }
+            if (auto v = cfg.u64({"index_head_dim"})) {
+                meta_u32(file, arch_key(arch, ".attention.indexer.key_length"), *v);
+            }
+            if (auto v = cfg.u64({"index_topk"})) {
+                meta_u32(file, arch_key(arch, ".attention.indexer.top_k"), *v);
+            }
+            if (const Json* types = cfg.find("indexer_types");
+                types != nullptr && types->type == Json::Type::Array) {
+                std::vector<bool> flags;
+                for (const Json& item : types->array) {
+                    flags.push_back(item.type == Json::Type::String && item.str == "full");
+                }
+                meta_bool_array(file, arch_key(arch, ".attention.indexer.types"), flags);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -7857,6 +7972,39 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (!cfg.u64({"swa_kv_lora_rank"}) || !cfg.u64({"swa_q_lora_rank"}) || !cfg.u64({"index_n_heads"}) ||
             !cfg.u64({"index_head_dim"}) || !cfg.u64({"index_topk"})) {
             fail("dots3note: config.json missing required SWA/indexer fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::HyV4) {
+        // Pinned HY_V4 leading-dense derivation + agreement assert.
+        const Json* mlp_types = cfg.find("mlp_layer_types");
+        const auto explicit_k = cfg.u64({"first_k_dense_replace"});
+        if (mlp_types != nullptr && mlp_types->type == Json::Type::Array) {
+            uint64_t lead = 0;
+            for (const Json& item : mlp_types->array) {
+                if (item.type == Json::Type::String && item.str == "dense") ++lead;
+                else break;
+            }
+            bool noncontiguous = false;
+            for (size_t i = static_cast<size_t>(lead); i < mlp_types->array.size(); ++i) {
+                if (mlp_types->array[i].type == Json::Type::String && mlp_types->array[i].str == "dense") {
+                    noncontiguous = true;
+                }
+            }
+            if (noncontiguous) {
+                fail("HY_V4 converter expects a contiguous leading dense block");
+                return;
+            }
+            if (explicit_k && *explicit_k != lead) {
+                fail("HY_V4 first_k_dense_replace (" + std::to_string(*explicit_k) +
+                     ") disagrees with mlp_layer_types leading-dense count (" + std::to_string(lead) + ")");
+                return;
+            }
+        }
+        if (!cfg.u64({"moe_intermediate_size"}) || !cfg.u64({"vocab_size"}) ||
+            !cfg.u64({"kv_lora_rank"}) || !cfg.u64({"qk_rope_head_dim"}) ||
+            !cfg.u64({"qk_nope_head_dim"}) || !cfg.u64({"v_head_dim"})) {
+            fail("hy_v4: config.json missing required MLA/MoE fields");
             return;
         }
     }
@@ -8938,6 +9086,23 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
 
+    // HY_V4 suffix appends (pinned modify_tensors): experts.down_proj,
+    // learnable_sink_param, and hc_head/hc_layer hc_* gains .weight.
+    if (spec->id == SpecId::HyV4) {
+        for (SourceTensor& tensor : source_tensors) {
+            const std::string& n = tensor.name;
+            const bool hc_tail = ends_with(n, ".hc_head_fn") || ends_with(n, ".hc_head_base") ||
+                                 ends_with(n, ".hc_head_scale") || ends_with(n, ".hc_fn") ||
+                                 ends_with(n, ".hc_base") || ends_with(n, ".hc_scale");
+            if (!ends_with(n, ".weight") && !ends_with(n, ".bias") &&
+                (ends_with(n, "mlp.experts.down_proj") || ends_with(n, ".self_attn.learnable_sink_param") ||
+                 n.find(".hc_head.") != std::string::npos ||
+                 (hc_tail && n.find(".hc_pre.") != std::string::npos))) {
+                tensor.name += ".weight";
+            }
+        }
+    }
+
     // Minimax01 suppress tokens (pinned): token ids past the tokenizer
     // vocab whose embedding rows are all zero (captured pre-loop).
     std::vector<uint32_t> minimax_suppress;
@@ -9985,8 +10150,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
 
-        // DeepSeek2: skip appended MTP layers (pinned skip_mtp=True).
-        if (spec->id == SpecId::Deepseek2) {
+        // DeepSeek2/HY_V4: skip appended MTP layers (pinned skip_mtp=True).
+        if (spec->id == SpecId::Deepseek2 || spec->id == SpecId::HyV4) {
             if (const auto lbid = extract_block_id(name); lbid && *lbid >= geom.layers.value_or(0)) {
                 report.skipped_tensors.push_back(name);
                 continue;
@@ -10535,7 +10700,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".exp_probs_b.bias", tensor.shape, emitted);
         } else if ((spec->id == SpecId::Deepseek2 || spec->id == SpecId::Deepseek32 ||
                     spec->id == SpecId::GlmDsa || spec->id == SpecId::Glm4MoeLite ||
-                    spec->id == SpecId::Xing40 || spec->id == SpecId::Dots3Note) &&
+                    spec->id == SpecId::Xing40 || spec->id == SpecId::Dots3Note ||
+                    spec->id == SpecId::HyV4) &&
                    name.find(".self_attn.kv_b_proj.weight") != std::string::npos) {
             // Pinned DeepseekV2Model: fused kv_b_proj split into k_b
             // (transposed per head) and v_b along the head-dim axis.
@@ -10638,6 +10804,34 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             emit_part(0, q_rows, ".attn_q.weight");
             emit_part(q_rows, kv_rows, ".attn_k.weight");
             emit_part(q_rows + kv_rows, v_rows, ".attn_v.weight");
+        } else if (spec->id == SpecId::HyV4 && ends_with(name, "mlp.experts.gate_up_proj")) {
+            // Pinned split_gate_up: fused stacked [n_exp, 2*moe_inter, hidden].
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t moe_inter = cfg.u64({"moe_intermediate_size"}).value_or(0);
+            if (!bid || tensor.shape.size() != 3 || tensor.shape[1] != 2 * moe_inter) {
+                fail("hy_v4 gate_up_proj tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t n_exp = tensor.shape[0];
+            const uint64_t cols = tensor.shape[2];
+            std::vector<float> floats = to_floats(tensor);
+            auto emit_half = [&](bool up_part, const char* wire_suffix) {
+                std::vector<float> part;
+                part.reserve(static_cast<size_t>(n_exp * moe_inter * cols));
+                for (uint64_t e = 0; e < n_exp; ++e) {
+                    const uint64_t begin = e * 2 * moe_inter + (up_part ? moe_inter : 0);
+                    part.insert(part.end(),
+                                floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                                floats.begin() + static_cast<std::ptrdiff_t>((begin + moe_inter) * cols));
+                }
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                store_floats(part_tensor, part);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + wire_suffix, {n_exp, moe_inter, cols}, emitted);
+            };
+            emit_half(false, ".ffn_gate_exps.weight");
+            emit_half(true, ".ffn_up_exps.weight");
         } else if ((spec->id == SpecId::Afmoe || spec->id == SpecId::Kolibri1) &&
                    ends_with(name, ".expert_bias")) {
             // Pinned AfmoeModel.filter_tensors appends ".bias" before mapping.
