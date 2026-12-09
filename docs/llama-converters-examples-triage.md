@@ -359,6 +359,17 @@ text class (hybrid KDA/MLA layers with branch-dependent f/g routing,
 conv views, expert stacking, NextN kept; BailingMoeV3VL vision classes
 deferred, file partial below).
 
+Delivered in the converters wave 17 slice (rebased onto integrator tip
+`3534208`, live union 122 specs / 112 wires before this batch): 4 further
+specs (126 total live, 116 distinct wire architectures) — whole-file
+completions of `beam.py` (NoPE/SWA validation, temperature keys,
+leading-dense MoE, `<|return|>` eot) and `clover.py` (Qwen3Next base +
+V-head tiled reorder, `bd_*` drops); `llama.py` Llama4Model text class
+(gate_up transpose-split pre-pass, down transpose, interleave step);
+`qwen.py` Qwen3NextModel (in_proj_qkvz split, recurrent array,
+norm+1 exceptions). `llama.py`/`qwen.py` remain partial (Llama4 vision,
+Qwen3.5 linear-attention/MRoPE classes deferred below).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -371,7 +382,7 @@ tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `talkie.py`, `jais.py`, `mellum.py`, `grovemoe.py`, `k2_horizon.py`,
 `laguna.py`, `bailingmoe.py`, `dbrx.py`, `chameleon.py`, `grok.py`,
 `deci.py`, `jamba.py`, `limite.py`, `gpt_oss.py`, `ergo.py`,
-`chatglm.py`, `mamba.py`, `falcon_h1.py`, `plamo.py`, `zaya1.py`, `xing.py`, `hy_v4.py` — 57 files.
+`chatglm.py`, `mamba.py`, `falcon_h1.py`, `plamo.py`, `zaya1.py`, `xing.py`, `hy_v4.py`, `beam.py`, `clover.py` — 59 files.
 Sentencepiece-tokenizer architectures among these (baichuan, bitnet,
 orion, internlm2/3, apertus, pangu-embedded, gemma-family and phi-family
 specs in partial files, ernie, arctic, minicpm3) now also convert from a
@@ -423,9 +434,9 @@ architectures outside the causal TextModel converter scope — exact
 blocker: no causal Fusion wire exists for them); all remaining
 MmprojModel/vision/audio classes (vision field owns them).
 
-**Remaining**: of the 132 enumerated files below, 57 are whole-file
+**Remaining**: of the 132 enumerated files below, 59 are whole-file
 done, 18 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **57 files are untouched** — each a
+counted as delivered-partial), and **55 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
