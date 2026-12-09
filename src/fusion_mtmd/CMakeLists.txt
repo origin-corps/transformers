@@ -148,7 +148,7 @@ add_executable(fusion_mtmd_runtime_verify
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_fusion_mtmd_runtime_verify.cpp)
 target_include_directories(fusion_mtmd_runtime_verify PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fusion_mtmd_runtime_verify PRIVATE fusion_mtmd quant_format)
+target_link_libraries(fusion_mtmd_runtime_verify PRIVATE fusion_mtmd quant_format quant_model_wire)
 set_target_properties(fusion_mtmd_runtime_verify PROPERTIES CXX_STANDARD 20)
 add_test(NAME fusion_mtmd_runtime_verify COMMAND fusion_mtmd_runtime_verify)
 

@@ -44,6 +44,7 @@
 #include "quant_gguf.h"                  // gguf write API (reference GGUF file)
 
 #include "quant_tensor.h"
+#include "adapters/quant_wire.h"
 #include "quant_tensor_backend.h"
 
 #include <cmath>
@@ -58,6 +59,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <filesystem>
 
 namespace {
 
@@ -5603,6 +5605,140 @@ void case_chatterbox_gen(fusion_mtmd_backends & backends) {
 }
 
 
+// ---------------------------------------------------------------------------
+// Pass G (.quant round-trip): provisioned tensors -> native .quant (QUA1 +
+// QW01 wire section via adapters/quant_wire.h) -> read back -> rebuild ->
+// embeddings bitwise equal. The mtmd GGUF loader itself cannot consume
+// .quant at this tip (gguf_init_from_reader requires GGUF magic), so this
+// proves the container round-trip + graph-level equivalence, counted
+// separately (QUANT_ROUNDTRIP) to avoid double-counting verified types.
+// ---------------------------------------------------------------------------
+
+int g_quant_roundtrip = 0;
+
+void quant_serialize(SynthModel & s, const char * arch, const char * proj_name,
+                     quant::adapters::ModelWireFile & out) {
+    out.version = 3;
+    out.alignment = 32;
+    out.metadata.push_back({"general.architecture", quant::adapters::ModelWireValue::make_string(arch)});
+    out.metadata.push_back({"clip.projector_type", quant::adapters::ModelWireValue::make_string(proj_name)});
+    for (auto & [t, kind] : s.tensors) {
+        quant::adapters::ModelWireTensor wt;
+        wt.name = quant_tensor_get_name(t);
+        wt.data_type = 0; // F32
+        const int nd = quant_tensor_n_dims(t);
+        for (int i = 0; i < nd; i++) wt.dimensions.push_back((uint64_t) t->ne[i]);
+        wt.bytes.resize(quant_tensor_nbytes(t));
+        quant_tensor_backend_tensor_get(t, wt.bytes.data(), 0, wt.bytes.size());
+        out.tensors.push_back(std::move(wt));
+    }
+}
+
+void quant_check_case_common(const char * label, bool ok, const std::string & what) {
+    check(ok, (label + std::string(": ") + what).c_str());
+}
+
+template <typename ProvisionFn>
+void run_quant_roundtrip(const char * label, fusion_mtmd_backends & backends, ProvisionFn provision,
+                         const char * proj_name, const fusion_mtmd_image_f32 & img, bool is_audio) {
+    if (!want_case(label)) return;
+    // A: direct provision + encode
+    SynthModel sa;
+    sa.init_ctx();
+    provision(sa);
+    sa.finish(backends.backend_cpu);
+    auto & ma = sa.model;
+    const int tokens = ma.n_output_tokens(&img);
+    fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+    fusion_mtmd_subcontext suba(ma, backends, sp);
+    auto ra = run_encode(suba, ma, img, is_audio, tokens);
+
+    // serialize -> write .quant -> read back
+    quant::adapters::ModelWireFile wire;
+    quant_serialize(sa, "clip", proj_name, wire);
+    const std::string path = (std::filesystem::temp_directory_path() / ("fusion_mtmd_quant_" + std::string(label) + ".quant")).string();
+    quant::adapters::ModelWireIoResult io;
+    quant::adapters::write_quant_wire_file(path, wire, io);
+    quant_check_case_common(label, io.ok, "write_quant_wire_file: " + io.error);
+    quant_check_case_common(label, quant::adapters::model_wire_file_is_quant(path), "QUA1 magic sniff");
+    quant_check_case_common(label, quant::adapters::quant_file_has_wire_section(path), "wire section flag sniff");
+    quant::adapters::ModelWireFile back;
+    quant::adapters::read_quant_wire_file(path, back, io);
+    quant_check_case_common(label, io.ok, "read_quant_wire_file: " + io.error);
+    bool meta_ok = back.metadata.size() == wire.metadata.size();
+    if (meta_ok) {
+        auto * arch = back.find_metadata("general.architecture");
+        auto * proj = back.find_metadata("clip.projector_type");
+        meta_ok = arch && arch->as_string().value_or("") == "clip" &&
+                  proj && proj->as_string().value_or("") == proj_name;
+    }
+    quant_check_case_common(label, meta_ok, "metadata round-trips (architecture + projector_type)");
+    bool tensors_ok = back.tensors.size() == wire.tensors.size();
+    if (tensors_ok) {
+        for (auto & wt : wire.tensors) {
+            const auto * bt = back.find_tensor(wt.name);
+            if (!bt || bt->dimensions != wt.dimensions || bt->data_type != wt.data_type || bt->bytes != wt.bytes) {
+                tensors_ok = false;
+                break;
+            }
+        }
+    }
+    quant_check_case_common(label, tensors_ok, "all wire tensors bitwise equal after round-trip");
+
+    // B: rebuild from read-back bytes, encode, bitwise-compare embeddings
+    SynthModel sb;
+    sb.init_ctx();
+    provision(sb);
+    sb.finish(backends.backend_cpu);
+    bool load_ok = true;
+    for (auto & [t, kind] : sb.tensors) {
+        const auto * bt = back.find_tensor(quant_tensor_get_name(t));
+        if (!bt || bt->bytes.size() != quant_tensor_nbytes(t)) { load_ok = false; break; }
+        quant_tensor_backend_tensor_set(t, bt->bytes.data(), 0, bt->bytes.size());
+    }
+    quant_check_case_common(label, load_ok, "rebuilt tensors accept read-back bytes by name");
+    auto & mb = sb.model;
+    fusion_mtmd_subcontext subb(mb, backends, sp);
+    auto rb = run_encode(subb, mb, img, is_audio, tokens);
+    bool emb_ok = ra.ok && rb.ok && ra.out.size() == rb.out.size() &&
+                  (ra.out.empty() || std::memcmp(ra.out.data(), rb.out.data(), ra.out.size() * sizeof(float)) == 0);
+    std::printf("%s (.quant round-trip):\n", label);
+    check(ra.ok && rb.ok, "both direct and round-tripped encodes succeeded");
+    check(emb_ok, "embeddings bitwise equal (direct vs .quant round-trip)");
+    if (io.ok && meta_ok && tensors_ok && load_ok && emb_ok) g_quant_roundtrip++;
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+void case_quant_mlp(fusion_mtmd_backends & backends) {
+    run_quant_roundtrip("QUANT_MLP", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MLP);
+        m.hparams.n_layer = 2;
+        m.hparams.has_llava_projector = true;
+        m.layers.resize(1);
+        provision_layer(s, m.layers[0], "mlp.blk0", false, false);
+        m.patch_embeddings_0 = s.make("mlp.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+        m.position_embeddings = s.make("mlp.pos_embd", FillKind::Pos, {kEmbd, 16});
+        m.mm_0_w = s.make("mlp.mm0.w", FillKind::Mat, {kEmbd, kFF});
+        m.mm_0_b = s.make("mlp.mm0.b", FillKind::Bias, {kFF});
+        m.mm_2_w = s.make("mlp.mm2.w", FillKind::Mat, {kFF, kText});
+        m.mm_2_b = s.make("mlp.mm2.b", FillKind::Bias, {kText});
+    }, "mlp", make_image(kImg, kImg, false), false);
+}
+
+void case_quant_qwen2a(fusion_mtmd_backends & backends) {
+    run_quant_roundtrip("QUANT_QWEN2A", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_QWEN2A);
+        m.layers.resize(1);
+        provision_whisper_base(s, m, "QUANT_QWEN2A");
+        m.mm_fc_w = s.make("vox.mm_fc.w", FillKind::Mat, {kEmbd, kText});
+        m.mm_fc_b = s.make("vox.mm_fc.b", FillKind::Bias, {kText});
+    }, "qwen2a", make_image(16, 8, true), true);
+}
+
+
 } // namespace
 
 int main() {
@@ -5730,6 +5866,9 @@ int main() {
     case_music3_gen(backends);
     case_voxcpm2_gen(backends);
     case_chatterbox_gen(backends);
+    case_quant_mlp(backends);
+    case_quant_qwen2a(backends);
+    std::printf("  .quant round-trip types: %d\n", g_quant_roundtrip);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
     std::printf("  shared-scheduler unexpected reallocs: %d\n", (int) backends.n_reallocs_unexpected);
 
