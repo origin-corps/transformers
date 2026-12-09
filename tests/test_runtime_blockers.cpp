@@ -1443,6 +1443,27 @@ int main() {
         };
         for (const auto & c : cases) {
             const std::string base = tmp + "\\draft_" + c.arch + "_" + std::to_string(c.bc);
+            const std::string g_path = base + ".gguf";
+            const std::string f_path = base + "_fqm1.quant";
+            const std::string q_path = base + "_qw01.quant";
+            CHECK(write_min_gguf(g_path, c.arch, c.bc, c.tensors));
+            CHECK(write_fqm1_quant(f_path, c.arch, c.bc, c.tensors));
+            CHECK(write_qw01_quant(q_path, c.arch, c.bc, c.tensors));
+            auto tg = fusion_speculative_types_from_gguf(g_path);
+            auto tf = fusion_speculative_types_from_gguf(f_path);
+            auto tq = fusion_speculative_types_from_gguf(q_path);
+            CHECK(tf == tg);
+            CHECK(tq == tg);
+            if (c.want == FUSION_SPECULATIVE_TYPE_NONE) {
+                CHECK(tg.empty());
+            } else {
+                CHECK(tg.size() == 1 && tg[0] == c.want);
+            }
+        }
+        // bare flat .quant (Â§8 fixture): no detection (named loud log)
+        CHECK(fusion_speculative_types_from_gguf(tmp + "\\tiny_qwen3.quant").empty());
+    }
+
     // =============== (12) shim speculative delegate + QW01 LoRA adapter ===============
     {
         // Shim twin delegates to the common (QUA1-aware) detector.
