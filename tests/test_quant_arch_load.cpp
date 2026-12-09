@@ -615,7 +615,7 @@ int main() {
         CHECK(quant::write_quant_arch_file(manifest, path, &error));
         quant::QuantArchPayloads pl;
         CHECK(!quant::load_quant_arch_file(path, pl, &error));
-        CHECK(error.find("no QW01") != std::string::npos);
+        CHECK(error.find("carries no payload") != std::string::npos);
         std::error_code ec; std::filesystem::remove(path, ec);
     }
     // Payload decode-equal (llama dense + MoE): F32 payloads generated
@@ -1104,6 +1104,151 @@ int main() {
             }
         check_payload_type("nvfp4", 40, p2, exp2, {});
     }
+
+    // ---- QMN1 payload path: writer overload + decode-equal ----
+    {
+        quant::MockArchSpec spec;
+        spec.wire = "llama";
+        const std::vector<uint8_t> gguf_bytes = quant::build_mock_dense_bytes(spec);
+        const auto manifest = quant::parse_mock_gguf(gguf_bytes);
+        std::unordered_map<std::string, std::vector<float>> payload_map;
+        for (const auto& [name, dims] : manifest.tensors) {
+            int64_t n = 1;
+            for (int d = 0; d < 4; ++d) n *= dims[d];
+            payload_map[name] = gen_f32_tensor(name, n);
+        }
+        const std::string path = tmp_path("quant_qmn1_payload.quant");
+        std::string error;
+        CHECK(quant::write_quant_arch_file(manifest, payload_map, path, &error));
+        if (failures != 0) std::printf("qmn1 write error: %s\n", error.c_str());
+        quant::QuantArchPayloads payloads;
+        CHECK(quant::load_quant_arch_file(path, payloads, &error));
+        if (failures != 0) std::printf("qmn1 payload error: %s\n", error.c_str());
+        CHECK(payloads.f32_tensors.size() == manifest.tensors.size());
+        for (const auto& [name, buf] : payload_map) {
+            auto it = payloads.f32_tensors.find(name);
+            CHECK(it != payloads.f32_tensors.end() && it->second == buf);
+        }
+        auto gguf_res = quant::make_arch_model_from_bytes(gguf_bytes);
+        auto quant_res = quant::make_arch_model_from_quant(path);
+        CHECK(gguf_res.model != nullptr);
+        CHECK(quant_res.model != nullptr);
+        if (gguf_res.model && quant_res.model) {
+            std::vector<float> lg, lq;
+            const auto pin = quant::quant_arch_payload_inputs(payloads);
+            if (run_decode("qmn1_payload", *gguf_res.model, lg) &&
+                run_decode_with("qmn1_payload", *quant_res.model, pin, lq)) {
+                CHECK(lg.size() == lq.size() && !lg.empty());
+                CHECK(std::memcmp(lg.data(), lq.data(), lg.size() * sizeof(float)) == 0);
+            }
+        }
+        // Writer loud failures: unknown name / wrong size.
+        {
+            auto bad = payload_map;
+            bad["nope"] = {1.0f};
+            CHECK(!quant::write_quant_arch_file(manifest, bad, path, &error));
+            CHECK(error.find("unknown tensor") != std::string::npos);
+            bad = payload_map;
+            bad.begin()->second = {1.0f};
+            CHECK(!quant::write_quant_arch_file(manifest, bad, path, &error));
+            CHECK(error.find("elements, expected") != std::string::npos);
+        }
+        std::error_code ec; std::filesystem::remove(path, ec);
+    }
+
+    // ---- factory gap: QW01 file with Q4_1 (unmapped) tensor ----
+    // Manifest-only load stays loud by name; factory load succeeds
+    // via the decoded payload manifest and decodes equal.
+    {
+        quant::MockArchSpec spec;
+        spec.wire = "llama";
+        const std::vector<uint8_t> gguf_bytes = quant::build_mock_dense_bytes(spec);
+        const auto manifest = quant::parse_mock_gguf(gguf_bytes);
+        // token_embd [32,50] as Q4_1: 50 blocks x 20B (d=0.25, m=0).
+        std::vector<WireTensorIn> tensors;
+        std::vector<float> tok_expected;
+        int64_t tok_elems = 1;
+        for (int d = 0; d < 4; ++d) tok_elems *= manifest.tensors.at("token_embd.weight")[static_cast<size_t>(d)];
+        tok_expected.assign(static_cast<size_t>(tok_elems), 0.0f);
+        for (const auto& [name, dims] : manifest.tensors) {
+            WireTensorIn t;
+            t.name = name;
+            uint32_t ndims = 1;
+            for (uint32_t d = 0; d < 4; ++d) if (dims[d] != 1) ndims = d + 1;
+            for (int32_t d = int32_t(ndims) - 1; d >= 0; --d) t.wire_dims.push_back(uint64_t(dims[size_t(d)]));
+            if (name == "token_embd.weight") {
+                t.code = 3;
+                for (int64_t b = 0; b < tok_elems / 32; ++b) {
+                    put_u16le(t.bytes, 0x3400); // d=0.25
+                    put_u16le(t.bytes, 0x0000); // m=0
+                    for (int j = 0; j < 16; ++j) {
+                        const int lo = int((b * 32 + j) % 16), hi = int((b * 32 + j + 16) % 16);
+                        t.bytes.push_back(uint8_t(lo | (hi << 4)));
+                        tok_expected[size_t(b * 32 + j)] = float(lo) * 0.25f;
+                        tok_expected[size_t(b * 32 + j + 16)] = float(hi) * 0.25f;
+                    }
+                }
+            } else {
+                int64_t n = 1;
+                for (int d = 0; d < 4; ++d) n *= dims[d];
+                t.code = 0;
+                const std::vector<float> buf = gen_f32_tensor(name, n);
+                t.bytes.resize(buf.size() * sizeof(float));
+                std::memcpy(t.bytes.data(), buf.data(), t.bytes.size());
+            }
+            tensors.push_back(std::move(t));
+        }
+        const std::string path = tmp_path("quant_factory_q41.quant");
+        CHECK(write_wire_quant_file(path, &manifest, tensors));
+        std::string error;
+        quant::FusionFileManifest mm;
+        CHECK(!quant::load_quant_arch_manifest(path, mm, &error));
+        CHECK(error.find("ArchElemType mapping") != std::string::npos);
+        auto quant_res = quant::make_arch_model_from_quant(path);
+        CHECK(quant_res.model != nullptr);
+        if (!quant_res.model) std::printf("factory error: %s\n", quant_res.error.c_str());
+        auto gguf_res = quant::make_arch_model_from_bytes(gguf_bytes);
+        CHECK(gguf_res.model != nullptr);
+        if (gguf_res.model && quant_res.model) {
+            quant::QuantArchPayloads payloads;
+            CHECK(quant::load_quant_arch_file(path, payloads, &error));
+            auto tit = payloads.f32_tensors.find("token_embd.weight");
+            CHECK(tit != payloads.f32_tensors.end() && tit->second == tok_expected);
+            std::unordered_map<std::string, quant::FusionExecutorInput> extra;
+            extra["token_embd.weight"] = quant::FusionExecutorInput{tok_expected.data(), tok_elems};
+            std::vector<float> lg, lq;
+            const auto pin = quant::quant_arch_payload_inputs(payloads);
+            if (run_decode_with("factory_q41", *gguf_res.model, extra, lg) &&
+                run_decode_with("factory_q41", *quant_res.model, pin, lq)) {
+                CHECK(lg.size() == lq.size() && !lg.empty());
+                CHECK(std::memcmp(lg.data(), lq.data(), lg.size() * sizeof(float)) == 0);
+            }
+        }
+        std::error_code ec; std::filesystem::remove(path, ec);
+    }
+    // Loud: SHA256-tagged file with corrupt trailer -> named mismatch.
+    {
+        quant::MockArchSpec spec; spec.wire = "llama";
+        const auto manifest = quant::parse_mock_gguf(quant::build_mock_dense_bytes(spec));
+        const std::string path = tmp_path("quant_sha.quant");
+        std::string error;
+        CHECK(quant::write_quant_arch_file(manifest, path, &error));
+        {
+            std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+            CHECK(bool(f));
+            f.seekp(8);
+            uint32_t flags = quant::QUANT_FLAG_SHA256_TAG;
+            f.write(reinterpret_cast<const char*>(&flags), 4);
+            f.seekp(0, std::ios::end);
+            const char zeros[32] = {};
+            f.write(zeros, 32);
+        }
+        quant::FusionFileManifest m;
+        CHECK(!quant::load_quant_arch_manifest(path, m, &error));
+        CHECK(error.find("SHA256") != std::string::npos);
+        std::error_code ec; std::filesystem::remove(path, ec);
+    }
+
 if (failures == 0) {
         std::printf("test_quant_arch_load: ALL OK\n");
         return 0;
