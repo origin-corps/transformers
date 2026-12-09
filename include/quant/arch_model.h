@@ -154,6 +154,7 @@ struct FusionArchHyperparams {
     float expert_weights_scale = 1.0f;
     float kda_gate_lower_bound = 0.0f; // KDA/Bailingmoe3 gate lower bound (additive)
     float f_post_norm_eps = 0.0f;      // MuseSpark weightless post norms (additive)
+    float f_attn_value_scale = 0.0f;   // MiMo2 attention output value scale (additive; 0 = unset)
     // GroveMoE chunk-expert routing (additive; 0 = unused by other archs)
     float expert_group_scale = 0.0f;
     uint32_t n_group_experts = 0;
