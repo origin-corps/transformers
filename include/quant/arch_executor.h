@@ -100,7 +100,17 @@ struct FusionKvLayerState {
 
 using FusionKvCache = std::vector<FusionKvLayerState>;
 
+// Which tensor-core backend executes the graph. Cpu is the default and
+// always available; Vulkan requires the tensor-core Vulkan backend to be
+// compiled in (QUANT_TENSOR_VULKAN) and a Vulkan device at runtime -
+// requesting it without them fails loudly, never silently falls back.
+enum class FusionExecutorBackend {
+    Cpu,
+    Vulkan,
+};
+
 struct FusionExecutorRunOptions {
+    FusionExecutorBackend backend = FusionExecutorBackend::Cpu;
     // Fed for matching named inputs, taking precedence over
     // named_inputs. A name present here needs no named_inputs entry.
     const FusionStateMap * state_in = nullptr;
@@ -146,6 +156,8 @@ public:
 private:
     void * ctx_ = nullptr;     // quant_tensor_context*
     void * backend_ = nullptr; // quant_tensor_backend_t
+    FusionExecutorBackend backend_kind_ = FusionExecutorBackend::Cpu;
+    bool backend_initialized_ = false;
 };
 
 } // namespace quant
