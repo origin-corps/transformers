@@ -154,6 +154,10 @@ static std::vector<std::pair<std::string, Tensor>> collect_named_tensors(const D
         tensors.emplace_back(p + "attention.k_proj.weight", l.attention.k_proj.weight);
         tensors.emplace_back(p + "attention.v_proj.weight", l.attention.v_proj.weight);
         tensors.emplace_back(p + "attention.o_proj.weight", l.attention.o_proj.weight);
+        if (l.attention.q_norm)
+            tensors.emplace_back(p + "attention.q_norm.weight", l.attention.q_norm->weight);
+        if (l.attention.k_norm)
+            tensors.emplace_back(p + "attention.k_norm.weight", l.attention.k_norm->weight);
         tensors.emplace_back(p + "ffn.gate_proj.weight", l.ffn.gate_proj.weight);
         tensors.emplace_back(p + "ffn.up_proj.weight", l.ffn.up_proj.weight);
         tensors.emplace_back(p + "ffn.down_proj.weight", l.ffn.down_proj.weight);
@@ -386,6 +390,32 @@ void DenseModel::load_weights_from_map(
         dst.copy_from(it->second);
     };
 
+    // Optional tensors (qwen2/qwen3 biases + QK norms): assigned when the
+    // map carries them; a present-but-mismatched tensor is a loud error.
+    auto assign_opt = [&](const std::string& name, Tensor& dst) {
+        auto it = loaded_weights.find(name);
+        if (it == loaded_weights.end()) return;
+        if (it->second.numel() != dst.numel()) {
+            load_errors.push_back("shape mismatch: " + name + " file=" +
+                                  std::to_string(it->second.numel()) + " model=" +
+                                  std::to_string(dst.numel()));
+            return;
+        }
+        dst.copy_from(it->second);
+    };
+    auto assign_qk_norm = [&](const std::string& name, std::optional<RMSNorm>& dst) {
+        auto it = loaded_weights.find(name);
+        if (it == loaded_weights.end()) return;
+        if (it->second.numel() != config.head_dim) {
+            load_errors.push_back("shape mismatch: " + name + " file=" +
+                                  std::to_string(it->second.numel()) + " model=" +
+                                  std::to_string(config.head_dim));
+            return;
+        }
+        dst.emplace(config.head_dim, config.norm_eps);
+        dst->weight.copy_from(it->second);
+    };
+
     assign("tok_embeddings.weight", tok_embeddings->weight);
     for (size_t i = 0; i < layers.size(); i++) {
         std::string p = "layers." + std::to_string(i) + ".";
@@ -396,6 +426,12 @@ void DenseModel::load_weights_from_map(
         assign(p + "attention.k_proj.weight", l.attention.k_proj.weight);
         assign(p + "attention.v_proj.weight", l.attention.v_proj.weight);
         assign(p + "attention.o_proj.weight", l.attention.o_proj.weight);
+        assign_opt(p + "attention.q_proj.bias", l.attention.q_proj.bias);
+        assign_opt(p + "attention.k_proj.bias", l.attention.k_proj.bias);
+        assign_opt(p + "attention.v_proj.bias", l.attention.v_proj.bias);
+        assign_opt(p + "attention.o_proj.bias", l.attention.o_proj.bias);
+        assign_qk_norm(p + "attention.q_norm.weight", l.attention.q_norm);
+        assign_qk_norm(p + "attention.k_norm.weight", l.attention.k_norm);
         assign(p + "ffn.gate_proj.weight", l.ffn.gate_proj.weight);
         assign(p + "ffn.up_proj.weight", l.ffn.up_proj.weight);
         assign(p + "ffn.down_proj.weight", l.ffn.down_proj.weight);

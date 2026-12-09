@@ -333,6 +333,9 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         Tensor q_t = AutogradEngine::transpose_op(q_reshaped, 1, 2);
         Tensor k_t = AutogradEngine::transpose_op(k_reshaped, 1, 2);
         Tensor v_t = AutogradEngine::transpose_op(v_reshaped, 1, 2);
+        // QK-norm (pinned order: per-head RMSNorm BEFORE RoPE).
+        if (q_norm) q_t = q_norm->forward(q_t);
+        if (k_norm) k_t = k_norm->forward(k_t);
         Tensor q_rope = AutogradEngine::rotary_op(q_t, rope.cos_cached, rope.sin_cached, 0, S);
         Tensor k_rope = AutogradEngine::rotary_op(k_t, rope.cos_cached, rope.sin_cached, 0, S);
         attn_out = AutogradEngine::attention_op(q_rope, k_rope, v_t, num_heads, num_kv_heads, head_dim);
@@ -340,6 +343,9 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         Tensor q_t = q_reshaped.transpose(1, 2);  // {B, H, S, D}
         Tensor k_t = k_reshaped.transpose(1, 2);  // {B, KV_H, S, D}
         Tensor v_t = v_reshaped.transpose(1, 2);  // {B, KV_H, S, D}
+        // QK-norm (pinned order: per-head RMSNorm BEFORE RoPE/cache).
+        if (q_norm) q_t = q_norm->forward(q_t);
+        if (k_norm) k_t = k_norm->forward(k_t);
         
         int64_t seq_start = 0;
         int64_t S_full = S;
