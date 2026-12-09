@@ -2420,7 +2420,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 116, "supported wire arch count is 116 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 117, "supported wire arch count is 117 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2445,7 +2445,8 @@ void test_supported_registry() {
               contains("hunyuan-dense") && contains("hunyuan-moe") && contains("minimax-01") && contains("minimax-m2") &&
               contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2") && contains("zaya1") &&
               contains("xing4_0") && contains("dots3note") && contains("hy_v4") && contains("bailingmoe3") &&
-              contains("beam") && contains("llama4") && contains("qwen3next") && contains("clover_moe"),
+              contains("beam") && contains("llama4") && contains("qwen3next") && contains("clover_moe") &&
+              contains("metis16"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -6837,6 +6838,103 @@ void test_clover_moe() {
           "clover experts stacked");
 }
 
+void test_metis16() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Metis16ForCausalLM\"],\"hidden_size\":4,\"num_hidden_layers\":1,"
+        "\"num_attention_heads\":1,\"num_key_value_heads\":1,\"vocab_size\":5,"
+        "\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"num_passes\":2,\"n_streams\":2,\"attention_layer_indices\":[0],"
+        "\"expert_intermediate_size\":8,\"shared_expert_intermediate_size\":8,\"latent_dim\":4,"
+        "\"mamba_expand\":2,\"mamba_d_conv\":4,\"mamba_d_state\":16,\"mamba_head_dim\":8,"
+        "\"mamba_n_groups\":1,\"mamba_norm_eps\":1e-5,"
+        "\"memory_dim\":4,\"route_feature_dim\":2,\"continuation_logit_limit\":10.0,"
+        "\"attention_pass_lora_rank\":2,\"mhc_sinkhorn_iterations\":2,"
+        "\"num_experts\":2,\"n_routed_experts\":2,\"num_experts_per_tok\":1,\"max_routed_k\":2,\"eos_token_id\":[4,5]}";
+    std::vector<FixtureTensor> tensors = {
+        {"embedding.weight", {5, 4}, seq(100, 20)},
+        {"norm.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"stream_embeddings", {2, 5, 4}, seq(200, 40)},
+        {"pass_embeddings", {2, 4}, {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}},
+        {"depth_budget.multiplier", {1}, {1.0f}},
+        {"depth_memory.pass_embeddings", {2, 4}, seq(300, 8)},
+        {"depth_memory.anchor_embeddings", {2, 4}, seq(400, 8)},
+        {"depth_memory.state_write.weight", {4, 4}, seq(500, 16)},
+        {"depth_memory.state_write.bias", {4}, seq(600, 4)},
+        {"depth_memory.metadata_write.weight", {4, 4}, seq(700, 16)},
+        {"depth_memory.metadata_write.bias", {4}, seq(800, 4)},
+        {"depth_memory.query.weight", {4, 4}, seq(900, 16)},
+        {"depth_memory.key.weight", {4, 4}, seq(1000, 16)},
+        {"depth_memory.value.weight", {4, 4}, seq(1100, 16)},
+        {"depth_memory.output.weight", {4, 4}, seq(1200, 16)},
+        {"depth_memory.route_projection.weight", {4, 13}, seq(1300, 52)},
+        {"depth_memory.stream_gate", {4, 4}, seq(1400, 16)},
+        {"depth_memory.stream_gate_bias", {4}, seq(1500, 4)},
+        {"continuation.hidden.weight", {4, 13}, seq(1600, 52)},
+        {"continuation.output.weight", {5, 4}, seq(1700, 20)},
+        {"layers.0.mixer_connection.norm.weight", {4}, seq(60, 4)},
+        {"layers.0.mixer_connection.controller.weight", {8, 4}, {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}},
+        {"layers.0.mixer_connection.controller.bias", {8}, std::vector<float>(8, 0.0f)},
+        {"layers.0.mixer_connection.mix_logits", {4}, {0.0f, 0.0f, 0.0f, 0.0f}},
+        {"layers.0.mixer_connection.read_logits", {4}, {0.0f, 0.0f, 0.0f, 0.0f}},
+        {"layers.0.mixer_connection.write_logits", {4}, {0.0f, 0.0f, 0.0f, 0.0f}},
+        {"layers.0.mixer.impl.mixer.in_proj.weight", {8, 4}, seq(0, 32)},
+        {"layers.0.mixer.qkv.weight", {12, 4}, seq(0, 48)},
+        {"layers.0.mixer.out.weight", {4, 4}, seq(400, 16)},
+        {"layers.0.mixer.pass_lora_down.weight", {2, 4}, seq(500, 8)},
+        {"layers.0.mixer.pass_lora_up.weight", {4, 2}, seq(600, 8)},
+        {"layers.0.mixer.pass_gates", {4, 4}, seq(700, 16)},
+        {"layers.0.mixer.impl.mixer.conv1d.weight", {8, 1, 4}, seq(200, 32)},
+        {"layers.0.mixer.impl.mixer.dt_bias", {8}, seq(300, 8)},
+        {"layers.0.mixer.impl.mixer.A_log", {8}, std::vector<float>(8, 0.0f)},
+        {"layers.0.mixer.impl.mixer.D", {8}, seq(500, 8)},
+        {"layers.0.mixer.impl.mixer.norm.weight", {8}, seq(600, 8)},
+        {"layers.0.mixer.impl.mixer.out_proj.weight", {4, 8}, seq(700, 32)},
+        {"layers.0.moe_connection.norm.weight", {4}, seq(70, 4)},
+        {"layers.0.moe_connection.controller.weight", {8, 4}, {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}},
+        {"layers.0.moe_connection.controller.bias", {8}, std::vector<float>(8, 0.0f)},
+        {"layers.0.moe_connection.mix_logits", {4}, std::vector<float>(4, 0.0f)},
+        {"layers.0.moe_connection.read_logits", {4}, std::vector<float>(4, 0.0f)},
+        {"layers.0.moe_connection.write_logits", {4}, std::vector<float>(4, 0.0f)},
+        {"layers.0.moe.expert_router.weight", {2, 4}, seq(450, 8)},
+        {"layers.0.moe.selection_bias", {2}, seq(460, 2)},
+        {"layers.0.moe.expert_embeddings", {2, 8}, seq(470, 16)},
+        {"layers.0.moe.latent_down.weight", {4, 4}, seq(800, 16)},
+        {"layers.0.moe.latent_up.weight", {4, 4}, seq(900, 16)},
+        {"layers.0.moe.local_experts.down.weight", {4, 8}, seq(1000, 32)},
+        {"layers.0.moe.local_experts.gate_up.weight", {16, 4}, seq(2000, 64)},
+        {"layers.0.moe.shared_expert.gate_up.weight", {16, 4}, seq(2100, 64)},
+        {"layers.0.moe.shared_expert.down.weight", {4, 8}, seq(2200, 32)},
+    };
+    const auto dir = make_fixture_dir("fixture_metis16", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_metis16.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "metis16"), "metis16 arch");
+    check(meta_is_u32(file, "metis16.block_count", 2), "metis16 expanded block_count passes*layers");
+    check(meta_is_u32(file, "metis16.metis.pass_count", 2), "metis16 pass count");
+    check(meta_is_u32(file, "metis16.hyper_connection.count", 2), "metis16 hc count n_streams");
+    check(meta_is_u32(file, "metis16.attention.pass_lora_rank", 2), "metis16 pass lora rank");
+    check(meta_is_u32(file, "tokenizer.ggml.eot_token_id", 4), "metis16 eot first eos entry");
+    const auto* mix = file.find_tensor("blk.0.hc_attn_mix.weight");
+    check(mix != nullptr, "metis16 hc attn mix generated");
+    if (mix != nullptr) {
+        const std::vector<float> d = read_f32(*mix);
+        check(d.size() == 8 && std::abs(d[0] + d[1] - 1.0f) < 2e-2f && d[0] > 0.5f && d[0] < 0.95f,
+              "metis16 sinkhorn rows ~sum to 1, diagonal-biased");
+    }
+    check(file.find_tensor("depth_mem_entry_bias") != nullptr, "metis16 entry bias generated");
+    check(file.find_tensor("stream_embd.weight") != nullptr, "metis16 stream_embd present");
+    const auto* conv = file.find_tensor("blk.0.ssm_conv1d.weight");
+    check(conv != nullptr && conv->dimensions == std::vector<uint64_t>({4, 8}), "metis16 conv squeeze(1)");
+    const auto* route0 = file.find_tensor("depth_mem_route_state.weight");
+    check(route0 != nullptr && route0->dimensions == std::vector<uint64_t>({4, 4}), "metis16 route split state dims");
+    check(file.find_tensor("depth_mem_route_hist.weight") != nullptr, "metis16 route split hist present");
+    check(file.find_tensor("cont_hidden_route.weight") != nullptr, "metis16 continuation split present");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "metis16 shared gate_up split gate");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -7111,6 +7209,7 @@ int main() {
     test_llama4();
     test_qwen3next();
     test_clover_moe();
+    test_metis16();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
