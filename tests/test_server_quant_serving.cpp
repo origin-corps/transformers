@@ -26,6 +26,7 @@
 #include "model_shim_runtime.h"
 #include "adapters/model_wire.h"
 #include "adapters/quant_wire.h"
+#include "fusion_mtmd_quant_manifest.h" // MTMDQ1 mmproj manifest (mmproj .quant sidecar fixture)
 #include "quant/quant_format.h"
 
 #include <cmath>
@@ -125,6 +126,8 @@ std::string build_envelope(const std::vector<TensorSpec> & tensors) {
     j += "\"tokenizer.ggml.eos_token_id\":2,";
     j += "\"tokenizer.ggml.unknown_token_id\":0,";
     j += "\"tokenizer.ggml.add_bos_token\":true";
+    j += ",\"clip.has_vision_encoder\":true";
+    j += ",\"clip.has_audio_encoder\":false";
     j += "},";
     j += "\"tensors\":{";
     bool first = true;
@@ -301,7 +304,12 @@ int main() {
 
     // ---- peek + boot via dispatcher and direct entry
     uint32_t n_ctx = 0;
-    CHECK(fusion_model_tiny_peek_info(quant_path.c_str(), &n_ctx) && n_ctx == 512, "peek_info resolves .quant context_length from envelope");
+    {
+        std::string peek_arch_f;
+        bool peek_chat_f = false, peek_vision_f = false, peek_audio_f = true;
+        CHECK(fusion_model_tiny_peek_info(quant_path.c_str(), &n_ctx, &peek_arch_f, &peek_chat_f, &peek_vision_f, &peek_audio_f) && n_ctx == 512 && peek_arch_f == "llama" && peek_vision_f && !peek_audio_f,
+              "peek_info FQM1 .quant: ctx/arch/vision from envelope");
+    }
 
     std::string err;
     fusion_model * model = fusion_model_load_tiny(quant_path.c_str(), &err);
@@ -452,6 +460,8 @@ int main() {
         wire.metadata.emplace_back("tokenizer.ggml.unknown_token_id", V::make_uint32(0));
         wire.metadata.emplace_back("tokenizer.ggml.add_bos_token", V::make_bool(true));
         wire.metadata.emplace_back("tokenizer.chat_template", V::make_string("user: {{ content }}\nassistant:"));
+        wire.metadata.emplace_back("clip.has_vision_encoder", V::make_bool(true));
+        wire.metadata.emplace_back("clip.has_audio_encoder", V::make_bool(false));
         for (const auto & t : tensors) {
             quant::adapters::ModelWireTensor wt;
             wt.name = t.name;
@@ -479,8 +489,8 @@ int main() {
         {
             uint32_t peek_ctx = 0;
             std::string peek_arch;
-            bool peek_chat = false;
-            const bool peek_ok = fusion_model_tiny_peek_info(conv_path.c_str(), &peek_ctx, &peek_arch, &peek_chat);
+            bool peek_chat = false, peek_vision = false, peek_audio = true;
+            const bool peek_ok = fusion_model_tiny_peek_info(conv_path.c_str(), &peek_ctx, &peek_arch, &peek_chat, &peek_vision, &peek_audio);
             if (!(peek_ok && peek_ctx == 512 && peek_arch == "llama" && peek_chat)) {
                 std::printf("QW01 peek detail: router peek for converter .quant "
                             "(ok=%d ctx=%u arch='%s' chat=%d) - quant_peek_info is FQM1-only (E-122)\n",
@@ -489,6 +499,7 @@ int main() {
             CHECK(peek_ok && peek_ctx == 512, "peek converter .quant context_length");
             CHECK(peek_arch == "llama", "peek converter .quant arch from wire metadata");
             CHECK(peek_chat, "peek converter .quant has_chat_template from wire metadata");
+            CHECK(peek_vision && !peek_audio, "peek converter .quant vision modality (clip.has_vision_encoder) from wire metadata");
         }
 
         // Server boot + completion graph + checkpoint restore on .quant.
@@ -536,6 +547,176 @@ int main() {
                 fusion_model_context_destroy(cctx);
             }
             fusion_model_destroy(cmodel);
+        }
+    }
+
+
+    // ---- mmproj .quant sidecar (MTMDQ1 manifest, tiny MLP projector)
+    // Fixture follows the QUANT_MLP recipe in
+    // test_fusion_mtmd_runtime_verify.cpp (same tensor names/dims),
+    // written standalone with deterministic small values. Server-side
+    // image encoding over this sidecar additionally requires the real
+    // fusion_mtmd library wired into the server shim (model_shim_mtmd
+    // is still stubbed: init_from_file nullptr, decode_image_chunk -1);
+    // that wiring is runtime-owned - see docs gap notes. This section
+    // proves the sidecar itself: manifest round-trip + vision KV +
+    // tensor payload decode.
+    {
+        printf("--- mmproj .quant sidecar (MTMDQ1, tiny MLP) ---\n");
+        using fusion_mtmd_quant_manifest::KvEntry;
+        using fusion_mtmd_quant_manifest::TensorEntry;
+        constexpr int32_t kMPatch = 16, kMEmbd = 32, kMFF = 64, kMText = 260;
+        const float kMean[3] = {0, 0, 0};
+        const float kStdv[3] = {1, 1, 1};
+        auto kv_bytes = [](const void * src, size_t n) { return std::vector<uint8_t>((const uint8_t *) src, (const uint8_t *) src + n); };
+        std::vector<KvEntry> kvs;
+        auto add_str = [&](const char * k, const char * v) {
+            KvEntry e; e.key = k; e.type = 8; // GGUF_TYPE_STRING (quant_gguf.h)
+            const uint64_t len = std::strlen(v);
+            e.bytes.resize(8);
+            std::memcpy(e.bytes.data(), &len, 8);
+            e.bytes.insert(e.bytes.end(), v, v + len);
+            kvs.push_back(std::move(e));
+        };
+        auto add_u32 = [&](const char * k, uint32_t v) { KvEntry e; e.key = k; e.type = 4; e.bytes = kv_bytes(&v, 4); kvs.push_back(std::move(e)); };
+        auto add_f32 = [&](const char * k, float v) { KvEntry e; e.key = k; e.type = 6; e.bytes = kv_bytes(&v, 4); kvs.push_back(std::move(e)); };
+        auto add_bool = [&](const char * k, bool v) { KvEntry e; e.key = k; e.type = 7; e.bytes = {(uint8_t)(v ? 1 : 0)}; kvs.push_back(std::move(e)); };
+        auto add_arr = [&](const char * k, const float * v, size_t n) {
+            KvEntry e; e.key = k; e.type = 9; // GGUF_TYPE_ARRAY
+            e.bytes.push_back(6);
+            const uint64_t cnt = n;
+            const uint8_t * cb = (const uint8_t *) &cnt;
+            e.bytes.insert(e.bytes.end(), cb, cb + 8);
+            e.bytes.insert(e.bytes.end(), (const uint8_t *) v, (const uint8_t *) v + n * 4);
+            kvs.push_back(std::move(e));
+        };
+        add_str("general.name", "synth-mlp-quant-srv");
+        add_str("general.description", "synthetic tiny MLP mmproj for server .quant proof");
+        add_bool("clip.has_vision_encoder", true);
+        add_str("clip.projector_type", "mlp");
+        add_bool("clip.use_gelu", true);
+        add_u32("clip.vision.embedding_length", kMEmbd);
+        add_u32("clip.vision.attention.head_count", 4);
+        add_u32("clip.vision.attention.head_count_kv", 4);
+        add_u32("clip.vision.feed_forward_length", kMFF);
+        add_u32("clip.vision.block_count", 2);
+        add_u32("clip.vision.projection_dim", kMText);
+        add_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f);
+        add_u32("clip.vision.image_size", 64);
+        add_u32("clip.vision.patch_size", kMPatch);
+        add_arr("clip.vision.image_mean", kMean, 3);
+        add_arr("clip.vision.image_std", kStdv, 3);
+
+        struct MTensor { std::string name; std::vector<int64_t> ne; };
+        std::vector<MTensor> mtensors;
+        mtensors.push_back({"v.patch_embd.weight", {kMPatch, kMPatch, 3, kMEmbd}});
+        mtensors.push_back({"v.position_embd.weight", {kMEmbd, 16}});
+        for (int i = 0; i < 2; i++) {
+            const std::string pfx = "v.blk." + std::to_string(i) + ".";
+            mtensors.push_back({pfx + "ln1.weight", {kMEmbd}});
+            mtensors.push_back({pfx + "ln1.bias", {kMEmbd}});
+            mtensors.push_back({pfx + "attn_q.weight", {kMEmbd, kMEmbd}});
+            mtensors.push_back({pfx + "attn_k.weight", {kMEmbd, kMEmbd}});
+            mtensors.push_back({pfx + "attn_v.weight", {kMEmbd, kMEmbd}});
+            mtensors.push_back({pfx + "attn_out.weight", {kMEmbd, kMEmbd}});
+            mtensors.push_back({pfx + "attn_out.bias", {kMEmbd}});
+            mtensors.push_back({pfx + "ln2.weight", {kMEmbd}});
+            mtensors.push_back({pfx + "ln2.bias", {kMEmbd}});
+            mtensors.push_back({pfx + "ffn_up.weight", {kMEmbd, kMFF}});
+            mtensors.push_back({pfx + "ffn_down.weight", {kMFF, kMEmbd}});
+        }
+        mtensors.push_back({"mm.0.weight", {kMEmbd, kMFF}});
+        mtensors.push_back({"mm.0.bias", {kMFF}});
+        mtensors.push_back({"mm.2.weight", {kMFF, kMText}});
+        mtensors.push_back({"mm.2.bias", {kMText}});
+
+        auto det_value = [](size_t i) { return float(0.01 * std::sin(double(i) * 0.37)); };
+        const std::string mmproj_path = (tmp / "mmproj.quant").string();
+        {
+            fusion_mtmd_quant_manifest::Manifest man;
+            man.kvs = kvs;
+            for (const auto & t : mtensors) {
+                TensorEntry e;
+                e.name = t.name;
+                e.type = 0; // F32
+                e.ndims = int(t.ne.size());
+                for (int d = 0; d < 4; d++) e.ne[d] = d < int(t.ne.size()) ? t.ne[size_t(d)] : 1;
+                man.tensors.push_back(e);
+            }
+            const std::vector<uint8_t> blob = fusion_mtmd_quant_manifest::serialize(man);
+            quant::QuantWriter w(mmproj_path);
+            quant::QuantHeader hdr{};
+            std::memcpy(hdr.magic, "QUA1", 4);
+            hdr.version = 1;
+            hdr.flags = 0;
+            hdr.config_size = uint32_t(blob.size());
+            w.write_header(hdr, blob.data());
+            std::vector<quant::FormatBlockEntry> ft;
+            std::vector<quant::TensorEntry> te;
+            std::vector<std::string> names;
+            std::vector<quant::BlockData> blocks;
+            uint32_t bid = 0;
+            for (const auto & t : mtensors) {
+                size_t numel = 1;
+                for (int64_t d : t.ne) numel *= size_t(d);
+                names.push_back(t.name);
+                const uint32_t start = bid;
+                uint32_t count = 0;
+                for (size_t off = 0; off < numel;) {
+                    const size_t sz = std::min<size_t>(256, numel - off);
+                    quant::BlockData bd;
+                    bd.format = quant::Format::Q_32;
+                    bd.num_weights = uint32_t(sz);
+                    bd.indices.resize(sz * sizeof(float));
+                    float * vals = reinterpret_cast<float *>(bd.indices.data());
+                    for (size_t i = 0; i < sz; i++) vals[i] = det_value(off + i + t.name.size());
+                    blocks.push_back(std::move(bd));
+                    quant::FormatBlockEntry fe;
+                    fe.block_id = bid++;
+                    fe.format = uint8_t(quant::Format::Q_32);
+                    fe.cb_bytes = 0;
+                    ft.push_back(fe);
+                    count++;
+                    off += sz;
+                }
+                quant::TensorEntry e2;
+                e2.block_start = start;
+                e2.num_blocks = count;
+                te.push_back(e2);
+            }
+            w.write_format_table(ft);
+            w.write_tensor_table(te, names);
+            for (const auto & b : blocks) w.write_block(b);
+            w.close();
+        }
+
+        quant::QuantReader mreader(mmproj_path);
+        CHECK(mreader.valid(), "mmproj .quant QuantReader valid");
+        fusion_mtmd_quant_manifest::Manifest parsed;
+        std::string merr;
+        CHECK(fusion_mtmd_quant_manifest::parse(mreader.read_config(), parsed, merr),
+              ("mmproj MTMDQ1 manifest parses: " + merr).c_str());
+        CHECK(parsed.tensors.size() == mtensors.size(), "mmproj manifest tensor count round-trips");
+        bool vision_kv = false;
+        bool proj_ok = false;
+        for (const auto & e : parsed.kvs) {
+            if (e.key == "clip.has_vision_encoder" && e.type == 7 && !e.bytes.empty() && e.bytes[0] == 1) vision_kv = true;
+            if (e.key == "clip.projector_type" && e.type == 8 && e.bytes.size() >= 8) {
+                uint64_t len = 0;
+                std::memcpy(&len, e.bytes.data(), 8);
+                if (len == 3 && std::string((const char *) e.bytes.data() + 8, 3) == "mlp") proj_ok = true;
+            }
+        }
+        CHECK(vision_kv, "mmproj manifest declares clip.has_vision_encoder=true");
+        CHECK(proj_ok, "mmproj manifest declares projector_type=mlp");
+        {
+            quant::Tensor mm2 = mreader.read_tensor("mm.2.weight");
+            CHECK(mm2.numel() == int64_t(kMFF) * kMText, "mmproj mm.2.weight numel == 64*260 (text width)");
+            bool finite = mm2.data<float>() != nullptr;
+            if (finite) {
+                for (int64_t i = 0; i < mm2.numel() && finite; i++) finite = std::isfinite(mm2.data<float>()[size_t(i)]);
+            }
+            CHECK(finite, "mmproj mm.2.weight payload finite");
         }
     }
 
