@@ -418,6 +418,49 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Round 7 (rebase onto `3534208`; tracked 69 -> 67, bare 0 -> 0)
+
+Branch reset onto `3534208` (r6 integrated; live rescan: bare 0,
+tracked 69 — one below r6's 70 because E-120's marker was already removed
+upstream, see below). After: bare 0, tracked 67 (2 implemented).
+
+GGUF census resolutions (operator-ordered):
+
+- **E-120 CLOSED (implemented upstream, hf-vision):** native .quant
+  (QUA1) mmproj loader landed in `src/fusion_mtmd/fusion_mtmd_model.cpp`
+  (manifest-synthesized GGUF view, MTMDQ1/HQNT1 conventions); the marker
+  is gone from source. Census row closed here.
+- **E-119 retargeted (still tracked, narrower):** `.quant` factory entry
+  by path exists (`make_arch_model_from_quant`,
+  `src/model/quant_arch_load.cpp`); the remaining gap is only the
+  in-memory bytes entry (`make_arch_model_from_bytes` still GGUF-wire
+  only). Marker text updated to say exactly that.
+- **E-122 verified tightened upstream (still tracked):** peek now covers
+  .quant `n_ctx_train` via the QUA1 header (`quant_peek_info`); arch wire
+  + chat template for .quant stay pending a QW01 wire-section peek.
+  Marker text already states this accurately; no change.
+- **E-121** speculative GGUF-only detection: unchanged, still tracked.
+
+Implemented (2) — tags removed:
+
+- **E-007** placeholder video frames for token counting:
+  `fusion_mtmd_helper_video_init_params::placeholder` (default false,
+  shim copy synced) flows into `fusion_mtmd_helper_video_seq` and
+  `read_next_frame()` returns dims-only bitmaps when set; still-image
+  placeholder path unchanged. Proof: build + `fusion_mtmd_media_smoke`
+  (placeholder default/init checks added) + runtime verify. Real-video
+  placeholder tokenization is UNVERIFIED (no video fixture on this host).
+- **E-030** non-flash attention KQ multiply now permits BF16 accumulation
+  (`quant_tensor_prec_set_acc(kq, QUANT_TENSOR_PREC_BF16)`, permissive:
+  backends may still accumulate F32). Proof: mtmd runtime verify green
+  at this tip (753 checks / 94 synthetic).
+
+Round-7 counts (live grep): bare **0 -> 0**; tracked **69 -> 67**.
+Tests `-j1`: `test_gguf_peek_info` (6), `test_model_schema_specfields` (17),
+`fusion_mtmd_runtime_verify` (753 checks), `fusion_mtmd_media_smoke` —
+all pass; full build clean. Never built/ran: `test_grammar*`,
+`test_fusion_seams`. No push/PR.
+
 ## Round 6 (rebase onto `b85d665`; tracked 71 -> 70, bare 0 -> 0)
 
 Branch reset onto feat tip `b85d665` (wt-slice-a), where rounds 1-4 were
