@@ -2235,6 +2235,113 @@ void case_quant_minicpmv_bitwise(fusion_mtmd_backends & backends) {
     run_quant_file_case("QUANT_MINICPMV_FILE", backends, man, ft, FUSION_MTMD_PROJECTOR_TYPE_MINICPMV, make_image(kImg, kImg, false), false);
 }
 
+void case_quant_deepseekocr_bitwise(fusion_mtmd_backends & backends) {
+    if (!want_case("QUANT_DEEPSEEKOCR_FILE")) return;
+    constexpr int E = kEmbd;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_DEEPSEEKOCR);
+    std::vector<quant_tensor_tensor *> ft;
+    auto T = [&](const char * name, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+        auto * t = s.make(name, kind, dims);
+        ft.push_back(t);
+        return t;
+    };
+    // SAM trunk
+    m.patch_embed_proj_w = T("v.sam.patch_embd.weight", {kPatch, kPatch, 3, E});
+    m.patch_embed_proj_b = T("v.sam.patch_embd.bias", {E}, FillKind::Bias);
+    m.pos_embed = T("v.sam.pos_embd.weight", {E, 4, 4}, FillKind::Pos);
+    m.sam_layers.resize(3);
+    const int d_head = E / kHead;
+    for (int il = 0; il < 3; il++) {
+        char q[96];
+        auto & L = m.sam_layers[il];
+        auto TS = [&](const char * suf, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+            std::snprintf(q, sizeof(q), "v.sam.blk.%d.%s", il, suf);
+            return T(q, dims, kind);
+        };
+        L.ln_1_w = TS("pre_ln.weight", {E}, FillKind::NormW);
+        L.ln_1_b = TS("pre_ln.bias", {E}, FillKind::Bias);
+        L.qkv_w  = TS("attn.qkv.weight", {E, 3 * E});
+        L.qkv_b  = TS("attn.qkv.bias", {3 * E}, FillKind::Bias);
+        L.o_w    = TS("attn.out.weight", {E, E});
+        L.o_b    = TS("attn.out.bias", {E}, FillKind::Bias);
+        L.ln_2_w = TS("post_ln.weight", {E}, FillKind::NormW);
+        L.ln_2_b = TS("post_ln.bias", {E}, FillKind::Bias);
+        const int rel_len = (il == 2) ? 7 : 1;
+        L.rel_pos_w = TS("attn.pos_w.weight", {d_head, rel_len});
+        L.rel_pos_h = TS("attn.pos_h.weight", {d_head, rel_len});
+        L.ff_up_w   = TS("mlp.lin1.weight", {E, kFF});
+        L.ff_up_b   = TS("mlp.lin1.bias", {kFF}, FillKind::Bias);
+        L.ff_down_w = TS("mlp.lin2.weight", {kFF, E});
+        L.ff_down_b = TS("mlp.lin2.bias", {E}, FillKind::Bias);
+    }
+    m.neck_0_w = T("v.sam.neck.0.weight", {1, 1, E, E});
+    m.neck_1_w = T("v.sam.neck.1.weight", {E}, FillKind::NormW);
+    m.neck_1_b = T("v.sam.neck.1.bias", {E}, FillKind::Bias);
+    m.neck_2_w = T("v.sam.neck.2.weight", {3, 3, E, E});
+    m.neck_3_w = T("v.sam.neck.3.weight", {E}, FillKind::NormW);
+    m.neck_3_b = T("v.sam.neck.3.bias", {E}, FillKind::Bias);
+    m.net_2 = T("v.sam.net_2.weight", {3, 3, E, E});
+    m.net_3 = T("v.sam.net_3.weight", {3, 3, E, E});
+    // CLIP trunk (1 layer, qkv+ff biases like in-memory case)
+    m.layers.resize(1);
+    {
+        auto & L = m.layers[0];
+        L.ln_1_w = T("v.blk.0.ln1.weight", {E}, FillKind::NormW);
+        L.ln_1_b = T("v.blk.0.ln1.bias", {E}, FillKind::Bias);
+        L.q_w    = T("v.blk.0.attn_q.weight", {E, E});
+        L.q_b    = T("v.blk.0.attn_q.bias", {E}, FillKind::Bias);
+        L.k_w    = T("v.blk.0.attn_k.weight", {E, E});
+        L.k_b    = T("v.blk.0.attn_k.bias", {E}, FillKind::Bias);
+        L.v_w    = T("v.blk.0.attn_v.weight", {E, E});
+        L.v_b    = T("v.blk.0.attn_v.bias", {E}, FillKind::Bias);
+        L.o_w    = T("v.blk.0.attn_out.weight", {E, E});
+        L.o_b    = T("v.blk.0.attn_out.bias", {E}, FillKind::Bias);
+        L.ln_2_w = T("v.blk.0.ln2.weight", {E}, FillKind::NormW);
+        L.ln_2_b = T("v.blk.0.ln2.bias", {E}, FillKind::Bias);
+        L.ff_up_w   = T("v.blk.0.ffn_up.weight", {E, kFF});
+        L.ff_up_b   = T("v.blk.0.ffn_up.bias", {kFF}, FillKind::Bias);
+        L.ff_down_w = T("v.blk.0.ffn_down.weight", {kFF, E});
+        L.ff_down_b = T("v.blk.0.ffn_down.bias", {E}, FillKind::Bias);
+    }
+    m.position_embeddings = T("v.position_embd.weight", {E, 2}, FillKind::Pos);
+    m.class_embedding = T("v.class_embd", {E, 1});
+    m.mm_fc_w = T("mm.model.fc.weight", {2 * E, E});
+    m.mm_fc_b = T("mm.model.fc.bias", {E}, FillKind::Bias);
+    m.image_newline = T("v.image_newline", {E, 1});
+    m.view_seperator = T("v.view_seperator", {E, 1});
+    s.finish(backends.backend_cpu);
+
+    const float mean[3] = {0, 0, 0};
+    const float stdv[3] = {1, 1, 1};
+    auto man = quant_manifest_of({
+        quant_kv_str("general.name", "synth-deepseekocr"),
+        quant_kv_bool("clip.has_vision_encoder", true),
+        quant_kv_str("clip.projector_type", "deepseekocr"),
+        quant_kv_bool("clip.use_gelu", true),
+        quant_kv_u32("clip.vision.embedding_length", E),
+        quant_kv_u32("clip.vision.attention.head_count", kHead),
+        quant_kv_u32("clip.vision.attention.head_count_kv", kHead),
+        quant_kv_u32("clip.vision.feed_forward_length", kFF),
+        quant_kv_u32("clip.vision.block_count", 1),
+        quant_kv_u32("clip.vision.projection_dim", E),
+        quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-5f),
+        quant_kv_u32("clip.vision.image_size", 1024),
+        quant_kv_u32("clip.vision.patch_size", kPatch),
+        quant_kv_u32("clip.vision.sam.block_count", 3),
+        quant_kv_u32("clip.vision.sam.head_count", kHead),
+        quant_kv_u32("clip.vision.sam.embedding_length", E),
+        quant_kv_u32("clip.vision.window_size", 1),
+        quant_kv_arr_f32("clip.vision.image_mean", mean, 3),
+        quant_kv_arr_f32("clip.vision.image_std", stdv, 3),
+    }, ft);
+    auto img = make_image(kImg, kImg, false);
+    img.add_viewsep = true;
+    run_quant_file_case("QUANT_DEEPSEEKOCR_FILE", backends, man, ft, FUSION_MTMD_PROJECTOR_TYPE_DEEPSEEKOCR, img, false);
+}
+
 // Native .quant load must fail loud (named) on: non-F32 tensors and
 // owned-text sections (tiny-voca prosody/acoustic stacks are GGUF-offset
 // loaders; the context ctor rejects them on .quant files by section name).
@@ -7873,6 +7980,7 @@ int main() {
     case_quant_qwen2vl_bitwise(backends);
     case_quant_siglip_bitwise(backends);
     case_quant_minicpmv_bitwise(backends);
+    case_quant_deepseekocr_bitwise(backends);
     case_quant_loud_fail(backends);
     case_quant_mlp_bitwise(backends);
     case_muse_spark_audio(backends);
