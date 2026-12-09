@@ -1617,6 +1617,7 @@ enum class SpecId {
     Ministral3, BioGpt,
     Beam, Llama4, Qwen3Next, CloverMoe,
     Metis16, Raon1Mini,
+    KimiLinear,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -4873,6 +4874,58 @@ const std::vector<ArchSpec>& specs() {
                 {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps", {"num_experts"}},
                 {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w2", "blk.{bid}.ffn_down_exps", {"num_experts"}},
                 {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w3", "blk.{bid}.ffn_up_exps", {"num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // kimi-linear (KimiLinearModel: hybrid MLA + KDA layers,
+            // block_sparse_moe w1/w2/w3 stacking, conv1d (1,inner,1,conv) views)
+            ArchSpec spec;
+            spec.id = SpecId::KimiLinear;
+            spec.wire_arch = "kimi-linear";
+            spec.hf_archs = {"KimiLinearModel", "KimiLinearForCausalLM", "kimi_linear"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.self_attn.q_conv1d", "blk.{bid}.ssm_conv1d_q"},
+                {"model.layers.{bid}.self_attn.k_conv1d", "blk.{bid}.ssm_conv1d_k"},
+                {"model.layers.{bid}.self_attn.v_conv1d", "blk.{bid}.ssm_conv1d_v"},
+                {"model.layers.{bid}.self_attn.dt_proj", "blk.{bid}.ssm_dt"},
+                {"model.layers.{bid}.self_attn.A_log", "blk.{bid}.ssm_a"},
+                {"model.layers.{bid}.self_attn.o_norm", "blk.{bid}.ssm_norm"},
+                {"model.layers.{bid}.self_attn.f_a_proj", "blk.{bid}.ssm_f_a"},
+                {"model.layers.{bid}.self_attn.f_b_proj", "blk.{bid}.ssm_f_b"},
+                {"model.layers.{bid}.self_attn.b_proj", "blk.{bid}.ssm_beta"},
+                {"model.layers.{bid}.self_attn.g_a_proj", "blk.{bid}.ssm_g_a"},
+                {"model.layers.{bid}.self_attn.g_b_proj", "blk.{bid}.ssm_g_b"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.block_sparse_moe.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.block_sparse_moe.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.block_sparse_moe.experts.w1", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.w2", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.w3", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.block_sparse_moe.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.block_sparse_moe.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.block_sparse_moe.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w2", "blk.{bid}.ffn_down_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w3", "blk.{bid}.ffn_up_exps", {"num_local_experts", "num_experts"}},
             };
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
@@ -8166,6 +8219,67 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                      }());
             break;
         }
+        case SpecId::KimiLinear: {
+            // Pinned KimiLinearModel.set_gguf_parameters (on top of base
+            // with num_key_value_heads forced to 1 for MQA conversion).
+            meta_u32(file, arch_key(arch, ".attention.head_count_kv"), 1);
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            const Json* lin = cfg.find("linear_attn_config");
+            if (lin != nullptr && lin->type == Json::Type::Object) {
+                const uint64_t n_layer = geom.layers.value_or(0);
+                std::set<uint64_t> full_layers;
+                if (const Json* arr = lin->find("full_attn_layers");
+                    arr != nullptr && arr->type == Json::Type::Array) {
+                    for (const Json& item : arr->array) {
+                        if (auto n = json_u64(&item)) full_layers.insert(*n);
+                    }
+                }
+                std::vector<uint32_t> kv_arr;
+                for (uint64_t i = 0; i < n_layer; ++i) {
+                    kv_arr.push_back(full_layers.count(i + 1) != 0
+                                         ? static_cast<uint32_t>(cfg.u64({"num_key_value_heads"}).value_or(1))
+                                         : 0);
+                }
+                if (!kv_arr.empty()) {
+                    meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                }
+                if (auto v = obj_u64(lin, {"short_conv_kernel_size"})) {
+                    meta_u32(file, arch_key(arch, ".ssm.conv_kernel"), *v);
+                }
+                if (auto v = obj_u64(lin, {"head_dim"})) {
+                    meta_u32(file, arch_key(arch, ".kda.head_dim"), *v);
+                }
+            }
+            if (auto v = cfg.u64({"q_lora_rank", "n_lora_q"})) {
+                meta_u32(file, arch_key(arch, ".attention.q_lora_rank"), *v);
+            }
+            const uint64_t kv_lora = cfg.u64({"kv_lora_rank", "n_lora_kv"}).value_or(0);
+            const uint64_t rope_dim = cfg.u64({"qk_rope_head_dim", "n_rot"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"n_embd_head_v_mla", "v_head_dim"}).value_or(0);
+            if (kv_lora != 0) meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), kv_lora);
+            if (rope_dim != 0) meta_u32(file, arch_key(arch, ".rope.dimension_count"), rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.key_length"), kv_lora + rope_dim);
+            if (auto v = cfg.u64({"n_embd_head_k_mla"})) {
+                meta_u32(file, arch_key(arch, ".attention.key_length_mla"), *v);
+            } else if (nope_dim != 0) {
+                meta_u32(file, arch_key(arch, ".attention.key_length_mla"), nope_dim + rope_dim);
+            }
+            if (v_dim != 0) meta_u32(file, arch_key(arch, ".attention.value_length_mla"), v_dim);
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"num_shared_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+            }
+            if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), *v);
+            }
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -8984,6 +9098,17 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             !cfg.boolean("moe_renormalize") || !cfg.f64({"activation_situ_beta"}) ||
             !cfg.f64({"activation_situ_linear_beta"}) || !cfg.u64({"num_experts"})) {
             fail("raon1: config.json missing required MLA/MoE fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::KimiLinear) {
+        const Json* lin = cfg.find("linear_attn_config");
+        if (lin == nullptr || lin->type != Json::Type::Object ||
+            lin->find("full_attn_layers") == nullptr || !cfg.u64({"kv_lora_rank", "n_lora_kv"}) ||
+            !cfg.u64({"qk_rope_head_dim", "n_rot"}) || !cfg.u64({"vocab_size"}) ||
+            !cfg.u64({"moe_intermediate_size"}) || !cfg.u64({"num_shared_experts"}) ||
+            !cfg.u64({"first_k_dense_replace"}) || !cfg.f64({"routed_scaling_factor"})) {
+            fail("kimi-linear: config.json missing required linear_attn_config fields");
             return;
         }
     }
@@ -10324,6 +10449,15 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         for (size_t k = 0; k < mhc_emitted.size(); ++k) {
             raon_mhc_pending.emplace_back(mhc_emitted[k].first, mhc_emitted[k].second);
             raon_mhc_shapes.emplace_back(mhc_shapes[k].first, mhc_shapes[k].second);
+        }
+    }
+
+    // KimiLinear dt_bias rename (pinned modify_tensors).
+    if (spec->id == SpecId::KimiLinear) {
+        for (SourceTensor& tensor : source_tensors) {
+            if (ends_with(tensor.name, ".dt_bias")) {
+                tensor.name = tensor.name.substr(0, tensor.name.size() - 8) + ".dt_proj.bias";
+            }
         }
     }
 
@@ -12113,7 +12247,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         } else if ((spec->id == SpecId::Deepseek2 || spec->id == SpecId::Deepseek32 ||
                     spec->id == SpecId::GlmDsa || spec->id == SpecId::Glm4MoeLite ||
                     spec->id == SpecId::Xing40 || spec->id == SpecId::Dots3Note ||
-                    spec->id == SpecId::Raon1Mini || spec->id == SpecId::HyV4) &&
+                    spec->id == SpecId::Raon1Mini || spec->id == SpecId::HyV4 ||
+                    spec->id == SpecId::KimiLinear) &&
                    name.find(".self_attn.kv_b_proj.weight") != std::string::npos) {
             // Pinned DeepseekV2Model: fused kv_b_proj split into k_b
             // (transposed per head) and v_b along the head-dim axis.
@@ -13308,6 +13443,26 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 const uint64_t d_inner = tensor.shape[0];
                 const uint64_t d_conv = tensor.shape.back();
                 tensor.shape = {1, d_inner, 1, d_conv};
+            } else if (ends_with(name, ".A_log")) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = -std::exp(static_cast<double>(v));
+                store_floats(tensor, floats);
+            }
+        }
+
+        // KimiLinear transforms (pinned): conv1d (1,d_inner,1,d_conv) view;
+        // A_log -exp.
+        if (spec->id == SpecId::KimiLinear) {
+            if ((ends_with(name, ".q_conv1d.weight") || ends_with(name, ".k_conv1d.weight") ||
+                 ends_with(name, ".v_conv1d.weight"))) {
+                if (tensor.shape.size() == 2) {
+                    tensor.shape = {1, tensor.shape[0], 1, tensor.shape[1]};
+                } else if (tensor.shape.size() == 3) {
+                    tensor.shape = {1, tensor.shape[0], 1, tensor.shape[2]};
+                } else {
+                    fail("kimi-linear conv1d tensor is malformed: " + name);
+                    return;
+                }
             } else if (ends_with(name, ".A_log")) {
                 std::vector<float> floats = to_floats(tensor);
                 for (float& v : floats) v = -std::exp(static_cast<double>(v));
