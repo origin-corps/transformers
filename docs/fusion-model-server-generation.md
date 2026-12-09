@@ -410,4 +410,40 @@ Remaining blockers:
    text serving uses this shim path, mmproj `.quant` dispatch is
    separate).
 
+## Multimodal `.quant` serving — final state (server-tests slice)
+
+Proven live on the real `fusion-model-server` binary with synthetic
+fixtures (in-process equivalents in `test_server_quant_serving`):
+
+- Text `.quant` (FQM1 and QW01): `/health`, `/completion` (greedy
+  `"fusion!"`), `/tokenize`, `/detokenize`, slot save/erase/restore
+  HTTP (250740 bytes both), `/v1/chat/completions` text — all 200.
+- Router peek: `clip.has_vision_encoder` in FQM1 envelope / QW01 wire
+  metadata resolves `has_vision=true` (in-process peek checks) and
+  the router `/models` path ORs it into input modalities
+  (`c15af6a`, `test_runtime_blockers` §10).
+- mmproj sidecar: tiny MLP `.quant` (MTMDQ1 manifest via
+  `fusion_mtmd_quant_manifest::serialize`, projection_dim=260)
+  written + parsed back in `test_server_quant_serving` (vision KV,
+  projector type, tensor numel/finite checks pass).
+- `/models` listing `details.format` now reports `"quant"` for
+  `.quant` paths (was hardcoded `"gguf"`; fixed in `model_context.cpp`).
+
+**Named blocker G-SHM-MTMD (runtime-owned, not fixed here):** live
+image chat cannot complete because the server MTMD shim is stubbed —
+`src/model_server/model_shim_mtmd.cpp`: `fusion_mtmd_init_from_file`
+returns `nullptr` (:90, so `--mmproj` boot exits with
+`failed to load multimodal model`), `fusion_mtmd_get_cap_from_file`
+returns `{}` (:353, so `/props` modalities and single-model
+`/v1/models` architecture stay text-only), `fusion_mtmd_helper_decode_image_chunk`
+returns -1 (:431), helper capabilities claim chat/text only (:435).
+Live evidence: `--mmproj mmproj.quant` boot exits
+(`[mtmd] failed to get memory usage of mmproj` →
+`failed to load multimodal model`); image chat without mmproj fails
+loudly 500 (`image input is not supported ... provide the mmproj`).
+Fix requires wiring the real `fusion_mtmd` library into the server
+shim (exclude `model_shim_mtmd.cpp` under `QUANT_FUSION_MTMD=ON` and
+reconcile `fusion_model*` vs `fusion_mtmd_text_model*` signatures) —
+owned by the runtime field, named here precisely.
+
 UI severance is untouched: `GET /` remains the 404 JSON error.
