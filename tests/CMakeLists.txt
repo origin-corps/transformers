@@ -241,6 +241,10 @@ set_tests_properties(test_hf_converter PROPERTIES LABELS "core;wire")
 # checkpoint exact-value proofs + converter end-to-end (third_party lib).
 add_quant_test_full(test_hf_quant_adapters test_hf_quant_adapters.cpp quant_model_wire quant_format_adapters ${_default_timeout})
 set_tests_properties(test_hf_quant_adapters PROPERTIES LABELS "core;wire")
+# Native .quant (QUA1) wire container: ModelWireFile <-> .quant lossless,
+# HF/GPTQ -> .quant direct, native DenseModel load logits vs GGUF path.
+add_quant_test_full(test_quant_wire test_quant_wire.cpp quant_model_wire quant_model ${_default_timeout})
+set_tests_properties(test_quant_wire PROPERTIES LABELS "core;wire")
 # HF wave: config/tokenizer spec readers + GAP hparams mapping (mock graphs).
 add_quant_test_full(test_hf_config test_hf_config.cpp quant_model_wire quant_arch_models quant_tokenizer ${_default_timeout})
 set_tests_properties(test_hf_config PROPERTIES LABELS "core;wire")
