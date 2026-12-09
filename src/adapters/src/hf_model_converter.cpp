@@ -1616,6 +1616,7 @@ enum class SpecId {
     HyV4, BailingMoe3,
     Ministral3, BioGpt,
     Beam, Llama4, Qwen3Next, CloverMoe,
+    Metis16,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -4752,6 +4753,65 @@ const std::vector<ArchSpec>& specs() {
             spec.moe_gate_up_split = true;
             out.push_back(std::move(spec));
         }
+        {   // metis16 (Metis16Model: pass-expanded hybrid mamba/attention/
+            // MoE; Sinkhorn-generated HC mixes; depth-memory + continuation
+            // feature splits; folded controller tensors dropped)
+            ArchSpec spec;
+            spec.id = SpecId::Metis16;
+            spec.wire_arch = "metis16";
+            spec.hf_archs = {"Metis16ForCausalLM", "metis16"};
+            spec.rules = {
+                {"embedding", "token_embd"},
+                {"norm", "output_norm"},
+                {"lm_head", "output"},
+                {"stream_embeddings", "stream_embd"},
+                {"depth_memory.state_write", "depth_mem_state_write"},
+                {"depth_memory.metadata_write", "depth_mem_meta_write"},
+                {"depth_memory.query", "depth_mem_query"},
+                {"depth_memory.key", "depth_mem_key"},
+                {"depth_memory.value", "depth_mem_value"},
+                {"depth_memory.output", "depth_mem_out"},
+                {"depth_memory.route_state", "depth_mem_route_state"},
+                {"depth_memory.route_retr", "depth_mem_route_retr"},
+                {"depth_memory.route_diff", "depth_mem_route_diff"},
+                {"depth_memory.route_hist", "depth_mem_route_hist"},
+                {"depth_memory.route_projection", "depth_mem_route"},
+                {"depth_memory.stream_gate", "depth_mem_stream_gate"},
+                {"continuation.hidden_state", "cont_hidden_state"},
+                {"continuation.hidden_retr", "cont_hidden_retr"},
+                {"continuation.hidden_diff", "cont_hidden_diff"},
+                {"continuation.hidden_route", "cont_hidden_route"},
+                {"continuation.hidden", "cont_hidden"},
+                {"continuation.output", "cont_output"},
+                {"layers.{bid}.mixer_connection.norm", "blk.{bid}.attn_norm"},
+                {"layers.{bid}.mixer.qkv", "blk.{bid}.attn_qkv"},
+                {"layers.{bid}.mixer.out", "blk.{bid}.attn_output"},
+                {"layers.{bid}.mixer.pass_lora_down", "blk.{bid}.attn_pass_lora_down"},
+                {"layers.{bid}.mixer.pass_lora_up", "blk.{bid}.attn_pass_lora_up"},
+                {"layers.{bid}.mixer.pass_gates", "blk.{bid}.attn_pass_gate"},
+                {"layers.{bid}.mixer.impl.mixer.in_proj", "blk.{bid}.ssm_in"},
+                {"layers.{bid}.mixer.impl.mixer.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"layers.{bid}.mixer.impl.mixer.dt_bias", "blk.{bid}.ssm_dt"},
+                {"layers.{bid}.mixer.impl.mixer.A_log", "blk.{bid}.ssm_a"},
+                {"layers.{bid}.mixer.impl.mixer.D", "blk.{bid}.ssm_d"},
+                {"layers.{bid}.mixer.impl.mixer.norm", "blk.{bid}.ssm_norm"},
+                {"layers.{bid}.mixer.impl.mixer.out_proj", "blk.{bid}.ssm_out"},
+                {"layers.{bid}.moe_connection.norm", "blk.{bid}.ffn_norm"},
+                {"layers.{bid}.moe.expert_router", "blk.{bid}.ffn_gate_inp"},
+                {"layers.{bid}.moe.selection_bias", "blk.{bid}.exp_probs_b"},
+                {"layers.{bid}.moe.expert_embeddings", "blk.{bid}.ffn_exp_embd"},
+                {"layers.{bid}.moe.latent_down", "blk.{bid}.ffn_latent_down"},
+                {"layers.{bid}.moe.latent_up", "blk.{bid}.ffn_latent_up"},
+                {"layers.{bid}.moe.local_experts.gate_up", "blk.{bid}.ffn_gate_up_exps"},
+                {"layers.{bid}.moe.local_experts.down", "blk.{bid}.ffn_down_exps"},
+                {"layers.{bid}.moe.shared_expert.gate", "blk.{bid}.ffn_gate_shexp"},
+                {"layers.{bid}.moe.shared_expert.up", "blk.{bid}.ffn_up_shexp"},
+                {"layers.{bid}.moe.shared_expert.down", "blk.{bid}.ffn_down_shexp"},
+                {"layers.{bid}.moe.shared_expert.gate_up", "blk.{bid}.ffn_gate_shexp"},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -7870,6 +7930,71 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Metis16: {
+            // Pinned Metis16Model.set_gguf_parameters extras (on top of base
+            // with expanded block_count = passes * physical layers).
+            const uint64_t n_pass = cfg.u64({"num_passes"}).value_or(0);
+            const uint64_t n_layer = geom.layers.value_or(0);
+            const uint64_t total = n_pass * n_layer;
+            if (total != 0) meta_u32(file, arch_key(arch, ".block_count"), total);
+            {
+                std::set<uint64_t> attn_layers;
+                if (const Json* arr = cfg.find("attention_layer_indices");
+                    arr != nullptr && arr->type == Json::Type::Array) {
+                    for (const Json& item : arr->array) {
+                        if (auto n = json_u64(&item)) attn_layers.insert(*n);
+                    }
+                }
+                std::vector<uint32_t> kv_arr;
+                for (uint64_t i = 0; i < total; ++i) {
+                    const uint64_t phys = n_layer != 0 ? i % n_layer : i;
+                    kv_arr.push_back(attn_layers.count(phys) != 0
+                                         ? static_cast<uint32_t>(cfg.u64({"num_key_value_heads"}).value_or(0))
+                                         : 0);
+                }
+                if (!kv_arr.empty()) {
+                    meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                }
+                // Generic head_count stays scalar (pinned only overrides kv).
+            }
+            if (auto v = cfg.u64({"expert_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"shared_expert_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *v);
+            }
+            meta_u32(file, arch_key(arch, ".expert_shared_count"), 1);
+            if (auto v = cfg.u64({"latent_dim"})) {
+                meta_u32(file, arch_key(arch, ".moe_latent_size"), *v);
+            }
+            const uint64_t d_inner = cfg.u64({"mamba_expand"}).value_or(0) * geom.hidden.value_or(0);
+            meta_u32(file, arch_key(arch, ".ssm.conv_kernel"),
+                     cfg.u64({"mamba_d_conv"}).value_or(0));
+            meta_u32(file, arch_key(arch, ".ssm.inner_size"), d_inner);
+            meta_u32(file, arch_key(arch, ".ssm.state_size"),
+                     cfg.u64({"mamba_d_state"}).value_or(0));
+            meta_u32(file, arch_key(arch, ".ssm.time_step_rank"),
+                     cfg.u64({"mamba_head_dim"}).value_or(0) != 0
+                         ? d_inner / *cfg.u64({"mamba_head_dim"})
+                         : 0);
+            meta_u32(file, arch_key(arch, ".ssm.group_count"),
+                     cfg.u64({"mamba_n_groups"}).value_or(0));
+            if (auto v = cfg.f64({"mamba_norm_eps"})) {
+                meta_f32(file, arch_key(arch, ".ssm.norm_epsilon"), *v);
+            }
+            meta_u32(file, arch_key(arch, ".hyper_connection.count"),
+                     cfg.u64({"n_streams"}).value_or(0));
+            meta_u32(file, arch_key(arch, ".metis.pass_count"), n_pass);
+            if (auto v = cfg.u64({"memory_dim"})) meta_u32(file, arch_key(arch, ".metis.memory_length"), *v);
+            if (auto v = cfg.u64({"route_feature_dim"})) meta_u32(file, arch_key(arch, ".metis.route_length"), *v);
+            if (auto v = cfg.f64({"continuation_logit_limit"})) {
+                meta_f32(file, arch_key(arch, ".metis.continuation_logit_limit"), *v);
+            }
+            if (auto v = cfg.u64({"attention_pass_lora_rank"})) {
+                meta_u32(file, arch_key(arch, ".attention.pass_lora_rank"), *v);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -8593,6 +8718,18 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (!cfg.u64({"interleave_moe_layer_step"}) || !cfg.u64({"intermediate_size"}) ||
             !cfg.u64({"intermediate_size_mlp"})) {
             fail("llama4: config.json missing interleave_moe_layer_step/intermediate_size fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Metis16) {
+        if (!cfg.u64({"num_passes"}) || !cfg.u64({"n_streams"}) || !cfg.u64({"hidden_size"}) ||
+            !cfg.u64({"expert_intermediate_size"}) || !cfg.u64({"shared_expert_intermediate_size"}) ||
+            !cfg.u64({"latent_dim"}) || !cfg.u64({"mamba_expand"}) || !cfg.u64({"mamba_d_conv"}) ||
+            !cfg.u64({"mamba_d_state"}) || !cfg.u64({"mamba_head_dim"}) || !cfg.u64({"mamba_n_groups"}) ||
+            !cfg.u64({"memory_dim"}) || !cfg.u64({"route_feature_dim"}) ||
+            !cfg.u64({"attention_pass_lora_rank"}) || !cfg.u64({"mhc_sinkhorn_iterations"}) ||
+            cfg.find("attention_layer_indices") == nullptr) {
+            fail("metis16: config.json missing required pass/stream/SSM fields");
             return;
         }
     }
@@ -9766,6 +9903,49 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         for (SourceTensor& t : appended) source_tensors.push_back(std::move(t));
     }
 
+    // Metis16 filter renames + folded drops (pinned filter/modify).
+    std::map<std::string, size_t> metis_by_name;
+    if (spec->id == SpecId::Metis16) {
+        static const std::set<std::string> folded_global = {
+            "pass_embeddings", "lm_head.weight", "depth_budget.multiplier",
+            "depth_memory.pass_embeddings", "depth_memory.anchor_embeddings",
+            "depth_memory.state_write.bias", "depth_memory.metadata_write.bias",
+        };
+        static const std::set<std::string> folded_layer = {
+            "mixer_connection.controller.weight", "mixer_connection.controller.bias",
+            "mixer_connection.mix_logits", "mixer_connection.read_logits", "mixer_connection.write_logits",
+            "moe_connection.controller.weight", "moe_connection.controller.bias", "moe_connection.mix_logits",
+            "moe_connection.read_logits", "moe_connection.write_logits",
+            "moe.k_router.weight", "moe.k_router.bias", "moe.k_budget.multiplier",
+        };
+        for (size_t i = 0; i < source_tensors.size(); ++i) {
+            SourceTensor& t = source_tensors[i];
+            if (ends_with(t.name, ".mixer.impl.mixer.dt_bias") || ends_with(t.name, ".moe.selection_bias")) {
+                t.name += ".bias";
+            } else if (ends_with(t.name, ".moe.expert_embeddings") || ends_with(t.name, ".mixer.pass_gates") ||
+                       t.name == "depth_memory.stream_gate" || t.name == "stream_embeddings") {
+                t.name += ".weight";
+            } else if (t.name == "depth_memory.stream_gate_bias") {
+                t.name = "depth_memory.stream_gate.bias";
+            }
+            metis_by_name[t.name] = i;
+            bool folded = folded_global.count(t.name) != 0;
+            if (!folded) {
+                const auto bid = extract_block_id(t.name);
+                if (bid) {
+                    const std::string prefix = "layers." + std::to_string(*bid) + ".";
+                    if (starts_with(t.name, prefix) && folded_layer.count(t.name.substr(prefix.size())) != 0) {
+                        folded = true;
+                    }
+                }
+            }
+            if (folded) {
+                zaya_consumed.insert(i);
+                report.skipped_tensors.push_back(t.name);
+            }
+        }
+    }
+
     // Minimax01 suppress tokens (pinned): token ids past the tokenizer
     // vocab whose embedding rows are all zero (captured pre-loop).
     std::vector<uint32_t> minimax_suppress;
@@ -10202,6 +10382,173 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         out_file.tensors.push_back(std::move(wire_tensor));
         report.mapped.push_back({src_name, wire_name});
     };
+    if (spec->id == SpecId::Metis16) {
+        // Pinned generate_extra_tensors: Sinkhorn HC mixes + entry bias.
+        auto metis_get = [&](const std::string& name) -> const SourceTensor* {
+            const auto it = metis_by_name.find(name);
+            return it == metis_by_name.end() ? nullptr : &source_tensors[it->second];
+        };
+        const SourceTensor* pass_t = metis_get("pass_embeddings");
+        const uint64_t n_pass = cfg.u64({"num_passes"}).value_or(0);
+        const uint64_t n_stream = cfg.u64({"n_streams"}).value_or(0);
+        const uint64_t n_layer_phys = geom.layers.value_or(0);
+        if (pass_t == nullptr || n_pass == 0 || n_stream == 0) {
+            fail("metis16: missing pass_embeddings or pass/stream config");
+            return;
+        }
+        const std::vector<float> pass_data = to_floats(*pass_t);
+        const uint64_t pass_dim = pass_t->shape.size() == 2 ? pass_t->shape[1] : 0;
+        auto emit_gen = [&](const std::string& wire_name, const std::vector<float>& values,
+                            const std::vector<uint64_t>& hf_shape, const std::string& src_name) {
+            SourceTensor gen;
+            gen.name = src_name;
+            store_floats(gen, values);
+            uint64_t dummy = 0;
+            emit_wire(gen, wire_name, hf_shape, dummy);
+            (void)dummy;
+        };
+        for (uint64_t il = 0; il < n_layer_phys; ++il) {
+            for (int conn = 0; conn < 2; ++conn) {
+                const char* src = conn == 0 ? "mixer_connection" : "moe_connection";
+                const std::string prefix = "layers." + std::to_string(il) + "." + src + ".";
+                const SourceTensor* ctrl_w_t = metis_get(prefix + "controller.weight");
+                const SourceTensor* ctrl_b_t = metis_get(prefix + "controller.bias");
+                const SourceTensor* mix_t = metis_get(prefix + "mix_logits");
+                const SourceTensor* read_t = metis_get(prefix + "read_logits");
+                const SourceTensor* write_t = metis_get(prefix + "write_logits");
+                if (!ctrl_w_t || !ctrl_b_t || !mix_t || !read_t || !write_t) {
+                    fail(std::string("metis16: missing HC controller tensors for ") + prefix);
+                    return;
+                }
+                const std::vector<float> ctrl_w = to_floats(*ctrl_w_t);
+                const std::vector<float> ctrl_b = to_floats(*ctrl_b_t);
+                const std::vector<float> mix_logits = to_floats(*mix_t);
+                const std::vector<float> read_logits = to_floats(*read_t);
+                const std::vector<float> write_logits = to_floats(*write_t);
+                const uint64_t out_dim = ctrl_w_t->shape.empty() ? 0 : ctrl_w_t->shape[0];
+                if (out_dim != n_stream * n_stream + 2 * n_stream || ctrl_w_t->shape.size() != 2 ||
+                    ctrl_w_t->shape[1] != pass_dim) {
+                    fail("metis16: HC controller shape disagrees with config for " + prefix);
+                    return;
+                }
+                std::vector<float> mixes;
+                std::vector<float> reads;
+                std::vector<float> writes;
+                const uint64_t sink_iters = cfg.u64({"mhc_sinkhorn_iterations"}).value_or(20);
+                for (uint64_t p = 0; p < n_pass; ++p) {
+                    std::vector<float> delta(out_dim);
+                    for (uint64_t o = 0; o < out_dim; ++o) {
+                        double acc = ctrl_b[o];
+                        for (uint64_t i2 = 0; i2 < pass_dim; ++i2) {
+                            acc += static_cast<double>(ctrl_w[o * pass_dim + i2]) *
+                                   static_cast<double>(pass_data[static_cast<size_t>(p * pass_dim + i2)]);
+                        }
+                        delta[o] = static_cast<float>(acc);
+                    }
+                    std::vector<float> log_m(static_cast<size_t>(n_stream * n_stream));
+                    for (uint64_t k = 0; k < n_stream * n_stream; ++k) {
+                        log_m[static_cast<size_t>(k)] = mix_logits[static_cast<size_t>(k)] + delta[k];
+                    }
+                    for (uint64_t it = 0; it < sink_iters; ++it) {
+                        for (uint64_t r = 0; r < n_stream; ++r) {
+                            double mx = -1e300;
+                            for (uint64_t c = 0; c < n_stream; ++c) mx = std::max(mx, static_cast<double>(log_m[static_cast<size_t>(r * n_stream + c)]));
+                            double sum = 0.0;
+                            for (uint64_t c = 0; c < n_stream; ++c) sum += std::exp(static_cast<double>(log_m[static_cast<size_t>(r * n_stream + c)]) - mx);
+                            const double lse = mx + std::log(sum);
+                            for (uint64_t c = 0; c < n_stream; ++c) log_m[static_cast<size_t>(r * n_stream + c)] -= static_cast<float>(lse);
+                        }
+                        for (uint64_t c = 0; c < n_stream; ++c) {
+                            double mx = -1e300;
+                            for (uint64_t r = 0; r < n_stream; ++r) mx = std::max(mx, static_cast<double>(log_m[static_cast<size_t>(r * n_stream + c)]));
+                            double sum = 0.0;
+                            for (uint64_t r = 0; r < n_stream; ++r) sum += std::exp(static_cast<double>(log_m[static_cast<size_t>(r * n_stream + c)]) - mx);
+                            const double lse = mx + std::log(sum);
+                            for (uint64_t r = 0; r < n_stream; ++r) log_m[static_cast<size_t>(r * n_stream + c)] -= static_cast<float>(lse);
+                        }
+                    }
+                    for (float v : log_m) mixes.push_back(std::exp(static_cast<double>(v)));
+                    const uint64_t base = n_stream * n_stream;
+                    for (uint64_t k = 0; k < n_stream; ++k) {
+                        double mx = -1e300;
+                        for (uint64_t j = 0; j < n_stream; ++j) mx = std::max(mx, static_cast<double>(read_logits[static_cast<size_t>(k * n_stream + j)] + delta[static_cast<size_t>(base + k)]));
+                        double sum = 0.0;
+                        for (uint64_t j = 0; j < n_stream; ++j) sum += std::exp(static_cast<double>(read_logits[static_cast<size_t>(k * n_stream + j)] + delta[static_cast<size_t>(base + k)]) - mx);
+                        for (uint64_t j = 0; j < n_stream; ++j) {
+                            reads.push_back(static_cast<float>(std::exp(static_cast<double>(read_logits[static_cast<size_t>(k * n_stream + j)] + delta[static_cast<size_t>(base + k)]) - mx) / sum));
+                        }
+                    }
+                    for (uint64_t k = 0; k < n_stream; ++k) {
+                        double mx = -1e300;
+                        for (uint64_t j = 0; j < n_stream; ++j) mx = std::max(mx, static_cast<double>(write_logits[static_cast<size_t>(k * n_stream + j)] + delta[static_cast<size_t>(base + n_stream + k)]));
+                        double sum = 0.0;
+                        for (uint64_t j = 0; j < n_stream; ++j) sum += std::exp(static_cast<double>(write_logits[static_cast<size_t>(k * n_stream + j)] + delta[static_cast<size_t>(base + n_stream + k)]) - mx);
+                        for (uint64_t j = 0; j < n_stream; ++j) {
+                            writes.push_back(static_cast<float>(std::exp(static_cast<double>(write_logits[static_cast<size_t>(k * n_stream + j)] + delta[static_cast<size_t>(base + n_stream + k)]) - mx) / sum));
+                        }
+                    }
+                }
+                const std::string blk = "blk." + std::to_string(il);
+                emit_gen(blk + (conn == 0 ? ".hc_attn_mix.weight" : ".hc_ffn_mix.weight"), mixes,
+                         {n_pass, n_stream, n_stream}, prefix + "mix_logits");
+                emit_gen(blk + (conn == 0 ? ".hc_attn_read.weight" : ".hc_ffn_read.weight"), reads,
+                         {n_pass, n_stream}, prefix + "read_logits");
+                emit_gen(blk + (conn == 0 ? ".hc_attn_write.weight" : ".hc_ffn_write.weight"), writes,
+                         {n_pass, n_stream}, prefix + "write_logits");
+            }
+        }
+        // depth_mem entry bias
+        {
+            const SourceTensor* meta_w_t = metis_get("depth_memory.metadata_write.weight");
+            const SourceTensor* sw_b_t = metis_get("depth_memory.state_write.bias");
+            const SourceTensor* mw_b_t = metis_get("depth_memory.metadata_write.bias");
+            const SourceTensor* pass_e_t = metis_get("depth_memory.pass_embeddings");
+            const SourceTensor* anchor_t = metis_get("depth_memory.anchor_embeddings");
+            const uint64_t r_dim = cfg.u64({"route_feature_dim"}).value_or(0);
+            if (!meta_w_t || !sw_b_t || !mw_b_t || !pass_e_t || !anchor_t) {
+                fail("metis16: missing depth-memory entry-bias source tensors");
+                return;
+            }
+            const std::vector<float> meta_w = to_floats(*meta_w_t);
+            const std::vector<float> sw_b = to_floats(*sw_b_t);
+            const std::vector<float> mw_b = to_floats(*mw_b_t);
+            const std::vector<float> pass_e = to_floats(*pass_e_t);
+            const std::vector<float> anchor_e = to_floats(*anchor_t);
+            const uint64_t out_dim = sw_b.size();
+            const uint64_t meta_cols = meta_w_t->shape.size() == 2 ? meta_w_t->shape[1] : 0;
+            const double mean_k = static_cast<double>(cfg.u64({"num_experts_per_tok"}).value_or(0)) /
+                                  static_cast<double>(cfg.u64({"max_routed_k"}).value_or(1));
+            std::vector<uint64_t> attn_layers;
+            if (const Json* arr = cfg.find("attention_layer_indices");
+                arr != nullptr && arr->type == Json::Type::Array) {
+                for (const Json& item : arr->array) {
+                    if (auto n = json_u64(&item)) attn_layers.push_back(*n);
+                }
+            }
+            const uint64_t n_anchor = attn_layers.size() + 1;
+            if (meta_cols <= r_dim || pass_e_t->shape.size() != 2 || pass_e_t->shape[1] != out_dim ||
+                anchor_t->shape.size() != 2 || anchor_t->shape[0] != n_anchor || anchor_t->shape[1] != out_dim ||
+                pass_e_t->shape[0] < n_pass) {
+                fail("metis16: depth-memory entry-bias shapes disagree with config");
+                return;
+            }
+            std::vector<float> entry;
+            for (uint64_t p = 0; p < n_pass; ++p) {
+                for (uint64_t a = 0; a < n_anchor; ++a) {
+                    for (uint64_t o = 0; o < out_dim; ++o) {
+                        const double v = static_cast<double>(sw_b[static_cast<size_t>(o)]) +
+                                         static_cast<double>(mw_b[static_cast<size_t>(o)]) +
+                                         mean_k * static_cast<double>(meta_w[static_cast<size_t>(o * meta_cols + r_dim)]) +
+                                         static_cast<double>(pass_e[static_cast<size_t>(p * out_dim + o)]) +
+                                         static_cast<double>(anchor_e[static_cast<size_t>(a * out_dim + o)]);
+                        entry.push_back(static_cast<float>(v));
+                    }
+                }
+            }
+            emit_gen("depth_mem_entry_bias", entry, {n_pass * n_anchor, out_dim},
+                     "depth_memory.state_write.bias");
+        }
+    }
     if (spec->id == SpecId::GptOss) {
         std::map<std::string, size_t> by_name;
         for (size_t i = 0; i < source_tensors.size(); ++i) by_name[source_tensors[i].name] = i;
@@ -11643,6 +11990,26 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 emit_wire(part_t, "blk." + std::to_string(*bid) + ".attn_gate.weight",
                           {static_cast<uint64_t>(z.size() / cols), cols}, emitted);
             }
+        } else if (spec->id == SpecId::Metis16 && ends_with(name, ".moe.shared_expert.gate_up.weight")) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid || tensor.shape.size() != 2 || tensor.shape[0] % 2 != 0) {
+                fail("metis16 shared gate_up tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t half = tensor.shape[0] / 2;
+            const uint64_t cols = tensor.shape[1];
+            std::vector<float> floats = to_floats(tensor);
+            auto emit_half = [&](bool up_part, const char* wire_suffix) {
+                SourceTensor part_t;
+                part_t.name = name;
+                std::vector<float> part(floats.begin() + static_cast<std::ptrdiff_t>((up_part ? half : 0) * cols),
+                                        floats.begin() + static_cast<std::ptrdiff_t>((up_part ? half + half : half) * cols));
+                store_floats(part_t, part);
+                emit_wire(part_t, "blk." + std::to_string(*bid) + wire_suffix, {half, cols}, emitted);
+            };
+            emit_half(false, ".ffn_gate_shexp.weight");
+            emit_half(true, ".ffn_up_shexp.weight");
         } else if ((spec->id == SpecId::Afmoe || spec->id == SpecId::Kolibri1) &&
                    ends_with(name, ".expert_bias")) {
             // Pinned AfmoeModel.filter_tensors appends ".bias" before mapping.
@@ -12413,6 +12780,126 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             std::swap(tensor.shape[0], tensor.shape[1]);
         }
 
+        // Metis16 pinned transforms.
+        if (spec->id == SpecId::Metis16) {
+            if (name == "stream_embeddings.weight" && tensor.shape.size() == 2) {
+                std::vector<float> in = to_floats(tensor);
+                std::vector<float> out = transpose_floats(in, tensor.shape[0], tensor.shape[1]);
+                store_floats(tensor, out);
+                std::swap(tensor.shape[0], tensor.shape[1]);
+            } else if (name == "depth_memory.metadata_write.weight" && tensor.shape.size() == 2) {
+                const uint64_t r_dim = cfg.u64({"route_feature_dim"}).value_or(0);
+                const uint64_t n_routed = cfg.u64({"n_routed_experts"}).value_or(0);
+                const uint64_t cols = tensor.shape[1];
+                if (n_routed <= 1 || cols <= r_dim + 1) {
+                    fail("metis16: metadata_write entropy column disagrees with config");
+                    return;
+                }
+                std::vector<float> floats = to_floats(tensor);
+                const double denom = std::log(static_cast<double>(n_routed));
+                for (uint64_t row = 0; row < tensor.shape[0]; ++row) {
+                    float& v = floats[static_cast<size_t>(row * cols + r_dim)];
+                    v = static_cast<float>(static_cast<double>(v) / denom);
+                }
+                store_floats(tensor, floats);
+            } else if (name == "depth_memory.stream_gate.weight") {
+                const double d = static_cast<double>(hidden);
+                if (d <= 0) { fail("metis16: stream_gate requires hidden_size"); return; }
+                const double scale = 1.0 / std::sqrt(d);
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = static_cast<float>(static_cast<double>(v) * scale);
+                store_floats(tensor, floats);
+            }
+            if (ends_with(name, ".mixer.impl.mixer.A_log")) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = -std::exp(static_cast<double>(v));
+                store_floats(tensor, floats);
+                tensor.shape.push_back(1);
+            } else if (ends_with(name, ".mixer.impl.mixer.D")) {
+                tensor.shape.push_back(1);
+            } else if (ends_with(name, ".mixer.impl.mixer.conv1d.weight") && tensor.shape.size() >= 2 &&
+                       tensor.shape[1] == 1) {
+                std::vector<uint64_t> squeezed;
+                for (size_t d = 0; d < tensor.shape.size(); ++d) {
+                    if (d == 1) continue;
+                    squeezed.push_back(tensor.shape[d]);
+                }
+                tensor.shape = squeezed;
+            } else if (ends_with(name, ".mixer.impl.mixer.norm.weight")) {
+                const uint64_t n_groups = cfg.u64({"mamba_n_groups"}).value_or(0);
+                if (n_groups == 0 || tensor.shape.empty() || tensor.shape[0] % n_groups != 0) {
+                    fail("metis16: ssm norm reshape geometry disagrees with config: " + name);
+                    return;
+                }
+                tensor.shape = {n_groups, tensor.shape[0] / n_groups};
+            } else if (ends_with(name, ".mixer.pass_gates.weight")) {
+                const uint64_t n_pass = cfg.u64({"num_passes"}).value_or(0);
+                if (tensor.shape.empty() || tensor.shape[0] < n_pass) {
+                    fail("metis16: pass_gates rows fewer than num_passes: " + name);
+                    return;
+                }
+                std::vector<float> floats = to_floats(tensor);
+                const uint64_t cols = tensor.shape.size() > 1 ? tensor.shape[1] : 1;
+                for (uint64_t r = 0; r < n_pass; ++r) {
+                    for (uint64_t c = 0; c < cols; ++c) {
+                        float& v = floats[static_cast<size_t>(r * cols + c)];
+                        const double t = std::tanh(static_cast<double>(v));
+                        // bf16 round-to-nearest-even then back to float.
+                        const float tf = static_cast<float>(t);
+                        uint32_t bits = 0;
+                        std::memcpy(&bits, &tf, sizeof(bits));
+                        const uint32_t lsb = (bits >> 16) & 1U;
+                        bits += 0x7FFFU + lsb;
+                        const uint16_t bf = static_cast<uint16_t>(bits >> 16);
+                        const uint32_t wide = static_cast<uint32_t>(bf) << 16;
+                        std::memcpy(&v, &wide, sizeof(v));
+                    }
+                }
+                store_floats(tensor, floats);
+            }
+            // Feature splits (route_projection / continuation.hidden).
+            const bool is_route = name == "depth_memory.route_projection.weight";
+            const bool is_cont = name == "continuation.hidden.weight";
+            if ((is_route || is_cont) && tensor.shape.size() == 2) {
+                const uint64_t d = hidden;
+                const uint64_t cols = tensor.shape[1];
+                if (d == 0 || cols < 3 * d) {
+                    fail("metis16: feature split tensor disagrees with config: " + name);
+                    return;
+                }
+                const std::vector<float> in = to_floats(tensor);
+                const uint64_t rows = tensor.shape[0];
+                auto emit_feature = [&](int part, const char* wire_base) {
+                    const uint64_t begin = part < 3 ? static_cast<uint64_t>(part) * d : 3 * d;
+                    const uint64_t count = part < 3 ? d : cols - 3 * d;
+                    std::vector<float> part_vals;
+                    part_vals.reserve(static_cast<size_t>(rows * count));
+                    for (uint64_t r = 0; r < rows; ++r) {
+                        const uint64_t base = r * cols + begin;
+                        part_vals.insert(part_vals.end(),
+                                         in.begin() + static_cast<std::ptrdiff_t>(base),
+                                         in.begin() + static_cast<std::ptrdiff_t>(base + count));
+                    }
+                    SourceTensor part_t;
+                    part_t.name = name;
+                    store_floats(part_t, part_vals);
+                    emit_wire(part_t, wire_base, {rows, count}, emitted);
+                };
+                if (is_route) {
+                    emit_feature(0, "depth_mem_route_state.weight");
+                    emit_feature(1, "depth_mem_route_retr.weight");
+                    emit_feature(2, "depth_mem_route_diff.weight");
+                    emit_feature(3, "depth_mem_route_hist.weight");
+                } else {
+                    emit_feature(0, "cont_hidden_state.weight");
+                    emit_feature(1, "cont_hidden_retr.weight");
+                    emit_feature(2, "cont_hidden_diff.weight");
+                    emit_feature(3, "cont_hidden_route.weight");
+                }
+                continue;
+            }
+        }
+
         // Deci: per-layer q/k permute (pinned DeciModel.permute with
         // per-layer head counts; q uses layer heads, k uses layer kv when
         // it differs, exactly like the pinned helper).
@@ -12844,6 +13331,16 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                     out_file.metadata.emplace_back("tokenizer.ggml.add_eos_token",
                                                    ModelWireValue::make_bool(ae->boolean));
                 }
+            }
+        }
+    }
+    if (spec->id == SpecId::Metis16) {
+        // Pinned Metis16Model.set_vocab registers first eos list entry as eot.
+        if (const Json* eos_list = cfg.find("eos_token_id");
+            eos_list != nullptr && eos_list->type == Json::Type::Array && !eos_list->array.empty()) {
+            if (auto first = json_u64(&eos_list->array[0])) {
+                out_file.metadata.emplace_back("tokenizer.ggml.eot_token_id",
+                                               ModelWireValue::make_uint32(static_cast<uint32_t>(*first)));
             }
         }
     }
