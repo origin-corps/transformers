@@ -79,7 +79,6 @@ quant_tensor_cgraph * fusion_mtmd_graph_gemma4v::build() {
         return cur;
     };
 
-    kq_scale = 1.0f;
     quant_tensor_tensor * cur = build_vit(
                         inp, n_patches,
                         NORM_TYPE_RMS,
