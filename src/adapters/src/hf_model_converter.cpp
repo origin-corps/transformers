@@ -1702,7 +1702,8 @@ const std::vector<ArchSpec>& specs() {
             ArchSpec spec;
             spec.id = SpecId::Llama;
             spec.wire_arch = "llama";
-            spec.hf_archs = {"LlamaForCausalLM", "LLaMAForCausalLM", "LlamaModel", "MistralForCausalLM", "llama"};
+            spec.hf_archs = {"LlamaForCausalLM", "LLaMAForCausalLM", "LlamaModel", "MistralForCausalLM", "llama",
+                             "CwmForCausalLM", "CwmModel", "cwm"};
             spec.rules = llama_family_rules(false, false, true);
             spec.tokenizer_model = "llama";
             spec.legacy_meta = true;
@@ -8621,7 +8622,15 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
             rope_tensor.bytes.resize(freqs.size() * sizeof(float));
             if (!freqs.empty()) std::memcpy(rope_tensor.bytes.data(), freqs.data(), freqs.size() * sizeof(float));
-            out_file.tensors.push_back(std::move(rope_tensor));
+            // Builders look up blk.{i}.rope_freqs.weight per layer; emit
+            // one tensor per layer (previously a single bare "rope_freqs"
+            // tensor that no builder binds).
+            const uint64_t n_layers = geom.layers.value_or(0);
+            for (uint64_t il = 0; il < n_layers; ++il) {
+                ModelWireTensor per_layer = rope_tensor;
+                per_layer.name = "blk." + std::to_string(il) + ".rope_freqs.weight";
+                out_file.tensors.push_back(std::move(per_layer));
+            }
         }
     }
 

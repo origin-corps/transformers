@@ -361,6 +361,33 @@ void test_qwen3() {
           "qwen3 has no attention.bias key (pinned writer does not emit one)");
 }
 
+// CWM (GAP-TEXT): Qwen2-attention/Llama-decoder dense llama layout with
+// llama3 rope scaling; converter generates rope_freqs tensors.
+void test_cwm() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"CwmForCausalLM\"],\"model_type\":\"cwm\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"vocab_size\":5,\"max_position_embeddings\":131072,\"rms_norm_eps\":1e-5,"
+        "\"sliding_window\":8192,\"head_dim\":4,"
+        "\"rope_parameters\":{\"rope_type\":\"llama3\",\"rope_theta\":1000000.0,\"factor\":16.0,"
+        "\"high_freq_factor\":4.0,\"low_freq_factor\":1.0,\"original_max_position_embeddings\":8192}}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    const auto dir = make_fixture_dir("fixture_cwm", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_cwm.gguf", report, file)) return;
+    check(report.architecture == "llama", "cwm arch detected");
+    check(meta_is_str(file, "general.architecture", "llama"), "cwm wire arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "cwm q permuted (llama layout)");
+    check(file.find_tensor("blk.0.attn_k.weight") != nullptr, "cwm k mapped");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "cwm gate mapped");
+    check(file.find_tensor("output.weight") != nullptr, "cwm lm_head mapped");
+    const auto* rf = file.find_tensor("blk.0.rope_freqs.weight");
+    check(rf != nullptr && rf->dimensions == std::vector<uint64_t>({2}), "cwm llama3 rope_freqs generated");
+    check(rf != nullptr && read_f32(*rf).size() == 2 && read_f32(*rf)[0] == 1.0f, "cwm rope_freqs[0] == 1");
+}
+
 void test_granite() {
     char config[768];
     std::snprintf(config, sizeof(config),
@@ -740,7 +767,7 @@ void test_exaone() {
     if (!convert_and_read(dir, "fixture_exaone.gguf", report, file)) return;
     check(meta_is_str(file, "general.architecture", "exaone"), "exaone arch");
     check(meta_is_u32(file, "exaone.rope.dimension_count", 4), "exaone rope dim (partial default 1.0)");
-    const auto* rope_freqs = file.find_tensor("rope_freqs");
+    const auto* rope_freqs = file.find_tensor("blk.0.rope_freqs.weight");
     // dim=4, base=500000: freqs=[1, 500000^-0.5]; wavelen(1)=2pi/0.00141...=4442.9,
     // between old/high (2048) and old/low (8192) -> smooth interpolation ~2.695.
     const double wavelen1 = 2 * 3.141592653589793 / (1.0 / std::sqrt(500000.0));
@@ -3621,7 +3648,7 @@ void test_exaone4() {
     check(meta_is_str(file, "general.architecture", "exaone4"), "exaone4 arch");
     const auto* q = file.find_tensor("blk.0.attn_q.weight");
     check(q != nullptr && read_f32(*q) == seq(0, 64), "exaone4 q NOT permuted");
-    const auto* rope_freqs = file.find_tensor("rope_freqs");
+    const auto* rope_freqs = file.find_tensor("blk.0.rope_freqs.weight");
     check(rope_freqs != nullptr && rope_freqs->dimensions == std::vector<uint64_t>({2}),
           "exaone4 rope_freqs generated (default factor 16)");
     const auto* pattern_md = file.find_metadata("exaone4.attention.sliding_window_pattern");
@@ -5184,6 +5211,7 @@ void test_quant_blockers_loud() {
 
 int main() {
     test_llama();
+    test_cwm();
     test_qwen2();
     test_qwen3();
     test_granite();
