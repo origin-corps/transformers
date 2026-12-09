@@ -62,6 +62,17 @@ bool write_quant_arch_file(const FusionFileManifest& manifest,
                            const std::string& path,
                            std::string* error);
 
+// Payload-carrying variant: tensors named in `f32_payloads` (F32 or
+// untyped manifest entries, buffer size == element count) are written
+// as real Q_32 blocks readable by load_quant_arch_file; all other
+// tensors keep structural empty blocks and fail loudly by name on
+// payload load. Named loud failures: unknown tensor name, size
+// mismatch, payload for a non-F32/I32 manifest type.
+bool write_quant_arch_file(const FusionFileManifest& manifest,
+                           const std::unordered_map<std::string, std::vector<float>>& f32_payloads,
+                           const std::string& path,
+                           std::string* error);
+
 // Read a QUA1 file into a FusionFileManifest. Validates magic/version,
 // SHA256 trailer (when tagged), config section, and tensor-table vs
 // manifest consistency. All failures are named in `error`.
@@ -94,7 +105,10 @@ ArchFactoryResult make_arch_model_from_quant(const std::string& path);
 // 40 NVFP4, 41 Q1_0, 42 Q2_0, 43 F8_E4M3), each numerically verified
 // with hand-encoded block fixtures in test_quant_arch_load.
 // Removed codes (4,5,31,32,33,36,37,38) and unknown codes fail
-// loudly by name. QMN1 files carry no payloads and fail by name.
+// loudly by name. QMN1 payload loads read Q_32 blocks written by
+// write_quant_arch_file's payload overload; structural (empty)
+// blocks fail loudly by tensor name. I32-typed QMN1 tensors have no
+// payload path (loud by name).
 struct QuantArchPayloads {
     FusionFileManifest manifest; // decoded tensor types (F32/I32)
     std::unordered_map<std::string, std::vector<float>> f32_tensors;

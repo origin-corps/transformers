@@ -514,8 +514,28 @@ bool quant_manifest_deserialize(const uint8_t* data, size_t size,
 }
 
 bool write_quant_arch_file(const FusionFileManifest& manifest,
+                           const std::unordered_map<std::string, std::vector<float>>& f32_payloads,
                            const std::string& path,
                            std::string* error) {
+    // Validate payload keys/sizes/types before touching the file.
+    for (const auto& [name, buf] : f32_payloads) {
+        auto tit = manifest.tensors.find(name);
+        if (tit == manifest.tensors.end()) {
+            return fail(error, "quant arch write: payload for unknown tensor '" + name + "'");
+        }
+        auto tyit = manifest.tensor_types.find(name);
+        if (tyit != manifest.tensor_types.end() && tyit->second != ArchElemType::F32) {
+            return fail(error, "quant arch write: payload for tensor '" + name +
+                               "' requires F32 manifest type (QMN1 payloads are F32 Q_32 blocks)");
+        }
+        int64_t elems = 1;
+        for (int d = 0; d < 4; ++d) elems *= tit->second[static_cast<size_t>(d)];
+        if (static_cast<int64_t>(buf.size()) != elems) {
+            return fail(error, "quant arch write: payload for tensor '" + name + "' has " +
+                               std::to_string(buf.size()) + " elements, expected " +
+                               std::to_string(elems));
+        }
+    }
     std::vector<uint8_t> config;
     if (!quant_manifest_serialize(manifest, config, error)) return false;
     try {
@@ -533,6 +553,7 @@ bool write_quant_arch_file(const FusionFileManifest& manifest,
         ft.reserve(manifest.tensors.size());
         for (const auto& [name, dims] : manifest.tensors) {
             (void) dims;
+            const bool has_payload = f32_payloads.count(name) != 0;
             ArchElemType type = ArchElemType::F32;
             auto it = manifest.tensor_types.find(name);
             if (it != manifest.tensor_types.end()) type = it->second;
@@ -540,20 +561,38 @@ bool write_quant_arch_file(const FusionFileManifest& manifest,
             ft.push_back(FormatBlockEntry{id, static_cast<uint8_t>(native_format_for(type)), 0});
             tt.push_back(TensorEntry{static_cast<uint16_t>(name.size()), id, 1});
             names.push_back(name);
+            (void) has_payload;
         }
         writer.write_format_table(ft);
         writer.write_tensor_table(tt, names);
-        for (size_t i = 0; i < ft.size(); ++i) {
+        size_t i = 0;
+        for (const auto& [name, dims] : manifest.tensors) {
+            (void) dims;
             BlockData block;
             block.format = static_cast<Format>(ft[i].format);
             block.num_weights = 0;
+            auto pit = f32_payloads.find(name);
+            if (pit != f32_payloads.end()) {
+                block.num_weights = static_cast<uint32_t>(pit->second.size());
+                block.indices.resize(pit->second.size() * sizeof(float));
+                if (!pit->second.empty()) {
+                    std::memcpy(block.indices.data(), pit->second.data(), block.indices.size());
+                }
+            }
             writer.write_block(block);
+            ++i;
         }
         writer.close();
     } catch (const std::exception& e) {
         return fail(error, "quant arch write failed for '" + path + "': " + e.what());
     }
     return true;
+}
+
+bool write_quant_arch_file(const FusionFileManifest& manifest,
+                           const std::string& path,
+                           std::string* error) {
+    return write_quant_arch_file(manifest, {}, path, error);
 }
 
 namespace {
@@ -593,11 +632,6 @@ bool load_quant_manifest_impl(const std::string& path, FusionFileManifest& out,
     if ((reader.header().flags & QUANT_FLAG_WIRE_SECTION) != 0) {
         return load_wire_section_manifest(path, out, payloads, error);
     }
-    if (payloads != nullptr) {
-        return fail(error, "quant arch load: '.quant' file '" + path +
-                           "' has no QW01 wire-section payloads (QMN1 manifest files carry no tensor data)");
-    }
-
     const std::vector<uint8_t> config = reader.read_config();
     if (config.empty()) {
         return fail(error, "quant arch load: missing '.quant' config section in '" + path +
@@ -643,6 +677,44 @@ bool load_quant_manifest_impl(const std::string& path, FusionFileManifest& out,
         (void) dims;
     }
 
+    if (payloads != nullptr) {
+        // QMN1 payload path: Q_32 blocks written by the payload
+        // overload decode via QuantReader::read_tensor. Structural
+        // (empty) blocks, I32-typed tensors, and element-count
+        // mismatches fail loudly by tensor name.
+        for (const auto& [name, dims] : manifest.tensors) {
+            auto tit = manifest.tensor_types.find(name);
+            if (tit != manifest.tensor_types.end() && tit->second == ArchElemType::I32) {
+                return fail(error, "quant arch load: QMN1 tensor '" + name +
+                                   "' is I32-typed; QMN1 payloads are F32 only in '" + path + "'");
+            }
+            const Tensor t = reader.read_tensor(name);
+            int64_t elems = 1;
+            for (int d = 0; d < 4; ++d) elems *= dims[static_cast<size_t>(d)];
+            uint32_t bstart = 0, bcount = 0;
+            uint64_t nw_sum = 0;
+            if (reader.tensor_blocks(name, bstart, bcount)) {
+                for (uint32_t b = bstart; b < bstart + bcount; ++b) {
+                    nw_sum += reader.read_block(b).num_weights;
+                }
+            }
+            if (nw_sum == 0 || t.data() == nullptr) {
+                return fail(error, "quant arch load: QMN1 tensor '" + name +
+                                   "' carries no payload (structural block) in '" + path + "'");
+            }
+            if (t.numel() != elems) {
+                return fail(error, "quant arch load: QMN1 tensor '" + name + "' payload has " +
+                                   std::to_string(t.numel()) + " elements, manifest dims imply " +
+                                   std::to_string(elems) + " in '" + path + "'");
+            }
+            std::vector<float> buf(static_cast<size_t>(elems));
+            if (elems > 0) std::memcpy(buf.data(), t.data(), static_cast<size_t>(elems) * sizeof(float));
+            payloads->f32_tensors[name] = std::move(buf);
+            manifest.tensor_types[name] = ArchElemType::F32; // decoded type
+        }
+        payloads->manifest = manifest;
+    }
+
     out = std::move(manifest);
     return true;
 }
@@ -686,7 +758,22 @@ ArchFactoryResult make_arch_model_from_quant(const std::string& path) {
     ArchFactoryResult result;
     FusionFileManifest manifest;
     std::string error;
-    if (!load_quant_arch_manifest(path, manifest, &error)) {
+    // Wire-section files: use the payload (decoded-type) manifest so
+    // tensors whose wire types have no ArchElemType mapping (Q4_1,
+    // IQ*, ...) still load consistently with dequantized buffers.
+    // Manifest-only load remains the loud negative path for them.
+    bool loaded = false;
+    {
+        QuantReader probe(path);
+        if (probe.valid() && (probe.header().flags & QUANT_FLAG_WIRE_SECTION) != 0) {
+            QuantArchPayloads payloads;
+            if (load_quant_arch_file(path, payloads, &error)) {
+                manifest = std::move(payloads.manifest);
+                loaded = true;
+            }
+        }
+    }
+    if (!loaded && !load_quant_arch_manifest(path, manifest, &error)) {
         result.error = error;
         return result;
     }
