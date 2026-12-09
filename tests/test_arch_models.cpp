@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 97, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 98, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 60, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 59, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -1969,6 +1969,26 @@ int main() {
                 check(graph->node_count(FusionOp::kRope) == 4, "deepseek2 rope nodes (q+k per layer)");
                 check(graph->node_count(FusionOp::kMulMatId) == 1, "deepseek2 moe node");
                 check(graph->node_count(FusionOp::kRepeat) == 2, "deepseek2 k_pe repeat nodes");
+            }
+        }
+
+        // dream (dense diffusion: non-causal cacheless attn + output bias)
+        {
+            MockArchSpec spec;
+            spec.wire = "dream";
+            spec.include_output = true;
+            spec.output_bias = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("dream factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "dream factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Dream)) == "dream", "wire name dream");
+            if (res.model) {
+                check(!res.model->hparams().causal_attn, "dream non-causal");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "dream logits dims");
+                check(graph->node_count(FusionOp::kAttnNoCache) == 2, "dream cacheless attn nodes");
+                check(graph->node_count(FusionOp::kAttn) == 0, "dream no cached attn");
+                check(graph->node_count(FusionOp::kMulMatId) == 0, "dream dense (no moe)");
             }
         }
 
