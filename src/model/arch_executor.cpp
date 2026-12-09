@@ -500,6 +500,84 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 if (ok) result = quant_tensor_swiglu_clamp(ctx, gate, value, node.fparams[0]);
                 break;
             }
+            case FusionOp::kLightningIndexer: {
+                // scores[j,t] = sum_h relu(q[:,h,t] . k[:,j]) * w[h,t]
+                // (+ additive mask when recorded). Decomposed into
+                // per-head matmul/relu/mul/add tensor-core ops.
+                auto * iq = in(0);
+                auto * ik = in(1);
+                auto * iw = in(2);
+                const FusionTensor & qd2 = input_desc(st, node, 0);
+                const FusionTensor & kd2 = input_desc(st, node, 1);
+                const FusionTensor & wd2 = input_desc(st, node, 2);
+                const int64_t idim = qd2.ne_dim(0);
+                const int64_t nhead_i = qd2.ne_dim(1);
+                const int64_t ntok_i = qd2.ne_dim(2);
+                const int64_t nkv_i = kd2.ne_dim(2);
+                if (!ok || !iq || !ik || !iw || idim <= 0 || nhead_i <= 0 || ntok_i <= 0 || nkv_i <= 0 ||
+                    kd2.ne_dim(0) != idim || kd2.ne_dim(1) != 1 || wd2.ne_dim(0) != nhead_i ||
+                    wd2.ne_dim(1) != ntok_i || qd2.type != ArchElemType::F32 ||
+                    wd2.type != ArchElemType::F32 || qd2.ne_dim(3) != 1 || kd2.ne_dim(3) != 1) {
+                    return bad_inputs();
+                }
+                if (ik->type != QUANT_TENSOR_TYPE_F32) {
+                    ik = quant_tensor_cast(ctx, ik, QUANT_TENSOR_TYPE_F32);
+                }
+                auto * k2 = quant_tensor_view_2d(ctx, ik, idim, nkv_i,
+                                                 static_cast<size_t>(input_desc(st, node, 1).nb_dim(2)), 0);
+                if (!k2) {
+                    ok = false;
+                    break;
+                }
+                quant_tensor_tensor * acc = nullptr;
+                for (int64_t h = 0; h < nhead_i && ok; ++h) {
+                    auto * qh = quant_tensor_view_2d(ctx, iq, idim, ntok_i,
+                                                     static_cast<size_t>(qd2.nb_dim(2)),
+                                                     static_cast<size_t>(h * qd2.nb_dim(1)));
+                    auto * sh = qh ? quant_tensor_mul_mat(ctx, k2, qh) : nullptr;
+                    sh = sh ? quant_tensor_relu(ctx, sh) : nullptr;
+                    auto * wh = quant_tensor_view_2d(ctx, iw, 1, ntok_i,
+                                                    static_cast<size_t>(wd2.nb_dim(1)),
+                                                    static_cast<size_t>(h * wd2.nb_dim(0)));
+                    auto * weighted = (sh && wh) ? quant_tensor_mul(ctx, sh, wh) : nullptr;
+                    if (!weighted) {
+                        ok = false;
+                        break;
+                    }
+                    acc = acc ? quant_tensor_add(ctx, acc, weighted) : weighted;
+                }
+                if (!ok || !acc) {
+                    ok = false;
+                    break;
+                }
+                if (node.inputs.size() >= 4) {
+                    auto * mk = in(3);
+                    const FusionTensor & md = input_desc(st, node, 3);
+                    if (!mk || md.ne_dim(0) != nkv_i || md.ne_dim(1) != ntok_i) {
+                        return bad_inputs();
+                    }
+                    if (mk->type != QUANT_TENSOR_TYPE_F32) {
+                        mk = quant_tensor_cast(ctx, mk, QUANT_TENSOR_TYPE_F32);
+                    }
+                    acc = mk ? quant_tensor_add(ctx, acc, mk) : nullptr;
+                    if (!acc) {
+                        ok = false;
+                        break;
+                    }
+                }
+                result = acc;
+                break;
+            }
+            case FusionOp::kTopK: {
+                auto * scores = in(0);
+                const FusionTensor & sd2 = input_desc(st, node, 0);
+                const int64_t kk = node.iparams[0];
+                if (!ok || !scores || kk <= 0 || kk > sd2.ne_dim(0)) {
+                    return bad_inputs();
+                }
+                result = quant_tensor_top_k(ctx, scores, static_cast<int>(kk));
+                break;
+            }
             case FusionOp::kCpy: {
                 auto * src = in(0);
                 auto * dst = in(1);
@@ -721,15 +799,35 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 // key/query bias appended after sinks. iparams layout:
                 // [0]=window, [1]=has_sinks, [2]=has_bias; size fallback
                 // keeps older nodes.
-                const bool extras_recorded = node.iparams[1] != 0 || node.iparams[2] != 0;
+                const bool extras_recorded =
+                    node.iparams[1] != 0 || node.iparams[2] != 0 || node.iparams[4] != 0;
                 bool has_sinks = extras_recorded ? node.iparams[1] != 0
                                                  : node.inputs.size() >= 4;
                 bool has_bias = extras_recorded ? node.iparams[2] != 0
                                                 : false;
+                const bool has_kv_rows = extras_recorded && node.iparams[4] != 0;
                 size_t sinks_slot = 3;
                 size_t bias_slot = has_sinks ? 4 : 3;
                 // A bias-without-sinks node recorded only iparams[2].
                 if (has_bias && !has_sinks && node.inputs.size() >= 4) bias_slot = 3;
+                const size_t rows_slot = 3 + (has_sinks ? 1 : 0) + (has_bias ? 1 : 0);
+                quant_tensor_tensor * rows_t = nullptr;
+                int64_t rows_k = 0;
+                if (has_kv_rows) {
+                    if (window > 0 || chunked || max_bias > 0.0f) {
+                        return fail("executor: kv_rows with window/chunked/ALiBi needs a "
+                                    "per-row mask (unsupported) at node " +
+                                    std::to_string(ni));
+                    }
+                    rows_t = in(static_cast<int>(rows_slot));
+                    const FusionTensor & rd = input_desc(st, node, rows_slot);
+                    rows_k = rd.ne_dim(0);
+                    if (!ok || !rows_t || rd.type != ArchElemType::I32 || rd.ne_dim(1) != n_q ||
+                        rd.ne_dim(0) <= 0 || rd.ne_dim(0) > n_kv) {
+                        return fail("executor: kv_rows at node " + std::to_string(ni) +
+                                    " must be I32 [k<=n_kv, n_q]");
+                    }
+                }
 
                 quant_tensor_tensor * sinks_t = nullptr;
                 if (has_sinks) {
@@ -774,6 +872,11 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 // per head. KV is NOT quantized to F16 on this path.
                 const bool need_manual =
                     (head_dim % 4) != 0 || has_bias || !node.attn_slopes.empty();
+                if (need_manual && has_kv_rows) {
+                    return fail("executor: kv_rows sparse attention needs the flash path "
+                                "(head_dim % 4 == 0, no bias/slopes) at node " +
+                                std::to_string(ni));
+                }
 
                 if (kv_threaded && options.kv_out) {
                     st.kv_captures.push_back({k, v, kd.ne_dim(0), kd.ne_dim(1), kd.ne_dim(2)});
@@ -979,14 +1082,34 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                         // (the common decode case): an all-zero mask is
                         // equivalent to no mask, so skip building one.
                         const bool need_mask =
-                            max_bias > 0.0f ||
-                            (causal && (n_q > 1 || (window > 0 && (chunked || n_kv > window))));
+                            !has_kv_rows &&
+                            (max_bias > 0.0f ||
+                             (causal && (n_q > 1 || (window > 0 && (chunked || n_kv > window)))));
                         if (need_mask) {
                             mask = make_causal_mask(st, n_kv, n_q, causal, max_bias > 0.0f, window, chunked);
                         }
+                        if (has_kv_rows) {
+                            // Rows path requires a mask sized [k, n_q];
+                            // selection is pre-filtered, so all-zero.
+                            const int64_t mne[4] = {rows_k, n_q, 1, 1};
+                            mask = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F16, 4, mne);
+                            if (!mask) {
+                                ok = false;
+                                break;
+                            }
+                            std::vector<uint8_t> zeros(static_cast<size_t>(rows_k * n_q * 2), 0);
+                            st.owned_fills.emplace_back(mask, std::move(zeros));
+                        }
+                        // Sparse row selection (DSA indexer top-k): the
+                        // selection is already causal-filtered by the
+                        // builder-side indexer mask, so no mask is built.
                         auto * flash = (qp && kp && vp)
-                                           ? quant_tensor_flash_attn_ext(ctx, qp, kp, vp, mask, scale,
-                                                                         max_bias, logit_softcap)
+                                           ? (has_kv_rows
+                                                  ? quant_tensor_flash_attn_ext_rows(ctx, qp, kp, vp, mask,
+                                                                                     rows_t, scale, max_bias,
+                                                                                     logit_softcap)
+                                                  : quant_tensor_flash_attn_ext(ctx, qp, kp, vp, mask, scale,
+                                                                                max_bias, logit_softcap))
                                            : nullptr;
                         if (!flash) { ok = false; break; }
                         if (sinks_t) {
