@@ -596,6 +596,14 @@ private:
     std::vector<bool> recurrent_; // per-layer Mamba (true) vs attention (false)
 };
 
+class FusionGrokModel final : public FusionArchModelBase {
+public:
+    FusionGrokModel() : FusionArchModelBase(QuantArch::Grok) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionHyV3Model final : public FusionArchModelBase {
 public:
     FusionHyV3Model() : FusionArchModelBase(QuantArch::HyV3) {}
