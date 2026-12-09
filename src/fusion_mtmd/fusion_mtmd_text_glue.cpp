@@ -381,6 +381,17 @@ std::unique_ptr<fusion_mtmd_text_model> finish_model(
 }
 
 fusion_mtmd_text_model * load_from_gguf_file(const char * path) {
+    // Native .quant text models are NOT accepted here (audio/mmproj .quant
+    // lives in fusion_mtmd_hf_audio_seq2seq); fail loudly by name instead
+    // of the generic GGUF parse failure.
+    {
+        std::ifstream probe(path, std::ios::binary);
+        char magic[4] = {0, 0, 0, 0};
+        if (probe && (probe.read(magic, 4), probe.gcount() == 4) && std::memcmp(magic, "QUA1", 4) == 0) {
+            std::fprintf(stderr, "fusion_mtmd_text_model_load_from_file: '%s' is a native .quant file (QUA1); text-model .quant loading is not supported here (audio .quant mmproj loads via fusion_mtmd_init_from_file)\n", path);
+            return nullptr;
+        }
+    }
     quant_tensor_context * meta = nullptr;
     gguf_init_params gparams{true, &meta};
     gguf_context * g = gguf_init_from_file(path, gparams);
