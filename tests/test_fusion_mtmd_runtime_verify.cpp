@@ -8379,12 +8379,12 @@ void run_quant_load_audio(const char * label, fusion_mtmd_backends & backends, P
     const std::string qpath = (std::filesystem::temp_directory_path() / ("fusion_mtmd_quantload_" + std::string(label) + ".quant")).string();
     const std::string gpath = (std::filesystem::temp_directory_path() / ("fusion_mtmd_quantload_" + std::string(label) + ".gguf")).string();
     auto kvs = (proj == FUSION_MTMD_PROJECTOR_TYPE_VIBEVOICE_ASR)
-        ? qld_audio_kvs(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, 1, (uint32_t) kText, 1)
-        : qld_audio_kvs(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, 1, (uint32_t) kText, 8);
+        ? qld_audio_kvs(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, (proj == FUSION_MTMD_PROJECTOR_TYPE_MIMO_AUDIO ? 3u : 1u), (uint32_t) kText, 1)
+        : qld_audio_kvs(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, (proj == FUSION_MTMD_PROJECTOR_TYPE_MIMO_AUDIO ? 3u : 1u), (uint32_t) kText, 8);
     kvs.insert(kvs.end(), extra_kvs.begin(), extra_kvs.end());
     auto meta = (proj == FUSION_MTMD_PROJECTOR_TYPE_VIBEVOICE_ASR)
-        ? qld_wire_meta_audio(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, 1, (uint32_t) kText, 1)
-        : qld_wire_meta_audio(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, 1, (uint32_t) kText, 8);
+        ? qld_wire_meta_audio(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, (proj == FUSION_MTMD_PROJECTOR_TYPE_MIMO_AUDIO ? 3u : 1u), (uint32_t) kText, 1)
+        : qld_wire_meta_audio(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, (proj == FUSION_MTMD_PROJECTOR_TYPE_MIMO_AUDIO ? 3u : 1u), (uint32_t) kText, 8);
     meta.insert(meta.end(), extra_meta.begin(), extra_meta.end());
     qld_write_both(qpath, gpath, tsers, kvs, meta);
 
@@ -9115,6 +9115,88 @@ void case_quant_load_voxtral_rt(fusion_mtmd_backends & backends) {
 }
 
 
+void case_quant_load_mimo(fusion_mtmd_backends & backends) {
+    using V = quant::adapters::ModelWireValue;
+    run_quant_load_audio("QUANTLOAD_MIMO", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MIMO_AUDIO);
+        m.hparams.n_mel_bins = 8;
+        m.hparams.rope_theta = 10000.0f;
+        m.hparams.ffn_op = FFN_GELU_ERF; // loader hardcodes erf gelu for mimo
+        m.hparams.n_layer = 3;
+        m.hparams.wa_pattern_mode = {-1, 0, -1};
+        m.hparams.attn_window_size = 4;
+        m.hparams.audio_local_group_size = 2;
+        m.hparams.audio_local_n_layer = 1;
+        m.hparams.rvq_codebook_size = {2};
+        auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+            return s.make(name.c_str(), k, dims);
+        };
+        m.conv1d_1_w = mk("a.conv1d.1.weight", FillKind::Mat, {3, 8, kEmbd});
+        m.conv1d_1_b = mk("a.conv1d.1.bias", FillKind::Bias, {1, kEmbd});
+        m.conv1d_2_w = mk("a.conv1d.2.weight", FillKind::Mat, {3, kEmbd, kEmbd});
+        m.conv1d_2_b = mk("a.conv1d.2.bias", FillKind::Bias, {1, kEmbd});
+        m.layers.resize(3);
+        for (int i = 0; i < 3; i++) {
+            const std::string base = "a.blk." + std::to_string(i);
+            char buf[128];
+            auto nm = [&](const char * what) { std::snprintf(buf, sizeof(buf), "%s.%s", base.c_str(), what); return std::string(buf); };
+            auto & layer = m.layers[i];
+            layer.ln_1_w = mk(nm("ln1.weight"), FillKind::NormW, {kEmbd});
+            layer.ln_1_b = mk(nm("ln1.bias"), FillKind::Bias, {kEmbd});
+            layer.q_w = mk(nm("attn_q.weight"), FillKind::Mat, {kEmbd, kEmbd});
+            layer.k_w = mk(nm("attn_k.weight"), FillKind::Mat, {kEmbd, kEmbd});
+            layer.v_w = mk(nm("attn_v.weight"), FillKind::Mat, {kEmbd, kEmbd});
+            layer.o_w = mk(nm("attn_out.weight"), FillKind::Mat, {kEmbd, kEmbd});
+            layer.o_b = mk(nm("attn_out.bias"), FillKind::Bias, {kEmbd});
+            layer.ln_2_w = mk(nm("ln2.weight"), FillKind::NormW, {kEmbd});
+            layer.ln_2_b = mk(nm("ln2.bias"), FillKind::Bias, {kEmbd});
+            layer.ff_up_w = mk(nm("ffn_up.weight"), FillKind::Mat, {kEmbd, kFF});
+            layer.ff_down_w = mk(nm("ffn_down.weight"), FillKind::Mat, {kFF, kEmbd});
+        }
+        m.post_ln_w = mk("a.post_ln.weight", FillKind::NormW, {kEmbd});
+        m.post_ln_b = mk("a.post_ln.bias", FillKind::Bias, {kEmbd});
+        m.downsample_conv_w = mk("a.downsample.conv.weight", FillKind::Mat, {2, kEmbd, kEmbd});
+        m.downsample_norm_w = mk("a.downsample.norm.weight", FillKind::NormW, {kEmbd});
+        m.downsample_norm_b = mk("a.downsample.norm.bias", FillKind::Bias, {kEmbd});
+        m.rvq_codebook = mk("a.rvq.codebook.weight", FillKind::Mat, {kEmbd, 2, 1});
+        m.mm_a_code_embd = mk("mm.a.code_embd.weight", FillKind::Mat, {kEmbd, 4, 1});
+        m.mm_a_local_layers.resize(1);
+        {
+            auto & L = m.mm_a_local_layers[0];
+            const std::string base = "mm.a.local_blk.0";
+            L.ln_1_w = mk(base + ".ln1.weight", FillKind::NormW, {kEmbd});
+            L.ln_2_w = mk(base + ".ln2.weight", FillKind::NormW, {kEmbd});
+            L.q_w = mk(base + ".attn_q.weight", FillKind::Mat, {kEmbd, kEmbd});
+            L.q_b = mk(base + ".attn_q.bias", FillKind::Bias, {kEmbd});
+            L.k_w = mk(base + ".attn_k.weight", FillKind::Mat, {kEmbd, kEmbd});
+            L.k_b = mk(base + ".attn_k.bias", FillKind::Bias, {kEmbd});
+            L.v_w = mk(base + ".attn_v.weight", FillKind::Mat, {kEmbd, kEmbd});
+            L.v_b = mk(base + ".attn_v.bias", FillKind::Bias, {kEmbd});
+            L.o_w = mk(base + ".attn_out.weight", FillKind::Mat, {kEmbd, kEmbd});
+            L.ff_gate_w = mk(base + ".ffn_gate.weight", FillKind::Mat, {kEmbd, kFF});
+            L.ff_up_w = mk(base + ".ffn_up.weight", FillKind::Mat, {kEmbd, kFF});
+            L.ff_down_w = mk(base + ".ffn_down.weight", FillKind::Mat, {kFF, kEmbd});
+        }
+        m.mm_a_local_norm_w = mk("mm.a.local_norm.weight", FillKind::NormW, {kEmbd});
+        m.mm_1_w = mk("mm.a.mlp.1.weight", FillKind::Mat, {kEmbd * 2, kFF});
+        m.mm_2_w = mk("mm.a.mlp.2.weight", FillKind::Mat, {kFF, kText});
+    }, FUSION_MTMD_PROJECTOR_TYPE_MIMO_AUDIO, "mimo_audio", make_image(16, 8, true), true,
+       { qld_kv_u32("clip.audio.rvq.num_quantizers", 1),
+         qld_kv_u32arr("clip.audio.rvq.codebook_size", {2}),
+         qld_kv_u32("clip.audio.window_size", 4),
+         qld_kv_u32arr("clip.audio.wa_pattern_mode", {(uint32_t) -1, 0, (uint32_t) -1}),
+         qld_kv_u32("clip.audio.local_block_count", 1),
+         qld_kv_u32("clip.audio.local_group_size", 2) },
+       { {"clip.audio.rvq.num_quantizers", V::make_uint32(1)},
+         {"clip.audio.rvq.codebook_size", V::make_int32_array({2})},
+         {"clip.audio.window_size", V::make_uint32(4)},
+         {"clip.audio.wa_pattern_mode", V::make_int32_array({-1, 0, -1})},
+         {"clip.audio.local_block_count", V::make_uint32(1)},
+         {"clip.audio.local_group_size", V::make_uint32(2)} });
+}
+
+
 } // namespace
 
 int main() {
@@ -9272,6 +9354,7 @@ int main() {
     case_quant_load_glma(backends);
     case_quant_load_qwen3a(backends);
     case_quant_load_voxtral_rt(backends);
+    case_quant_load_mimo(backends);
     std::printf("  .quant file-load types: %d\n", g_quant_load);
     std::printf("  .quant round-trip types: %d\n", g_quant_roundtrip);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
