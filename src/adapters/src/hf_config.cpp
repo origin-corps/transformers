@@ -247,6 +247,7 @@ HfArchMapping hf_config_to_arch_hparams(const HfPretrainedConfig& cfg) {
         {"granitemoehybrid", "granitehybrid", "granitemoehybrid per-layer Mamba2/attention hybrid (recurrent pattern + ssm sizes have no FusionArchHyperparams slot; converter emits them as metadata)"},
         {"glm", "chatglm", "glm (modern HF modeling) on the chatglm backbone (separate q/k/v, fused gate_up_proj, partial rotary 0.5 default; rms_norm_eps)"},
         {"bamba", "granitehybrid", "bamba dense-MLP hybrid shares the granitehybrid conversion (recurrent pattern from layers_block_type; no FusionArchHyperparams slot)"},
+        {"cwm", "llama", "cwm dense llama backbone (llama3 rope scaling via converter rope_freqs; sliding_window/layer_types recorded but no Fusion SWA slot, as for mistral)"},
     };
     const FamilyRule* rule = nullptr;
     for (const FamilyRule& candidate : kRules) {
