@@ -490,6 +490,12 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 if (ok) result = quant_tensor_mul(ctx, quant_tensor_silu(ctx, gate), value);
                 break;
             }
+            case FusionOp::kSwigluClamp: {
+                auto * gate = in(0);
+                auto * value = in(1);
+                if (ok) result = quant_tensor_swiglu_clamp(ctx, gate, value, node.fparams[0]);
+                break;
+            }
             case FusionOp::kCpy: {
                 auto * src = in(0);
                 auto * dst = in(1);

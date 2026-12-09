@@ -596,6 +596,22 @@ private:
     std::vector<bool> recurrent_; // per-layer Mamba (true) vs attention (false)
 };
 
+class FusionDomynEdgeModel final : public FusionArchModelBase {
+public:
+    FusionDomynEdgeModel() : FusionArchModelBase(QuantArch::DomynEdge) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionRicursiveModel final : public FusionArchModelBase {
+public:
+    FusionRicursiveModel() : FusionArchModelBase(QuantArch::Ricursive) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionLladaModel final : public FusionArchModelBase {
 public:
     FusionLladaModel() : FusionArchModelBase(QuantArch::Llada) {}
