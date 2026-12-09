@@ -9,6 +9,8 @@
 
 #include "fusion_mtmd_hash.h"
 
+#include "fusion/common/fusion_speculative.h" // .quant-aware common detection (E-121)
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -454,8 +456,17 @@ std::vector<fusion_common_speculative_type> fusion_common_speculative_types_from
     return out;
 }
 
-std::vector<fusion_common_speculative_type> fusion_common_speculative_types_from_gguf(const std::string &) {
-    return {};
+std::vector<fusion_common_speculative_type> fusion_common_speculative_types_from_gguf(const std::string & path) {
+    // Delegate to the fusion-common detector (GGUF hand-rolled
+    // reader + QUA1 FQM1/QW01 branch, E-121) and map by type name.
+    std::vector<fusion_common_speculative_type> out;
+    for (auto t : fusion_speculative_types_from_gguf(path)) {
+        auto mapped = fusion_common_speculative_type_from_name(fusion_speculative_type_to_str(t));
+        if (mapped != FUSION_COMMON_SPECULATIVE_TYPE_NONE) {
+            out.push_back(mapped);
+        }
+    }
+    return out;
 }
 
 int32_t fusion_common_speculative_n_max(const fusion_common_params_speculative * spec) {

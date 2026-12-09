@@ -831,7 +831,7 @@ fusion_common_presets fusion_common_preset_context::load_from_models_dir(const s
     std::sort(entries.begin(), entries.end());
     for (const auto & path : entries) {
         std::string ext = path.extension().string();
-        if (ext == ".gguf") {
+        if (ext == ".gguf" || ext == ".quant") {
             fusion_common_preset preset;
             preset.name = path.stem().string();
             if (const auto * arg = find_by_env(*this, "LLAMA_ARG_MODEL")) {

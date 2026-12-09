@@ -12,6 +12,7 @@
 #undef NDEBUG
 #include "model_shim_chat.h"
 #include "model_shim_common.h"
+#include "model_shim_misc.h"
 #include "model_shim_runtime.h"
 #include "model_slot_sched.h"
 
@@ -1343,6 +1344,210 @@ int main() {
             CHECK(wio.ok);
             check_info(p, "qwen3", 512, false, true, true);
         }
+    }
+
+    // =============== (11) speculative draft auto-detection twins (E-121) ===============
+    // GGUF vs FQM1-envelope .quant vs QW01 converter .quant draft
+    // fixtures with identical arch/block_count/tensor names must
+    // detect identical speculative types; bare flat .quant detects
+    // nothing (named loud log in fusion_speculative.cpp).
+    {
+        using namespace fusion_mtmd_synth;
+        auto write_min_gguf = [&](const std::string & p, const std::string & arch_wire, uint32_t bc,
+                                  const std::vector<std::string> & tensor_names) {
+            std::vector<uint8_t> kv;
+            kv_str(kv, "general.architecture", arch_wire);
+            kv_u32(kv, arch_wire + ".block_count", bc);
+            kv_u32(kv, arch_wire + ".context_length", 128);
+            std::vector<TensorSpec> tensors;
+            for (const auto & n : tensor_names) {
+                TensorSpec t;
+                t.name = n;
+                t.dims = {4};
+                t.data = {0.0f, 0.0f, 0.0f, 0.0f};
+                tensors.push_back(std::move(t));
+            }
+            return write_gguf(p, kv, 3, tensors);
+        };
+        auto write_fqm1_quant = [&](const std::string & p, const std::string & arch_wire, uint32_t bc,
+                                    const std::vector<std::string> & tensor_names) {
+            std::string tensors_json;
+            for (size_t i = 0; i < tensor_names.size(); i++) {
+                if (i) tensors_json += ",";
+                tensors_json += "\"" + tensor_names[i] + "\":{\"dims\":[4]}";
+            }
+            std::string json = "{\"format\":\"fusion-server-quant-v1\",\"metadata\":{"
+                "\"general.architecture\":\"" + arch_wire + "\",\"" + arch_wire + ".block_count\":" +
+                std::to_string(bc) + ",\"" + arch_wire + ".context_length\":128},\"tensors\":{" + tensors_json + "}}";
+            std::vector<uint8_t> config;
+            config.insert(config.end(), {'F', 'Q', 'M', '1'});
+            uint32_t jlen = (uint32_t) json.size();
+            for (int i = 0; i < 4; i++) config.push_back((uint8_t) ((jlen >> (8 * i)) & 0xff));
+            config.insert(config.end(), json.begin(), json.end());
+            quant::QuantWriter w(p);
+            quant::QuantHeader hdr;
+            std::memcpy(hdr.magic, "QUA1", 4);
+            hdr.version = 1;
+            hdr.flags = 0;
+            hdr.config_size = (uint32_t) config.size();
+            w.write_header(hdr, config.data());
+            std::vector<quant::FormatBlockEntry> ft;
+            std::vector<quant::TensorEntry> te;
+            std::vector<quant::BlockData> blocks;
+            uint32_t bid = 0;
+            for (const auto & n : tensor_names) {
+                quant::BlockData bd;
+                bd.format = quant::Format::Q_32;
+                bd.num_weights = 4;
+                bd.indices.assign(16, 0);
+                quant::FormatBlockEntry fbe; fbe.block_id = bid; fbe.format = 9; fbe.cb_bytes = 0;
+                quant::TensorEntry e; e.block_start = bid; e.num_blocks = 1;
+                ft.push_back(fbe);
+                te.push_back(e);
+                blocks.push_back(std::move(bd));
+                ++bid;
+            }
+            w.write_format_table(ft);
+            w.write_tensor_table(te, tensor_names);
+            for (auto & bd : blocks) w.write_block(bd);
+            w.close();
+            return true;
+        };
+        auto write_qw01_quant = [&](const std::string & p, const std::string & arch_wire, uint32_t bc,
+                                    const std::vector<std::string> & tensor_names) {
+            quant::adapters::ModelWireFile wf;
+            wf.version = 3;
+            wf.alignment = 32;
+            wf.metadata.emplace_back("general.architecture", quant::adapters::ModelWireValue::make_string(arch_wire));
+            wf.metadata.emplace_back(arch_wire + ".block_count", quant::adapters::ModelWireValue::make_uint32(bc));
+            wf.metadata.emplace_back(arch_wire + ".context_length", quant::adapters::ModelWireValue::make_uint32(128));
+            for (const auto & n : tensor_names) {
+                quant::adapters::ModelWireTensor t;
+                t.name = n;
+                t.dimensions = {4};
+                t.data_type = 0;
+                t.bytes.assign(4 * sizeof(float), 0);
+                wf.tensors.push_back(std::move(t));
+            }
+            quant::adapters::ModelWireIoResult io;
+            quant::adapters::write_quant_wire_file(p, wf, io);
+            return io.ok;
+        };
+        struct TwinCase { const char * arch; uint32_t bc; std::vector<std::string> tensors; fusion_speculative_type want; };
+        const std::vector<TwinCase> cases = {
+            {"llama", 1, {"token_embd.weight", "blk.0.nextn.eh_proj.weight"}, FUSION_SPECULATIVE_TYPE_DRAFT_MTP},
+            {"dflash", 1, {"token_embd.weight"}, FUSION_SPECULATIVE_TYPE_DRAFT_DFLASH},
+            {"eagle3", 1, {"token_embd.weight"}, FUSION_SPECULATIVE_TYPE_DRAFT_EAGLE3},
+            {"llama", 1, {"token_embd.weight"}, FUSION_SPECULATIVE_TYPE_NONE},
+        };
+        for (size_t ci = 0; ci < cases.size(); ci++) {
+            const auto & c = cases[ci];
+            const std::string base = tmp + "\\draft_" + std::to_string(ci) + "_" + c.arch;
+            const std::string g_path = base + ".gguf";
+            const std::string f_path = base + "_fqm1.quant";
+            const std::string q_path = base + "_qw01.quant";
+            CHECK(write_min_gguf(g_path, c.arch, c.bc, c.tensors));
+            CHECK(write_fqm1_quant(f_path, c.arch, c.bc, c.tensors));
+            CHECK(write_qw01_quant(q_path, c.arch, c.bc, c.tensors));
+            auto tg = fusion_speculative_types_from_gguf(g_path);
+            auto tf = fusion_speculative_types_from_gguf(f_path);
+            auto tq = fusion_speculative_types_from_gguf(q_path);
+            CHECK(tf == tg);
+            CHECK(tq == tg);
+            if (c.want == FUSION_SPECULATIVE_TYPE_NONE) {
+                CHECK(tg.empty());
+            } else {
+                CHECK(tg.size() == 1 && tg[0] == c.want);
+            }
+        }
+        // bare flat .quant (§8 fixture): no detection (named loud log)
+        CHECK(fusion_speculative_types_from_gguf(tmp + "\\tiny_qwen3.quant").empty());
+    }
+
+    // =============== (12) shim speculative delegate + QW01 LoRA adapter ===============
+    {
+        // Shim twin delegates to the common (QUA1-aware) detector.
+        auto shim_types = fusion_common_speculative_types_from_gguf(tmp + "\\draft_1_dflash_qw01.quant");
+        CHECK(shim_types.size() == 1 && shim_types[0] == FUSION_COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH);
+        CHECK(fusion_common_speculative_types_from_gguf(tmp + "\\draft_0_llama_fqm1.quant").size() == 1);
+
+        // QW01 .quant LoRA adapter (write_quant_wire_file) applies
+        // identically to the safetensors path: adapted decode ==
+        // reference model with manually merged W' = W + scale*B@A.
+        const int32_t in_dim = N_EMBD;
+        const int32_t out_dim = N_VOCAB;
+        const int32_t rank = 2;
+        const float scale = 0.5f;
+        std::vector<float> A((size_t) rank * in_dim), B((size_t) out_dim * rank);
+        for (size_t i = 0; i < A.size(); i++) A[i] = 0.03f * (float) ((int) (i % 7) - 3);
+        for (size_t i = 0; i < B.size(); i++) B[i] = 0.04f * (float) ((int) (i % 5) - 2);
+        const std::string lora_base = tmp + "\\lora12_base.gguf";
+        const std::string lora_merged = tmp + "\\lora12_merged.gguf";
+        const std::string adapter_q = tmp + "\\adapter12.quant";
+        std::vector<float> base_output;
+        CHECK(build_tiny_qwen3_gguf(lora_base, nullptr, &base_output, nullptr));
+        std::vector<float> merged = base_output;
+        for (int32_t r = 0; r < out_dim; r++) {
+            for (int32_t c = 0; c < in_dim; c++) {
+                float acc = 0.0f;
+                for (int32_t k = 0; k < rank; k++) acc += B[(size_t) r * rank + k] * A[(size_t) k * in_dim + c];
+                merged[(size_t) r * in_dim + c] += scale * acc;
+            }
+        }
+        CHECK(build_tiny_qwen3_gguf(lora_merged, nullptr, nullptr, &merged));
+        {
+            using namespace quant::adapters;
+            ModelWireFile wf;
+            wf.version = 3;
+            wf.alignment = 32;
+            auto add_mat = [&](const std::string & name, const std::vector<float> & data, uint64_t rows, uint64_t cols) {
+                ModelWireTensor t;
+                t.name = name;
+                t.dimensions = {cols, rows}; // wire order
+                t.data_type = 0;
+                t.bytes.resize(data.size() * sizeof(float));
+                std::memcpy(t.bytes.data(), data.data(), t.bytes.size());
+                wf.tensors.push_back(std::move(t));
+            };
+            add_mat("output.weight.lora_a", A, (uint64_t) rank, (uint64_t) in_dim);
+            add_mat("output.weight.lora_b", B, (uint64_t) out_dim, (uint64_t) rank);
+            ModelWireIoResult io;
+            write_quant_wire_file(adapter_q, wf, io);
+            CHECK(io.ok);
+            if (!io.ok) std::printf(" qw01 adapter write err: %s\n", io.error.c_str());
+        }
+        const std::vector<fusion_model_token> toks = {3, 4, 5, 6};
+        const size_t n = toks.size();
+        std::vector<fusion_model_pos> poss(n);
+        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        auto decode_last = [&](const std::string & path, bool use_adapter) {
+            std::string err;
+            fusion_model * m = fusion_model_load_gguf(path.c_str(), &err);
+            if (m == nullptr) return std::vector<float>{};
+            fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
+            if (use_adapter) {
+                fusion_model_adapter_lora ad;
+                ad.path = adapter_q;
+                ad.scale = scale;
+                std::string lerr;
+                bool ok = fusion_model_set_lora_adapters(ctx, {ad}, &lerr);
+                CHECK(ok);
+                if (!ok) std::printf(" qw01 lora err: %s\n", lerr.c_str());
+            }
+            std::vector<fusion_model_seq_id> seqs(n, 0);
+            std::vector<int8_t> outputs(n, 1);
+            auto b = make_batch(seqs, toks, poss, outputs);
+            auto ext = b.render_ext();
+            int32_t rc = fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext);
+            std::vector<float> out = rc == 0 ? logits_at(ctx, (int32_t) n - 1) : std::vector<float>{};
+            fusion_model_context_destroy(ctx);
+            fusion_model_destroy(m);
+            return out;
+        };
+        auto want = decode_last(lora_merged, false);
+        auto got = decode_last(lora_base, true);
+        CHECK(!want.empty());
+        CHECK(bitwise_eq(got, want));
     }
 
     std::printf("[runtime-blockers] %d checks, %d failures\n", checks, failures);
