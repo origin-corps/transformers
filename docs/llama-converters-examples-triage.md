@@ -307,6 +307,15 @@ Glm4MoeModel (+SolarOpenModel vocab branch), GlmMoeDsaModel (wire
 Glm4MoeLiteModel (wire `deepseek2`, NextN kept); Glm5Next (KDA linear
 attention + nope-only MLA) remains deferred, so `glm.py` is partial below.
 
+Delivered in the converters wave 10 slice: 4 further specs (109 total,
+102 distinct wire architectures) — `hunyuan.py` HunYuanModel (dense) +
+HunYuanMoEModel text classes (q/k layernorms, dynamic NTK rope,
+uniform-array asserts, tied lm_head; HYV3 + VL classes remain deferred,
+so `hunyuan.py` is partial below) and `minimax.py` MiniMaxText01Model
+(+M1; suppress tokens from zero embedding rows, residual scale,
+rotary_dim) + MiniMaxM2Model (w1/w2/w3 stacking, e_score_correction;
+M3/DSpark/Vision remain deferred, `minimax.py` partial below).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -343,6 +352,8 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `step3.py` | Step35 text (norm+1; attn gate; routed+shared experts; per-layer head/kv arrays; sliding pattern; swiglu clamps; MTP nextn) | Step3VLVision Mmproj, Step3VLText (Qwen3.5 linear attention) |
 | `deepseek.py` | DeepseekModel (v1), DeepseekV2Model (MLA kv_b split, experts, MTP skip), DeepseekV32Model (indexer + NextN kept) | DeepseekOCR/OCR2/UnlimitedOCR vision towers, DeepseekV4 + DSpark + V4FlashVision, KimiVL/YoutuVL conditional-generation variants |
 | `glm.py` | Glm4Model + GlmOCR (nextn), Glm4MoeModel + SolarOpenModel, Glm4MoeLiteModel (deepseek2 wire), GlmMoeDsaModel (glm-dsa wire) | Glm5Next (KDA linear attention + nope-only MLA) |
+| `hunyuan.py` | HunYuanModel (dense; dynamic rope), HunYuanMoEModel (stacking, shared_mlp) | HYV3Model, HunyuanVL vision/text classes |
+| `minimax.py` | MiniMaxText01Model + MiniMaxM1 (suppress tokens, residual scale), MiniMaxM2Model (w1/w2/w3 stacking) | MiniMaxM3Model, DSpark draft, M3 vision Mmproj |
 
 Wave-3 deferred candidates evaluated and deliberately not converted
 (missing upstream semantics in this converter's current shape, each a
@@ -360,8 +371,8 @@ converter scope), and all remaining MmprojModel/vision/audio classes
 (vision field owns them).
 
 **Remaining**: of the 132 enumerated files below, 53 are whole-file
-done, 12 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **67 files are untouched** — each a
+done, 14 are partial (above, excluding llama.py/qwen.py which L8 already
+counted as delivered-partial), and **65 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):

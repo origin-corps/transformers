@@ -1609,6 +1609,7 @@ enum class SpecId {
     Mamba, Mamba2, FalconH1, Step35,
     Deepseek, Deepseek2, Deepseek32,
     Glm4, Glm4Moe, GlmDsa, Glm4MoeLite,
+    HunyuanDense, HunyuanMoe, Minimax01, MinimaxM2,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -4067,6 +4068,97 @@ const std::vector<ArchSpec>& specs() {
             spec.tie_skip_lm_head = true;
             out.push_back(std::move(spec));
         }
+        {   // hunyuan-dense (HunYuanModel: llama names + q/k layernorms;
+            // dynamic rope NTK scaling; tied lm_head optional)
+            ArchSpec spec;
+            spec.id = SpecId::HunyuanDense;
+            spec.wire_arch = "hunyuan-dense";
+            spec.hf_archs = {"HunYuanDenseV1ForCausalLM", "hunyuan_dense"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.self_attn.query_layernorm", "blk.{bid}.attn_q_norm"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.key_layernorm", "blk.{bid}.attn_k_norm"});
+            spec.tokenizer_model = "gpt2";
+            spec.tie_skip_lm_head = true;
+            out.push_back(std::move(spec));
+        }
+        {   // hunyuan-moe (HunYuanMoEModel: llama names + q/k layernorms,
+            // routed+shared experts, wg router; per-layer moe arrays must
+            // be uniform; dynamic rope)
+            ArchSpec spec;
+            spec.id = SpecId::HunyuanMoe;
+            spec.wire_arch = "hunyuan-moe";
+            spec.hf_archs = {"HunYuanMoEV1ForCausalLM", "hunyuan_moe"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.self_attn.query_layernorm", "blk.{bid}.attn_q_norm"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.key_layernorm", "blk.{bid}.attn_k_norm"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate.wg", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_mlp.gate_proj", "blk.{bid}.ffn_gate_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_mlp.down_proj", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_mlp.up_proj", "blk.{bid}.ffn_up_shexp"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"num_local_experts", "num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.tie_skip_lm_head = true;
+            out.push_back(std::move(spec));
+        }
+        {   // minimax-01 (MiniMaxText01Model + MiniMaxM1: llama names +
+            // attn norm2/gate, lightning experts w1/w2/w3, suppress tokens
+            // from zero embedding rows, residual scale)
+            ArchSpec spec;
+            spec.id = SpecId::Minimax01;
+            spec.wire_arch = "minimax-01";
+            spec.hf_archs = {"MiniMaxText01ForCausalLM", "MiniMaxM1ForCausalLM", "minimax01"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.self_attn.norm", "blk.{bid}.attn_norm_2"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.output_gate", "blk.{bid}.attn_gate"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.feed_forward.experts.w1", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.feed_forward.experts.w2", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.feed_forward.experts.w3", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w1", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w2", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w3", "blk.{bid}.ffn_up_exps"});
+            spec.experts = {
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps", {"num_local_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w2", "blk.{bid}.ffn_down_exps", {"num_local_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w3", "blk.{bid}.ffn_up_exps", {"num_local_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // minimax-m2 (MiniMaxM2Model: llama names + q/k norms, w1/w2/w3
+            // expert stacking, e_score_correction bias)
+            ArchSpec spec;
+            spec.id = SpecId::MinimaxM2;
+            spec.wire_arch = "minimax-m2";
+            spec.hf_archs = {"MiniMaxM2ForCausalLM", "minimax_m2"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.e_score_correction", "blk.{bid}.exp_probs_b"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w1", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w2", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w3", "blk.{bid}.ffn_up_exps"});
+            spec.experts = {
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w2", "blk.{bid}.ffn_down_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w3", "blk.{bid}.ffn_up_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"num_local_experts", "num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -6498,6 +6590,82 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::HunyuanDense:
+        case SpecId::HunyuanMoe: {
+            // Pinned dynamic/xdrope NTK-aware rope scaling (on top of base).
+            const Json* rope = cfg.rope_obj();
+            const std::string rope_type = rope != nullptr && rope->find("rope_type") != nullptr &&
+                                                  rope->find("rope_type")->type == Json::Type::String
+                                              ? rope->find("rope_type")->str
+                                              : "";
+            if (rope_type == "dynamic" || rope_type == "xdrope") {
+                const uint64_t dim = geom.head_dim.value_or(0);
+                const double alpha = cfg.rope_f64({"alpha"}).value_or(spec.id == SpecId::HunyuanDense ? 50.0 : 1000.0);
+                const double base = cfg.rope_f64({"rope_theta"}).value_or(10000.0);
+                if (dim > 2) {
+                    const double scaled_base = base * std::pow(alpha, static_cast<double>(dim) /
+                                                                          static_cast<double>(dim - 2));
+                    meta_f32(file, arch_key(arch, ".rope.freq_base"), scaled_base);
+                }
+                meta_str(file, arch_key(arch, ".rope.scaling.type"), "none");
+                meta_f32(file, arch_key(arch, ".rope.scaling.factor"), 1.0);
+                if (rope_type == "dynamic") {
+                    meta_u32(file, arch_key(arch, ".rope.scaling.original_context_length"), 262144);
+                    meta_u32(file, arch_key(arch, ".context_length"), 262144);
+                }
+            }
+            if (spec.id == SpecId::HunyuanMoe) {
+                if (auto v = cfg.u64({"intermediate_size"})) {
+                    meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *v);
+                }
+                if (const Json* arr = cfg.find("moe_intermediate_size");
+                    arr != nullptr && arr->type == Json::Type::Array && !arr->array.empty()) {
+                    if (auto v = json_u64(&arr->array[0])) {
+                        meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+                    }
+                }
+                if (const Json* arr = cfg.find("moe_topk");
+                    arr != nullptr && arr->type == Json::Type::Array && !arr->array.empty()) {
+                    if (auto v = json_u64(&arr->array[0])) {
+                        meta_u32(file, arch_key(arch, ".expert_used_count"), *v);
+                    }
+                }
+                if (const Json* arr = cfg.find("num_shared_expert");
+                    arr != nullptr && arr->type == Json::Type::Array && !arr->array.empty()) {
+                    if (auto v = json_u64(&arr->array[0])) {
+                        meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+                    }
+                }
+            } else {
+                // Dense: pinned pops num_experts unless > 1 (generic base
+                // already skipped it via pop semantics approximation).
+                if (auto v = cfg.u64({"num_experts"}); v && *v > 1) {
+                    meta_u32(file, arch_key(arch, ".expert_count"), *v);
+                } else {
+                    erase_meta_key(file, arch_key(arch, ".expert_count"));
+                }
+            }
+            break;
+        }
+        case SpecId::Minimax01: {
+            // Pinned MiniMaxText01Model.set_gguf_parameters (on top of base).
+            meta_f32(file, arch_key(arch, ".residual_scale"),
+                     cfg.f64({"layernorm_full_attention_alpha"}).value_or(0.0));
+            if (auto v = cfg.u64({"rotary_dim"})) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"), *v);
+            }
+            break;
+        }
+        case SpecId::MinimaxM2: {
+            // Pinned MiniMaxM2Model.set_gguf_parameters (on top of base).
+            if (auto v = cfg.u64({"intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"rotary_dim"})) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"), *v);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -6921,6 +7089,68 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             !cfg.u64({"kv_lora_rank"}) || !cfg.u64({"qk_rope_head_dim"}) ||
             !cfg.u64({"qk_nope_head_dim"}) || !cfg.u64({"v_head_dim"}) || !cfg.u64({"vocab_size"})) {
             fail("glm-dsa: config.json missing required MLA/indexer fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::HunyuanDense || spec->id == SpecId::HunyuanMoe) {
+        const Json* rope_type = cfg.rope_obj() != nullptr ? cfg.rope_obj()->find("rope_type") : nullptr;
+        const bool dynamic_rope = rope_type != nullptr && rope_type->type == Json::Type::String &&
+                                  (rope_type->str == "dynamic" || rope_type->str == "xdrope");
+        if (dynamic_rope && spec->id == SpecId::HunyuanDense) {
+            // Pinned assert on dynamic-rope assumptions.
+            const double base = cfg.rope_f64({"rope_theta"}).value_or(10000.0);
+            const auto max_pos = cfg.u64({"max_position_embeddings"});
+            if (base != 10000.0 || !max_pos || (*max_pos != 32768 && *max_pos != 262144)) {
+                fail("HunYuan dynamic RoPE scaling assumptions changed, please update the logic or context length manually");
+                return;
+            }
+        }
+        if (dynamic_rope && spec->id == SpecId::HunyuanMoe) {
+            const double alpha = cfg.rope_f64({"alpha"}).value_or(1000.0);
+            const double base = cfg.rope_f64({"rope_theta"}).value_or(10000.0);
+            const uint64_t dim = (geom.hidden && geom.heads && *geom.heads != 0) ? *geom.hidden / *geom.heads : 0;
+            const auto max_pos = cfg.u64({"max_position_embeddings"});
+            if (alpha != 1000.0 || base != 10000.0 || dim != 128 ||
+                !max_pos || (*max_pos != 32768 && *max_pos != 262144)) {
+                fail("HunYuan dynamic RoPE scaling assumptions changed, please update the logic or context length manually");
+                return;
+            }
+        }
+        if (spec->id == SpecId::HunyuanMoe) {
+            // Pinned set_gguf_parameters uniform-array asserts.
+            auto uniform_first = [&cfg](const char* key, uint64_t& out) -> bool {
+                const Json* arr = cfg.find(key);
+                if (arr == nullptr || arr->type != Json::Type::Array || arr->array.empty()) return false;
+                auto first = json_u64(&arr->array[0]);
+                if (!first) return false;
+                out = *first;
+                for (const Json& item : arr->array) {
+                    if (json_u64(&item).value_or(UINT64_MAX) != out) return false;
+                }
+                return true;
+            };
+            uint64_t tmp = 0;
+            if (!uniform_first("moe_intermediate_size", tmp) || !uniform_first("moe_topk", tmp) ||
+                !uniform_first("num_shared_expert", tmp)) {
+                fail("hunyuan-moe: per-layer moe arrays must be uniform");
+                return;
+            }
+        }
+    }
+    if (spec->id == SpecId::Minimax01) {
+        // Pinned layernorm alpha/beta asserts.
+        const double a_full = cfg.f64({"layernorm_full_attention_alpha"}).value_or(0.0);
+        const double a_lin = cfg.f64({"layernorm_linear_attention_alpha"}).value_or(0.0);
+        const double a_mlp = cfg.f64({"layernorm_mlp_alpha"}).value_or(0.0);
+        const double b_full = cfg.f64({"layernorm_full_attention_beta"}).value_or(1.0);
+        const double b_lin = cfg.f64({"layernorm_linear_attention_beta"}).value_or(1.0);
+        const double b_mlp = cfg.f64({"layernorm_mlp_beta"}).value_or(1.0);
+        if (a_full != a_lin || a_full != a_mlp || b_full != 1.0 || b_lin != 1.0 || b_mlp != 1.0) {
+            fail("minimax-01: layernorm alpha/beta assumptions changed");
+            return;
+        }
+        if (!cfg.u64({"rotary_dim"})) {
+            fail("minimax-01: config.json missing rotary_dim");
             return;
         }
     }
@@ -7756,6 +7986,48 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
             if (ends_with(tensor.name, ".dt_bias")) {
                 tensor.name = tensor.name.substr(0, tensor.name.size() - 8) + ".dt_proj.bias";
+            }
+        }
+    }
+
+    // Minimax01 suppress tokens (pinned): token ids past the tokenizer
+    // vocab whose embedding rows are all zero (captured pre-loop).
+    std::vector<uint32_t> minimax_suppress;
+    if (spec->id == SpecId::Minimax01) {
+        const uint64_t tok_vocab = tokens.size();
+        for (const SourceTensor& t : source_tensors) {
+            if (t.name == "model.embed_tokens.weight" && t.shape.size() == 2 && t.shape[0] > tok_vocab) {
+                const uint64_t cols = t.shape[1];
+                const std::vector<float> floats = to_floats(t);
+                for (uint64_t r = tok_vocab; r < t.shape[0]; ++r) {
+                    bool all_zero = true;
+                    for (uint64_t c = 0; c < cols; ++c) {
+                        if (floats[static_cast<size_t>(r * cols + c)] != 0.0f) { all_zero = false; break; }
+                    }
+                    if (all_zero) minimax_suppress.push_back(static_cast<uint32_t>(r));
+                }
+                break;
+            }
+        }
+    }
+
+    // HunYuan vocab specials (pinned): bos override by hidden_size,
+    // eos/eot from generation_config.json eos list.
+    std::optional<uint32_t> hunyuan_bos_override;
+    std::optional<uint32_t> hunyuan_eot_override;
+    if (spec->id == SpecId::HunyuanDense || spec->id == SpecId::HunyuanMoe) {
+        if (spec->id == SpecId::HunyuanDense && geom.hidden.value_or(0) == 4096) {
+            hunyuan_bos_override = 127958;
+        }
+        if (spec->id == SpecId::HunyuanMoe) hunyuan_bos_override = 127959;
+        if (auto gen_text = read_text_file(input_dir + "/generation_config.json")) {
+            if (auto gen = parse_json_text(*gen_text); gen && gen->type == Json::Type::Object) {
+                if (const Json* eos_list = gen->find("eos_token_id");
+                    eos_list != nullptr && eos_list->type == Json::Type::Array && eos_list->array.size() >= 2) {
+                    if (auto first = json_u64(&eos_list->array[0])) {
+                        hunyuan_eot_override = static_cast<uint32_t>(*first);
+                    }
+                }
             }
         }
     }
@@ -10091,6 +10363,15 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     }
     if (!merges.empty()) {
         out_file.metadata.emplace_back("tokenizer.ggml.merges", ModelWireValue::make_string_array(std::move(merges)));
+    }
+    if (hunyuan_bos_override) bos_id = *hunyuan_bos_override;
+    if (hunyuan_eot_override) {
+        out_file.metadata.emplace_back("tokenizer.ggml.eot_token_id",
+                                       ModelWireValue::make_uint32(*hunyuan_eot_override));
+    }
+    if (!minimax_suppress.empty()) {
+        out_file.metadata.emplace_back("tokenizer.ggml.suppress_tokens",
+                                       ModelWireValue::make_uint32_array(minimax_suppress));
     }
     auto add_u32_meta = [&out_file](const std::string& key, uint64_t value) {
         out_file.metadata.emplace_back(key, ModelWireValue::make_uint32(static_cast<uint32_t>(value)));
