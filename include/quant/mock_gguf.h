@@ -31,6 +31,8 @@ public:
     void add_bool(const std::string& key, bool value);
     void add_str(const std::string& key, const std::string& value);
     void add_u32_array(const std::string& key, const std::vector<uint32_t>& values);
+    void add_i32_array(const std::string& key, const std::vector<int32_t>& values);
+    void add_f32_array(const std::string& key, const std::vector<float>& values);
     // dims in Fusion order {ne0, ne1, ne2, ne3} (trailing 1s trimmed on wire)
     void add_tensor(const std::string& name, std::array<int64_t, 4> dims, ArchElemType type = ArchElemType::F32);
 
