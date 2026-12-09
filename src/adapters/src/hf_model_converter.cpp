@@ -1611,7 +1611,7 @@ enum class SpecId {
     Glm4, Glm4Moe, GlmDsa, Glm4MoeLite,
     HunyuanDense, HunyuanMoe, Minimax01, MinimaxM2,
     Plamo, Plamo2, Plamo3,
-    Mimo2,
+    Mimo2, Zaya1,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -4308,6 +4308,44 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
         }
+        {   // zaya1 (ZayaModel: qkv_proj sub-projections incl. delayed-v
+            // concat, cca grouped conv permute, residual-scale folding,
+            // router MLP tensors; gemma4 tokenizer export)
+            ArchSpec spec;
+            spec.id = SpecId::Zaya1;
+            spec.wire_arch = "zaya1";
+            spec.hf_archs = {"ZayaForCausalLM", "zaya1"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.input_hidden_states", "res_scale_in"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.qkv_proj.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.qkv_proj.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.qkv_proj.v_proj_current", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.qkv_proj.conv_qk_depthwise", "blk.{bid}.ssm_conv1d"},
+                {"model.layers.{bid}.self_attn.qkv_proj.conv_qk_grouped", "blk.{bid}.cca_conv_grp"},
+                {"model.layers.{bid}.self_attn.qk_norm.temp", "blk.{bid}.cca_temp"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.mlp.gate.down_proj", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate.balancing_biases", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate.router_states_scale", "blk.{bid}.ffn_router_eda"},
+                {"model.layers.{bid}.mlp.gate.router_mlp.norm", "blk.{bid}.ffn_router_norm"},
+                {"model.layers.{bid}.mlp.gate.router_mlp.fc1", "blk.{bid}.ffn_router_fc1"},
+                {"model.layers.{bid}.mlp.gate.router_mlp.fc2", "blk.{bid}.ffn_router_fc2"},
+                {"model.layers.{bid}.mlp.gate.router_mlp.out_proj", "blk.{bid}.ffn_router_out"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mlp.experts.gate_up_proj", "blk.{bid}.ffn_gate_up_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+            };
+            spec.tokenizer_model = "gemma4";
+            spec.generic_meta = false;
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -6960,6 +6998,57 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Zaya1: {
+            // Pinned ZayaModel.set_gguf_parameters (custom-only; base set
+            // replicated here since generic_meta is false).
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            if (auto v = cfg.u64({"max_position_embeddings", "n_ctx", "n_positions", "max_length",
+                                   "max_sequence_length", "model_max_length"})) {
+                meta_u32(file, arch_key(arch, ".context_length"), *v);
+            }
+            if (geom.hidden) meta_u32(file, arch_key(arch, ".embedding_length"), *geom.hidden);
+            if (auto v = cfg.u64({"intermediate_size", "n_inner", "hidden_dim"})) {
+                meta_u32(file, arch_key(arch, ".feed_forward_length"), *v);
+            }
+            if (geom.heads) meta_u32(file, arch_key(arch, ".attention.head_count"), *geom.heads);
+            if (geom.kv_heads) meta_u32(file, arch_key(arch, ".attention.head_count_kv"), *geom.kv_heads);
+            if (auto theta = cfg.rope_f64({"rope_theta"})) {
+                meta_f32(file, arch_key(arch, ".rope.freq_base"), *theta);
+            }
+            if (auto eps = cfg.f64({"rms_norm_eps", "norm_eps"})) {
+                meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"), *eps);
+            }
+            if (auto eps = cfg.f64({"layer_norm_eps", "layer_norm_epsilon", "norm_epsilon"})) {
+                meta_f32(file, arch_key(arch, ".attention.layer_norm_epsilon"), *eps);
+            }
+            if (auto v = cfg.u64({"num_local_experts", "num_experts", "n_routed_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            }
+            if (geom.head_dim_cfg) {
+                meta_u32(file, arch_key(arch, ".attention.key_length"), *geom.head_dim_cfg);
+                meta_u32(file, arch_key(arch, ".attention.value_length"), *geom.head_dim_cfg);
+            }
+            // Pinned extras: partial rope from rope_parameters.hybrid.
+            const Json* rope_obj = cfg.rope_obj();
+            const Json* hybrid = rope_obj != nullptr ? rope_obj->find("hybrid") : nullptr;
+            const double partial = obj_f64(hybrid, {"partial_rotary_factor"}).value_or(
+                cfg.rope_f64({"partial_rotary_factor"}).value_or(1.0));
+            const uint64_t head_dim = cfg.u64({"head_dim"}).value_or(geom.head_dim.value_or(0));
+            if (head_dim != 0) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"),
+                         static_cast<uint64_t>(partial * static_cast<double>(head_dim)));
+            }
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"cca_time0"})) {
+                meta_u32(file, arch_key(arch, ".ssm.conv_kernel"), *v);
+            }
+            if (auto v = cfg.u64({"router_hidden_size"})) {
+                meta_u32(file, arch_key(arch, ".router_hidden_size"), *v);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -7654,12 +7743,14 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         token_ids[tokens[token_i]] = static_cast<uint32_t>(token_i);
     }
     const auto vocab_size_config = cfg.u64({"vocab_size"});
-    const bool mamba_vocab_pad = spec->id == SpecId::Mamba || spec->id == SpecId::Mamba2;
-    if (!use_spm && !mamba_vocab_pad && vocab_size_config && *vocab_size_config != tokens.size()) {
+    const bool mamba_vocab_pad = spec->id == SpecId::Mamba || spec->id == SpecId::Mamba2 ||
+                                 spec->id == SpecId::Zaya1;
+    if (!use_spm && !mamba_vocab_pad && spec->id != SpecId::Zaya1 && vocab_size_config &&
+        *vocab_size_config != tokens.size()) {
         fail("config vocab_size disagrees with tokenizer.json vocab size");
         return;
     }
-    if (!use_spm && mamba_vocab_pad && vocab_size_config) {
+    if (!use_spm && mamba_vocab_pad && vocab_size_config && spec->id != SpecId::Zaya1) {
         const uint64_t multiple = cfg.u64({"pad_vocab_size_multiple"})
                                       .value_or(spec->id == SpecId::Mamba ? 8 : 16);
         uint64_t padded = *vocab_size_config;
@@ -7937,7 +8028,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                     tokens.push_back("[PAD" + std::to_string(i) + "]");
                 }
             }
-        } else if (vocab_size_config && *vocab_size_config != tokens.size()) {
+        } else if (vocab_size_config && *vocab_size_config != tokens.size() && spec->id != SpecId::Zaya1) {
             fail("config vocab_size disagrees with tokenizer.json vocab size");
             return;
         }
@@ -8444,6 +8535,92 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         (void)max_mtp;
     }
 
+    // Zaya1 pre-pass (pinned modify_tensors parts): delayed-v concat onto
+    // v_proj_current; residual-scale folding into hs/resid tensors;
+    // suffix renames applied before mapping.
+    std::set<size_t> zaya_consumed;
+    if (spec->id == SpecId::Zaya1) {
+        struct ZayaParts { std::optional<size_t> cur; std::optional<size_t> del; };
+        std::map<uint64_t, ZayaParts> v_parts;
+        std::vector<SourceTensor> appended;
+        for (size_t i = 0; i < source_tensors.size(); ++i) {
+            SourceTensor& t = source_tensors[i];
+            if (t.name == "model.input_hidden_states_scale") t.name = "model.input_hidden_states.weight";
+            else if (t.name == "model.input_hidden_states_bias") t.name = "model.input_hidden_states.bias";
+            if (ends_with(t.name, "balancing_biases")) t.name += ".bias";
+            else if (!ends_with(t.name, ".weight") && !ends_with(t.name, ".bias") &&
+                     !ends_with(t.name, ".temp") && !ends_with(t.name, ".bias")) {
+                t.name += ".weight";
+            }
+            const auto bid = extract_block_id(t.name);
+            if (!bid) continue;
+            const std::string prefix = "model.layers." + std::to_string(*bid) + ".";
+            const std::string local = starts_with(t.name, prefix) ? t.name.substr(prefix.size()) : t.name;
+            const char* v_cur = "self_attn.qkv_proj.v_proj_current.weight";
+            const char* v_del = "self_attn.qkv_proj.v_proj_delayed.weight";
+            if (local == v_cur) { v_parts[*bid].cur = i; zaya_consumed.insert(i); }
+            else if (local == v_del) { v_parts[*bid].del = i; zaya_consumed.insert(i); }
+        }
+        for (const auto& entry : v_parts) {
+            const uint64_t bid = entry.first;
+            if (!entry.second.cur || !entry.second.del) {
+                fail("zaya1: unpaired v projection parts for layer " + std::to_string(bid));
+                return;
+            }
+            const SourceTensor& a = source_tensors[*entry.second.cur];
+            const SourceTensor& b = source_tensors[*entry.second.del];
+            if (a.shape.size() != 2 || b.shape.size() != 2 || a.shape[1] != b.shape[1]) {
+                fail("zaya1: v projection part shapes disagree for layer " + std::to_string(bid));
+                return;
+            }
+            SourceTensor merged;
+            merged.name = a.name;
+            merged.shape = {a.shape[0] + b.shape[0], a.shape[1]};
+            merged.f32_bytes = a.f32_bytes;
+            merged.f32_bytes.insert(merged.f32_bytes.end(), b.f32_bytes.begin(), b.f32_bytes.end());
+            appended.push_back(std::move(merged));
+        }
+        for (SourceTensor& t : appended) source_tensors.push_back(std::move(t));
+    }
+    // Zaya1 residual-scale parts collected for post-loop emission.
+    struct ZayaResParts {
+        std::optional<size_t> hs_scale, hs_bias, res_scale, res_bias;
+    };
+    std::map<std::pair<uint64_t, int>, ZayaResParts> zaya_res;
+    if (spec->id == SpecId::Zaya1) {
+        for (size_t i = 0; i < source_tensors.size(); ++i) {
+            const std::string& n = source_tensors[i].name;
+            const auto bid = extract_block_id(n);
+            if (!bid) continue;
+            const std::string prefix = "model.layers." + std::to_string(*bid) + ".";
+            if (!starts_with(n, prefix)) continue;
+            const std::string local = n.substr(prefix.size());
+            int branch = -1;
+            std::string part;
+            if (starts_with(local, "post_attention_residual_scale.")) {
+                branch = 0;
+                part = local.substr(std::string("post_attention_residual_scale.").size());
+            } else if (starts_with(local, "post_mlp_residual_scale.")) {
+                branch = 1;
+                part = local.substr(std::string("post_mlp_residual_scale.").size());
+            }
+            if (branch < 0) continue;
+            ZayaResParts& parts = zaya_res[{*bid, branch}];
+            if (part == "hidden_states_scale.weight" || part == "hidden_states_scale") parts.hs_scale = i;
+            else if (part == "hidden_states_bias.weight" || part == "hidden_states_bias") parts.hs_bias = i;
+            else if (part == "residual_scale.weight" || part == "residual_scale") parts.res_scale = i;
+            else if (part == "residual_bias.weight" || part == "residual_bias") parts.res_bias = i;
+            zaya_consumed.insert(i);
+        }
+        for (const auto& entry : zaya_res) {
+            const ZayaResParts& parts = entry.second;
+            if (!parts.hs_scale || !parts.hs_bias || !parts.res_scale || !parts.res_bias) {
+                fail("zaya1: unpaired residual scale parts for layer " + std::to_string(entry.first.first));
+                return;
+            }
+        }
+    }
+
     // Minimax01 suppress tokens (pinned): token ids past the tokenizer
     // vocab whose embedding rows are all zero (captured pre-loop).
     std::vector<uint32_t> minimax_suppress;
@@ -8554,6 +8731,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
 
     // StableLM: stack per-head q/k layernorms before the main mapping pass.
     std::set<size_t> consumed;
+    for (size_t idx : zaya_consumed) consumed.insert(idx);
     for (size_t idx : mamba_tied_dropped) {
         consumed.insert(idx);
         report.skipped_tensors.push_back(source_tensors[idx].name);
@@ -10636,6 +10814,54 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
 
+        // Zaya1 pinned transforms: token_embd crop to vocab, conv1d
+        // squeeze(1), cca grouped conv permute.
+        if (spec->id == SpecId::Zaya1) {
+            if (wire_name == "token_embd.weight" && tensor.shape.size() == 2 &&
+                tensor.shape[0] > tokens.size()) {
+                const uint64_t cols = tensor.shape[1];
+                std::vector<float> floats = to_floats(tensor);
+                floats.resize(static_cast<size_t>(tokens.size() * cols));
+                store_floats(tensor, floats);
+                tensor.shape = {static_cast<uint64_t>(tokens.size()), cols};
+            } else if (wire_name.find("ssm_conv1d") != std::string::npos && tensor.shape.size() >= 2 &&
+                       tensor.shape[1] == 1) {
+                std::vector<uint64_t> squeezed;
+                for (size_t d = 0; d < tensor.shape.size(); ++d) {
+                    if (d == 1) continue;
+                    squeezed.push_back(tensor.shape[d]);
+                }
+                tensor.shape = squeezed;
+            } else if (wire_name.find("cca_conv_grp") != std::string::npos && tensor.shape.size() == 3) {
+                const uint64_t n_group = cfg.u64({"num_attention_heads"}).value_or(0) +
+                                         cfg.u64({"num_key_value_heads"}).value_or(0);
+                const uint64_t n_out_all = tensor.shape[0];
+                const uint64_t n_in = tensor.shape[1];
+                const uint64_t n_k = tensor.shape[2];
+                if (n_group == 0 || n_out_all % n_group != 0) {
+                    fail("zaya1: cca conv grouped tensor geometry disagrees with config: " + name);
+                    return;
+                }
+                const uint64_t n_out = n_out_all / n_group;
+                const std::vector<float> in = to_floats(tensor);
+                std::vector<float> out(in.size());
+                // [g][o][in][k] -> [k][g][o][in]
+                for (uint64_t g = 0; g < n_group; ++g) {
+                    for (uint64_t o = 0; o < n_out; ++o) {
+                        for (uint64_t i2 = 0; i2 < n_in; ++i2) {
+                            for (uint64_t k = 0; k < n_k; ++k) {
+                                const uint64_t src = ((g * n_out + o) * n_in + i2) * n_k + k;
+                                const uint64_t dst = ((k * n_group + g) * n_out + o) * n_in + i2;
+                                out[static_cast<size_t>(dst)] = in[static_cast<size_t>(src)];
+                            }
+                        }
+                    }
+                }
+                store_floats(tensor, out);
+                tensor.shape = {n_k, n_group, n_out, n_in};
+            }
+        }
+
         // Deci: per-layer q/k permute (pinned DeciModel.permute with
         // per-layer head counts; q uses layer heads, k uses layer kv when
         // it differs, exactly like the pinned helper).
@@ -10834,6 +11060,40 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
 
         emit_wire(tensor, wire_name, hf_shape, emitted);
+    }
+
+    // Zaya1 residual-scale emissions (pinned format_tensor_name yields).
+    if (spec->id == SpecId::Zaya1) {
+        for (const auto& entry : zaya_res) {
+            const uint64_t bid = entry.first.first;
+            const bool is_attn = entry.first.second == 0;
+            const ZayaResParts& parts = entry.second;
+            const std::vector<float> s_hs = to_floats(source_tensors[*parts.hs_scale]);
+            const std::vector<float> b_hs = to_floats(source_tensors[*parts.hs_bias]);
+            const std::vector<float> s_res = to_floats(source_tensors[*parts.res_scale]);
+            const std::vector<float> b_res = to_floats(source_tensors[*parts.res_bias]);
+            if (s_hs.size() != b_hs.size() || s_hs.size() != s_res.size() || s_hs.size() != b_res.size()) {
+                fail("zaya1: residual scale part shapes disagree for layer " + std::to_string(bid));
+                return;
+            }
+            const std::string base = "blk." + std::to_string(bid) +
+                                     (is_attn ? ".attn_res_scale_hs" : ".ffn_res_scale_hs");
+            const std::string base_res = "blk." + std::to_string(bid) +
+                                         (is_attn ? ".attn_resid_scale" : ".ffn_resid_scale");
+            auto emit_gen = [&](const std::string& wire_name, const std::vector<float>& values,
+                                const std::vector<uint64_t>& shape) {
+                SourceTensor gen;
+                gen.name = "model.layers." + std::to_string(bid) + ".residual_scale";
+                store_floats(gen, values);
+                uint64_t dummy = 0;
+                emit_wire(gen, wire_name, shape, dummy);
+            };
+            emit_gen(base + ".weight", s_hs, source_tensors[*parts.hs_scale].shape);
+            emit_gen(base_res + ".weight", s_res, source_tensors[*parts.res_scale].shape);
+            std::vector<float> bias(s_hs.size());
+            for (size_t k = 0; k < s_hs.size(); ++k) bias[k] = b_hs[k] * s_hs[k] + b_res[k] * s_res[k];
+            emit_gen(base_res + ".bias", bias, source_tensors[*parts.res_bias].shape);
+        }
     }
 
     if (!report.unmapped_tensors.empty() && !options.allow_unmapped) {
