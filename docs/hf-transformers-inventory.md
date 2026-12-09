@@ -6,7 +6,7 @@ submodule). This register enumerates every modeling family directory in
 the pinned reference checkout and maps it against Fusion's arch catalog
 (186 entries in `include/quant/arch_catalog.h`, incl. the `Unknown`
 sentinel) and the HF converter specs in
-`src/adapters/src/hf_model_converter.cpp` (95 spec blocks, **88 unique
+`src/adapters/src/hf_model_converter.cpp` (96 spec blocks, **89 unique
 wire architectures**).
 
 ## Provenance / pin evidence
@@ -49,19 +49,19 @@ below and are not counted as mapped HF families.
 
 | Category | HF family dirs |
 |---|---:|
-| CONVERTER (wire has HF->wire converter spec) | 51 |
+| CONVERTER (wire has HF->wire converter spec) | 52 |
 | CATALOG-BUILDER (implemented builder, no converter spec) | 1 |
 | CATALOG-PENDING (catalog wire only) | 65 |
-| **Mapped subtotal** | **117** |
-| GAP-TEXT | 310 |
+| **Mapped subtotal** | **118** |
+| GAP-TEXT | 309 |
 | GAP-VISION/MM | 88 |
 | GAP-AUDIO | 36 |
 | GAP-SEQ2SEQ | 18 |
-| **GAP subtotal** | **452** |
+| **GAP subtotal** | **451** |
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
-Wire-level (distinct from dir-level): 88 unique converter wires (of 95
+Wire-level (distinct from dir-level): 89 unique converter wires (of 96
 spec blocks; `llama` carries mistral/internlm3/mixtral specs); 106
 implemented archs in the registry (`test_arch_models` count); 99
 distinct catalog wires are matched by at least one HF directory.
@@ -384,7 +384,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `esmfold2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `evolla` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `exaone4_5` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `falcon_mamba` | GAP-TEXT | `-` | proven blocker: FalconMambaMixer applies `dt_layernorm` to the time step *before* `dt_proj` (custom `(dt_proj(x)-bias)` discretization) vs standard Mamba in the implemented `mamba` builder, and carries a `dt_layernorm` tensor the builder has no slot for |
+| `falcon_mamba` | GAP-TEXT | `-` | proven blocker (rechecked at 4470d75): FalconMambaMixer applies `dt_layernorm` to the time step *before* `dt_proj` (custom `(dt_proj(x)-bias)` discretization) vs standard Mamba in the implemented `mamba` builder, and carries a `dt_layernorm` tensor the builder has no slot for; no falcon dt path exists in executor/mamba_base |
 | `flaubert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `flava` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `flex_olmo` | GAP-TEXT | `-` | proven blocker: post-norm decoder (only `post_attention_layernorm`/`post_feedforward_layernorm`, no input norm) with full-width qk norms on projections and fused `experts.gate_up_proj`; `olmoe` builder is pre-norm with separate expert tensors - norm placement differs semantically |
@@ -420,7 +420,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `herbert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `hgnet_v2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `hiera` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `hunyuan_v1_dense` | GAP-TEXT | `-` | proven blocker: `hunyuan-dense` builder exists but records `rope_mode=0` (interleaved) + notes rope sections/scaling not recorded, while HF `rotate_half` is half-split with per-head query/key layernorms after rope (pinned llama.cpp conversion does not permute); qk-norm/rope layout equivalence not established |
+| `hunyuan_v1_dense` | GAP-TEXT | `-` | proven blocker (rechecked at 4470d75, rope_mode still unset): `hunyuan-dense` builder exists but records `rope_mode=0` (interleaved) + notes rope sections/scaling not recorded, while HF `rotate_half` is half-split with per-head query/key layernorms after rope (pinned llama.cpp conversion does not permute); qk-norm/rope layout equivalence not established |
 | `hunyuan_v1_moe` | GAP-TEXT | `-` | proven blocker: same qk-norm/rope layout issue as `hunyuan_v1_dense`, plus per-layer `moe_topk`/`num_experts` list variants and linear/dynamic rope validation; `hunyuan-moe` builder is standard-rope only |
 | `hyperclovax` | CONVERTER | `granite` | converter `HyperCLOVAXForCausalLM` on `granite` (peri-layer `post_norm1`/`post_norm2` rules; granite builder probes post-norm presence additively); granite scales metadata reused; hf_config `hyperclovax`->granite |
 | `ibert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -460,7 +460,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `minicpmv4_7` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minimax` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `ministral` | CONVERTER | `qwen2` | converter `MinistralForCausalLM` + `MinistralModel` aliases on `qwen2`; qwen2 dense llama layout; sliding window / `layer_types` recorded but no Fusion SWA slot; no attention bias in HF checkpoints |
-| `ministral3` | GAP-TEXT | `-` | proven blocker: `mistral3` builder exists but explicitly fails loudly on attention temperature scaling; HF applies llama4 scaling (default `llama_4_scaling_beta=0.1`, yarn rope) with no Fusion IR slot - needs arch-agent temperature-scale support before mapping (pinned llama.cpp emits `attn_temperature_scale` metadata) |
+| `ministral3` | CONVERTER | `mistral3` | converter `Ministral3ForCausalLM` on `mistral3` (temperature-scale IR landed at tip: builder records beta + yarn orig ctx, executor applies per-token log-form scale to Q - HF applies to Q only, exact match); yarn metadata (loader-aligned keys) + sliding pattern emitted; mistral3 builder additively reads `attention.sliding_window`; hf_config `ministral3`->mistral3 |
 | `mlcd` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mllama` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mluke` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -571,7 +571,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `shieldgemma2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `slanet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `slanext` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `solar_open` | GAP-TEXT | `-` | proven blocker: llama.cpp `SolarOpenModel(Glm4MoeModel)` tensor-identical to GLM4_MOE, but Fusion `glm4moe` builder records `rope_mode=0` (interleaved) vs pinned GLM4_MOE NEOX rope + no-permute conversion, and excludes rope dimension sections / NextN-MTP trunk layers; needs builder rope-mode/sections fix first |
+| `solar_open` | GAP-TEXT | `-` | proven blocker (rechecked at 4470d75, rope_mode still unset in glm4moe builder): llama.cpp `SolarOpenModel(Glm4MoeModel)` tensor-identical to GLM4_MOE, but Fusion `glm4moe` builder records `rope_mode=0` (interleaved) vs pinned GLM4_MOE NEOX rope + no-permute conversion, and excludes rope dimension sections / NextN-MTP trunk layers; needs builder rope-mode/sections fix first |
 | `splinter` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `squeezebert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `step3p7` | GAP-TEXT | `-` | no catalog wire / no converter spec |

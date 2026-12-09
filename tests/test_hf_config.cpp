@@ -452,6 +452,23 @@ void test_arch_mapping() {
               *vaultgemma.sliding_window == 4096,
           "vaultgemma geometry + sliding recorded");
 
+    // GAP family: ministral3 -> mistral3 backbone (hparams-level; yarn +
+    // temperature scaling emitted as converter metadata).
+    const auto ministral3 = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "ministral3", "architectures": ["Ministral3ForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "head_dim": 128, "max_position_embeddings": 262144, "rope_theta": 1000000.0,
+        "sliding_window": 4096, "rms_norm_eps": 0.00001,
+        "rope_parameters": {"type": "yarn", "rope_theta": 1000000.0, "factor": 16.0,
+                            "original_max_position_embeddings": 16384,
+                            "llama_4_scaling_beta": 0.1}
+    })", "ministral3"));
+    check(ministral3.ok && ministral3.wire_arch == "mistral3", "ministral3 (GAP) maps to mistral3");
+    check(ministral3.hp.n_embd_head_k_ == 128 && ministral3.sliding_window &&
+              *ministral3.sliding_window == 4096,
+          "ministral3 geometry + sliding recorded");
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,
