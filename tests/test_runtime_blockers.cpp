@@ -16,6 +16,8 @@
 #include "model_slot_sched.h"
 
 #include "fusion/common/fusion_chat.h"
+#include "quant/quant_format.h"
+#include "quant/transformer.h"
 
 #include <cstdint>
 #include <cmath>
@@ -969,6 +971,116 @@ int main() {
 
         fusion_model_context_destroy(ctx); fusion_model_destroy(m);
         fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
+    }
+
+    // =============== (8) native .quant (QUA1) load path ===============
+    // Fixture mirrors DenseModel::save byte layout exactly (QuantWriter:
+    // header + TransformerConfig config blob + format-9 F32 blocks +
+    // tensor table WITHOUT dims — live QUA1 has no dims/arch/tokenizer
+    // fields). The server loader must parse/integrity-check/decode the
+    // tensor sections and then fail BY NAME at the single named
+    // metadata seam (read_quant_container_metadata) until the
+    // hf-quants container section lands. Peek (header-only) succeeds
+    // from the existing TransformerConfig max_seq_len field.
+    {
+        const std::string quant_path = tmp + "\\tiny_qwen3.quant";
+        {
+            quant::TransformerConfig tc;
+            tc.vocab_size = N_VOCAB;
+            tc.hidden_size = N_EMBD;
+            tc.num_layers = 1;
+            tc.num_heads = 4;
+            tc.head_dim = 4;
+            tc.num_kv_heads = 2;
+            tc.ffn_hidden_size = 32;
+            tc.max_seq_len = 512;
+            quant::QuantWriter w(quant_path);
+            quant::QuantHeader hdr;
+            std::memcpy(hdr.magic, "QUA1", 4);
+            hdr.version = 1;
+            hdr.flags = 0;
+            hdr.config_size = sizeof(tc);
+            w.write_header(hdr, reinterpret_cast<const uint8_t *>(&tc));
+            // two F32 tensors, GGUF-arch names, flat payloads
+            std::vector<quant::FormatBlockEntry> ft;
+            std::vector<quant::TensorEntry> te;
+            std::vector<std::string> names;
+            std::vector<quant::BlockData> blocks;
+            uint32_t bid = 0;
+            auto add_tensor = [&](const std::string & name, size_t n) {
+                quant::BlockData bd;
+                bd.format = quant::Format::Q_32;
+                bd.num_weights = (uint32_t) n;
+                bd.indices.resize(n * sizeof(float));
+                for (size_t i = 0; i < n; i++) {
+                    float v = 0.001f * (float) (i % 13);
+                    std::memcpy(bd.indices.data() + i * sizeof(float), &v, sizeof(float));
+                }
+                quant::FormatBlockEntry fbe;
+                fbe.block_id = bid;
+                fbe.format = 9; // FP32 (Q32), as DenseModel::save writes
+                fbe.cb_bytes = 0;
+                ft.push_back(fbe);
+                quant::TensorEntry e;
+                e.block_start = bid;
+                e.num_blocks = 1;
+                te.push_back(e);
+                names.push_back(name);
+                blocks.push_back(std::move(bd));
+                ++bid;
+            };
+            add_tensor("token_embd.weight", (size_t) N_VOCAB * N_EMBD);
+            add_tensor("output.weight", (size_t) N_VOCAB * N_EMBD);
+            w.write_format_table(ft);
+            w.write_tensor_table(te, names);
+            for (auto & bd : blocks) w.write_block(bd);
+            w.close();
+        }
+        // QuantReader sanity on the fixture itself (tensor section real)
+        {
+            quant::QuantReader r(quant_path);
+            CHECK(r.valid());
+            CHECK(r.verify_integrity());
+            CHECK(r.tensor_names().size() == 2);
+            auto t = r.read_tensor("token_embd.weight");
+            CHECK(t.numel() == (int64_t) N_VOCAB * N_EMBD);
+        }
+        // peek succeeds header-only with ctx from existing config field
+        {
+            uint32_t n_ctx = 0;
+            CHECK(fusion_model_tiny_peek_info(quant_path.c_str(), &n_ctx));
+            CHECK(n_ctx == 512);
+        }
+        // full load reaches the named metadata seam and fails by name
+        {
+            std::string err;
+            fusion_model * m = fusion_model_load_quant(quant_path.c_str(), &err);
+            CHECK(m == nullptr);
+            CHECK(err.find("missing op: .quant container metadata section") != std::string::npos);
+            if (m == nullptr && err.find("metadata section") == std::string::npos) {
+                std::printf(" quant load err: %s\n", err.c_str());
+            }
+            // dispatcher (startup/CLI path) routes QUA1 identically
+            std::string err2;
+            fusion_model * m2 = fusion_model_load_tiny(quant_path.c_str(), &err2);
+            CHECK(m2 == nullptr);
+            CHECK(err2 == err);
+        }
+        // corrupt QUA1 fails by container name before metadata
+        {
+            const std::string bad_path = tmp + "\\bad.quant";
+            {
+                std::ofstream f(bad_path, std::ios::binary);
+                f.write("QUA1", 4);
+                const uint32_t junk[4] = {1, 0, 999999, 0};
+                f.write(reinterpret_cast<const char *>(junk), sizeof(junk));
+            }
+            std::string err;
+            CHECK(fusion_model_load_quant(bad_path.c_str(), &err) == nullptr);
+            CHECK(err.find(".quant container") != std::string::npos);
+            uint32_t dummy = 0;
+            CHECK(!fusion_model_tiny_peek_info(bad_path.c_str(), &dummy));
+        }
     }
 
     std::printf("[runtime-blockers] %d checks, %d failures\n", checks, failures);
