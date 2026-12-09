@@ -579,6 +579,8 @@ add_quant_test_full(test_arch_executor test_arch_executor.cpp quant_arch_models 
 set_tests_properties(test_arch_executor PROPERTIES LABELS "core")
 add_quant_test_full(test_quant_arch_load test_quant_arch_load.cpp quant_arch_models quant_format quant_inference ${_default_timeout})
 set_tests_properties(test_quant_arch_load PROPERTIES LABELS "core")
+add_quant_test_full(test_quant_first_backends test_quant_first_backends.cpp quant_arch_models quant_backend quant_format ${_default_timeout})
+set_tests_properties(test_quant_first_backends PROPERTIES LABELS "core;backend")
 add_quant_test_full(test_fusion_context_path test_fusion_context_path.cpp quant_arch_models quant_inference ${_default_timeout})
 set_tests_properties(test_fusion_context_path PROPERTIES LABELS "core")
 
