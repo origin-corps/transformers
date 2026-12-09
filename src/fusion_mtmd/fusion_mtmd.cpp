@@ -3375,10 +3375,11 @@ fusion_mtmd_gen_inp fusion_mtmd_gen_inp_default(const fusion_mtmd_context * ctx)
 
     switch (ctx->ctx_gen_a->model.proj_type) {
         case FUSION_MTMD_PROJECTOR_TYPE_QWEN3TTS_GEN:
-            // https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/blob/main/generation_config.json
-            inp.top_k = 50;
-            inp.top_p = 1.0f;
-            inp.temp  = 0.9f; // NOT-IMPLEMENTED-TRACKED[E-025]: handle this on graph
+            // defaults live in hparams (loader); the graph consumes inp.*
+            // (upstream: generation_config.json of Qwen3-TTS-12Hz-1.7B-Base)
+            inp.top_k = ctx->ctx_gen_a->model.hparams.gen_top_k;
+            inp.top_p = ctx->ctx_gen_a->model.hparams.gen_top_p;
+            inp.temp  = ctx->ctx_gen_a->model.hparams.gen_temp;
             break;
         case FUSION_MTMD_PROJECTOR_TYPE_POCKETTTS_GEN:
             // https://github.com/kyutai-labs/pocket-tts/blob/main/pocket_tts/default_parameters.py
