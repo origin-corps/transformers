@@ -211,6 +211,13 @@ struct FusionArchHyperparams {
     // attn_logit_softcapping; 0 = disabled).
     float max_alibi_bias = 0.0f;
     float attn_logit_softcap = 0.0f;
+    // Per-token attention temperature scaling of Q (0 = disabled):
+    // scale(pos) = log(floor((pos+offset)/floor)+1)*scale+1, or the
+    // exp(scale*log1p((pos+offset)/floor)) form when attn_temp_pow.
+    float f_attn_temp_scale = 0.0f;
+    float f_attn_temp_offset = 0.0f;
+    uint32_t n_attn_temp_floor_scale = 0;
+    bool attn_temp_pow = false;
 
     std::string arch_wire;
 
