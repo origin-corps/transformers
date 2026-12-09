@@ -803,10 +803,46 @@ namespace fusion_console {
 
                 if (!candidates.empty()) {
                     if (candidates.size() > 1 || candidates[0].first != line) {
-                        // NOT-IMPLEMENTED-TRACKED[E-008]: Display all candidates
+                        // Display all candidates on their own line, then redraw
+                        // the (possibly completed) line below them.
+                        move_to_line_start(char_pos, byte_pos, widths);
+                        std::fprintf(out, "\r\n");
+                        for (size_t ci = 0; ci < candidates.size(); ++ci) {
+                            std::fprintf(out, "%s%s", ci == 0 ? "" : "  ", candidates[ci].first.c_str());
+                        }
+                        std::fprintf(out, "\r\n");
                         set_line_contents(candidates[0].first, line, widths, char_pos, byte_pos, candidates[0].second);
                     } else {
-                        // NOT-IMPLEMENTED-TRACKED[E-009]: Move cursor to new byte_pos
+                        // Single exact candidate: complete in place by moving
+                        // the cursor to the candidate's byte position.
+                        const size_t target = candidates[0].second;
+                        if (target != byte_pos) {
+                            const size_t from = std::min(byte_pos, target);
+                            const size_t to   = std::max(byte_pos, target);
+                            int width = 0;
+                            size_t idx = 0;
+                            size_t ci2 = 0;
+                            while (idx < from && idx < line.size()) {
+                                size_t adv = 0;
+                                decode_utf8(line, idx, adv);
+                                idx += adv;
+                                ++ci2;
+                            }
+                            while (idx < to && idx < line.size()) {
+                                width += (ci2 < widths.size() ? widths[ci2] : 1);
+                                size_t adv = 0;
+                                decode_utf8(line, idx, adv);
+                                idx += adv;
+                                ++ci2;
+                            }
+                            if (target > byte_pos) {
+                                move_cursor(width);
+                            } else {
+                                move_cursor(-width);
+                            }
+                            byte_pos  = target;
+                            char_pos  = ci2;
+                        }
                     }
                     continue;
                 }
