@@ -1004,6 +1004,10 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     FusionArchNode& node = self->nodes_.at(static_cast<size_t>(core.id));
     node.fparams_ext[0] = eff_max_bias;    // max_bias (mirrors fparams[2])
     node.fparams_ext[1] = eff_softcap;     // logit_softcap (mirrors fparams[1])
+    node.fparams_ext[2] = hp.f_attn_temp_scale;
+    node.fparams_ext[3] = hp.f_attn_temp_offset;
+    node.fparams_ext[4] = static_cast<float>(hp.n_attn_temp_floor_scale);
+    node.fparams_ext[5] = hp.attn_temp_pow ? 1.0f : 0.0f;
     if (model_.arch() == QuantArch::Bloom) {
         node.attn_slopes = bloom_alibi_slopes(q.ne_dim(1));
     }
