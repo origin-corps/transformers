@@ -1029,6 +1029,12 @@ case FusionOp::kMulMatId: {
                             case static_cast<int64_t>(FusionFfnAct::kReluSqr):
                                 seq_acted = quant_tensor_sqr(ctx, quant_tensor_relu(ctx, seq_up_id));
                                 break;
+                            case static_cast<int64_t>(FusionFfnAct::kSwigluClamp):
+                                // Sequential experts have no gate branch; the
+                                // clamp activation needs gate+up (recorded
+                                // via the gated path below).
+                                return fail("executor: sequential swiglu_clamp has no gate tensor at node " +
+                                            std::to_string(ni));
                             default:
                                 return fail("executor: sequential mul_mat_id activation " + std::to_string(seq_act) +
                                             " at node " + std::to_string(ni) + " unsupported");
@@ -1176,6 +1182,24 @@ case FusionOp::kMulMatId: {
                             gated_res = quant_tensor_mul(
                                 ctx, quant_tensor_sqr(ctx, quant_tensor_relu(ctx, gate_id)), up_id);
                             break;
+                        case static_cast<int64_t>(FusionFfnAct::kSwigluClamp): {
+                            // ggml swiglu_clamp: silu(min(gate,limit)) *
+                            // clamp(up,-limit,limit); limit in fparams[2].
+                            const float clamp_limit = node.fparams[2];
+                            if (!(clamp_limit > 0.0f)) {
+                                return fail("executor: swiglu_clamp at node " + std::to_string(ni) +
+                                            " has no positive limit (fparams[2])");
+                            }
+                            if (gate_id->type != QUANT_TENSOR_TYPE_F32 || up_id->type != QUANT_TENSOR_TYPE_F32) {
+                                return fail("executor: swiglu_clamp needs F32 expert outputs at node " +
+                                            std::to_string(ni));
+                            }
+                            auto * gc = quant_tensor_clamp(
+                                ctx, gate_id, -std::numeric_limits<float>::infinity(), clamp_limit);
+                            auto * uc = quant_tensor_clamp(ctx, up_id, -clamp_limit, clamp_limit);
+                            gated_res = quant_tensor_mul(ctx, quant_tensor_silu(ctx, gc), uc);
+                            break;
+                        }
                         case static_cast<int64_t>(FusionFfnAct::kLimitedSwiglu): {
                             // x/(1+exp(-a*x)) * (clamp(y,-L,L)+1), a=1.702,
                             // L=7, gate upper-clamped only (x = min(g, L)).
