@@ -82,18 +82,31 @@ struct fusion_mtmd_model_loader {
             }
         }
         if (is_quant) {
-            try {
+            // Two native .quant mmproj conventions coexist: MTMDQ1
+            // manifest files (hf-vision) load via init_quant; HQNT1
+            // audio files load via the in-memory GGUF bridge below.
+            // Peek the config magic first: a present-but-corrupt
+            // MTMDQ1 manifest must stay a loud failure (init_quant
+            // throws by name), never silently bridge.
+            bool have_mtmdq1 = false;
+            bool have_hqnt1 = false;
+            {
+                quant::QuantReader peek(fname);
+                if (peek.valid()) {
+                    const auto cfg = peek.read_config();
+                    have_mtmdq1 = cfg.size() >= 8 && std::memcmp(cfg.data(), "MTMDQ1\0\0", 8) == 0;
+                    have_hqnt1 = cfg.size() >= 4 && std::memcmp(cfg.data(), "HQNT", 4) == 0;
+                }
+            }
+            if (have_mtmdq1) {
                 init_quant(&meta);
-            } catch (const std::exception &) {
-                // Not an MTMDQ1-manifest file (e.g. HQNT1 audio .quant):
-                // fall back to the audio in-memory GGUF bridge, which
-                // fails loudly by name if it also cannot parse the file.
+            } else if (!have_hqnt1) {
+                throw std::runtime_error(fusion_mtmd_format("%s: .quant mmproj manifest in %s: missing MTMDQ1/HQNT1 manifest magic in .quant config blob\n", __func__, fname));
+            } else {
                 struct gguf_init_params qparams = {
                     /*.no_alloc = */ true,
                     /*.ctx      = */ &meta,
                 };
-                quant_reader.reset();
-                ctx_gguf.reset();
                 std::string quant_error;
                 if (!fusion_mtmd_hf_quant_build_gguf_buffer(fname, quant_gguf_buffer, quant_error)) {
                     throw std::runtime_error(quant_error);
@@ -102,6 +115,7 @@ struct fusion_mtmd_model_loader {
                 if (!ctx_gguf.get()) {
                     throw std::runtime_error(fusion_mtmd_format("%s: bridged .quant GGUF failed to parse for '%s'\n", __func__, fname));
                 }
+                is_quant = false; // bridged GGUF view: tensor reads use quant_gguf_buffer offsets
             }
         } else {
             struct gguf_init_params params = {
