@@ -5739,6 +5739,19 @@ void case_quant_qwen2a(fusion_mtmd_backends & backends) {
 }
 
 
+void case_quant_gemma3(fusion_mtmd_backends & backends) {
+    run_quant_roundtrip("QUANT_GEMMA3", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_GEMMA3);
+        m.layers.resize(1);
+        provision_layer(s, m.layers[0], "gemma3.blk0", false, false);
+        m.patch_embeddings_0 = s.make("gemma3.patch_embd", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+        m.position_embeddings = s.make("gemma3.pos_embd", FillKind::Pos, {kEmbd, 16});
+        m.mm_soft_emb_norm_w = s.make("gemma3.soft_emb_norm", FillKind::NormW, {kEmbd});
+        m.mm_input_proj_w = s.make("gemma3.input_proj", FillKind::Mat, {kEmbd, kEmbd});
+    }, "gemma3", make_image(kImg, kImg, false), false);
+}
+
 } // namespace
 
 int main() {
@@ -5868,6 +5881,7 @@ int main() {
     case_chatterbox_gen(backends);
     case_quant_mlp(backends);
     case_quant_qwen2a(backends);
+    case_quant_gemma3(backends);
     std::printf("  .quant round-trip types: %d\n", g_quant_roundtrip);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
     std::printf("  shared-scheduler unexpected reallocs: %d\n", (int) backends.n_reallocs_unexpected);
