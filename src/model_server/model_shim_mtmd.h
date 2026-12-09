@@ -158,6 +158,7 @@ struct fusion_mtmd_helper_video_init_params {
     int64_t timestamp_interval_ms = 5000;
     bool no_soundtrack = false;
     const fusion_mtmd_helper_video_decoder * decoder = nullptr;
+    bool placeholder = false;
 };
 
 struct fusion_mtmd_helper_init_opt {
