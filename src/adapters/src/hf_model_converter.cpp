@@ -1611,6 +1611,7 @@ enum class SpecId {
     Glm4, Glm4Moe, GlmDsa, Glm4MoeLite,
     HunyuanDense, HunyuanMoe, Minimax01, MinimaxM2,
     Plamo, Plamo2, Plamo3,
+    Mimo2,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -4266,6 +4267,47 @@ const std::vector<ArchSpec>& specs() {
             spec.generic_meta = false;
             out.push_back(std::move(spec));
         }
+        {   // mimo2 (MimoV2Model: llama names with fused qkv_proj split at
+            // distinct v head dim, hybrid SWA pattern, attention sinks,
+            // routed experts (FP8 dequant via adapters / MXFP4 repack),
+            // MTP layers remapped from model.mtp.*)
+            ArchSpec spec;
+            spec.id = SpecId::Mimo2;
+            spec.wire_arch = "mimo2";
+            spec.hf_archs = {"MiMoV2FlashForCausalLM", "MiMoV2ForCausalLM", "mimo2"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.attention_sink_bias", "blk.{bid}.attn_sinks"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"},
+                {"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"},
+                {"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"},
+                {"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"},
+                {"model.layers.{bid}.shared_head.head", "blk.{bid}.nextn.shared_head_head"},
+                {"model.layers.{bid}.layer_output_norm", "blk.{bid}.layer_output_norm"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -6866,6 +6908,58 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Mimo2: {
+            // Pinned MimoV2Model.set_gguf_parameters (on top of base).
+            const uint64_t layers = geom.layers.value_or(0);
+            const uint64_t mimo_nextn = 3;  // pinned hardcoded _n_nextn (count in safetensors)
+            const uint64_t total = layers + mimo_nextn;
+            std::vector<uint32_t> kv_arr;
+            std::vector<bool> pattern;
+            const uint64_t n_kv = cfg.u64({"num_key_value_heads"}).value_or(0);
+            const uint64_t n_kv_swa = cfg.u64({"swa_num_key_value_heads"}).value_or(0);
+            for (uint64_t i = 0; i < total; ++i) {
+                bool swa = false;
+                if (const Json* arr = cfg.find("hybrid_layer_pattern");
+                    arr != nullptr && arr->type == Json::Type::Array && i < arr->array.size()) {
+                    swa = json_u64(&arr->array[static_cast<size_t>(i)]).value_or(0) == 1;
+                } else if (i >= layers) {
+                    swa = true; // MTP blocks are SWA (pinned extension)
+                }
+                kv_arr.push_back(static_cast<uint32_t>(swa ? n_kv_swa : n_kv));
+                pattern.push_back(swa);
+            }
+            if (!kv_arr.empty()) {
+                meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                meta_bool_array(file, arch_key(arch, ".attention.sliding_window_pattern"), pattern);
+            }
+            if (auto v = cfg.u64({"sliding_window"})) {
+                meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            }
+            if (auto v = cfg.u64({"v_head_dim"})) {
+                meta_u32(file, arch_key(arch, ".attention.value_length"), *v);
+            }
+            if (auto v = cfg.u64({"n_routed_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            const uint64_t head_dim = cfg.u64({"head_dim"}).value_or(0);
+            const double partial = cfg.rope_f64({"partial_rotary_factor"})
+                                       .value_or(cfg.f64({"partial_rotary_factor"}).value_or(1.0));
+            if (head_dim != 0) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"),
+                         static_cast<uint64_t>(static_cast<double>(head_dim) * partial));
+            }
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"layernorm_epsilon"}).value_or(1e-5));
+            if (auto v = cfg.f64({"attention_value_scale"})) {
+                meta_f32(file, arch_key(arch, ".attention.value_scale"), *v);
+            }
+            if (mimo_nextn > 0) {
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"), mimo_nextn);
+                meta_u32(file, arch_key(arch, ".block_count"), total);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -7352,6 +7446,35 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (!cfg.u64({"rotary_dim"})) {
             fail("minimax-01: config.json missing rotary_dim");
             return;
+        }
+    }
+    if (spec->id == SpecId::Mimo2) {
+        // Pinned MimoV2Model.set_gguf_parameters asserts.
+        auto need64 = [&cfg](const char* k) { return cfg.u64({k}).has_value(); };
+        if (!need64("swa_head_dim") || !need64("swa_num_attention_heads") || !need64("swa_v_head_dim") ||
+            !need64("head_dim") || !need64("v_head_dim") || !need64("num_attention_heads") ||
+            !need64("num_key_value_heads") || !need64("swa_num_key_value_heads") ||
+            !need64("sliding_window") || !need64("n_routed_experts") || !need64("moe_intermediate_size")) {
+            fail("mimo2: config.json missing required SWA/MoE geometry fields");
+            return;
+        }
+        if (cfg.u64({"swa_head_dim"}) != cfg.u64({"head_dim"}) ||
+            cfg.u64({"swa_num_attention_heads"}) != cfg.u64({"num_attention_heads"}) ||
+            cfg.u64({"swa_v_head_dim"}) != cfg.u64({"v_head_dim"}) ||
+            cfg.str("topk_method").value_or("") != "noaux_tc") {
+            fail("mimo2: SWA geometry/topk_method assumptions changed");
+            return;
+        }
+        if (const Json* qc = cfg.find("quantization_config");
+            qc != nullptr && qc->type == Json::Type::Object) {
+            const Json* store = qc->find("store_dtype");
+            if (store != nullptr && store->type == Json::Type::String && store->str == "mxfp4") {
+                const uint64_t block_size = json_u64(qc->find("mxfp4_block_size")).value_or(32);
+                if (block_size != 32) {
+                    fail("MXFP4 block size is not ggml's QK_MXFP4 (32)");
+                    return;
+                }
+            }
         }
     }
     if (spec->id == SpecId::Flint) {
@@ -7954,11 +8077,36 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (!read_ok) { fail(st_error); return; }
     }
     std::vector<SourceTensor> source_tensors;
+    if (spec->id == SpecId::Mimo2) {
+        // Pinned TP-aware FP8 qkv dequant: TP>1 sharded checkpoints need
+        // per-rank regrouping the generic FP8 adapter cannot express.
+        const uint64_t n_q = cfg.u64({"num_attention_heads"}).value_or(0);
+        const uint64_t n_kv = cfg.u64({"num_key_value_heads"}).value_or(0);
+        const uint64_t hd = cfg.u64({"head_dim"}).value_or(0);
+        const uint64_t vhd = cfg.u64({"v_head_dim"}).value_or(0);
+        const uint64_t total_rows = n_q * hd + n_kv * hd + n_kv * vhd;
+        for (const SourceTensor& t : raw_tensors) {
+            if (ends_with(t.name, ".qkv_proj.weight_scale_inv") && !t.shape.empty()) {
+                bool tp_detected = false;
+                for (uint64_t cand : {8ULL, 4ULL}) {
+                    if (total_rows == 0 || total_rows % cand != 0) continue;
+                    const uint64_t rpr = total_rows / cand;
+                    const uint64_t bpr = (rpr + 127) / 128;
+                    if (t.shape[0] == cand * bpr) { tp_detected = cand > 1; break; }
+                }
+                if (tp_detected) {
+                    fail("mimo2: TP-sharded FP8 qkv_proj dequant is not supported by the generic FP8 adapter");
+                    return;
+                }
+            }
+        }
+    }
     std::vector<std::string> adapter_dropped;
     std::string adapter_error;
     if (!apply_quant_adapters(std::move(raw_tensors), cfg, source_tensors, adapter_dropped,
                               report.quant_adapter, adapter_error,
-                              spec->id == SpecId::GptOss || spec->id == SpecId::Ergo)) {
+                              spec->id == SpecId::GptOss || spec->id == SpecId::Ergo ||
+                              spec->id == SpecId::Mimo2)) {
         fail(adapter_error);
         return;
     }
@@ -8264,6 +8412,36 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 tensor.name = tensor.name.substr(0, tensor.name.size() - 8) + ".dt_proj.bias";
             }
         }
+    }
+
+    // Mimo2 MTP remap (pinned modify_tensors): model.mtp.layers.{i}.* ->
+    // model.layers.{n_main+i}.*; attention_sink gains .weight (filter).
+    if (spec->id == SpecId::Mimo2) {
+        const uint64_t n_main = geom.layers.value_or(0);
+        uint64_t max_mtp = 0;
+        bool any_mtp = false;
+        for (SourceTensor& tensor : source_tensors) {
+            if (starts_with(tensor.name, "model.mtp.layers.")) {
+                const std::string rest = tensor.name.substr(std::string("model.mtp.layers.").size());
+                const size_t dot = rest.find('.');
+                bool digits = dot != std::string::npos && dot > 0;
+                for (size_t i = 0; i < dot && digits; ++i) digits = rest[i] >= '0' && rest[i] <= '9';
+                if (!digits) continue;
+                const uint64_t idx = std::stoull(rest.substr(0, dot));
+                if (idx >= 3) {
+                    fail("MTP layer index " + std::to_string(idx) + " >= _n_nextn (3)");
+                    return;
+                }
+                any_mtp = true;
+                max_mtp = std::max(max_mtp, idx + 1);
+                tensor.name = "model.layers." + std::to_string(n_main + idx) + rest.substr(dot);
+            }
+            if (tensor.name.find("attention_sink") != std::string::npos && !ends_with(tensor.name, ".weight")) {
+                tensor.name += ".weight";
+            }
+        }
+        (void)any_mtp;
+        (void)max_mtp;
     }
 
     // Minimax01 suppress tokens (pinned): token ids past the tokenizer
@@ -8898,7 +9076,106 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
 
-    if (spec->id == SpecId::GptOss || spec->id == SpecId::Ergo) {
+    if (spec->id == SpecId::Mimo2) {
+        // MXFP4 routed experts (pinned _write_mxfp4_experts): per-expert
+        // U8 packed+scale pairs stacked and repacked to wire type 39.
+        const Json* qc = cfg.find("quantization_config");
+        const bool is_mxfp4 = qc != nullptr && qc->type == Json::Type::Object &&
+                              json_str(qc->find("store_dtype")).value_or("") == "mxfp4";
+        if (is_mxfp4) {
+            const uint64_t n_experts = cfg.u64({"n_routed_experts"}).value_or(0);
+            struct MxGroup { const SourceTensor* packed = nullptr; const SourceTensor* scale = nullptr; };
+            std::map<std::pair<uint64_t, std::string>, std::map<uint64_t, MxGroup>> groups;
+            std::map<std::string, size_t> by_name;
+            for (size_t i = 0; i < source_tensors.size(); ++i) by_name[source_tensors[i].name] = i;
+            for (const SourceTensor& t : source_tensors) {
+                if (ends_with(t.name, ".weight_scale")) {
+                    const std::string base = t.name.substr(0, t.name.size() - 6);
+                    if (base.find("mlp.experts.") == std::string::npos) {
+                        fail("mimo2: MXFP4 tensor outside the routed experts: " + t.name);
+                        return;
+                    }
+                }
+            }
+            for (size_t i = 0; i < source_tensors.size(); ++i) {
+                const SourceTensor& t = source_tensors[i];
+                if (t.dtype != "U8" || !ends_with(t.name, ".weight")) continue;
+                const auto bid = extract_block_id(t.name);
+                if (!bid || t.name.find(".mlp.experts.") == std::string::npos) continue;
+                std::string proj;
+                if (ends_with(t.name, ".gate_proj.weight")) proj = "gate";
+                else if (ends_with(t.name, ".up_proj.weight")) proj = "up";
+                else if (ends_with(t.name, ".down_proj.weight")) proj = "down";
+                else continue;
+                const size_t ebegin = t.name.find(".experts.") + 9;
+                const size_t eend = t.name.find('.', ebegin);
+                if (eend == std::string::npos) continue;
+                uint64_t eid = 0;
+                bool digits = true;
+                for (size_t k = ebegin; k < eend; ++k) {
+                    if (t.name[k] < '0' || t.name[k] > '9') { digits = false; break; }
+                    eid = eid * 10 + static_cast<uint64_t>(t.name[k] - '0');
+                }
+                if (!digits) continue;
+                const auto sit = by_name.find(t.name + "_scale");
+                if (sit == by_name.end()) { fail("missing " + t.name + "_scale for " + t.name); return; }
+                groups[{*bid, proj}][eid] = MxGroup{&t, &source_tensors[sit->second]};
+                consumed.insert(i);
+                consumed.insert(sit->second);
+            }
+            for (auto& gentry : groups) {
+                const uint64_t bid = gentry.first.first;
+                const std::string& proj = gentry.first.second;
+                auto& experts = gentry.second;
+                if (experts.size() != n_experts) {
+                    fail("mimo2: layer " + std::to_string(bid) + " " + proj + "_proj: " +
+                         std::to_string(experts.size()) + " of " + std::to_string(n_experts) +
+                         " experts present");
+                    return;
+                }
+                const char* wire_suffix = proj == "gate" ? ".ffn_gate_exps.weight"
+                                        : proj == "up"   ? ".ffn_up_exps.weight"
+                                                       : ".ffn_down_exps.weight";
+                std::vector<uint8_t> bytes;
+                uint64_t rows = 0, cols = 0;
+                for (const auto& eentry : experts) {
+                    const SourceTensor* p = eentry.second.packed;
+                    const SourceTensor* s = eentry.second.scale;
+                    if (p == nullptr || s == nullptr || p->shape.size() != 2 || s->shape.size() != 2) {
+                        fail("mimo2: malformed MXFP4 expert tensors for layer " + std::to_string(bid));
+                        return;
+                    }
+                    rows = p->shape[0];
+                    const uint64_t packed_cols = p->shape[1];
+                    cols = packed_cols * 2;
+                    if (cols % 32 != 0 || s->shape[0] != rows || s->shape[1] != cols / 32) {
+                        fail("mimo2: MXFP4 scale shape disagrees for layer " + std::to_string(bid));
+                        return;
+                    }
+                    const uint64_t n_blocks = cols / 32;
+                    for (uint64_t r = 0; r < rows; ++r) {
+                        const uint8_t* prow = p->raw_bytes.data() + r * packed_cols;
+                        for (uint64_t b = 0; b < n_blocks; ++b) {
+                            bytes.push_back(s->raw_bytes[static_cast<size_t>(r * n_blocks + b)]);
+                            uint8_t vals[32];
+                            for (uint64_t j = 0; j < 16; ++j) {
+                                const uint8_t src = prow[b * 16 + j];
+                                vals[2 * j] = static_cast<uint8_t>(src & 0x0F);
+                                vals[2 * j + 1] = static_cast<uint8_t>(src >> 4);
+                            }
+                            for (uint64_t j = 0; j < 16; ++j) {
+                                bytes.push_back(static_cast<uint8_t>(vals[j] | (vals[j + 16] << 4)));
+                            }
+                        }
+                    }
+                }
+                emit_mxfp4_raw("model.layers." + std::to_string(bid) + ".mlp.experts." + proj + "_proj.weight",
+                               "blk." + std::to_string(bid) + wire_suffix, std::move(bytes),
+                               {n_experts, rows, cols});
+            }
+        }
+    }
+    if (spec->id == SpecId::GptOss || spec->id == SpecId::Ergo || spec->id == SpecId::Mimo2) {
         for (size_t i = 0; i < source_tensors.size(); ++i) {
             if (source_tensors[i].dtype == "U8" && consumed.count(i) == 0) {
                 fail("unhandled MXFP4 packed tensor: " + source_tensors[i].name);
@@ -9810,6 +10087,46 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 emit_wire(v_tensor, "blk." + std::to_string(*bid) + ".attn_v_b.weight",
                           {n_kv * v_dim, cols}, emitted);
             }
+        } else if (spec->id == SpecId::Mimo2 && name.find(".self_attn.qkv_proj.weight") != std::string::npos) {
+            // Pinned fused qkv split (default fuse_qkv=False): q/k/v rows at
+            // distinct head dims (v uses v_head_dim).
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t n_q = cfg.u64({"num_attention_heads"}).value_or(0);
+            const uint64_t hd = cfg.u64({"head_dim"}).value_or(0);
+            const uint64_t vhd = cfg.u64({"v_head_dim"}).value_or(0);
+            std::vector<uint64_t> kv_arr;
+            if (const Json* arr = cfg.find("hybrid_layer_pattern");
+                arr != nullptr && arr->type == Json::Type::Array && bid && *bid < arr->array.size()) {
+                const Json& item = arr->array[static_cast<size_t>(*bid)];
+                const bool swa = json_u64(&item).value_or(0) == 1;
+                kv_arr.push_back(swa ? cfg.u64({"swa_num_key_value_heads"}).value_or(0)
+                                     : cfg.u64({"num_key_value_heads"}).value_or(0));
+            }
+            const uint64_t n_kv = *bid && *bid >= geom.layers.value_or(0)
+                                      ? cfg.u64({"swa_num_key_value_heads"}).value_or(0)
+                                      : (kv_arr.empty() ? cfg.u64({"num_key_value_heads"}).value_or(0) : kv_arr[0]);
+            const uint64_t q_rows = n_q * hd;
+            const uint64_t kv_rows = n_kv * hd;
+            const uint64_t v_rows = n_kv * vhd;
+            if (!bid || tensor.shape.size() != 2 || hd == 0 || vhd == 0 ||
+                tensor.shape[0] != q_rows + kv_rows + v_rows) {
+                fail("mimo2 qkv_proj tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t cols = tensor.shape[1];
+            std::vector<float> floats = to_floats(tensor);
+            auto emit_part = [&](uint64_t begin, uint64_t count, const char* wire_suffix) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                std::vector<float> part(floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                                        floats.begin() + static_cast<std::ptrdiff_t>((begin + count) * cols));
+                store_floats(part_tensor, part);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + wire_suffix, {count, cols}, emitted);
+            };
+            emit_part(0, q_rows, ".attn_q.weight");
+            emit_part(q_rows, kv_rows, ".attn_k.weight");
+            emit_part(q_rows + kv_rows, v_rows, ".attn_v.weight");
         } else if ((spec->id == SpecId::Afmoe || spec->id == SpecId::Kolibri1) &&
                    ends_with(name, ".expert_bias")) {
             // Pinned AfmoeModel.filter_tensors appends ".bias" before mapping.

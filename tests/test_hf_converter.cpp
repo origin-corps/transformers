@@ -2338,7 +2338,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 105, "supported wire arch count is 105 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 106, "supported wire arch count is 106 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2361,7 +2361,7 @@ void test_supported_registry() {
               contains("deepseek") && contains("deepseek2") && contains("deepseek32") &&
               contains("glm4") && contains("glm4moe") && contains("glm-dsa") &&
               contains("hunyuan-dense") && contains("hunyuan-moe") && contains("minimax-01") && contains("minimax-m2") &&
-              contains("plamo") && contains("plamo2") && contains("plamo3"),
+              contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -6017,6 +6017,83 @@ void test_plamo3() {
     check(qn != nullptr && read_f32(*qn)[0] == 211.0f, "plamo3 q_norm +1 shift");
 }
 
+void test_mimo2() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"MiMoV2FlashForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"swa_num_key_value_heads\":1,\"head_dim\":4,\"swa_head_dim\":4,\"v_head_dim\":2,"
+        "\"swa_v_head_dim\":2,\"swa_num_attention_heads\":2,\"topk_method\":\"noaux_tc\","
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"sliding_window\":128,\"hybrid_layer_pattern\":[1,0],"
+        "\"moe_intermediate_size\":16,\"n_routed_experts\":2,\"layernorm_epsilon\":1e-5,"
+        "\"partial_rotary_factor\":0.5,\"attention_value_scale\":0.25}";
+    auto layer_tensors = [](uint64_t base, bool swa_layer) {
+        (void)swa_layer;
+        return std::vector<FixtureTensor>{
+            {"model.layers." + std::to_string(base) + ".input_layernorm.weight", {8}, seq(800 + base * 100, 8)},
+            {"model.layers." + std::to_string(base) + ".self_attn.qkv_proj.weight", {14, 8}, seq(base * 1000, 112)},
+            {"model.layers." + std::to_string(base) + ".self_attn.o_proj.weight", {8, 8}, seq(400 + base * 100, 64)},
+            {"model.layers." + std::to_string(base) + ".self_attn.attention_sink_bias", {2}, seq(450 + base * 100, 2)},
+            {"model.layers." + std::to_string(base) + ".post_attention_layernorm.weight", {8}, seq(900 + base * 100, 8)},
+            {"model.layers." + std::to_string(base) + ".mlp.gate.weight", {2, 8}, seq(460 + base * 100, 16)},
+            {"model.layers." + std::to_string(base) + ".mlp.experts.0.gate_proj.weight", {16, 8}, seq(500 + base * 1000, 128)},
+            {"model.layers." + std::to_string(base) + ".mlp.experts.0.up_proj.weight", {16, 8}, seq(700 + base * 1000, 128)},
+            {"model.layers." + std::to_string(base) + ".mlp.experts.0.down_proj.weight", {8, 16}, seq(600 + base * 1000, 128)},
+            {"model.layers." + std::to_string(base) + ".mlp.experts.1.gate_proj.weight", {16, 8}, seq(1500 + base * 1000, 128)},
+            {"model.layers." + std::to_string(base) + ".mlp.experts.1.up_proj.weight", {16, 8}, seq(1700 + base * 1000, 128)},
+            {"model.layers." + std::to_string(base) + ".mlp.experts.1.down_proj.weight", {8, 16}, seq(1600 + base * 1000, 128)},
+        };
+    };
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+    };
+    for (auto& t : layer_tensors(0, true)) tensors.push_back(std::move(t));
+    for (auto& t : layer_tensors(1, false)) tensors.push_back(std::move(t));
+    // MTP block 0 under model.mtp.layers.0.*
+    {
+        auto mtp = layer_tensors(0, true);
+        for (auto& t : mtp) {
+            const std::string old = "model.layers.0.";
+            t.name = "model.mtp.layers.0." + t.name.substr(old.size());
+        }
+        for (auto& t : mtp) tensors.push_back(std::move(t));
+        tensors.push_back({"model.mtp.layers.0.eh_proj.weight", {8, 8}, seq(2900, 64)});
+        tensors.push_back({"model.mtp.layers.0.enorm.weight", {8}, seq(3000, 8)});
+        tensors.push_back({"model.mtp.layers.0.hnorm.weight", {8}, seq(3010, 8)});
+        tensors.push_back({"model.mtp.layers.0.shared_head.norm.weight", {8}, seq(3020, 8)});
+    }
+    const auto dir = make_fixture_dir("fixture_mimo2", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_mimo2.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "mimo2"), "mimo2 arch");
+    check(meta_is_u32(file, "mimo2.block_count", 5), "mimo2 block_count includes hardcoded 3 mtp (pinned)");
+    check(meta_is_u32(file, "mimo2.nextn_predict_layers", 3), "mimo2 nextn layers hardcoded 3 (pinned)");
+    check(meta_is_f32(file, "mimo2.attention.value_scale", 0.25f), "mimo2 attn value scale");
+    check(meta_is_u32(file, "mimo2.rope.dimension_count", 2), "mimo2 partial rope dim");
+    check(meta_is_u32(file, "mimo2.attention.value_length", 2), "mimo2 value length v_head_dim");
+    const auto* kv = file.find_metadata("mimo2.attention.head_count_kv");
+    check(kv != nullptr && kv->array_value.size() == 5 && kv->array_value[2].unsigned_value == 1,
+          "mimo2 kv array extended for mtp");
+    const auto* pattern = file.find_metadata("mimo2.attention.sliding_window_pattern");
+    check(pattern != nullptr && pattern->array_value.size() == 5 && pattern->array_value[0].bool_value &&
+              !pattern->array_value[1].bool_value && pattern->array_value[2].bool_value,
+          "mimo2 sliding pattern [swa,full,swa-mtp...]");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && q->dimensions == std::vector<uint64_t>({8, 8}), "mimo2 q split dims");
+    const auto* v = file.find_tensor("blk.0.attn_v.weight");
+    check(v != nullptr && v->dimensions == std::vector<uint64_t>({8, 2}), "mimo2 v split dims v_head_dim");
+    check(file.find_tensor("blk.0.attn_sinks.weight") != nullptr, "mimo2 attention sinks mapped");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "mimo2 experts stacked");
+    check(file.find_tensor("blk.2.nextn.eh_proj.weight") != nullptr, "mimo2 mtp remapped eh_proj");
+    check(file.find_tensor("blk.2.ffn_gate_exps.weight") != nullptr, "mimo2 mtp experts stacked");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -6278,6 +6355,7 @@ int main() {
     test_plamo();
     test_plamo2();
     test_plamo3();
+    test_mimo2();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
