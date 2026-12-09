@@ -8310,6 +8310,671 @@ void case_quant_load_chatterbox(fusion_mtmd_backends & backends) {
 }
 
 
+// Audio-modality KV helpers for .quant file-load cases (clip.audio.*).
+QLKv qld_kv_u32arr(const char * key, std::initializer_list<uint32_t> vals) {
+    QLKv kv; kv.key = key; kv.type = 9; // ARRAY, elem INT32 (loader get_arr_int requires it)
+    kv.bytes.push_back(5);
+    const uint64_t n = vals.size();
+    for (int i = 0; i < 8; i++) kv.bytes.push_back((uint8_t) ((n >> (8 * i)) & 0xff));
+    for (uint32_t v : vals) for (int i = 0; i < 4; i++) kv.bytes.push_back((uint8_t) ((v >> (8 * i)) & 0xff));
+    return kv;
+}
+
+std::vector<QLKv> qld_audio_kvs(const char * proj_name, uint32_t n_embd, uint32_t n_head,
+                                uint32_t n_ff, uint32_t n_block, uint32_t proj_dim, uint32_t n_mel) {
+    return {
+        qld_kv_str("general.architecture", "clip"),
+        qld_kv_bool("clip.has_audio_encoder", true),
+        qld_kv_str("clip.audio.projector_type", proj_name),
+        qld_kv_u32("clip.audio.embedding_length", n_embd),
+        qld_kv_u32("clip.audio.attention.head_count", n_head),
+        qld_kv_u32("clip.audio.feed_forward_length", n_ff),
+        qld_kv_u32("clip.audio.block_count", n_block),
+        qld_kv_u32("clip.audio.projection_dim", proj_dim),
+        qld_kv_f32("clip.audio.attention.layer_norm_epsilon", 1e-6f),
+        qld_kv_u32("clip.audio.num_mel_bins", n_mel),
+    };
+}
+
+std::vector<std::pair<std::string, quant::adapters::ModelWireValue>> qld_wire_meta_audio(
+        const char * proj_name, uint32_t n_embd, uint32_t n_head, uint32_t n_ff, uint32_t n_block, uint32_t proj_dim, uint32_t n_mel) {
+    using V = quant::adapters::ModelWireValue;
+    return {
+        {"general.architecture", V::make_string("clip")},
+        {"clip.has_audio_encoder", V::make_bool(true)},
+        {"clip.audio.projector_type", V::make_string(proj_name)},
+        {"clip.audio.embedding_length", V::make_uint32(n_embd)},
+        {"clip.audio.attention.head_count", V::make_uint32(n_head)},
+        {"clip.audio.feed_forward_length", V::make_uint32(n_ff)},
+        {"clip.audio.block_count", V::make_uint32(n_block)},
+        {"clip.audio.projection_dim", V::make_uint32(proj_dim)},
+        {"clip.audio.attention.layer_norm_epsilon", V::make_float32(1e-6f)},
+        {"clip.audio.num_mel_bins", V::make_uint32(n_mel)},
+    };
+}
+
+template <typename ProvisionFn>
+void run_quant_load_audio(const char * label, fusion_mtmd_backends & backends, ProvisionFn provision,
+                          const fusion_mtmd_projector_type proj, const char * proj_name,
+                          const fusion_mtmd_image_f32 & img, bool is_audio,
+                          const std::vector<QLKv> & extra_kvs,
+                          const std::vector<std::pair<std::string, quant::adapters::ModelWireValue>> & extra_meta) {
+    if (!want_case(label)) return;
+    auto run_one = [&](fusion_mtmd_model & m, std::vector<float> & out) {
+        fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+        fusion_mtmd_subcontext sub(m, backends, sp);
+        const int tokens = m.n_output_tokens(&img);
+        auto r = run_encode(sub, m, img, is_audio, tokens);
+        out = r.out;
+        return r.ok;
+    };
+    SynthModel sa;
+    sa.init_ctx();
+    provision(sa);
+    sa.finish(backends.backend_cpu);
+    std::vector<float> out_direct;
+    bool ok_direct = run_one(sa.model, out_direct);
+
+    auto tsers = qld_serialize(sa);
+    const std::string qpath = (std::filesystem::temp_directory_path() / ("fusion_mtmd_quantload_" + std::string(label) + ".quant")).string();
+    const std::string gpath = (std::filesystem::temp_directory_path() / ("fusion_mtmd_quantload_" + std::string(label) + ".gguf")).string();
+    auto kvs = (proj == FUSION_MTMD_PROJECTOR_TYPE_VIBEVOICE_ASR)
+        ? qld_audio_kvs(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, 1, (uint32_t) kText, 1)
+        : qld_audio_kvs(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, 1, (uint32_t) kText, 8);
+    kvs.insert(kvs.end(), extra_kvs.begin(), extra_kvs.end());
+    auto meta = (proj == FUSION_MTMD_PROJECTOR_TYPE_VIBEVOICE_ASR)
+        ? qld_wire_meta_audio(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, 1, (uint32_t) kText, 1)
+        : qld_wire_meta_audio(proj_name, (uint32_t) kEmbd, (uint32_t) kHead, (uint32_t) kFF, 1, (uint32_t) kText, 8);
+    meta.insert(meta.end(), extra_meta.begin(), extra_meta.end());
+    qld_write_both(qpath, gpath, tsers, kvs, meta);
+
+    auto buft = quant_tensor_backend_get_default_buffer_type(backends.backend_cpu);
+    auto load_encode = [&](const std::string & path, std::vector<float> & out) {
+        try {
+            fusion_mtmd_model_params mp;
+            auto models = fusion_mtmd_model_load(path.c_str(), mp, buft);
+            if (!models.a) return false;
+            models.a->max_nodes = 8192; // match synth harness graph sizing (split order affects FP assoc.)
+            return run_one(*models.a, out);
+        } catch (const std::exception & ex) {
+            std::printf("    load failed for %s: %s\n", path.c_str(), ex.what());
+            return false;
+        }
+    };
+    std::vector<float> out_q, out_g;
+    bool ok_q = load_encode(qpath, out_q);
+    bool ok_g = load_encode(gpath, out_g);
+    std::printf("%s (.quant MTMDQ1 file-load vs GGUF twin):\n", label);
+    check(ok_direct && all_finite(out_direct), "direct synth encode succeeded (finite)");
+    check(ok_q, ".quant MTMDQ1 file-load + encode succeeded");
+    check(ok_g, "GGUF twin load + encode succeeded");
+    bool eq_q = ok_q && out_q.size() == out_direct.size() &&
+                (out_q.empty() || std::memcmp(out_q.data(), out_direct.data(), out_q.size() * sizeof(float)) == 0);
+    bool eq_g = ok_g && out_g.size() == out_direct.size() &&
+                (out_g.empty() || std::memcmp(out_g.data(), out_direct.data(), out_g.size() * sizeof(float)) == 0);
+    check(eq_q, ".quant-loaded embeddings bitwise equal to direct synth");
+    check(eq_g, "GGUF-twin embeddings bitwise equal to direct synth");
+    if (ok_q && ok_g && eq_q && eq_g) g_quant_load++;
+    std::error_code ec;
+    std::filesystem::remove(qpath, ec);
+    std::filesystem::remove(gpath, ec);
+}
+
+void case_quant_load_qwen2a(fusion_mtmd_backends & backends) {
+    run_quant_load_audio("QUANTLOAD_QWEN2A", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_QWEN2A);
+        m.hparams.ffn_op = FFN_GELU_ERF; // loader hardcodes gelu_erf for the whisper family
+        m.layers.resize(1);
+        auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+            return s.make(name.c_str(), k, dims);
+        };
+        auto & layer = m.layers[0];
+        layer.ln_1_w = mk("a.blk.0.ln1.weight", FillKind::NormW, {kEmbd});
+        layer.ln_1_b = mk("a.blk.0.ln1.bias", FillKind::Bias, {kEmbd});
+        layer.q_w = mk("a.blk.0.attn_q.weight", FillKind::Mat, {kEmbd, kEmbd});
+        layer.q_b = mk("a.blk.0.attn_q.bias", FillKind::Bias, {kEmbd});
+        layer.k_w = mk("a.blk.0.attn_k.weight", FillKind::Mat, {kEmbd, kEmbd});
+        layer.v_w = mk("a.blk.0.attn_v.weight", FillKind::Mat, {kEmbd, kEmbd});
+        layer.v_b = mk("a.blk.0.attn_v.bias", FillKind::Bias, {kEmbd});
+        layer.o_w = mk("a.blk.0.attn_out.weight", FillKind::Mat, {kEmbd, kEmbd});
+        layer.o_b = mk("a.blk.0.attn_out.bias", FillKind::Bias, {kEmbd});
+        layer.ln_2_w = mk("a.blk.0.ln2.weight", FillKind::NormW, {kEmbd});
+        layer.ln_2_b = mk("a.blk.0.ln2.bias", FillKind::Bias, {kEmbd});
+        layer.ff_up_w = mk("a.blk.0.ffn_up.weight", FillKind::Mat, {kEmbd, kFF});
+        layer.ff_down_w = mk("a.blk.0.ffn_down.weight", FillKind::Mat, {kFF, kEmbd});
+        m.conv1d_1_w = mk("a.conv1d.1.weight", FillKind::Mat, {3, 8, kEmbd});
+        m.conv1d_1_b = mk("a.conv1d.1.bias", FillKind::Bias, {1, kEmbd});
+        m.conv1d_2_w = mk("a.conv1d.2.weight", FillKind::Mat, {3, kEmbd, kEmbd});
+        m.conv1d_2_b = mk("a.conv1d.2.bias", FillKind::Bias, {1, kEmbd});
+        m.position_embeddings = mk("a.position_embd.weight", FillKind::Pos, {kEmbd, 8});
+        m.mm_fc_w = mk("mm.a.fc.weight", FillKind::Mat, {kEmbd, kText});
+        m.mm_fc_b = mk("mm.a.fc.bias", FillKind::Bias, {kText});
+    }, FUSION_MTMD_PROJECTOR_TYPE_QWEN2A, "qwen2a", make_image(16, 8, true), true, {}, {});
+}
+
+void case_quant_load_vibevoice(fusion_mtmd_backends & backends) {
+    using V = quant::adapters::ModelWireValue;
+    run_quant_load_audio("QUANTLOAD_VIBEVOICE", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_VIBEVOICE_ASR);
+        m.hparams.n_mel_bins = 1;
+        m.hparams.audio_conv_kernel_size = 3;
+        m.hparams.audio_patch_sizes = {2};
+        m.hparams.audio_depths = {1};
+        m.hparams.n_layer = 1;
+        auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+            return s.make(name.c_str(), k, dims);
+        };
+        for (int e = 0; e < 2; e++) {
+            const std::string ep = "a.cnx." + std::to_string(e);
+            auto & enc = m.cnx_enc[e];
+            enc.conv_w.resize(2);
+            enc.conv_b.resize(2);
+            enc.conv_w[0] = mk(ep + ".conv.0.weight", FillKind::Mat, {3, 1, kEmbd});
+            enc.conv_b[0] = mk(ep + ".conv.0.bias", FillKind::Bias, {kEmbd});
+            enc.conv_w[1] = mk(ep + ".conv.1.weight", FillKind::Mat, {3, kEmbd, kEmbd});
+            enc.conv_b[1] = mk(ep + ".conv.1.bias", FillKind::Bias, {kEmbd});
+            enc.blocks.resize(1);
+            auto & L = enc.blocks[0];
+            const std::string bp = ep + ".blk.0";
+            L.ln_1_w = mk(bp + ".norm.weight", FillKind::NormW, {kEmbd});
+            L.conv_w = mk(bp + ".dw.weight", FillKind::Mat, {3, kEmbd});
+            L.conv_b = mk(bp + ".dw.bias", FillKind::Bias, {kEmbd});
+            L.ls_1_w = mk(bp + ".ls1.weight", FillKind::NormW, {kEmbd});
+            L.ln_2_w = mk(bp + ".ffn_norm.weight", FillKind::NormW, {kEmbd});
+            L.ff_up_w = mk(bp + ".ffn_up.weight", FillKind::Mat, {kEmbd, kFF});
+            L.ff_up_b = mk(bp + ".ffn_up.bias", FillKind::Bias, {kFF});
+            L.ff_down_w = mk(bp + ".ffn_down.weight", FillKind::Mat, {kFF, kEmbd});
+            L.ff_down_b = mk(bp + ".ffn_down.bias", FillKind::Bias, {kEmbd});
+            L.ls_2_w = mk(bp + ".ls2.weight", FillKind::NormW, {kEmbd});
+        }
+        m.mm_0_w = mk("mm.a.mlp.0.weight", FillKind::Mat, {kEmbd, kEmbd});
+        m.mm_0_b = mk("mm.a.mlp.0.bias", FillKind::Bias, {kEmbd});
+        m.mm_norm_pre_w = mk("mm.a.mlp_norm.0.weight", FillKind::NormW, {kEmbd});
+        m.mm_1_w = mk("mm.a.mlp.1.weight", FillKind::Mat, {kEmbd, kText});
+        m.mm_1_b = mk("mm.a.mlp.1.bias", FillKind::Bias, {kText});
+        m.mm_2_w = mk("mm.a.mlp.2.weight", FillKind::Mat, {kEmbd, kEmbd});
+        m.mm_2_b = mk("mm.a.mlp.2.bias", FillKind::Bias, {kEmbd});
+        m.mm_norm_mid_w = mk("mm.a.mlp_norm.2.weight", FillKind::NormW, {kEmbd});
+        m.mm_3_w = mk("mm.a.mlp.3.weight", FillKind::Mat, {kEmbd, kText});
+        m.mm_3_b = mk("mm.a.mlp.3.bias", FillKind::Bias, {kText});
+    }, FUSION_MTMD_PROJECTOR_TYPE_VIBEVOICE_ASR, "vibevoice_asr", make_image(16, 1, true), true,
+       { qld_kv_u32("clip.audio.conv_kernel_size", 3),
+         qld_kv_u32arr("clip.audio.patch_sizes", {2}),
+         qld_kv_u32arr("clip.audio.depths", {1}) },
+       { {"clip.audio.conv_kernel_size", V::make_uint32(3)},
+         {"clip.audio.patch_sizes", V::make_int32_array({2})},
+         {"clip.audio.depths", V::make_int32_array({1})} });
+}
+
+
+void provision_soprano_wire(SynthModel & s) {
+    auto & m = s.model;
+    const int E = 32;
+    const int NB = 5;
+    auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+        return s.make(name.c_str(), k, dims);
+    };
+    auto & v = m.vocos;
+    v.input_w = mk("a.gen.wav.input.weight", FillKind::Mat, {E, E});
+    v.input_b = mk("a.gen.wav.input.bias", FillKind::Bias, {E});
+    v.norm_w = mk("a.gen.wav.norm.weight", FillKind::NormW, {E});
+    v.norm_b = mk("a.gen.wav.norm.bias", FillKind::Bias, {E});
+    v.output_norm_w = mk("a.gen.wav.output_norm.weight", FillKind::NormW, {E});
+    v.output_norm_b = mk("a.gen.wav.output_norm.bias", FillKind::Bias, {E});
+    v.output_w = mk("a.gen.wav.output.weight", FillKind::Mat, {E, 2 * NB});
+    v.output_b = mk("a.gen.wav.output.bias", FillKind::Bias, {2 * NB});
+    v.blocks.resize(1);
+    auto & b = v.blocks[0];
+    const std::string q = "a.gen.wav.up.blk.0";
+    b.dwconv_w = mk(q + ".dwconv.weight", FillKind::Mat, {7, 1, E});
+    b.dwconv_b = mk(q + ".dwconv.bias", FillKind::Bias, {E});
+    b.norm_w = mk(q + ".norm.weight", FillKind::NormW, {E});
+    b.norm_b = mk(q + ".norm.bias", FillKind::Bias, {E});
+    b.pw1_w = mk(q + ".pw1.weight", FillKind::Mat, {E, kFF});
+    b.pw1_b = mk(q + ".pw1.bias", FillKind::Bias, {kFF});
+    b.pw2_w = mk(q + ".pw2.weight", FillKind::Mat, {kFF, E});
+    b.pw2_b = mk(q + ".pw2.bias", FillKind::Bias, {E});
+    b.gamma = mk(q + ".gamma", FillKind::NormW, {E});
+}
+
+void case_quant_load_soprano(fusion_mtmd_backends & backends) {
+    if (!want_case("QUANTLOAD_SOPRANO")) return;
+    const char * label = "QUANTLOAD_SOPRANO";
+    const int E = 32;
+    auto run_spec = [&](fusion_mtmd_model & m, std::vector<float> & spec) {
+        fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+        fusion_mtmd_subcontext sub(m, backends, sp);
+        fusion_mtmd_subctx_gen_state * gst = sub.gen_state_init(123);
+        if (!gst) return false;
+        std::vector<float> feats((size_t) E * 2);
+        { FillRng rng(777); for (auto & x : feats) x = rng.next(0.5f); }
+        fusion_mtmd_image_f32_batch batch; batch.is_audio = true;
+        batch.entries.push_back(make_image(1, 1, true));
+        spec.clear();
+        fusion_mtmd_subctx_encode_params params;
+        params.n_threads = 1; params.imgs = &batch; params.out_embd = nullptr;
+        params.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_GEN_WAV;
+        params.gen_state = gst;
+        params.feats = &feats;
+        params.out_audio = &spec;
+        bool ok = sub.encode(&params);
+        delete gst;
+        return ok;
+    };
+    SynthModel sa;
+    sa.init_ctx();
+    auto & ma0 = sa.model;
+    base_hparams(ma0, FUSION_MTMD_PROJECTOR_TYPE_SOPRANO);
+    ma0.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    ma0.hparams.projection_dim = E;
+    ma0.hparams.audio_hop_len = 2;
+    ma0.hparams.n_layer = 1;
+    ma0.hparams.wav_tfm_swa = 4;
+    provision_soprano_wire(sa);
+    sa.finish(backends.backend_cpu);
+    std::vector<float> spec_direct;
+    bool ok_direct = run_spec(ma0, spec_direct);
+
+    auto tsers = qld_serialize(sa);
+    const std::string qpath = (std::filesystem::temp_directory_path() / "fusion_mtmd_quantload_soprano.quant").string();
+    const std::string gpath = (std::filesystem::temp_directory_path() / "fusion_mtmd_quantload_soprano.gguf").string();
+    qld_write_both(qpath, gpath, tsers,
+                   qld_gen_audio_kvs("soprano", (uint32_t) E, 4, 64, 1, (uint32_t) E),
+                   qld_wire_meta_gen_audio("soprano", (uint32_t) E, 4, 64, 1, (uint32_t) E));
+
+    auto buft = quant_tensor_backend_get_default_buffer_type(backends.backend_cpu);
+    auto load_encode = [&](const std::string & path, std::vector<float> & spec) {
+        try {
+            fusion_mtmd_model_params mp;
+            auto models = fusion_mtmd_model_load(path.c_str(), mp, buft);
+            if (!models.gen_a) return false;
+            return run_spec(*models.gen_a, spec);
+        } catch (const std::exception & ex) {
+            std::printf("    load failed for %s: %s\n", path.c_str(), ex.what());
+            return false;
+        }
+    };
+    std::vector<float> spec_q, spec_g;
+    bool ok_q = load_encode(qpath, spec_q);
+    bool ok_g = load_encode(gpath, spec_g);
+    std::printf("%s (.quant MTMDQ1 file-load vs GGUF twin):\n", label);
+    check(ok_direct && !spec_direct.empty() && all_finite(spec_direct), "direct synth GEN_WAV spectrum encode succeeded (finite)");
+    check(ok_q, ".quant MTMDQ1 file-load + GEN_WAV encode succeeded");
+    check(ok_g, "GGUF twin load + GEN_WAV encode succeeded");
+    bool eq_q = ok_q && spec_q.size() == spec_direct.size() &&
+                (spec_q.empty() || std::memcmp(spec_q.data(), spec_direct.data(), spec_q.size() * sizeof(float)) == 0);
+    bool eq_g = ok_g && spec_g.size() == spec_direct.size() &&
+                (spec_g.empty() || std::memcmp(spec_g.data(), spec_direct.data(), spec_g.size() * sizeof(float)) == 0);
+    check(eq_q, ".quant-loaded spectrum bitwise equal to direct synth");
+    check(eq_g, "GGUF-twin spectrum bitwise equal to direct synth");
+    if (ok_q && ok_g && eq_q && eq_g) g_quant_load++;
+    std::error_code ec;
+    std::filesystem::remove(qpath, ec);
+    std::filesystem::remove(gpath, ec);
+}
+
+
+void case_quant_load_tiny(fusion_mtmd_backends & backends) {
+    if (!want_case("QUANTLOAD_TINY")) return;
+    const char * label = "QUANTLOAD_TINY";
+    using g = fusion_mtmd_graph_tiny_voca;
+    const int ne = 8;
+    const int pred = 4;
+    const int harm_dim = g::n_cep_causal + g::n_cep_anti + g::harm_steps;
+    const int noise_dim = g::n_noise_cep + g::noise_steps;
+    auto run_latent = [&](fusion_mtmd_model & m, std::vector<float> & out) {
+        fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+        fusion_mtmd_subcontext sub(m, backends, sp);
+        fusion_mtmd_image_f32_batch batch; batch.is_audio = true;
+        batch.entries.push_back(make_image(1, 1, true));
+        std::vector<float> feats((size_t) ne * 4);
+        { FillRng rng(55); for (auto & v : feats) v = rng.next(0.5f); }
+        out.clear();
+        fusion_mtmd_subctx_encode_params params;
+        params.n_threads = 1; params.imgs = &batch; params.out_embd = nullptr;
+        params.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_OUT;
+        params.feats = &feats;
+        params.out_feats = &out;
+        return sub.encode(&params);
+    };
+    auto provision = [&](SynthModel & s) {
+        auto & m = s.model;
+        auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+            return s.make(name.c_str(), k, dims);
+        };
+        auto & tv = m.tiny_voca;
+        tv.dur_conv1_w = mk("a.gen.dur.conv1.weight", FillKind::Mat, {3, ne, pred});
+        tv.dur_conv1_b = mk("a.gen.dur.conv1.bias", FillKind::Bias, {pred});
+        tv.dur_norm1_w = mk("a.gen.dur.norm1.weight", FillKind::NormW, {pred});
+        tv.dur_norm1_b = mk("a.gen.dur.norm1.bias", FillKind::Bias, {pred});
+        tv.dur_conv2_w = mk("a.gen.dur.conv2.weight", FillKind::Mat, {3, pred, pred});
+        tv.dur_conv2_b = mk("a.gen.dur.conv2.bias", FillKind::Bias, {pred});
+        tv.dur_norm2_w = mk("a.gen.dur.norm2.weight", FillKind::NormW, {pred});
+        tv.dur_norm2_b = mk("a.gen.dur.norm2.bias", FillKind::Bias, {pred});
+        tv.dur_out_w = mk("a.gen.dur.out.weight", FillKind::Mat, {pred, 2});
+        tv.dur_out_b = mk("a.gen.dur.out.bias", FillKind::Bias, {2});
+        tv.harm_w = mk("a.gen.voc.harmonic.weight", FillKind::Mat, {ne, harm_dim});
+        tv.harm_b = mk("a.gen.voc.harmonic.bias", FillKind::Bias, {harm_dim});
+        tv.noise_w = mk("a.gen.voc.noise.weight", FillKind::Mat, {ne, noise_dim});
+        tv.noise_b = mk("a.gen.voc.noise.bias", FillKind::Bias, {noise_dim});
+        mk("a.gen.tok_embd.weight", FillKind::Mat, {ne, 16});
+        mk("a.gen.stress_embd.weight", FillKind::Mat, {ne, 3});
+        mk("a.gen.token_class", FillKind::Mat, {16, 1});
+        tv.frame_pos_w.assign(3 * ne, 0.0f);
+        mk("a.gen.frame_pos.weight", FillKind::Mat, {3, ne});
+        mk("a.gen.frame_pos.bias", FillKind::Bias, {ne, 1});
+        mk("a.gen.prosody_head.weight", FillKind::Mat, {ne, 3});
+        mk("a.gen.prosody_head.bias", FillKind::Bias, {3, 1});
+        mk("a.gen.prosody_proj.weight", FillKind::Mat, {3, ne});
+        mk("a.gen.prosody_proj.bias", FillKind::Bias, {ne, 1});
+    };
+    SynthModel sa;
+    sa.init_ctx();
+    auto & ma0 = sa.model;
+    base_hparams(ma0, FUSION_MTMD_PROJECTOR_TYPE_TINY_VOCA);
+    ma0.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    ma0.hparams.n_embd = ne;
+    provision(sa);
+    sa.finish(backends.backend_cpu);
+    std::vector<float> out_direct;
+    bool ok_direct = run_latent(ma0, out_direct);
+
+    auto tsers = qld_serialize(sa);
+    const std::string qpath = (std::filesystem::temp_directory_path() / "fusion_mtmd_quantload_tiny.quant").string();
+    const std::string gpath = (std::filesystem::temp_directory_path() / "fusion_mtmd_quantload_tiny.gguf").string();
+    qld_write_both(qpath, gpath, tsers,
+                   qld_gen_audio_kvs("tiny_voca", (uint32_t) ne, 4, 64, 1, (uint32_t) ne),
+                   qld_wire_meta_gen_audio("tiny_voca", (uint32_t) ne, 4, 64, 1, (uint32_t) ne));
+
+    auto buft = quant_tensor_backend_get_default_buffer_type(backends.backend_cpu);
+    auto load_encode = [&](const std::string & path, std::vector<float> & out) {
+        try {
+            fusion_mtmd_model_params mp;
+            auto models = fusion_mtmd_model_load(path.c_str(), mp, buft);
+            if (!models.gen_a) return false;
+            return run_latent(*models.gen_a, out);
+        } catch (const std::exception & ex) {
+            std::printf("    load failed for %s: %s\n", path.c_str(), ex.what());
+            return false;
+        }
+    };
+    std::vector<float> out_q, out_g;
+    bool ok_q = load_encode(qpath, out_q);
+    bool ok_g = load_encode(gpath, out_g);
+    std::printf("%s (.quant MTMDQ1 file-load vs GGUF twin):\n", label);
+    check(ok_direct && all_finite(out_direct), "direct synth LATENT_OUT encode succeeded (finite)");
+    check(ok_q, ".quant MTMDQ1 file-load + LATENT_OUT encode succeeded");
+    check(ok_g, "GGUF twin load + LATENT_OUT encode succeeded");
+    bool eq_q = ok_q && out_q.size() == out_direct.size() &&
+                (out_q.empty() || std::memcmp(out_q.data(), out_direct.data(), out_q.size() * sizeof(float)) == 0);
+    bool eq_g = ok_g && out_g.size() == out_direct.size() &&
+                (out_g.empty() || std::memcmp(out_g.data(), out_direct.data(), out_g.size() * sizeof(float)) == 0);
+    check(eq_q, ".quant-loaded feats bitwise equal to direct synth");
+    check(eq_g, "GGUF-twin feats bitwise equal to direct synth");
+    if (ok_q && ok_g && eq_q && eq_g) g_quant_load++;
+    std::error_code ec;
+    std::filesystem::remove(qpath, ec);
+    std::filesystem::remove(gpath, ec);
+}
+
+
+void case_quant_load_yue2(fusion_mtmd_backends & backends) {
+    if (!want_case("QUANTLOAD_YUE2")) return;
+    const char * label = "QUANTLOAD_YUE2";
+    const int E = 32;
+    const int NL = 64;
+    const int C = 32;
+    auto provision = [&](SynthModel & s) {
+        auto & m = s.model;
+        auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+            return s.make(name.c_str(), k, dims);
+        };
+        auto & y = m.yue2;
+        y.inp_w = mk("a.gen.nar.inp.weight", FillKind::Mat, {NL, E});
+        y.inp_b = mk("a.gen.nar.inp.bias", FillKind::Bias, {E});
+        y.out_w = mk("a.gen.nar.out.weight", FillKind::Mat, {E, NL});
+        y.out_b = mk("a.gen.nar.out.bias", FillKind::Bias, {NL});
+        mk("a.gen.nar.time.0.weight", FillKind::Mat, {256, E});
+        mk("a.gen.nar.time.0.bias", FillKind::Bias, {E, 1});
+        mk("a.gen.nar.time.2.weight", FillKind::Mat, {E, E});
+        mk("a.gen.nar.time.2.bias", FillKind::Bias, {E, 1});
+        auto & vae = m.snake_vae;
+        vae.in_w = mk("a.gen.vae.conv_in.weight", FillKind::Mat, {7, NL, C});
+        vae.in_b = mk("a.gen.vae.conv_in.bias", FillKind::Bias, {C});
+        vae.blocks.resize(2);
+        const int strides[2] = {32, 60}; // product 1920 = vae_ratio (loader assert)
+        for (int ib = 0; ib < 2; ib++) {
+            auto & blk = vae.blocks[ib];
+            const std::string q = "a.gen.vae.blk." + std::to_string(ib);
+            blk.act.alpha = mk(q + ".snake.alpha", FillKind::Bias, {C});
+            blk.act.beta  = mk(q + ".snake.beta", FillKind::Bias, {C});
+            blk.up_w = mk(q + ".up.weight", FillKind::Mat, {2 * strides[ib], C, C});
+            blk.up_b = mk(q + ".up.bias", FillKind::Bias, {C});
+            blk.res.resize(3);
+            for (int ir = 0; ir < 3; ir++) {
+                auto & ru = blk.res[ir];
+                const std::string r = q + ".res." + std::to_string(ir);
+                ru.act1.alpha = mk(r + ".snake1.alpha", FillKind::Bias, {C});
+                ru.act1.beta  = mk(r + ".snake1.beta", FillKind::Bias, {C});
+                ru.conv1_w = mk(r + ".conv1.weight", FillKind::Mat, {7, C, C});
+                ru.conv1_b = mk(r + ".conv1.bias", FillKind::Bias, {C});
+                ru.act2.alpha = mk(r + ".snake2.alpha", FillKind::Bias, {C});
+                ru.act2.beta  = mk(r + ".snake2.beta", FillKind::Bias, {C});
+                ru.conv2_w = mk(r + ".conv2.weight", FillKind::Mat, {1, C, C});
+                ru.conv2_b = mk(r + ".conv2.bias", FillKind::Bias, {C});
+            }
+        }
+        vae.post.alpha = mk("a.gen.vae.post_snake.alpha", FillKind::Bias, {C});
+        vae.post.beta  = mk("a.gen.vae.post_snake.beta", FillKind::Bias, {C});
+        vae.out_w = mk("a.gen.vae.conv_out.weight", FillKind::Mat, {7, C, 2});
+        vae.out_b = mk("a.gen.vae.conv_out.bias", FillKind::Bias, {2});
+    };
+    auto run_latent = [&](fusion_mtmd_model & m, std::vector<float> & out) {
+        fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+        fusion_mtmd_subcontext sub(m, backends, sp);
+        fusion_mtmd_subctx_gen_state * gst = sub.gen_state_init(7);
+        if (!gst) return false;
+        fusion_mtmd_image_f32_batch batch; batch.is_audio = true;
+        batch.entries.push_back(make_image(1, 1, true));
+        std::vector<float> latent((size_t) NL * 2);
+        { FillRng rng(99); for (auto & v : latent) v = rng.next(0.5f); }
+        out.clear();
+        fusion_mtmd_subctx_encode_params params;
+        params.n_threads = 1; params.imgs = &batch; params.out_embd = nullptr;
+        params.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_LATENT_IN;
+        params.gen_state = gst;
+        params.feats = &latent;
+        params.out_feats = &out;
+        bool ok = sub.encode(&params);
+        delete gst;
+        return ok;
+    };
+    SynthModel sa;
+    sa.init_ctx();
+    auto & ma0 = sa.model;
+    base_hparams(ma0, FUSION_MTMD_PROJECTOR_TYPE_YUE2_GEN);
+    ma0.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    ma0.hparams.projection_dim = E;
+    provision(sa);
+    sa.finish(backends.backend_cpu);
+    std::vector<float> out_direct;
+    bool ok_direct = run_latent(ma0, out_direct);
+
+    auto tsers = qld_serialize(sa);
+    const std::string qpath = (std::filesystem::temp_directory_path() / "fusion_mtmd_quantload_yue2.quant").string();
+    const std::string gpath = (std::filesystem::temp_directory_path() / "fusion_mtmd_quantload_yue2.gguf").string();
+    qld_write_both(qpath, gpath, tsers,
+                   qld_gen_audio_kvs("yue2_gen", (uint32_t) E, 4, 64, 1, (uint32_t) E),
+                   qld_wire_meta_gen_audio("yue2_gen", (uint32_t) E, 4, 64, 1, (uint32_t) E));
+
+    auto buft = quant_tensor_backend_get_default_buffer_type(backends.backend_cpu);
+    auto load_encode = [&](const std::string & path, std::vector<float> & out) {
+        try {
+            fusion_mtmd_model_params mp;
+            auto models = fusion_mtmd_model_load(path.c_str(), mp, buft);
+            if (!models.gen_a) return false;
+            return run_latent(*models.gen_a, out);
+        } catch (const std::exception & ex) {
+            std::printf("    load failed for %s: %s\n", path.c_str(), ex.what());
+            return false;
+        }
+    };
+    std::vector<float> out_q, out_g;
+    bool ok_q = load_encode(qpath, out_q);
+    bool ok_g = load_encode(gpath, out_g);
+    std::printf("%s (.quant MTMDQ1 file-load vs GGUF twin):\n", label);
+    check(ok_direct && all_finite(out_direct), "direct synth LATENT_IN encode succeeded (finite)");
+    check(ok_q, ".quant MTMDQ1 file-load + LATENT_IN encode succeeded");
+    check(ok_g, "GGUF twin load + LATENT_IN encode succeeded");
+    bool eq_q = ok_q && out_q.size() == out_direct.size() &&
+                (out_q.empty() || std::memcmp(out_q.data(), out_direct.data(), out_q.size() * sizeof(float)) == 0);
+    bool eq_g = ok_g && out_g.size() == out_direct.size() &&
+                (out_g.empty() || std::memcmp(out_g.data(), out_direct.data(), out_g.size() * sizeof(float)) == 0);
+    check(eq_q, ".quant-loaded feats bitwise equal to direct synth");
+    check(eq_g, "GGUF-twin feats bitwise equal to direct synth");
+    if (ok_q && ok_g && eq_q && eq_g) g_quant_load++;
+    std::error_code ec;
+    std::filesystem::remove(qpath, ec);
+    std::filesystem::remove(gpath, ec);
+}
+
+
+// Whisper-family wire provisioning (shared trunk, a.* names) + per-type heads.
+void provision_whisper_wire(SynthModel & s) {
+    auto & m = s.model;
+    auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+        return s.make(name.c_str(), k, dims);
+    };
+    auto & layer = m.layers[0];
+    layer.ln_1_w = mk("a.blk.0.ln1.weight", FillKind::NormW, {kEmbd});
+    layer.ln_1_b = mk("a.blk.0.ln1.bias", FillKind::Bias, {kEmbd});
+    layer.q_w = mk("a.blk.0.attn_q.weight", FillKind::Mat, {kEmbd, kEmbd});
+    layer.q_b = mk("a.blk.0.attn_q.bias", FillKind::Bias, {kEmbd});
+    layer.k_w = mk("a.blk.0.attn_k.weight", FillKind::Mat, {kEmbd, kEmbd});
+    layer.v_w = mk("a.blk.0.attn_v.weight", FillKind::Mat, {kEmbd, kEmbd});
+    layer.v_b = mk("a.blk.0.attn_v.bias", FillKind::Bias, {kEmbd});
+    layer.o_w = mk("a.blk.0.attn_out.weight", FillKind::Mat, {kEmbd, kEmbd});
+    layer.o_b = mk("a.blk.0.attn_out.bias", FillKind::Bias, {kEmbd});
+    layer.ln_2_w = mk("a.blk.0.ln2.weight", FillKind::NormW, {kEmbd});
+    layer.ln_2_b = mk("a.blk.0.ln2.bias", FillKind::Bias, {kEmbd});
+    layer.ff_up_w = mk("a.blk.0.ffn_up.weight", FillKind::Mat, {kEmbd, kFF});
+    layer.ff_down_w = mk("a.blk.0.ffn_down.weight", FillKind::Mat, {kFF, kEmbd});
+    m.conv1d_1_w = mk("a.conv1d.1.weight", FillKind::Mat, {3, 8, kEmbd});
+    m.conv1d_1_b = mk("a.conv1d.1.bias", FillKind::Bias, {1, kEmbd});
+    m.conv1d_2_w = mk("a.conv1d.2.weight", FillKind::Mat, {3, kEmbd, kEmbd});
+    m.conv1d_2_b = mk("a.conv1d.2.bias", FillKind::Bias, {1, kEmbd});
+    m.position_embeddings = mk("a.position_embd.weight", FillKind::Pos, {kEmbd, 8});
+}
+
+void case_quant_load_voxtral(fusion_mtmd_backends & backends) {
+    using V = quant::adapters::ModelWireValue;
+    run_quant_load_audio("QUANTLOAD_VOXTRAL", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_VOXTRAL);
+        m.hparams.ffn_op = FFN_GELU_ERF;
+        m.layers.resize(1);
+        provision_whisper_wire(s);
+        m.mm_1_w = s.make("mm.a.mlp.1.weight", FillKind::Mat, {kEmbd * 2, kFF});
+        m.mm_2_w = s.make("mm.a.mlp.2.weight", FillKind::Mat, {kFF, kText});
+    }, FUSION_MTMD_PROJECTOR_TYPE_VOXTRAL, "voxtral", make_image(16, 8, true), true,
+       { qld_kv_u32("clip.audio.projector.stack_factor", 2) },
+       { {"clip.audio.projector.stack_factor", V::make_uint32(2)} });
+}
+
+void case_quant_load_ultravox(fusion_mtmd_backends & backends) {
+    using V = quant::adapters::ModelWireValue;
+    run_quant_load_audio("QUANTLOAD_ULTRAVOX", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_ULTRAVOX);
+        m.hparams.ffn_op = FFN_GELU_ERF;
+        m.layers.resize(1);
+        provision_whisper_wire(s);
+        m.mm_norm_pre_w = s.make("mm.a.norm_pre.weight", FillKind::NormW, {kEmbd * 2});
+        m.mm_1_w = s.make("mm.a.mlp.1.weight", FillKind::Mat, {kEmbd * 2, 2 * kFF});
+        m.mm_norm_mid_w = s.make("mm.a.norm_mid.weight", FillKind::NormW, {kFF});
+        m.mm_2_w = s.make("mm.a.mlp.2.weight", FillKind::Mat, {kFF, kText});
+    }, FUSION_MTMD_PROJECTOR_TYPE_ULTRAVOX, "ultravox", make_image(16, 8, true), true,
+       { qld_kv_u32("clip.audio.projector.stack_factor", 2) },
+       { {"clip.audio.projector.stack_factor", V::make_uint32(2)} });
+}
+
+void case_quant_load_music_flamingo(fusion_mtmd_backends & backends) {
+    run_quant_load_audio("QUANTLOAD_MUSIC_FLAMINGO", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MUSIC_FLAMINGO);
+        m.hparams.ffn_op = FFN_GELU_ERF;
+        m.layers.resize(1);
+        provision_whisper_wire(s);
+        m.mm_1_w = s.make("mm.a.mlp.1.weight", FillKind::Mat, {kEmbd, kFF});
+        m.mm_1_b = s.make("mm.a.mlp.1.bias", FillKind::Bias, {kFF});
+        m.mm_2_w = s.make("mm.a.mlp.2.weight", FillKind::Mat, {kFF, kText});
+        m.mm_2_b = s.make("mm.a.mlp.2.bias", FillKind::Bias, {kText});
+    }, FUSION_MTMD_PROJECTOR_TYPE_MUSIC_FLAMINGO, "musicflamingo", make_image(16, 8, true), true, {}, {});
+}
+
+void case_quant_load_higgs(fusion_mtmd_backends & backends) {
+    run_quant_load_audio("QUANTLOAD_HIGGS", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_HIGGS_AUDIO);
+        m.hparams.ffn_op = FFN_GELU_ERF;
+        m.layers.resize(1);
+        provision_whisper_wire(s);
+        m.downsample_conv_w = s.make("a.downsample.conv.weight", FillKind::Mat, {3, 1, kEmbd});
+        m.downsample_conv_b = s.make("a.downsample.conv.bias", FillKind::Bias, {kEmbd});
+        m.mm_1_w = s.make("mm.a.mlp.1.weight", FillKind::Mat, {kEmbd, kFF});
+        m.mm_1_b = s.make("mm.a.mlp.1.bias", FillKind::Bias, {kFF});
+        m.mm_2_w = s.make("mm.a.mlp.2.weight", FillKind::Mat, {kFF, kText});
+        m.mm_2_b = s.make("mm.a.mlp.2.bias", FillKind::Bias, {kText});
+    }, FUSION_MTMD_PROJECTOR_TYPE_HIGGS_AUDIO, "higgs_audio", make_image(16, 8, true), true, {}, {});
+}
+
+void case_quant_load_meralion(fusion_mtmd_backends & backends) {
+    using V = quant::adapters::ModelWireValue;
+    run_quant_load_audio("QUANTLOAD_MERALION", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MERALION);
+        m.hparams.ffn_op = FFN_GELU_ERF;
+        m.layers.resize(1);
+        provision_whisper_wire(s);
+        m.mm_norm_pre_w = s.make("mm.a.norm_pre.weight", FillKind::NormW, {kEmbd * 2});
+        m.mm_norm_pre_b = s.make("mm.a.norm_pre.bias", FillKind::Bias, {kEmbd * 2});
+        m.mm_0_w = s.make("mm.a.mlp.0.weight", FillKind::Mat, {kEmbd * 2, kEmbd * 2});
+        m.mm_0_b = s.make("mm.a.mlp.0.bias", FillKind::Bias, {kEmbd * 2});
+        m.mm_1_w = s.make("mm.a.mlp.1.weight", FillKind::Mat, {kEmbd * 2, kEmbd * 2});
+        m.mm_1_b = s.make("mm.a.mlp.1.bias", FillKind::Bias, {kEmbd * 2});
+        m.mm_2_w = s.make("mm.a.mlp.2.weight", FillKind::Mat, {kEmbd * 2, kEmbd * 2});
+        m.mm_2_b = s.make("mm.a.mlp.2.bias", FillKind::Bias, {kEmbd * 2});
+        m.mm_3_w = s.make("mm.a.mlp.3.weight", FillKind::Mat, {kEmbd * 2, kText});
+        m.mm_3_b = s.make("mm.a.mlp.3.bias", FillKind::Bias, {kText});
+    }, FUSION_MTMD_PROJECTOR_TYPE_MERALION, "meralion", make_image(16, 8, true), true,
+       { qld_kv_u32("clip.audio.projector.stack_factor", 2) },
+       { {"clip.audio.projector.stack_factor", V::make_uint32(2)} });
+}
+
+void case_quant_load_glma(fusion_mtmd_backends & backends) {
+    using V = quant::adapters::ModelWireValue;
+    run_quant_load_audio("QUANTLOAD_GLMA", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_GLMA);
+        m.hparams.ffn_op = FFN_GELU_ERF;
+        m.layers.resize(1);
+        provision_whisper_wire(s);
+        m.mm_norm_pre_w = s.make("mm.a.norm_pre.weight", FillKind::NormW, {kEmbd});
+        m.mm_norm_pre_b = s.make("mm.a.norm_pre.bias", FillKind::Bias, {kEmbd});
+        m.mm_1_w = s.make("mm.a.mlp.1.weight", FillKind::Mat, {kEmbd * 2, kFF});
+        m.mm_1_b = s.make("mm.a.mlp.1.bias", FillKind::Bias, {kFF});
+        m.mm_2_w = s.make("mm.a.mlp.2.weight", FillKind::Mat, {kFF, kText});
+        m.mm_2_b = s.make("mm.a.mlp.2.bias", FillKind::Bias, {kText});
+        m.mm_boi = s.make("v.boi", FillKind::Mat, {kText, 1});
+        m.mm_eoi = s.make("v.eoi", FillKind::Mat, {kText, 1});
+    }, FUSION_MTMD_PROJECTOR_TYPE_GLMA, "glma", make_image(16, 8, true), true,
+       { qld_kv_u32("clip.audio.projector.stack_factor", 2) },
+       { {"clip.audio.projector.stack_factor", V::make_uint32(2)} });
+}
+
+
 } // namespace
 
 int main() {
@@ -8454,6 +9119,17 @@ int main() {
     case_quant_load_kokoro(backends);
     case_quant_load_music3(backends);
     case_quant_load_chatterbox(backends);
+    case_quant_load_qwen2a(backends);
+    case_quant_load_vibevoice(backends);
+    case_quant_load_soprano(backends);
+    case_quant_load_tiny(backends);
+    case_quant_load_yue2(backends);
+    case_quant_load_voxtral(backends);
+    case_quant_load_ultravox(backends);
+    case_quant_load_music_flamingo(backends);
+    case_quant_load_higgs(backends);
+    case_quant_load_meralion(backends);
+    case_quant_load_glma(backends);
     std::printf("  .quant file-load types: %d\n", g_quant_load);
     std::printf("  .quant round-trip types: %d\n", g_quant_roundtrip);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
