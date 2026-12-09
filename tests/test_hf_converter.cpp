@@ -2338,7 +2338,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 106, "supported wire arch count is 106 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 107, "supported wire arch count is 107 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2361,7 +2361,7 @@ void test_supported_registry() {
               contains("deepseek") && contains("deepseek2") && contains("deepseek32") &&
               contains("glm4") && contains("glm4moe") && contains("glm-dsa") &&
               contains("hunyuan-dense") && contains("hunyuan-moe") && contains("minimax-01") && contains("minimax-m2") &&
-              contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2"),
+              contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2") && contains("zaya1"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -6094,6 +6094,84 @@ void test_mimo2() {
     check(file.find_tensor("blk.2.ffn_gate_exps.weight") != nullptr, "mimo2 mtp experts stacked");
 }
 
+void test_zaya1() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"ZayaForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":1,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":6,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"moe_intermediate_size\":8,\"cca_time0\":4,\"router_hidden_size\":16,"
+        "\"rope_parameters\":{\"hybrid\":{\"partial_rotary_factor\":0.5}}}";
+    const fs::path dir = "fixture_zaya1";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    write_text(dir / "tokenizer.json",
+               "{\"model\":{\"vocab\":{\"<unk>\":0,\"a\":1,\"b\":2,\"ab\":3,\"<eos>\":4},"
+               "\"merges\":[[\"a\",\"b\"]]}}");
+    write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<unk>\",\"eos_token\":\"<eos>\"}");
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {6, 4}, seq(100, 24)},
+        {"model.input_hidden_states_scale", {4}, seq(50, 4)},
+        {"model.norm.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {6, 4}, seq(1100, 24)},
+        {"model.layers.0.input_layernorm.weight", {4}, seq(800, 4)},
+        {"model.layers.0.post_attention_layernorm.weight", {4}, seq(900, 4)},
+        {"model.layers.0.self_attn.qkv_proj.q_proj.weight", {4, 4}, seq(0, 16)},
+        {"model.layers.0.self_attn.qkv_proj.k_proj.weight", {4, 4}, seq(200, 16)},
+        {"model.layers.0.self_attn.qkv_proj.v_proj_current.weight", {2, 4}, seq(300, 8)},
+        {"model.layers.0.self_attn.qkv_proj.v_proj_delayed.weight", {2, 4}, seq(400, 8)},
+        {"model.layers.0.self_attn.qkv_proj.conv_qk_depthwise.weight", {8, 1, 4}, seq(500, 32)},
+        {"model.layers.0.self_attn.qkv_proj.conv_qk_grouped.weight", {2, 2, 2}, seq(0, 8)},
+        {"model.layers.0.self_attn.qk_norm.temp.weight", {4}, seq(600, 4)},
+        {"model.layers.0.self_attn.o_proj.weight", {4, 4}, seq(700, 16)},
+        {"model.layers.0.post_attention_residual_scale.hidden_states_scale", {4}, {2.0f, 2.0f, 2.0f, 2.0f}},
+        {"model.layers.0.post_attention_residual_scale.hidden_states_bias", {4}, {1.0f, 1.0f, 1.0f, 1.0f}},
+        {"model.layers.0.post_attention_residual_scale.residual_scale", {4}, {3.0f, 3.0f, 3.0f, 3.0f}},
+        {"model.layers.0.post_attention_residual_scale.residual_bias", {4}, {0.5f, 0.5f, 0.5f, 0.5f}},
+        {"model.layers.0.post_mlp_residual_scale.hidden_states_scale", {4}, {4.0f, 4.0f, 4.0f, 4.0f}},
+        {"model.layers.0.post_mlp_residual_scale.hidden_states_bias", {4}, {5.0f, 5.0f, 5.0f, 5.0f}},
+        {"model.layers.0.post_mlp_residual_scale.residual_scale", {4}, {6.0f, 6.0f, 6.0f, 6.0f}},
+        {"model.layers.0.post_mlp_residual_scale.residual_bias", {4}, {7.0f, 7.0f, 7.0f, 7.0f}},
+        {"model.layers.0.mlp.gate.down_proj.weight", {2, 4}, seq(450, 8)},
+        {"model.layers.0.mlp.gate.balancing_biases", {2}, seq(460, 2)},
+        {"model.layers.0.mlp.gate_proj.weight", {8, 4}, seq(800, 32)},
+        {"model.layers.0.mlp.up_proj.weight", {8, 4}, seq(900, 32)},
+        {"model.layers.0.mlp.down_proj.weight", {4, 8}, seq(1000, 32)},
+        {"model.layers.0.mlp.experts.gate_up_proj.weight", {2, 16, 4}, seq(2000, 128)},
+        {"model.layers.0.mlp.experts.down_proj.weight", {2, 4, 8}, seq(3000, 64)},
+    };
+    write_safetensors(dir / "model.safetensors", tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_zaya1.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "zaya1"), "zaya1 arch");
+    check(meta_is_u32(file, "zaya1.rope.dimension_count", 2), "zaya1 hybrid partial rope dim");
+    check(meta_is_u32(file, "zaya1.expert_feed_forward_length", 8), "zaya1 expert ff");
+    check(meta_is_u32(file, "zaya1.router_hidden_size", 16), "zaya1 router hidden");
+    check(meta_is_u32(file, "zaya1.ssm.conv_kernel", 4), "zaya1 cca_time0 conv kernel");
+    const auto* embd = file.find_tensor("token_embd.weight");
+    check(embd != nullptr && embd->dimensions == std::vector<uint64_t>({4, 5}), "zaya1 token_embd cropped to vocab");
+    check(file.find_tensor("res_scale_in.weight") != nullptr, "zaya1 res_scale_in present");
+    const auto* v = file.find_tensor("blk.0.attn_v.weight");
+    check(v != nullptr && v->dimensions == std::vector<uint64_t>({4, 4}) &&
+              rows_match(read_f32(*v), 4, 2, seq(400, 4)),
+          "zaya1 delayed v concatenated");
+    const auto* conv = file.find_tensor("blk.0.ssm_conv1d.weight");
+    check(conv != nullptr && conv->dimensions == std::vector<uint64_t>({4, 8}), "zaya1 conv squeeze(1)");
+    const auto* grp = file.find_tensor("blk.0.cca_conv_grp.weight");
+    check(grp != nullptr && grp->dimensions == std::vector<uint64_t>({2, 1, 2, 2}), "zaya1 cca grp permuted dims (ggml reversed)");
+    const auto* hs = file.find_tensor("blk.0.attn_res_scale_hs.weight");
+    check(hs != nullptr && read_f32(*hs) == std::vector<float>({2.0f, 2.0f, 2.0f, 2.0f}), "zaya1 attn hs scale");
+    const auto* rb = file.find_tensor("blk.0.attn_resid_scale.bias");
+    check(rb != nullptr && read_f32(*rb)[0] == 3.5f, "zaya1 resid bias folded (1*2+0.5*3)");
+    const auto* fb = file.find_tensor("blk.0.ffn_resid_scale.bias");
+    check(fb != nullptr && read_f32(*fb)[0] == 62.0f, "zaya1 ffn resid bias folded (5*4+7*6)");
+    check(file.find_tensor("blk.0.exp_probs_b.bias") != nullptr, "zaya1 balancing_biases present");
+    check(file.find_tensor("blk.0.ffn_gate_up_exps.weight") != nullptr, "zaya1 fused gate_up exps present");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -6356,6 +6434,7 @@ int main() {
     test_plamo2();
     test_plamo3();
     test_mimo2();
+    test_zaya1();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();

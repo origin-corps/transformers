@@ -330,6 +330,12 @@ sinks, expert stacking, MXFP4 expert repack, MTP remap with pinned
 hardcoded nextn=3; TP-sharded FP8 qkv fails loudly; VisionAudio Mmproj
 deferred, so `mimo.py` is partial below).
 
+Delivered in the converters wave 13 slice: 1 further spec (114 total,
+107 distinct wire architectures) — whole-file completion of `zaya1.py`
+(delayed-v concat onto v_proj_current, residual-scale folding into
+hs/resid weights+bias, token_embd vocab crop, conv squeeze, grouped-conv
+permute, balancing biases, gemma4 tokenizer export).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -342,7 +348,7 @@ tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `talkie.py`, `jais.py`, `mellum.py`, `grovemoe.py`, `k2_horizon.py`,
 `laguna.py`, `bailingmoe.py`, `dbrx.py`, `chameleon.py`, `grok.py`,
 `deci.py`, `jamba.py`, `limite.py`, `gpt_oss.py`, `ergo.py`,
-`chatglm.py`, `mamba.py`, `falcon_h1.py`, `plamo.py` — 54 files.
+`chatglm.py`, `mamba.py`, `falcon_h1.py`, `plamo.py`, `zaya1.py` — 55 files.
 Sentencepiece-tokenizer architectures among these (baichuan, bitnet,
 orion, internlm2/3, apertus, pangu-embedded, gemma-family and phi-family
 specs in partial files, ernie, arctic, minicpm3) now also convert from a
@@ -385,9 +391,9 @@ classes (non-causal architectures outside the causal TextModel
 converter scope), and all remaining MmprojModel/vision/audio classes
 (vision field owns them).
 
-**Remaining**: of the 132 enumerated files below, 54 are whole-file
+**Remaining**: of the 132 enumerated files below, 55 are whole-file
 done, 15 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **63 files are untouched** — each a
+counted as delivered-partial), and **62 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
