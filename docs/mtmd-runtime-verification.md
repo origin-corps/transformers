@@ -179,6 +179,9 @@ Last run on this host (batch 3 on integrator `698df31`):
 Last run on this host (quant-first slice on feat tip `b85d665`):
 `704 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=90 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+Last run on this host (quant-first batch 2 on integrator `3534208`):
+`774 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 plus `fusion_mtmd_media_smoke`, `fusion_mtmd_text_glue` and the new
 `fusion_mtmd_cli_smoke` passing.
 
