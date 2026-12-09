@@ -218,6 +218,13 @@ struct FusionArchHyperparams {
     bool is_swa(uint32_t il) const;
     bool has_rope(uint32_t il) const;
     uint32_t swa_window(uint32_t il) const { return (n_swa > 0 && is_swa(il)) ? n_swa : 0; }
+    // Sliding-window mask type (pinned upstream order): 0 = standard
+    // banded window (default semantics for every existing arch),
+    // 2 = chunked (query attends only keys at/after its chunk start).
+    static constexpr int32_t kSwaStandard = 0;
+    static constexpr int32_t kSwaChunked = 2;
+    int32_t swa_type = kSwaStandard;
+    bool swa_chunked(uint32_t il) const { return swa_type == kSwaChunked && swa_window(il) > 0; }
     // Per-layer head/rope geometry: SWA overrides win on SWA layers.
     uint32_t head_k_at(uint32_t il) const {
         return (n_embd_head_k_swa_ > 0 && is_swa(il)) ? n_embd_head_k_swa_ : n_embd_head_k_;

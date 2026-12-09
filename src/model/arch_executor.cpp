@@ -158,7 +158,8 @@ quant_tensor_tensor * ensure_i32(quant_tensor_context * ctx, quant_tensor_tensor
 // relative key/query offsets from the mask). F16 bits 0x0000 = 0,
 // 0xFC00 = -inf.
 quant_tensor_tensor * make_causal_mask(ExecutorState & st, int64_t n_kv, int64_t n_q,
-                                       bool masked = true, bool relative = false, int64_t window = 0) {
+                                       bool masked = true, bool relative = false, int64_t window = 0,
+                                       bool chunked = false) {
     const int64_t ne[4] = {n_kv, n_q, 1, 1};
     auto * t = quant_tensor_new_tensor(st.ctx, QUANT_TENSOR_TYPE_F16, 4, ne);
     if (!t) {
@@ -170,7 +171,10 @@ quant_tensor_tensor * make_causal_mask(ExecutorState & st, int64_t n_kv, int64_t
         const int64_t lo = window > 0 ? hi - window : -1; // first allowed = lo + 1
         for (int64_t j = 0; j < n_kv; ++j) {
             const size_t off = static_cast<size_t>((j + i * n_kv) * 2);
-            const bool allowed = (!masked || j <= hi) && !(masked && window > 0 && j <= lo);
+            const bool chunk_blocked =
+                masked && chunked && window > 0 && j < (hi / window) * window;
+            const bool allowed = (!masked || j <= hi) && !(masked && window > 0 && !chunked && j <= lo) &&
+                                 !chunk_blocked;
             uint16_t bits = 0x0000;
             if (!allowed) {
                 bits = 0xFC00; // -inf
@@ -641,6 +645,12 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 // Optional sliding window (0 = no window): query i attends keys
                 // j with i + (n_kv - n_q) - window < j <= i + (n_kv - n_q).
                 const int64_t window = node.iparams[0];
+                // Chunked sliding window: query attends only keys at/after
+                // its own chunk start (kpos >= floor(qpos/window)*window).
+                const bool chunked = node.iparams[3] != 0;
+                if (chunked && window <= 0) {
+                    return bad_inputs();
+                }
                 // Attention logit soft-capping (0 = none) and ALiBi max bias (0 = none).
                 const float logit_softcap = node.fparams[1];
                 const float max_bias = node.fparams[2];
@@ -850,8 +860,13 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                             for (int64_t i = 0; i < n_q; ++i) {
                                 const int64_t query_abs = i + n_kv_past;
                                 for (int64_t key = 0; key < n_kv; ++key) {
+                                    const bool chunk_blocked =
+                                        causal && chunked && window > 0 &&
+                                        key < (query_abs / window) * window;
                                     const bool allowed = (!causal || key <= query_abs) &&
-                                                         !(causal && window > 0 && key <= query_abs - window);
+                                                         !(causal && window > 0 && !chunked &&
+                                                           key <= query_abs - window) &&
+                                                         !chunk_blocked;
                                     float val = -std::numeric_limits<float>::infinity();
                                     if (allowed) {
                                         val = 0.0f;
@@ -925,9 +940,9 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                         // equivalent to no mask, so skip building one.
                         const bool need_mask =
                             max_bias > 0.0f ||
-                            (causal && (n_q > 1 || (window > 0 && n_kv > window)));
+                            (causal && (n_q > 1 || (window > 0 && (chunked || n_kv > window))));
                         if (need_mask) {
-                            mask = make_causal_mask(st, n_kv, n_q, causal, max_bias > 0.0f, window);
+                            mask = make_causal_mask(st, n_kv, n_q, causal, max_bias > 0.0f, window, chunked);
                         }
                         auto * flash = (qp && kp && vp)
                                            ? quant_tensor_flash_attn_ext(ctx, qp, kp, vp, mask, scale,
