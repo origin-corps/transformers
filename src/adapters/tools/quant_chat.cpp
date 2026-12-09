@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
 
     quant::Qwen35Tokenizer tok;
     if (!tok.load_from_dir(model_dir)) {
-        std::fprintf(stderr, "failed to load tokenizer from %s\n", model_dir.c_str());
+        std::fprintf(stderr, "failed to load tokenizer: missing %s/tokenizer.json\n", model_dir.c_str());
         return 1;
     }
     std::fprintf(stderr, "tokenizer loaded (%d vocab)\n", tok.vocab_size());

@@ -125,8 +125,9 @@ int main(int argc, char** argv) {
             tok_ok = tokenizer.load_from_gguf(model_path);
 #endif
         if (!tok_ok) {
-            std::cerr << "Error: failed to load tokenizer from " << model_dir
-                      << " (no tokenizer.json, no embedded GGUF tokenizer)" << std::endl;
+            std::cerr << "Error: failed to load tokenizer: missing "
+                      << (std::filesystem::path(model_dir) / "tokenizer.json").string()
+                      << " (no embedded GGUF tokenizer either)" << std::endl;
             return 1;
         }
         std::cerr << "Tokenizer loaded (" << tokenizer.vocab_size() << " vocab)" << std::endl;

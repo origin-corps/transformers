@@ -348,7 +348,8 @@ void DenseModel::load(const std::string& quant_path) {
             "support), or convert to .quant with the quant_import tool.");
     }
     QuantReader reader(quant_path);
-    if (!reader.valid()) throw std::runtime_error("Cannot open: " + quant_path);
+    if (!reader.valid())
+        throw std::runtime_error("Cannot open or corrupt .quant: " + quant_path);
     if (reader.header().config_size >= sizeof(TransformerConfig)) {
         auto cfg_data = reader.read_config();
         if (cfg_data.size() >= sizeof(TransformerConfig)) {
