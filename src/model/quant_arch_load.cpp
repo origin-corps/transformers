@@ -9,6 +9,7 @@
 #include <quant/quant_arch_load.h>
 
 #include <quant/quant_format.h>
+#include <quant/wire_dequant.h>
 
 #include <algorithm>
 #include <cstring>
@@ -140,6 +141,7 @@ bool decode_wire_scalar(Reader& r, uint32_t code, DecodedValue& out, std::string
 }
 
 bool load_wire_section_manifest(const std::string& path, FusionFileManifest& out,
+                                QuantArchPayloads* payloads,
                                 std::string* error) {
     std::ifstream in(path, std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
@@ -299,6 +301,7 @@ bool load_wire_section_manifest(const std::string& path, FusionFileManifest& out
         if (byte_len > (r.n - r.pos)) {
             return fail(error, "quant arch load: truncated .quant wire tensor bytes for '" + name + "'");
         }
+        const uint8_t* payload_ptr = r.p + r.pos;
         r.pos += static_cast<size_t>(byte_len);
         if (manifest.tensors.count(name) != 0) {
             return fail(error, "quant arch load: duplicate tensor name '" + name + "' in '" + path + "'");
@@ -310,6 +313,50 @@ bool load_wire_section_manifest(const std::string& path, FusionFileManifest& out
             ne[d] = static_cast<int64_t>(dims[ndims - 1 - d]);
         }
         manifest.tensors[name] = ne;
+        if (payloads != nullptr) {
+            // Dequantize-on-load: only codes with per-type numeric
+            // proof in test_quant_arch_load are consumed here; every
+            // other wire type fails loudly by name (even where
+            // wire_dequant could decode it).
+            const bool supported = data_type == 0 || data_type == 1 || data_type == 2 ||
+                                   data_type == 3 || data_type == 6 || data_type == 7 ||
+                                   data_type == 8 || data_type == 9 || data_type == 26 ||
+                                   data_type == 30;
+            if (!supported) {
+                return fail(error, "quant arch load: tensor '" + name + "' wire data_type " +
+                                   std::to_string(data_type) +
+                                   " unsupported in .quant payload dequantize path "
+                                   "(no per-type numeric proof yet)");
+            }
+            uint64_t elems = 1;
+            for (uint64_t dim : dims) {
+                if (dim != 0 && elems > UINT64_MAX / dim) {
+                    return fail(error, "quant arch load: tensor '" + name + "' element count overflow");
+                }
+                elems *= dim;
+            }
+            uint64_t expected_bytes = 0;
+            if (!wire_tensor_expected_bytes(data_type, elems, expected_bytes) ||
+                expected_bytes != byte_len) {
+                return fail(error, "quant arch load: tensor '" + name + "' payload size " +
+                                   std::to_string(byte_len) + " does not match wire type " +
+                                   std::to_string(data_type) + " for " + std::to_string(elems) + " elements");
+            }
+            std::vector<float> f32v;
+            std::vector<int32_t> i32v;
+            bool is_i32 = false;
+            std::string derr;
+            if (!dequantize_wire_tensor(data_type, elems, payload_ptr, byte_len, f32v, i32v, is_i32, derr)) {
+                return fail(error, "quant arch load: dequantize failed for tensor '" + name + "': " + derr);
+            }
+            manifest.tensor_types[name] = is_i32 ? ArchElemType::I32 : ArchElemType::F32;
+            if (is_i32) {
+                payloads->i32_tensors[name] = std::move(i32v);
+            } else {
+                payloads->f32_tensors[name] = std::move(f32v);
+            }
+            continue;
+        }
         // ggml wire type codes (GGUF data_type) -> ArchElemType.
         switch (data_type) {
             case 0: manifest.tensor_types[name] = ArchElemType::F32; break;
@@ -331,6 +378,7 @@ bool load_wire_section_manifest(const std::string& path, FusionFileManifest& out
     if (r.pos != r.n) {
         return fail(error, "quant arch load: trailing bytes in .quant wire section in '" + path + "'");
     }
+    if (payloads != nullptr) payloads->manifest = manifest;
     out = std::move(manifest);
     return true;
 }
@@ -509,9 +557,10 @@ bool write_quant_arch_file(const FusionFileManifest& manifest,
     return true;
 }
 
-bool load_quant_arch_manifest(const std::string& path,
-                              FusionFileManifest& out,
-                              std::string* error) {
+namespace {
+
+bool load_quant_manifest_impl(const std::string& path, FusionFileManifest& out,
+                              QuantArchPayloads* payloads, std::string* error) {
     // Pre-read the fixed header so magic/version failures are named
     // precisely (QuantReader surfaces only valid()/invalid).
     {
@@ -543,7 +592,11 @@ bool load_quant_arch_manifest(const std::string& path,
     // Converter .quant files carry the authoritative manifest in the
     // QW01 wire section (config blob is a TransformerConfig there).
     if ((reader.header().flags & QUANT_FLAG_WIRE_SECTION) != 0) {
-        return load_wire_section_manifest(path, out, error);
+        return load_wire_section_manifest(path, out, payloads, error);
+    }
+    if (payloads != nullptr) {
+        return fail(error, "quant arch load: '.quant' file '" + path +
+                           "' has no QW01 wire-section payloads (QMN1 manifest files carry no tensor data)");
     }
 
     const std::vector<uint8_t> config = reader.read_config();
@@ -593,6 +646,41 @@ bool load_quant_arch_manifest(const std::string& path,
 
     out = std::move(manifest);
     return true;
+}
+
+} // namespace
+
+bool load_quant_arch_manifest(const std::string& path, FusionFileManifest& out,
+                              std::string* error) {
+    return load_quant_manifest_impl(path, out, nullptr, error);
+}
+
+bool load_quant_arch_file(const std::string& path, QuantArchPayloads& out,
+                          std::string* error) {
+    QuantArchPayloads payloads;
+    FusionFileManifest manifest;
+    if (!load_quant_manifest_impl(path, manifest, &payloads, error)) return false;
+    payloads.manifest = std::move(manifest);
+    out = std::move(payloads);
+    return true;
+}
+
+std::unordered_map<std::string, FusionExecutorInput> quant_arch_payload_inputs(
+    const QuantArchPayloads& payloads) {
+    std::unordered_map<std::string, FusionExecutorInput> inputs;
+    for (const auto& [name, buf] : payloads.f32_tensors) {
+        FusionExecutorInput in;
+        in.data = buf.empty() ? nullptr : buf.data();
+        in.n_elements = static_cast<int64_t>(buf.size());
+        inputs[name] = in;
+    }
+    for (const auto& [name, buf] : payloads.i32_tensors) {
+        FusionExecutorInput in;
+        in.idata = buf.empty() ? nullptr : buf.data();
+        in.n_elements = static_cast<int64_t>(buf.size());
+        inputs[name] = in;
+    }
+    return inputs;
 }
 
 ArchFactoryResult make_arch_model_from_quant(const std::string& path) {
