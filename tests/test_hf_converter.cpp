@@ -2338,7 +2338,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 102, "supported wire arch count is 102 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 105, "supported wire arch count is 105 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2360,7 +2360,8 @@ void test_supported_registry() {
               contains("mamba") && contains("mamba2") && contains("falcon-h1") && contains("step35") &&
               contains("deepseek") && contains("deepseek2") && contains("deepseek32") &&
               contains("glm4") && contains("glm4moe") && contains("glm-dsa") &&
-              contains("hunyuan-dense") && contains("hunyuan-moe") && contains("minimax-01") && contains("minimax-m2"),
+              contains("hunyuan-dense") && contains("hunyuan-moe") && contains("minimax-01") && contains("minimax-m2") &&
+              contains("plamo") && contains("plamo2") && contains("plamo3"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -5845,6 +5846,177 @@ void test_minimax() {
           "minimax-m2 experts stacked");
 }
 
+void test_plamo() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"PlamoForCausalLM\"],\"hidden_size\":5120,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":40,\"num_key_value_heads\":5,"
+        "\"vocab_size\":5,\"max_position_embeddings\":4096,\"rms_norm_eps\":1e-5}";
+    const fs::path dir = "fixture_plamo";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    {
+        std::string spm;
+        append_spm_piece(spm, "<unk>", 0.0f, 2);
+        append_spm_piece(spm, "<bos>", 0.0f, 3);
+        append_spm_piece(spm, "a", -1.0f, 1);
+        append_spm_piece(spm, "b", -2.0f, 1);
+        append_spm_piece(spm, "<eos>", 0.0f, 3);
+        write_binary(dir / "tokenizer.model", spm);
+    }
+    write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<bos>\",\"eos_token\":\"<eos>\"}");
+    std::vector<float> qvals(5120ull * 5120ull, 0.0f);
+    // mark (row 128, col 0) = 1 and (row 0, col 0) = 7 to probe shuffle
+    qvals[static_cast<size_t>(128 * 5120)] = 1.0f;
+    qvals[0] = 7.0f;
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 5120}, seq(100, 25600)},
+        {"model.norm.weight", {5120}, seq(50, 5120)},
+        {"lm_head.weight", {5, 5120}, seq(1100, 25600)},
+        {"model.layers.layers.0.norm.weight", {5120}, seq(60, 5120)},
+        {"model.layers.layers.0.self_attn.q_proj.weight", {5120, 5120}, qvals},
+        {"model.layers.layers.0.self_attn.k_proj.weight", {640, 5120}, seq(200, 640 * 5120)},
+        {"model.layers.layers.0.self_attn.v_proj.weight", {640, 5120}, seq(300, 640 * 5120)},
+        {"model.layers.layers.0.self_attn.o_proj.weight", {5120, 5120}, seq(400, 5120ull * 5120ull)},
+        {"model.layers.layers.0.mlp.gate_proj.weight", {16, 5120}, seq(500, 16 * 5120)},
+        {"model.layers.layers.0.mlp.up_proj.weight", {16, 5120}, seq(600, 16 * 5120)},
+        {"model.layers.layers.0.mlp.down_proj.weight", {5120, 16}, seq(700, 5120 * 16)},
+    };
+    write_safetensors(dir / "model.safetensors", tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_plamo.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "plamo"), "plamo arch");
+    check(meta_is_u32(file, "plamo.context_length", 4096), "plamo hardcoded context 4096");
+    check(meta_is_u32(file, "plamo.attention.head_count_kv", 5), "plamo hardcoded kv 5");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr, "plamo q present");
+    if (q != nullptr) {
+        const std::vector<float> d = read_f32(*q);
+        // src (q=0,g=1,r=0) row128 -> dst (g=1,q=0,r=0) row 1024; src (0,0) stays (0,0)
+        check(d[0] == 7.0f && d[static_cast<size_t>(1024 * 5120)] == 1.0f, "plamo q shuffle probe");
+    }
+}
+
+void test_plamo2() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Plamo2ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":6,\"max_position_embeddings\":2048,\"rms_norm_eps\":1e-6,"
+        "\"mamba_step\":2,\"mamba_enabled\":true,\"hidden_size_per_head\":4}";
+    const fs::path dir = "fixture_plamo2";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    write_text(dir / "tokenizer.jsonl",
+               "[\"<unk>\",0.0,\"UNKNOWN\"]\n[\"<bos>\",0.0,\"CONTROL\"]\n"
+               "[\"a\",-1.0,\"NORMAL\"]\n[\"b\",-2.0,\"NORMAL\"]\n"
+               "[\"<|plamo:op|>\",0.0,\"CONTROL\"]\n");
+    write_text(dir / "tokenizer_config.json", "{\"tokenizer_class\":\"Plamo2Tokenizer\",\"bos_token\":\"<bos>\"}");
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {6, 8}, seq(100, 48)},
+        {"model.norm.weight", {8}, seq(50, 8)},
+        {"lm_head.weight", {6, 8}, seq(1100, 48)},
+        {"model.layers.layers.0.pre_mixer_norm.weight", {8}, seq(60, 8)},
+        {"model.layers.layers.0.mixer.in_proj.weight", {16, 8}, seq(0, 128)},
+        {"model.layers.layers.0.mixer.conv1d.weight", {16, 1, 4}, seq(200, 64)},
+        {"model.layers.layers.0.mixer.bcdt_proj.weight", {16, 8}, seq(300, 128)},
+        {"model.layers.layers.0.mixer.dt_proj.weight", {16, 8}, seq(400, 128)},
+        {"model.layers.layers.0.mixer.dt_norm_weight", {8}, seq(410, 8)},
+        {"model.layers.layers.0.mixer.A_log", {8}, std::vector<float>(8, 0.0f)},
+        {"model.layers.layers.0.mixer.B_norm_weight", {8}, seq(420, 8)},
+        {"model.layers.layers.0.mixer.C_norm_weight", {8}, seq(430, 8)},
+        {"model.layers.layers.0.mixer.D", {8}, seq(440, 8)},
+        {"model.layers.layers.0.mixer.out_proj.weight", {8, 16}, seq(500, 128)},
+        {"model.layers.layers.0.post_mixer_norm.weight", {8}, seq(70, 8)},
+        {"model.layers.layers.0.pre_mlp_norm.weight", {8}, seq(80, 8)},
+        {"model.layers.layers.0.mlp.gate_up_proj.weight", {32, 8}, seq(600, 256)},
+        {"model.layers.layers.0.mlp.down_proj.weight", {8, 16}, seq(700, 128)},
+        {"model.layers.layers.0.post_mlp_norm.weight", {8}, seq(90, 8)},
+        {"model.layers.layers.1.pre_mixer_norm.weight", {8}, {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}},
+        {"model.layers.layers.1.mixer.qkv_proj.weight", {16, 8}, seq(800, 128)},
+        {"model.layers.layers.1.mixer.o_proj.weight", {8, 8}, seq(900, 64)},
+        {"model.layers.layers.1.post_mixer_norm.weight", {8}, seq(170, 8)},
+        {"model.layers.layers.1.pre_mlp_norm.weight", {8}, seq(180, 8)},
+        {"model.layers.layers.1.mlp.gate_up_proj.weight", {32, 8}, seq(1000, 256)},
+        {"model.layers.layers.1.mlp.down_proj.weight", {8, 16}, seq(1100, 128)},
+        {"model.layers.layers.1.post_mlp_norm.weight", {8}, seq(190, 8)},
+    };
+    write_safetensors(dir / "model.safetensors", tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_plamo2.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "plamo2"), "plamo2 arch");
+    check(meta_is_str(file, "tokenizer.ggml.model", "plamo2"), "plamo2 tokenizer model");
+    check(meta_is_u32(file, "tokenizer.ggml.eot_token_id", 4), "plamo2 eot <|plamo:op|>");
+    check(meta_is_bool(file, "tokenizer.ggml.add_space_prefix", false), "plamo2 add_space_prefix false");
+    const auto* kv = file.find_metadata("plamo2.attention.head_count_kv");
+    check(kv != nullptr && kv->array_value.size() == 2 &&
+              kv->array_value[0].unsigned_value == 0 && kv->array_value[1].unsigned_value == 1,
+          "plamo2 per-layer kv array [0,1]");
+    check(meta_is_u32(file, "plamo2.ssm.group_count", 0), "plamo2 ssm group count 0 pinned");
+    check(meta_is_u32(file, "plamo2.ssm.inner_size", 256), "plamo2 ssm inner heads*per_head");
+    const auto* pre = file.find_tensor("blk.1.attn_norm.weight");
+    check(pre != nullptr && read_f32(*pre)[0] == 1.0f, "plamo2 pre_mixer_norm +1 shift");
+    const auto* post = file.find_tensor("blk.1.post_attention_norm.weight");
+    check(post != nullptr, "plamo2 post_mixer_norm present");
+    const auto* conv = file.find_tensor("blk.0.ssm_conv1d.weight");
+    check(conv != nullptr && conv->dimensions == std::vector<uint64_t>({4, 16}), "plamo2 conv1d squeezed");
+    check(file.find_tensor("blk.0.attn_qkv.weight") == nullptr, "plamo2 layer0 has no attn_qkv (mamba)");
+    check(file.find_tensor("blk.1.attn_qkv.weight") != nullptr, "plamo2 layer1 attn_qkv present");
+}
+
+void test_plamo3() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Plamo3ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":6,\"max_position_embeddings\":8192,\"rms_norm_eps\":1e-5,"
+        "\"rope_scaling_factor\":2.0,\"initial_context_length\":4096}";
+    const fs::path dir = "fixture_plamo3";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    write_text(dir / "tokenizer.jsonl",
+               "[\"<unk>\",0.0,\"UNKNOWN\"]\n[\"<bos>\",0.0,\"CONTROL\"]\n"
+               "[\"<|plamo:begin_text|>\",0.0,\"NORMAL\"]\n[\"a\",-1.0,\"NORMAL\"]\n"
+               "[\"<|plamo:tag|>\",0.0,\"CONTROL\"]\n");
+    write_text(dir / "tokenizer_config.json", "{\"tokenizer_class\":\"Plamo3Tokenizer\"}");
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {6, 8}, seq(100, 48)},
+        {"model.norm.weight", {8}, seq(50, 8)},
+        {"lm_head.weight", {6, 8}, seq(1100, 48)},
+        {"model.layers.layers.0.pre_mixer_norm.weight", {8}, seq(60, 8)},
+        {"model.layers.layers.0.mixer.qkv_proj.weight", {16, 8}, seq(0, 128)},
+        {"model.layers.layers.0.mixer.o_proj.weight", {8, 8}, seq(200, 64)},
+        {"model.layers.layers.0.mixer.q_norm.weight", {4}, seq(210, 4)},
+        {"model.layers.layers.0.mixer.k_norm.weight", {4}, seq(220, 4)},
+        {"model.layers.layers.0.post_mixer_norm.weight", {8}, seq(70, 8)},
+        {"model.layers.layers.0.pre_mlp_norm.weight", {8}, seq(80, 8)},
+        {"model.layers.layers.0.mlp.gate_up_proj.weight", {32, 8}, seq(300, 256)},
+        {"model.layers.layers.0.mlp.down_proj.weight", {8, 16}, seq(400, 128)},
+        {"model.layers.layers.0.post_mlp_norm.weight", {8}, seq(90, 8)},
+    };
+    write_safetensors(dir / "model.safetensors", tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_plamo3.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "plamo3"), "plamo3 arch");
+    check(meta_is_str(file, "tokenizer.ggml.model", "plamo3"), "plamo3 tokenizer model");
+    check(meta_is_u32(file, "tokenizer.ggml.eot_token_id", 4), "plamo3 eot <|plamo:tag|>");
+    check(meta_is_str(file, "plamo3.rope.scaling.type", "yarn"), "plamo3 yarn from flat factor");
+    check(meta_is_f32(file, "plamo3.rope.scaling.factor", 2.0f), "plamo3 rope factor");
+    check(meta_is_u32(file, "plamo3.rope.scaling.original_context_length", 4096), "plamo3 orig ctx");
+    check(meta_is_f32(file, "plamo3.rope.scaling.yarn_beta_fast", 32.0f), "plamo3 beta_fast pinned");
+    const auto* qn = file.find_tensor("blk.0.attn_q_norm.weight");
+    check(qn != nullptr && read_f32(*qn)[0] == 211.0f, "plamo3 q_norm +1 shift");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -6103,6 +6275,9 @@ int main() {
     test_hunyuan();
     test_hunyuan_moe();
     test_minimax();
+    test_plamo();
+    test_plamo2();
+    test_plamo3();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
