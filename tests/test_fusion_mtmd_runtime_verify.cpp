@@ -2162,6 +2162,79 @@ void case_quant_siglip_bitwise(fusion_mtmd_backends & backends) {
     }
 }
 
+void case_quant_minicpmv_bitwise(fusion_mtmd_backends & backends) {
+    if (!want_case("QUANT_MINICPMV_FILE")) return;
+    constexpr int EV = kEmbd;
+    constexpr int EP = 128;
+    constexpr int NQ = 4;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MINICPMV);
+    m.layers.resize(1);
+    std::vector<quant_tensor_tensor *> ft;
+    {
+        auto & L = m.layers[0];
+        L.ln_1_w = s.make("v.blk.0.ln1.weight", FillKind::NormW, {EV});
+        L.ln_1_b = s.make("v.blk.0.ln1.bias", FillKind::Bias, {EV});
+        L.q_w    = s.make("v.blk.0.attn_q.weight", FillKind::Mat, {EV, EV});
+        L.q_b    = s.make("v.blk.0.attn_q.bias", FillKind::Bias, {EV});
+        L.k_w    = s.make("v.blk.0.attn_k.weight", FillKind::Mat, {EV, EV});
+        L.k_b    = s.make("v.blk.0.attn_k.bias", FillKind::Bias, {EV});
+        L.v_w    = s.make("v.blk.0.attn_v.weight", FillKind::Mat, {EV, EV});
+        L.v_b    = s.make("v.blk.0.attn_v.bias", FillKind::Bias, {EV});
+        L.o_w    = s.make("v.blk.0.attn_out.weight", FillKind::Mat, {EV, EV});
+        L.o_b    = s.make("v.blk.0.attn_out.bias", FillKind::Bias, {EV});
+        L.ln_2_w = s.make("v.blk.0.ln2.weight", FillKind::NormW, {EV});
+        L.ln_2_b = s.make("v.blk.0.ln2.bias", FillKind::Bias, {EV});
+        L.ff_up_w   = s.make("v.blk.0.ffn_up.weight", FillKind::Mat, {EV, kFF});
+        L.ff_up_b   = s.make("v.blk.0.ffn_up.bias", FillKind::Bias, {kFF});
+        L.ff_down_w = s.make("v.blk.0.ffn_down.weight", FillKind::Mat, {kFF, EV});
+        L.ff_down_b = s.make("v.blk.0.ffn_down.bias", FillKind::Bias, {EV});
+        ft.insert(ft.end(), {L.ln_1_w, L.ln_1_b, L.q_w, L.q_b, L.k_w, L.k_b, L.v_w, L.v_b, L.o_w, L.o_b, L.ln_2_w, L.ln_2_b, L.ff_up_w, L.ff_up_b, L.ff_down_w, L.ff_down_b});
+    }
+    m.patch_embeddings_0 = s.make("v.patch_embd.weight", FillKind::Mat, {kPatch, kPatch, 3, EV});
+    m.position_embeddings = s.make("v.position_embd.weight", FillKind::Pos, {EV, 70 * 70 + 1});
+    m.mm_model_query = s.make("resampler.query", FillKind::Mat, {EP, NQ});
+    m.mm_model_kv_proj = s.make("resampler.kv.weight", FillKind::Mat, {EV, EP});
+    m.mm_model_proj = s.make("resampler.proj.weight", FillKind::Mat, {EP, EP});
+    m.mm_model_pos_embed_k = s.make("resampler.pos_embed_k", FillKind::Mat, {EP, 1});
+    m.mm_model_ln_q_w = s.make("resampler.ln_q.weight", FillKind::NormW, {EP});   m.mm_model_ln_q_b = s.make("resampler.ln_q.bias", FillKind::Bias, {EP});
+    m.mm_model_ln_kv_w = s.make("resampler.ln_kv.weight", FillKind::NormW, {EP}); m.mm_model_ln_kv_b = s.make("resampler.ln_kv.bias", FillKind::Bias, {EP});
+    m.mm_model_ln_post_w = s.make("resampler.ln_post.weight", FillKind::NormW, {EP}); m.mm_model_ln_post_b = s.make("resampler.ln_post.bias", FillKind::Bias, {EP});
+    m.mm_model_attn_q_w = s.make("resampler.attn.q.weight", FillKind::Mat, {EP, EP}); m.mm_model_attn_q_b = s.make("resampler.attn.q.bias", FillKind::Bias, {EP});
+    m.mm_model_attn_k_w = s.make("resampler.attn.k.weight", FillKind::Mat, {EP, EP}); m.mm_model_attn_k_b = s.make("resampler.attn.k.bias", FillKind::Bias, {EP});
+    m.mm_model_attn_v_w = s.make("resampler.attn.v.weight", FillKind::Mat, {EP, EP}); m.mm_model_attn_v_b = s.make("resampler.attn.v.bias", FillKind::Bias, {EP});
+    m.mm_model_attn_o_w = s.make("resampler.attn.out.weight", FillKind::Mat, {EP, EP}); m.mm_model_attn_o_b = s.make("resampler.attn.out.bias", FillKind::Bias, {EP});
+    ft.insert(ft.end(), {m.patch_embeddings_0, m.position_embeddings, m.mm_model_query, m.mm_model_kv_proj, m.mm_model_proj, m.mm_model_pos_embed_k,
+                         m.mm_model_ln_q_w, m.mm_model_ln_q_b, m.mm_model_ln_kv_w, m.mm_model_ln_kv_b, m.mm_model_ln_post_w, m.mm_model_ln_post_b,
+                         m.mm_model_attn_q_w, m.mm_model_attn_q_b, m.mm_model_attn_k_w, m.mm_model_attn_k_b,
+                         m.mm_model_attn_v_w, m.mm_model_attn_v_b, m.mm_model_attn_o_w, m.mm_model_attn_o_b});
+    s.finish(backends.backend_cpu);
+
+    const float mean[3] = {0, 0, 0};
+    const float stdv[3] = {1, 1, 1};
+    auto man = quant_manifest_of({
+        quant_kv_str("general.name", "synth-minicpmv"),
+        quant_kv_bool("clip.has_vision_encoder", true),
+        quant_kv_str("clip.projector_type", "resampler"),
+        quant_kv_bool("clip.use_gelu", true),
+        quant_kv_u32("clip.vision.embedding_length", EV),
+        quant_kv_u32("clip.vision.attention.head_count", kHead),
+        quant_kv_u32("clip.vision.attention.head_count_kv", kHead),
+        quant_kv_u32("clip.vision.feed_forward_length", kFF),
+        quant_kv_u32("clip.vision.block_count", 1),
+        quant_kv_u32("clip.vision.projection_dim", EP),
+        quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f),
+        quant_kv_u32("clip.vision.image_size", 256),
+        quant_kv_u32("clip.vision.patch_size", kPatch),
+        quant_kv_u32("clip.minicpmv_query_num", NQ),
+        quant_kv_arr_f32("clip.vision.image_mean", mean, 3),
+        quant_kv_arr_f32("clip.vision.image_std", stdv, 3),
+    }, ft);
+    run_quant_file_case("QUANT_MINICPMV_FILE", backends, man, ft, FUSION_MTMD_PROJECTOR_TYPE_MINICPMV, make_image(kImg, kImg, false), false);
+}
+
 // Native .quant load must fail loud (named) on: non-F32 tensors and
 // owned-text sections (tiny-voca prosody/acoustic stacks are GGUF-offset
 // loaders; the context ctor rejects them on .quant files by section name).
@@ -7799,6 +7872,7 @@ int main() {
     case_quant_gemma3_bitwise(backends);
     case_quant_qwen2vl_bitwise(backends);
     case_quant_siglip_bitwise(backends);
+    case_quant_minicpmv_bitwise(backends);
     case_quant_loud_fail(backends);
     case_quant_mlp_bitwise(backends);
     case_muse_spark_audio(backends);
