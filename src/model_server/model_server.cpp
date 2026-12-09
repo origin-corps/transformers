@@ -888,7 +888,10 @@ static int fusion_server_run_measure(fusion_common_params & params, fusion_serve
 
     const std::string model_name = params.model.get_name();
 
-    // NOT-IMPLEMENTED-TRACKED[E-112]: mmproj is not in fusion_model_get_memory_breakdown, a multimodal model is underestimated
+    // NOT-IMPLEMENTED-TRACKED[E-112]: mmproj memory is missing from the
+    // breakdown (multimodal models underestimated); blocked on a real
+    // fusion_common_measure_memory implementation - the shim in
+    // model_shim_misc.cpp still throws "not implemented".
     fusion_server_json payload;
     try {
         fusion_common_memory_reports m = fusion_common_measure_memory(params);

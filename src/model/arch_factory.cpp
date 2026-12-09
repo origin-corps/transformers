@@ -10,6 +10,9 @@
 #include <quant/arch_models.h>
 #include <quant/mock_gguf.h>
 #include <quant/arch_registry.h>
+#include <quant/quant_arch_load.h>
+
+#include <cstring>
 
 #include <array>
 #include <stdexcept>
@@ -544,11 +547,12 @@ ArchFactoryResult make_arch_model(QuantArch arch, const FusionFileManifest& mani
     return result;
 }
 
-// NOT-IMPLEMENTED-TRACKED[E-119]: this bytes entry point parses GGUF wire
-// layout only (parse_mock_gguf). The .quant factory path exists by file
-// path (make_arch_model_from_quant in quant_arch_load.cpp); an in-memory
-// .quant-bytes entry is still missing.
 ArchFactoryResult make_arch_model_from_bytes(const std::vector<uint8_t>& bytes) {
+    // .quant (QUA1) bytes dispatch to the native quant manifest loader;
+    // everything else takes the GGUF-wire mock parser.
+    if (bytes.size() >= 4 && std::memcmp(bytes.data(), "QUA1", 4) == 0) {
+        return make_arch_model_from_quant_bytes(bytes);
+    }
     ArchFactoryResult result;
     FusionFileManifest manifest;
     try {
