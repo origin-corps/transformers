@@ -3429,6 +3429,63 @@ int main() {
             check_vec("swiglu_clamp_values", out, {expv[0], expv[1], expv[2], expv[3]}, 1e-4);
         }
     }
+
+    // ---- lightning indexer scores: hand-computed ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto iq = graph.input_tensor("iq", 2, 2, 1);
+        auto ik = graph.input_tensor("ik", 2, 1, 3);
+        auto iw = graph.input_tensor("iw", 2, 1, 1);
+        graph.t_logits = graph.lightning_indexer(iq, ik, iw);
+        const float qv[4] = {1, 0, 0, 1};        // h0=(1,0), h1=(0,1)
+        const float kv[6] = {1, 1, 2, -1, -1, 2}; // keys (1,1),(2,-1),(-1,2)
+        const float wv[2] = {2, 3};
+        Inputs inputs;
+        inputs["iq"] = {qv, 4};
+        inputs["ik"] = {kv, 6};
+        inputs["iw"] = {wv, 2};
+        std::vector<float> out;
+        if (run_case("lightning_indexer", graph, inputs, out)) {
+            // j0: relu(1)*2+relu(1)*3=5; j1: relu(2)*2+relu(-1)*3=4; j2: relu(-1)*2+relu(2)*3=6
+            check_vec("lightning_indexer_values", out, {5, 4, 6}, 1e-4);
+        }
+    }
+
+    // ---- sparse rows attention fed by indexer top-k ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto iq = graph.input_tensor("iq", 2, 2, 1);
+        auto ik = graph.input_tensor("ik", 2, 1, 3);
+        auto iw = graph.input_tensor("iw", 2, 1, 1);
+        auto scores = graph.lightning_indexer(iq, ik, iw);
+        auto rows = graph.top_k(scores, 1);
+        auto q = graph.input_tensor("q", 4, 1, 1);
+        auto k = graph.input_tensor("k", 4, 1, 3);
+        auto v = graph.input_tensor("v", 4, 1, 3);
+        graph.t_logits = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                          q, k, v, 1.0f, 0, false,
+                                          quant::FusionTensor::absent(), 0, 0.0f, 0.0f,
+                                          quant::FusionTensor::absent(), false, true, rows);
+        const float qv[4] = {1, 0, 0, 1};
+        const float kv[6] = {1, 1, 2, -1, -1, 2};
+        const float wv[2] = {2, 3};
+        const float zeros[12] = {};
+        const float vv[12] = {1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0}; // v_j = (j+1) e_j
+        Inputs inputs;
+        inputs["iq"] = {qv, 4};
+        inputs["ik"] = {kv, 6};
+        inputs["iw"] = {wv, 2};
+        inputs["q"] = {zeros, 4};
+        inputs["k"] = {zeros, 12};
+        inputs["v"] = {vv, 12};
+        std::vector<float> out;
+        if (run_case("attn_kv_rows_indexer", graph, inputs, out)) {
+            // top-1 score is key 2 (score 6) -> output == v2 == (0,0,3,0)
+            check_vec("attn_kv_rows_indexer_values", out, {0, 0, 3, 0}, 1e-4);
+        }
+    }
     // CloverMoe numeric check: single gated-delta layer + MoE; conv and
     // SSM recurrent states fed back; two steps equal one-shot bitwise.
     {

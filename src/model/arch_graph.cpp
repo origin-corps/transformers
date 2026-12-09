@@ -105,6 +105,8 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kRwkvWkv7: return "rwkv_wkv7";
         case FusionOp::kSwigluSplit: return "swiglu_split";
         case FusionOp::kSwigluClamp: return "swiglu_clamp";
+        case FusionOp::kLightningIndexer: return "lightning_indexer";
+        case FusionOp::kTopK: return "top_k";
         case FusionOp::kRecurrentRead: return "recurrent_read";
         case FusionOp::kStateStore: return "state_store";
         case FusionOp::kCpy: return "cpy";
@@ -962,7 +964,7 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
                                                 FusionTensor v, float kq_scale, int /*il*/, bool use_cache,
                                                 FusionTensor attn_sinks, int64_t window, float logit_softcap,
                                                 float max_bias, FusionTensor attn_bias, bool chunked_swa,
-                                                bool attn_temp_enabled) const {
+                                                bool attn_temp_enabled, FusionTensor kv_rows) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t iq = self->ensure_node(q).id;
     const int32_t ik = self->ensure_node(k).id;
@@ -981,6 +983,12 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     if (attn_bias.present) {
         attn_inputs.push_back(self->ensure_node(attn_bias).id);
     }
+    if (kv_rows.present) {
+        if (kv_rows.type != ArchElemType::I32) {
+            fail("build_attn: kv_rows must be I32");
+        }
+        attn_inputs.push_back(self->ensure_node(kv_rows).id);
+    }
     if (window < 0) {
         fail("build_attn: negative sliding window");
     }
@@ -998,8 +1006,11 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     }
     const bool eff_chunked =
         window > 0 && (chunked_swa || hp.swa_type == FusionArchHyperparams::kSwaChunked);
-    // iparams layout: [0]=window, [1]=has_sinks, [2]=has_bias, [3]=chunked_swa.
-    std::array<int64_t, 8> iparams{window, has_sinks, has_bias, eff_chunked ? 1 : 0, 0, 0, 0, 0};
+    // iparams layout: [0]=window, [1]=has_sinks, [2]=has_bias, [3]=chunked_swa,
+    // [4]=has_kv_rows (sparse row selection appended after sinks/bias).
+    const int64_t has_kv_rows = kv_rows.present ? 1 : 0;
+    std::array<int64_t, 8> iparams{window, has_sinks, has_bias, eff_chunked ? 1 : 0,
+                                   has_kv_rows, 0, 0, 0};
     core.id = self->push_node(use_cache ? FusionOp::kAttn : FusionOp::kAttnNoCache, attn_inputs, core,
                               iparams, {kq_scale, eff_softcap, eff_max_bias, 0.0f});
     FusionArchNode& node = self->nodes_.at(static_cast<size_t>(core.id));
@@ -1020,6 +1031,44 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
         cur = self->add(cur, wo_b);
     }
     return cur;
+}
+
+FusionTensor FusionArchGraphContext::lightning_indexer(FusionTensor q, FusionTensor k, FusionTensor w,
+                                                       FusionTensor mask) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    if (q.ne_dim(0) != k.ne_dim(0) || w.ne_dim(0) != q.ne_dim(1) || w.ne_dim(1) != q.ne_dim(2) ||
+        k.ne_dim(1) != 1) {
+        fail("lightning_indexer: shape mismatch (want q[d,nh,nt], k[d,1,nkv], w[nh,nt])");
+    }
+    if (mask.present && (mask.ne_dim(0) != k.ne_dim(2) || mask.ne_dim(1) != q.ne_dim(2))) {
+        fail("lightning_indexer: mask must be [n_kv, n_tok]");
+    }
+    std::vector<int32_t> in{self->ensure_node(q).id, self->ensure_node(k).id, self->ensure_node(w).id};
+    if (mask.present) {
+        in.push_back(self->ensure_node(mask).id);
+    }
+    FusionTensor out;
+    out.present = true;
+    out.type = ArchElemType::F32;
+    out.ne = {k.ne_dim(2), q.ne_dim(2), 1, 1};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = self->push_node(FusionOp::kLightningIndexer, in, out);
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::top_k(FusionTensor scores, int64_t k) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    if (k <= 0) {
+        fail("top_k: k must be positive");
+    }
+    const int64_t kc = std::min(k, scores.ne_dim(0));
+    FusionTensor out;
+    out.present = true;
+    out.type = ArchElemType::I32;
+    out.ne = {kc, scores.ne_dim(1), scores.ne_dim(2), scores.ne_dim(3)};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = self->push_node(FusionOp::kTopK, {self->ensure_node(scores).id}, out, {kc, 0, 0, 0});
+    return out;
 }
 
 FusionTensor FusionArchGraphContext::build_inp_embd(FusionTensor tok_embd) const {
