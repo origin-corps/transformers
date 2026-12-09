@@ -626,9 +626,11 @@ fusion_build_and_test(test_grammar_portable.cpp LINK quant_inference LABEL behav
 
 # ci/ctest-exclusions.tsv is single-sourced; the generator's per-profile
 # snapshots under ci/snapshots/ must match it (--check). Registered only
-# when a Python 3 interpreter is found at configure time.
+# when a Python 3 interpreter is found at configure time AND the generator
+# script is present: *.py files are excluded from this PR branch per
+# operator rule, so the test registers again wherever the script exists.
 find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_Interpreter_FOUND)
+if(Python3_Interpreter_FOUND AND EXISTS ${CMAKE_SOURCE_DIR}/ci/gen_ctest_exclusions.py)
   fusion_test_cmd(${Python3_EXECUTABLE}
     NAME test_ctest_exclusions_snapshot
     LABEL "python behavior"
