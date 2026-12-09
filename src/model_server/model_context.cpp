@@ -1488,6 +1488,16 @@ private:
         fusion_mtmd_cap = fusion_mtmd_helper_get_capabilities(model_tgt, mctx);
         // the helper only knows about the built-in video decoder
         fusion_mtmd_cap.video = fusion_mtmd_cap.video || (fusion_mtmd_cap.vision && init_opt.video_params.decoder != nullptr);
+        // Modality caps declared in the model's own file metadata
+        // (clip.has_vision_encoder / clip.has_audio_encoder in GGUF
+        // KV, FQM1 envelope, or QW01 wire metadata) also surface in
+        // loaded-model props, matching the router listing; absent
+        // keys change nothing.
+        if (!params_base.model.path.empty()) {
+            const auto wire_info = fusion_common_get_gguf_info(params_base.model.path);
+            fusion_mtmd_cap.vision = fusion_mtmd_cap.vision || wire_info.has_vision;
+            fusion_mtmd_cap.audio  = fusion_mtmd_cap.audio || wire_info.has_audio;
+        }
 
         if (!fusion_model_memory_can_shift(fusion_model_get_memory(ctx_tgt))) {
             if (params_base.ctx_shift) {
@@ -5874,6 +5884,21 @@ static fusion_server_json fusion_server_get_res_model_info(const fusion_server_c
 static fusion_server_json fusion_server_get_res_models(const fusion_server_context_meta & meta) {
     // note: do NOT use ctx_server here, otherwise it's not possible to use this during sleep
 
+    // Container format from the model file magic (QUA1 => "quant",
+    // FTINY001 => "ftiny", otherwise the GGUF-family default).
+    std::string container_format = "gguf";
+    {
+        std::ifstream probe(meta.model_path, std::ios::binary);
+        char magic8[8] = {};
+        if (probe && probe.read(magic8, sizeof(magic8))) {
+            if (std::memcmp(magic8, "QUA1", 4) == 0) {
+                container_format = "quant";
+            } else if (std::memcmp(magic8, "FTINY001", 8) == 0) {
+                container_format = "ftiny";
+            }
+        }
+    }
+
     return fusion_server_json{
         {"models", fusion_server_json::array({
             {
@@ -5889,7 +5914,7 @@ static fusion_server_json fusion_server_get_res_models(const fusion_server_conte
                 {"parameters", ""},
                 {"details", {
                     {"parent_model", ""},
-                    {"format", "gguf"},
+                    {"format", container_format},
                     {"family", ""},
                     {"families", fusion_server_json::array({""})},
                     {"parameter_size", ""},
