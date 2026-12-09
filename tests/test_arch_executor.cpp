@@ -1150,6 +1150,41 @@ int main() {
         }
     }
 
+    // SwiGLU clamp (ggml formula): silu(min(gate,L)) * clamp(up,-L,L),
+    // L=1.5; top-1 expert 0 weight 1 (softmax-weight). gate=[10,0.5]
+    // -> silu(1.5), silu(0.5); up=[10,-10] -> [1.5,-1.5].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto gate_w = graph.input_tensor("gatew", 2, 2);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto gate = graph.input_tensor("gatee", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        graph.t_logits = graph.build_moe_ffn(x, gate_w, up, gate, down, quant::FusionTensor::absent(),
+                                             2, 1, quant::FusionFfnAct::kSwigluClamp, false, 1.0f,
+                                             quant::FusionGatingFunc::kSoftmaxWeight, 0,
+                                             quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                             quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                             false, 0.0f, 1.5f);
+        const float xd[2] = {1.0f, 0.0f}; // e0 selects first matrix column
+        const float gw[4] = {10, 0, 0, 0};  // top-1 expert 0
+        const float ident2[8] = {1, 0, 0, 1, 1, 0, 0, 1};
+        const float gate_data[8] = {10, 0, 0.5f, 0, 0, 0, 0, 0}; // expert0 -> gate [10, 0.5]
+        const float up_data[8] = {10, 0, -10, 0, 0, 0, 0, 0};     // expert0 -> up [10, -10]
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["gatew"] = {gw, 4};
+        inputs["upe"] = {up_data, 8};
+        inputs["gatee"] = {gate_data, 8};
+        inputs["downe"] = {ident2, 8};
+        std::vector<float> logits;
+        if (run_case("mul_mat_id_swiglu_clamp", graph, inputs, logits)) {
+            auto silu = [](double v) { return v / (1.0 + std::exp(-v)); };
+            check_vec("mul_mat_id_swiglu_clamp", logits, {silu(1.5) * 1.5, silu(0.5) * -1.5}, 1e-3);
+        }
+    }
+
     // ---- MoE limited swiglu + expert biases + softmax-weight gating ----
     // Top-1 expert 0 (logit 10; selected-softmax weight = 1). Gate bias 0,
     // up bias +1 changes up {1,2}->{2,3}; gated = (g*sigmoid(1.702*g)) *
