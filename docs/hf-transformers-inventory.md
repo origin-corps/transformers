@@ -6,7 +6,7 @@ submodule). This register enumerates every modeling family directory in
 the pinned reference checkout and maps it against Fusion's arch catalog
 (186 entries in `include/quant/arch_catalog.h`, incl. the `Unknown`
 sentinel) and the HF converter specs in
-`src/adapters/src/hf_model_converter.cpp` (96 spec blocks, **89 unique
+`src/adapters/src/hf_model_converter.cpp` (97 spec blocks, **89 unique
 wire architectures**).
 
 ## Provenance / pin evidence
@@ -49,19 +49,19 @@ below and are not counted as mapped HF families.
 
 | Category | HF family dirs |
 |---|---:|
-| CONVERTER (wire has HF->wire converter spec) | 52 |
+| CONVERTER (wire has HF->wire converter spec) | 53 |
 | CATALOG-BUILDER (implemented builder, no converter spec) | 1 |
 | CATALOG-PENDING (catalog wire only) | 65 |
-| **Mapped subtotal** | **118** |
-| GAP-TEXT | 309 |
+| **Mapped subtotal** | **119** |
+| GAP-TEXT | 308 |
 | GAP-VISION/MM | 88 |
 | GAP-AUDIO | 36 |
 | GAP-SEQ2SEQ | 18 |
-| **GAP subtotal** | **451** |
+| **GAP subtotal** | **450** |
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
-Wire-level (distinct from dir-level): 89 unique converter wires (of 96
+Wire-level (distinct from dir-level): 89 unique converter wires (of 97
 spec blocks; `llama` carries mistral/internlm3/mixtral specs); 106
 implemented archs in the registry (`test_arch_models` count); 99
 distinct catalog wires are matched by at least one HF directory.
@@ -314,15 +314,15 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `bert_generation` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `bert_japanese` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `bertweet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `big_bird` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `biogpt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `big_bird` | GAP-TEXT | `-` | proven blocker: sparse-attention encoder (`BigBirdForCausalLM` is encoder LM-head), not a standard causal decoder |
+| `biogpt` | CONVERTER | `gpt2` | converter `BioGptForCausalLM` on `gpt2` (BART-derived decoder: separate q/k/v fused on load like rugpt3xl, learned `embed_positions`, scaled word embedding via `embedding_scale` metadata read by gpt2 builder); hf_config `biogpt`->gpt2 |
 | `bit` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `blenderbot` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `blenderbot_small` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `blenderbot` | GAP-TEXT | `-` | proven blocker: encoder-decoder seq2seq dialogue model, cross-attention required |
+| `blenderbot_small` | GAP-TEXT | `-` | proven blocker: encoder-decoder seq2seq dialogue model (small), cross-attention required |
 | `blt` | GAP-TEXT | `-` | proven blocker: byte-latent composite (local encoder + patcher + global transformer with cross-attention decoder layers); not a single causal text decoder on any existing wire |
 | `bridgetower` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `bros` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `camembert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `camembert` | GAP-TEXT | `-` | proven blocker: encoder-only RoBERTa-family (French), MLM head not causal LM |
 | `canine` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `chmv2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `clap` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -340,7 +340,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `cosmos3_edge` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `cosmos3_omni` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `cpm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `cpmant` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `cpmant` | GAP-TEXT | `-` | proven blocker: CPM-Ant abbreviation/infilling model (encoder-style objectives), no standard causal tensor layout in dir |
 | `csm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `ctrl` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `cvt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -373,12 +373,12 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `edgetam_video` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `efficientloftr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `efficientnet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `electra` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `electra` | GAP-TEXT | `-` | proven blocker: encoder-only discriminator architecture, not a causal decoder |
 | `embedding_gemma2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `encoder_decoder` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `eomt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `eomt_dinov3` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `ernie` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `ernie` | GAP-TEXT | `-` | proven blocker: encoder LM-head family (`ErnieModel`/`BertLMHeadModel` lineage), bidirectional encoder not a causal decoder |
 | `esm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `esmc` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `esmfold2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -395,19 +395,19 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `funnel` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `gemma4_unified` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `gemma4_unified_assistant` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `git` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `git` | GAP-TEXT | `-` | proven blocker: vision-language GIT (vision encoder + causal decoder conditioned on image features); whole dir is multimodal, text tower alone is not the family |
 | `glm` | CONVERTER | `chatglm` | modern HF `glm` modeling (`model.*` names, separate q/k/v+bias, fused `gate_up_proj`) rules merged into the ChatGlm converter spec on wire `chatglm` (disjoint from legacy ChatGLM names); metadata fallbacks for `max_position_embeddings`/`rms_norm_eps`/`rope_theta`; hf_config `glm`->chatglm (partial rotary 0.5) |
 | `glm46v` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glm4_moe_lite` | GAP-TEXT | `-` | proven blocker: MLA attention (`q_a/q_b/kv_a_with_mqa`, `qk_nope/qk_rope` split dims, `v_head_dim`) in the DeepSeekV2 lineage (pinned llama.cpp `Glm4MoeLiteModel(DeepseekV2Model)` -> DEEPSEEK2), not the standard-attention `glm4moe` builder |
 | `glm4v` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glm4v_moe` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `glm_moe_dsa` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `glm_moe_dsa` | GAP-TEXT | `-` | proven blocker: converter spec exists (`GlmMoeDsaForCausalLM` -> wire `glm-dsa`, DeepseekV32 MLA + DSA indexer) but no `glm-dsa` builder is registered in the factory at tip; needs archs-agent builder (executor lightning-indexer groundwork landed, builder not yet) |
 | `glm_ocr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glmasr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glmga` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glpn` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `got_ocr2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `gpt_neo` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `gpt_neo` | GAP-TEXT | `-` | proven blocker: parallel-residual blocks with alternating local/global attention windows per layer (`attention_layers` pattern); gptneox builder is serial rotary - no genuine match |
 | `gpt_neox_japanese` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `gpt_sw3` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `granite_docling` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -451,7 +451,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `m2m_100` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `markuplm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `maskformer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `megatron_bert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `megatron_bert` | GAP-TEXT | `-` | proven blocker: encoder-only Megatron-BERT (MLM), not a causal decoder |
 | `mgp_str` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mimi` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mimo_v2_flash` | GAP-TEXT | `-` | proven blocker: pinned wire is MIMO2 (not implemented in Fusion); TP-sharded fused `qkv_proj` with block-scale dequant in pinned conversion, fused `gate_up` experts, and three trained MTP layers (`model.mtp.layers.*`) |
@@ -468,7 +468,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `mobilebert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mobilenet_v1` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mobilenet_v2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `modernbert_decoder` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `modernbert_decoder` | GAP-TEXT | `-` | proven blocker: ModernBERT encoder tokens with alternating local/global attention, no causal-decoder wire/builder match (encoder backbone, MLM lineage) |
 | `modernvbert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `moonshine` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `moonshine_streaming` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -497,7 +497,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `oneformer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `openai` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `openai_privacy_filter` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `opt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `opt` | GAP-TEXT | `-` | proven blocker: learned positions with +2 offset (OPTDecoder embed_positions shift), `do_layer_norm_before` pre/post-norm variant flag, pre-proj q scaling; no opt wire/builder |
 | `ovis2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `ovis2_5` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `parakeet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -546,12 +546,12 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `recurrent_gemma` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `reformer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `regnet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `rembert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `rembert` | GAP-TEXT | `-` | proven blocker: encoder-only ReMarkupable BERT, not a causal decoder |
 | `resnet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `roberta` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `roberta_prelayernorm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `roc_bert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `roformer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `roberta` | GAP-TEXT | `-` | proven blocker: encoder-only (`RobertaForCausalLM` is an MLM-head on the bidirectional encoder), not a causal decoder |
+| `roberta_prelayernorm` | GAP-TEXT | `-` | proven blocker: encoder-only RoBERTa pre-LN variant, not a causal decoder |
+| `roc_bert` | GAP-TEXT | `-` | proven blocker: encoder-only Chinese BERT variant, not a causal decoder |
+| `roformer` | GAP-TEXT | `-` | proven blocker: encoder-only RoBERTa with rotary embeddings (MLM), not a causal decoder |
 | `rwkv` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `sam` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `sam2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -614,13 +614,13 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `weathernext2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `xcodec` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `xcodec2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `xglm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `xglm` | GAP-TEXT | `-` | proven blocker: sinusoidal positions computed in-graph (no position tensor for learned-pos builders) plus encoder_attn modules in decoder layers; no xglm wire/builder |
 | `xlm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `xlm_roberta` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `xlm_roberta_xl` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `xlm_roberta` | GAP-TEXT | `-` | proven blocker: encoder-only multilingual BERT (MLM head variants), not a causal decoder |
+| `xlm_roberta_xl` | GAP-TEXT | `-` | proven blocker: encoder-only XLM-RoBERTa-XL, not a causal decoder |
 | `xlnet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `xlstm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `xmod` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `xmod` | GAP-TEXT | `-` | proven blocker: encoder-only mBERT-family with language embeddings, not a causal decoder |
 | `yoso` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `youtu` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `zamba` | GAP-TEXT | `-` | no catalog wire / no converter spec |

@@ -13,6 +13,9 @@ namespace quant {
 void FusionGpt2Model::load_arch_hparams(FusionArchLoader& ml) {
     auto& hp = hparams_;
     ml.get_f32("attention.layer_norm_epsilon", hp.f_norm_eps, true);
+    // Optional token-embedding scale (BioGPT scaled word embedding);
+    // absent leaves the shared backbone unscaled, as before.
+    ml.get_f32("embedding_scale", hp.f_embedding_scale, false);
     hp.rope_enabled = false;
     switch (hp.n_layer()) {
         case 12: set_size_label("small"); break;
