@@ -359,6 +359,14 @@ public:
     // Top-k indices per token column of scores [n_kv, n_tok] -> I32 [k, n_tok]
     // (k clamped to n_kv). Indices are in no particular order.
     FusionTensor top_k(FusionTensor scores, int64_t k) const;
+    // Hyper-connection Sinkhorn normalization of comb [dst,src,n_tok]:
+    // row softmax over dst, +eps, then column normalization followed by
+    // (iters-1) row/column normalization rounds. eps is a 1-element
+    // caller-supplied input tensor.
+    FusionTensor hc_sinkhorn(FusionTensor comb, FusionTensor eps, int64_t iters) const;
+    // Hyper-connection stream collapse: sum_h x[:,h,:] * w[h,:] with
+    // x [n_embd,hc,n_tok], w [hc,n_tok] -> [n_embd,n_tok].
+    FusionTensor hc_pre(FusionTensor x, FusionTensor weights) const;
     FusionTensor build_inp_embd(FusionTensor tok_embd) const;
     FusionTensor build_inp_pos() const;
     FusionTensor build_inp_out_ids() const;

@@ -3486,6 +3486,69 @@ int main() {
             check_vec("attn_kv_rows_indexer_values", out, {0, 0, 3, 0}, 1e-4);
         }
     }
+
+    // ---- hyper-connection sinkhorn: independent recomputation ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto comb = graph.input_tensor("comb", 2, 2, 1);
+        auto eps = graph.input_tensor("hc_eps", 1, 1, 1);
+        graph.t_logits = graph.hc_sinkhorn(comb, eps, 2);
+        const float cv[4] = {2, 0, 0, 2}; // [dst,src]: (0,0)=2,(1,0)=0,(0,1)=0,(1,1)=2
+        const float ev[1] = {0.01f};
+        Inputs inputs;
+        inputs["comb"] = {cv, 4};
+        inputs["hc_eps"] = {ev, 1};
+        std::vector<float> out;
+        if (run_case("hc_sinkhorn", graph, inputs, out)) {
+            // Independent recomputation of the pinned algorithm.
+            double a[2][2] = {{2, 0}, {0, 2}}; // [dst][src]
+            const double e = 0.01;
+            for (int s = 0; s < 2; ++s) {
+                const double m = std::max(a[0][s], a[1][s]);
+                const double e0 = std::exp(a[0][s] - m), e1 = std::exp(a[1][s] - m);
+                a[0][s] = e0 / (e0 + e1);
+                a[1][s] = e1 / (e0 + e1);
+            }
+            for (auto& row : a) for (double& v : row) v += e;
+            auto norm_cols = [&]() {
+                for (int d = 0; d < 2; ++d) {
+                    const double cs = a[d][0] + a[d][1] + e;
+                    a[d][0] /= cs;
+                    a[d][1] /= cs;
+                }
+            };
+            auto norm_rows = [&]() {
+                for (int s = 0; s < 2; ++s) {
+                    const double rs = a[0][s] + a[1][s] + e;
+                    a[0][s] /= rs;
+                    a[1][s] /= rs;
+                }
+            };
+            norm_cols();
+            norm_rows();
+            norm_cols();
+            check_vec("hc_sinkhorn_values", out, {a[0][0], a[1][0], a[0][1], a[1][1]}, 1e-4);
+        }
+    }
+
+    // ---- hyper-connection stream collapse (hc_pre) ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 2, 1);
+        auto w = graph.input_tensor("w", 2, 1, 1);
+        graph.t_logits = graph.hc_pre(x, w);
+        const float xv[4] = {1, 2, 3, 4}; // stream0=(1,2), stream1=(3,4)
+        const float wv[2] = {0.5f, 2.0f};
+        Inputs inputs;
+        inputs["x"] = {xv, 4};
+        inputs["w"] = {wv, 2};
+        std::vector<float> out;
+        if (run_case("hc_pre", graph, inputs, out)) {
+            check_vec("hc_pre_values", out, {0.5 * 1 + 2 * 3, 0.5 * 2 + 2 * 4}, 1e-4);
+        }
+    }
     // CloverMoe numeric check: single gated-delta layer + MoE; conv and
     // SSM recurrent states fed back; two steps equal one-shot bitwise.
     {
