@@ -2420,7 +2420,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 117, "supported wire arch count is 117 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 118, "supported wire arch count is 118 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2446,7 +2446,7 @@ void test_supported_registry() {
               contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2") && contains("zaya1") &&
               contains("xing4_0") && contains("dots3note") && contains("hy_v4") && contains("bailingmoe3") &&
               contains("beam") && contains("llama4") && contains("qwen3next") && contains("clover_moe") &&
-              contains("metis16"),
+              contains("metis16") && contains("raon1"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -6935,6 +6935,120 @@ void test_metis16() {
     check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "metis16 shared gate_up split gate");
 }
 
+void test_raon1() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Raon1MiniForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":1,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"rda_config\":{\"num_heads\":1,\"head_dim\":4,\"conv_kernel_size\":4,\"full_rank_gate\":true,"
+        "\"mla_layers\":[2],\"rda_layers\":[1],\"gate_lower_bound\":-5.0},"
+        "\"mla_use_nope\":true,\"mla_use_output_gate\":true,\"hidden_act\":\"situ\","
+        "\"moe_router_activation_func\":\"sigmoid\",\"moe_layer_freq\":1,"
+        "\"q_lora_rank\":4,\"kv_lora_rank\":4,\"qk_rope_head_dim\":2,\"qk_nope_head_dim\":2,"
+        "\"v_head_dim\":2,\"moe_intermediate_size\":8,\"num_shared_experts\":1,"
+        "\"first_k_dense_replace\":0,\"routed_scaling_factor\":1.5,\"moe_renormalize\":true,"
+        "\"activation_situ_beta\":0.5,\"activation_situ_linear_beta\":0.25,\"num_experts\":2}";
+    auto mhc_tensors = [](uint64_t bid) {
+        std::vector<FixtureTensor> out;
+        const std::string pre = "model.layers." + std::to_string(bid) + ".";
+        const char* sites[] = {"self_attn_raon_mhc", "mlp_raon_mhc"};
+        int s = 0;
+        for (const char* site : sites) {
+            const std::string p = pre + site + ".";
+            out.push_back({p + "phi_pre.weight", {2, 4}, seq(100 * s + bid * 10, 8)});
+            out.push_back({p + "phi_post.weight", {2, 4}, seq(200 * s + bid * 10, 8)});
+            out.push_back({p + "res.phi_z.weight", {2, 4}, seq(300 * s + bid * 10, 8)});
+            out.push_back({p + "b_pre.weight", {2}, seq(400 * s + bid * 10, 2)});
+            out.push_back({p + "b_post.weight", {2}, seq(500 * s + bid * 10, 2)});
+            out.push_back({p + "res.b_z.weight", {2}, seq(600 * s + bid * 10, 2)});
+            out.push_back({p + "alpha_pre.weight", {1}, {0.1f}});
+            out.push_back({p + "alpha_post.weight", {1}, {0.2f}});
+            out.push_back({p + "res.alpha_z.weight", {1}, {0.3f}});
+            out.push_back({p + "res.eta.weight", {1}, {0.4f}});
+            ++s;
+        }
+        return out;
+    };
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 4}, seq(100, 20)},
+        {"model.norm.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        // layer 0: RDA linear attention
+        {"model.layers.0.input_layernorm.weight", {4}, seq(800, 4)},
+        {"model.layers.0.post_attention_layernorm.weight", {4}, seq(900, 4)},
+        {"model.layers.0.self_attn.q_conv1d.weight", {8, 4}, seq(200, 32)},
+        {"model.layers.0.self_attn.k_conv1d.weight", {8, 4}, seq(300, 32)},
+        {"model.layers.0.self_attn.v_conv1d.weight", {8, 4}, seq(400, 32)},
+        {"model.layers.0.self_attn.dt_proj.weight", {4, 4}, seq(500, 16)},
+        {"model.layers.0.self_attn.A_log", {4}, std::vector<float>(4, 0.0f)},
+        {"model.layers.0.self_attn.b_proj.weight", {4, 4}, seq(600, 16)},
+        {"model.layers.0.self_attn.f_a_proj.weight", {4, 4}, seq(700, 16)},
+        {"model.layers.0.self_attn.f_b_proj.weight", {4, 4}, seq(800, 16)},
+        {"model.layers.0.self_attn.rda_w_proj.weight", {4, 4}, seq(900, 16)},
+        {"model.layers.0.self_attn.o_norm.weight", {4}, seq(950, 4)},
+        {"model.layers.0.self_attn.g_proj.weight", {4, 4}, seq(1000, 16)},
+        // layer 1: MLA full attention
+        {"model.layers.1.input_layernorm.weight", {4}, seq(1800, 4)},
+        {"model.layers.1.post_attention_layernorm.weight", {4}, seq(1900, 4)},
+        {"model.layers.1.self_attn.q_a_proj.weight", {4, 4}, seq(0, 16)},
+        {"model.layers.1.self_attn.q_b_proj.weight", {4, 4}, seq(100, 16)},
+        {"model.layers.1.self_attn.kv_a_proj_with_mqa.weight", {4, 4}, seq(200, 16)},
+        {"model.layers.1.self_attn.kv_b_proj.weight", {4, 4}, seq(0, 16)},
+        {"model.layers.1.self_attn.o_proj.weight", {4, 4}, seq(400, 16)},
+        {"model.layers.1.self_attn.q_a_layernorm.weight", {4}, seq(1600, 4)},
+        {"model.layers.1.self_attn.kv_a_layernorm.weight", {4}, seq(1610, 4)},
+        {"model.layers.1.self_attn.g_proj.weight", {4, 4}, seq(1700, 16)},
+    };
+    for (uint64_t bid = 0; bid < 2; ++bid) {
+        for (auto& t : mhc_tensors(bid)) tensors.push_back(std::move(t));
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.gate.weight", {2, 4}, seq(450 + bid * 100, 8)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.gate.e_score_correction", {2}, seq(460 + bid * 100, 2)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.experts.0.gate_proj.weight", {8, 4}, seq(2000 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.experts.0.up_proj.weight", {8, 4}, seq(2100 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.experts.0.down_proj.weight", {4, 8}, seq(2200 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.experts.1.gate_proj.weight", {8, 4}, seq(2300 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.experts.1.up_proj.weight", {8, 4}, seq(2400 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.experts.1.down_proj.weight", {4, 8}, seq(2500 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.shared_experts.gate_proj.weight", {8, 4}, seq(2600 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.shared_experts.up_proj.weight", {8, 4}, seq(2700 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".moe.shared_experts.down_proj.weight", {4, 8}, seq(2800 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.gate_proj.weight", {8, 4}, seq(3000 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.up_proj.weight", {8, 4}, seq(3100 + bid * 1000, 32)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.down_proj.weight", {4, 8}, seq(3200 + bid * 1000, 32)});
+    }
+    tensors.push_back({"model.layers.2.input_layernorm.weight", {4}, seq(9999, 4)});
+    const auto dir = make_fixture_dir("fixture_raon1", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_raon1.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "raon1"), "raon1 arch");
+    check(meta_is_u32(file, "raon1.ssm.conv_kernel", 4), "raon1 conv kernel");
+    check(meta_is_u32(file, "raon1.ssm.time_step_rank", 128), "raon1 decay rank default");
+    check(meta_is_f32(file, "raon1.kda.gate_lower_bound", -5.0f), "raon1 gate lower bound");
+    check(meta_is_f32(file, "raon1.activation.situ_beta", 0.5f), "raon1 situ beta");
+    check(meta_is_u32(file, "raon1.hyper_connection.count", 4), "raon1 hc streams default");
+    const auto* kv = file.find_metadata("raon1.attention.head_count_kv");
+    check(kv != nullptr && kv->array_value.size() == 2 && kv->array_value[0].unsigned_value == 0 &&
+              kv->array_value[1].unsigned_value == 1,
+          "raon1 per-layer kv array [0,1]");
+    check(file.find_tensor("blk.0.hc_attn_fn.weight") != nullptr, "raon1 hc attn fn generated");
+    check(file.find_tensor("blk.0.hc_attn_scale.weight") != nullptr, "raon1 hc attn scale generated");
+    check(file.find_tensor("blk.1.hc_ffn_base.weight") != nullptr, "raon1 hc ffn base generated");
+    check(file.find_tensor("blk.0.ssm_g.weight") != nullptr, "raon1 g_proj on RDA layer -> ssm_g");
+    check(file.find_tensor("blk.1.attn_gate.weight") != nullptr, "raon1 g_proj on MLA layer -> attn_gate");
+    const auto* conv = file.find_tensor("blk.0.ssm_conv1d_q.weight");
+    check(conv != nullptr && conv->dimensions == std::vector<uint64_t>({4, 1, 8, 1}), "raon1 conv view dims");
+    const auto* kb = file.find_tensor("blk.1.attn_k_b.weight");
+    check(kb != nullptr && kb->dimensions == std::vector<uint64_t>({2, 4, 1}), "raon1 k_b split dims");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "raon1 shared gate present");
+    bool mtp_dropped = false;
+    for (const std::string& s : report.skipped_tensors) {
+        mtp_dropped = mtp_dropped || s == "model.layers.2.input_layernorm.weight";
+    }
+    check(mtp_dropped, "raon1 MTP layer dropped recorded");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -7210,6 +7324,7 @@ int main() {
     test_qwen3next();
     test_clover_moe();
     test_metis16();
+    test_raon1();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
