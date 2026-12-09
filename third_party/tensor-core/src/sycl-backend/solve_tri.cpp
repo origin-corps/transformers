@@ -167,6 +167,11 @@ inline void quant_tensor_sycl_op_solve_tri(quant_tensor_backend_sycl_context & c
 }
 
 void quant_tensor_sycl_solve_tri(quant_tensor_backend_sycl_context & ctx, quant_tensor_tensor * dst) {
+    // Only the default left/lower/non-uni variant is implemented here;
+    // other variants are implemented by the CPU backend (loud elsewhere).
+    if (!(((const int32_t *) dst->op_params)[0] == 1 && ((const int32_t *) dst->op_params)[1] == 1 && ((const int32_t *) dst->op_params)[2] == 0)) {
+        QUANT_TENSOR_ABORT("SOLVE_TRI variant unsupported on this backend (CPU backend only)");
+    }
     scope_op_debug_print scope_dbg_print(__func__, dst, /*num_src=*/2);
     quant_tensor_sycl_op_solve_tri(ctx, dst);
 }
