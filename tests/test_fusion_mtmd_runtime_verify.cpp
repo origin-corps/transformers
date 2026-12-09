@@ -9197,6 +9197,63 @@ void case_quant_load_mimo(fusion_mtmd_backends & backends) {
 }
 
 
+void case_quant_mlp_file_bitwise(fusion_mtmd_backends & backends) {
+    if (!want_case("QUANT_MLP_FILE")) return;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MLP);
+    m.hparams.n_layer = 2;
+    m.hparams.has_llava_projector = true;
+    m.layers.resize(2); // loader loads all n_layer tensors; graph runs [0, n_layer-1)
+    std::vector<quant_tensor_tensor *> ft;
+    for (int li = 0; li < 2; li++) {
+        auto & L = m.layers[li];
+        const std::string base = "v.blk." + std::to_string(li);
+        L.ln_1_w = s.make((base + ".ln1.weight").c_str(), FillKind::NormW, {kEmbd});
+        L.ln_1_b = s.make((base + ".ln1.bias").c_str(), FillKind::Bias, {kEmbd});
+        L.q_w    = s.make((base + ".attn_q.weight").c_str(), FillKind::Mat, {kEmbd, kEmbd});
+        L.k_w    = s.make((base + ".attn_k.weight").c_str(), FillKind::Mat, {kEmbd, kEmbd});
+        L.v_w    = s.make((base + ".attn_v.weight").c_str(), FillKind::Mat, {kEmbd, kEmbd});
+        L.o_w    = s.make((base + ".attn_out.weight").c_str(), FillKind::Mat, {kEmbd, kEmbd});
+        L.o_b    = s.make((base + ".attn_out.bias").c_str(), FillKind::Bias, {kEmbd});
+        L.ln_2_w = s.make((base + ".ln2.weight").c_str(), FillKind::NormW, {kEmbd});
+        L.ln_2_b = s.make((base + ".ln2.bias").c_str(), FillKind::Bias, {kEmbd});
+        L.ff_up_w   = s.make((base + ".ffn_up.weight").c_str(), FillKind::Mat, {kEmbd, kFF});
+        L.ff_down_w = s.make((base + ".ffn_down.weight").c_str(), FillKind::Mat, {kFF, kEmbd});
+        ft.insert(ft.end(), {L.ln_1_w, L.ln_1_b, L.q_w, L.k_w, L.v_w, L.o_w, L.o_b, L.ln_2_w, L.ln_2_b, L.ff_up_w, L.ff_down_w});
+    }
+    m.patch_embeddings_0 = s.make("v.patch_embd.weight", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.position_embeddings = s.make("v.position_embd.weight", FillKind::Pos, {kEmbd, 16});
+    m.mm_0_w = s.make("mm.0.weight", FillKind::Mat, {kEmbd, kFF});
+    m.mm_0_b = s.make("mm.0.bias", FillKind::Bias, {kFF});
+    m.mm_2_w = s.make("mm.2.weight", FillKind::Mat, {kFF, kText});
+    m.mm_2_b = s.make("mm.2.bias", FillKind::Bias, {kText});
+    ft.insert(ft.end(), {m.patch_embeddings_0, m.position_embeddings, m.mm_0_w, m.mm_0_b, m.mm_2_w, m.mm_2_b});
+    s.finish(backends.backend_cpu);
+
+    const float mean[3] = {0, 0, 0};
+    const float stdv[3] = {1, 1, 1};
+    auto man = quant_manifest_of({
+        quant_kv_str("general.name", "synth-mlp"),
+        quant_kv_bool("clip.has_vision_encoder", true),
+        quant_kv_str("clip.projector_type", "mlp"),
+        quant_kv_bool("clip.use_gelu", true),
+        quant_kv_u32("clip.vision.embedding_length", kEmbd),
+        quant_kv_u32("clip.vision.attention.head_count", kHead),
+        quant_kv_u32("clip.vision.attention.head_count_kv", kHead),
+        quant_kv_u32("clip.vision.feed_forward_length", kFF),
+        quant_kv_u32("clip.vision.block_count", 2),
+        quant_kv_u32("clip.vision.projection_dim", kText),
+        quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f),
+        quant_kv_u32("clip.vision.image_size", 256),
+        quant_kv_u32("clip.vision.patch_size", kPatch),
+        quant_kv_arr_f32("clip.vision.image_mean", mean, 3),
+        quant_kv_arr_f32("clip.vision.image_std", stdv, 3),
+    }, ft);
+    run_quant_file_case("QUANT_MLP_FILE", backends, man, ft, FUSION_MTMD_PROJECTOR_TYPE_MLP, make_image(kImg, kImg, false), false);
+}
+
 } // namespace
 
 int main() {
@@ -9280,6 +9337,7 @@ int main() {
     case_quant_gemma3_bitwise(backends);
     case_quant_qwen2vl_bitwise(backends);
     case_quant_siglip_bitwise(backends);
+    case_quant_mlp_file_bitwise(backends);
     case_quant_minicpmv_bitwise(backends);
     case_quant_deepseekocr_bitwise(backends);
     case_quant_granite4_bitwise(backends);
