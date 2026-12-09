@@ -64,6 +64,8 @@ int64_t MoEBlock::param_count() const {
     count += attention.o_proj.param_count();
     count += attention_norm.weight.numel();
     count += ffn_norm.weight.numel();
+    if (attention.q_norm) count += attention.q_norm->weight.numel();
+    if (attention.k_norm) count += attention.k_norm->weight.numel();
     count += moe->router_weight.param_count();
 
     // ALL stored expert parameters (all experts in the pool)
@@ -90,6 +92,8 @@ int64_t MoEBlock::activated_param_count() const {
     count += attention.o_proj.param_count();
     count += attention_norm.weight.numel();
     count += ffn_norm.weight.numel();
+    if (attention.q_norm) count += attention.q_norm->weight.numel();
+    if (attention.k_norm) count += attention.k_norm->weight.numel();
     count += moe->router_weight.param_count();
 
     // Only top-k expert parameters active per token

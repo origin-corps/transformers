@@ -1188,6 +1188,183 @@ void test_peek_llama() {
           "llama peek arch/context: " + arch + "/" + std::to_string(ctx));
 }
 
+void fill_seq_f32(quant::Tensor& t, float start) {
+    float* d = t.data<float>();
+    for (int64_t i = 0; i < t.numel(); ++i) d[i] = start + static_cast<float>(i) * 0.01f;
+}
+
+bool tensors_bitwise_eq(const quant::Tensor& a, const quant::Tensor& b) {
+    if (a.numel() != b.numel()) return false;
+    if (a.numel() == 0) return true;
+    return std::memcmp(a.data<float>(), b.data<float>(),
+                       static_cast<size_t>(a.numel()) * sizeof(float)) == 0;
+}
+
+void test_native_save_load_roundtrip() {
+    // DenseModel with QK-norms + biases -> save -> load bitwise.
+    {
+        quant::TransformerConfig cfg;
+        cfg.vocab_size = 5;
+        cfg.hidden_size = 8;
+        cfg.num_layers = 1;
+        cfg.num_heads = 2;
+        cfg.num_kv_heads = 1;
+        cfg.head_dim = 4;
+        cfg.ffn_hidden_size = 16;
+        cfg.max_seq_len = 64;
+        cfg.rope_theta = 1000000.0f;
+        quant::DenseModel model(cfg);
+        fill_seq_f32(model.tok_embeddings->weight, 1.0f);
+        auto& blk = *model.layers[0];
+        fill_seq_f32(blk.attention_norm.weight, 2.0f);
+        blk.attention.q_norm.emplace(cfg.head_dim, cfg.norm_eps);
+        fill_seq_f32(blk.attention.q_norm->weight, 3.0f);
+        blk.attention.k_norm.emplace(cfg.head_dim, cfg.norm_eps);
+        fill_seq_f32(blk.attention.k_norm->weight, 4.0f);
+        fill_seq_f32(blk.attention.q_proj.weight, 5.0f);
+        fill_seq_f32(blk.attention.q_proj.bias, 6.0f);
+        fill_seq_f32(blk.attention.k_proj.weight, 7.0f);
+        fill_seq_f32(blk.attention.k_proj.bias, 8.0f);
+        fill_seq_f32(blk.attention.v_proj.weight, 9.0f);
+        fill_seq_f32(blk.attention.o_proj.weight, 10.0f);
+        fill_seq_f32(blk.ffn_norm.weight, 11.0f);
+        fill_seq_f32(blk.ffn.gate_proj.weight, 12.0f);
+        fill_seq_f32(blk.ffn.up_proj.weight, 13.0f);
+        fill_seq_f32(blk.ffn.down_proj.weight, 14.0f);
+        fill_seq_f32(model.norm->weight, 15.0f);
+        fill_seq_f32(model.lm_head->weight, 16.0f);
+
+        const int64_t params_with_norms = model.param_count();
+        model.save("fixture_native_dense_rt.quant");
+
+        quant::DenseModel loaded;
+        bool ok = true;
+        try {
+            loaded.load("fixture_native_dense_rt.quant");
+        } catch (const std::exception& e) {
+            ok = false;
+            check(false, std::string("DenseModel save->load succeeds: ") + e.what());
+        }
+        if (ok) {
+            check(loaded.layers[0]->attention.q_norm.has_value() &&
+                      loaded.layers[0]->attention.k_norm.has_value(),
+                  "DenseModel roundtrip: QK norms restored");
+            check(tensors_bitwise_eq(loaded.layers[0]->attention.q_norm->weight,
+                                     blk.attention.q_norm->weight),
+                  "DenseModel roundtrip: q_norm weight bitwise");
+            check(tensors_bitwise_eq(loaded.layers[0]->attention.k_norm->weight,
+                                     blk.attention.k_norm->weight),
+                  "DenseModel roundtrip: k_norm weight bitwise");
+            check(tensors_bitwise_eq(loaded.layers[0]->attention.q_proj.bias,
+                                     blk.attention.q_proj.bias),
+                  "DenseModel roundtrip: q bias bitwise");
+            check(tensors_bitwise_eq(loaded.layers[0]->attention.k_proj.bias,
+                                     blk.attention.k_proj.bias),
+                  "DenseModel roundtrip: k bias bitwise");
+            check(loaded.param_count() == params_with_norms,
+                  "DenseModel param_count includes QK-norm params");
+            // param_count delta vs same model without norms = 2*head_dim.
+            quant::DenseModel plain(cfg);
+            check(params_with_norms - plain.param_count() == 2 * cfg.head_dim,
+                  "DenseModel param_count QK-norm delta == 2*head_dim");
+
+            quant::Tensor ids(quant::Shape{1, 2});
+            quant::Tensor pos(quant::Shape{1, 2});
+            ids.data<float>()[0] = 3.0f;
+            ids.data<float>()[1] = 4.0f;
+            pos.data<float>()[0] = 0.0f;
+            pos.data<float>()[1] = 1.0f;
+            const quant::Tensor a = model.forward(ids, pos, nullptr);
+            const quant::Tensor b = loaded.forward(ids, pos, nullptr);
+            bool same = a.numel() == b.numel();
+            for (int64_t i = 0; i < a.numel() && same; ++i)
+                same = std::memcmp(&a.data<float>()[i], &b.data<float>()[i], sizeof(float)) == 0;
+            check(same, "DenseModel save->load logits bitwise equal");
+        }
+    }
+    // MoEModel with QK-norms + biases -> save -> load bitwise.
+    {
+        quant::TransformerConfig cfg;
+        cfg.vocab_size = 5;
+        cfg.hidden_size = 8;
+        cfg.num_layers = 1;
+        cfg.num_heads = 2;
+        cfg.num_kv_heads = 1;
+        cfg.head_dim = 4;
+        cfg.ffn_hidden_size = 16;
+        cfg.max_seq_len = 64;
+        quant::moe::MoEAllConfig moe_cfg;
+        moe_cfg.num_experts = 2;
+        moe_cfg.top_k = 1;
+        moe_cfg.expert_hidden_size = 8;
+        moe_cfg.use_shared_expert = false;
+        moe_cfg.num_shared_experts = 0;
+        quant::MoEModel model(cfg, moe_cfg);
+        fill_seq_f32(model.tok_embeddings->weight, 1.0f);
+        auto& blk = model.layers[0];
+        fill_seq_f32(blk.attention_norm.weight, 2.0f);
+        blk.attention.q_norm.emplace(cfg.head_dim, cfg.norm_eps);
+        fill_seq_f32(blk.attention.q_norm->weight, 3.0f);
+        blk.attention.k_norm.emplace(cfg.head_dim, cfg.norm_eps);
+        fill_seq_f32(blk.attention.k_norm->weight, 4.0f);
+        fill_seq_f32(blk.attention.q_proj.weight, 5.0f);
+        fill_seq_f32(blk.attention.q_proj.bias, 6.0f);
+        fill_seq_f32(blk.attention.k_proj.weight, 7.0f);
+        fill_seq_f32(blk.attention.v_proj.weight, 9.0f);
+        fill_seq_f32(blk.attention.o_proj.weight, 10.0f);
+        fill_seq_f32(blk.ffn_norm.weight, 11.0f);
+        fill_seq_f32(blk.moe->router_weight.weight, 12.0f);
+        for (auto& e : blk.moe->experts) {
+            fill_seq_f32(e.gate_proj.weight, 13.0f);
+            fill_seq_f32(e.up_proj.weight, 14.0f);
+            fill_seq_f32(e.down_proj.weight, 15.0f);
+        }
+        fill_seq_f32(model.norm->weight, 16.0f);
+        fill_seq_f32(model.lm_head->weight, 17.0f);
+
+        const int64_t params_with_norms = model.param_count();
+        model.save("fixture_native_moe_rt.quant");
+
+        quant::MoEModel loaded(cfg, moe_cfg);
+        bool ok = true;
+        try {
+            loaded.load("fixture_native_moe_rt.quant");
+        } catch (const std::exception& e) {
+            ok = false;
+            check(false, std::string("MoEModel save->load succeeds: ") + e.what());
+        }
+        if (ok) {
+            check(loaded.layers[0].attention.q_norm.has_value() &&
+                      loaded.layers[0].attention.k_norm.has_value(),
+                  "MoEModel roundtrip: QK norms restored");
+            check(tensors_bitwise_eq(loaded.layers[0].attention.q_norm->weight,
+                                     blk.attention.q_norm->weight),
+                  "MoEModel roundtrip: q_norm weight bitwise");
+            check(tensors_bitwise_eq(loaded.layers[0].attention.q_proj.bias,
+                                     blk.attention.q_proj.bias),
+                  "MoEModel roundtrip: q bias bitwise");
+            check(loaded.param_count() == params_with_norms,
+                  "MoEModel param_count includes QK-norm params");
+            quant::MoEModel plain(cfg, moe_cfg);
+            check(params_with_norms - plain.param_count() == 2 * cfg.head_dim,
+                  "MoEModel param_count QK-norm delta == 2*head_dim");
+
+            quant::Tensor ids(quant::Shape{1, 2});
+            quant::Tensor pos(quant::Shape{1, 2});
+            ids.data<float>()[0] = 3.0f;
+            ids.data<float>()[1] = 4.0f;
+            pos.data<float>()[0] = 0.0f;
+            pos.data<float>()[1] = 1.0f;
+            const quant::Tensor a = model.forward(ids, pos, nullptr);
+            const quant::Tensor b = loaded.forward(ids, pos, nullptr);
+            bool same = a.numel() == b.numel();
+            for (int64_t i = 0; i < a.numel() && same; ++i)
+                same = std::memcmp(&a.data<float>()[i], &b.data<float>()[i], sizeof(float)) == 0;
+            check(same, "MoEModel save->load logits bitwise equal");
+        }
+    }
+}
+
 void test_loud_failures() {
     ModelWireIoResult io;
     auto expect_write_fail = [&](ModelWireFile f, const char* needle, const char* what) {
@@ -1304,6 +1481,7 @@ int main() {
     test_qwen3moe_e2e();
     test_uneven_stack_loudfail();
     test_peek_llama();
+    test_native_save_load_roundtrip();
     test_loud_failures();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

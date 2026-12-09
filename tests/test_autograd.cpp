@@ -1,6 +1,7 @@
 // test_autograd.cpp — grad-chain: matmul/add/mul/silu/rms_norm backward correctness vs numeric grad
 #include "quant/autograd.h"
 #include "quant/tensor.h"
+#include "quant/transformer.h"
 #include "quant/test.h"
 
 #include <algorithm>
@@ -323,6 +324,77 @@ static void test_rms_norm_backward() {
     engine.reset();
 }
 
+static void test_qk_norm_backward() {
+    TEST_SUITE("autograd qk_norm (per-head RMSNorm before RoPE)");
+    auto& engine = AutogradEngine::instance();
+
+    TransformerConfig cfg;
+    cfg.vocab_size = 16;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 16;
+    cfg.norm_eps = 1e-5f;
+
+    Attention attn(cfg);
+    attn.q_norm.emplace(cfg.head_dim, cfg.norm_eps);
+    attn.k_norm.emplace(cfg.head_dim, cfg.norm_eps);
+    fill_det(attn.q_norm->weight, 0.3f, 1.0f);
+    fill_det(attn.k_norm->weight, 0.3f, 0.9f);
+    fill_det(attn.q_proj.weight, 0.2f, 0.05f);
+    fill_det(attn.k_proj.weight, 0.2f, -0.03f);
+    fill_det(attn.v_proj.weight, 0.2f, 0.02f);
+    fill_det(attn.o_proj.weight, 0.2f, 0.0f);
+    fill_det(attn.q_proj.bias, 0.1f, 0.1f);
+    fill_det(attn.k_proj.bias, 0.1f, -0.05f);
+
+    Tensor x(Shape{1, 2, 8}, DType::F32);
+    fill_det(x, 0.4f, 0.1f);
+    Tensor pos(Shape{1, 2}, DType::F32);
+    pos.data<float>()[0] = 0.0f;
+    pos.data<float>()[1] = 1.0f;
+    Tensor mask(Shape{1, 1, 2, 2}, DType::F32);
+    mask.zero_();
+    mask.data<float>()[3] = -INFINITY;
+    KVCache cache;
+
+    attn.q_norm->weight.requires_grad(true);
+    attn.k_norm->weight.requires_grad(true);
+    attn.q_proj.weight.requires_grad(true);
+
+    engine.reset();
+    engine.register_parameter(&attn.q_norm->weight);
+    engine.register_parameter(&attn.k_norm->weight);
+    engine.register_parameter(&attn.q_proj.weight);
+    AutogradEngine::set_enabled(true);
+    Tensor out = attn.forward(x, pos, mask, cache, 0);
+    float fwd = sum_loss(out);
+    engine.backward(out);
+    engine.clear();
+    AutogradEngine::set_enabled(false);
+
+    TEST_CHECK(std::isfinite(fwd), "qk_norm forward finite");
+    TEST_CHECK(attn.q_norm->weight.has_grad(), "qk_norm: q_norm weight has grad");
+    TEST_CHECK(attn.k_norm->weight.has_grad(), "qk_norm: k_norm weight has grad");
+    TEST_CHECK(attn.q_proj.weight.has_grad(), "qk_norm: q_proj weight has grad");
+
+    // Numeric reference: same Attention on the inference path (autograd
+    // disabled), central differences per parameter entry.
+    auto loss_fn = [&]() -> float {
+        KVCache c2;
+        c2.init(1, cfg.max_seq_len, cfg.num_kv_heads, cfg.head_dim);
+        Tensor o = attn.forward(x, pos, mask, c2, 0);
+        return sum_loss(o);
+    };
+    float max_err = check_vs_numeric(
+        {&attn.q_norm->weight, &attn.k_norm->weight, &attn.q_proj.weight}, loss_fn, "qk_norm");
+    TEST_CHECK(max_err < kTol, "qk_norm backward matches numeric grad (norm-before-RoPE)");
+    engine.reset();
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     printf("Transformers-Fusion — Autograd Test Suite\n");
@@ -334,6 +406,7 @@ int main() {
     test_grad_chain();
     test_silu_backward();
     test_rms_norm_backward();
+    test_qk_norm_backward();
 
     printf("\n==========================================\n");
     return TEST_REPORT() > 0 ? 1 : 0;
