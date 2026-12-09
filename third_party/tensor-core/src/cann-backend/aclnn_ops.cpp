@@ -827,6 +827,12 @@ void quant_tensor_cann_solve_tri(quant_tensor_backend_cann_context & ctx, quant_
     quant_tensor_tensor * src0 = dst->src[0];  // A: [N, N, B2, B3] lower triangular
     quant_tensor_tensor * src1 = dst->src[1];  // B: [K, N, B2, B3]
 
+    // Only the default left/lower/non-uni variant is implemented here;
+    // other variants are implemented by the CPU backend (loud elsewhere).
+    if (!(((const int32_t *) dst->op_params)[0] == 1 && ((const int32_t *) dst->op_params)[1] == 1 && ((const int32_t *) dst->op_params)[2] == 0)) {
+        QUANT_TENSOR_ABORT("SOLVE_TRI variant unsupported on this backend (CPU backend only)");
+    }
+
     acl_tensor_ptr acl_a = quant_tensor_cann_create_tensor(src0);
     acl_tensor_ptr acl_b = quant_tensor_cann_create_tensor(src1);
     acl_tensor_ptr acl_x = quant_tensor_cann_create_tensor(dst);

@@ -1105,6 +1105,11 @@ static webgpu_encoded_op quant_tensor_webgpu_solve_tri(webgpu_context & ctx,
                                                quant_tensor_tensor *    src0,
                                                quant_tensor_tensor *    src1,
                                                quant_tensor_tensor *    dst) {
+    // Only the default left/lower/non-uni variant is implemented here;
+    // other variants are implemented by the CPU backend (loud elsewhere).
+    if (!(((const int32_t *) dst->op_params)[0] == 1 && ((const int32_t *) dst->op_params)[1] == 1 && ((const int32_t *) dst->op_params)[2] == 0)) {
+        QUANT_TENSOR_ABORT("SOLVE_TRI variant unsupported on this backend (CPU backend only)");
+    }
     quant_tensor_webgpu_shader_lib_context shader_lib_ctx = {};
     shader_lib_ctx.src0                           = src0;
     shader_lib_ctx.src1                           = src1;

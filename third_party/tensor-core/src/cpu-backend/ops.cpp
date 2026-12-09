@@ -592,7 +592,9 @@ static void quant_tensor_compute_forward_add_q_f32(
     const quant_tensor_tensor * src0 = dst->src[0];
     const quant_tensor_tensor * src1 = dst->src[1];
 
-    QUANT_TENSOR_ASSERT(quant_tensor_are_same_shape(src0, src1) && quant_tensor_are_same_shape(src0, dst));
+    // src1 may broadcast-repeat along any dimension (builder enforces
+    // quant_tensor_can_repeat(src1, src0)); dst matches src0 exactly.
+    QUANT_TENSOR_ASSERT(quant_tensor_are_same_shape(src0, dst));
 
     const int nr  = quant_tensor_nrows(src0);
 
@@ -634,10 +636,10 @@ static void quant_tensor_compute_forward_add_q_f32(
         const int i02 = (ir - i03*ne02*ne01)/ne01;
         const int i01 = (ir - i03*ne02*ne01 - i02*ne01);
 
-        // src1 and dst are same shape as src0 => same indices
-        const int i13 = i03;
-        const int i12 = i02;
-        const int i11 = i01;
+        // src1 indices repeat modulo its shape; dst matches src0 indices.
+        const int i13 = i03 % ne13;
+        const int i12 = i02 % ne12;
+        const int i11 = i01 % ne11;
 
         const int i3 = i03;
         const int i2 = i02;
@@ -649,8 +651,14 @@ static void quant_tensor_compute_forward_add_q_f32(
 
         // unquantize row from src0 to temp buffer
         dequantize_row_q(src0_row, wdata, ne00);
-        // add src1
-        quant_tensor_vec_acc_f32(ne00, wdata, src1_row);
+        // add src1 (fast path when src1 row covers the full row)
+        if (ne10 == ne00) {
+            quant_tensor_vec_acc_f32(ne00, wdata, src1_row);
+        } else {
+            for (int j = 0; j < ne00; ++j) {
+                wdata[j] += src1_row[j % ne10];
+            }
+        }
         // quantize row to dst
         if (quantize_row_q != NULL) {
             quantize_row_q(wdata, dst_row, ne00);
@@ -5495,9 +5503,15 @@ static void quant_tensor_compute_forward_get_rows_f16(
 
         QUANT_TENSOR_ASSERT(i01 >= 0 && i01 < ne01);
 
-        quant_tensor_cpu_fp16_to_fp32(
-            (const quant_tensor_fp16_t*) ((char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03),
-                       (float *) ((char *)  dst->data + i10*nb1  + i11*nb2  + i12*nb3), nc);
+        if (dst->type == QUANT_TENSOR_TYPE_F16) {
+            memcpy((char *) dst->data + i10*nb1 + i11*nb2 + i12*nb3,
+                   (const char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03,
+                   nc * sizeof(quant_tensor_fp16_t));
+        } else {
+            quant_tensor_cpu_fp16_to_fp32(
+                (const quant_tensor_fp16_t*) ((char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03),
+                           (float *) ((char *)  dst->data + i10*nb1  + i11*nb2  + i12*nb3), nc);
+        }
     }
 }
 
@@ -5536,9 +5550,15 @@ static void quant_tensor_compute_forward_get_rows_bf16(
 
         QUANT_TENSOR_ASSERT(i01 >= 0 && i01 < ne01);
 
-        quant_tensor_cpu_bf16_to_fp32(
-            (const quant_tensor_bf16_t *) ((char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03),
-                        (float *) ((char *)  dst->data + i10*nb1  + i11*nb2  + i12*nb3), nc);
+        if (dst->type == QUANT_TENSOR_TYPE_BF16) {
+            memcpy((char *) dst->data + i10*nb1 + i11*nb2 + i12*nb3,
+                   (const char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03,
+                   nc * sizeof(quant_tensor_bf16_t));
+        } else {
+            quant_tensor_cpu_bf16_to_fp32(
+                (const quant_tensor_bf16_t *) ((char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03),
+                            (float *) ((char *)  dst->data + i10*nb1  + i11*nb2  + i12*nb3), nc);
+        }
     }
 }
 
@@ -5820,7 +5840,12 @@ static void quant_tensor_compute_forward_get_rows_back_f32_f16(
 
         for (int j = 0; j < nc; ++j) {
             quant_tensor_fp16_t v = ((quant_tensor_fp16_t *) ((char *) src0->data + i*src0->nb[1]))[j];
-            ((float *) ((char *) dst->data + r*dst->nb[1]))[j] += QUANT_TENSOR_CPU_FP16_TO_FP32(v);
+            if (dst->type == QUANT_TENSOR_TYPE_F16) {
+                quant_tensor_fp16_t * d = &((quant_tensor_fp16_t *) ((char *) dst->data + r*dst->nb[1]))[j];
+                *d = quant_tensor_fp32_to_fp16(QUANT_TENSOR_CPU_FP16_TO_FP32(*d) + QUANT_TENSOR_CPU_FP16_TO_FP32(v));
+            } else {
+                ((float *) ((char *) dst->data + r*dst->nb[1]))[j] += QUANT_TENSOR_CPU_FP16_TO_FP32(v);
+            }
         }
     }
 }
@@ -11304,7 +11329,16 @@ static void quant_tensor_compute_forward_solve_tri_f32(const struct quant_tensor
 
     const int64_t k = ne10;   // number of RHS columns
     const int64_t n = ne11;   // A is n×n
-    const int64_t nr = ne02 * ne03 * k; // we're parallelizing on columns here, so seq x token x column will be the unit
+
+    // Variant flags set by quant_tensor_solve_tri builder:
+    // [0]=left (A X = B), [1]=lower, [2]=uni (implicit unit diagonal).
+    const bool left  = quant_tensor_get_op_params_i32(dst, 0) != 0;
+    const bool lower = quant_tensor_get_op_params_i32(dst, 1) != 0;
+    const bool uni   = quant_tensor_get_op_params_i32(dst, 2) != 0;
+
+    const int64_t nA = ne01;           // A is nA×nA (== n for left solves)
+    const int64_t unit = left ? k : n; // parallel unit: RHS column (left) or solution row (right)
+    const int64_t nr = ne02 * ne03 * unit;
 
     // chunks per thread
     const int64_t dr = (nr + nth - 1)/nth;
@@ -11318,25 +11352,71 @@ static void quant_tensor_compute_forward_solve_tri_f32(const struct quant_tensor
           float * X = (      float *) dst->data;   // [n, k, B1, B2]
 
     for (int64_t ir = ir0; ir < ir1; ++ir) {
-        const int64_t i03 = ir/(ne02*k);
-        const int64_t i02 = (ir - i03*ne02*k)/k;
-        const int64_t i01 = (ir - i03*ne02*k - i02*k);
+        const int64_t i03 = ir/(ne02*unit);
+        const int64_t i02 = (ir - i03*ne02*unit)/unit;
+        const int64_t i01 = (ir - i03*ne02*unit - i02*unit);
 
         const float * A_batch = A + i02 * nb02 / sizeof(float) + i03 * nb03 / sizeof(float);
         const float * B_batch = B + i02 * nb12 / sizeof(float) + i03 * nb13 / sizeof(float);
 
         float * X_batch = X + i02 * nb2 / sizeof(float) + i03 * nb3 / sizeof(float);
 
-        for (int64_t i00 = 0; i00 < n; ++i00) {
-            float sum = 0.0f;
-            for (int64_t t = 0; t < i00; ++t) {
-                sum += A_batch[i00 * n + t] * X_batch[t * k + i01];
+        if (left && lower && !uni) {
+            for (int64_t i00 = 0; i00 < n; ++i00) {
+                float sum = 0.0f;
+                for (int64_t t = 0; t < i00; ++t) {
+                    sum += A_batch[i00 * n + t] * X_batch[t * k + i01];
+                }
+
+                const float diag = A_batch[i00 * n + i00];
+                assert(diag != 0.0f && "Zero diagonal in triangular matrix");
+
+                X_batch[i00 * k + i01] = (B_batch[i00 * k + i01] - sum) / diag;
             }
-
-            const float diag = A_batch[i00 * n + i00];
-            assert(diag != 0.0f && "Zero diagonal in triangular matrix");
-
-            X_batch[i00 * k + i01] = (B_batch[i00 * k + i01] - sum) / diag;
+        } else if (left && lower && uni) {
+            for (int64_t i00 = 0; i00 < n; ++i00) {
+                float sum = 0.0f;
+                for (int64_t t = 0; t < i00; ++t) {
+                    sum += A_batch[i00 * n + t] * X_batch[t * k + i01];
+                }
+                X_batch[i00 * k + i01] = B_batch[i00 * k + i01] - sum;
+            }
+        } else if (left && !lower) {
+            for (int64_t i00 = n - 1; i00 >= 0; --i00) {
+                float sum = 0.0f;
+                for (int64_t t = i00 + 1; t < n; ++t) {
+                    sum += A_batch[i00 * n + t] * X_batch[t * k + i01];
+                }
+                const float diag = uni ? 1.0f : A_batch[i00 * n + i00];
+                assert(diag != 0.0f && "Zero diagonal in triangular matrix");
+                X_batch[i00 * k + i01] = (B_batch[i00 * k + i01] - sum) / diag;
+            }
+        } else if (!left && lower) {
+            // X A = B, A lower: solve per row of X from last column backwards.
+            float *       X_row = X_batch + i01 * k;
+            const float * B_row = B_batch + i01 * k;
+            for (int64_t j = nA - 1; j >= 0; --j) {
+                float sum = 0.0f;
+                for (int64_t t = j + 1; t < nA; ++t) {
+                    sum += X_row[t] * A_batch[t * nA + j];
+                }
+                const float diag = uni ? 1.0f : A_batch[j * nA + j];
+                assert(diag != 0.0f && "Zero diagonal in triangular matrix");
+                X_row[j] = (B_row[j] - sum) / diag;
+            }
+        } else {
+            // X A = B, A upper: solve per row of X from first column forwards.
+            float *       X_row = X_batch + i01 * k;
+            const float * B_row = B_batch + i01 * k;
+            for (int64_t j = 0; j < nA; ++j) {
+                float sum = 0.0f;
+                for (int64_t t = 0; t < j; ++t) {
+                    sum += X_row[t] * A_batch[t * nA + j];
+                }
+                const float diag = uni ? 1.0f : A_batch[j * nA + j];
+                assert(diag != 0.0f && "Zero diagonal in triangular matrix");
+                X_row[j] = (B_row[j] - sum) / diag;
+            }
         }
     }
 }
