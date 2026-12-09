@@ -6682,6 +6682,284 @@ void case_quant_load_music3(fusion_mtmd_backends & backends) {
 }
 
 
+void provision_chatterbox_wire(SynthModel & s) {
+    auto & m = s.model;
+    auto & c = m.cbx;
+    const int W = 512;
+    const int FF = 2048;
+    auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+        return s.make(name.c_str(), k, dims);
+    };
+    auto get = [&](const char * name) { return quant_tensor_get_tensor(m.ctx_data.get(), name); };
+    auto mklin = [&](const std::string & base, int in, int out) {
+        mk(base + ".weight", FillKind::Mat, {in, out});
+        mk(base + ".bias", FillKind::Bias, {out});
+    };
+    auto mkenc = [&](fusion_mtmd_chatterbox::enc_layer & l, const std::string & base) {
+        mk(base + ".norm_mha.weight", FillKind::NormW, {W});
+        mk(base + ".norm_mha.bias", FillKind::Bias, {W});
+        mklin(base + ".self_attn.linear_q", W, W);
+        mklin(base + ".self_attn.linear_k", W, W);
+        mklin(base + ".self_attn.linear_v", W, W);
+        mk(base + ".self_attn.linear_pos.weight", FillKind::Mat, {W, W});
+        mk(base + ".self_attn.pos_bias_u", FillKind::Bias, {64, 8});
+        mk(base + ".self_attn.pos_bias_v", FillKind::Bias, {64, 8});
+        mklin(base + ".self_attn.linear_out", W, W);
+        mk(base + ".norm_ff.weight", FillKind::NormW, {W});
+        mk(base + ".norm_ff.bias", FillKind::Bias, {W});
+        mklin(base + ".feed_forward.w_1", W, FF);
+        mklin(base + ".feed_forward.w_2", FF, W);
+        l.norm_mha_w = get((base + ".norm_mha.weight").c_str()); l.norm_mha_b = get((base + ".norm_mha.bias").c_str());
+        l.attn_q_w = get((base + ".self_attn.linear_q.weight").c_str()); l.attn_q_b = get((base + ".self_attn.linear_q.bias").c_str());
+        l.attn_k_w = get((base + ".self_attn.linear_k.weight").c_str()); l.attn_k_b = get((base + ".self_attn.linear_k.bias").c_str());
+        l.attn_v_w = get((base + ".self_attn.linear_v.weight").c_str()); l.attn_v_b = get((base + ".self_attn.linear_v.bias").c_str());
+        l.attn_pos_w = get((base + ".self_attn.linear_pos.weight").c_str());
+        l.attn_pos_bias_u = get((base + ".self_attn.pos_bias_u").c_str());
+        l.attn_pos_bias_v = get((base + ".self_attn.pos_bias_v").c_str());
+        l.attn_out_w = get((base + ".self_attn.linear_out.weight").c_str()); l.attn_out_b = get((base + ".self_attn.linear_out.bias").c_str());
+        l.norm_ff_w = get((base + ".norm_ff.weight").c_str()); l.norm_ff_b = get((base + ".norm_ff.bias").c_str());
+        l.ffn_1_w = get((base + ".feed_forward.w_1.weight").c_str()); l.ffn_1_b = get((base + ".feed_forward.w_1.bias").c_str());
+        l.ffn_2_w = get((base + ".feed_forward.w_2.weight").c_str()); l.ffn_2_b = get((base + ".feed_forward.w_2.bias").c_str());
+    };
+    mk("a.gen.flow.input_embedding.weight", FillKind::Mat, {W, 64});
+    mk("a.gen.flow.spk_embed_affine_layer.weight", FillKind::Mat, {192, 80});
+    mk("a.gen.flow.spk_embed_affine_layer.bias", FillKind::Bias, {80});
+    mklin("a.gen.fenc.embed.out.0", W, W);
+    mk("a.gen.fenc.embed.out.1.weight", FillKind::NormW, {W});
+    mk("a.gen.fenc.embed.out.1.bias", FillKind::Bias, {W});
+    mk("a.gen.fenc.pre_lookahead_layer.conv1.weight", FillKind::Mat, {4, W, W});
+    mk("a.gen.fenc.pre_lookahead_layer.conv1.bias", FillKind::Bias, {W});
+    mk("a.gen.fenc.pre_lookahead_layer.conv2.weight", FillKind::Mat, {3, W, W});
+    mk("a.gen.fenc.pre_lookahead_layer.conv2.bias", FillKind::Bias, {W});
+    c.enc.resize(1); mkenc(c.enc[0], "a.gen.fenc.encoders.0");
+    mk("a.gen.fenc.up_layer.conv.weight", FillKind::Mat, {5, W, W});
+    mk("a.gen.fenc.up_layer.conv.bias", FillKind::Bias, {W});
+    mklin("a.gen.fenc.up_embed.out.0", W, W);
+    mk("a.gen.fenc.up_embed.out.1.weight", FillKind::NormW, {W});
+    mk("a.gen.fenc.up_embed.out.1.bias", FillKind::Bias, {W});
+    c.up_enc.resize(1); mkenc(c.up_enc[0], "a.gen.fenc.up_encoders.0");
+    mk("a.gen.fenc.after_norm.weight", FillKind::NormW, {W});
+    mk("a.gen.fenc.after_norm.bias", FillKind::Bias, {W});
+    mklin("a.gen.flow.encoder_proj", W, 80);
+    mklin("a.gen.est.time_mlp.linear_1", 320, 1024);
+    mklin("a.gen.est.time_mlp.linear_2", 1024, 1024);
+    const int EW = 256;
+    auto mkcausal = [&](fusion_mtmd_chatterbox::causal_block & b, const std::string & base, int cin, int cout) {
+        mk(base + ".block.0.weight", FillKind::Mat, {3, cin, cout});
+        mk(base + ".block.0.bias", FillKind::Bias, {cout});
+        mk(base + ".block.2.weight", FillKind::NormW, {cout});
+        mk(base + ".block.2.bias", FillKind::Bias, {cout});
+        b.conv_w = get((base + ".block.0.weight").c_str()); b.conv_b = get((base + ".block.0.bias").c_str());
+        b.norm_w = get((base + ".block.2.weight").c_str()); b.norm_b = get((base + ".block.2.bias").c_str());
+    };
+    auto mkresnet = [&](fusion_mtmd_chatterbox::resnet & r, const std::string & base, int cin) {
+        mkcausal(r.block1, base + ".block1", cin, EW);
+        mklin(base + ".mlp.1", 1024, EW);
+        mkcausal(r.block2, base + ".block2", EW, EW);
+        mk(base + ".res_conv.weight", FillKind::Mat, {1, cin, EW});
+        mk(base + ".res_conv.bias", FillKind::Bias, {EW});
+        r.mlp_w = get((base + ".mlp.1.weight").c_str()); r.mlp_b = get((base + ".mlp.1.bias").c_str());
+        r.res_conv_w = get((base + ".res_conv.weight").c_str()); r.res_conv_b = get((base + ".res_conv.bias").c_str());
+    };
+    auto mktfmblk = [&](fusion_mtmd_chatterbox::tfm_block & b, const std::string & base) {
+        mk(base + ".norm1.weight", FillKind::NormW, {EW});
+        mk(base + ".norm1.bias", FillKind::Bias, {EW});
+        mk(base + ".attn1.to_q.weight", FillKind::Mat, {EW, 512});
+        mk(base + ".attn1.to_k.weight", FillKind::Mat, {EW, 512});
+        mk(base + ".attn1.to_v.weight", FillKind::Mat, {EW, 512});
+        mk(base + ".attn1.to_out.0.weight", FillKind::Mat, {512, EW});
+        mk(base + ".attn1.to_out.0.bias", FillKind::Bias, {EW});
+        mk(base + ".norm3.weight", FillKind::NormW, {EW});
+        mk(base + ".norm3.bias", FillKind::Bias, {EW});
+        mklin(base + ".ff.net.0.proj", EW, 1024);
+        mklin(base + ".ff.net.2", 1024, EW);
+        b.norm1_w = get((base + ".norm1.weight").c_str()); b.norm1_b = get((base + ".norm1.bias").c_str());
+        b.attn_q_w = get((base + ".attn1.to_q.weight").c_str());
+        b.attn_k_w = get((base + ".attn1.to_k.weight").c_str());
+        b.attn_v_w = get((base + ".attn1.to_v.weight").c_str());
+        b.attn_out_w = get((base + ".attn1.to_out.0.weight").c_str()); b.attn_out_b = get((base + ".attn1.to_out.0.bias").c_str());
+        b.norm3_w = get((base + ".norm3.weight").c_str()); b.norm3_b = get((base + ".norm3.bias").c_str());
+        b.ff_in_w = get((base + ".ff.net.0.proj.weight").c_str()); b.ff_in_b = get((base + ".ff.net.0.proj.bias").c_str());
+        b.ff_out_w = get((base + ".ff.net.2.weight").c_str()); b.ff_out_b = get((base + ".ff.net.2.bias").c_str());
+    };
+    auto mkstage = [&](fusion_mtmd_chatterbox::est_stage & st, const std::string & base, int cin, bool boundary) {
+        mkresnet(st.res, base + ".0", cin);
+        st.tfm.resize(1); mktfmblk(st.tfm[0], base + ".1.0");
+        if (boundary) {
+            mk(base + ".2.weight", FillKind::Mat, {3, EW, EW});
+            mk(base + ".2.bias", FillKind::Bias, {EW});
+            st.conv_w = get((base + ".2.weight").c_str()); st.conv_b = get((base + ".2.bias").c_str());
+        }
+    };
+    mkstage(c.est_down, "a.gen.est.down_blocks.0", 320, true);
+    c.est_mid.resize(1); mkstage(c.est_mid[0], "a.gen.est.mid_blocks.0", EW, false);
+    mkstage(c.est_up, "a.gen.est.up_blocks.0", 2 * EW, true);
+    mkcausal(c.est_final_block, "a.gen.est.final_block", EW, EW);
+    mk("a.gen.est.final_proj.weight", FillKind::Mat, {1, EW, 80});
+    mk("a.gen.est.final_proj.bias", FillKind::Bias, {80});
+    // hift vocoder
+    const int HC = 16;
+    mk("a.gen.hift.conv_pre.weight", FillKind::Mat, {7, 80, HC});
+    mk("a.gen.hift.conv_pre.bias", FillKind::Bias, {HC});
+    mk("a.gen.hift.conv_post.weight", FillKind::Mat, {7, HC, 18});
+    mk("a.gen.hift.conv_post.bias", FillKind::Bias, {18});
+    auto mkhiftres = [&](fusion_mtmd_chatterbox::hift_res & r, const std::string & base) {
+        r.units.resize(1);
+        auto & u = r.units[0];
+        mk(base + ".activations1.0.alpha", FillKind::Bias, {HC});
+        mk(base + ".activations2.0.alpha", FillKind::Bias, {HC});
+        mk(base + ".convs1.0.weight", FillKind::Mat, {3, HC, HC});
+        mk(base + ".convs1.0.bias", FillKind::Bias, {HC});
+        mk(base + ".convs2.0.weight", FillKind::Mat, {3, HC, HC});
+        mk(base + ".convs2.0.bias", FillKind::Bias, {HC});
+        u.act1_alpha = get((base + ".activations1.0.alpha").c_str());
+        u.act2_alpha = get((base + ".activations2.0.alpha").c_str());
+        u.conv1_w = get((base + ".convs1.0.weight").c_str()); u.conv1_b = get((base + ".convs1.0.bias").c_str());
+        u.conv2_w = get((base + ".convs2.0.weight").c_str()); u.conv2_b = get((base + ".convs2.0.bias").c_str());
+    };
+    c.hift_ups.resize(1);
+    {
+        auto & up = c.hift_ups[0];
+        mk("a.gen.hift.ups.0.weight", FillKind::Mat, {4, HC, HC});
+        mk("a.gen.hift.ups.0.bias", FillKind::Bias, {HC});
+        mk("a.gen.hift.source_downs.0.weight", FillKind::Mat, {2, 18, HC});
+        mk("a.gen.hift.source_downs.0.bias", FillKind::Bias, {HC});
+        up.up_w = get("a.gen.hift.ups.0.weight"); up.up_b = get("a.gen.hift.ups.0.bias");
+        up.source_down_w = get("a.gen.hift.source_downs.0.weight"); up.source_down_b = get("a.gen.hift.source_downs.0.bias");
+        mkhiftres(up.source_res, "a.gen.hift.source_resblocks.0");
+        mkhiftres(up.res_0, "a.gen.hift.resblocks.0");
+        mkhiftres(up.res_1, "a.gen.hift.resblocks.1");
+        mkhiftres(up.res_2, "a.gen.hift.resblocks.2");
+    }
+    c.f0_condnet.resize(1);
+    mk("a.gen.hift.f0_predictor.condnet.0.weight", FillKind::Mat, {3, 80, 80});
+    mk("a.gen.hift.f0_predictor.condnet.0.bias", FillKind::Bias, {80});
+    c.f0_condnet[0].w = get("a.gen.hift.f0_predictor.condnet.0.weight");
+    c.f0_condnet[0].b = get("a.gen.hift.f0_predictor.condnet.0.bias");
+    mk("a.gen.hift.f0_predictor.classifier.weight", FillKind::Mat, {80, 1});
+    mk("a.gen.hift.f0_predictor.classifier.bias", FillKind::Bias, {1});
+    c.f0_classifier_w = get("a.gen.hift.f0_predictor.classifier.weight");
+    c.f0_classifier_b = get("a.gen.hift.f0_predictor.classifier.bias");
+    // s3 tokenizer
+    const int SW = 1280;
+    mk("a.s3tok.encoder.conv1.weight", FillKind::Mat, {3, 128, SW});
+    mk("a.s3tok.encoder.conv1.bias", FillKind::Bias, {SW});
+    mk("a.s3tok.encoder.conv2.weight", FillKind::Mat, {3, SW, SW});
+    mk("a.s3tok.encoder.conv2.bias", FillKind::Bias, {SW});
+    c.s3tok_blocks.resize(1);
+    {
+        auto & blk = c.s3tok_blocks[0];
+        const std::string p = "a.s3tok.encoder.blocks.0";
+        mk(p + ".attn_ln.weight", FillKind::NormW, {SW});
+        mk(p + ".attn_ln.bias", FillKind::Bias, {SW});
+        mklin(p + ".attn.query", SW, SW);
+        mk(p + ".attn.key.weight", FillKind::Mat, {SW, SW});
+        mklin(p + ".attn.value", SW, SW);
+        mk(p + ".attn.fsmn_block.weight", FillKind::Mat, {5, 1, SW});
+        mklin(p + ".attn.out", SW, SW);
+        mk(p + ".mlp_ln.weight", FillKind::NormW, {SW});
+        mk(p + ".mlp_ln.bias", FillKind::Bias, {SW});
+        mklin(p + ".mlp.0", SW, 5120);
+        mklin(p + ".mlp.2", 5120, SW);
+        blk.attn_ln_w = get((p + ".attn_ln.weight").c_str()); blk.attn_ln_b = get((p + ".attn_ln.bias").c_str());
+        blk.attn_q_w = get((p + ".attn.query.weight").c_str()); blk.attn_q_b = get((p + ".attn.query.bias").c_str());
+        blk.attn_k_w = get((p + ".attn.key.weight").c_str());
+        blk.attn_v_w = get((p + ".attn.value.weight").c_str()); blk.attn_v_b = get((p + ".attn.value.bias").c_str());
+        blk.fsmn_w = get((p + ".attn.fsmn_block.weight").c_str());
+        blk.attn_out_w = get((p + ".attn.out.weight").c_str()); blk.attn_out_b = get((p + ".attn.out.bias").c_str());
+        blk.mlp_ln_w = get((p + ".mlp_ln.weight").c_str()); blk.mlp_ln_b = get((p + ".mlp_ln.bias").c_str());
+        blk.mlp_in_w = get((p + ".mlp.0.weight").c_str()); blk.mlp_in_b = get((p + ".mlp.0.bias").c_str());
+        blk.mlp_out_w = get((p + ".mlp.2.weight").c_str()); blk.mlp_out_b = get((p + ".mlp.2.bias").c_str());
+    }
+    mk("a.s3tok.quantizer._codebook.project_down.weight", FillKind::Mat, {SW, 8});
+    mk("a.s3tok.quantizer._codebook.project_down.bias", FillKind::Bias, {8});
+    // host speech table (loader .at() requires it)
+    mk("a.gen.code.out_embd.weight", FillKind::Mat, {W, 6561});
+    // simple tensor fields
+    c.input_embedding_w = get("a.gen.flow.input_embedding.weight");
+    c.spk_affine_w = get("a.gen.flow.spk_embed_affine_layer.weight"); c.spk_affine_b = get("a.gen.flow.spk_embed_affine_layer.bias");
+    c.embed_linear_w = get("a.gen.fenc.embed.out.0.weight"); c.embed_linear_b = get("a.gen.fenc.embed.out.0.bias");
+    c.embed_norm_w = get("a.gen.fenc.embed.out.1.weight"); c.embed_norm_b = get("a.gen.fenc.embed.out.1.bias");
+    c.pre_conv1_w = get("a.gen.fenc.pre_lookahead_layer.conv1.weight"); c.pre_conv1_b = get("a.gen.fenc.pre_lookahead_layer.conv1.bias");
+    c.pre_conv2_w = get("a.gen.fenc.pre_lookahead_layer.conv2.weight"); c.pre_conv2_b = get("a.gen.fenc.pre_lookahead_layer.conv2.bias");
+    c.up_conv_w = get("a.gen.fenc.up_layer.conv.weight"); c.up_conv_b = get("a.gen.fenc.up_layer.conv.bias");
+    c.up_embed_linear_w = get("a.gen.fenc.up_embed.out.0.weight"); c.up_embed_linear_b = get("a.gen.fenc.up_embed.out.0.bias");
+    c.up_embed_norm_w = get("a.gen.fenc.up_embed.out.1.weight"); c.up_embed_norm_b = get("a.gen.fenc.up_embed.out.1.bias");
+    c.after_norm_w = get("a.gen.fenc.after_norm.weight"); c.after_norm_b = get("a.gen.fenc.after_norm.bias");
+    c.encoder_proj_w = get("a.gen.flow.encoder_proj.weight"); c.encoder_proj_b = get("a.gen.flow.encoder_proj.bias");
+    c.time_mlp_1_w = get("a.gen.est.time_mlp.linear_1.weight"); c.time_mlp_1_b = get("a.gen.est.time_mlp.linear_1.bias");
+    c.time_mlp_2_w = get("a.gen.est.time_mlp.linear_2.weight"); c.time_mlp_2_b = get("a.gen.est.time_mlp.linear_2.bias");
+    c.est_final_proj_w = get("a.gen.est.final_proj.weight"); c.est_final_proj_b = get("a.gen.est.final_proj.bias");
+    c.hift_pre_w = get("a.gen.hift.conv_pre.weight"); c.hift_pre_b = get("a.gen.hift.conv_pre.bias");
+    c.hift_post_w = get("a.gen.hift.conv_post.weight"); c.hift_post_b = get("a.gen.hift.conv_post.bias");
+    c.s3tok_conv1_w = get("a.s3tok.encoder.conv1.weight"); c.s3tok_conv1_b = get("a.s3tok.encoder.conv1.bias");
+    c.s3tok_conv2_w = get("a.s3tok.encoder.conv2.weight"); c.s3tok_conv2_b = get("a.s3tok.encoder.conv2.bias");
+    c.s3tok_down_w = get("a.s3tok.quantizer._codebook.project_down.weight");
+    c.s3tok_down_b = get("a.s3tok.quantizer._codebook.project_down.bias");
+    m.cbx_tensors["a.gen.code.out_embd.weight"] = get("a.gen.code.out_embd.weight");
+}
+
+void case_quant_load_chatterbox(fusion_mtmd_backends & backends) {
+    if (!want_case("QUANTLOAD_CHATTERBOX")) return;
+    const char * label = "QUANTLOAD_CHATTERBOX";
+    auto run_tok = [&](fusion_mtmd_model & m, const fusion_mtmd_image_f32 & img, std::vector<int32_t> & codes_out) {
+        fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+        fusion_mtmd_subcontext sub(m, backends, sp);
+        fusion_mtmd_image_f32_batch batch; batch.is_audio = true; batch.entries.push_back(img);
+        codes_out.clear();
+        fusion_mtmd_subctx_encode_params params;
+        params.n_threads = 1; params.imgs = &batch; params.out_embd = nullptr;
+        params.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_TOKENIZE;
+        params.out_codes = &codes_out;
+        return sub.encode(&params);
+    };
+    SynthModel sa;
+    sa.init_ctx();
+    auto & ma0 = sa.model;
+    base_hparams(ma0, FUSION_MTMD_PROJECTOR_TYPE_CHATTERBOX);
+    ma0.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    ma0.max_nodes = 100000;
+    provision_chatterbox_wire(sa);
+    sa.finish(backends.backend_cpu);
+    const auto img = make_image(8, 128, true);
+    std::vector<int32_t> codes_direct;
+    bool ok_direct = run_tok(ma0, img, codes_direct);
+
+    auto tsers = qld_serialize(sa);
+    const std::string qpath = (std::filesystem::temp_directory_path() / "fusion_mtmd_quantload_chatterbox.quant").string();
+    const std::string gpath = (std::filesystem::temp_directory_path() / "fusion_mtmd_quantload_chatterbox.gguf").string();
+    qld_write_both(qpath, gpath, tsers,
+                   qld_gen_audio_kvs("chatterbox", 512, 8, 2048, 1, 512),
+                   qld_wire_meta_gen_audio("chatterbox", 512, 8, 2048, 1, 512));
+
+    auto buft = quant_tensor_backend_get_default_buffer_type(backends.backend_cpu);
+    auto load_encode = [&](const std::string & path, std::vector<int32_t> & codes_out) {
+        try {
+            fusion_mtmd_model_params mp;
+            auto models = fusion_mtmd_model_load(path.c_str(), mp, buft);
+            if (!models.gen_a) return false;
+            return run_tok(*models.gen_a, img, codes_out);
+        } catch (const std::exception & ex) {
+            std::printf("    load failed for %s: %s\n", path.c_str(), ex.what());
+            return false;
+        }
+    };
+    std::vector<int32_t> codes_q, codes_g;
+    bool ok_q = load_encode(qpath, codes_q);
+    bool ok_g = load_encode(gpath, codes_g);
+    std::printf("%s (.quant MTMDQ1 file-load vs GGUF twin):\n", label);
+    check(ok_direct && codes_direct.size() == 2, "direct synth TOKENIZE encode succeeded");
+    check(ok_q, ".quant MTMDQ1 file-load + TOKENIZE encode succeeded");
+    check(ok_g, "GGUF twin load + TOKENIZE encode succeeded");
+    check(ok_q && codes_q == codes_direct, ".quant-loaded fsq codes equal direct synth");
+    check(ok_g && codes_g == codes_direct, "GGUF-twin fsq codes equal direct synth");
+    if (ok_q && ok_g && codes_q == codes_direct && codes_g == codes_direct) g_quant_load++;
+    std::error_code ec;
+    std::filesystem::remove(qpath, ec);
+    std::filesystem::remove(gpath, ec);
+}
+
+
 } // namespace
 
 int main() {
@@ -6815,6 +7093,7 @@ int main() {
     case_quant_load_voxcpm2(backends);
     case_quant_load_kokoro(backends);
     case_quant_load_music3(backends);
+    case_quant_load_chatterbox(backends);
     std::printf("  .quant file-load types: %d\n", g_quant_load);
     std::printf("  .quant round-trip types: %d\n", g_quant_roundtrip);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
