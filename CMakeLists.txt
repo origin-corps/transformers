@@ -184,6 +184,8 @@ add_library(quant_arch_models STATIC
   src/model/arch/deci.cpp
   src/model/arch/minicpm3.cpp
   src/model/arch/plamo2.cpp
+  src/model/arch/domyn_edge.cpp
+  src/model/arch/ricursive.cpp
   src/model/arch/llada.cpp
   src/model/arch/bitnet.cpp
   src/model/arch/arctic.cpp
