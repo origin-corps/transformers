@@ -432,26 +432,47 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `dots3.py` | Dots3NoteModel text (SWA MLA geometry, lora rescale, indexer, MTP embed remap) | Dots3NoteMmproj |
 | `bailingmoe3.py` | BailingMoeV3Model text (KDA/MLA hybrid routing, conv views, stacking, NextN) | BailingMoeV3VL + vision tower classes |
 
-Remaining deferred candidates evaluated and deliberately not converted
-(missing upstream semantics in this converter's current shape, each a
-tracked follow-up with exact blocker, not a silent gap):
-`wavtokenizer.py` (audio codec tensor set + pinned `_set_vocab_none` —
-no vocab-none emission path exists in this converter);
-`clover.py`/`beam.py` (depend on `_LinearAttentionVReorderBase` in
-`qwen.py`, unimplemented; `laguna.py` itself is done);
-`metis.py` (Sinkhorn-generated hyper-connection tensors + pass-expansion
-tensor replication semantics have no handler shape yet);
-`raon1_mini.py` (MHC part concatenation + linear-attention KV-reorder
-base unimplemented); `deepseek41.py` + DeepseekV4 in `deepseek.py`
-(new V4 family: compressed attention/indexer/MTP semantics beyond the
-V2/V3.2 machinery); `hy_v4_flash.py` (engram + per-layer embedding
-tensor families); `kimi_k3.py`/`kimi_linear.py` (KDA linear-attention
-tensor families beyond the BailingMoeV3 subset); `lfm2.py`/`lfm3.py`
-(multi-class hybrid conv/attention + audio/vision towers in one file);
-`bert.py`/`t5.py`/encoder-decoder and embedding-only classes (non-causal
-architectures outside the causal TextModel converter scope — exact
-blocker: no causal Fusion wire exists for them); all remaining
-MmprojModel/vision/audio classes (vision field owns them).
+Remaining bucket, split by termination category:
+
+(a) Vision/audio/mmproj-owned (named exactly; text classes already
+converted above): `llama4.py` vision, `qwen3vl.py`, `qwenvl.py`,
+`gemma.py` vision classes, `phi.py` Phi4 vision, `minicpm.py` V/OCR
+classes, `ernie.py` PaddleOCR, `deepseek.py` OCR/V4-vision,
+`minimax.py` M3 vision, `mimo.py` VisionAudio, `hunyuan.py` VL,
+`glm.py` Glm4v variants, `sarashina2.py` vision, `dots3.py` Mmproj,
+`bailingmoe3.py` VL classes, `step3.py` VL vision, `command_r.py`
+Cohere2Vision, plus `chatterbox.py`, `cogvlm.py`, `dotsocr.py`,
+`drama3.py`, `fish_s2.py`, `higgs_audio.py`, `januspro.py`, `kokoro.py`,
+`lighton_ocr.py`, `llava.py`, `magevl.py`, `minimax_music3.py`,
+`moshi.py`, `muse_glimmer.py`/`muse_spark.py` vision+audio variants,
+`pixtral.py`, `pockettts.py`, `qwen3tts.py`, `sensenova_u1.py` vision,
+`smolvlm.py`, `tiny_voca.py`, `ultravox.py`, `vibevoice_asr.py`,
+`voxcpm.py`, `wavtokenizer.py`, `youtuvl.py`, `yue2.py`, `zonos3.py`,
+`soprano.py`, `h2o_lightning.py` vision class, `mistral3.py`/
+`mistral4.py` vision classes, `lfm2.py`/`lfm3.py` VL/audio classes,
+`deepseek41.py`/`hy_v4_flash.py` vision classes, `kimivl.py`, `rwkv.py`
+(audio-adjacent classes remain with their field owners).
+
+(b) Non-causal encoder/seq2seq with no causal wire (grep-proven):
+`bert.py` (BertModel), `t5.py` (T5Model encoder-decoder) — no causal
+Fusion wire exists in this converter; documented, not half-built.
+
+(c) Text-causal classes with exact proven blockers (arch-side evidence
+at tip `3534208`): `deepseek41.py` DeepseekV41 + DeepseekV4/DSpark in
+`deepseek.py` (catalog enums exist; no `deepseek4*.cpp` arch builder
+at tip — compressed-attention semantics unbuilt); `hy_v4_flash.py`
+engram/per-layer families (no arch builder); `kimi_k3.py` latent-MoE
+K3 (no arch builder); `glm.py` Glm5Next (no glm5 arch builder);
+`lfm2.py`/`lfm3.py` text classes (builders `lfm2.cpp`/`lfm2moe.cpp`/
+`lfm3.cpp` exist at tip; pinned hybrid mapping + D1 loader variants
+not yet translated — next-slice itemized work, not a proven impossibility);
+`granite.py` GraniteSwitch/GraniteHybrid (`granite_hybrid.cpp` builder
+exists; pinned hybrid mapping not yet translated);
+`llama.py` Eagle3/FP8/NVFP4 paths; `qwen.py` Qwen3_5 M-RoPE/shared-merge
+remainders; `minimax.py` MiniMaxM3 deltas; `mistral.py` MistralMoe
+(consolidated-checkpoint handling); `vllm_d3.py`/`vllm_decision2.py`/
+`pplx_decider.py`/`lev.py`/`inkling2.py` (decision/draft-head wire
+families outside the causal text family).
 
 **Remaining**: of the 132 enumerated files below, 62 are whole-file
 done, 18 are partial (above, excluding llama.py/qwen.py which L8 already
