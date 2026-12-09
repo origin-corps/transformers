@@ -158,6 +158,16 @@ harness case proves `.quant` embeddings bitwise identical to the GGUF path
 through the real loader. Union run after both slices: `753 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`.
 
+
+.quant file-load (Pass H): VOXCPM2_GEN, KOKORO, MUSIC3_GEN and CHATTERBOX_GEN
+provisioned tensor sets are written as native .quant files (MTMDQ1 manifest in
+the config blob, Q_32 blocks) plus GGUF twins with identical tensors/metadata,
+loaded through the real fusion_mtmd_model_load path (init_quant manifest
+synthesis), and re-encoded with outputs bitwise equal to both the direct synth
+encode and the GGUF twin. Counted separately (QUANT_LOAD=4). The HQNT1 audio
+bridge (fusion_mtmd_hf_audio_seq2seq) is the seq2seq convention, not used by
+these gen projector types; pockettts-seanet remains blocked-by-name.
+
 Last run on this host: `499 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=64 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 Last run on this host (hf-vision on integrator `d56c944` +4):
@@ -523,7 +533,7 @@ against the pinned tensor-core kernels) and
 greedy `/completion` variant. No grammar tests were run.
 
 Last run (final wave, `slice/mtmd-complete`): `fusion_mtmd_media_smoke`,
-`fusion_mtmd_runtime_verify` (741 checks, `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`, `QUANT_ROUNDTRIP=3`),
+`fusion_mtmd_runtime_verify` (774 checks, `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`, `QUANT_ROUNDTRIP=3`, `QUANT_LOAD=4`),
 `fusion_mtmd_text_glue` (115 checks) and `fusion_mtmd_cli_smoke`
 (26 checks) pass (4/4). No grammar tests were run, and
 `test_fusion_seams` was not run (per wave rules).
