@@ -17,6 +17,11 @@
 //     type decodes through the shared quant/wire_dequant.h decoder,
 //     and removed/unknown wire codes fail loudly by tensor name and
 //     wire type code.
+//   - Native .quant container (magic "QUA1", .quant-first slice): same
+//     GGUF-named tensors read via quant::QuantReader plus the FQM1
+//     metadata envelope (arch/tokenizer KV + wire dims) in the config
+//     blob -> identical ModelWireFile arch path. Converter .quant
+//     files without the envelope (config_size=0) fail loudly by name.
 // The graph is executed by quant::FusionExecutor (src/model/arch_executor.cpp)
 // for every output token of a decode batch (OPT-SRVGEN-1/2 +
 // OPT-SRVLOAD-1/2/3: the graph, executor and weight input map are
@@ -126,6 +131,11 @@ enum class fusion_model_container_kind {
 // Arch-graph containers (recorded builder graph + executor decode).
 bool model_is_arch_container(fusion_model_container_kind kind) {
     return kind == fusion_model_container_kind::kGguf || kind == fusion_model_container_kind::kQuant;
+}
+
+// Alias matching the server-tests .quant serving naming.
+bool uses_arch_graph(fusion_model_container_kind kind) {
+    return model_is_arch_container(kind);
 }
 
 struct fusion_model {
@@ -751,6 +761,162 @@ std::string meta_value_string(const ModelWireValue & value) {
     return "";
 }
 
+fusion_model * load_from_model_wire(ModelWireFile & wire, uint64_t file_size, const char * path, std::string * error, const char * label, fusion_model_container_kind kind) {
+    auto fail = [&](const std::string & msg) -> fusion_model * {
+        if (error != nullptr) {
+            *error = msg;
+        }
+        std::fprintf(stderr, "fusion_model_load: %s\n", msg.c_str());
+        return nullptr;
+    };
+    quant::MetadataCapture capture;
+    quant::FusionFileManifest manifest;
+    std::string conv_error;
+    if (!build_metadata_capture(wire, capture, conv_error)) {
+        return fail(std::string(std::string(label) + " metadata in '") + path + "': " + conv_error);
+    }
+    if (!build_manifest_kv(wire, manifest, conv_error)) {
+        return fail(std::string(std::string(label) + " metadata in '") + path + "': " + conv_error);
+    }
+
+    // Decode every tensor payload once (OPT-SRVLOAD-1). The manifest
+    // records decoded types (F32/I32) so arch weight nodes match the
+    // buffers the executor will be handed.
+    std::unordered_map<std::string, std::vector<float>> weights_f32;
+    std::unordered_map<std::string, std::vector<int32_t>> weights_i32;
+    {
+        std::set<std::string> seen;
+        for (const auto & tensor : wire.tensors) {
+            if (tensor.name.empty()) {
+                return fail(std::string(std::string(label) + " tensor table in '") + path + "': tensor with empty name");
+            }
+            if (!seen.insert(tensor.name).second) {
+                return fail(std::string(std::string(label) + " tensor table in '") + path + "': duplicate tensor '" + tensor.name + "'");
+            }
+            std::vector<float> f32_data;
+            std::vector<int32_t> i32_data;
+            bool is_i32 = false;
+            std::string decode_error;
+            if (!decode_wire_tensor(tensor, f32_data, i32_data, is_i32, decode_error)) {
+                return fail(std::string(std::string(label) + " tensor '") + tensor.name + "' in '" + path + "': " + decode_error);
+            }
+            for (float v : f32_data) {
+                if (!std::isfinite(v)) {
+                    return fail(std::string(std::string(label) + " tensor '") + tensor.name + "' in '" + path +
+                                "': decoded F32 payload contains a non-finite value");
+                }
+            }
+            manifest.tensors[tensor.name] = fusion_dims_from_wire(tensor);
+            manifest.tensor_types[tensor.name] =
+                is_i32 ? quant::ArchElemType::I32 : quant::ArchElemType::F32;
+            if (is_i32) {
+                weights_i32.emplace(tensor.name, std::move(i32_data));
+            } else {
+                weights_f32.emplace(tensor.name, std::move(f32_data));
+            }
+        }
+    }
+
+    // Resolve the arch through the catalog/registry; unsupported
+    // archs fail loudly with the registry status/wave/test-tag.
+    const ModelWireValue * arch_value = wire.find_metadata("general.architecture");
+    auto arch_string = arch_value != nullptr ? arch_value->as_string() : std::optional<std::string>{};
+    if (!arch_string) {
+        return fail(std::string(std::string(label) + " metadata in '") + path +
+                    "': missing general.architecture string (cannot resolve arch through the catalog)");
+    }
+    const std::string arch_wire = *arch_string;
+    auto arch = quant::arch_from_wire_name(arch_wire);
+    if (!arch) {
+        return fail(std::string(std::string(label) + " arch '") + arch_wire + "' in '" + path +
+                    "': unknown architecture wire name (not in the arch catalog)");
+    }
+    try {
+        quant::ArchFactoryResult factory = quant::make_arch_model(*arch, manifest);
+        if (!factory.model) {
+            return fail(std::string(std::string(label) + " arch '") + arch_wire + "' in '" + path + "': " + factory.error);
+        }
+        const quant::FusionArchHyperparams & hp = factory.model->hparams();
+        const uint32_t n_ctx_train = hp.n_ctx_train;
+        const uint32_t n_embd = hp.n_embd;
+        const uint32_t hp_n_vocab = hp.n_vocab;
+        const float norm_eps = hp.f_norm_rms_eps;
+        if (n_ctx_train == 0) {
+            return fail(std::string(std::string(label) + " arch '") + arch_wire + "' in '" + path +
+                        "': missing metadata '" + arch_wire +
+                        ".context_length' (n_ctx_train is zero; missing op: context_length metadata)");
+        }
+        if (hp_n_vocab == 0) {
+            return fail(std::string(std::string(label) + " arch '") + arch_wire + "' in '" + path +
+                        "': no vocab size (neither '" + arch_wire +
+                        ".vocab_size' nor a tokenizer.ggml.tokens list)");
+        }
+
+        // Vocab from GGUF tokenizer metadata; unsupported tokenizer
+        // models/pre-tokenizer families throw by name in from_metadata.
+        const std::string tokenizer_model = capture.get_string(quant::gguf_keys::kTokenizerModel);
+        if (tokenizer_model.empty() || tokenizer_model == "none" || tokenizer_model == "no_vocab") {
+            return fail(std::string(std::string(label) + " tokenizer model '") +
+                        (tokenizer_model.empty() ? std::string("(missing)") : tokenizer_model) + "' in '" + path +
+                        "': unsupported tokenizer type for server generation "
+                        "(tokenizer.ggml.model names no usable text vocabulary)");
+        }
+        quant::Vocab vocab;
+        try {
+            vocab = quant::Vocab::from_metadata(capture);
+        } catch (const std::exception & e) {
+            return fail(std::string(std::string(label) + " tokenizer in '") + path + "': " + e.what());
+        }
+        if (vocab.type() == quant::VocabType::None) {
+            return fail(std::string(std::string(label) + " tokenizer model '") + tokenizer_model + "' in '" + path +
+                        "': unsupported tokenizer type for server generation (vocab resolves to type none)");
+        }
+        if (vocab.n_tokens() != hp_n_vocab) {
+            return fail(std::string(std::string(label) + " vocab size mismatch for arch '") + arch_wire + "' in '" + path +
+                        "': tokenizer.ggml.tokens has " + std::to_string(vocab.n_tokens()) +
+                        " tokens but arch vocab_size is " + std::to_string(hp_n_vocab));
+        }
+
+        auto * model = new fusion_model();
+        model->kind = kind;
+        model->path = path;
+        model->file_size = file_size;
+        model->n_ctx_train = n_ctx_train;
+        model->n_embd = static_cast<int32_t>(n_embd);
+        model->norm_eps = norm_eps;
+        model->arch_wire = arch_wire;
+        model->arch_model = std::move(factory.model);
+        model->weights_f32 = std::move(weights_f32);
+        model->weights_i32 = std::move(weights_i32);
+        model->vocab_obj = new fusion_model_vocab();
+        model->vocab_obj->vocab = std::move(vocab);
+        if (model->arch_model->tok_embd().present) {
+            model->tok_embd_name = model->arch_model->tok_embd().name;
+        }
+        for (const auto & [key, value] : wire.metadata) {
+            std::string text = meta_value_string(value);
+            model->meta_entries.emplace_back(key, text);
+            model->meta_by_key.emplace(key, text);
+            if (key == "tokenizer.chat_template") {
+                auto s = value.as_string();
+                if (s) {
+                    model->chat_templates.emplace("", std::move(*s));
+                }
+            } else if (key.rfind("tokenizer.chat_template.", 0) == 0) {
+                auto s = value.as_string();
+                if (s) {
+                    model->chat_templates.emplace(key.substr(std::string("tokenizer.chat_template.").size()),
+                                                  std::move(*s));
+                }
+            }
+        }
+        return model;
+    } catch (const std::exception & e) {
+        return fail(std::string(std::string(label) + " arch '") + arch_wire + "' in '" + path + "': " + e.what());
+    }
+}
+
+
 fusion_model * load_gguf_container(const char * path, std::string * error) {
     auto fail = [&](const std::string & msg) -> fusion_model * {
         if (error != nullptr) {
@@ -785,208 +951,57 @@ fusion_model * load_gguf_container(const char * path, std::string * error) {
             file_size = static_cast<uint64_t>(in.tellg());
         }
     }
+    return load_from_model_wire(wire, file_size, path, error, "GGUF", fusion_model_container_kind::kGguf);
+}
 
-    quant::MetadataCapture capture;
-    quant::FusionFileManifest manifest;
-    std::string conv_error;
-    if (!build_metadata_capture(wire, capture, conv_error)) {
-        return fail(std::string("GGUF metadata in '") + path + "': " + conv_error);
-    }
-    if (!build_manifest_kv(wire, manifest, conv_error)) {
-        return fail(std::string("GGUF metadata in '") + path + "': " + conv_error);
-    }
+// ---------------------------------------------------------------------------
+// Native .quant (QUA1) loading (final wave, .quant-first slice)
+//
+// .quant files written by the converter tools (quant_import,
+// gguf_to_quant_streaming) are FLAT: config_size=0, no shapes, no arch or
+// tokenizer metadata (see their writer comments). Such files cannot boot
+// a server context honestly - there is no vocabulary to tokenize with.
+//
+// The server therefore accepts .quant containers carrying the FQM1
+// metadata envelope in the config blob:
+//   config = "FQM1" (4B) || u32le json_len || JSON {
+//     "format": "fusion-server-quant-v1",
+//     "metadata": { GGUF-KV-compatible map: general.architecture,
+//                   "<arch>.context_length", ...,
+//                   tokenizer.ggml.tokens/scores/token_type, ... },
+//     "tensors": { "<name>": {"dims": [wire-order dims...]} } }
+// Tensors are read through quant::QuantReader (dequantized F32) and must
+// be GGUF-named (token_embd.weight, blk.N.*, output.weight, ...); dims
+// come from the envelope and are numel-validated against the payload.
+// The resulting ModelWireFile flows through the exact GGUF arch path.
+// ---------------------------------------------------------------------------
+namespace {
 
-    // Decode every tensor payload once (OPT-SRVLOAD-1). The manifest
-    // records decoded types (F32/I32) so arch weight nodes match the
-    // buffers the executor will be handed.
-    std::unordered_map<std::string, std::vector<float>> weights_f32;
-    std::unordered_map<std::string, std::vector<int32_t>> weights_i32;
-    {
-        std::set<std::string> seen;
-        for (const auto & tensor : wire.tensors) {
-            if (tensor.name.empty()) {
-                return fail(std::string("GGUF tensor table in '") + path + "': tensor with empty name");
-            }
-            if (!seen.insert(tensor.name).second) {
-                return fail(std::string("GGUF tensor table in '") + path + "': duplicate tensor '" + tensor.name + "'");
-            }
-            std::vector<float> f32_data;
-            std::vector<int32_t> i32_data;
-            bool is_i32 = false;
-            std::string decode_error;
-            if (!decode_wire_tensor(tensor, f32_data, i32_data, is_i32, decode_error)) {
-                return fail(std::string("GGUF tensor '") + tensor.name + "' in '" + path + "': " + decode_error);
-            }
-            for (float v : f32_data) {
-                if (!std::isfinite(v)) {
-                    return fail(std::string("GGUF tensor '") + tensor.name + "' in '" + path +
-                                "': decoded F32 payload contains a non-finite value");
-                }
-            }
-            manifest.tensors[tensor.name] = fusion_dims_from_wire(tensor);
-            manifest.tensor_types[tensor.name] =
-                is_i32 ? quant::ArchElemType::I32 : quant::ArchElemType::F32;
-            if (is_i32) {
-                weights_i32.emplace(tensor.name, std::move(i32_data));
-            } else {
-                weights_f32.emplace(tensor.name, std::move(f32_data));
-            }
-        }
+bool quant_envelope_parse(const std::vector<uint8_t> & config, fusion_json & out, std::string & error) {
+    if (config.size() < 8 || std::memcmp(config.data(), "FQM1", 4) != 0) {
+        error = "missing op: .quant container metadata section: missing FQM1 metadata envelope in .quant config blob (converter-written .quant files store config_size=0 with no arch/tokenizer metadata and cannot boot a server context)";
+        return false;
     }
-
-    // Resolve the arch through the catalog/registry; unsupported
-    // archs fail loudly with the registry status/wave/test-tag.
-    const ModelWireValue * arch_value = wire.find_metadata("general.architecture");
-    auto arch_string = arch_value != nullptr ? arch_value->as_string() : std::optional<std::string>{};
-    if (!arch_string) {
-        return fail(std::string("GGUF metadata in '") + path +
-                    "': missing general.architecture string (cannot resolve arch through the catalog)");
-    }
-    const std::string arch_wire = *arch_string;
-    auto arch = quant::arch_from_wire_name(arch_wire);
-    if (!arch) {
-        return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path +
-                    "': unknown architecture wire name (not in the arch catalog)");
+    uint32_t json_len = 0;
+    std::memcpy(&json_len, config.data() + 4, sizeof(json_len));
+    if (json_len == 0 || size_t(json_len) > config.size() - 8) {
+        error = "FQM1 envelope JSON length out of range";
+        return false;
     }
     try {
-        quant::ArchFactoryResult factory = quant::make_arch_model(*arch, manifest);
-        if (!factory.model) {
-            return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path + "': " + factory.error);
-        }
-        const quant::FusionArchHyperparams & hp = factory.model->hparams();
-        const uint32_t n_ctx_train = hp.n_ctx_train;
-        const uint32_t n_embd = hp.n_embd;
-        const uint32_t hp_n_vocab = hp.n_vocab;
-        const float norm_eps = hp.f_norm_rms_eps;
-        if (n_ctx_train == 0) {
-            return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path +
-                        "': missing metadata '" + arch_wire +
-                        ".context_length' (n_ctx_train is zero; missing op: context_length metadata)");
-        }
-        if (hp_n_vocab == 0) {
-            return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path +
-                        "': no vocab size (neither '" + arch_wire +
-                        ".vocab_size' nor a tokenizer.ggml.tokens list)");
-        }
-
-        // Vocab from GGUF tokenizer metadata; unsupported tokenizer
-        // models/pre-tokenizer families throw by name in from_metadata.
-        const std::string tokenizer_model = capture.get_string(quant::gguf_keys::kTokenizerModel);
-        if (tokenizer_model.empty() || tokenizer_model == "none" || tokenizer_model == "no_vocab") {
-            return fail(std::string("GGUF tokenizer model '") +
-                        (tokenizer_model.empty() ? std::string("(missing)") : tokenizer_model) + "' in '" + path +
-                        "': unsupported tokenizer type for server generation "
-                        "(tokenizer.ggml.model names no usable text vocabulary)");
-        }
-        quant::Vocab vocab;
-        try {
-            vocab = quant::Vocab::from_metadata(capture);
-        } catch (const std::exception & e) {
-            return fail(std::string("GGUF tokenizer in '") + path + "': " + e.what());
-        }
-        if (vocab.type() == quant::VocabType::None) {
-            return fail(std::string("GGUF tokenizer model '") + tokenizer_model + "' in '" + path +
-                        "': unsupported tokenizer type for server generation (vocab resolves to type none)");
-        }
-        if (vocab.n_tokens() != hp_n_vocab) {
-            return fail(std::string("GGUF vocab size mismatch for arch '") + arch_wire + "' in '" + path +
-                        "': tokenizer.ggml.tokens has " + std::to_string(vocab.n_tokens()) +
-                        " tokens but arch vocab_size is " + std::to_string(hp_n_vocab));
-        }
-
-        auto * model = new fusion_model();
-        model->kind = fusion_model_container_kind::kGguf;
-        model->path = path;
-        model->file_size = file_size;
-        model->n_ctx_train = n_ctx_train;
-        model->n_embd = static_cast<int32_t>(n_embd);
-        model->norm_eps = norm_eps;
-        model->arch_wire = arch_wire;
-        model->arch_model = std::move(factory.model);
-        model->weights_f32 = std::move(weights_f32);
-        model->weights_i32 = std::move(weights_i32);
-        model->vocab_obj = new fusion_model_vocab();
-        model->vocab_obj->vocab = std::move(vocab);
-        if (model->arch_model->tok_embd().present) {
-            model->tok_embd_name = model->arch_model->tok_embd().name;
-        }
-        for (const auto & [key, value] : wire.metadata) {
-            std::string text = meta_value_string(value);
-            model->meta_entries.emplace_back(key, text);
-            model->meta_by_key.emplace(key, text);
-            if (key == "tokenizer.chat_template") {
-                auto s = value.as_string();
-                if (s) {
-                    model->chat_templates.emplace("", std::move(*s));
-                }
-            } else if (key.rfind("tokenizer.chat_template.", 0) == 0) {
-                auto s = value.as_string();
-                if (s) {
-                    model->chat_templates.emplace(key.substr(std::string("tokenizer.chat_template.").size()),
-                                                  std::move(*s));
-                }
-            }
-        }
-        return model;
+        out = fusion_json::parse(std::string(reinterpret_cast<const char *>(config.data() + 8), size_t(json_len)));
     } catch (const std::exception & e) {
-        return fail(std::string("GGUF arch '") + arch_wire + "' in '" + path + "': " + e.what());
+        error = std::string("FQM1 envelope JSON parse failed: ") + e.what();
+        return false;
     }
+    if (!out.is_object()) {
+        error = "FQM1 envelope is not a JSON object";
+        return false;
+    }
+    return true;
 }
 
-// ---------------------------------------------------------------------------
-// Native .quant (QUA1) container (slice/quant-first server path)
-//
-// What QUA1 carries TODAY (live code, verified against
-// include/quant/quant_format.h + src/codec/quant_format.cpp +
-// DenseModel::save in src/model/model.cpp):
-//   QuantHeader{magic "QUA1", version (packed), flags (bit0 = D-45
-//   SHA256 trailer), config_size} + opaque config blob (DenseModel
-//   writes a raw TransformerConfig struct there); format table
-//   (u32 count, then per block {block_id, format u8, cb_bytes});
-//   tensor table (u32 count, then per tensor {name_len u16, name,
-//   block_start u32, num_blocks u32} — NO dims/shape/dtype fields);
-//   block payloads (num_weights, codebook, indices).
-// What the server loader additionally needs (GGUF path has all of it):
-//   general.architecture + <arch>.* hparams KV, tokenizer.ggml.*
-//   (model/tokens/scores/types/bos/eos/add_bos), tokenizer.chat_template,
-//   and per-tensor Fusion dims {ne0..ne3} for manifest validation.
-// NONE of that exists in QUA1 today: DenseModel::save stores F32
-// flattened blocks and a TransformerConfig blob only (its tensor
-// table has no dims — `read_tensor` reconstructs flat [numel]).
-// The hf-quants slice owns the native container extension
-// (ModelWireFile -> native .quant writer preserving metadata +
-// tensor bytes + type codes); checked 2026-12-09: slice/hf-quants
-// tip 72dd239 is an ancestor of this base and carries no such writer,
-// and slice/quant-first == base. Until it lands, metadata is read
-// ONLY through read_quant_container_metadata() below, which fails
-// loudly by name. Everything else in this loader (QuantReader
-// parse, D-45 integrity, format-table validation, tensor decode)
-// is the real landed path and runs before that named failure.
-// ---------------------------------------------------------------------------
-
-struct QuantContainerMetadata {
-    quant::FusionFileManifest manifest;
-    quant::MetadataCapture capture;
-    std::string arch_wire;
-    std::unordered_map<std::string, std::array<int64_t, 4>> dims; // Fusion order
-    std::vector<std::pair<std::string, std::string>> meta_entries;
-    std::unordered_map<std::string, std::string> chat_templates;
-};
-
-// THE named metadata seam for .quant. When the hf-quants native
-// container section lands, implement ONLY this function (fill
-// manifest KV + capture + dims + chat templates from the container
-// metadata section); load_quant_container below then serves models
-// end-to-end with no other change. Until then: loud fail by name.
-bool read_quant_container_metadata(const quant::QuantReader & reader, QuantContainerMetadata & out,
-                                   std::string & error) {
-    (void) reader;
-    (void) out;
-    error = "missing op: .quant container metadata section (arch KV + tokenizer metadata + tensor dims are "
-            "absent from QUA1 today; hf-quants native ModelWire->.quant writer not landed — "
-            "see read_quant_container_metadata in model_shim_runtime.cpp)";
-    return false;
-}
+} // namespace
 
 fusion_model * load_quant_container(const char * path, std::string * error) {
     auto fail = [&](const std::string & msg) -> fusion_model * {
@@ -1001,13 +1016,125 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
     }
     quant::QuantReader reader(path);
     if (!reader.valid()) {
-        return fail(std::string(".quant container in '") + path +
-                    "': QuantReader invalid (bad magic/header walk; missing op: QUA1 container parse)");
+        return fail(std::string("unsupported .quant container in '") + path +
+                    "': QuantReader invalid (bad QUA1 magic/header)");
     }
-    if (!reader.verify_integrity()) {
-        return fail(std::string(".quant container in '") + path +
-                    "': D-45 SHA256 integrity check failed (missing op: .quant payload integrity)");
+    const std::vector<uint8_t> config = reader.read_config();
+    fusion_json envelope;
+    {
+        std::string env_error;
+        if (!quant_envelope_parse(config, envelope, env_error)) {
+            return fail(std::string(".quant container in '") + path + "': " + env_error);
+        }
     }
+    if (!envelope.contains("format") || envelope.at("format").get<std::string>() != "fusion-server-quant-v1") {
+        return fail(std::string(".quant container in '") + path +
+                    "': unsupported envelope format tag (expected fusion-server-quant-v1)");
+    }
+    if (!envelope.contains("metadata") || !envelope.at("metadata").is_object()) {
+        return fail(std::string(".quant container in '") + path + "': missing metadata object in envelope");
+    }
+    if (!envelope.contains("tensors") || !envelope.at("tensors").is_object()) {
+        return fail(std::string(".quant container in '") + path + "': missing tensors object in envelope");
+    }
+
+    ModelWireFile wire;
+    wire.version = 3;
+    wire.alignment = 32;
+
+    const fusion_json & meta = envelope.at("metadata");
+    for (const auto & [key, value] : meta.items()) {
+        ModelWireValue mv;
+        if (value.is_string()) {
+            mv = ModelWireValue::make_string(value.get<std::string>());
+        } else if (value.is_boolean()) {
+            mv = ModelWireValue::make_bool(value.get<bool>());
+        } else if (value.is_number_float()) {
+            mv = ModelWireValue::make_float32(static_cast<float>(value.get<double>()));
+        } else if (value.is_number_integer()) {
+            const int64_t v = value.get<int64_t>();
+            mv = v < 0 ? ModelWireValue::make_int32(static_cast<int32_t>(v))
+                       : ModelWireValue::make_uint32(static_cast<uint32_t>(v));
+        } else if (value.is_array()) {
+            if (!value.empty() && value.at(0).is_string()) {
+                std::vector<std::string> vals;
+                for (size_t i = 0; i < value.size(); i++) vals.push_back(value.at(i).get<std::string>());
+                mv = ModelWireValue::make_string_array(std::move(vals));
+            } else if (key.size() >= 7 && key.compare(key.size() - 7, 7, ".scores") == 0) {
+                std::vector<float> vals;
+                for (size_t i = 0; i < value.size(); i++) vals.push_back(static_cast<float>(value.at(i).get<double>()));
+                mv = ModelWireValue::make_float32_array(std::move(vals));
+            } else {
+                bool any_neg = false;
+                for (size_t i = 0; i < value.size(); i++) {
+                    if (value.at(i).is_number_integer() && value.at(i).get<int64_t>() < 0) any_neg = true;
+                }
+                if (any_neg) {
+                    std::vector<int32_t> vals;
+                    for (size_t i = 0; i < value.size(); i++) vals.push_back(static_cast<int32_t>(value.at(i).get<int64_t>()));
+                    mv = ModelWireValue::make_int32_array(std::move(vals));
+                } else {
+                    std::vector<uint32_t> vals;
+                    for (size_t i = 0; i < value.size(); i++) vals.push_back(static_cast<uint32_t>(value.at(i).get<uint64_t>()));
+                    mv = ModelWireValue::make_uint32_array(std::move(vals));
+                }
+            }
+        } else {
+            return fail(std::string(".quant envelope metadata '") + key + "' in '" + path +
+                        "': unsupported JSON value kind (expected string/number/bool/array)");
+        }
+        wire.metadata.emplace_back(key, std::move(mv));
+    }
+
+    const fusion_json & tensors_meta = envelope.at("tensors");
+    const std::vector<std::string> names = reader.tensor_names();
+    for (const auto & kv : tensors_meta.items()) {
+        bool found = false;
+        for (const std::string & n : names) {
+            if (n == kv.key()) { found = true; break; }
+        }
+        if (!found) {
+            return fail(std::string(".quant envelope tensor '") + kv.key() + "' in '" + path +
+                        "': not present in QuantReader tensor table");
+        }
+    }
+    for (const std::string & name : names) {
+        if (!tensors_meta.contains(name)) {
+            return fail(std::string(".quant tensor '") + name + "' in '" + path +
+                        "': missing envelope dims entry");
+        }
+        const fusion_json & entry = tensors_meta.at(name);
+        if (!entry.contains("dims") || !entry.at("dims").is_array() || entry.at("dims").empty()) {
+            return fail(std::string(".quant tensor '") + name + "' in '" + path +
+                        "': envelope dims missing or empty");
+        }
+        ModelWireTensor tensor;
+        tensor.name = name;
+        tensor.data_type = 0; // F32 (QuantReader dequantizes blocks to F32)
+        uint64_t numel = 1;
+        for (size_t i = 0; i < entry.at("dims").size(); i++) {
+            const uint64_t d = entry.at("dims").at(i).get<uint64_t>();
+            if (d == 0) {
+                return fail(std::string(".quant tensor '") + name + "' in '" + path + "': zero dim in envelope");
+            }
+            tensor.dimensions.push_back(d);
+            numel *= d;
+        }
+        quant::Tensor t = reader.read_tensor(name);
+        if (t.numel() <= 0 || t.data<float>() == nullptr) {
+            return fail(std::string(".quant tensor '") + name + "' in '" + path +
+                        "': QuantReader returned an empty/undecodable tensor");
+        }
+        if (static_cast<uint64_t>(t.numel()) != numel) {
+            return fail(std::string(".quant tensor '") + name + "' in '" + path +
+                        "': envelope dims numel " + std::to_string(numel) +
+                        " != payload numel " + std::to_string(t.numel()));
+        }
+        tensor.bytes.resize(static_cast<size_t>(t.numel()) * sizeof(float));
+        std::memcpy(tensor.bytes.data(), t.data<float>(), tensor.bytes.size());
+        wire.tensors.push_back(std::move(tensor));
+    }
+
     uint64_t file_size = 0;
     {
         std::ifstream in(path, std::ios::binary | std::ios::ate);
@@ -1015,145 +1142,50 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
             file_size = static_cast<uint64_t>(in.tellg());
         }
     }
-    // Format table: every block must carry a live wire format id.
-    for (uint32_t bid = 0; bid < reader.num_blocks(); ++bid) {
-        const uint8_t wire_fmt = reader.format_entry(bid).format;
-        if (!quant::wire_format_valid(wire_fmt)) {
-            return fail(std::string(".quant format table in '") + path + "': block " + std::to_string(bid) +
-                        " has invalid/retired wire format id " + std::to_string((int) wire_fmt) +
-                        " (missing op: .quant block format decode)");
-        }
-    }
-    // Decode every tensor payload once to flat F32 (QuantReader
-    // dequantizes blocks). QUA1 stores no dims: numel only.
-    std::unordered_map<std::string, std::vector<float>> weights_f32;
-    {
-        std::set<std::string> seen;
-        for (const auto & name : reader.tensor_names()) {
-            if (name.empty()) {
-                return fail(std::string(".quant tensor table in '") + path + "': tensor with empty name");
-            }
-            if (!seen.insert(name).second) {
-                return fail(std::string(".quant tensor table in '") + path + "': duplicate tensor '" + name + "'");
-            }
-            quant::Tensor t = reader.read_tensor(name);
-            const size_t n = t.numel() > 0 ? (size_t) t.numel() : 0;
-            std::vector<float> data(n, 0.0f);
-            if (n > 0) {
-                if (t.data() == nullptr) {
-                    return fail(std::string(".quant tensor '") + name + "' in '" + path + "': empty readback");
-                }
-                std::memcpy(data.data(), t.data(), n * sizeof(float));
-            }
-            for (float v : data) {
-                if (!std::isfinite(v)) {
-                    return fail(std::string(".quant tensor '") + name + "' in '" + path +
-                                "': decoded F32 payload contains a non-finite value");
-                }
-            }
-            weights_f32.emplace(name, std::move(data));
-        }
-    }
-    // Arch/tokenizer metadata: single named seam (loud-fail stub
-    // until the hf-quants container section lands).
-    QuantContainerMetadata meta;
-    std::string meta_error;
-    if (!read_quant_container_metadata(reader, meta, meta_error)) {
-        return fail(std::string(".quant metadata in '") + path + "': " + meta_error);
-    }
-    quant::FusionFileManifest manifest = std::move(meta.manifest);
-    for (const auto & [name, data] : weights_f32) {
-        (void) data;
-        auto dim_it = meta.dims.find(name);
-        if (dim_it == meta.dims.end()) {
-            return fail(std::string(".quant tensor '") + name + "' in '" + path +
-                        "': no Fusion dims in container metadata (missing op: .quant tensor dims)");
-        }
-        int64_t expect = 1;
-        for (int64_t d : dim_it->second) {
-            if (d <= 0) {
-                return fail(std::string(".quant tensor '") + name + "': non-positive dim in container metadata");
-            }
-            expect *= d;
-        }
-        auto wit = weights_f32.find(name);
-        if (wit == weights_f32.end() || (int64_t) wit->second.size() != expect) {
-            return fail(std::string(".quant tensor '") + name + "': dims product != decoded numel");
-        }
-        manifest.tensors[name] = dim_it->second;
-        manifest.tensor_types[name] = quant::ArchElemType::F32;
-    }
-    const std::string arch_wire = meta.arch_wire;
-    auto arch = quant::arch_from_wire_name(arch_wire);
-    if (!arch) {
-        return fail(std::string(".quant arch '") + arch_wire + "' in '" + path +
-                    "': unknown architecture wire name (not in the arch catalog)");
-    }
-    try {
-        quant::ArchFactoryResult factory = quant::make_arch_model(*arch, manifest);
-        if (!factory.model) {
-            return fail(std::string(".quant arch '") + arch_wire + "' in '" + path + "': " + factory.error);
-        }
-        const quant::FusionArchHyperparams & hp = factory.model->hparams();
-        const uint32_t n_ctx_train = hp.n_ctx_train;
-        const uint32_t hp_n_vocab = hp.n_vocab;
-        if (n_ctx_train == 0) {
-            return fail(std::string(".quant arch '") + arch_wire + "' in '" + path +
-                        "': missing metadata '" + arch_wire +
-                        ".context_length' (n_ctx_train is zero; missing op: context_length metadata)");
-        }
-        if (hp_n_vocab == 0) {
-            return fail(std::string(".quant arch '") + arch_wire + "' in '" + path +
-                        "': no vocab size (neither '" + arch_wire +
-                        ".vocab_size' nor a tokenizer.ggml.tokens list)");
-        }
-        const std::string tokenizer_model = meta.capture.get_string(quant::gguf_keys::kTokenizerModel);
-        if (tokenizer_model.empty() || tokenizer_model == "none" || tokenizer_model == "no_vocab") {
-            return fail(std::string(".quant tokenizer model '") +
-                        (tokenizer_model.empty() ? std::string("(missing)") : tokenizer_model) + "' in '" + path +
-                        "': unsupported tokenizer type for server generation "
-                        "(tokenizer.ggml.model names no usable text vocabulary)");
-        }
-        quant::Vocab vocab;
-        try {
-            vocab = quant::Vocab::from_metadata(meta.capture);
-        } catch (const std::exception & e) {
-            return fail(std::string(".quant tokenizer in '") + path + "': " + e.what());
-        }
-        if (vocab.type() == quant::VocabType::None) {
-            return fail(std::string(".quant tokenizer model '") + tokenizer_model + "' in '" + path +
-                        "': unsupported tokenizer type for server generation (vocab resolves to type none)");
-        }
-        if (vocab.n_tokens() != hp_n_vocab) {
-            return fail(std::string(".quant vocab size mismatch for arch '") + arch_wire + "' in '" + path +
-                        "': tokenizer.ggml.tokens has " + std::to_string(vocab.n_tokens()) +
-                        " tokens but arch vocab_size is " + std::to_string(hp_n_vocab));
-        }
-        auto * model = new fusion_model();
-        model->kind = fusion_model_container_kind::kQuant;
-        model->path = path;
-        model->file_size = file_size;
-        model->n_ctx_train = n_ctx_train;
-        model->n_embd = static_cast<int32_t>(hp.n_embd);
-        model->norm_eps = hp.f_norm_rms_eps;
-        model->arch_wire = arch_wire;
-        model->arch_model = std::move(factory.model);
-        model->weights_f32 = std::move(weights_f32);
-        model->vocab_obj = new fusion_model_vocab();
-        model->vocab_obj->vocab = std::move(vocab);
-        if (model->arch_model->tok_embd().present) {
-            model->tok_embd_name = model->arch_model->tok_embd().name;
-        }
-        model->meta_entries = std::move(meta.meta_entries);
-        for (const auto & [k, v] : model->meta_entries) {
-            model->meta_by_key.emplace(k, v);
-        }
-        model->chat_templates = std::move(meta.chat_templates);
-        return model;
-    } catch (const std::exception & e) {
-        return fail(std::string(".quant arch '") + arch_wire + "' in '" + path + "': " + e.what());
-    }
+    return load_from_model_wire(wire, file_size, path, error, ".quant (QUA1)", fusion_model_container_kind::kQuant);
 }
+
+bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out) {
+    quant::QuantReader reader(path);
+    if (!reader.valid()) {
+        return false;
+    }
+    fusion_json envelope;
+    std::string env_error;
+    if (!quant_envelope_parse(reader.read_config(), envelope, env_error)) {
+        // No FQM1 envelope: fall back to the DenseModel
+        // TransformerConfig config blob (max_seq_len) when present.
+        if (n_ctx_train_out != nullptr && reader.header().config_size >= sizeof(quant::TransformerConfig)) {
+            auto cfg = reader.read_config();
+            if (cfg.size() >= sizeof(quant::TransformerConfig)) {
+                quant::TransformerConfig tc;
+                std::memcpy(&tc, cfg.data(), sizeof(tc));
+                if (tc.max_seq_len > 0) {
+                    *n_ctx_train_out = static_cast<uint32_t>(tc.max_seq_len);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if (!envelope.contains("metadata") || !envelope.at("metadata").is_object()) {
+        return false;
+    }
+    const fusion_json & meta = envelope.at("metadata");
+    if (!meta.contains("general.architecture") || !meta.at("general.architecture").is_string()) {
+        return false;
+    }
+    const std::string arch = meta.at("general.architecture").get<std::string>();
+    const std::string key = arch + ".context_length";
+    if (!meta.contains(key) || !meta.at(key).is_number()) {
+        return false;
+    }
+    if (n_ctx_train_out != nullptr) {
+        *n_ctx_train_out = static_cast<uint32_t>(meta.at(key).get<uint64_t>());
+    }
+    return true;
+}
+
 
 // Header-only GGUF peek for router/props listings: scans the KV
 // section (discarding values) for general.architecture and the
@@ -1349,32 +1381,6 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
 }
 
 } // namespace
-
-// Header-only .quant peek for router/props listings: QuantReader
-// header walk only; n_ctx_train comes from the DenseModel
-// TransformerConfig config blob (max_seq_len) when present — an
-// existing QUA1 field, no synthesized metadata. Payloads unread.
-static bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out) {
-    quant::QuantReader reader(path);
-    if (!reader.valid()) {
-        return false;
-    }
-    if (n_ctx_train_out != nullptr) {
-        uint32_t ctx = 0;
-        if (reader.header().config_size >= sizeof(quant::TransformerConfig)) {
-            auto cfg = reader.read_config();
-            if (cfg.size() >= sizeof(quant::TransformerConfig)) {
-                quant::TransformerConfig tc;
-                std::memcpy(&tc, cfg.data(), sizeof(tc));
-                if (tc.max_seq_len > 0) {
-                    ctx = static_cast<uint32_t>(tc.max_seq_len);
-                }
-            }
-        }
-        *n_ctx_train_out = ctx;
-    }
-    return true;
-}
 
 // NOT-IMPLEMENTED-TRACKED[E-122]: .quant peek covers n_ctx_train
 // (QUA1 header) only; arch wire + chat template stay unknown for
@@ -2487,7 +2493,7 @@ fusion_model_memory_breakdown fusion_model_get_memory_breakdown(const fusion_mod
         return breakdown;
     }
     fusion_model_memory_breakdown_data data;
-    if (ctx->model->kind == fusion_model_container_kind::kGguf) {
+    if (uses_arch_graph(ctx->model->kind)) {
         size_t bytes = 0;
         for (const auto & [name, values] : ctx->model->weights_f32) {
             (void) name;
