@@ -5079,7 +5079,7 @@ int main() {
                 w.add_tensor(b + "attn_k.weight", {32, 16});
                 w.add_tensor(b + "attn_v.weight", {32, 16});
                 w.add_tensor(b + "attn_output.weight", {32, 32});
-                w.add_tensor(b + "attn_out_norm.weight", {32});
+                w.add_tensor(b + "attn_output_norm.weight", {32});
                 w.add_tensor(b + "ffn_norm.weight", {32});
                 w.add_tensor(b + "ffn_gate.weight", {32, 64});
                 w.add_tensor(b + "ffn_up.weight", {32, 64});
@@ -5088,7 +5088,7 @@ int main() {
                 w.add_tensor(b + "ffn_gate_exps.weight", {32, 64, 4});
                 w.add_tensor(b + "ffn_up_exps.weight", {32, 64, 4});
                 w.add_tensor(b + "ffn_down_exps.weight", {64, 32, 4});
-                w.add_tensor(b + "layer_output_scale.weight", {32});
+                w.add_tensor(b + "layer_output_norm.weight", {32});
             }
             auto res = make_arch_model_from_bytes(w.build());
             if (!res.model) std::printf("grok error: %s\n", res.error.c_str());
