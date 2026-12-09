@@ -594,13 +594,13 @@ int main() {
     // Loud: IQ2_XXS (16) unsupported in both paths, named.
     {
         WireTensorIn t;
-        t.name = "t"; t.wire_dims = {256}; t.code = 16; t.bytes.assign(66, 0);
+        t.name = "t"; t.wire_dims = {256}; t.code = 31; t.bytes.assign(66, 0);
         const std::string path = tmp_path("quant_payload_iq.quant");
         CHECK(write_wire_quant_file(path, nullptr, {t}));
         quant::QuantArchPayloads pl;
         std::string error;
         CHECK(!quant::load_quant_arch_file(path, pl, &error));
-        CHECK(error.find("wire data_type 16") != std::string::npos);
+        CHECK(error.find("wire data_type 31") != std::string::npos);
         quant::FusionFileManifest m;
         CHECK(!quant::load_quant_arch_manifest(path, m, &error));
         CHECK(error.find("ArchElemType mapping") != std::string::npos);
@@ -665,6 +665,444 @@ int main() {
             }
         }
         std::error_code ec; std::filesystem::remove(path, ec);
+    }
+
+    // ---- payload numeric proof: remaining wire families ----
+    // Expected values hand-computed from wire_dequant.cpp kernel
+    // formulas with power-of-two scales (exact binary arithmetic).
+    {
+        // Q8_K (15): d f32=0.25, qs int8 pattern.
+        std::vector<uint8_t> p = {0x00, 0x00, 0x80, 0x3e};
+        std::vector<float> exp;
+        for (int i = 0; i < 256; ++i) {
+            const int q = int((i * 37) % 255) - 127;
+            p.push_back(uint8_t(int8_t(q)));
+            exp.push_back(0.25f * float(q));
+        }
+        p.resize(292, 0); // block_q8_K carries a 32-byte trailing sum region
+        check_payload_type("q8_k", 15, p, exp, {});
+    }
+    {
+        // Q6_K (14): d=0.5 @208, sc int8 @192, ql @0, qh @128.
+        std::vector<uint8_t> p(210, 0);
+        put_u16le(p, 0); // placeholder overwritten below via index writes
+        p.resize(210, 0);
+        auto set16 = [&](size_t off, uint16_t v) { p[off] = uint8_t(v); p[off + 1] = uint8_t(v >> 8); };
+        set16(208, 0x3800);
+        for (int i = 0; i < 16; ++i) p[192 + i] = uint8_t(int8_t((i % 5) - 2));
+        for (int i = 0; i < 128; ++i) p[size_t(i)] = uint8_t((i * 13) % 256);
+        for (int i = 0; i < 64; ++i) p[128 + i] = uint8_t((i * 29) % 256);
+        std::vector<float> exp(256);
+        for (int half = 0; half < 2; ++half) {
+            const int ql = half * 64, qh = 128 + half * 32, scb = 192 + half * 8;
+            for (int l = 0; l < 32; ++l) {
+                const int is = l / 16;
+                const int q1 = int((p[size_t(ql + l)] & 15) | (((p[size_t(qh + l)] >> 0) & 3) << 4)) - 32;
+                const int q2 = int((p[size_t(ql + l + 32)] & 15) | (((p[size_t(qh + l)] >> 2) & 3) << 4)) - 32;
+                const int q3 = int((p[size_t(ql + l)] >> 4) | (((p[size_t(qh + l)] >> 4) & 3) << 4)) - 32;
+                const int q4 = int((p[size_t(ql + l + 32)] >> 4) | (((p[size_t(qh + l)] >> 6) & 3) << 4)) - 32;
+                const int base = half * 128 + l;
+                exp[size_t(base)] = 0.5f * float(int8_t(p[size_t(scb + is)])) * float(q1);
+                exp[size_t(base + 32)] = 0.5f * float(int8_t(p[size_t(scb + is + 2)])) * float(q2);
+                exp[size_t(base + 64)] = 0.5f * float(int8_t(p[size_t(scb + is + 4)])) * float(q3);
+                exp[size_t(base + 96)] = 0.5f * float(int8_t(p[size_t(scb + is + 6)])) * float(q4);
+            }
+        }
+        check_payload_type("q6_k", 14, p, exp, {});
+    }
+    {
+        // Q4_K (12) + Q5_K (13) share scale_min_k4 unpacking.
+        auto smin = [](int j, const uint8_t* s, uint8_t& dd, uint8_t& mm) {
+            if (j < 4) { dd = uint8_t(s[j] & 63); mm = uint8_t(s[j + 4] & 63); }
+            else {
+                dd = uint8_t((s[j + 4] & 15) | ((s[j - 4] >> 6) << 4));
+                mm = uint8_t((s[j + 4] >> 4) | ((s[j] >> 6) << 4));
+            }
+        };
+        const uint8_t scales[12] = {1, 1, 1, 1, 2, 2, 2, 2, 0x33, 0x33, 0x33, 0x33};
+        {   // Q4_K: d=0.5 min=0.25, qs @16
+            std::vector<uint8_t> p(144, 0);
+            p[0] = 0x00; p[1] = 0x38; p[2] = 0x00; p[3] = 0x34;
+            std::memcpy(p.data() + 4, scales, 12);
+            for (int i = 0; i < 128; ++i) p[16 + i] = uint8_t((i * 17) % 256);
+            std::vector<float> exp(256);
+            int is = 0;
+            for (int j = 0; j < 256; j += 64) {
+                uint8_t sc1, m1, sc2, m2;
+                smin(is, scales, sc1, m1); smin(is + 1, scales, sc2, m2);
+                const float d1 = 0.5f * sc1, mm1 = 0.25f * m1, d2 = 0.5f * sc2, mm2 = 0.25f * m2;
+                const uint8_t* q = p.data() + 16 + (j / 64) * 32;
+                for (int l = 0; l < 32; ++l) exp[size_t(j + l)] = d1 * float(q[l] & 15) - mm1;
+                for (int l = 0; l < 32; ++l) exp[size_t(j + 32 + l)] = d2 * float(q[l] >> 4) - mm2;
+                is += 2;
+            }
+            check_payload_type("q4_k", 12, p, exp, {});
+        }
+        {   // Q5_K: qh @16 (alternating 0xFF/0x55), ql @48
+            std::vector<uint8_t> p(176, 0);
+            p[0] = 0x00; p[1] = 0x38; p[2] = 0x00; p[3] = 0x34;
+            std::memcpy(p.data() + 4, scales, 12);
+            for (int i = 0; i < 32; ++i) p[16 + i] = uint8_t(i % 2 ? 0x55 : 0xFF);
+            for (int i = 0; i < 128; ++i) p[48 + i] = uint8_t((i * 11) % 256);
+            std::vector<float> exp(256);
+            int is = 0;
+            uint8_t u1 = 1, u2 = 2;
+            for (int j = 0; j < 256; j += 64) {
+                uint8_t sc1, m1, sc2, m2;
+                smin(is, scales, sc1, m1); smin(is + 1, scales, sc2, m2);
+                const float d1 = 0.5f * sc1, mm1 = 0.25f * m1, d2 = 0.5f * sc2, mm2 = 0.25f * m2;
+                const uint8_t* ql = p.data() + 48 + (j / 64) * 32;
+                const uint8_t* qh = p.data() + 16; // kernel reuses qh bytes, masks shift
+                for (int l = 0; l < 32; ++l)
+                    exp[size_t(j + l)] = d1 * float((ql[l] & 15) + ((qh[l] & u1) ? 16 : 0)) - mm1;
+                for (int l = 0; l < 32; ++l)
+                    exp[size_t(j + 32 + l)] = d2 * float((ql[l] >> 4) + ((qh[l] & u2) ? 16 : 0)) - mm2;
+                is += 2;
+                u1 = uint8_t(u1 << 2); u2 = uint8_t(u2 << 2);
+            }
+            check_payload_type("q5_k", 13, p, exp, {});
+        }
+    }
+    {
+        // Q2_K (10): d=0.5@80 min=0.25@82, scales pattern, qs @16.
+        std::vector<uint8_t> p(84, 0);
+        p[80] = 0x00; p[81] = 0x38; p[82] = 0x00; p[83] = 0x34;
+        for (int i = 0; i < 16; ++i) p[size_t(i)] = uint8_t(((i % 4) << 4) | ((i + 1) % 16));
+        for (int i = 0; i < 64; ++i) p[16 + i] = uint8_t((i * 41) % 256);
+        std::vector<float> exp(256);
+        int idx = 0, is = 0;
+        for (int n = 0; n < 256; n += 128) {
+            int shift = 0;
+            const uint8_t* q = p.data() + 16 + (n / 128) * 32;
+            for (int j = 0; j < 4; ++j) {
+                float dl = 0.5f * float(p[size_t(is)] & 15);
+                float ml = 0.25f * float(p[size_t(is)] >> 4);
+                ++is;
+                for (int l = 0; l < 16; ++l)
+                    exp[size_t(idx++)] = dl * float(int8_t((q[l] >> shift) & 3)) - ml;
+                dl = 0.5f * float(p[size_t(is)] & 15);
+                ml = 0.25f * float(p[size_t(is)] >> 4);
+                ++is;
+                for (int l = 0; l < 16; ++l)
+                    exp[size_t(idx++)] = dl * float(int8_t((q[l + 16] >> shift) & 3)) - ml;
+                shift += 2;
+            }
+        }
+        check_payload_type("q2_k", 10, p, exp, {});
+    }
+    {
+        // Q3_K (11): d=0.5@108, hm pattern, aux words crafted so the
+        // unpacked scale bytes are {1,1,1,1, 1,1,1,1, 0,0,0,0, 1,1,1,1}-derived.
+        std::vector<uint8_t> p(110, 0);
+        p[108] = 0x00; p[109] = 0x38;
+        for (int i = 0; i < 32; ++i) p[size_t(i)] = 0xFF;
+        p[0] = 0x00; p[5] = 0x55;
+        for (int i = 0; i < 64; ++i) p[32 + i] = uint8_t((i * 29) % 256);
+        const uint32_t auxw[4] = {0x01010101u, 0x01010101u, 0x02020202u, 0u};
+        std::memcpy(p.data() + 96, auxw, 12);
+        uint32_t aux[4] = {auxw[0], auxw[1], auxw[2], auxw[3]};
+        const uint32_t km1 = 0x03030303u, km2 = 0x0f0f0f0fu;
+        const uint32_t tmp = aux[2];
+        aux[2] = ((aux[0] >> 4) & km2) | (((tmp >> 4) & km1) << 4);
+        aux[3] = ((aux[1] >> 4) & km2) | (((tmp >> 6) & km1) << 4);
+        aux[0] = (aux[0] & km2) | (((tmp >> 0) & km1) << 4);
+        aux[1] = (aux[1] & km2) | (((tmp >> 2) & km1) << 4);
+        const int8_t* scv = reinterpret_cast<const int8_t*>(aux);
+        std::vector<float> exp(256);
+        int idx = 0, is = 0;
+        uint8_t m = 1;
+        for (int n = 0; n < 256; n += 128) {
+            int shift = 0;
+            const uint8_t* q = p.data() + 32 + (n / 128) * 32;
+            for (int j = 0; j < 4; ++j) {
+                float dl = 0.5f * float(int(scv[is++]) - 32);
+                for (int l = 0; l < 16; ++l)
+                    exp[size_t(idx++)] = dl * float(int(int8_t((q[l] >> shift) & 3)) - ((p[size_t(l)] & m) ? 0 : 4));
+                dl = 0.5f * float(int(scv[is++]) - 32);
+                for (int l = 0; l < 16; ++l)
+                    exp[size_t(idx++)] = dl * float(int(int8_t((q[l + 16] >> shift) & 3)) - ((p[size_t(l + 16)] & m) ? 0 : 4));
+                shift += 2;
+                m = uint8_t(m << 1);
+            }
+        }
+        check_payload_type("q3_k", 11, p, exp, {});
+    }
+    {
+        // Q1_0 (41): d=0.5, bits pattern.
+        std::vector<uint8_t> p; put_u16le(p, 0x3800);
+        std::vector<float> exp;
+        for (int i = 0; i < 16; ++i) {
+            const uint8_t byte = uint8_t((i * 0x9d) % 256);
+            p.push_back(byte);
+            for (int j = 0; j < 8; ++j) exp.push_back(((byte >> j) & 1) ? 0.5f : -0.5f);
+        }
+        check_payload_type("q1_0", 41, p, exp, {});
+    }
+    {
+        // Q2_0 (42): d=0.5, 2-bit pattern.
+        std::vector<uint8_t> p; put_u16le(p, 0x3800);
+        std::vector<float> exp;
+        for (int i = 0; i < 16; ++i) {
+            const uint8_t byte = uint8_t((i * 0x6b) % 256);
+            p.push_back(byte);
+            for (int j = 0; j < 4; ++j) exp.push_back(float(int((byte >> (j * 2)) & 3) - 1) * 0.5f);
+        }
+        for (int i = 0; i < 64; ++i) { /* exp already 64 via bytes above */ }
+        exp.resize(64);
+        check_payload_type("q2_0", 42, p, exp, {});
+    }
+    {
+        // F8_E4M3 (43) scalar.
+        const std::vector<uint8_t> p = {0x38, 0x40, 0x30, 0xb8, 0x00, 0x7e};
+        check_payload_type("f8", 43, p, {1.0f, 2.0f, 0.5f, -1.0f, 0.0f, 448.0f}, {});
+    }
+    {
+        // I8/I16/I64/F64 scalar codes decode to F32.
+        check_payload_type("i8", 24, {0, 1, 0x80, 0x7f}, {0.0f, 1.0f, -128.0f, 127.0f}, {});
+        std::vector<uint8_t> p16;
+        put_u16le(p16, 3); put_u16le(p16, uint16_t(-400));
+        check_payload_type("i16", 25, p16, {3.0f, -400.0f}, {});
+        std::vector<uint8_t> p64;
+        const int64_t v64[2] = {5, -9};
+        p64.insert(p64.end(), reinterpret_cast<const uint8_t*>(v64), reinterpret_cast<const uint8_t*>(v64) + 16);
+        check_payload_type("i64", 27, p64, {5.0f, -9.0f}, {});
+        std::vector<uint8_t> pf;
+        const double vd[2] = {0.5, -2.25};
+        pf.insert(pf.end(), reinterpret_cast<const uint8_t*>(vd), reinterpret_cast<const uint8_t*>(vd) + 16);
+        check_payload_type("f64", 28, pf, {0.5f, -2.25f}, {});
+    }
+    {
+        // Q5_0/Q5_1 high-bit (qh) exercise: qh=0xFFFFFFFF sets both
+        // halves' high bits (xh0 from bits 0..15, xh1 from bits 16..31).
+        std::vector<uint8_t> p; put_u16le(p, 0x3800);
+        p.insert(p.end(), {0xFF, 0xFF, 0xFF, 0xFF});
+        std::vector<float> exp(32);
+        for (int j = 0; j < 16; ++j) {
+            const int lo = j % 16, hi = (j * 5) % 16;
+            p.push_back(uint8_t(lo | (hi << 4)));
+            exp[size_t(j)] = float(lo) * 0.5f;            // (lo|16)-16
+            exp[size_t(j + 16)] = float((hi | 16) - 16) * 0.5f;
+        }
+        check_payload_type("q5_0_qh", 6, p, exp, {});
+        std::vector<uint8_t> p1; put_u16le(p1, 0x3400); put_u16le(p1, 0x3c00);
+        p1.insert(p1.end(), {0xFF, 0xFF, 0xFF, 0xFF});
+        std::vector<float> exp1(32);
+        for (int j = 0; j < 16; ++j) {
+            const int lo = j % 16, hi = (j * 5) % 16;
+            p1.push_back(uint8_t(lo | (hi << 4)));
+            exp1[size_t(j)] = float(lo | 16) * 0.25f + 1.0f;
+            exp1[size_t(j + 16)] = float(hi | 16) * 0.25f + 1.0f;
+        }
+        check_payload_type("q5_1_qh", 7, p1, exp1, {});
+    }
+    {
+        // IQ4_NL (20) + IQ4_XS (23): Iq4Nl table (wire_dequant_tables.inc).
+        const int iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+        {
+            std::vector<uint8_t> p; put_u16le(p, 0x3800); // d=0.5
+            std::vector<float> exp(32);
+            for (int j = 0; j < 16; ++j) {
+                const int lo = (j * 3) % 16, hi = (j * 5 + 1) % 16;
+                p.push_back(uint8_t(lo | (hi << 4)));
+                exp[size_t(j)] = 0.5f * float(iq4nl[lo]);
+                exp[size_t(j + 16)] = 0.5f * float(iq4nl[hi]);
+            }
+            check_payload_type("iq4_nl", 20, p, exp, {});
+        }
+        {
+            // scales_h=0, scales_l=0 -> ls=0 -> dl=-32 (d=1.0)
+            std::vector<uint8_t> p; put_u16le(p, 0x3c00); put_u16le(p, 0);
+            for (int i = 0; i < 4; ++i) p.push_back(0);
+            std::vector<float> exp(256);
+            for (int ib = 0; ib < 8; ++ib) {
+                for (int j = 0; j < 16; ++j) {
+                    const int lo = (j * 3 + ib) % 16, hi = (j * 5 + 1) % 16;
+                    p.push_back(uint8_t(lo | (hi << 4)));
+                    exp[size_t(ib * 32 + j)] = -32.0f * float(iq4nl[lo]);
+                    exp[size_t(ib * 32 + j + 16)] = -32.0f * float(iq4nl[hi]);
+                }
+            }
+            check_payload_type("iq4_xs", 23, p, exp, {});
+        }
+    }
+    {
+        // IQ grid rows 0..3 (transcribed from wire_dequant_tables.inc,
+        // little-endian byte order within packed words).
+        const uint8_t iq2rows[4][8] = {
+            {8, 8, 8, 8, 8, 8, 8, 8},
+            {43, 8, 8, 8, 8, 8, 8, 8},
+            {25, 25, 8, 8, 8, 8, 8, 8},
+            {8, 43, 8, 8, 8, 8, 8, 8},
+        };
+        const uint8_t iq3xxs[4][4] = {{4, 4, 4, 4}, {20, 4, 4, 4}, {36, 4, 4, 4}, {12, 12, 4, 4}};
+        const uint8_t iq3s[4][4] = {{1, 1, 1, 1}, {3, 1, 1, 1}, {5, 1, 1, 1}, {11, 1, 1, 1}};
+        const int8_t iq1s[4][8] = {
+            {-1, -1, -1, -1, -1, -1, -1, -1},
+            {1, -1, -1, -1, -1, -1, -1, -1},
+            {0, 0, -1, -1, -1, -1, -1, -1},
+            {-1, 1, -1, -1, -1, -1, -1, -1},
+        };
+        {   // IQ2_XXS (16): aux32[1]=0x10000000 -> db=0.75, signs idx 0
+            std::vector<uint8_t> p; put_u16le(p, 0x4000);
+            std::vector<float> exp(256);
+            for (int ib = 0; ib < 8; ++ib) {
+                p.insert(p.end(), {0, 1, 2, 3, 0, 0, 0, 0x10});
+                for (int l = 0; l < 4; ++l)
+                    for (int j = 0; j < 8; ++j)
+                        exp[size_t(ib * 32 + l * 8 + j)] = 0.75f * float(iq2rows[l][j]);
+            }
+            check_payload_type("iq2_xxs", 16, p, exp, {});
+        }
+        {   // IQ2_XS (17): codes=l, scales nibbles 1/1 -> db=0.75
+            std::vector<uint8_t> p; put_u16le(p, 0x4000);
+            for (int ib = 0; ib < 8; ++ib)
+                for (int l = 0; l < 4; ++l) { p.push_back(uint8_t(l)); p.push_back(0); }
+            for (int ib = 0; ib < 8; ++ib) p.push_back(0x11);
+            std::vector<float> exp(256);
+            for (int ib = 0; ib < 8; ++ib)
+                for (int l = 0; l < 4; ++l)
+                    for (int j = 0; j < 8; ++j)
+                        exp[size_t(ib * 32 + l * 8 + j)] = 0.75f * float(iq2rows[l][j]);
+            check_payload_type("iq2_xs", 17, p, exp, {});
+        }
+        {   // IQ2_S (22): qs idx=l, qh=0, scales 0x11, signs 0 -> db=0.75
+            std::vector<uint8_t> p; put_u16le(p, 0x4000);
+            for (int ib = 0; ib < 8; ++ib) p.insert(p.end(), {0, 1, 2, 3});
+            for (int i = 0; i < 32; ++i) p.push_back(0);      // signs @34
+            for (int i = 0; i < 8; ++i) p.push_back(0);       // qh @66
+            for (int i = 0; i < 8; ++i) p.push_back(0x11);    // scales @74
+            std::vector<float> exp(256);
+            for (int ib = 0; ib < 8; ++ib)
+                for (int l = 0; l < 4; ++l)
+                    for (int j = 0; j < 8; ++j)
+                        exp[size_t(ib * 32 + l * 8 + j)] = 0.75f * float(iq2rows[l][j]);
+            check_payload_type("iq2_s", 22, p, exp, {});
+        }
+        {   // IQ3_XXS (18): aux top nibble 1 -> db=1.5, signs idx 0
+            std::vector<uint8_t> p; put_u16le(p, 0x4000);
+            for (int ib = 0; ib < 8; ++ib)
+                for (int l = 0; l < 4; ++l) { p.push_back(uint8_t(l)); p.push_back(uint8_t((l + 2) % 4)); }
+            for (int ib = 0; ib < 8; ++ib) p.insert(p.end(), {0, 0, 0, 0x10});
+            std::vector<float> exp(256);
+            for (int ib = 0; ib < 8; ++ib)
+                for (int l = 0; l < 4; ++l)
+                    for (int j = 0; j < 4; ++j) {
+                        exp[size_t(ib * 32 + l * 8 + j)] = 1.5f * float(iq3xxs[l][j]);
+                        exp[size_t(ib * 32 + l * 8 + j + 4)] = 1.5f * float(iq3xxs[(l + 2) % 4][j]);
+                    }
+            check_payload_type("iq3_xxs", 18, p, exp, {});
+        }
+        {   // IQ3_S (21): scales 0x01 -> db1=3 db2=1, qh=0 signs=0
+            std::vector<uint8_t> p; put_u16le(p, 0x3c00);
+            for (int i = 0; i < 64; ++i) p.push_back(uint8_t((i / 2) % 4));
+            for (int i = 0; i < 8; ++i) p.push_back(0);       // qh
+            for (int i = 0; i < 32; ++i) p.push_back(0);      // signs
+            for (int i = 0; i < 4; ++i) p.push_back(0x01);    // scales
+            std::vector<float> exp(256);
+            for (int pair = 0; pair < 4; ++pair) {
+                for (int half = 0; half < 2; ++half) {
+                    const float db = half ? 1.0f : 3.0f;
+                    for (int l = 0; l < 4; ++l)
+                        for (int j = 0; j < 4; ++j) {
+                            exp[size_t(pair * 64 + half * 32 + l * 8 + j)] = db * float(iq3s[l][j]);
+                            exp[size_t(pair * 64 + half * 32 + l * 8 + j + 4)] = db * float(iq3s[l][j]);
+                        }
+                }
+            }
+            check_payload_type("iq3_s", 21, p, exp, {});
+        }
+        {   // IQ1_S (19): qhb=0 -> dl=1 delta=+0.125; qs idx pattern
+            std::vector<uint8_t> p; put_u16le(p, 0x3c00);
+            for (int ib = 0; ib < 8; ++ib) {
+                if (ib % 2 == 0) p.insert(p.end(), {0, 1, 2, 3});
+                else p.insert(p.end(), {3, 2, 1, 0});
+            }
+            for (int i = 0; i < 16; ++i) p.push_back(0);
+            std::vector<float> exp(256);
+            for (int ib = 0; ib < 8; ++ib)
+                for (int l = 0; l < 4; ++l) {
+                    const int idx = (ib % 2 == 0) ? l : 3 - l;
+                    for (int j = 0; j < 8; ++j)
+                        exp[size_t(ib * 32 + l * 8 + j)] = float(iq1s[idx][j]) + 0.125f;
+                }
+            check_payload_type("iq1_s", 19, p, exp, {});
+        }
+        {   // IQ1_M (29): scb crafted for d=1.0, dl=1, delta=+0.125
+            std::vector<uint8_t> p;
+            for (int ib = 0; ib < 8; ++ib) {
+                if (ib % 2 == 0) p.insert(p.end(), {0, 1, 2, 3});
+                else p.insert(p.end(), {3, 2, 1, 0});
+            }
+            for (int i = 0; i < 16; ++i) p.push_back(0);
+            put_u16le(p, 0x0000); put_u16le(p, 0x0000); put_u16le(p, 0xC000); put_u16le(p, 0x3000);
+            std::vector<float> exp(256);
+            for (int ib = 0; ib < 8; ++ib)
+                for (int l = 0; l < 4; ++l) {
+                    const int idx = (ib % 2 == 0) ? l : 3 - l;
+                    for (int j = 0; j < 8; ++j)
+                        exp[size_t(ib * 32 + l * 8 + j)] = float(iq1s[idx][j]) + 0.125f;
+                }
+            check_payload_type("iq1_m", 29, p, exp, {});
+        }
+    }
+    {
+        // TQ1_0 (34) / TQ2_0 (35): formula-transcribed expectations.
+        const uint8_t pow3[6] = {1, 3, 9, 27, 81, 243};
+        {
+            std::vector<uint8_t> p(54, 0);
+            p[52] = 0x00; p[53] = 0x38; // d=0.5
+            for (int i = 0; i < 48; ++i) p[size_t(i)] = uint8_t((i * 7 + 1) % 256);
+            const uint8_t qhp[4] = {0x10, 0x55, 0xaa, 0xff};
+            std::memcpy(p.data() + 48, qhp, 4);
+            std::vector<float> exp;
+            auto emit = [&](const uint8_t* qs, int len, int nn) {
+                for (int n = 0; n < nn; ++n)
+                    for (int m = 0; m < len; ++m) {
+                        const uint8_t q = uint8_t(qs[m] * pow3[n]);
+                        const int xi = int((uint32_t(q) * 3) >> 8);
+                        exp.push_back(float(xi - 1) * 0.5f);
+                    }
+            };
+            emit(p.data(), 32, 5);
+            emit(p.data() + 32, 16, 5);
+            emit(p.data() + 48, 4, 4);
+            check_payload_type("tq1_0", 34, p, exp, {});
+        }
+        {
+            std::vector<uint8_t> p(66, 0);
+            p[64] = 0x00; p[65] = 0x34; // d=0.25
+            for (int i = 0; i < 64; ++i) p[size_t(i)] = uint8_t((i * 13) % 256);
+            std::vector<float> exp;
+            for (int j = 0; j < 64; j += 32)
+                for (int l = 0; l < 4; ++l)
+                    for (int m = 0; m < 32; ++m)
+                        exp.push_back(float(int(int8_t((p[size_t(j + m)] >> (l * 2)) & 3)) - 1) * 0.25f);
+            check_payload_type("tq2_0", 35, p, exp, {});
+        }
+    }
+    {
+        // MXFP4 (39): scale byte 0x80 -> d=1.0 (e8m0 halved convention).
+        const int8_t fp4[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+        std::vector<uint8_t> p; p.push_back(0x80);
+        std::vector<float> exp(32);
+        for (int j = 0; j < 16; ++j) {
+            const int lo = (j * 3) % 16, hi = (j * 7 + 2) % 16;
+            p.push_back(uint8_t(lo | (hi << 4)));
+            exp[size_t(j)] = float(fp4[lo]);
+            exp[size_t(j + 16)] = float(fp4[hi]);
+        }
+        check_payload_type("mxfp4", 39, p, exp, {});
+        // NVFP4 (40): scale bytes 0x40 (ue4m3 halved -> 1.0).
+        std::vector<uint8_t> p2 = {0x40, 0x40, 0x40, 0x40};
+        std::vector<float> exp2(64);
+        for (int s = 0; s < 4; ++s)
+            for (int j = 0; j < 8; ++j) {
+                const int lo = (j * 3 + s) % 16, hi = (j * 5 + s + 1) % 16;
+                p2.push_back(uint8_t(lo | (hi << 4)));
+                exp2[size_t(s * 16 + j)] = float(fp4[lo]);
+                exp2[size_t(s * 16 + j + 8)] = float(fp4[hi]);
+            }
+        check_payload_type("nvfp4", 40, p2, exp2, {});
     }
 if (failures == 0) {
         std::printf("test_quant_arch_load: ALL OK\n");
