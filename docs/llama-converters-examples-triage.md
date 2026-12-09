@@ -389,6 +389,13 @@ live, 119 distinct wire architectures) — whole-file completion of
 `kimi_linear.py` (hybrid MLA+KDA: per-layer kv array from
 full_attn_layers, conv views, kv_b split, block_sparse_moe stacking).
 
+Delivered in the converters wave 21 slice: 3 further specs (132 total
+live, 122 distinct wire architectures) — `lfm2.py` text classes
+(LFM2Model + D1Model decision branch, LFM2MoeModel; ColBERT/OMNI/audio/
+VL classes remain vision-owned, file partial below) and `lfm3.py`
+LFM3Model text class (partial-rope freqs generation, sliding pattern,
+media-prefix drops; VL/Omni/Audio classes remain deferred).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -431,6 +438,8 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `sarashina2.py` | Sarashina2VLTextModel (llm. strip, norm. drop, wire llama) | Sarashina2VLVision Mmproj |
 | `dots3.py` | Dots3NoteModel text (SWA MLA geometry, lora rescale, indexer, MTP embed remap) | Dots3NoteMmproj |
 | `bailingmoe3.py` | BailingMoeV3Model text (KDA/MLA hybrid routing, conv views, stacking, NextN) | BailingMoeV3VL + vision tower classes |
+| `lfm2.py` | LFM2Model + D1Model (decision type) + LFM2MoeModel text classes | LFM2ColBert/Embedding, D1Omni, VL/Audio mmproj classes |
+| `lfm3.py` | LFM3Model text (partial-rope freqs, sliding pattern, media drops) | LFM3 VL/Omni/Audio mmproj classes, D1 variants |
 
 Remaining bucket, split by termination category:
 
@@ -475,8 +484,8 @@ remainders; `minimax.py` MiniMaxM3 deltas; `mistral.py` MistralMoe
 families outside the causal text family).
 
 **Remaining**: of the 132 enumerated files below, 62 are whole-file
-done, 18 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **52 files are untouched** — each a
+done, 20 are partial (above, excluding llama.py/qwen.py which L8 already
+counted as delivered-partial), and **50 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):

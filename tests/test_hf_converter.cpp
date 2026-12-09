@@ -2504,7 +2504,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 120, "supported wire arch count is 120 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 122, "supported wire arch count is 122 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2530,7 +2530,8 @@ void test_supported_registry() {
               contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2") && contains("zaya1") &&
               contains("xing4_0") && contains("dots3note") && contains("hy_v4") && contains("bailingmoe3") &&
               contains("beam") && contains("llama4") && contains("qwen3next") && contains("clover_moe") &&
-              contains("metis16") && contains("raon1") && contains("kimi-linear"),
+              contains("metis16") && contains("raon1") && contains("kimi-linear") &&
+              contains("lfm2") && contains("lfm2moe") && contains("lfm3"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -7214,6 +7215,168 @@ void test_kimi_linear() {
     check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "kimi shared gate present");
 }
 
+void test_lfm2() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Lfm2ForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"block_ff_dim\":12,\"block_auto_adjust_ff_dim\":true,\"block_ffn_dim_multiplier\":null,"
+        "\"block_multiple_of\":256,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":1,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"norm_eps\":1e-5,\"conv_L_cache\":4,"
+        "\"layer_types\":[\"conv\",\"full\"]}";
+    auto layer = [](uint64_t bid, bool conv) {
+        std::vector<FixtureTensor> out = {
+            {"model.layers." + std::to_string(bid) + ".operator_norm.weight", {4}, seq(800 + bid * 100, 4)},
+            {"model.layers." + std::to_string(bid) + ".feed_forward.w1.weight", {8, 4}, seq(bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".feed_forward.w3.weight", {8, 4}, seq(100 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".feed_forward.w2.weight", {4, 8}, seq(200 + bid * 1000, 32)},
+        };
+        if (conv) {
+            out.push_back({"model.layers." + std::to_string(bid) + ".conv.conv.weight", {8, 1, 4}, seq(300 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".conv.in_proj.weight", {8, 4}, seq(400 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".conv.out_proj.weight", {4, 8}, seq(500 + bid * 1000, 32)});
+        } else {
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.q_proj.weight", {4, 4}, seq(300 + bid * 1000, 16)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.k_proj.weight", {4, 4}, seq(400 + bid * 1000, 16)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.v_proj.weight", {4, 4}, seq(500 + bid * 1000, 16)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.out_proj.weight", {4, 4}, seq(600 + bid * 1000, 16)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.q_norm.weight", {4}, seq(700 + bid * 100, 4)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.k_norm.weight", {4}, seq(710 + bid * 100, 4)});
+        }
+        return out;
+    };
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 4}, seq(100, 20)},
+        {"model.embedding_norm.weight", {4}, seq(50, 4)},
+        {"model.norm.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"conformer.layers.0.self_attn.linear_q.weight", {4}, seq(9999, 4)},
+    };
+    for (auto& t : layer(0, true)) tensors.push_back(std::move(t));
+    for (auto& t : layer(1, false)) tensors.push_back(std::move(t));
+    const auto dir = make_fixture_dir("fixture_lfm2", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_lfm2.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "lfm2"), "lfm2 arch");
+    check(meta_is_u32(file, "lfm2.feed_forward_length", 256), "lfm2 ff length auto-adjusted to multiple");
+    check(meta_is_u32(file, "lfm2.shortconv.l_cache", 4), "lfm2 shortconv cache");
+    const auto* kv = file.find_metadata("lfm2.attention.head_count_kv");
+    check(kv != nullptr && kv->array_value.size() == 2 && kv->array_value[0].unsigned_value == 0 &&
+              kv->array_value[1].unsigned_value == 1,
+          "lfm2 per-layer kv array [0,1]");
+    const auto* conv = file.find_tensor("blk.0.shortconv.conv.weight");
+    check(conv != nullptr && conv->dimensions == std::vector<uint64_t>({4, 8}), "lfm2 conv squeeze dims");
+    check(file.find_tensor("token_embd_norm.weight") != nullptr, "lfm2 embedding_norm present");
+    check(file.find_tensor("blk.1.attn_q.weight") != nullptr, "lfm2 attn layer q present");
+    bool audio_dropped = false;
+    for (const std::string& s : report.skipped_tensors) {
+        audio_dropped = audio_dropped || s.find("conformer.") != std::string::npos;
+    }
+    check(audio_dropped, "lfm2 audio tensors dropped recorded");
+}
+
+void test_lfm2moe() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Lfm2MoeForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"block_ff_dim\":12,\"block_auto_adjust_ff_dim\":false,\"block_ffn_dim_multiplier\":null,"
+        "\"block_multiple_of\":256,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":1,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"norm_eps\":1e-5,\"conv_L_cache\":4,"
+        "\"layer_types\":[\"full\"],\"num_experts\":2}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 4}, seq(100, 20)},
+        {"model.embedding_norm.weight", {4}, seq(50, 4)},
+        {"model.norm.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"model.layers.0.operator_norm.weight", {4}, seq(800, 4)},
+        {"model.layers.0.self_attn.q_proj.weight", {4, 4}, seq(0, 16)},
+        {"model.layers.0.self_attn.k_proj.weight", {4, 4}, seq(200, 16)},
+        {"model.layers.0.self_attn.v_proj.weight", {4, 4}, seq(300, 16)},
+        {"model.layers.0.self_attn.out_proj.weight", {4, 4}, seq(400, 16)},
+        {"model.layers.0.self_attn.q_norm.weight", {4}, seq(1300, 4)},
+        {"model.layers.0.self_attn.k_norm.weight", {4}, seq(1400, 4)},
+        {"model.layers.0.feed_forward.gate.weight", {2, 4}, seq(450, 8)},
+        {"model.layers.0.feed_forward.expert_bias", {2}, seq(460, 2)},
+        {"model.layers.0.feed_forward.experts.0.w1.weight", {8, 4}, seq(2000, 32)},
+        {"model.layers.0.feed_forward.experts.0.w3.weight", {8, 4}, seq(2100, 32)},
+        {"model.layers.0.feed_forward.experts.0.w2.weight", {4, 8}, seq(2200, 32)},
+        {"model.layers.0.feed_forward.experts.1.w1.weight", {8, 4}, seq(2300, 32)},
+        {"model.layers.0.feed_forward.experts.1.w3.weight", {8, 4}, seq(2400, 32)},
+        {"model.layers.0.feed_forward.experts.1.w2.weight", {4, 8}, seq(2500, 32)},
+    };
+    const auto dir = make_fixture_dir("fixture_lfm2moe", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_lfm2moe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "lfm2moe"), "lfm2moe arch");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({4, 8, 2}),
+          "lfm2moe experts stacked");
+    check(file.find_tensor("blk.0.exp_probs_b") != nullptr, "lfm2moe expert_bias present");
+}
+
+void test_lfm3() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Lfm3ForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":1,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,\"conv_L_cache\":4,"
+        "\"sliding_window\":128,\"layer_types\":[\"conv\",\"sliding_attention\"],"
+        "\"rope_parameters\":{\"full_attention\":{\"partial_rotary_factor\":0.5}}}";
+    auto layer = [](uint64_t bid, bool conv) {
+        std::vector<FixtureTensor> out = {
+            {"model.layers." + std::to_string(bid) + ".operator_norm.weight", {4}, seq(800 + bid * 100, 4)},
+            {"model.layers." + std::to_string(bid) + ".feed_forward.w1.weight", {8, 4}, seq(bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".feed_forward.w3.weight", {8, 4}, seq(100 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".feed_forward.w2.weight", {4, 8}, seq(200 + bid * 1000, 32)},
+        };
+        if (conv) {
+            out.push_back({"model.layers." + std::to_string(bid) + ".conv.conv.weight", {8, 1, 4}, seq(300 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".conv.in_proj.weight", {8, 4}, seq(400 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".conv.out_proj.weight", {4, 8}, seq(500 + bid * 1000, 32)});
+        } else {
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.q_proj.weight", {4, 4}, seq(300 + bid * 1000, 16)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.k_proj.weight", {4, 4}, seq(400 + bid * 1000, 16)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.v_proj.weight", {4, 4}, seq(500 + bid * 1000, 16)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.out_proj.weight", {4, 4}, seq(600 + bid * 1000, 16)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.q_norm.weight", {4}, seq(700 + bid * 100, 4)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".self_attn.k_norm.weight", {4}, seq(710 + bid * 100, 4)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".post_operator_norm.weight", {4}, seq(720 + bid * 100, 4)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".post_ffn_norm.weight", {4}, seq(730 + bid * 100, 4)});
+        }
+        return out;
+    };
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 4}, seq(100, 20)},
+        {"model.embedding_norm.weight", {4}, seq(50, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"encoder.layers.0.self_attn.q_proj.weight", {4, 4}, seq(9999, 16)},
+    };
+    for (auto& t : layer(0, true)) tensors.push_back(std::move(t));
+    for (auto& t : layer(1, false)) tensors.push_back(std::move(t));
+    const auto dir = make_fixture_dir("fixture_lfm3", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_lfm3.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "lfm3"), "lfm3 arch");
+    check(meta_is_u32(file, "lfm3.rope.dimension_count", 4), "lfm3 rope dim head_dim");
+    check(meta_is_u32(file, "lfm3.shortconv.l_cache", 4), "lfm3 shortconv cache");
+    const auto* freqs = file.find_tensor("rope_freqs");
+    check(freqs != nullptr && read_f32(*freqs) == std::vector<float>({1.0f, 1.0e30f}), "lfm3 partial rope freqs generated");
+    const auto* pattern = file.find_metadata("lfm3.attention.sliding_window_pattern");
+    check(pattern != nullptr && pattern->array_value.size() == 2 && !pattern->array_value[0].bool_value &&
+              pattern->array_value[1].bool_value,
+          "lfm3 sliding pattern [false,true]");
+    bool media_dropped = false;
+    for (const std::string& s : report.skipped_tensors) {
+        media_dropped = media_dropped || s.find("encoder.") != std::string::npos;
+    }
+    check(media_dropped, "lfm3 media encoder tensors dropped recorded");
+    check(file.find_tensor("blk.1.post_attention_norm.weight") != nullptr, "lfm3 post_operator_norm present");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -7492,6 +7655,9 @@ int main() {
     test_metis16();
     test_raon1();
     test_kimi_linear();
+    test_lfm2();
+    test_lfm2moe();
+    test_lfm3();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
