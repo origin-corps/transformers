@@ -96,6 +96,8 @@ enum class FusionOp : int32_t {
     kSoftplus,
     kSqrt,
     kScaleBias,
+    kFill,
+    kPoolMax1d,
 };
 
 const char* fusion_op_name(FusionOp op);
@@ -171,7 +173,7 @@ struct FusionArchCparams {
 };
 
 enum class FusionNormType : int32_t { kRms = 0, kLayer, kGroup };
-enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone, kReluSqr, kLimitedSwiglu, kXielu, kSwigluClamp };
+enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone, kReluSqr, kLimitedSwiglu, kXielu, kSwigluClamp, kSitu };
 enum class FusionGatingFunc : int32_t { kSoftmax = 0, kSigmoid, kNone, kSoftmaxWeight, kSqrtSoftplus };
 
 // Recurrent (state-space / linear-attention) state storage handed to the
@@ -253,6 +255,8 @@ public:
     FusionTensor exp(FusionTensor a) const;
     FusionTensor scale(FusionTensor a, float f) const;
     FusionTensor scale_bias(FusionTensor a, float scale, float bias) const;
+    FusionTensor fill(FusionTensor a, float value) const;
+    FusionTensor pool_max_1d(FusionTensor a, int64_t kernel, int64_t stride, int64_t pad) const;
     FusionTensor clamp(FusionTensor a, float lo, float hi) const;
     FusionTensor rms_norm(FusionTensor a, float eps) const;
     FusionTensor norm(FusionTensor a, float eps) const;
@@ -328,7 +332,10 @@ public:
                                float swiglu_clamp_limit = 0.0f, // kSwigluClamp limit (recorded in fparams[2])
                                FusionTensor post_exp_norm = FusionTensor::absent(), // per-expert output norm weights (Ergo), appended input
                                float post_exp_norm_eps = 0.0f, // recorded in fparams[3]
-                               float router_softcap = 0.0f) const; // tanh router logit cap before gating
+                               float router_softcap = 0.0f, // tanh router logit cap before gating
+                               float situ_beta = 0.0f, // kSitu beta (recorded in fparams_ext[0])
+                               float situ_linear_beta = 0.0f, // kSitu linear beta (recorded in fparams_ext[1])
+                               float weights_norm_eps = 0.0f) const; // norm_w sum clamp eps (fparams_ext[2]; 0 = legacy default)
     struct Qkv {
         FusionTensor q;
         FusionTensor k;

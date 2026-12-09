@@ -478,6 +478,14 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             case FusionOp::kExp: { auto * a = in(0); if (ok) result = quant_tensor_exp(ctx, a); break; }
             case FusionOp::kScale: { auto * a = in(0); if (ok) result = quant_tensor_scale(ctx, a, node.fparams[0]); break; }
             case FusionOp::kScaleBias: { auto * a = in(0); if (ok) result = quant_tensor_scale_bias(ctx, a, node.fparams[0], node.fparams[1]); break; }
+            case FusionOp::kFill: { auto * a = in(0); if (ok) result = quant_tensor_fill(ctx, a, node.fparams[0]); break; }
+            case FusionOp::kPoolMax1d: {
+                auto * a = in(0);
+                if (ok) result = quant_tensor_pool_1d(ctx, a, QUANT_TENSOR_OP_POOL_MAX,
+                                                      static_cast<int>(node.iparams[0]), static_cast<int>(node.iparams[1]),
+                                                      static_cast<int>(node.iparams[2]));
+                break;
+            }
             case FusionOp::kClamp: { auto * a = in(0); if (ok) result = quant_tensor_clamp(ctx, a, node.fparams[0], node.fparams[1]); break; }
             case FusionOp::kRmsNorm: { auto * a = in(0); if (ok) result = quant_tensor_rms_norm(ctx, a, node.fparams[0]); break; }
             case FusionOp::kNorm: { auto * a = in(0); if (ok) result = quant_tensor_norm(ctx, a, node.fparams[0]); break; }
@@ -1268,8 +1276,9 @@ case FusionOp::kMulMatId: {
                     if (seq_norm_w && seq_weights) {
                         auto * w2 = quant_tensor_reshape_2d(ctx, seq_weights, seq_n_used, seq_tokens);
                         auto * sum = quant_tensor_sum_rows(ctx, w2);
+                        const float seq_eps = node.fparams_ext[2] > 0.0f ? node.fparams_ext[2] : 6.103515625e-5f;
                         auto * clamped = quant_tensor_clamp(
-                            ctx, sum, 6.103515625e-5f, std::numeric_limits<float>::infinity());
+                            ctx, sum, seq_eps, std::numeric_limits<float>::infinity());
                         auto * normed = quant_tensor_div(ctx, w2, clamped);
                         seq_weights = quant_tensor_reshape_3d(ctx, normed, 1, seq_n_used, seq_tokens);
                     }
@@ -1307,6 +1316,9 @@ case FusionOp::kMulMatId: {
                                 // clamp activation needs gate+up (recorded
                                 // via the gated path below).
                                 return fail("executor: sequential swiglu_clamp has no gate tensor at node " +
+                                            std::to_string(ni));
+                            case static_cast<int64_t>(FusionFfnAct::kSitu):
+                                return fail("executor: sequential situ has no gate tensor at node " +
                                             std::to_string(ni));
                             default:
                                 return fail("executor: sequential mul_mat_id activation " + std::to_string(seq_act) +
@@ -1425,8 +1437,9 @@ case FusionOp::kMulMatId: {
                 if (norm_w && weights) {
                     auto * w2 = quant_tensor_reshape_2d(ctx, weights, n_used, tokens);
                     auto * sum = quant_tensor_sum_rows(ctx, w2);
+                    const float norm_eps = node.fparams_ext[2] > 0.0f ? node.fparams_ext[2] : 6.103515625e-5f;
                     auto * clamped = quant_tensor_clamp(
-                        ctx, sum, 6.103515625e-5f, std::numeric_limits<float>::infinity());
+                        ctx, sum, norm_eps, std::numeric_limits<float>::infinity());
                     auto * normed = quant_tensor_div(ctx, w2, clamped);
                     weights = quant_tensor_reshape_3d(ctx, normed, 1, n_used, tokens);
                 }
@@ -1490,6 +1503,27 @@ case FusionOp::kMulMatId: {
                                 ctx, gate_id, -std::numeric_limits<float>::infinity(), clamp_limit);
                             auto * uc = quant_tensor_clamp(ctx, up_id, -clamp_limit, clamp_limit);
                             gated_res = quant_tensor_mul(ctx, quant_tensor_silu(ctx, gc), uc);
+                            break;
+                        }
+                        case static_cast<int64_t>(FusionFfnAct::kSitu): {
+                            // situ(g,u) = beta*tanh(g/beta)*sigmoid(g) * lb*tanh(u/lb);
+                            // betas recorded in fparams_ext[0]/[1] by build_moe_ffn.
+                            const float situ_beta = node.fparams_ext[0];
+                            const float situ_lb = node.fparams_ext[1];
+                            if (!(situ_beta > 0.0f) || !(situ_lb > 0.0f)) {
+                                return fail("executor: situ at node " + std::to_string(ni) +
+                                            " has no positive betas (fparams_ext[0]/[1])");
+                            }
+                            if (gate_id->type != QUANT_TENSOR_TYPE_F32 || up_id->type != QUANT_TENSOR_TYPE_F32) {
+                                return fail("executor: situ needs F32 expert outputs at node " +
+                                            std::to_string(ni));
+                            }
+                            auto * g_act = quant_tensor_scale(
+                                ctx, quant_tensor_mul(ctx, quant_tensor_tanh(ctx, quant_tensor_scale(ctx, gate_id, 1.0f / situ_beta)),
+                                                      quant_tensor_sigmoid(ctx, gate_id)),
+                                situ_beta);
+                            auto * u_act = quant_tensor_scale(ctx, quant_tensor_tanh(ctx, quant_tensor_scale(ctx, up_id, 1.0f / situ_lb)), situ_lb);
+                            gated_res = quant_tensor_mul(ctx, g_act, u_act);
                             break;
                         }
                         case static_cast<int64_t>(FusionFfnAct::kLimitedSwiglu): {

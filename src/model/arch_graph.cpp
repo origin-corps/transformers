@@ -117,6 +117,8 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kSoftplus: return "softplus";
         case FusionOp::kSqrt: return "sqrt";
         case FusionOp::kScaleBias: return "scale_bias";
+        case FusionOp::kFill: return "fill";
+        case FusionOp::kPoolMax1d: return "pool_max_1d";
     }
     return "?";
 }
@@ -302,6 +304,18 @@ FusionTensor FusionArchGraphContext::softplus(FusionTensor a) const { return una
 FusionTensor FusionArchGraphContext::sqrt(FusionTensor a) const { return unary(*this, FusionOp::kSqrt, std::move(a)); }
 FusionTensor FusionArchGraphContext::scale(FusionTensor a, float f) const { return unary(*this, FusionOp::kScale, std::move(a), f); }
 FusionTensor FusionArchGraphContext::scale_bias(FusionTensor a, float s, float b) const { return unary(*this, FusionOp::kScaleBias, std::move(a), s, b); }
+FusionTensor FusionArchGraphContext::fill(FusionTensor a, float v) const { return unary(*this, FusionOp::kFill, std::move(a), v); }
+FusionTensor FusionArchGraphContext::pool_max_1d(FusionTensor a, int64_t kernel, int64_t stride, int64_t pad) const {
+    a = ensure_node(std::move(a));
+    if (kernel <= 0 || stride <= 0 || pad < 0) {
+        fail("pool_max_1d: bad kernel/stride/pad");
+    }
+    FusionTensor out = a;
+    out.ne = {std::max<int64_t>(1, (a.ne_dim(0) + 2 * pad - kernel) / stride + 1), a.ne_dim(1), a.ne_dim(2), a.ne_dim(3)};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kPoolMax1d, {a.id}, out, {kernel, stride, pad, 0, 0, 0, 0, 0});
+    return out;
+}
 FusionTensor FusionArchGraphContext::clamp(FusionTensor a, float lo, float hi) const { return unary(*this, FusionOp::kClamp, std::move(a), lo, hi); }
 FusionTensor FusionArchGraphContext::rms_norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kRmsNorm, std::move(a), eps); }
 FusionTensor FusionArchGraphContext::norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kNorm, std::move(a), eps); }
@@ -713,7 +727,9 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
                                                    FusionTensor down_exps_b, FusionTensor precomp_probs,
                                                    bool weights_before_ffn, float chunk_remap_divisor,
                                                    float swiglu_clamp_limit, FusionTensor post_exp_norm,
-                                                   float post_exp_norm_eps, float router_softcap) const {
+                                                   float post_exp_norm_eps, float router_softcap,
+                                                    float situ_beta, float situ_linear_beta,
+                                                    float weights_norm_eps) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     FusionTensor logits;
     if (precomp_probs.present) {
@@ -762,6 +778,19 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     }
     if (act != FusionFfnAct::kSwigluClamp && swiglu_clamp_limit != 0.0f) {
         fail("build_moe_ffn: swiglu_clamp_limit requires kSwigluClamp activation");
+    }
+    if (act == FusionFfnAct::kSitu) {
+        if (!(situ_beta > 0.0f) || !(situ_linear_beta > 0.0f)) {
+            fail("build_moe_ffn: kSitu requires positive situ_beta and situ_linear_beta");
+        }
+        if (seq_mode) {
+            fail("build_moe_ffn: kSitu requires gated experts (gate+up tensors)");
+        }
+    } else if (situ_beta != 0.0f || situ_linear_beta != 0.0f) {
+        fail("build_moe_ffn: situ betas require kSitu activation");
+    }
+    if (weights_norm_eps < 0.0f) {
+        fail("build_moe_ffn: weights_norm_eps must be >= 0");
     }
     if (chunk_remap_divisor != 0.0f) {
         const int64_t div_i = static_cast<int64_t>(chunk_remap_divisor + 0.5f);
@@ -814,6 +843,12 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
                               norm_w ? 1 : 0, static_cast<int64_t>(gating), bias_mask,
                               weights_before_ffn ? 1 : 0, seq_mode ? 1 : 0},
                              {w_scale, chunk_remap_divisor, swiglu_clamp_limit, post_exp_norm_eps});
+    // Additive extras (all-zero block = unset for older nodes):
+    // fparams_ext[0]=situ beta, [1]=situ linear beta, [2]=norm_w eps.
+    FusionArchNode& moe_node = self->nodes_.at(static_cast<size_t>(out.id));
+    moe_node.fparams_ext[0] = situ_beta;
+    moe_node.fparams_ext[1] = situ_linear_beta;
+    moe_node.fparams_ext[2] = weights_norm_eps;
     return out;
 }
 
