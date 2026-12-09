@@ -515,6 +515,90 @@ void test_biogpt() {
     check(meta_is_f32(file, "gpt2.embedding_scale", 2.8284271f), "biogpt embedding scale sqrt(8)");
 }
 
+// MuseSpark (segment-5): latent-space MoE with residual alpha/beta
+// gates decomposed from _residual_gate.gate, offset norms +1,
+// synthesized QK norms, router scale fold, q/k unpermute.
+void test_muse_spark() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"MuseSparkForConditionalGeneration\"],\"model_type\":\"muse_spark\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"head_dim\":4,\"vocab_size\":5,\"max_position_embeddings\":1024,"
+        "\"rms_norm_eps\":1e-5,\"post_norm_eps\":1e-8,\"attention_bias\":false,"
+        "\"sliding_window\":2048,\"layer_types\":[\"sliding_attention\"],"
+        "\"mlp_layer_types\":[\"sparse\"],\"final_logit_softcapping\":20.0,"
+        "\"qk_scale_factor\":2.5,\"output_multiplier\":0.5,\"residual_gate_temperature\":0.3,"
+        "\"moe_hidden_size\":4,\"moe_intermediate_size\":8,\"num_local_experts\":2,"
+        "\"num_experts_per_tok\":1,\"routed_scaling_factor\":1.0,"
+        "\"rope_parameters\":{\"rope_theta\":10000.0,\"partial_rotary_factor\":1.0}}";
+    const std::string P = "model.language_model.";
+    const std::string L = P + "layers.0.";
+    std::vector<FixtureTensor> tensors = {
+        {P + "embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {P + "norm.weight", {8}, seq(9900, 8)},
+        {"lm_head.weight", {5, 8}, seq(10000, 40)},
+        {L + "input_layernorm.weight", {8}, seq(800, 8)},
+        {L + "self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {L + "self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {L + "self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {L + "self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {L + "self_attn.gate_proj.weight", {8, 8}, seq(450, 64)},
+        {L + "post_attention_residual_gate.gate", {8}, seq(3000, 8)},
+        {L + "pre_feedforward_layernorm.weight", {8}, seq(900, 8)},
+        {L + "post_feedforward_layernorm.weight", {8}, seq(950, 8)},
+        {L + "post_feedforward_residual_gate.gate", {8}, seq(3100, 8)},
+        {L + "mlp.gate.weight", {2, 8}, seq(1200, 16)},
+        {L + "mlp.gate.e_score_correction_bias", {2}, seq(1210, 2)},
+        {L + "mlp.pre_expert_proj.weight", {4, 8}, seq(1300, 32)},
+        {L + "mlp.pre_expert_norm.weight", {4}, seq(1400, 4)},
+        {L + "mlp.experts.gate_up_proj", {2, 16, 4}, seq(1500, 128)},
+        {L + "mlp.experts.down_proj", {2, 4, 8}, seq(1700, 64)},
+        {L + "mlp.experts.post_expert_norm.weight", {4}, seq(1800, 4)},
+        {L + "mlp.post_expert_proj.weight", {8, 4}, seq(1900, 32)},
+    };
+    const auto dir = make_fixture_dir("fixture_muse_spark", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_muse_spark.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "muse-spark"), "muse-spark wire arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "muse-spark q unpermuted for rope");
+    check(file.find_tensor("blk.0.attn_k.weight") != nullptr, "muse-spark k mapped");
+    check(file.find_tensor("blk.0.attn_gate.weight") != nullptr, "muse-spark gate_proj -> attn_gate");
+    const auto* qn = file.find_tensor("blk.0.attn_q_norm.weight");
+    check(qn != nullptr && read_f32(*qn).size() == 4 && read_f32(*qn)[0] == 2.5f,
+          "muse-spark synthesized q_norm scale");
+    const auto* kn = file.find_tensor("blk.0.attn_k_norm.weight");
+    check(kn != nullptr && read_f32(*kn)[0] == 1.0f, "muse-spark synthesized k_norm ones");
+    const auto* an = file.find_tensor("blk.0.attn_norm.weight");
+    check(an != nullptr && read_f32(*an)[0] == 801.0f, "muse-spark input norm offset +1");
+    const auto* on = file.find_tensor("output_norm.weight");
+    check(on != nullptr && read_f32(*on)[0] == 9900.0f, "muse-spark output norm NOT offset");
+    const auto* aa = file.find_tensor("blk.0.attn_resid_alpha.weight");
+    const auto* ab = file.find_tensor("blk.0.attn_resid_beta.weight");
+    check(aa != nullptr && ab != nullptr && read_f32(*ab)[0] == 1.0f &&
+              std::abs(read_f32(*aa)[0] - 0.0316228f) < 1e-6f,
+          "muse-spark attn resid alpha/beta decomposition");
+    check(file.find_tensor("blk.0.ffn_resid_alpha.weight") != nullptr, "muse-spark ffn resid alpha");
+    const auto* gate_w = file.find_tensor("blk.0.ffn_gate_inp.weight");
+    check(gate_w != nullptr && read_f32(*gate_w)[0] == 600.0f, "muse-spark router scale folded (1200*0.5)");
+    check(file.find_tensor("blk.0.exp_probs_b.bias") != nullptr, "muse-spark correction bias");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({4, 8, 2}) &&
+              rows_match(read_f32(*gate_exps), 4, 0, seq(1500, 4)),
+          "muse-spark gate_up split");
+    check(file.find_tensor("blk.0.ffn_latent_down.weight") != nullptr, "muse-spark latent down");
+    check(file.find_tensor("blk.0.ffn_latent_up.weight") != nullptr, "muse-spark latent up");
+    const auto* pre_norm = file.find_tensor("blk.0.ffn_pre_exp_norm.weight");
+    check(pre_norm != nullptr && read_f32(*pre_norm)[0] == 1401.0f, "muse-spark pre_exp norm offset +1");
+    check(meta_is_u32(file, "muse-spark.moe_latent_size", 4), "muse-spark latent size");
+    check(meta_is_f32(file, "muse-spark.logit_scale", 0.5f), "muse-spark logit scale");
+    check(meta_is_f32(file, "muse-spark.post_norm_epsilon", 1e-8f), "muse-spark post norm eps");
+    check(meta_is_u32(file, "muse-spark.attention.sliding_window", 2048), "muse-spark sliding window");
+    const auto* pat = file.find_metadata("muse-spark.attention.sliding_window_pattern");
+    check(pat != nullptr && pat->array_value.size() == 1 && pat->array_value[0].as_unsigned().value_or(99) == 1,
+          "muse-spark sliding pattern");
+}
+
 // CWM (GAP-TEXT): Qwen2-attention/Llama-decoder dense llama layout with
 // llama3 rope scaling; converter generates rope_freqs tensors.
 void test_cwm() {
@@ -2420,7 +2504,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 119, "supported wire arch count is 119 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 120, "supported wire arch count is 120 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2435,7 +2519,7 @@ void test_supported_registry() {
               contains("bailingmoe") && contains("bailingmoe2") && contains("spark2_5") && contains("arctic") &&
               contains("ernie4_5") && contains("ernie4_5-moe") && contains("plm") && contains("ricursive") &&
               contains("hrm_text") && contains("talkie") && contains("jais") && contains("jais2") &&
-              contains("granitemoe") && contains("granitehybrid") && contains("mistral3") && contains("exaone4") && contains("exaone-moe") && contains("minicpm3") &&
+              contains("granitemoe") && contains("granitehybrid") && contains("mistral3") && contains("muse-spark") && contains("exaone4") && contains("exaone-moe") && contains("minicpm3") &&
               contains("minicpm5_moe") && contains("command-r") && contains("dbrx") && contains("chameleon") && contains("grok") &&
               contains("nemotron") && contains("deci") && contains("jamba") && contains("cohere2") && contains("limite") &&
               contains("gpt-oss") && contains("ergo") && contains("cohere2moe") && contains("chatglm") &&
@@ -7272,6 +7356,7 @@ int main() {
     test_vaultgemma();
     test_ministral3();
     test_biogpt();
+    test_muse_spark();
     test_qwen2();
     test_qwen3();
     test_granite();
