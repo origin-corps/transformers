@@ -3989,6 +3989,203 @@ int main() {
         }
     }
 
+
+    // Bailingmoe3 numeric check: single KDA layer + dense FFN; conv and
+    // SSM recurrent states fed back; two steps equal one-shot bitwise.
+    {
+        namespace Q = quant;
+        std::printf("case bailingmoe3_two_step_vs_oneshot ...\n");
+        constexpr int64_t n_embd_b = 32;
+        constexpr int64_t n_vocab_b = 50;
+        constexpr int64_t n_ff_b = 64;
+        constexpr int64_t head_dim_b = 8;
+        constexpr int64_t d_inner_b = 32;
+        constexpr int64_t d_conv_b = 4;
+        constexpr int64_t conv_state_n_b = 3 * (d_conv_b - 1) * d_inner_b;
+        constexpr int64_t ssm_state_n_b = head_dim_b * d_inner_b;
+
+        Q::FusionFileManifest fm;
+        const std::string a = "bailingmoe3";
+        auto put_u32 = [&](const std::string & k, uint32_t v) { fm.kv[k] = Q::FusionKvValue::make_u32(v); };
+        auto put_f32 = [&](const std::string & k, float v) { fm.kv[k] = Q::FusionKvValue::make_f32(v); };
+        auto put_bool = [&](const std::string & k, bool v) { fm.kv[k] = Q::FusionKvValue::make_bool(v); };
+        auto put_str = [&](const std::string & k, const std::string & v) { fm.kv[k] = Q::FusionKvValue::make_str(v); };
+        put_str("general.architecture", a);
+        put_str("general.name", "numeric-bailingmoe3");
+        put_u32(a + ".context_length", 128);
+        put_u32(a + ".embedding_length", n_embd_b);
+        put_u32(a + ".block_count", 1);
+        put_u32(a + ".feed_forward_length", n_ff_b);
+        put_u32(a + ".attention.head_count", 4);
+        put_u32(a + ".attention.head_count_kv", 4);
+        put_u32(a + ".attention.key_length", 16);
+        put_u32(a + ".attention.value_length", 16);
+        put_u32(a + ".attention.key_length_mla", 16);
+        put_u32(a + ".attention.value_length_mla", 16);
+        put_u32(a + ".attention.kv_lora_rank", 16);
+        put_u32(a + ".rope.dimension_count", 8);
+        put_u32(a + ".vocab_size", n_vocab_b);
+        put_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+        put_u32(a + ".ssm.conv_kernel", d_conv_b);
+        put_u32(a + ".kda.head_dim", head_dim_b);
+        put_bool(a + ".kda.safe_gate", true);
+        put_f32(a + ".kda.gate_lower_bound", -5.0f);
+        put_u32(a + ".expert_shared_count", 0);
+        put_u32(a + ".leading_dense_block_count", 1);
+        put_u32(a + ".expert_count", 2);
+        put_u32(a + ".expert_used_count", 1);
+        put_u32(a + ".expert_gating_func", 1);
+
+        auto tensor = [&](const std::string & n, std::array<int64_t, 4> d) { fm.tensors[n] = d; };
+        tensor("token_embd.weight", {n_embd_b, n_vocab_b, 1, 1});
+        tensor("output_norm.weight", {n_embd_b, 1, 1, 1});
+        tensor("output.weight", {n_embd_b, n_vocab_b, 1, 1});
+        tensor("blk.0.attn_norm.weight", {n_embd_b, 1, 1, 1});
+        tensor("blk.0.ffn_norm.weight", {n_embd_b, 1, 1, 1});
+        tensor("blk.0.ssm_conv1d_q.weight", {d_conv_b, 1, d_inner_b, 1});
+        tensor("blk.0.ssm_conv1d_k.weight", {d_conv_b, 1, d_inner_b, 1});
+        tensor("blk.0.ssm_conv1d_v.weight", {d_conv_b, 1, d_inner_b, 1});
+        tensor("blk.0.attn_q.weight", {n_embd_b, d_inner_b, 1, 1});
+        tensor("blk.0.attn_k.weight", {n_embd_b, d_inner_b, 1, 1});
+        tensor("blk.0.attn_v.weight", {n_embd_b, d_inner_b, 1, 1});
+        tensor("blk.0.ssm_f_a.weight", {n_embd_b, d_inner_b, 1, 1});
+        tensor("blk.0.ssm_beta.weight", {n_embd_b, 4, 1, 1});
+        tensor("blk.0.ssm_a", {1, 4, 1, 1});
+        tensor("blk.0.ssm_dt.bias", {d_inner_b, 1, 1, 1});
+        tensor("blk.0.ssm_g_a.weight", {n_embd_b, d_inner_b, 1, 1});
+        tensor("blk.0.ssm_norm.weight", {head_dim_b, 1, 1, 1});
+        tensor("blk.0.attn_output.weight", {d_inner_b, n_embd_b, 1, 1});
+        tensor("blk.0.ffn_gate.weight", {n_embd_b, n_ff_b, 1, 1});
+        tensor("blk.0.ffn_up.weight", {n_embd_b, n_ff_b, 1, 1});
+        tensor("blk.0.ffn_down.weight", {n_ff_b, n_embd_b, 1, 1});
+
+        auto res = Q::make_arch_model(Q::QuantArch::Bailingmoe3, fm);
+        if (!res.model) {
+            std::printf("FAIL bailingmoe3 model load: %s\n", res.error.c_str());
+            ++failures;
+        } else {
+            std::unordered_map<std::string, std::vector<float>> weights;
+            auto add_weight = [&](const std::string & name, size_t n, float scale, int seed, float constant = 0.0f) {
+                auto & v = weights[name];
+                v.assign(n, constant);
+                if (constant == 0.0f) {
+                    for (size_t i = 0; i < v.size(); ++i) {
+                        v[i] = scale * std::sin(0.7f * static_cast<float>(i + 1) + static_cast<float>(seed));
+                    }
+                }
+            };
+            add_weight("token_embd.weight", n_embd_b * n_vocab_b, 0.1f, 1);
+            add_weight("output.weight", n_embd_b * n_vocab_b, 0.1f, 2);
+            add_weight("output_norm.weight", n_embd_b, 0.0f, 0, 1.0f);
+            add_weight("blk.0.attn_norm.weight", n_embd_b, 0.0f, 0, 1.0f);
+            add_weight("blk.0.ffn_norm.weight", n_embd_b, 0.0f, 0, 1.0f);
+            add_weight("blk.0.ssm_conv1d_q.weight", d_conv_b * d_inner_b, 0.1f, 3);
+            add_weight("blk.0.ssm_conv1d_k.weight", d_conv_b * d_inner_b, 0.1f, 4);
+            add_weight("blk.0.ssm_conv1d_v.weight", d_conv_b * d_inner_b, 0.1f, 5);
+            add_weight("blk.0.attn_q.weight", n_embd_b * d_inner_b, 0.1f, 6);
+            add_weight("blk.0.attn_k.weight", n_embd_b * d_inner_b, 0.1f, 7);
+            add_weight("blk.0.attn_v.weight", n_embd_b * d_inner_b, 0.1f, 8);
+            add_weight("blk.0.ssm_f_a.weight", n_embd_b * d_inner_b, 0.1f, 9);
+            add_weight("blk.0.ssm_beta.weight", n_embd_b * 4, 0.1f, 10);
+            add_weight("blk.0.ssm_a", 4, 0.0f, 0, -1.0f);
+            add_weight("blk.0.ssm_dt.bias", d_inner_b, 0.01f, 11);
+            add_weight("blk.0.ssm_g_a.weight", n_embd_b * d_inner_b, 0.1f, 12);
+            add_weight("blk.0.ssm_norm.weight", head_dim_b, 0.0f, 0, 1.0f);
+            add_weight("blk.0.attn_output.weight", d_inner_b * n_embd_b, 0.1f, 13);
+            add_weight("blk.0.ffn_gate.weight", n_embd_b * n_ff_b, 0.1f, 14);
+            add_weight("blk.0.ffn_up.weight", n_embd_b * n_ff_b, 0.1f, 15);
+            add_weight("blk.0.ffn_down.weight", n_ff_b * n_embd_b, 0.1f, 16);
+
+            auto base_inputs = [&]() {
+                Inputs in;
+                for (const auto & [name, v] : weights) {
+                    in[name] = Q::FusionExecutorInput{v.data(), static_cast<int64_t>(v.size())};
+                }
+                return in;
+            };
+            const std::string conv_key = "bailingmoe3_conv_0";
+            const std::string ssm_key = "bailingmoe3_ssm_0";
+            const float rs_ids[1] = {0.0f};
+
+            std::vector<float> oneshot;
+            {
+                std::vector<float> tokens = {0.0f, 1.0f};
+                std::vector<float> pos = {0.0f, 1.0f};
+                auto in = base_inputs();
+                in["inp_tokens"] = Q::FusionExecutorInput{tokens.data(), 2};
+                in["inp_pos"] = Q::FusionExecutorInput{pos.data(), 2};
+                in["rs_ids"] = Q::FusionExecutorInput{rs_ids, 1};
+                Q::FusionStateMap st;
+                st[conv_key].f32.assign(conv_state_n_b, 0.0f);
+                st[ssm_key].f32.assign(ssm_state_n_b, 0.0f);
+                Q::FusionExecutorRunOptions opts;
+                opts.state_in = &st;
+                opts.state_out = &st;
+                Q::FusionExecutor exec;
+                std::string error;
+                if (!exec.run(*res.model->build_arch_graph(Q::FusionUbatch{2, 2, 1}, {}), in, oneshot, &error, nullptr, opts)) {
+                    std::printf("FAIL bailingmoe3 one-shot: %s\n", error.c_str());
+                    ++failures;
+                }
+            }
+            if (!oneshot.empty()) {
+                std::vector<float> stepped;
+                Q::FusionStateMap st;
+                st[conv_key].f32.assign(conv_state_n_b, 0.0f);
+                st[ssm_key].f32.assign(ssm_state_n_b, 0.0f);
+                Q::FusionExecutor exec;
+                bool ok = true;
+                for (int step = 0; step < 2; ++step) {
+                    const float token = step == 0 ? 0.0f : 1.0f;
+                    const float pos_v = step == 0 ? 0.0f : 1.0f;
+                    auto in = base_inputs();
+                    in["inp_tokens"] = Q::FusionExecutorInput{&token, 1};
+                    in["inp_pos"] = Q::FusionExecutorInput{&pos_v, 1};
+                    in["rs_ids"] = Q::FusionExecutorInput{rs_ids, 1};
+                    Q::FusionExecutorRunOptions opts;
+                    opts.state_in = &st;
+                    opts.state_out = &st;
+                    std::vector<float> logits;
+                    std::string error;
+                    if (!exec.run(*res.model->build_arch_graph(Q::FusionUbatch{1, 1, 1}, {}), in, logits, &error, nullptr, opts)) {
+                        std::printf("FAIL bailingmoe3 step %d: %s\n", step, error.c_str());
+                        ++failures;
+                        ok = false;
+                        break;
+                    }
+                    stepped.insert(stepped.end(), logits.begin(), logits.end());
+                }
+                if (ok) {
+                    if (oneshot.size() != stepped.size()) {
+                        std::printf("FAIL bailingmoe3_two_step_vs_oneshot: size got=%zu want=%zu\n", stepped.size(), oneshot.size());
+                        ++failures;
+                    } else {
+                        size_t mismatches = 0;
+                        double max_diff = 0.0;
+                        for (size_t i = 0; i < oneshot.size(); ++i) {
+                            if (oneshot[i] != stepped[i]) {
+                                ++mismatches;
+                                double d = std::abs(static_cast<double>(oneshot[i]) - static_cast<double>(stepped[i]));
+                                if (d > max_diff) max_diff = d;
+                                if (mismatches <= 5) {
+                                    std::printf("DIFF bailingmoe3[%zu] got=%.9g want=%.9g\n", i, static_cast<double>(stepped[i]),
+                                                static_cast<double>(oneshot[i]));
+                                }
+                            }
+                        }
+                        if (mismatches != 0) {
+                            std::printf("FAIL bailingmoe3_two_step_vs_oneshot: %zu/%zu mismatches max_diff=%g\n", mismatches,
+                                        oneshot.size(), max_diff);
+                            ++failures;
+                        } else {
+                            std::printf("ok: bailingmoe3_two_step_vs_oneshot (%zu values bitwise)\n", oneshot.size());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;
