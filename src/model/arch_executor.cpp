@@ -608,12 +608,60 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 result = acc;
                 break;
             }
+            case FusionOp::kHadamardRot: {
+                auto * a = in(0);
+                const FusionTensor & ad = input_desc(st, node, 0);
+                const int64_t n = ad.ne_dim(0);
+                if (!ok || !a || n <= 0 || (n & (n - 1)) != 0) {
+                    return bad_inputs();
+                }
+                if (a->type != QUANT_TENSOR_TYPE_F32) {
+                    a = quant_tensor_cast(ctx, a, QUANT_TENSOR_TYPE_F32);
+                }
+                const int64_t mne[4] = {n, n, 1, 1};
+                auto * mat = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, mne);
+                if (!mat) {
+                    ok = false;
+                    break;
+                }
+                std::vector<float> vals(static_cast<size_t>(n * n), 0.0f);
+                vals[0] = 1.0f / std::sqrt(static_cast<float>(n));
+                for (int64_t s = 1; s < n; s *= 2) {
+                    for (int64_t i = 0; i < s; ++i) {
+                        for (int64_t j = 0; j < s; ++j) {
+                            const float v = vals[static_cast<size_t>(i * n + j)];
+                            vals[static_cast<size_t>((i + s) * n + j)] = v;
+                            vals[static_cast<size_t>(i * n + (j + s))] = v;
+                            vals[static_cast<size_t>((i + s) * n + (j + s))] = -v;
+                        }
+                    }
+                }
+                std::vector<uint8_t> mbytes(vals.size() * sizeof(float));
+                std::memcpy(mbytes.data(), vals.data(), mbytes.size());
+                st.owned_fills.emplace_back(mat, std::move(mbytes));
+                result = quant_tensor_mul_mat(ctx, mat, a);
+                break;
+            }
             case FusionOp::kTopK: {
                 auto * scores = in(0);
                 const FusionTensor & sd2 = input_desc(st, node, 0);
                 const int64_t kk = node.iparams[0];
                 if (!ok || !scores || kk <= 0 || kk > sd2.ne_dim(0)) {
                     return bad_inputs();
+                }
+                if (node.iparams[1] != 0) {
+                    // Causal selection: mask future keys to -inf first.
+                    auto * cmask = make_causal_mask(st, sd2.ne_dim(0), sd2.ne_dim(1), true);
+                    if (!cmask) {
+                        ok = false;
+                        break;
+                    }
+                    auto * cmask_f = quant_tensor_cast(ctx, cmask, QUANT_TENSOR_TYPE_F32);
+                    scores = cmask_f ? quant_tensor_add(ctx, scores, cmask_f) : nullptr;
+                    if (!scores) {
+                        ok = false;
+                        break;
+                    }
                 }
                 result = quant_tensor_top_k(ctx, scores, static_cast<int>(kk));
                 break;
