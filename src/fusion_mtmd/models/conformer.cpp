@@ -167,8 +167,12 @@ quant_tensor_cgraph * fusion_mtmd_graph_conformer::build() {
             x = quant_tensor_add(ctx0, x, layer.conv_pw1_b);
             cb(x, "conformer.layers.{}.conv.pointwise_conv1", il);
 
-            // quant_tensor_glu doesn't support sigmoid
-            // NOT-IMPLEMENTED-TRACKED[E-052] @ngxson : support this ops in quant_tensor
+            // quant_tensor_glu has no sigmoid-gated (SIGLU) op: its enum
+            // offers REGLU/GEGLU/SWIGLU(+OAI/ERF/QUICK/CLAMP) only
+            // (third_party/tensor-core/include/quant_tensor.h), none of
+            // which is x * sigmoid(gate). Blocked on a tensor-core SIGLU
+            // op + kernel; the manual sigmoid+mul below is equivalent.
+            // NOT-IMPLEMENTED-TRACKED[E-052]: add SIGLU to quant_tensor_glu
             {
                 int64_t       d    = x->ne[0] / 2;
                 quant_tensor_tensor * gate = quant_tensor_sigmoid(ctx0, quant_tensor_cont(ctx0, quant_tensor_view_2d(ctx0, x, d, x->ne[1], x->nb[1], d * x->nb[0])));

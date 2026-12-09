@@ -1132,6 +1132,11 @@ private:
 
     fusion_common_params params_base;
 
+    // server-wide LoRA adapters (GET/SET_LORA state); seeded from
+    // params_base.lora_adapters at load time, then owned here so runtime
+    // updates do not mutate the base params other paths read.
+    std::vector<fusion_common_adapter_lora_info> lora_adapters;
+
     // note: keep these alive - they determine the lifetime of the model, context, etc.
     fusion_common_init_result_ptr fusion_model_init;
 
@@ -1267,6 +1272,7 @@ private:
         const bool is_resume = sleeping;
 
         params_base = params;
+        lora_adapters = params.lora_adapters;
         const auto output_limits = fusion_server_output_limits(params_base);
         params_base.n_outputs_max = output_limits.total;
         params_base.n_outputs_max_per_seq = output_limits.per_seq;
@@ -1957,7 +1963,7 @@ private:
     }
 
     std::vector<fusion_common_adapter_lora_info> construct_lora_list(const std::map<int, float> & config) const {
-        std::vector<fusion_common_adapter_lora_info> output = params_base.lora_adapters; // copy
+        std::vector<fusion_common_adapter_lora_info> output = lora_adapters; // copy
         for (size_t i = 0; i < output.size(); ++i) {
             auto it = config.find(i);
             if (it != config.end()) {
@@ -1971,7 +1977,7 @@ private:
 
     // per-request lora if given, otherwise the global config
     std::vector<fusion_common_adapter_lora_info> get_task_lora(const fusion_server_task & task) const {
-        return task.params.fusion_server_lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.fusion_server_lora);
+        return task.params.fusion_server_lora.empty() ? lora_adapters : construct_lora_list(task.params.fusion_server_lora);
     }
 
     // Track a freshly launched slot's prompt in the paged-KV block pool:
@@ -2018,10 +2024,10 @@ private:
         size_t alora_invocation_start = task.tokens.size();
         if (fusion_server_lora_all_alora(slot.fusion_server_lora)) {
             const auto & enabled_ids = fusion_server_lora_get_enabled_ids(slot.fusion_server_lora);
-            // NOT-IMPLEMENTED-TRACKED[E-072]: This will error out if a user requests two aloras, but only
-            // provides the activation string for one. We could, instead search
-            // for all requested alora activation strings and then either keep
-            // only the last one, or reject if multiple are found.
+            // NOT-IMPLEMENTED-TRACKED[E-072]: two enabled aLoRAs error out
+            // below. Keeping only the last one's activation string (vs
+            // rejecting) is a product-semantics decision with no spec in
+            // tree; blocked on that decision, loud rejection stays.
             if (enabled_ids.size() != 1) {
                 send_error(task, "Cannot run multiple aLoRAs in a single request", FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST);
                 return false;
@@ -2331,21 +2337,43 @@ private:
         return slot.has_next_token; // continue
     }
 
-    void populate_token_probs(const fusion_server_slot & slot, fusion_server_completion_token_output & result, bool post_sampling, bool special, int idx) const {
+    // Probability of the sampled token, set by the caller at the result site.
+    // In the non-post-sampling branch the candidate list is optionally moved
+    // out so populate_token_probs does not recompute it.
+    float fusion_server_token_prob(const fusion_server_slot & slot, fusion_model_token tok, bool post_sampling, int idx,
+                                   std::vector<fusion_model_token_data> * precomp_out = nullptr) const {
+        if (post_sampling) {
+            const auto * cur_p = fusion_common_sampler_get_candidates(slot.smpl.get(), true);
+            for (size_t i = 0; i < cur_p->size; i++) {
+                if (cur_p->data[i].id == tok) {
+                    return cur_p->data[i].p;
+                }
+            }
+            return 1.0f;
+        }
+        std::vector<fusion_model_token_data> cur =
+            fusion_server_get_token_probabilities(ctx_tgt, idx, slot.task->params.sampling.n_probs);
+        float prob = 1.0f;
+        for (const auto & c : cur) {
+            if (c.id == tok) {
+                prob = c.p;
+                break;
+            }
+        }
+        if (precomp_out != nullptr) {
+            *precomp_out = std::move(cur);
+        }
+        return prob;
+    }
+
+    void populate_token_probs(const fusion_server_slot & slot, fusion_server_completion_token_output & result, bool post_sampling, bool special, int idx,
+                              const std::vector<fusion_model_token_data> * precomp = nullptr) const {
         const size_t n_probs_request = slot.task->params.sampling.n_probs;
 
         if (post_sampling) {
             const auto * cur_p = fusion_common_sampler_get_candidates(slot.smpl.get(), true);
             const size_t max_probs = cur_p->size;
             const size_t n_probs = std::min(max_probs, n_probs_request);
-
-            // set probability for sampled token
-            for (size_t i = 0; i < max_probs; i++) {
-                if (cur_p->data[i].id == result.tok) {
-                    result.prob = cur_p->data[i].p;
-                    break;
-                }
-            }
 
             // set probability for top n_probs tokens
             result.probs.reserve(n_probs);
@@ -2363,18 +2391,11 @@ private:
                 });
             }
         } else {
-            std::vector<fusion_model_token_data> cur = fusion_server_get_token_probabilities(ctx_tgt, idx, n_probs_request);
-            const size_t max_probs = cur.size();
-            const size_t n_probs = std::min(max_probs, n_probs_request);
-
-            // set probability for sampled token
-            for (size_t i = 0; i < max_probs; i++) {
-                // set probability for sampled token
-                if (cur[i].id == result.tok) {
-                    result.prob = cur[i].p;
-                    break;
-                }
-            }
+            const std::vector<fusion_model_token_data> owned =
+                precomp != nullptr ? std::vector<fusion_model_token_data>() :
+                                     fusion_server_get_token_probabilities(ctx_tgt, idx, n_probs_request);
+            const std::vector<fusion_model_token_data> & cur = precomp != nullptr ? *precomp : owned;
+            const size_t n_probs = std::min(cur.size(), n_probs_request);
 
             // set probability for top n_probs tokens
             result.probs.reserve(n_probs);
@@ -2840,8 +2861,13 @@ private:
         cur.id_task = id_task;
 
         // [TAG_CHECKPOINTS_FIX_POS_MIN]
-        // NOT-IMPLEMENTED-TRACKED[E-077]: here we incorrectly deterimne that the saved checkpoint data covers the [pos_min, pos_max] range
-        //       this is not true for SWA models: (pinned upstream reference)
+        // NOT-IMPLEMENTED-TRACKED[E-077]: pos_min/pos_max below record the KV
+        // range at creation time, but the saved PARTIAL_ONLY state does not
+        // provably cover that whole range for SWA models. Blocked: the
+        // state-save API (fusion_model_state_get_data) returns no
+        // actual-covered-range out-param, and checkpoint consumers
+        // (load/trim at pos_max+1) rely on these fields; fixing this needs
+        // the core to report the covered range (or the upstream fix).
         cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
 
         cur.update_tgt(ctx_tgt, slot.id, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY);
@@ -3440,8 +3466,7 @@ private:
                 } break;
             case FUSION_SERVER_TASK_TYPE_GET_LORA:
                 {
-                    // NOT-IMPLEMENTED-TRACKED[E-078] @ngxson : make lora_adapters a dedicated member of server_context
-                    auto & loras = params_base.lora_adapters;
+                    auto & loras = lora_adapters;
                     auto res = std::make_unique<fusion_server_task_result_get_lora>();
                     res->id = task.id;
                     for (size_t i = 0; i < loras.size(); ++i) {
@@ -3471,8 +3496,7 @@ private:
                     for (size_t i = 0; i < new_loras.size(); ++i) {
                         FUSION_SRV_TRC("set lora adapter idx=%zu scale=%f\n", i, new_loras[i].scale);
                     }
-                    // NOT-IMPLEMENTED-TRACKED[E-079] @ngxson : make lora_adapters a dedicated member of server_context
-                    params_base.lora_adapters = new_loras;
+                    lora_adapters = new_loras;
                     auto res = std::make_unique<fusion_server_task_result_apply_lora>();
                     res->id = task.id;
                     queue_results.send(std::move(res));
@@ -4001,7 +4025,11 @@ private:
 
             slot.stats.n_draft_tokens += draft.size();
 
-            // NOT-IMPLEMENTED-TRACKED[E-083]: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
+            // NOT-IMPLEMENTED-TRACKED[E-083]: re-eval avoidance is gated on the
+            // real per-context n_rs_seq, but the shim fusion_model_n_rs_seq()
+            // is a stub returning 0 (model_shim_runtime.cpp), so the
+            // RS-conditional checkpoint paths below always take the
+            // checkpoint branch. Blocked on a real n_rs_seq surface.
             const bool use_ckpt_dft = ctx_dft_seq_rm_type == FUSION_COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 
             if (ctx_dft) {
@@ -4769,8 +4797,12 @@ private:
                 std::string err;
 
                 if (n_batch == 1 && ret == 1) {
-                    // NOT-IMPLEMENTED-TRACKED[E-090]: try to terminate only the largest active slot/sequence and continue with the rest
-                    //       need to remove the tokens from the current batch too
+                    // NOT-IMPLEMENTED-TRACKED[E-090]: terminating only the
+                    // largest sequence needs removing its tokens from the
+                    // already-rendered batch.view: no batch token-removal API
+                    // exists in the shim (fusion_model_batch view is
+                    // read-only here), so all processing slots are failed
+                    // below instead. Blocked on that batch API.
                     err = "Context size has been exceeded.";
                 }
 
@@ -4779,7 +4811,11 @@ private:
                 }
 
                 if (ret < -1) {
-                    // NOT-IMPLEMENTED-TRACKED[E-091]: update slot state based on fusion_model_memory_seq_pos_min() and fusion_model_memory_seq_pos_max()
+                    // NOT-IMPLEMENTED-TRACKED[E-091]: per-slot state repair
+                    // from seq pos ranges needs a policy for partially
+                    // processed batches (how many tokens landed before the
+                    // compute error is not reported by fusion_model_process);
+                    // blocked on a processed-token-count error surface.
                     err = "Compute error.";
                 }
 
@@ -4817,9 +4853,11 @@ private:
             metrics_post_decode(off, batch.view.size(), fusion_server_has_output);
         }
 
-        // NOT-IMPLEMENTED-TRACKED[E-093]: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
-        //       for now, always re-evaluate for simplicity
-        //       ref: (pinned upstream reference)
+        // NOT-IMPLEMENTED-TRACKED[E-093]: draft-context restore/re-eval is
+        // always taken after a successful decode. Avoiding it when the
+        // checkpoint already covers the accepted tokens is blocked on the
+        // same stubbed fusion_model_n_rs_seq() surface as E-083 (shim
+        // returns 0), which gates the RS checkpoint-conditional paths.
         if (spec) {
             bool ok = true;
             queue_tasks.fusion_server_yield_to_queue([&]() {
@@ -4829,7 +4867,10 @@ private:
             if (!ok) {
                 FUSION_SRV_ERR("%s", "failed to process speculative batch\n");
 
-                // NOT-IMPLEMENTED-TRACKED[E-094]: handle error
+                // NOT-IMPLEMENTED-TRACKED[E-094]: graceful handling needs a
+                // per-slot failure surface; fusion_common_speculative_process
+                // returns only bool, so the only safe action today is the
+                // loud throw below (no partial-state recovery is possible).
                 throw std::runtime_error("failed to process speculative batch");
             }
         }
@@ -4964,10 +5005,14 @@ private:
             fusion_server_completion_token_output result;
             result.tok          = id;
             result.text_to_send = fusion_common_token_to_piece(slot.ctx_tgt, result.tok, accept_special_token(slot, result.tok));
-            result.prob         = 1.0f; // NOT-IMPLEMENTED-TRACKED[E-096]: set it here instead of doing inside populate_token_probs
+            result.prob         = 1.0f;
 
             if (slot.task->params.sampling.n_probs > 0) {
-                populate_token_probs(slot, result, slot.task->params.post_sampling_probs, params_base.special, tok_idx);
+                std::vector<fusion_model_token_data> precomp;
+                result.prob = fusion_server_token_prob(slot, result.tok, slot.task->params.post_sampling_probs, tok_idx,
+                                                       slot.task->params.post_sampling_probs ? nullptr : &precomp);
+                populate_token_probs(slot, result, slot.task->params.post_sampling_probs, params_base.special, tok_idx,
+                                     slot.task->params.post_sampling_probs ? nullptr : &precomp);
             }
 
             if (!process_token(result, slot)) {
@@ -5106,11 +5151,13 @@ private:
 
                 result.tok          = fusion_server_ids[i];
                 result.text_to_send = fusion_common_token_to_piece(slot.ctx_tgt, result.tok, accept_special_token(slot, result.tok));
-                result.prob         = 1.0f; // set later
+                result.prob         = 1.0f;
 
                 // post_sampling_probs is not supported with speculative decoding
                 if (slot.task->params.sampling.n_probs > 0 && !slot.task->params.post_sampling_probs) {
-                    populate_token_probs(slot, result, false, params_base.special, spec_i_batch[i]);
+                    std::vector<fusion_model_token_data> precomp;
+                    result.prob = fusion_server_token_prob(slot, result.tok, false, spec_i_batch[i], &precomp);
+                    populate_token_probs(slot, result, false, params_base.special, spec_i_batch[i], &precomp);
                 }
 
                 slot.stats.n_gen += 1;
