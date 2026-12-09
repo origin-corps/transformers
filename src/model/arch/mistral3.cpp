@@ -19,6 +19,11 @@ void FusionMistral3Model::load_arch_hparams(FusionArchLoader& ml) {
     auto& hp = hparams_;
     ml.get_f32("attention.layer_norm_rms_epsilon", hp.f_norm_rms_eps, true);
 
+    // Sliding-window attention (Ministral3 layer_types pattern); absent
+    // keys leave full attention everywhere, as before.
+    ml.get_u32("attention.sliding_window", hp.n_swa, false);
+    load_swa_pattern(ml, hp, 4, /*dense_first=*/false, /*required=*/false);
+
     float attn_temp_scale = 0.0f;
     if (ml.get_f32("attention.temperature_scale", attn_temp_scale, false) && attn_temp_scale != 0.0f) {
         if (hp.n_ctx_orig_yarn == 0) {
