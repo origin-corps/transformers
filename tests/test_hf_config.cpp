@@ -469,6 +469,18 @@ void test_arch_mapping() {
               *ministral3.sliding_window == 4096,
           "ministral3 geometry + sliding recorded");
 
+    // GAP family: biogpt -> gpt2 backbone (hparams-level; learned
+    // positions from max_position_embeddings, no rotary).
+    const auto biogpt = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "biogpt", "architectures": ["BioGptForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "intermediate_size": 64, "vocab_size": 50,
+        "max_position_embeddings": 1024, "layer_norm_eps": 0.000000000001,
+        "scale_embedding": true, "tie_word_embeddings": true
+    })", "biogpt"));
+    check(biogpt.ok && biogpt.wire_arch == "gpt2", "biogpt (GAP) maps to gpt2");
+    check(biogpt.hp.n_ctx_train == 1024 && biogpt.hp.n_head_kv_ == 4, "biogpt geometry (MHA)");
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,

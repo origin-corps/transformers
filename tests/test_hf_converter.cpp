@@ -465,6 +465,56 @@ void test_ministral3() {
           "ministral3 sliding pattern (full first layer)");
 }
 
+// BioGpt (GAP-TEXT): BART-derived decoder on the gpt2 wire; separate
+// q/k/v fused on load, learned positions, scaled word embedding.
+void test_biogpt() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"BioGptForCausalLM\"],\"model_type\":\"biogpt\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":16,\"layer_norm_eps\":1e-12,"
+        "\"hidden_act\":\"gelu\",\"scale_embedding\":true,\"tie_word_embeddings\":true}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.embed_positions.weight", {16, 8}, seq(200, 128)},
+        {"model.layer_norm.weight", {8}, seq(1000, 8)},
+        {"model.layers.0.self_attn_layer_norm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.self_attn_layer_norm.bias", {8}, seq(810, 8)},
+        {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.q_proj.bias", {8}, seq(100, 8)},
+        {"model.layers.0.self_attn.k_proj.weight", {8, 8}, seq(200, 64)},
+        {"model.layers.0.self_attn.k_proj.bias", {8}, seq(110, 8)},
+        {"model.layers.0.self_attn.v_proj.weight", {8, 8}, seq(300, 64)},
+        {"model.layers.0.self_attn.v_proj.bias", {8}, seq(120, 8)},
+        {"model.layers.0.self_attn.out_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.self_attn.out_proj.bias", {8}, seq(130, 8)},
+        {"model.layers.0.final_layer_norm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.final_layer_norm.bias", {8}, seq(910, 8)},
+        {"model.layers.0.fc1.weight", {16, 8}, seq(500, 128)},
+        {"model.layers.0.fc1.bias", {16}, seq(510, 16)},
+        {"model.layers.0.fc2.weight", {8, 16}, seq(600, 128)},
+        {"model.layers.0.fc2.bias", {8}, seq(610, 8)},
+    };
+    const auto dir = make_fixture_dir("fixture_biogpt", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_biogpt.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "gpt2"), "biogpt wire arch");
+    const auto* qkv = file.find_tensor("blk.0.attn_qkv.weight");
+    check(qkv != nullptr, "biogpt qkv fused");
+    check(qkv != nullptr && read_f32(*qkv).size() == 192 && read_f32(*qkv)[0] == 0.0f &&
+              read_f32(*qkv)[64] == 200.0f && read_f32(*qkv)[128] == 300.0f,
+          "biogpt qkv fusion order q,k,v");
+    check(file.find_tensor("blk.0.attn_qkv.bias") != nullptr, "biogpt qkv bias fused");
+    check(file.find_tensor("blk.0.attn_output.weight") != nullptr, "biogpt out_proj mapped");
+    check(file.find_tensor("position_embd.weight") != nullptr, "biogpt embed_positions -> position_embd");
+    check(file.find_tensor("blk.0.attn_norm.weight") != nullptr, "biogpt self_attn_layer_norm");
+    check(file.find_tensor("blk.0.ffn_norm.weight") != nullptr, "biogpt final_layer_norm -> ffn_norm");
+    check(file.find_tensor("blk.0.ffn_up.weight") != nullptr, "biogpt fc1 -> ffn_up");
+    check(file.find_tensor("blk.0.ffn_down.weight") != nullptr, "biogpt fc2 -> ffn_down");
+    check(file.find_tensor("output_norm.weight") != nullptr, "biogpt layer_norm -> output_norm");
+    check(meta_is_f32(file, "gpt2.embedding_scale", 2.8284271f), "biogpt embedding scale sqrt(8)");
+}
+
 // CWM (GAP-TEXT): Qwen2-attention/Llama-decoder dense llama layout with
 // llama3 rope scaling; converter generates rope_freqs tensors.
 void test_cwm() {
@@ -6678,6 +6728,7 @@ int main() {
     test_hyperclovax();
     test_vaultgemma();
     test_ministral3();
+    test_biogpt();
     test_qwen2();
     test_qwen3();
     test_granite();
