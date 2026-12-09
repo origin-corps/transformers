@@ -1058,7 +1058,7 @@ case FusionOp::kMulMatId: {
                             ctx, seq_weighted, seq_downd.ne_dim(1), 1, seq_tokens,
                             static_cast<size_t>(seq_weighted->nb[1]), static_cast<size_t>(seq_weighted->nb[2]),
                             static_cast<size_t>(u * seq_downd.ne_dim(1) * seq_weighted->nb[0]));
-                        auto * slice2 = quant_tensor_reshape_2d(ctx, slice, seq_downd.ne_dim(1), seq_tokens);
+                        auto * slice2 = quant_tensor_reshape_2d(ctx, quant_tensor_cont(ctx, slice), seq_downd.ne_dim(1), seq_tokens);
                         seq_acc = seq_acc ? quant_tensor_add(ctx, seq_acc, slice2) : slice2;
                     }
                     if (!seq_acc) {
@@ -1261,7 +1261,7 @@ case FusionOp::kMulMatId: {
                         ctx, weighted, downd.ne_dim(1), 1, tokens,
                         static_cast<size_t>(weighted->nb[1]), static_cast<size_t>(weighted->nb[2]),
                         static_cast<size_t>(u * downd.ne_dim(1) * weighted->nb[0]));
-                    auto * slice2 = quant_tensor_reshape_2d(ctx, slice, downd.ne_dim(1), tokens);
+                    auto * slice2 = quant_tensor_reshape_2d(ctx, quant_tensor_cont(ctx, slice), downd.ne_dim(1), tokens);
                     acc = acc ? quant_tensor_add(ctx, acc, slice2) : slice2;
                 }
                 if (!acc) {
