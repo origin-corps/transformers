@@ -1607,6 +1607,7 @@ enum class SpecId {
     Deci, Jamba, Cohere2, Limite,
     GptOss, Ergo, Cohere2Moe, ChatGlm, VaultGemma,
     Mamba, Mamba2, FalconH1, Step35,
+    Deepseek, Deepseek2, Deepseek32,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -3806,6 +3807,126 @@ const std::vector<ArchSpec>& specs() {
             };
             spec.tokenizer_model = "gpt2";
             spec.norm_plus_one = true;
+            out.push_back(std::move(spec));
+        }
+        {   // deepseek (DeepseekModel v1: llama names + q/k permute,
+            // routed+shared experts, gate router, leading dense)
+            ArchSpec spec;
+            spec.id = SpecId::Deepseek;
+            spec.wire_arch = "deepseek";
+            spec.hf_archs = {"DeepseekForCausalLM", "deepseek"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"});
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "llama";
+            spec.permute_qk = true;
+            spec.spm_tokenizer = true;
+            out.push_back(std::move(spec));
+        }
+        {   // deepseek2 (DeepseekV2Model: MLA latent attention with fused
+            // kv_b split, routed+shared experts, e_score_correction;
+            // OCR/KimiVL variants vision-owned, excluded)
+            ArchSpec spec;
+            spec.id = SpecId::Deepseek2;
+            spec.wire_arch = "deepseek2";
+            spec.hf_archs = {"DeepseekV2ForCausalLM", "DeepseekV3ForCausalLM", "YoutuForCausalLM", "deepseek2"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction_bias", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+                {"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"},
+                {"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"},
+                {"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"},
+                {"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"},
+                {"model.layers.{bid}.shared_head_head", "blk.{bid}.nextn.shared_head_head"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.tie_skip_lm_head = true;
+            out.push_back(std::move(spec));
+        }
+        {   // deepseek32 (DeepseekV32Model: deepseek2 + DSA indexer +
+            // NextN/MTP kept past num_hidden_layers)
+            ArchSpec spec;
+            spec.id = SpecId::Deepseek32;
+            spec.wire_arch = "deepseek32";
+            spec.hf_archs = {"DeepseekV32ForCausalLM", "deepseek32"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.self_attn.indexer.k_norm", "blk.{bid}.indexer.k_norm"},
+                {"model.layers.{bid}.self_attn.indexer.weights_proj", "blk.{bid}.indexer.proj"},
+                {"model.layers.{bid}.self_attn.indexer.wk", "blk.{bid}.indexer.attn_k"},
+                {"model.layers.{bid}.self_attn.indexer.wq_b", "blk.{bid}.indexer.attn_q_b"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction_bias", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+                {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"},
+                {"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"},
+                {"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"},
+                {"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
         }
 
@@ -6013,6 +6134,89 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Deepseek: {
+            // Pinned DeepseekModel.set_gguf_parameters (on top of base).
+            const uint64_t rope_dim = cfg.u64({"head_dim"}).value_or(
+                (geom.hidden && geom.heads && *geom.heads != 0) ? *geom.hidden / *geom.heads : 0);
+            if (rope_dim != 0) meta_u32(file, arch_key(arch, ".rope.dimension_count"), rope_dim);
+            meta_str(file, arch_key(arch, ".rope.scaling.type"), "none");
+            if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), *v);
+            }
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            meta_f32(file, arch_key(arch, ".expert_weights_scale"), 1.0);
+            if (auto v = cfg.u64({"n_routed_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            if (auto v = cfg.u64({"n_shared_experts"})) meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+            break;
+        }
+        case SpecId::Deepseek2:
+        case SpecId::Deepseek32: {
+            // Pinned DeepseekV2Model.set_gguf_parameters (on top of base);
+            // V32 adds nextn + indexer keys below.
+            const bool is_ocr = false; // OCR archs vision-owned, not routed here
+            (void)is_ocr;
+            // MLA converts to MQA: kv head count is forced to 1.
+            meta_u32(file, arch_key(arch, ".attention.head_count_kv"), 1);
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"rms_norm_eps"}).value_or(1e-6));
+            const bool has_moe = cfg.find("n_routed_experts") != nullptr;
+            uint64_t leading_dense = 0;
+            if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                leading_dense = *v;
+            } else if (!has_moe) {
+                leading_dense = geom.layers.value_or(0);
+            }
+            meta_u32(file, arch_key(arch, ".leading_dense_block_count"), leading_dense);
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto v = cfg.u64({"q_lora_rank"})) {
+                meta_u32(file, arch_key(arch, ".attention.q_lora_rank"), *v);
+            }
+            const uint64_t kv_lora = cfg.u64({"kv_lora_rank"}).value_or(512);
+            const uint64_t rope_dim = cfg.u64({"qk_rope_head_dim"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"v_head_dim"}).value_or(0);
+            meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length"), kv_lora + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length_mla"), nope_dim + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length_mla"), v_dim);
+            if (auto v = cfg.u64({"moe_intermediate_size", "intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"n_routed_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            meta_u32(file, arch_key(arch, ".expert_shared_count"),
+                     cfg.u64({"n_shared_experts"}).value_or(0));
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            if (cfg.boolean("norm_topk_prob").value_or(false)) {
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"), true);
+            }
+            if (rope_dim != 0) meta_u32(file, arch_key(arch, ".rope.dimension_count"), rope_dim);
+            if (auto mscale = cfg.rope_f64({"mscale_all_dim"})) {
+                meta_f32(file, arch_key(arch, ".rope.scaling.yarn_log_multiplier"), 0.1 * *mscale);
+            }
+            if (spec.id == SpecId::Deepseek32) {
+                const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+                if (n_nextn > 0) {
+                    meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+                    if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers + n_nextn);
+                }
+                if (auto v = cfg.u64({"index_n_heads"})) {
+                    meta_u32(file, arch_key(arch, ".attention.indexer.head_count"), *v);
+                }
+                if (auto v = cfg.u64({"index_head_dim"})) {
+                    meta_u32(file, arch_key(arch, ".attention.indexer.key_length"), *v);
+                }
+                if (auto v = cfg.u64({"index_topk"})) {
+                    meta_u32(file, arch_key(arch, ".attention.indexer.top_k"), *v);
+                }
+            }
+            break;
+        }
         default:
             break;
     }
@@ -6399,6 +6603,29 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                     return;
                 }
             }
+        }
+    }
+    if (spec->id == SpecId::Deepseek) {
+        if (!cfg.u64({"first_k_dense_replace"}) || !cfg.u64({"vocab_size"}) ||
+            !cfg.u64({"moe_intermediate_size"}) || !cfg.u64({"n_routed_experts"}) ||
+            !cfg.u64({"n_shared_experts"})) {
+            fail("deepseek: config.json missing required MoE fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Deepseek2 || spec->id == SpecId::Deepseek32) {
+        // Pinned DeepseekV2Model.set_gguf_parameters reads these unconditionally.
+        if (!cfg.u64({"vocab_size"}) || !cfg.u64({"n_routed_experts"}) ||
+            !cfg.u64({"kv_lora_rank"}) || !cfg.u64({"qk_rope_head_dim"}) ||
+            !cfg.u64({"qk_nope_head_dim"}) || !cfg.u64({"v_head_dim"})) {
+            fail("deepseek2: config.json missing required MLA/MoE fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Deepseek32) {
+        if (!cfg.u64({"index_n_heads"}) || !cfg.u64({"index_head_dim"}) || !cfg.u64({"index_topk"})) {
+            fail("deepseek32: config.json missing indexer fields (index_n_heads/index_head_dim/index_topk)");
+            return;
         }
     }
     if (spec->id == SpecId::Flint) {
@@ -8122,6 +8349,20 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
 
+        // DeepSeek2: skip appended MTP layers (pinned skip_mtp=True).
+        if (spec->id == SpecId::Deepseek2) {
+            if (const auto lbid = extract_block_id(name); lbid && *lbid >= geom.layers.value_or(0)) {
+                report.skipped_tensors.push_back(name);
+                continue;
+            }
+        }
+        // DeepSeek2: sam_model/qwen2_model (OCR vision tower) dropped.
+        if (spec->id == SpecId::Deepseek2 &&
+            (name.find("sam_model") != std::string::npos || name.find("qwen2_model") != std::string::npos)) {
+            report.skipped_tensors.push_back(name);
+            continue;
+        }
+
         // --- per-class fused splits (pinned modify_tensors) ---
         bool split_handled = false;
         if (spec->id == SpecId::InternLm2 && name.find(".attention.wqkv") != std::string::npos) {
@@ -8656,6 +8897,54 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 store_floats(tensor, floats);
             }
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".exp_probs_b.bias", tensor.shape, emitted);
+        } else if ((spec->id == SpecId::Deepseek2 || spec->id == SpecId::Deepseek32) &&
+                   name.find(".self_attn.kv_b_proj.weight") != std::string::npos) {
+            // Pinned DeepseekV2Model: fused kv_b_proj split into k_b
+            // (transposed per head) and v_b along the head-dim axis.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t n_kv = cfg.u64({"num_key_value_heads"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"v_head_dim"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            if (!bid || tensor.shape.size() != 2 || n_kv == 0 || v_dim == 0 || nope_dim == 0 ||
+                tensor.shape[0] != n_kv * (v_dim + nope_dim)) {
+                fail("deepseek kv_b_proj tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t cols = tensor.shape[1];
+            const uint64_t head_rows = v_dim + nope_dim;
+            std::vector<float> floats = to_floats(tensor);
+            std::vector<float> k_part;
+            std::vector<float> v_part;
+            k_part.reserve(static_cast<size_t>(n_kv * nope_dim * cols));
+            v_part.reserve(static_cast<size_t>(n_kv * v_dim * cols));
+            for (uint64_t h = 0; h < n_kv; ++h) {
+                const uint64_t base = h * head_rows;
+                v_part.insert(v_part.end(),
+                              floats.begin() + static_cast<std::ptrdiff_t>((base + nope_dim) * cols),
+                              floats.begin() + static_cast<std::ptrdiff_t>((base + head_rows) * cols));
+                // k_b per head transposed: out[col][nope] = in[nope][col]
+                for (uint64_t c = 0; c < cols; ++c) {
+                    for (uint64_t r = 0; r < nope_dim; ++r) {
+                        k_part.push_back(floats[static_cast<size_t>((base + r) * cols + c)]);
+                    }
+                }
+            }
+            {
+                SourceTensor k_tensor;
+                k_tensor.name = name;
+                store_floats(k_tensor, k_part);
+                // Pinned k_b is 3D [n_kv, cols, nope_dim] after transpose.
+                emit_wire(k_tensor, "blk." + std::to_string(*bid) + ".attn_k_b.weight",
+                          {n_kv, cols, nope_dim}, emitted);
+            }
+            {
+                SourceTensor v_tensor;
+                v_tensor.name = name;
+                store_floats(v_tensor, v_part);
+                emit_wire(v_tensor, "blk." + std::to_string(*bid) + ".attn_v_b.weight",
+                          {n_kv * v_dim, cols}, emitted);
+            }
         } else if ((spec->id == SpecId::Afmoe || spec->id == SpecId::Kolibri1) &&
                    ends_with(name, ".expert_bias")) {
             // Pinned AfmoeModel.filter_tensors appends ".bias" before mapping.
