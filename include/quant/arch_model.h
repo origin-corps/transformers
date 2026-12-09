@@ -152,6 +152,7 @@ struct FusionArchHyperparams {
     // "rope.freq_base_swa"); equal to rope_freq_base_train when unset.
     float rope_freq_base_train_swa = 10000.0f;
     float expert_weights_scale = 1.0f;
+    float kda_gate_lower_bound = 0.0f; // KDA/Bailingmoe3 gate lower bound (additive)
     // GroveMoE chunk-expert routing (additive; 0 = unused by other archs)
     float expert_group_scale = 0.0f;
     uint32_t n_group_experts = 0;
