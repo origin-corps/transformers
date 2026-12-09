@@ -707,7 +707,8 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
                                                    FusionTensor gate_exps_b, FusionTensor up_exps_b,
                                                    FusionTensor down_exps_b, FusionTensor precomp_probs,
                                                    bool weights_before_ffn, float chunk_remap_divisor,
-                                                   float swiglu_clamp_limit) const {
+                                                   float swiglu_clamp_limit, FusionTensor post_exp_norm,
+                                                   float post_exp_norm_eps) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     FusionTensor logits;
     if (precomp_probs.present) {
@@ -744,6 +745,9 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     }
     if (seq_mode && weights_before_ffn) {
         fail("build_moe_ffn: sequential experts do not support weights_before_ffn");
+    }
+    if (post_exp_norm.present && post_exp_norm_eps < 0.0f) {
+        fail("build_moe_ffn: post_exp_norm_eps must be >= 0");
     }
     if (act == FusionFfnAct::kSwigluClamp && !(swiglu_clamp_limit > 0.0f)) {
         fail("build_moe_ffn: kSwigluClamp requires a positive swiglu_clamp_limit");
@@ -783,6 +787,9 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
         bias_mask |= 4;
         in.push_back(self->ensure_node(down_exps_b).id);
     }
+    if (post_exp_norm.present) {
+        in.push_back(self->ensure_node(post_exp_norm).id);
+    }
     FusionTensor out;
     out.present = true;
     out.type = x.type;
@@ -798,7 +805,7 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
                              {n_expert, n_expert_used, static_cast<int64_t>(act),
                               norm_w ? 1 : 0, static_cast<int64_t>(gating), bias_mask,
                               weights_before_ffn ? 1 : 0, seq_mode ? 1 : 0},
-                             {w_scale, chunk_remap_divisor, swiglu_clamp_limit, 0.0f});
+                             {w_scale, chunk_remap_divisor, swiglu_clamp_limit, post_exp_norm_eps});
     return out;
 }
 
