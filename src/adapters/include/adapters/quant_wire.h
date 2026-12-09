@@ -33,15 +33,23 @@
 //   zero-block native table entry and live ONLY in the wire section —
 //   labelling their bytes with a native format id would lie about the
 //   payload, so it is never done.
-// - For llama-architecture files the config blob carries a TransformerConfig
-//   mapped from llama.* metadata (same fields/defaults as the GGUF runtime
-//   loader), and mirrored F32 tensors additionally get DenseModel-name alias
-//   entries (token_embd.weight -> tok_embeddings.weight, blk.* -> layers.*,
-//   output_norm.weight -> norm.weight, output.weight -> lm_head.weight,
-//   tied-embedding lm_head alias) sharing the same blocks. DenseModel only
-//   looks up its own names, so aliases make converter .quant files loadable
-//   via load_model_any; non-llama files simply have no aliases and fail
-//   there loudly (missing weights), never silently.
+// - For eligible architectures the config blob carries a TransformerConfig
+//   mapped from "{arch}.*" metadata (same fields/defaults as the GGUF
+//   runtime loader), and mirrored F32 tensors additionally get
+//   DenseModel/MoEModel-name alias entries sharing the same blocks
+//   (token_embd.weight -> tok_embeddings.weight, blk.* -> layers.*,
+//   ffn_gate_inp -> moe.router.weight, ffn_*_shexp -> shared_expert.*,
+//   stacked ffn_*_exps sliced per-expert). Eligibility is an allowlist of
+//   archs the native classes reproduce EXACTLY (llama dense, llama-wire
+//   MoE such as mixtral, qwen2moe) minus any file carrying QK-norm tensors
+//   (attn_q_norm/attn_k_norm — native classes have no QK norm); everything
+//   else gets NO aliases and fails native loads loudly by name (generic
+//   arch loader via quant_arch_load still consumes the wire section).
+//   Stacked tensors whose expert dim disagrees with "{arch}.expert_count"
+//   metadata fail the WRITE loudly, naming the tensor.
+// - Boot peek: quant_wire_peek_info() reads arch/context/chat-template
+//   from the wire-section metadata only (server runtime coordination
+//   point for the E-122 .quant peek gap).
 // - GGUF remains the adapter/bridge container: write_model_wire_file and
 //   read_model_wire_file are unchanged (reader now sniffs QUA1 magic and
 //   delegates here). .quant is the primary converter output whenever the
@@ -85,6 +93,15 @@ bool quant_file_has_wire_section(const std::string& path);
 // generic missing-weight error. Returns a "cannot read" message when the
 // file has no readable wire section.
 std::string quant_wire_unmirrored_message(const std::string& path);
+
+// Boot-time peek for runtime loaders (coordination point for the server
+// runtime agent; replaces the GGUF-only E-122 gap for .quant inputs):
+// reads ONLY the wire-section metadata (arch, context, chat-template
+// presence) without materializing tensors. Returns false when the file
+// has no readable wire section. `context_out` receives the
+// "{arch}.context_length" value when present (0 otherwise).
+bool quant_wire_peek_info(const std::string& path, std::string& arch_out,
+                          uint32_t& context_out, bool& has_chat_template_out);
 
 } // namespace adapters
 } // namespace quant
