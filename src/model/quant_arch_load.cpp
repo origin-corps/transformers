@@ -498,6 +498,10 @@ bool quant_manifest_deserialize(const uint8_t* data, size_t size,
                 for (uint32_t k = 0; k < cnt && r.ok; ++k) v.arr_str.push_back(r.str32());
                 break;
             }
+            case FusionKvValue::Kind::kArrI32:
+                // Never serialized (serialize bitcasts to kArrU32); the
+                // kind_byte guard above rejects byte 11 on disk.
+                break;
         }
         if (!r.ok) break;
         m.kv[std::move(key)] = std::move(v);
