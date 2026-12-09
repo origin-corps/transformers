@@ -135,6 +135,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Minimax01:
         case QuantArch::MuseSpark:
         case QuantArch::Step35:
+        case QuantArch::Mimo2:
             return true;
         default:
             return false;
@@ -312,6 +313,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Minimax01:
             case QuantArch::MuseSpark:
             case QuantArch::Step35:
+            case QuantArch::Mimo2:
                 e.wave = 6;
                 break;
             default:
@@ -458,6 +460,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Minimax01: return std::make_unique<FusionMinimax01Model>();
         case QuantArch::MuseSpark: return std::make_unique<FusionMuseSparkModel>();
         case QuantArch::Step35: return std::make_unique<FusionStep35Model>();
+        case QuantArch::Mimo2: return std::make_unique<FusionMimo2Model>();
         default: return nullptr;
     }
 }
