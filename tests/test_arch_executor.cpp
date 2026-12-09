@@ -1996,6 +1996,39 @@ int main() {
         }
     }
 
+    // ---- chunked sliding-window attention: chunk-local causal mask ----
+    {
+        const int64_t hd = 4;
+        const int64_t n_tok = 4;
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto q = graph.input_tensor("q", hd, 1, n_tok);
+        auto k = graph.input_tensor("k", hd, 1, n_tok);
+        auto v = graph.input_tensor("v", hd, 1, n_tok);
+        graph.t_logits = graph.build_attn(quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                          q, k, v, 1.0f / hd, 0, false,
+                                          quant::FusionTensor::absent(), /*window=*/2, 0.0f, 0.0f,
+                                          quant::FusionTensor::absent(), /*chunked_swa=*/true);
+        const float zeros[n_tok * hd] = {};
+        float v_data[n_tok * hd] = {};
+        for (int64_t j = 0; j < n_tok; ++j) v_data[j * hd + j] = 1.0f;
+        Inputs inputs;
+        inputs["q"] = {zeros, static_cast<size_t>(n_tok * hd)};
+        inputs["k"] = {zeros, static_cast<size_t>(n_tok * hd)};
+        inputs["v"] = {v_data, static_cast<size_t>(n_tok * hd)};
+        std::vector<float> out;
+        if (run_case("attn_chunked_swa", graph, inputs, out)) {
+            // chunk=2: queries attend only keys in their own chunk (causal)
+            const std::vector<double> expect = {
+                1, 0, 0, 0,      // i=0 -> {0}
+                0.5, 0.5, 0, 0,  // i=1 -> {0,1}
+                0, 0, 1, 0,      // i=2 -> {2}
+                0, 0, 0.5, 0.5,  // i=3 -> {2,3}
+            };
+            check_vec("attn_chunked_swa_values", out, expect, 1e-4);
+        }
+    }
+
     // ---- attention logit soft-capping: numeric ----
     {
         const int64_t hd = 4;

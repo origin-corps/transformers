@@ -248,7 +248,9 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                                                opt.attn_sinks ? layer.t("attn_sinks") : FusionTensor::absent(),
                                                hp.swa_window(static_cast<uint32_t>(il)),
                                                hp.f_attn_logit_softcapping,
-                                               opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f);
+                                               opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f,
+                                               FusionTensor::absent(),
+                                               hp.swa_chunked(static_cast<uint32_t>(il)));
                 const int64_t n_tok_core = core.ne_dim(1);
                 FusionTensor gate = sigmoid(build_lora_mm(layer.t("wqkv_gate"), attn_normed));
                 cb(gate, "attn_gate", il);
@@ -265,7 +267,9 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                                  opt.attn_sinks ? layer.t("attn_sinks") : FusionTensor::absent(),
                                  hp.swa_window(static_cast<uint32_t>(il)),
                                  hp.f_attn_logit_softcapping,
-                                 opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f);
+                                 opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f,
+                                 FusionTensor::absent(),
+                                 hp.swa_chunked(static_cast<uint32_t>(il)));
             }
             cb(cur, "attn_out", il);
         }
