@@ -50,8 +50,8 @@ below and are not counted as mapped HF families.
 | Category | HF family dirs |
 |---|---:|
 | CONVERTER (wire has HF->wire converter spec) | 89 |
-| CATALOG-BUILDER (implemented builder, no converter spec) | 7 |
-| CATALOG-PENDING (catalog wire only) | 32 |
+| CATALOG-BUILDER (implemented builder, no converter spec) | 10 |
+| CATALOG-PENDING (catalog wire only) | 29 |
 | **Mapped subtotal** | **128** |
 | GAP-TEXT | 299 |
 | GAP-VISION/MM | 88 |
@@ -269,7 +269,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `inkling2_loop` | CATALOG-PENDING | `inkling2_loop` | dir norm == wire norm |
 | `jais2` | CONVERTER | `jais2` | converter spec landed; builder implemented |
 | `jamba` | CONVERTER | `jamba` | converter spec landed; builder implemented |
-| `kimi_linear` | CATALOG-PENDING | `kimi-linear` | dir norm == wire norm |
+| `kimi_linear` | CATALOG-BUILDER | `kimi-linear` | builder implemented (segment-5 KDA+MLA hybrid); converter spec not yet landed - named follow-up for converters agent |
 | `laguna` | CONVERTER | `laguna` | converter spec landed; builder implemented |
 | `lfm2` | CATALOG-BUILDER | `lfm2` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
 | `lfm2_moe` | CATALOG-BUILDER | `lfm2moe` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
@@ -287,7 +287,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `modernbert` | CATALOG-PENDING | `modern-bert` | dir norm == wire norm |
 | `moshi` | CATALOG-PENDING | `moshi` | dir norm == wire norm |
 | `muse_glimmer` | CATALOG-PENDING | `muse-glimmer` | dir norm == wire norm |
-| `muse_spark` | CATALOG-PENDING | `muse-spark` | dir norm == wire norm |
+| `muse_spark` | CATALOG-BUILDER | `muse-spark` | builder implemented (segment-5 latent-MoE); converter spec not yet landed - named follow-up for converters agent |
 | `nemotron` | CONVERTER | `nemotron` | converter spec landed; builder implemented |
 | `nemotron_h` | CATALOG-BUILDER | `nemotron_h` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
 | `nomic_bert` | CATALOG-PENDING | `nomic-bert` | dir norm == wire norm |
@@ -295,7 +295,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `qwen2_vl` | CATALOG-PENDING | `qwen2vl` | dir norm == wire norm |
 | `qwen3_5` | CATALOG-PENDING | `qwen35` | dir norm == wire norm |
 | `qwen3_5_moe` | CATALOG-PENDING | `qwen35moe` | dir norm == wire norm |
-| `qwen3_next` | CATALOG-PENDING | `qwen3next` | dir norm == wire norm |
+| `qwen3_next` | CATALOG-BUILDER | `qwen3next` | builder implemented (segment-5 gated-delta hybrid); converter spec not yet landed - named follow-up for converters agent |
 | `qwen3_vl` | CATALOG-PENDING | `qwen3vl` | dir norm == wire norm |
 | `qwen3_vl_moe` | CATALOG-PENDING | `qwen3vlmoe` | dir norm == wire norm |
 | `qwen4_exp` | CATALOG-PENDING | `qwen4exp` | dir norm == wire norm |
@@ -309,7 +309,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `autoformer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `axk1` | GAP-TEXT | `-` | proven blocker: MLA (DeepseekV3 lineage) plus extra `post_mlp_layernorm` in the MoE block and yarn mscale attention scaling; `deepseek2` builder has no post-mlp norm slot |
 | `axk2` | GAP-TEXT | `-` | proven blocker: DeepseekV32 MLA variant with fused `q_gate_proj` (qk+v head dims), gated RMSNorm input norm (fc1/fc2 tensors), sparse-indexer keys (`index_topk`); no matching builder |
-| `bailing_hybrid` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `bailing_hybrid` | GAP-TEXT | `-` | proven blocker (rechecked at 98036ea): gated-delta linear attention with SEPARATE q/k/v projections + depthwise conv over concatenated qkv + forget gate/b_proj/o_norm gated norm; bailingmoe3 spec/builder target the KDA layout (fused f/g projections) - tensor layouts differ, needs own spec |
 | `bamba` | CONVERTER | `granitehybrid` | converter `BambaForCausalLM` shares the GraniteHybrid conversion (pinned llama.cpp `GraniteHybridModel` registers both); dense `feed_forward.*` MLP + `pre_ff_layernorm` + `final_layernorm` rules added; recurrent pattern from `layers_block_type` (`linear_attention`/`full_attention`); hf_config `bamba`->granitehybrid |
 | `bert_generation` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `bert_japanese` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -434,7 +434,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `jina_embeddings_v3` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `kimi_k25` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `kolibri1_1` | GAP-TEXT | `-` | proven blocker: indexed attention every 5th layer (`indexer` modules) + KV-sharing modes + four norms/layer (`post_self_attn`/`post_mlp` extra) + sliding window; `kolibri1` spec/builder has none of these |
-| `lara_mini` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `lara_mini` | GAP-TEXT | `-` | proven blocker (rechecked at 98036ea): Qwen3Next-parent hybrid with shared experts + qk norms; qwen3next builder now implemented but no converter spec covers lara_mini tensors - named follow-up for converters agent |
 | `lasr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `layoutlm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `layoutlmv2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -454,11 +454,11 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `megatron_bert` | GAP-TEXT | `-` | proven blocker: encoder-only Megatron-BERT (MLM), not a causal decoder |
 | `mgp_str` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mimi` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `mimo_v2_flash` | CONVERTER | `mimo2` | converter `MiMoV2FlashForCausalLM` spec landed (hybrid SWA, sinks, routed experts, MTP remap from model.mtp.*); mimo2 builder pending; hf_config `mimo_v2_flash`->mimo2 |
+| `mimo_v2_flash` | CONVERTER | `mimo2` | converter `MiMoV2FlashForCausalLM` spec landed (hybrid SWA, sinks, routed experts, MTP remap from model.mtp.*); mimo2 builder now implemented (segment-5), builder-pending caveat cleared; hf_config `mimo_v2_flash`->mimo2 |
 | `minicpm_ocr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minicpmv4_6` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minicpmv4_7` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `minimax` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `minimax` | GAP-TEXT | `-` | proven blocker (rechecked at 98036ea): HF minimax dir is the lightning-attention hybrid (fused qkv_proj lightning layers + separate q/k/v full-attention layers + alpha/beta residual factors + fused gate_up experts); minimax-01 spec/builder target the different MiniMaxText01/M1 checkpoint layout (feed_forward.experts.w1/w2/w3 stacking) - names do not match |
 | `ministral` | CONVERTER | `qwen2` | converter `MinistralForCausalLM` + `MinistralModel` aliases on `qwen2`; qwen2 dense llama layout; sliding window / `layer_types` recorded but no Fusion SWA slot; no attention bias in HF checkpoints |
 | `ministral3` | CONVERTER | `mistral3` | converter `Ministral3ForCausalLM` on `mistral3` (temperature-scale IR landed at tip: builder records beta + yarn orig ctx, executor applies per-token log-form scale to Q - HF applies to Q only, exact match); yarn metadata (loader-aligned keys) + sliding pattern emitted; mistral3 builder additively reads `attention.sliding_window`; hf_config `ministral3`->mistral3 |
 | `mlcd` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -574,7 +574,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `solar_open` | CONVERTER | `glm4moe` | converter `SolarOpenForCausalLM` on glm4moe spec (tensor-identical to GLM4_MOE); builder caveat: glm4moe builder rope_mode still interleaved vs GLM4_MOE NEOX + sections/MTP excluded - conversion correct, builder numerics pending arch fix |
 | `splinter` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `squeezebert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `step3p7` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `step3p7` | GAP-TEXT | `-` | proven blocker (rechecked at 98036ea): multimodal Step3p7 dir (vision model + projector + language model); step35 spec covers text-only Step3p5 checkpoints (Step3p5ForCausalLM), whole dir is not a text decoder |
 | `superglue` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `superpoint` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `swiftformer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
