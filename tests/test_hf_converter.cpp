@@ -2338,7 +2338,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 110, "supported wire arch count is 110 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 111, "supported wire arch count is 111 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2362,7 +2362,7 @@ void test_supported_registry() {
               contains("glm4") && contains("glm4moe") && contains("glm-dsa") &&
               contains("hunyuan-dense") && contains("hunyuan-moe") && contains("minimax-01") && contains("minimax-m2") &&
               contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2") && contains("zaya1") &&
-              contains("xing4_0") && contains("dots3note") && contains("hy_v4"),
+              contains("xing4_0") && contains("dots3note") && contains("hy_v4") && contains("bailingmoe3"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -6416,6 +6416,95 @@ void test_hy_v4() {
     check(mtp_dropped, "hy_v4 MTP layer dropped recorded");
 }
 
+void test_bailingmoe3() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"BailingMoeV3ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":2,\"num_key_value_heads\":2,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"layer_group_size\":2,\"short_conv_kernel_size\":4,\"kv_lora_rank\":4,"
+        "\"qk_rope_head_dim\":2,\"qk_nope_head_dim\":2,\"v_head_dim\":2,\"q_lora_rank\":4,"
+        "\"moe_intermediate_size\":16,\"moe_shared_expert_intermediate_size\":16,\"num_shared_experts\":1,"
+        "\"first_k_dense_replace\":1,\"routed_scaling_factor\":2.5,\"norm_topk_prob\":true,"
+        "\"num_experts\":2,\"kda_safe_gate\":true,\"kda_lower_bound\":-5.0,"
+        "\"gated_attention_proj_granularity_type\":\"head_wise\",\"num_nextn_predict_layers\":1,"
+        "\"expert_swiglu_limit_list\":[1.0,null]}";
+    auto layer = [](uint64_t bid, bool full) {
+        std::vector<FixtureTensor> out = {
+            {"model.layers." + std::to_string(bid) + ".input_layernorm.weight", {8}, seq(800 + bid * 100, 8)},
+            {"model.layers." + std::to_string(bid) + ".post_attention_layernorm.weight", {8}, seq(900 + bid * 100, 8)},
+            {"model.layers." + std::to_string(bid) + ".attention.q_conv1d.weight", {8, 4}, seq(100 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".attention.k_conv1d.weight", {8, 4}, seq(200 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".attention.v_conv1d.weight", {8, 4}, seq(300 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".attention.dt_proj.weight", {8, 8}, seq(400 + bid * 1000, 64)},
+            {"model.layers." + std::to_string(bid) + ".attention.A_log", {8}, std::vector<float>(8, 0.0f)},
+            {"model.layers." + std::to_string(bid) + ".attention.b_proj.weight", {8, 8}, seq(500 + bid * 1000, 64)},
+            {"model.layers." + std::to_string(bid) + ".attention.o_norm.weight", {8}, seq(600 + bid * 100, 8)},
+            {"model.layers." + std::to_string(bid) + ".attention.g_proj.weight", {2, 8}, seq(700 + bid * 100, 16)},
+            {"model.layers." + std::to_string(bid) + ".mlp.gate.weight", {2, 8}, seq(450 + bid * 100, 16)},
+            {"model.layers." + std::to_string(bid) + ".mlp.expert_bias", {2}, seq(470 + bid * 100, 2)},
+            {"model.layers." + std::to_string(bid) + ".mlp.experts.0.gate_proj.weight", {16, 8}, seq(2000 + bid * 1000, 128)},
+            {"model.layers." + std::to_string(bid) + ".mlp.experts.0.up_proj.weight", {16, 8}, seq(2200 + bid * 1000, 128)},
+            {"model.layers." + std::to_string(bid) + ".mlp.experts.0.down_proj.weight", {8, 16}, seq(2100 + bid * 1000, 128)},
+            {"model.layers." + std::to_string(bid) + ".mlp.experts.1.gate_proj.weight", {16, 8}, seq(3000 + bid * 1000, 128)},
+            {"model.layers." + std::to_string(bid) + ".mlp.experts.1.up_proj.weight", {16, 8}, seq(3200 + bid * 1000, 128)},
+            {"model.layers." + std::to_string(bid) + ".mlp.experts.1.down_proj.weight", {8, 16}, seq(3100 + bid * 1000, 128)},
+            {"model.layers." + std::to_string(bid) + ".mlp.shared_experts.gate_proj.weight", {16, 8}, seq(4000 + bid * 1000, 128)},
+            {"model.layers." + std::to_string(bid) + ".mlp.shared_experts.up_proj.weight", {16, 8}, seq(4200 + bid * 1000, 128)},
+            {"model.layers." + std::to_string(bid) + ".mlp.shared_experts.down_proj.weight", {8, 16}, seq(4100 + bid * 1000, 128)},
+        };
+        if (!full) {
+            out.push_back({"model.layers." + std::to_string(bid) + ".attention.f_proj.weight", {8, 8}, seq(800 + bid * 1000, 64)});
+        } else {
+            out.push_back({"model.layers." + std::to_string(bid) + ".attention.q_a_proj.weight", {8, 8}, seq(900 + bid * 1000, 64)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".attention.q_b_proj.weight", {8, 8}, seq(1000 + bid * 1000, 64)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".attention.kv_a_proj_with_mqa.weight", {6, 8}, seq(1100 + bid * 1000, 48)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".attention.kv_b_proj.weight", {8, 4}, seq(0, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".attention.o_proj.weight", {8, 8}, seq(1200 + bid * 1000, 64)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".attention.q_a_layernorm.weight", {8}, seq(1300 + bid * 100, 8)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".attention.kv_a_layernorm.weight", {8}, seq(1310 + bid * 100, 8)});
+        }
+        return out;
+    };
+    std::vector<FixtureTensor> tensors = {
+        {"model.word_embeddings.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+    };
+    for (auto& t : layer(0, false)) tensors.push_back(std::move(t));
+    for (auto& t : layer(1, true)) tensors.push_back(std::move(t));
+    tensors.push_back({"model.layers.2.eh_proj.weight", {8, 8}, seq(2900, 64)});
+    const auto dir = make_fixture_dir("fixture_bailingmoe3", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_bailingmoe3.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "bailingmoe3"), "bailingmoe3 arch");
+    check(meta_is_u32(file, "bailingmoe3.block_count", 3), "bailingmoe3 block_count includes nextn");
+    check(meta_is_u32(file, "bailingmoe3.kda.head_dim", 4), "bailingmoe3 kda head dim");
+    check(meta_is_bool(file, "bailingmoe3.kda.safe_gate", true), "bailingmoe3 kda safe gate");
+    check(meta_is_f32(file, "bailingmoe3.kda.gate_lower_bound", -5.0f), "bailingmoe3 kda lower bound");
+    check(meta_is_u32(file, "bailingmoe3.ssm.conv_kernel", 4), "bailingmoe3 conv kernel");
+    const auto* kv = file.find_metadata("bailingmoe3.attention.head_count_kv");
+    check(kv != nullptr && kv->array_value.size() == 3 && kv->array_value[0].unsigned_value == 0 &&
+              kv->array_value[1].unsigned_value == 1 && kv->array_value[2].unsigned_value == 1,
+          "bailingmoe3 per-layer kv array [0,1,1]");
+    const auto* clamp = file.find_metadata("bailingmoe3.swiglu_clamp_exp");
+    check(clamp != nullptr && clamp->array_value.size() == 3 && clamp->array_value[1].float_value == 0.0f,
+          "bailingmoe3 swiglu clamp padded");
+    const auto* a = file.find_tensor("blk.0.ssm_a");
+    check(a != nullptr && a->dimensions == std::vector<uint64_t>({1, 8}) && read_f32(*a)[0] == 1.0f,
+          "bailingmoe3 A_log exp reshape");
+    const auto* conv = file.find_tensor("blk.0.ssm_conv1d_q.weight");
+    check(conv != nullptr && conv->dimensions == std::vector<uint64_t>({4, 1, 8, 1}), "bailingmoe3 q conv1d view");
+    check(file.find_tensor("blk.0.ssm_f_a.weight") != nullptr, "bailingmoe3 f_proj on linear layer");
+    check(file.find_tensor("blk.0.ssm_g_a.weight") != nullptr, "bailingmoe3 g_proj on linear layer -> ssm_g_a");
+    check(file.find_tensor("blk.1.attn_gate.weight") != nullptr, "bailingmoe3 g_proj on full layer -> attn_gate");
+    check(file.find_tensor("blk.0.exp_probs_b.bias") != nullptr, "bailingmoe3 expert_bias -> exp_probs_b.bias");
+    const auto* kb = file.find_tensor("blk.1.attn_k_b.weight");
+    check(kb != nullptr && kb->dimensions == std::vector<uint64_t>({2, 4, 2}), "bailingmoe3 k_b split dims");
+    check(file.find_tensor("blk.2.nextn.eh_proj.weight") != nullptr, "bailingmoe3 nextn eh_proj present");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -6683,6 +6772,7 @@ int main() {
     test_xing40();
     test_dots3note();
     test_hy_v4();
+    test_bailingmoe3();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
