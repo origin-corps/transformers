@@ -372,6 +372,14 @@ int main() {
             fusion_mtmd_helper_video * missing =
                 fusion_mtmd_helper_video_init(vctx, "does-not-exist-video.mp4", vparams);
             check(missing == nullptr, "video init on a missing file fails cleanly (no fake decode)");
+            check(!vparams.placeholder, "video placeholder defaults to off");
+            vparams.placeholder = true;
+            fusion_mtmd_helper_video * missing_ph =
+                fusion_mtmd_helper_video_init(vctx, "does-not-exist-video.mp4", vparams);
+            check(missing_ph == nullptr, "placeholder video init on a missing file fails cleanly");
+            if (missing_ph) {
+                fusion_mtmd_helper_video_free(missing_ph);
+            }
             if (missing) {
                 fusion_mtmd_helper_video_free(missing);
             }

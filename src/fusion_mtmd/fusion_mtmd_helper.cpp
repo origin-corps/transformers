@@ -726,7 +726,8 @@ fusion_mtmd_bitmap * fusion_mtmd_helper_video_seq::read_next_frame() {
     }
 
     LOG_DBG("%s: frame %d read OK\n", __func__, current_frame);
-    fusion_mtmd_bitmap * frame = fusion_mtmd_bitmap_init(info.width, info.height, frame_buf.data());
+    fusion_mtmd_bitmap * frame = fusion_mtmd_bitmap_init(info.width, info.height,
+                                                         placeholder ? nullptr : frame_buf.data());
     fusion_mtmd_bitmap_set_mergeable(frame, true);
     fusion_mtmd_bitmap_set_is_video(frame, true);
     if (!id.empty()) {
@@ -917,6 +918,7 @@ static fusion_mtmd_helper_video * video_init(const fusion_mtmd_context * mctx, c
     }
 
     ctx->timestamp_interval_ms = params.timestamp_interval_ms;
+    ctx->placeholder = params.placeholder;
     ctx->configure(fusion_mtmd_get_video_config(mctx, src.width, src.height, src.n_frames, src.fps), src, params.fps_target);
     if (!ctx->start(src, ctx->frame_indices.empty() ? ctx->fps_target : 0.0f)) {
         return nullptr;
@@ -1016,6 +1018,7 @@ fusion_mtmd_helper_video_init_params fusion_mtmd_helper_video_init_params_defaul
         /* timestamp_interval_ms  */ 5000,
         /* no_soundtrack          */ false,
         /* decoder                */ nullptr,
+        /* placeholder            */ false,
     };
 }
 
