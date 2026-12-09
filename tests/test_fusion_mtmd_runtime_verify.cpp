@@ -4685,6 +4685,152 @@ void case_pockettts_gen(fusion_mtmd_backends & backends) {
 }
 
 
+void case_kokoro(fusion_mtmd_backends & backends) {
+    if (!want_case("KOKORO")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_KOKORO);
+    m.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    const int H = 512;        // KOKORO_N_HIDDEN (hardcoded in kokoro.cpp)
+    const int n_style = 128;
+    const int V = 16;
+    const int n_embd = kEmbd; // backbone feats width (projection_dim)
+    m.hparams.projection_dim = n_embd;
+    auto put = [&](const std::string & name, FillKind kind, std::initializer_list<int64_t> dims) {
+        m.cbx_tensors[name] = s.make(name.c_str(), kind, dims);
+    };
+    auto putbn512 = [&](const std::string & base, int ch) {
+        put(base + ".fc.weight", FillKind::Mat, {n_style, 2 * ch});
+        put(base + ".fc.bias", FillKind::Bias, {2 * ch});
+    };
+    auto putresblk = [&](const std::string & q, int ch) {
+        putbn512(q + ".norm1", ch);
+        put(q + ".conv1.weight", FillKind::Mat, {3, ch, ch});
+        put(q + ".conv1.bias", FillKind::Bias, {ch});
+        putbn512(q + ".norm2", ch);
+        put(q + ".conv2.weight", FillKind::Mat, {3, ch, ch});
+        put(q + ".conv2.bias", FillKind::Bias, {ch});
+    };
+    // TEXT stage
+    put("a.gen.text.embedding.weight", FillKind::Mat, {H, V});
+    put("a.gen.text.cnn.0.0.weight", FillKind::Mat, {3, H, H});
+    put("a.gen.text.cnn.0.0.bias", FillKind::Bias, {H});
+    put("a.gen.text.cnn.0.1.gamma", FillKind::NormW, {H});
+    put("a.gen.text.cnn.0.1.beta", FillKind::Bias, {H});
+    // host prosody: bert encoder + duration LSTM stack (1 LSTM + fc) + shared/text LSTMs
+    put("a.gen.bert_enc.weight", FillKind::Mat, {n_embd, H});
+    put("a.gen.bert_enc.bias", FillKind::Bias, {H});
+    auto putlstm = [&](const std::string & base, int n_in) {
+        put(base + ".weight_ih_l0", FillKind::Mat, {n_in, 4 * (H / 2)});
+        put(base + ".weight_hh_l0", FillKind::Mat, {H / 2, 4 * (H / 2)});
+        put(base + ".bias_l0", FillKind::Bias, {4 * (H / 2)});
+        put(base + ".weight_ih_l0_reverse", FillKind::Mat, {n_in, 4 * (H / 2)});
+        put(base + ".weight_hh_l0_reverse", FillKind::Mat, {H / 2, 4 * (H / 2)});
+        put(base + ".bias_l0_reverse", FillKind::Bias, {4 * (H / 2)});
+    };
+    putlstm("a.gen.pred.text_encoder.lstms.0", H + n_style);
+    put("a.gen.pred.text_encoder.lstms.1.fc.weight", FillKind::Mat, {n_style, 2 * H});
+    put("a.gen.pred.text_encoder.lstms.1.fc.bias", FillKind::Bias, {2 * H});
+    putlstm("a.gen.pred.lstm", H + n_style);
+    putlstm("a.gen.pred.shared", H + n_style);
+    putlstm("a.gen.text.lstm", H);
+    put("a.gen.pred.duration_proj.linear_layer.weight", FillKind::Mat, {H, 2});
+    put("a.gen.pred.duration_proj.linear_layer.bias", FillKind::Bias, {2});
+    // F0N stage: F0 and N curves, 3 AdaIN resblocks each (no pool/conv1x1)
+    for (const char * curve : {"F0", "N"}) {
+        for (int i = 0; i < 3; i++) putresblk("a.gen.pred." + std::string(curve) + "." + std::to_string(i), H);
+        // first resblk upsamples time x2 (F0 has 2 steps per frame)
+        put("a.gen.pred." + std::string(curve) + ".0.pool.weight", FillKind::Mat, {H, 3});
+        put("a.gen.pred." + std::string(curve) + ".0.pool.bias", FillKind::Bias, {H});
+        put("a.gen.pred." + std::string(curve) + "_proj.weight", FillKind::Mat, {1, H, 1});
+        put("a.gen.pred." + std::string(curve) + "_proj.bias", FillKind::Bias, {1});
+    }
+    // DEC stage
+    const int OC = 64;
+    put("a.gen.dec.F0_conv.weight", FillKind::Mat, {3, 1, OC});
+    put("a.gen.dec.F0_conv.bias", FillKind::Bias, {OC});
+    put("a.gen.dec.N_conv.weight", FillKind::Mat, {3, 1, OC});
+    put("a.gen.dec.N_conv.bias", FillKind::Bias, {OC});
+    const int ch_enc = H + 2 * OC; // 640
+    putresblk("a.gen.dec.encode", ch_enc);
+    put("a.gen.dec.asr_res.0.weight", FillKind::Mat, {1, H, OC});
+    put("a.gen.dec.asr_res.0.bias", FillKind::Bias, {OC});
+    const int ch_dec = ch_enc + 3 * OC; // 832 (concat x + asr_res + f0 + en)
+    putresblk("a.gen.dec.decode.0", ch_dec);
+    // generator: 1 transpose stage, stride 120 (K=240), OC=32; noise conv k=1 (stride 1)
+    const int GOC = 32;
+    put("a.gen.dec.generator.ups.0.weight", FillKind::Mat, {240, GOC, ch_dec});
+    put("a.gen.dec.generator.ups.0.bias", FillKind::Bias, {GOC});
+    put("a.gen.dec.generator.noise_convs.0.weight", FillKind::Mat, {1, 22, GOC});
+    put("a.gen.dec.generator.noise_convs.0.bias", FillKind::Bias, {GOC});
+    put("a.gen.dec.generator.m_source.l_linear.weight", FillKind::Mat, {9});
+    put("a.gen.dec.generator.m_source.l_linear.bias", FillKind::Bias, {1});
+    auto putgenblk = [&](const std::string & q) {
+        for (int j = 0; j < 3; j++) {
+            const std::string js = std::to_string(j);
+            putbn512(q + ".adain1." + js, GOC);
+            put(q + ".alpha1." + js, FillKind::Bias, {GOC});
+            put(q + ".convs1." + js + ".weight", FillKind::Mat, {3, GOC, GOC});
+            put(q + ".convs1." + js + ".bias", FillKind::Bias, {GOC});
+            putbn512(q + ".adain2." + js, GOC);
+            put(q + ".alpha2." + js, FillKind::Bias, {GOC});
+            put(q + ".convs2." + js + ".weight", FillKind::Mat, {3, GOC, GOC});
+            put(q + ".convs2." + js + ".bias", FillKind::Bias, {GOC});
+        }
+    };
+    putgenblk("a.gen.dec.generator.noise_res.0");
+    for (int j = 0; j < 3; j++) putgenblk("a.gen.dec.generator.resblocks." + std::to_string(j));
+    put("a.gen.dec.generator.conv_post.weight", FillKind::Mat, {7, GOC, 22});
+    put("a.gen.dec.generator.conv_post.bias", FillKind::Bias, {22});
+    s.finish(backends.backend_cpu);
+
+    const char * label = "KOKORO";
+    const int n_tok = 2;
+    fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+    fusion_mtmd_subcontext sub(m, backends, sp);
+    std::vector<int32_t> codes = {1, 2};
+    std::vector<float> feats;
+    {
+        FillRng rng(12);
+        for (int i = 0; i < 2 * n_style + n_tok * n_embd; i++) feats.push_back(rng.next(0.1f));
+    }
+    auto run_fresh = [&](std::vector<float> & pcm) {
+        fusion_mtmd_image_f32_batch batch; batch.is_audio = true;
+        batch.entries.push_back(make_image(1, 1, true));
+        pcm.clear();
+        fusion_mtmd_subctx_gen_state * gst = sub.gen_state_init(1234);
+        if (!gst) return false;
+        fusion_mtmd_subctx_encode_params params;
+        params.n_threads = 1; params.imgs = &batch; params.out_embd = nullptr;
+        params.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_GEN_WAV;
+        params.gen_state = gst;
+        params.codes = &codes;
+        params.feats = &feats;
+        params.out_audio = &pcm;
+        params.speed = 1.0f;
+        bool ok = sub.encode(&params);
+        delete gst;
+        return ok;
+    };
+    std::vector<float> pcm1, pcm2;
+    bool ok1 = run_fresh(pcm1);
+    bool ok2 = run_fresh(pcm2);
+    std::printf("%s (synthetic weights, encode_kokoro TEXT/F0N/DEC + host ISTFT):\n", label);
+    check(ok1 && ok2, "encode pass 1+2 (fresh gen_state) succeeded");
+    check(!pcm1.empty(), "PCM output is non-empty");
+    check(all_finite(pcm1), "PCM outputs are finite");
+    bool bitwise = pcm1.size() == pcm2.size() &&
+                   (pcm1.empty() || std::memcmp(pcm1.data(), pcm2.data(), pcm1.size() * sizeof(float)) == 0);
+    check(bitwise, "repeat encode is bitwise deterministic (seeded gen_state)");
+    bool nonzero = false;
+    for (float v : pcm1) nonzero = nonzero || v != 0.0f;
+    check(nonzero, "PCM output is not identically zero");
+    // host ISTFT is nonlinear in every graph tensor; no topology-exact perturbation
+    // exists for PCM, so this case pins finite+deterministic+nonzero only.
+    if (ok1 && ok2 && all_finite(pcm1) && nonzero) g_synthetic_verified++;
+}
+
+
 } // namespace
 
 int main() {
@@ -4807,6 +4953,7 @@ int main() {
     case_zonos3_gen(backends);
     case_moshi_gen(backends);
     case_pockettts_gen(backends);
+    case_kokoro(backends);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
     std::printf("  shared-scheduler unexpected reallocs: %d\n", (int) backends.n_reallocs_unexpected);
 
