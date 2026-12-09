@@ -1640,6 +1640,7 @@ enum class SpecId {
     Beam, Llama4, Qwen3Next, CloverMoe,
     Metis16, Raon1Mini,
     KimiLinear,
+    Lfm2, Lfm2Moe, Lfm3,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -5007,6 +5008,114 @@ const std::vector<ArchSpec>& specs() {
                 {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps", {"num_local_experts", "num_experts"}},
                 {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w2", "blk.{bid}.ffn_down_exps", {"num_local_experts", "num_experts"}},
                 {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w3", "blk.{bid}.ffn_up_exps", {"num_local_experts", "num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // lfm2 (LFM2Model + D1Model: hybrid conv/attention layers,
+            // shortconv tensors, operator_norm, per-layer kv array)
+            ArchSpec spec;
+            spec.id = SpecId::Lfm2;
+            spec.wire_arch = "lfm2";
+            spec.hf_archs = {"Lfm2ForCausalLM", "LFM2ForCausalLM", "D1Model", "lfm2"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.embedding_norm", "token_embd_norm"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.operator_norm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.feed_forward_norm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.conv.conv", "blk.{bid}.shortconv.conv"},
+                {"model.layers.{bid}.conv.in_proj", "blk.{bid}.shortconv.in_proj"},
+                {"model.layers.{bid}.conv.out_proj", "blk.{bid}.shortconv.out_proj"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.out_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_norm", "blk.{bid}.attn_q_norm"},
+                {"model.layers.{bid}.self_attn.k_norm", "blk.{bid}.attn_k_norm"},
+                {"model.layers.{bid}.feed_forward.w1", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.feed_forward.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.feed_forward.w3", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.feed_forward.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.feed_forward.w2", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.feed_forward.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.feed_forward.gate_up_proj", "blk.{bid}.ffn_up"},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // lfm2moe (LFM2MoeModel: lfm2 base + routed experts)
+            ArchSpec spec;
+            spec.id = SpecId::Lfm2Moe;
+            spec.wire_arch = "lfm2moe";
+            spec.hf_archs = {"Lfm2MoeForCausalLM", "lfm2moe"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.embedding_norm", "token_embd_norm"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.operator_norm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.feed_forward_norm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.conv.conv", "blk.{bid}.shortconv.conv"},
+                {"model.layers.{bid}.conv.in_proj", "blk.{bid}.shortconv.in_proj"},
+                {"model.layers.{bid}.conv.out_proj", "blk.{bid}.shortconv.out_proj"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.out_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_norm", "blk.{bid}.attn_q_norm"},
+                {"model.layers.{bid}.self_attn.k_norm", "blk.{bid}.attn_k_norm"},
+                {"model.layers.{bid}.feed_forward.w1", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.feed_forward.w3", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.feed_forward.w2", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.feed_forward.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.feed_forward.expert_bias", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.feed_forward.experts.w1", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.feed_forward.experts.w2", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.feed_forward.experts.w3", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.feed_forward.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps", {"num_experts"}},
+                {"model.layers.{bid}.feed_forward.experts.{eid}.w2", "blk.{bid}.ffn_down_exps", {"num_experts"}},
+                {"model.layers.{bid}.feed_forward.experts.{eid}.w3", "blk.{bid}.ffn_up_exps", {"num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // lfm3 (LFM3Model text: hybrid conv/attention, post norms,
+            // partial-rope freqs generation, sliding pattern)
+            ArchSpec spec;
+            spec.id = SpecId::Lfm3;
+            spec.wire_arch = "lfm3";
+            spec.hf_archs = {"Lfm3ForCausalLM", "lfm3"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.embedding_norm", "output_norm"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.operator_norm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_operator_norm", "blk.{bid}.post_attention_norm"},
+                {"model.layers.{bid}.post_ffn_norm", "blk.{bid}.post_ffw_norm"},
+                {"model.layers.{bid}.feed_forward_norm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.conv.conv", "blk.{bid}.shortconv.conv"},
+                {"model.layers.{bid}.conv.in_proj", "blk.{bid}.shortconv.in_proj"},
+                {"model.layers.{bid}.conv.out_proj", "blk.{bid}.shortconv.out_proj"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.out_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_norm", "blk.{bid}.attn_q_norm"},
+                {"model.layers.{bid}.self_attn.k_norm", "blk.{bid}.attn_k_norm"},
+                {"model.layers.{bid}.self_attn.attn_gate_proj", "blk.{bid}.attn_gate"},
+                {"model.layers.{bid}.feed_forward.w1", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.feed_forward.w3", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.feed_forward.w2", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.feed_forward.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.feed_forward.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.feed_forward.down_proj", "blk.{bid}.ffn_down"},
             };
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
@@ -8401,6 +8510,92 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Lfm2:
+        case SpecId::Lfm2Moe: {
+            // Pinned LFM2Model.set_gguf_parameters (on top of base with
+            // per-layer kv array; ff length via lfm2_feed_forward_length).
+            {
+                std::vector<uint32_t> kv_arr;
+                if (const Json* types = cfg.find("layer_types");
+                    types != nullptr && types->type == Json::Type::Array) {
+                    for (const Json& item : types->array) {
+                        const bool is_conv = item.type == Json::Type::String && item.str == "conv";
+                        kv_arr.push_back(is_conv ? 0 : static_cast<uint32_t>(
+                            cfg.u64({"num_key_value_heads"}).value_or(0)));
+                    }
+                }
+                if (!kv_arr.empty()) {
+                    meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                }
+            }
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto v = cfg.u64({"conv_L_cache"})) {
+                meta_u32(file, arch_key(arch, ".shortconv.l_cache"), *v);
+            }
+            if (auto v = cfg.f64({"norm_eps"})) {
+                meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"), *v);
+            }
+            // lfm2_feed_forward_length (pinned helper).
+            {
+                uint64_t ff_dim = cfg.u64({"block_ff_dim", "intermediate_size"}).value_or(0);
+                const bool adjust = cfg.boolean("block_auto_adjust_ff_dim").value_or(false);
+                if (adjust) {
+                    ff_dim = static_cast<uint64_t>(2.0 * static_cast<double>(ff_dim) / 3.0);
+                    if (auto mult = cfg.f64({"block_ffn_dim_multiplier"})) {
+                        ff_dim = static_cast<uint64_t>(*mult * static_cast<double>(ff_dim));
+                    }
+                    const uint64_t multiple = cfg.u64({"block_multiple_of"}).value_or(1);
+                    if (multiple != 0 && ff_dim % multiple != 0) {
+                        ff_dim += multiple - (ff_dim % multiple);
+                    }
+                }
+                if (ff_dim != 0) meta_u32(file, arch_key(arch, ".feed_forward_length"), ff_dim);
+            }
+            if (spec.id == SpecId::Lfm2) {
+                bool is_d1 = false;
+                if (const Json* a = cfg.find("architectures");
+                    a != nullptr && a->type == Json::Type::Array && !a->array.empty() &&
+                    a->array[0].type == Json::Type::String && a->array[0].str == "D1Model") {
+                    is_d1 = true;
+                }
+                if (is_d1) {
+                    meta_str(file, arch_key(arch, ".decision.type"), "lfm2-d1");
+                    // Pinned D1Model adds a systemone chat template; Fusion's
+                    // converter does not emit chat templates for any arch.
+                }
+            }
+            break;
+        }
+        case SpecId::Lfm3: {
+            // Pinned LFM3Model.set_gguf_parameters (on top of base).
+            {
+                std::vector<uint32_t> kv_arr;
+                std::vector<bool> pattern;
+                if (const Json* types = cfg.find("layer_types");
+                    types != nullptr && types->type == Json::Type::Array) {
+                    for (const Json& item : types->array) {
+                        const std::string t = item.type == Json::Type::String ? item.str : "";
+                        kv_arr.push_back(t == "conv" ? 0 : static_cast<uint32_t>(
+                            cfg.u64({"num_key_value_heads"}).value_or(0)));
+                        pattern.push_back(t == "sliding_attention");
+                    }
+                }
+                if (!kv_arr.empty()) {
+                    meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                    meta_bool_array(file, arch_key(arch, ".attention.sliding_window_pattern"), pattern);
+                }
+            }
+            if (auto v = cfg.u64({"head_dim"})) {
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"), *v);
+            }
+            if (auto v = cfg.u64({"sliding_window"})) {
+                meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            }
+            if (auto v = cfg.u64({"conv_L_cache"})) {
+                meta_u32(file, arch_key(arch, ".shortconv.l_cache"), *v);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -9243,6 +9438,21 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             !cfg.u64({"moe_intermediate_size"}) || !cfg.u64({"num_shared_experts"}) ||
             !cfg.u64({"first_k_dense_replace"}) || !cfg.f64({"routed_scaling_factor"})) {
             fail("kimi-linear: config.json missing required linear_attn_config fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Lfm2 || spec->id == SpecId::Lfm2Moe) {
+        // Pinned lfm2_feed_forward_length asserts + layer_types presence.
+        if (cfg.find("layer_types") == nullptr || !cfg.u64({"conv_L_cache"}) || !cfg.f64({"norm_eps"}) ||
+            (cfg.find("block_ff_dim") == nullptr && cfg.find("intermediate_size") == nullptr)) {
+            fail("lfm2: config.json missing layer_types/conv_L_cache/norm_eps/ff fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Lfm3) {
+        if (cfg.find("layer_types") == nullptr || !cfg.u64({"head_dim"}) || !cfg.u64({"conv_L_cache"}) ||
+            !cfg.u64({"sliding_window"})) {
+            fail("lfm3: config.json missing layer_types/head_dim/conv_L_cache/sliding_window");
             return;
         }
     }
@@ -11522,6 +11732,27 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             report.skipped_tensors.push_back(name);
             continue;
         }
+        if (spec->id == SpecId::Lfm3) {
+            // Pinned LFM3Model.filter_tensors media-prefix drops.
+            static const char* media_prefixes[] = {
+                "encoder.", "mlp.", "codebook_embedding.", "depth_embeddings.", "depth_linear.",
+                "depthformer.", "mask_embedding", "model.codebook_embedding.", "model.depth_decoder."};
+            bool media = false;
+            for (const char* p : media_prefixes) {
+                if (starts_with(name, p)) media = true;
+            }
+            if (media) {
+                report.skipped_tensors.push_back(name);
+                continue;
+            }
+        }
+        if ((spec->id == SpecId::Lfm2 || spec->id == SpecId::Lfm2Moe) &&
+            (name.find("conformer.") != std::string::npos || starts_with(name, "audio_embedding.") ||
+             starts_with(name, "audio_adapter."))) {
+            // Pinned LFM2Model.filter_tensors drops audio tensors.
+            report.skipped_tensors.push_back(name);
+            continue;
+        }
         if (spec->id == SpecId::Chameleon && starts_with(name, "model.vqmodel")) {
             // Pinned ChameleonModel.filter_tensors drops the image tokenizer.
             report.skipped_tensors.push_back(name);
@@ -13720,6 +13951,19 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
 
+        // LFM2/LFM3 conv squeeze (pinned modify_tensors: conv.conv squeeze(1)).
+        if ((spec->id == SpecId::Lfm2 || spec->id == SpecId::Lfm2Moe || spec->id == SpecId::Lfm3) &&
+            name.find("conv.conv") != std::string::npos && tensor.shape.size() >= 2 &&
+            tensor.shape[1] == 1) {
+            std::vector<uint64_t> squeezed;
+            for (size_t d = 0; d < tensor.shape.size(); ++d) {
+                if (d == 1) continue;
+                squeezed.push_back(tensor.shape[d]);
+            }
+            tensor.shape = squeezed;
+        }
+
+
         // Deci: per-layer q/k permute (pinned DeciModel.permute with
         // per-layer head counts; q uses layer heads, k uses layer kv when
         // it differs, exactly like the pinned helper).
@@ -13972,6 +14216,33 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                  return joined;
              }());
         return;
+    }
+
+    // LFM3 partial-rope freqs (pinned generate_extra_tensors).
+    if (spec->id == SpecId::Lfm3) {
+        const Json* rope_obj = cfg.rope_obj();
+        const Json* full = rope_obj != nullptr ? rope_obj->find("full_attention") : nullptr;
+        const double partial = obj_f64(full, {"partial_rotary_factor"}).value_or(1.0);
+        const uint64_t head_dim = cfg.u64({"head_dim"}).value_or(0);
+        if (head_dim == 0 || head_dim % 2 != 0) {
+            fail("lfm3: rope freqs generation requires even head_dim");
+            return;
+        }
+        const uint64_t rope_angles = static_cast<uint64_t>(partial * static_cast<double>(head_dim)) / 2;
+        const uint64_t n_pairs = head_dim / 2;
+        if (rope_angles == 0 || rope_angles > n_pairs) {
+            fail("lfm3: partial rotary factor out of range");
+            return;
+        }
+        ModelWireTensor rope_tensor;
+        rope_tensor.name = "rope_freqs";
+        rope_tensor.data_type = 0;
+        rope_tensor.dimensions = {n_pairs};
+        std::vector<float> freqs;
+        for (uint64_t i = 0; i < n_pairs; ++i) freqs.push_back(i < rope_angles ? 1.0f : 1e30f);
+        rope_tensor.bytes.resize(freqs.size() * sizeof(float));
+        if (!freqs.empty()) std::memcpy(rope_tensor.bytes.data(), freqs.data(), freqs.size() * sizeof(float));
+        out_file.tensors.push_back(std::move(rope_tensor));
     }
 
     // Llama3 rope_freqs generation (pinned LlamaModel/ExaoneModel logic).
