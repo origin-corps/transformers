@@ -141,6 +141,7 @@ struct FusionArchHyperparams {
     // Attention logit soft-capping (0 = none); final output logit
     // soft-capping on the lm_head output (0 = none); ALiBi max slope (0 = no ALiBi).
     float f_attn_logit_softcapping = 0.0f;
+    float f_attn_out_scale = 0.0f; // attention logit pre-scale (Grok attention.output_scale)
     float f_final_logit_softcapping = 0.0f;
     float f_max_alibi_bias = 0.0f;
     float f_clamp_kqv = 0.0f; // clamp Q/K/V to [-f_clamp_kqv, +f_clamp_kqv] (0 = no clamp)
