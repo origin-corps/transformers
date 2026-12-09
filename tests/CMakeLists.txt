@@ -538,7 +538,7 @@ set_tests_properties(test_kv_server_lifecycle PROPERTIES LABELS "inference")
 
 # .quant-first slice: native QUA1 serving (boot/tokenize/decode/checkpoint)
 # on the model-server shim runtime.
-add_quant_test_full(test_server_quant_serving test_server_quant_serving.cpp quant_model_server quant_format ${_default_timeout})
+add_quant_test_full(test_server_quant_serving test_server_quant_serving.cpp quant_model_server quant_format quant_model_wire ${_default_timeout})
 target_include_directories(test_server_quant_serving PRIVATE
     ${CMAKE_SOURCE_DIR}/src/model_server
     ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
