@@ -392,11 +392,12 @@ struct fusion_model_model_kv_override {
 // absolute position); multi-sequence batches fail loudly by name.
 fusion_model * fusion_model_load_tiny(const char * path, std::string * error);
 fusion_model * fusion_model_load_gguf(const char * path, std::string * error);
-// Native .quant containers (magic "QUA1"): GGUF-named tensors via
-// quant::QuantReader plus the FQM1 metadata envelope in the config blob
-// (all arch/tokenizer KV + per-tensor wire dims). Converter-written
-// .quant files (config_size=0, no envelope) fail loudly by name: they
-// carry no vocabulary or arch metadata to boot a server context.
+// Native .quant containers (magic "QUA1"): accepted with EITHER the
+// FQM1 metadata envelope in the config blob (arch/tokenizer KV +
+// per-tensor wire dims, tensors via quant::QuantReader) OR a
+// converter-written QW01 wire section (read_model_wire_file QUA1
+// sniff -> ModelWireFile via the GGUF arch path). Bare flat .quant
+// files carrying neither section fail loudly naming both.
 fusion_model * fusion_model_load_quant(const char * path, std::string * error);
 fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_t n_ctx_total,
                                                    uint32_t n_ctx_seq, uint32_t n_batch, uint32_t n_ubatch);
@@ -412,7 +413,8 @@ fusion_model_token fusion_model_context_sampled_at(const fusion_model_context * 
 // KV section parsed; n_ctx_train_out receives the stored/probed value.
 // When non-null, arch_wire_out receives general.architecture and
 // has_chat_tmpl_out receives whether tokenizer.chat_template is present
-// (GGUF only; FTINY reports false/empty).
+// (GGUF KV section, .quant FQM1 envelope or QW01 wire section;
+// FTINY reports false/empty).
 bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
                                  std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr);
 
