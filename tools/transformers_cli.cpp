@@ -25,7 +25,7 @@
 //     Exception: a supported llama-arch GGUF converted to `.quant`
 //     takes the native model path (runtime loader + DenseModel
 //     config/named tensors), so `run` can load it directly; `--bpw`
-//     picks the largest native single format at/under target.
+//     selects formats per tensor (policy in save_quantized_bpw).
 //     PrismML-Hadamard GGUFs stay on the hub path (loud refusal
 //     under `--bpw`).
 //   * `quantize` re-quantizes; LOSSY. `serve/server` wraps `quant_server`
@@ -778,41 +778,19 @@ static int cmd_convert(const std::vector<std::string>& args) {
             return 1;
         }
         if (!hadamard) {
-            quant::Format chosen = opt.bridge.format;
-            bool pick_ok = true;
-            std::string pick_err;
-            if (bpw_native) {
-                // Largest save_quantized-supported format at/under target.
-                const quant::Format cands[] = {quant::Format::Q_32, quant::Format::Q_8,
-                                               quant::Format::Q_4, quant::Format::Q_2};
-                pick_ok = false;
-                for (quant::Format c : cands) {
-                    if (quant::format_bpw(c) <= opt.bridge.target_bpw + 1e-6f) {
-                        chosen = c;
-                        pick_ok = true;
-                        break;
-                    }
-                }
-                if (!pick_ok) {
-                    pick_err = "--bpw below smallest native format Q_2 (2.00 BPW) supported by "
-                               "save_quantized; use hub convert for planned/mixed formats";
-                }
-            }
-            if (!pick_ok) {
-                std::fprintf(stderr, "[transformers-cli] Error: %s (--bpw %g)\n",
-                             pick_err.c_str(), (double)opt.bridge.target_bpw);
-                return 1;
-            }
             quant::DenseModel model;
             std::string err;
             if (quant::adapters::load_dense_from_gguf(input, model, err)) {
                 try {
-                    model.save_quantized(output, chosen);
                     if (bpw_native) {
-                        std::printf("Success: %s -> %s (native model `.quant`: config + named tensors, format %s at %.2f BPW for --bpw %g; `run` loads it directly; tokenizer.json sibling still required)\n",
-                                    input.c_str(), output.c_str(), quant::format_name(chosen),
-                                    (double)quant::format_bpw(chosen), (double)opt.bridge.target_bpw);
+                        // Per-tensor formats by role/size policy in
+                        // DenseModel::save_quantized_bpw (model.h).
+                        const float achieved = model.save_quantized_bpw(output, opt.bridge.target_bpw);
+                        std::printf("Success: %s -> %s (native model `.quant`: config + per-tensor formats for --bpw %g, achieved %.2f BPW payload; `run` loads it directly; tokenizer.json sibling still required)\n",
+                                    input.c_str(), output.c_str(), (double)opt.bridge.target_bpw,
+                                    (double)achieved);
                     } else {
+                        model.save_quantized(output, opt.bridge.format);
                         std::printf("Success: %s -> %s (native model `.quant`: config + named tensors; `run` loads it directly; tokenizer.json sibling still required)\n",
                                     input.c_str(), output.c_str());
                     }

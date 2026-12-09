@@ -41,6 +41,23 @@ public:
     void load_weights_from_map(const std::unordered_map<std::string, Tensor>& weights);
     void save(const std::string& quant_path) const override;
     void save_quantized(const std::string& quant_path, Format fmt) const;
+    // Per-tensor-format BPW save (canonical block codec, 256-weight
+    // blocks). Policy per tensor, derived from the planner/registry
+    // single-format ladder {Q_2=2, Q_4=4, Q_8=8, Q_32=32}:
+    //   * norms and biases stay Q_32 (lossless; small sensitive tensors);
+    //   * tensors with < 32 weights stay Q_32 (lattice/codebook floor);
+    //   * other matrices take the largest format at/under target_bpw;
+    //   * tok_embeddings/lm_head take one tier above that (capped Q_8):
+    //     embedding quality is disproportionately sensitive, mirroring
+    //     planner tier spreads that spare the embedding at higher BPW.
+    // Targets below 1.75 BPW throw std::invalid_argument by name
+    // (native single formats for this path start at Q_2 = 2.00 BPW;
+    // targets in [1.75, 2.00) map to that floor and report achieved
+    // BPW honestly above target; deeper sub-2 targets are the
+    // planned/mixed hub territory, not this writer). Returns the
+    // achieved wire BPW over tensor payloads (indices bytes only;
+    // lattice formats carry no codebook blob).
+    float save_quantized_bpw(const std::string& quant_path, float target_bpw) const;
     int64_t param_count() const override;
     int64_t vocab_size() const override;
 

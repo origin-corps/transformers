@@ -1,4 +1,5 @@
 #include "quant/model.h"
+#include "quant/block_codec.h"
 #include "quant/transformer.h"
 #include "quant/autograd.h"
 #include <cstring>
@@ -345,6 +346,100 @@ void DenseModel::save_quantized(const std::string& quant_path, Format fmt) const
     writer.write_tensor_table(te, names);
     for (auto& bd : blocks) writer.write_block(bd);
     writer.close();
+}
+
+float DenseModel::save_quantized_bpw(const std::string& quant_path, float target_bpw) const {
+    // Floor 1.75: targets at/above it map to the Q_2 native floor
+    // (achieved BPW is reported by the caller and may exceed such
+    // targets); below 1.75 even the Q_1_K_H-class mixed tier is out
+    // of reach for native singles, so fail loudly by name.
+    if (!(target_bpw >= 1.75f) || target_bpw > 32.0f) {
+        throw std::invalid_argument(
+            "save_quantized_bpw: target BPW " + std::to_string(target_bpw) +
+            " unsupported (native single formats start at Q_2 = 2.00 BPW, lowest "
+            "supported target 1.75, max Q_32 = 32)");
+    }
+    // Per-tensor policy (see model.h). Candidates ordered high->low.
+    const Format ladder[] = {Format::Q_32, Format::Q_8, Format::Q_4, Format::Q_2};
+    const auto largest_at_under = [&](float bpw) {
+        for (Format f : ladder) {
+            if (format_bpw(f) <= bpw + 1e-6f) return f;
+        }
+        return Format::Q_2; // target in [1.75, 2.00): native floor, achieved reported honestly
+    };
+    const auto tier_up = [&](Format f) {
+        switch (f) {
+            case Format::Q_2: return Format::Q_4;
+            case Format::Q_4: return Format::Q_8;
+            default: return f; // Q_8/Q_32 capped
+        }
+    };
+    const auto choose = [&](const std::string& name, int64_t numel) {
+        const bool is_norm_or_bias = name.find("_norm") != std::string::npos ||
+                                     name.find(".bias") != std::string::npos ||
+                                     name == "norm.weight";
+        if (is_norm_or_bias || numel < 32) return Format::Q_32;
+        Format f = largest_at_under(target_bpw);
+        if (name == "tok_embeddings.weight" || name == "lm_head.weight") f = tier_up(f);
+        return f;
+    };
+
+    auto named = collect_named_tensors(*this);
+    std::vector<FormatBlockEntry> ft;
+    std::vector<TensorEntry> te;
+    std::vector<std::string> names;
+    std::vector<BlockData> blocks;
+    uint32_t block_id = 0;
+    int64_t total_weights = 0;
+    int64_t total_payload_bytes = 0;
+
+    for (auto& [name, t] : named) {
+        const int64_t numel = t.numel();
+        if (numel == 0) continue;
+        names.push_back(name);
+        const float* td = t.data<float>();
+        const Format fmt = choose(name, numel);
+        TensorEntry entry;
+        entry.name_len = (uint16_t)name.size();
+        entry.block_start = block_id;
+        entry.num_blocks = 0;
+        // Canonical codec per 256-weight chunk (never spanning tensors),
+        // exactly like the hub converter: decode is dequantize_block_all.
+        for (int64_t offset = 0; offset < numel; offset += 256) {
+            const int chunk = (int)std::min<int64_t>(256, numel - offset);
+            BlockData bd;
+            bd.format = fmt;
+            bd.num_weights = (uint32_t)chunk;
+            if (!quantize_block_all(fmt, td + offset, chunk, bd.indices, bd.codebook)) {
+                throw std::runtime_error("save_quantized_bpw: quantize_block_all failed for " + name);
+            }
+            total_payload_bytes += (int64_t)(bd.indices.size() + bd.codebook.size());
+            FormatBlockEntry fbe;
+            fbe.block_id = block_id++;
+            fbe.format = (uint8_t)fmt;
+            fbe.cb_bytes = (uint32_t)bd.codebook.size();
+            ft.push_back(fbe);
+            blocks.push_back(std::move(bd));
+            entry.num_blocks++;
+        }
+        total_weights += numel;
+        te.push_back(entry);
+    }
+
+    QuantWriter writer(quant_path);
+    QuantHeader hdr;
+    std::memcpy(hdr.magic, "QUA1", 4);
+    hdr.version = 1;
+    hdr.flags = 0;
+    hdr.config_size = sizeof(TransformerConfig);
+    writer.write_header(hdr, (const uint8_t*)&config);
+    writer.write_format_table(ft);
+    writer.write_tensor_table(te, names);
+    for (auto& bd : blocks) writer.write_block(bd);
+    writer.close();
+    return total_weights > 0
+               ? (float)(total_payload_bytes * 8.0 / (double)total_weights)
+               : 0.0f;
 }
 
 // ========================================================================
