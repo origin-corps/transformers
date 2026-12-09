@@ -354,11 +354,23 @@ Remaining blockers:
    name, and any adapter change clears per-seq KV/recurrent state.
    Proven bitwise against a reference model with manually merged
    weights (`tests/test_runtime_blockers.cpp`).
-8. **Native `.quant` (QUA1) serving (partial; metadata section owned
-   by hf-quants).** Startup dispatch (`fusion_model_load_tiny` magic
+8. **Native `.quant` (QUA1) serving (dual-section; landed on the
+   unioned tip).** Startup dispatch (`fusion_model_load_tiny` magic
    routing + `fusion_model_load_quant`), router peek, tensor decode,
-   and D-45 integrity are wired. What QUA1 carries **today** (live
-   code: `include/quant/quant_format.h`, `src/codec/quant_format.cpp`,
+   and D-45 integrity are wired. `load_quant_container` accepts
+   `.quant` files carrying **either** metadata section:
+   (a) the **FQM1 envelope** in the config blob (GGUF-KV metadata +
+   per-tensor wire dims JSON; tensors via `QuantReader`), or
+   (b) a converter-written **QW01 wire section** (hf-quants format,
+   `QUANT_FLAG_WIRE_SECTION`): when no FQM1 envelope is present the
+   loader falls back to `read_model_wire_file` (QUA1 sniff → wire
+   reader) and serves the resulting `ModelWireFile` through the
+   exact GGUF arch path (`load_from_model_wire`, kind `kQuant`).
+   Bare flat `.quant` files carrying **neither** section still fail
+   loudly by name (`missing op: .quant container metadata section:
+   no FQM1 metadata envelope … and no QW01 wire section …`).
+   What bare QUA1 carries **today** (live code:
+   `include/quant/quant_format.h`, `src/codec/quant_format.cpp`,
    `DenseModel::save` in `src/model/model.cpp`): header
    `{magic, version, flags(bit0=D-45 tag), config_size}` + opaque
    config blob (`DenseModel` writes a raw `TransformerConfig`:
@@ -367,27 +379,17 @@ Remaining blockers:
    `{name_len, name, block_start, num_blocks}` per tensor — **no
    dims/shape/dtype fields** (`TensorEntry` has none; `read_tensor`
    reconstructs flat `[numel]`); block payloads
-   `{num_weights, codebook, indices}`. What the server loader
-   additionally needs and QUA1 does **not** have: `general.architecture`
-   + `<arch>.*` hparams KV, `tokenizer.ggml.*` (tokens/scores/types),
-   `tokenizer.chat_template`, per-tensor Fusion dims. Coordination
-   checked 2026-12-09: `slice/hf-quants` tip `72dd239` is an ancestor
-   of the rebase base and carries no `ModelWireFile -> native .quant`
-   writer; `slice/quant-first` == base. All metadata access goes
-   through the single named seam
-   `read_quant_container_metadata()` in `model_shim_runtime.cpp`,
-   which loud-fails by name (`missing op: .quant container metadata
-   section`) until the hf-quants container section lands; the rest
-   of `load_quant_container` (QuantReader parse/integrity/format
-   validation/tensor decode, arch+vocab tail consuming the metadata
-   struct) is implemented and ready. Proven in
-   `tests/test_runtime_blockers.cpp` §8: DenseModel-layout fixture
-   parses/integrity-verifies, peek reads `max_seq_len`, full load
-   fails **by that exact name** before any context exists — so
-   `.quant` decode + FSQ1 checkpoint round-trip from a `.quant`
-   model remain blocked on the hf-quants writer, not faked here.
-   FSQ1/FSQF themselves are container-agnostic and already proven
-   on GGUF (§6/§7); `.quant` contexts join the same arch-container
-   gates (`kQuant`: decode/LoRA/embd/state) once metadata lands.
+   `{num_weights, codebook, indices}`. Peek (`quant_peek_info`,
+   E-122): FQM1 metadata first, else QW01 wire-section metadata via
+   `quant_wire_peek_info()` (hf-quants helper; arch/context/chat
+   without tensor materialization), else the bare-flat
+   (`general.architecture` + `<arch>.context_length` +
+   `tokenizer.chat_template` presence), else the bare-flat
+   `TransformerConfig.max_seq_len` fallback. Proven in
+   `tests/test_runtime_blockers.cpp` §8 (bare fixture: parse +
+   integrity + peek, dual-section loud fail) and §9 (converter
+   fixture written with `write_quant_wire_file`: boots, decode
+   bitwise == GGUF path, FSQ1 checkpoint capture/load bitwise,
+   peek arch/context/chat from QW01 metadata).
 
 UI severance is untouched: `GET /` remains the 404 JSON error.
