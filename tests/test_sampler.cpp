@@ -227,6 +227,67 @@ void test_save_quantized_roundtrip() {
     fs::remove_all(dir, ec);
 }
 
+// Per-tensor BPW policy (save_quantized_bpw): at target 3.0 the
+// embedding/lm_head tier up to Q_4, matrices take Q_2, norms/biases
+// stay Q_32; formats are asserted from the written file. Below the
+// Q_2 floor the writer throws by name.
+void test_save_quantized_bpw() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "quant_first_bpw_policy_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 12;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 64;
+    quant::DenseModel model(cfg);
+    model.init_weights(42);
+    const std::string path = (dir / "tiny_bpw3.quant").string();
+    const float achieved = model.save_quantized_bpw(path, 3.0f);
+    assert(achieved > 0.0f);
+    quant::QuantReader reader(path);
+    assert(reader.valid());
+    auto only_fmt = [&](const char* name) {
+        auto fmts = reader.tensor_formats(name);
+        assert(!fmts.empty());
+        for (auto f : fmts) assert(f == fmts[0]);
+        return fmts[0];
+    };
+    assert(only_fmt("tok_embeddings.weight") == quant::Format::Q_4);
+    assert(only_fmt("lm_head.weight") == quant::Format::Q_4);
+    assert(only_fmt("layers.0.attention.q_proj.weight") == quant::Format::Q_2);
+    assert(only_fmt("layers.0.ffn.gate_proj.weight") == quant::Format::Q_2);
+    assert(only_fmt("layers.0.attention_norm.weight") == quant::Format::Q_32);
+    assert(only_fmt("norm.weight") == quant::Format::Q_32);
+    // Round-trip loads and forwards finite.
+    quant::DenseModel loaded;
+    loaded.load(path);
+    quant::Tensor ids(quant::Shape{1, 2}, quant::DType::F32);
+    ids.data<float>()[0] = 3.0f;
+    ids.data<float>()[1] = 4.0f;
+    quant::Tensor pos(quant::Shape{1, 2}, quant::DType::F32);
+    pos.data<float>()[0] = 0.0f;
+    pos.data<float>()[1] = 1.0f;
+    quant::Tensor logits = loaded.forward(ids, pos, nullptr);
+    assert(logits.shape() == quant::Shape({1, 2, 12}));
+    for (int64_t i = 0; i < logits.numel(); ++i) assert(std::isfinite(logits.data<float>()[i]));
+    // Below the native floor: loud invalid_argument naming the writer.
+    bool threw = false;
+    try {
+        (void)model.save_quantized_bpw((dir / "too_low.quant").string(), 1.5f);
+    } catch (const std::invalid_argument& e) {
+        threw = std::string(e.what()).find("save_quantized_bpw") != std::string::npos;
+    }
+    assert(threw);
+    fs::remove_all(dir, ec);
+}
+
 // Error paths behind the CLI proofs (library level; CLI exit codes are
 // proven by the executed transcripts): missing tokenizer file fails
 // cleanly, truncated/bad-magic `.quant` throws by name, GGUF paths are
@@ -365,6 +426,7 @@ int main() {
     test_sample_dispatch();
     test_generator_context_bound();
     test_save_quantized_roundtrip();
+    test_save_quantized_bpw();
     test_quant_error_paths();
     std::cout << "Sampler test passed!" << std::endl;
     return 0;
