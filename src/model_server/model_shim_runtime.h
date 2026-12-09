@@ -414,9 +414,12 @@ fusion_model_token fusion_model_context_sampled_at(const fusion_model_context * 
 // When non-null, arch_wire_out receives general.architecture and
 // has_chat_tmpl_out receives whether tokenizer.chat_template is present
 // (GGUF KV section, .quant FQM1 envelope or QW01 wire section;
-// FTINY reports false/empty).
+// FTINY reports false/empty). has_vision_out/has_audio_out receive the
+// clip.has_vision_encoder/clip.has_audio_encoder bool metadata when
+// present (same containers; absent keys read false — accurate default).
 bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
-                                 std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr);
+                                 std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr,
+                                 bool * has_vision_out = nullptr, bool * has_audio_out = nullptr);
 
 // ---- runtime functions ----
 
