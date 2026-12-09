@@ -397,6 +397,17 @@ Remaining blockers:
    integrity + peek, dual-section loud fail) and §9 (converter
    fixture written with `write_quant_wire_file`: boots, decode
    bitwise == GGUF path, FSQ1 checkpoint capture/load bitwise,
-   peek arch/context/chat from QW01 metadata).
+   peek arch/context/chat from QW01 metadata). Server surfaces
+   treat `.quant` as first-class throughout: hosted models-dir
+   discovery accepts `.quant`, `/res/models` reports
+   `format:"quant"` from QUA1 magic, loaded-model props OR
+   wire-declared clip vision/audio into input modalities, shim
+   speculative detection delegates to the QUA1-aware common
+   detector (E-121), and QW01 `.quant` LoRA adapters apply via
+   the wire reader (§12). Remaining proven gap outside the server
+   load path: `fusion_mtmd_text_glue` still rejects native
+   `.quant` text models by name (its loader is GGUF-only; server
+   text serving uses this shim path, mmproj `.quant` dispatch is
+   separate).
 
 UI severance is untouched: `GET /` remains the 404 JSON error.
