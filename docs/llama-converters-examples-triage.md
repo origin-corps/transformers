@@ -352,6 +352,12 @@ gate, fused stacked gate_up split, DSA indexer, derived leading-dense
 with agreement assert; HY_V4_FLASH engram/per-layer tensors remain
 deferred in `hy_v4_flash.py`).
 
+Delivered in the converters wave 16 slice: 1 further spec (119 total,
+111 distinct wire architectures) — `bailingmoe3.py` BailingMoeV3Model
+text class (hybrid KDA/MLA layers with branch-dependent f/g routing,
+conv views, expert stacking, NextN kept; BailingMoeV3VL vision classes
+deferred, file partial below).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -393,25 +399,32 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `mimo.py` | MimoV2Model text (qkv split, SWA pattern, sinks, MXFP4 experts, MTP remap) | MiMoV2VisionAudio Mmproj; TP-sharded FP8 qkv loud-fails |
 | `sarashina2.py` | Sarashina2VLTextModel (llm. strip, norm. drop, wire llama) | Sarashina2VLVision Mmproj |
 | `dots3.py` | Dots3NoteModel text (SWA MLA geometry, lora rescale, indexer, MTP embed remap) | Dots3NoteMmproj |
+| `bailingmoe3.py` | BailingMoeV3Model text (KDA/MLA hybrid routing, conv views, stacking, NextN) | BailingMoeV3VL + vision tower classes |
 
-Wave-3 deferred candidates evaluated and deliberately not converted
+Remaining deferred candidates evaluated and deliberately not converted
 (missing upstream semantics in this converter's current shape, each a
-tracked follow-up, not a silent gap): `wavtokenizer.py` (pinned
-`_set_vocab_none` — no vocab emission path exists in this converter),
-`clover.py`/`beam.py`/`laguna`-class linear attention reducers (depend
-on unimplemented linear-attention partials in `qwen.py`; `laguna.py`
-itself is done), `metis.py`/`raon1_mini.py`/`zaya1.py`
-(Sinkhorn-generated tensors / packed hyper-connection parts with no
-existing handler shape), `hunyuan.py`/`minimax.py`/`mimo.py` (multi-class files mixing text MoE
-with continuous-batching tensor packing or audio/vision towers),
-`bert.py`/`t5.py`/encoder-decoder and embedding-only
-classes (non-causal architectures outside the causal TextModel
-converter scope), and all remaining MmprojModel/vision/audio classes
-(vision field owns them).
+tracked follow-up with exact blocker, not a silent gap):
+`wavtokenizer.py` (audio codec tensor set + pinned `_set_vocab_none` —
+no vocab-none emission path exists in this converter);
+`clover.py`/`beam.py` (depend on `_LinearAttentionVReorderBase` in
+`qwen.py`, unimplemented; `laguna.py` itself is done);
+`metis.py` (Sinkhorn-generated hyper-connection tensors + pass-expansion
+tensor replication semantics have no handler shape yet);
+`raon1_mini.py` (MHC part concatenation + linear-attention KV-reorder
+base unimplemented); `deepseek41.py` + DeepseekV4 in `deepseek.py`
+(new V4 family: compressed attention/indexer/MTP semantics beyond the
+V2/V3.2 machinery); `hy_v4_flash.py` (engram + per-layer embedding
+tensor families); `kimi_k3.py`/`kimi_linear.py` (KDA linear-attention
+tensor families beyond the BailingMoeV3 subset); `lfm2.py`/`lfm3.py`
+(multi-class hybrid conv/attention + audio/vision towers in one file);
+`bert.py`/`t5.py`/encoder-decoder and embedding-only classes (non-causal
+architectures outside the causal TextModel converter scope — exact
+blocker: no causal Fusion wire exists for them); all remaining
+MmprojModel/vision/audio classes (vision field owns them).
 
 **Remaining**: of the 132 enumerated files below, 57 are whole-file
-done, 17 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **58 files are untouched** — each a
+done, 18 are partial (above, excluding llama.py/qwen.py which L8 already
+counted as delivered-partial), and **57 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
