@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 91, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 94, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 66, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 63, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -3589,6 +3589,125 @@ int main() {
             check(res2.model == nullptr &&
                       res2.error.find("temperature") != std::string::npos,
                   "mistral3 temperature scale fails loudly");
+        }
+
+        {
+            // llada: non-causal stateless attention on the shared backbone
+            MockArchSpec spec;
+            spec.wire = "llada";
+            spec.wo_bias = true;
+            spec.ff_bias = true;
+            spec.ff_gate_bias = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("llada error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "llada factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "llada logits dims");
+                check(graph->node_count(FusionOp::kAttnNoCache) == 2, "llada no-cache attn nodes");
+                check(graph->node_count(FusionOp::kAttn) == 0, "llada no cached attn nodes");
+                check(!res.model->hparams().causal_attn, "llada non-causal");
+            }
+        }
+        {
+            // bitnet: sub-norms after attention core and SwiGLU activation
+            MockGgufWriter w;
+            w.add_str("general.architecture", "bitnet");
+            w.add_str("general.name", "mock-bitnet");
+            w.add_u32("bitnet.context_length", 128);
+            w.add_u32("bitnet.embedding_length", 32);
+            w.add_u32("bitnet.block_count", 2);
+            w.add_u32("bitnet.feed_forward_length", 64);
+            w.add_u32("bitnet.attention.head_count", 4);
+            w.add_u32("bitnet.attention.head_count_kv", 2);
+            w.add_u32("bitnet.attention.key_length", 8);
+            w.add_u32("bitnet.attention.value_length", 8);
+            w.add_u32("bitnet.rope.dimension_count", 8);
+            w.add_f32("bitnet.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("bitnet.vocab_size", 50);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_sub_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_sub_norm.weight", {64});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("bitnet error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "bitnet factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "bitnet logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "bitnet attn nodes");
+                int sub_norms = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.label.find("sub_norm") != std::string::npos) ++sub_norms;
+                }
+                check(sub_norms == 4, "bitnet sub-norm nodes (attn+ffn per layer)");
+                check(graph->node_count(FusionOp::kSilu) == 2, "bitnet silu nodes");
+            }
+        }
+        {
+            // arctic: dense FFN (width n_embd) + parallel MoE branch
+            MockGgufWriter w;
+            w.add_str("general.architecture", "arctic");
+            w.add_str("general.name", "mock-arctic");
+            w.add_u32("arctic.context_length", 128);
+            w.add_u32("arctic.embedding_length", 32);
+            w.add_u32("arctic.block_count", 2);
+            w.add_u32("arctic.feed_forward_length", 64);
+            w.add_u32("arctic.attention.head_count", 4);
+            w.add_u32("arctic.attention.head_count_kv", 2);
+            w.add_u32("arctic.attention.key_length", 8);
+            w.add_u32("arctic.attention.value_length", 8);
+            w.add_u32("arctic.rope.dimension_count", 8);
+            w.add_f32("arctic.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("arctic.vocab_size", 50);
+            w.add_u32("arctic.expert_count", 4);
+            w.add_u32("arctic.expert_used_count", 2);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 32});
+                w.add_tensor(b + "ffn_up.weight", {32, 32});
+                w.add_tensor(b + "ffn_down.weight", {32, 32});
+                w.add_tensor(b + "ffn_gate_inp.weight", {32, 4});
+                w.add_tensor(b + "ffn_norm_exps.weight", {32});
+                w.add_tensor(b + "ffn_gate_exps.weight", {32, 64, 4});
+                w.add_tensor(b + "ffn_up_exps.weight", {32, 64, 4});
+                w.add_tensor(b + "ffn_down_exps.weight", {64, 32, 4});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("arctic error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "arctic factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "arctic logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "arctic attn nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "arctic moe expert nodes (1 per layer)");
+                int moe_norms = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.label.find("ffn_norm_exps") != std::string::npos) ++moe_norms;
+                }
+                check(moe_norms == 2, "arctic moe input norms");
+            }
         }
 
         // unsupported archs resolve honestly (no fake model)
