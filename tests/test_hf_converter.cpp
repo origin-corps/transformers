@@ -2420,7 +2420,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 118, "supported wire arch count is 118 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 119, "supported wire arch count is 119 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2446,7 +2446,7 @@ void test_supported_registry() {
               contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2") && contains("zaya1") &&
               contains("xing4_0") && contains("dots3note") && contains("hy_v4") && contains("bailingmoe3") &&
               contains("beam") && contains("llama4") && contains("qwen3next") && contains("clover_moe") &&
-              contains("metis16") && contains("raon1"),
+              contains("metis16") && contains("raon1") && contains("kimi-linear"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -7049,6 +7049,87 @@ void test_raon1() {
     check(mtp_dropped, "raon1 MTP layer dropped recorded");
 }
 
+void test_kimi_linear() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"KimiLinearForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":1,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"linear_attn_config\":{\"full_attn_layers\":[2],\"short_conv_kernel_size\":4,\"head_dim\":4},"
+        "\"q_lora_rank\":4,\"kv_lora_rank\":4,\"qk_nope_head_dim\":2,\"qk_rope_head_dim\":2,"
+        "\"v_head_dim\":2,\"moe_intermediate_size\":16,\"num_shared_experts\":1,"
+        "\"first_k_dense_replace\":1,\"routed_scaling_factor\":2.446,\"num_experts\":2}";
+    auto mlp_tensors = [](uint64_t bid) {
+        return std::vector<FixtureTensor>{
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.gate.weight", {2, 4}, seq(450 + bid * 100, 8)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.gate.e_score_correction", {2}, seq(460 + bid * 100, 2)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.experts.0.w1.weight", {8, 4}, seq(2000 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.experts.0.w3.weight", {8, 4}, seq(2100 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.experts.0.w2.weight", {4, 8}, seq(2200 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.experts.1.w1.weight", {8, 4}, seq(2300 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.experts.1.w3.weight", {8, 4}, seq(2400 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.experts.1.w2.weight", {4, 8}, seq(2500 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.shared_experts.gate_proj.weight", {8, 4}, seq(2600 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.shared_experts.up_proj.weight", {8, 4}, seq(2700 + bid * 1000, 32)},
+            {"model.layers." + std::to_string(bid) + ".block_sparse_moe.shared_experts.down_proj.weight", {4, 8}, seq(2800 + bid * 1000, 32)},
+        };
+    };
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 4}, seq(100, 20)},
+        {"model.norm.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"model.layers.0.input_layernorm.weight", {4}, seq(800, 4)},
+        {"model.layers.0.post_attention_layernorm.weight", {4}, seq(900, 4)},
+        {"model.layers.0.self_attn.q_conv1d.weight", {8, 4}, seq(200, 32)},
+        {"model.layers.0.self_attn.k_conv1d.weight", {8, 4}, seq(300, 32)},
+        {"model.layers.0.self_attn.v_conv1d.weight", {8, 4}, seq(400, 32)},
+        {"model.layers.0.self_attn.dt_proj.weight", {4, 4}, seq(500, 16)},
+        {"model.layers.0.self_attn.A_log", {4}, std::vector<float>(4, 0.0f)},
+        {"model.layers.0.self_attn.b_proj.weight", {4, 4}, seq(600, 16)},
+        {"model.layers.0.self_attn.f_a_proj.weight", {4, 4}, seq(700, 16)},
+        {"model.layers.0.self_attn.f_b_proj.weight", {4, 4}, seq(800, 16)},
+        {"model.layers.0.self_attn.o_norm.weight", {4}, seq(900, 4)},
+        {"model.layers.1.input_layernorm.weight", {4}, seq(1800, 4)},
+        {"model.layers.1.post_attention_layernorm.weight", {4}, seq(1900, 4)},
+        {"model.layers.1.self_attn.q_a_proj.weight", {4, 4}, seq(0, 16)},
+        {"model.layers.1.self_attn.q_b_proj.weight", {4, 4}, seq(100, 16)},
+        {"model.layers.1.self_attn.kv_a_proj_with_mqa.weight", {4, 4}, seq(200, 16)},
+        {"model.layers.1.self_attn.kv_b_proj.weight", {4, 4}, seq(0, 16)},
+        {"model.layers.1.self_attn.o_proj.weight", {4, 4}, seq(400, 16)},
+        {"model.layers.1.self_attn.q_a_layernorm.weight", {4}, seq(1600, 4)},
+        {"model.layers.1.self_attn.kv_a_layernorm.weight", {4}, seq(1610, 4)},
+    };
+    for (uint64_t bid = 0; bid < 2; ++bid) {
+        for (auto& t : mlp_tensors(bid)) tensors.push_back(std::move(t));
+    }
+    const auto dir = make_fixture_dir("fixture_kimi_linear", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_kimi_linear.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "kimi-linear"), "kimi-linear arch");
+    check(meta_is_u32(file, "kimi-linear.ssm.conv_kernel", 4), "kimi conv kernel");
+    check(meta_is_u32(file, "kimi-linear.kda.head_dim", 4), "kimi kda head dim");
+    check(meta_is_u32(file, "kimi-linear.attention.kv_lora_rank", 4), "kimi kv lora");
+    check(meta_is_u32(file, "kimi-linear.leading_dense_block_count", 1), "kimi leading dense");
+    check(meta_is_f32(file, "kimi-linear.expert_weights_scale", 2.446f), "kimi weights scale");
+    const auto* kv = file.find_metadata("kimi-linear.attention.head_count_kv");
+    check(kv != nullptr && kv->array_value.size() == 2 && kv->array_value[0].unsigned_value == 0 &&
+              kv->array_value[1].unsigned_value == 1,
+          "kimi per-layer kv array [0,1]");
+    const auto* conv = file.find_tensor("blk.0.ssm_conv1d_q.weight");
+    check(conv != nullptr && conv->dimensions == std::vector<uint64_t>({4, 1, 8, 1}), "kimi conv view dims");
+    const auto* a = file.find_tensor("blk.0.ssm_a");
+    check(a != nullptr && read_f32(*a)[0] == -1.0f, "kimi A_log -exp");
+    check(file.find_tensor("blk.0.ssm_beta.weight") != nullptr, "kimi b_proj -> ssm_beta");
+    check(file.find_tensor("blk.0.ssm_f_a.weight") != nullptr, "kimi f_a present");
+    const auto* kb = file.find_tensor("blk.1.attn_k_b.weight");
+    check(kb != nullptr && kb->dimensions == std::vector<uint64_t>({2, 4, 1}), "kimi k_b split dims");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({4, 8, 2}),
+          "kimi experts stacked");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "kimi shared gate present");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -7325,6 +7406,7 @@ int main() {
     test_clover_moe();
     test_metis16();
     test_raon1();
+    test_kimi_linear();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
