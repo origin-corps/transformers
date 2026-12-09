@@ -92,8 +92,10 @@ struct fusion_server_model_meta {
     int stop_timeout = 0; // seconds to wait before force-killing the model instance during shutdown
     bool hidden = false; // hidden from GET /models, but still accept if requested
     fusion_server_json architecture = fusion_server_model_architecture_json(false, false, false, {"text"});
-    uint32_t n_ctx_train = 0; // trained context, read from the GGUF metadata; 0 when unknown
-    std::string architecture_wire; // general.architecture from GGUF metadata; empty when unknown
+    uint32_t n_ctx_train = 0; // trained context, read from the file metadata; 0 when unknown
+    std::string architecture_wire; // general.architecture from file metadata; empty when unknown
+    bool has_vision = false; // clip.has_vision_encoder in file metadata (GGUF/FQM1/QW01); false when absent
+    bool has_audio = false;  // clip.has_audio_encoder in file metadata (GGUF/FQM1/QW01); false when absent
 
     // only populated with --models-memory-margin, see server_models_sched
     fusion_server_model_memory_info memory = {};

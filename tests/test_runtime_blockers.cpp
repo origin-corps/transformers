@@ -147,7 +147,8 @@ namespace {
 bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_embd_out = nullptr,
                            std::vector<float> * output_weight_out = nullptr,
                            const std::vector<float> * output_weight_override = nullptr,
-                           const std::string * chat_template = nullptr) {
+                           const std::string * chat_template = nullptr,
+                           bool with_vision = false, bool with_audio = false) {
     using namespace fusion_mtmd_synth;
     const int64_t E = N_EMBD, V = N_VOCAB, FF = 32, HD = 4, NH = 4, NHKV = 2;
     const int64_t HQ = HD * NH, GQA = HD * NHKV;
@@ -242,6 +243,14 @@ bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_em
     uint64_t n_kv = 23;
     if (chat_template != nullptr) {
         kv_str(kv, "tokenizer.chat_template", *chat_template);
+        ++n_kv;
+    }
+    if (with_vision) {
+        kv_bool(kv, "clip.has_vision_encoder", true);
+        ++n_kv;
+    }
+    if (with_audio) {
+        kv_bool(kv, "clip.has_audio_encoder", true);
         ++n_kv;
     }
     return write_gguf(path, kv, n_kv, tensors);
@@ -1255,6 +1264,84 @@ int main() {
 
             fusion_model_context_destroy(ctxq);
             fusion_model_destroy(mq);
+        }
+    }
+
+    // =============== (10) router listing info for .quant (modalities/chat) ===============
+    // fusion_common_get_gguf_info is the router's peek source
+    // (fusion_server_model_meta::fusion_server_update_caps ORs
+    // has_vision/has_audio into inp modalities). Assert it across
+    // GGUF + FQM1-envelope .quant + QW01 converter .quant fixtures:
+    // absent keys read false (accurate default), present true keys
+    // surface, chat template presence tracks peek.
+    {
+        auto check_info = [&](const std::string & p, const std::string & want_arch, uint32_t want_ctx,
+                              bool want_chat, bool want_vision, bool want_audio) {
+            auto info = fusion_common_get_gguf_info(p);
+            CHECK(info.architecture_wire == want_arch);
+            CHECK(info.n_ctx_train == want_ctx);
+            CHECK(info.has_chat_tmpl == want_chat);
+            CHECK(info.has_vision == want_vision);
+            CHECK(info.has_audio == want_audio);
+        };
+        // GGUF: plain fixture (no modality keys) -> all false
+        check_info(model_path, "qwen3", 512, false, false, false);
+        // GGUF with vision+audio+chat KV
+        {
+            const std::string tmpl = "{% for m in messages %}{{m.content}}{% endfor %}";
+            const std::string p = tmp + "\\tiny_qwen3_mm.gguf";
+            CHECK(build_tiny_qwen3_gguf(p, nullptr, nullptr, nullptr, &tmpl, true, true));
+            check_info(p, "qwen3", 512, true, true, true);
+        }
+        // FQM1-envelope .quant (peek-level fixture: envelope metadata
+        // carries arch/ctx/chat/vision; router listing never loads)
+        {
+            const std::string p = tmp + "\\tiny_qwen3_fqm1.quant";
+            const std::string json =
+                "{\"format\":\"fusion-server-quant-v1\",\"metadata\":{"
+                "\"general.architecture\":\"qwen3\",\"qwen3.context_length\":512,"
+                "\"clip.has_vision_encoder\":true,\"clip.has_audio_encoder\":false,"
+                "\"tokenizer.chat_template\":\"{% for m in messages %}{{m.content}}{% endfor %}\"},"
+                "\"tensors\":{\"token_embd.weight\":{\"dims\":[264,16]}}}";
+            std::vector<uint8_t> config;
+            config.insert(config.end(), {'F', 'Q', 'M', '1'});
+            uint32_t jlen = (uint32_t) json.size();
+            for (int i = 0; i < 4; i++) config.push_back((uint8_t) ((jlen >> (8 * i)) & 0xff));
+            config.insert(config.end(), json.begin(), json.end());
+            quant::QuantWriter w(p);
+            quant::QuantHeader hdr;
+            std::memcpy(hdr.magic, "QUA1", 4);
+            hdr.version = 1;
+            hdr.flags = 0;
+            hdr.config_size = (uint32_t) config.size();
+            w.write_header(hdr, config.data());
+            quant::BlockData bd;
+            bd.format = quant::Format::Q_32;
+            bd.num_weights = 4;
+            bd.indices.resize(4 * sizeof(float));
+            for (int i = 0; i < 4; i++) { float v = (float) i; std::memcpy(bd.indices.data() + i * 4, &v, 4); }
+            quant::FormatBlockEntry fbe; fbe.block_id = 0; fbe.format = 9; fbe.cb_bytes = 0;
+            quant::TensorEntry te; te.block_start = 0; te.num_blocks = 1;
+            w.write_format_table({fbe});
+            w.write_tensor_table({te}, {"token_embd.weight"});
+            w.write_block(bd);
+            w.close();
+            check_info(p, "qwen3", 512, true, true, false);
+        }
+        // QW01 converter .quant: wire metadata clip keys via peek
+        {
+            using namespace quant::adapters;
+            ModelWireFile wire;
+            ModelWireIoResult io;
+            read_model_wire_file(model_path, wire, io);
+            CHECK(io.ok);
+            wire.metadata.emplace_back("clip.has_vision_encoder", ModelWireValue::make_bool(true));
+            wire.metadata.emplace_back("clip.has_audio_encoder", ModelWireValue::make_bool(true));
+            const std::string p = tmp + "\\tiny_qwen3_conv_mm.quant";
+            ModelWireIoResult wio;
+            write_quant_wire_file(p, wire, wio);
+            CHECK(wio.ok);
+            check_info(p, "qwen3", 512, false, true, true);
         }
     }
 

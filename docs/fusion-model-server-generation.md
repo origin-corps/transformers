@@ -386,7 +386,13 @@ Remaining blockers:
    without tensor materialization), else the bare-flat
    (`general.architecture` + `<arch>.context_length` +
    `tokenizer.chat_template` presence), else the bare-flat
-   `TransformerConfig.max_seq_len` fallback. Proven in
+   `TransformerConfig.max_seq_len` fallback. Peek additionally
+   resolves `clip.has_vision_encoder`/`clip.has_audio_encoder`
+   (GGUF bool KV, FQM1 metadata, QW01 wire metadata) into
+   `fusion_common_gguf_info` and the router meta: present-true keys
+   OR into `/models` input modalities and emit `has_vision`/
+   `has_audio` model_info fields; absent keys stay false/absent
+   (accurate default, never synthesized). Proven in
    `tests/test_runtime_blockers.cpp` §8 (bare fixture: parse +
    integrity + peek, dual-section loud fail) and §9 (converter
    fixture written with `write_quant_wire_file`: boots, decode

@@ -833,7 +833,9 @@ struct fusion_common_gguf_info {
     fusion_common_decision_type decision_type = FUSION_COMMON_DECISION_TYPE_UNKNOWN;
     uint32_t n_ctx_train = 0;
     bool has_chat_tmpl = false;
-    std::string architecture_wire; // general.architecture (GGUF only; empty otherwise)
+    bool has_vision = false; // clip.has_vision_encoder in file metadata; false when absent
+    bool has_audio = false;  // clip.has_audio_encoder in file metadata; false when absent
+    std::string architecture_wire; // general.architecture (GGUF/.quant metadata; empty otherwise)
 };
 
 fusion_common_gguf_info fusion_common_get_gguf_info(const std::string & fname);
