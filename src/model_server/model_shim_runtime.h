@@ -404,7 +404,11 @@ fusion_model_token fusion_model_context_sampled_at(const fusion_model_context * 
 // Header-only peek for router listings (legacy name kept): true when
 // path is an FTINY001 file whose header parsed, or a GGUF file whose
 // KV section parsed; n_ctx_train_out receives the stored/probed value.
-bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out);
+// When non-null, arch_wire_out receives general.architecture and
+// has_chat_tmpl_out receives whether tokenizer.chat_template is present
+// (GGUF only; FTINY reports false/empty).
+bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
+                                 std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr);
 
 // ---- runtime functions ----
 

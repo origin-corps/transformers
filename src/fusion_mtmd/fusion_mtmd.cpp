@@ -1661,8 +1661,9 @@ struct fusion_mtmd_context {
 private:
     fusion_mtmd_text_token lookup_token(const std::string & token_text) {
         if (vocab == nullptr) {
-            // NOT-IMPLEMENTED-TRACKED[E-019] @ngxson : this case is currently hit by fusion_mtmd_get_memory_usage
-            // but we should reconsider this if this case is needed in other places in the future
+            // Deliberate: vocab-less contexts exist only for memory sizing
+            // (fusion_mtmd_get_memory_usage); token lookup is meaningless
+            // there and returns NULL instead of dereferencing a null vocab.
             return FUSION_MTMD_TEXT_TOKEN_NULL;
         }
         const int n_vocab = fusion_mtmd_text_vocab_n_tokens(vocab);
@@ -5516,8 +5517,22 @@ void fusion_mtmd_debug_preprocess_image(fusion_mtmd_context * ctx, const std::ve
 
     LOG_INF("%s: preprocessed image to batch_f32 with %d entries\n", __func__, (int)batch_f32.entries.size());
     for (size_t i = 0; i < batch_f32.entries.size(); i++) {
-        LOG_INF("%s: entry %zu has nx=%d, ny=%d\n", __func__, i, batch_f32.entries[i].nx(), batch_f32.entries[i].ny());
-        // NOT-IMPLEMENTED-TRACKED[E-027]: better way to dump entry content?
+        const auto & entry = batch_f32.entries[i];
+        const auto & buf = entry.get_ro_buf();
+        if (buf.empty()) {
+            LOG_INF("%s: entry %zu has nx=%d, ny=%d (empty/placeholder)\n", __func__, i, entry.nx(), entry.ny());
+        } else {
+            float mn = buf[0], mx = buf[0];
+            double sum = 0.0;
+            for (float v : buf) {
+                mn = std::min(mn, v);
+                mx = std::max(mx, v);
+                sum += v;
+            }
+            LOG_INF("%s: entry %zu has nx=%d, ny=%d, n=%zu, min=%.4g, max=%.4g, mean=%.4g, first=[%.4g %.4g %.4g]\n",
+                    __func__, i, entry.nx(), entry.ny(), buf.size(), mn, mx, sum / (double) buf.size(),
+                    buf[0], buf.size() > 1 ? buf[1] : 0.0f, buf.size() > 2 ? buf[2] : 0.0f);
+        }
     }
 }
 

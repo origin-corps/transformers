@@ -927,7 +927,8 @@ fusion_model * load_gguf_container(const char * path, std::string * error) {
 // Header-only GGUF peek for router/props listings: scans the KV
 // section (discarding values) for general.architecture and the
 // matching "<arch>.context_length"; tensor payloads are not read.
-bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out) {
+bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
+                    std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         return false;
@@ -1014,7 +1015,10 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out) {
             return false;
         }
         const bool want_arch = key == "general.architecture";
-        const bool want_ctx = key.size() >= 16 && key.compare(key.size() - 16, 16, ".context_length") == 0;
+        if (key == "tokenizer.chat_template" && has_chat_tmpl_out != nullptr) {
+            *has_chat_tmpl_out = true;
+        }
+        const bool want_ctx = key.size() >= 15 && key.compare(key.size() - 15, 15, ".context_length") == 0;
         switch (type) {
             case 0: case 1: case 7: // u8/i8/bool
                 if (want_ctx) {
@@ -1107,12 +1111,19 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out) {
         }
         *n_ctx_train_out = static_cast<uint32_t>(ctx);
     }
+    if (arch_wire_out != nullptr) {
+        *arch_wire_out = arch_wire;
+    }
     return true;
 }
 
 } // namespace
 
-bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out) {
+// NOT-IMPLEMENTED-TRACKED[E-122]: this peek covers GGUF + FTINY001 only;
+// .quant files peek as unknown, so server caps for .quant models report
+// n_ctx_train=0 / no chat template until a .quant header peek exists.
+bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
+                                 std::string * arch_wire_out, bool * has_chat_tmpl_out) {
     // Header-only peek for both containers (legacy name kept): FTINY001
     // reads its fixed header; GGUF scans only the KV section.
     if (path == nullptr) {
@@ -1128,7 +1139,7 @@ bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out) 
             return false;
         }
         if (std::memcmp(magic, "GGUF", 4) == 0) {
-            return gguf_peek_info(path, n_ctx_train_out);
+            return gguf_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out);
         }
         if (std::memcmp(magic, "FTINY001", 8) != 0) {
             return false;

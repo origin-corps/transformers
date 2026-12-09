@@ -30,8 +30,8 @@ struct fusion_server_prompt {
     // a checkpoint does not change after it is created, so the prompt cache shares it with the slot instead of a copy
     std::list<std::shared_ptr<const fusion_common_prompt_checkpoint>> checkpoints;
 
-    // the lora config that the tokens were processed with, it follows the state to the prompt cache and back
-    // NOT-IMPLEMENTED-TRACKED[E-113]: slot files do not store it
+    // the lora config that the tokens were processed with, it follows the state to the prompt cache and back;
+    // slot files store it in the SLOR appendix (save/load_slot_lora)
     std::vector<fusion_common_adapter_lora_info> fusion_server_lora;
 
     void clear() {

@@ -425,9 +425,10 @@ fusion_common_decision_type fusion_common_get_decision_type(const fusion_model *
 fusion_common_gguf_info fusion_common_get_gguf_info(const std::string & fname) {
     fusion_common_gguf_info info;
     uint32_t n_ctx_train = 0;
-    if (fusion_model_tiny_peek_info(fname.c_str(), &n_ctx_train)) {
-        info.n_ctx_train = n_ctx_train;
-        info.has_chat_tmpl = false;
+    bool has_chat_tmpl = false;
+    if (fusion_model_tiny_peek_info(fname.c_str(), &n_ctx_train, &info.architecture_wire, &has_chat_tmpl)) {
+        info.n_ctx_train  = n_ctx_train;
+        info.has_chat_tmpl = has_chat_tmpl;
     }
     return info;
 }
