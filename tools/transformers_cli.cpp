@@ -22,6 +22,10 @@
 //   * `convert` any->any routes through `.quant` canonical hub; output is
 //     dequantized FP32 / re-quantized => LOSSY, NOT bit-exact; `.quant` stores
 //     no original shape => FLAT [numel]; no model metadata; honest.
+//     Exception: a supported llama-arch GGUF converted to `.quant` with no
+//     `--bpw` target takes the native model path (runtime loader +
+//     DenseModel config/named tensors), so `run` can load it directly;
+//     PrismML-Hadamard GGUFs and `--bpw` targets stay on the hub path.
 //   * `quantize` re-quantizes; LOSSY. `serve/server` wraps `quant_server`
 //     (and `quant_serve`); NOT "fusion-server". `finetune/train` wraps
 //     `quant_finetune`/`quant_train`; NOT Inferno.
@@ -45,6 +49,7 @@
 #include "quant/sampler.h"
 
 #include "adapters/convert_matrix.h"
+#include "adapters/gguf_runtime.h"
 
 #include <quant_config.h>
 
@@ -55,6 +60,7 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <algorithm>
 #include <cctype>
@@ -733,6 +739,39 @@ static int cmd_convert(const std::vector<std::string>& args) {
                 input.c_str(), quant::adapters::convert_format_name(in_fmt),
                 output.c_str(), quant::adapters::convert_format_name(out_fmt));
 
+    // Native model path: a supported llama GGUF -> `.quant` with no BPW
+    // target must stay runnable by `run` (config + DenseModel tensor
+    // names), which the flat hub writer cannot express. PrismML
+    // Hadamard GGUFs need the hub reader's un-rotation, so they (and
+    // --bpw targets, which need per-block planning) stay on the hub.
+    if (out_fmt == quant::adapters::ConvertFormat::QUANT &&
+        quant::adapters::model_file_is_gguf(input) && opt.bridge.target_bpw == 0.0f) {
+        bool hadamard = false;
+        {
+            std::ifstream hf(input, std::ios::binary);
+            std::string head(64u << 20, '\0');
+            hf.read(head.data(), (std::streamsize)head.size());
+            head.resize((size_t)hf.gcount());
+            hadamard = head.find("prism.hadamard") != std::string::npos;
+        }
+        if (!hadamard) {
+            quant::DenseModel model;
+            std::string err;
+            if (quant::adapters::load_dense_from_gguf(input, model, err)) {
+                try {
+                    model.save_quantized(output, opt.bridge.format);
+                    std::printf("Success: %s -> %s (native model `.quant`: config + named tensors; `run` loads it directly; tokenizer.json sibling still required)\n",
+                                input.c_str(), output.c_str());
+                    return 0;
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "[transformers-cli] native model convert failed (%s); falling back to hub convert\n", e.what());
+                }
+            } else {
+                std::fprintf(stderr, "[transformers-cli] native model convert unavailable (%s); falling back to hub convert (flat, not runnable by `run`)\n", err.c_str());
+            }
+        }
+    }
+
     bool ok = quant::adapters::convert_any_to_any(input, output, opt);
     if (!ok) { std::fprintf(stderr, "Error: conversion failed (unknown format or read/write error): %s -> %s\n", input.c_str(), output.c_str()); return 1; }
     std::printf("Success: %s -> %s (`.quant` hub; FLAT [numel]; LOSSY not bit-exact)\n", input.c_str(), output.c_str());
@@ -861,7 +900,9 @@ static int cmd_run(const std::vector<std::string>& args) {
     cfg.reasoning_max_tokens = n_predict;
 
     quant::Generator gen(&model, &tokenizer);
-    quant::GenerationResult r = gen.generate_full(prompt, cfg);
+    quant::GenerationResult r;
+    try { r = gen.generate_full(prompt, cfg); }
+    catch (const std::exception& e) { std::fprintf(stderr, "Error during generation: %s\n", e.what()); return 1; }
     std::cout << r.text << std::endl;
     std::fprintf(stderr, "[transformers-cli] Generated %d tok/s (%.3fs) truncated=%s\n",
                  r.tokens_per_sec, (double)r.duration_sec, bool_str(r.truncated).c_str());
