@@ -102,6 +102,22 @@ struct fusion_vocab_ops {
 // directly. Grammar inits take the GBNF text produced by fusion-common's
 // schema->grammar text generation and return samplers owned the same way;
 // grammar *parsing/matching* stays with the grammar-engine slice.
+//
+// L8-0553 blocker (exact missing surface, assessed 2026-12-09): the
+// pinned backend-transactional dist sampler (PR25532,
+// llama_sampler_dist in llama-sampler.cpp @4f96610: backend_apply with
+// ggml tensors, backend_set_input uniforms, rng_backend +
+// n_backend_draws_generated/committed counters, inp_uniforms graph
+// inputs) is NOT implementable in this seam as-is. Missing, in order:
+// (1) a backend buffer-type handle in the ops table (today only the
+// opaque fusion_backend_dev forward declaration exists); (2) graph
+// tensor/context/cgraph handle types for logits/probs/uniforms
+// (candidates here are CPU fusion_token_data_array only);
+// (3) backend_init/backend_apply/backend_set_input/backend_reset/
+// backend_accept ops; (4) transactional RNG state + generated-vs-
+// committed draw counters and the accept-commits-one-draw protocol
+// in the sampler struct. Landing it is a new seam API design slice,
+// not a leaf fix; CPU leaves above are unaffected and verified.
 struct fusion_core_sampler_ops {
     fusion_core_sampler * (*chain_init)(const fusion_chain_params * params);
     fusion_core_sampler * (*chain_default_params)(fusion_chain_params * out); // may be nullptr
