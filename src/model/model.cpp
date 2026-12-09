@@ -42,6 +42,8 @@ int64_t DenseModel::param_count() const {
         count += l->ffn.down_proj.param_count();
         count += l->attention_norm.weight.numel();
         count += l->ffn_norm.weight.numel();
+        if (l->attention.q_norm) count += l->attention.q_norm->weight.numel();
+        if (l->attention.k_norm) count += l->attention.k_norm->weight.numel();
     }
     count += norm->weight.numel();
     count += lm_head->param_count();
@@ -152,8 +154,14 @@ static std::vector<std::pair<std::string, Tensor>> collect_named_tensors(const D
         if (l.attention.q_proj.bias.numel() > 0)
             tensors.emplace_back(p + "attention.q_proj.bias", l.attention.q_proj.bias);
         tensors.emplace_back(p + "attention.k_proj.weight", l.attention.k_proj.weight);
+        if (l.attention.k_proj.bias.numel() > 0)
+            tensors.emplace_back(p + "attention.k_proj.bias", l.attention.k_proj.bias);
         tensors.emplace_back(p + "attention.v_proj.weight", l.attention.v_proj.weight);
+        if (l.attention.v_proj.bias.numel() > 0)
+            tensors.emplace_back(p + "attention.v_proj.bias", l.attention.v_proj.bias);
         tensors.emplace_back(p + "attention.o_proj.weight", l.attention.o_proj.weight);
+        if (l.attention.o_proj.bias.numel() > 0)
+            tensors.emplace_back(p + "attention.o_proj.bias", l.attention.o_proj.bias);
         if (l.attention.q_norm)
             tensors.emplace_back(p + "attention.q_norm.weight", l.attention.q_norm->weight);
         if (l.attention.k_norm)
