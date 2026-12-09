@@ -6,7 +6,11 @@
 #include "quant/test.h"
 
 #include "model_schema.h"
+#include "model_shim_sampling.h"
 
+#include <cstring>
+#include <map>
+#include <string>
 #include <vector>
 
 static fusion_server_task_params eval_schema(const fusion_server_json & data) {
@@ -67,6 +71,44 @@ int main() {
         TEST_CHECK(params.speculative.ngram_simple.size_n == 99, "speculative.ngram_size_n applied");
         TEST_CHECK(params.speculative.ngram_simple.size_m == 7, "speculative.ngram_size_m applied");
         TEST_CHECK(params.speculative.ngram_simple.min_hits == 3, "speculative.ngram_min_hits applied");
+    }
+
+    // GGUF sampling-meta ingestion into shim params (L8-0635): meta
+    // defaults apply to ungated fields, user-set fields win, sequence
+    // parses through the shared name mapping.
+    {
+        std::map<std::string, std::string> meta = {
+            {"general.sampling.temp",     "0.33"},
+            {"general.sampling.top_k",    "11"},
+            {"general.sampling.sequence", "temperature;top-k"},
+        };
+        auto reader = [&meta](const char * key, char * buf, size_t size) -> int32_t {
+            auto it = meta.find(key);
+            if (it == meta.end()) {
+                if (size > 0) { buf[0] = '\0'; }
+                return 0;
+            }
+            const size_t n = std::min(it->second.size(), size - 1);
+            std::memcpy(buf, it->second.data(), n);
+            buf[n] = '\0';
+            return (int32_t) n;
+        };
+
+        fusion_common_params_sampling sp;
+        fusion_common_init_sampler_from_model(sp, reader);
+        TEST_CHECK(sp.temp == 0.33f, "meta temp applied to shim params");
+        TEST_CHECK(sp.top_k == 11, "meta top_k applied to shim params");
+        TEST_CHECK(sp.samplers.size() == 2 &&
+                   sp.samplers[0] == FUSION_COMMON_SAMPLER_TYPE_TEMPERATURE &&
+                   sp.samplers[1] == FUSION_COMMON_SAMPLER_TYPE_TOP_K,
+                   "meta sequence parsed into shim samplers");
+
+        fusion_common_params_sampling sp2;
+        sp2.temp = 0.7f;
+        sp2.user_sampling_config = FUSION_COMMON_PARAMS_SAMPLING_CONFIG_TEMP;
+        fusion_common_init_sampler_from_model(sp2, reader);
+        TEST_CHECK(sp2.temp == 0.7f, "user-set temp wins over meta");
+        TEST_CHECK(sp2.top_k == 11, "ungated meta top_k still applied");
     }
 
     return ::quant::test::TestRunner::instance().report();

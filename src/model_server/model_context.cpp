@@ -26,7 +26,7 @@
 #include "model_shim_runtime.h"
 #include "model_shim_runtime.h" // staging API: fusion_model_get_embeddings_pool_span
 #include "model_shim_log.h"
-#include "model_shim_sampling.h"
+#include "model_shim_sampling.h" // fusion_common_init_sampler_from_model (GGUF sampling-meta defaults)
 #include "model_shim_misc.h"
 #include "model_shim_mtmd.h"
 #include "model_shim_mtmd.h"
@@ -1384,6 +1384,17 @@ private:
         }
 
         vocab = fusion_model_model_get_vocab(model_tgt);
+
+        // Apply GGUF sampling-meta defaults (general.sampling.*) to any
+        // sampling fields the user did not set (mirrors pinned
+        // common_init_sampler_from_model at context init).
+        {
+            const fusion_model * meta_model = model_tgt;
+            fusion_common_init_sampler_from_model(params_base.sampling,
+                [meta_model](const char * key, char * buf, size_t size) {
+                    return fusion_model_model_meta_val_str(meta_model, key, buf, size);
+                });
+        }
 
         try {
             fusion_server_decision.init(model_tgt);

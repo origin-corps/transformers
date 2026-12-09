@@ -5,14 +5,17 @@
 // map), schema->GBNF text generation. Exits non-zero on any failure.
 
 #include "fusion/common/fusion_arg.h"
+#include "fusion/common/fusion_sampler.h"
 #include "fusion/common/fusion_chat.h"
 #include "fusion/common/fusion_json.h"
 #include "fusion/common/fusion_json_schema.h"
 #include "fusion/common/fusion_schema_grammar.h"
 #include "fusion/common/jinja/value.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 
 static int failures = 0;
@@ -146,6 +149,51 @@ int main() {
             if (val == "1234") found_port = true;
         }
         CHECK(found_port);
+    }
+
+    // --- GGUF sampling-meta ingestion (fusion_init_sampler_from_model) ---
+    {
+        std::map<std::string, std::string> meta = {
+            {"general.sampling.temp",     "0.42"},
+            {"general.sampling.top_k",    "7"},
+            {"general.sampling.top_p",    "0.9"},
+            {"general.sampling.sequence", "top-k;temperature;min-p"},
+            {"general.sampling.min_p",    "abc"}, // invalid: must be ignored
+        };
+        auto reader = [&meta](const char * key, char * buf, size_t size) -> int32_t {
+            auto it = meta.find(key);
+            if (it == meta.end()) {
+                if (size > 0) { buf[0] = '\0'; }
+                return 0;
+            }
+            const size_t n = std::min(it->second.size(), size - 1);
+            std::memcpy(buf, it->second.data(), n);
+            buf[n] = '\0';
+            return (int32_t) n;
+        };
+
+        fusion_params_sampling sp;
+        fusion_init_sampler_from_model(sp, reader);
+        CHECK(sp.temp == 0.42f);
+        CHECK(sp.top_k == 7);
+        CHECK(sp.top_p == 0.9f);
+        CHECK(sp.min_p == 0.05f); // invalid meta value ignored (default kept)
+        CHECK(sp.samplers.size() == 3);
+        if (sp.samplers.size() == 3) {
+            CHECK(sp.samplers[0] == FUSION_SAMPLER_TYPE_TOP_K);
+            CHECK(sp.samplers[1] == FUSION_SAMPLER_TYPE_TEMPERATURE);
+            CHECK(sp.samplers[2] == FUSION_SAMPLER_TYPE_MIN_P);
+        }
+
+        // User-set fields win over meta (user_sampling_config gates).
+        fusion_params_sampling sp2;
+        sp2.temp  = 0.7f;
+        sp2.top_k = 99;
+        sp2.user_sampling_config = FUSION_PARAMS_SAMPLING_CONFIG_TEMP | FUSION_PARAMS_SAMPLING_CONFIG_TOP_K;
+        fusion_init_sampler_from_model(sp2, reader);
+        CHECK(sp2.temp == 0.7f);
+        CHECK(sp2.top_k == 99);
+        CHECK(sp2.top_p == 0.9f); // ungated field still applied
     }
 
     // --- schema -> GBNF text generation ---

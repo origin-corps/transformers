@@ -15,6 +15,7 @@
 
 #include "model_shim_common.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -52,6 +53,12 @@ char fusion_common_sampler_type_to_chr(fusion_common_sampler_type cnstr);
 std::string fusion_common_sampler_type_to_str(fusion_common_sampler_type cnstr);
 std::vector<fusion_common_sampler_type> fusion_common_sampler_types_from_names(const std::vector<std::string> & names);
 std::vector<fusion_common_sampler_type> fusion_common_sampler_types_from_chars(const std::string & chars);
+// Apply GGUF sampling-meta defaults (general.sampling.*) to shim sampling
+// params for fields the user did not set, mirroring pinned
+// common_init_sampler_from_model. meta_val_str(key, buf, size) returns the
+// value length (> 0) or <= 0 when absent.
+void fusion_common_init_sampler_from_model(fusion_common_params_sampling & sampling,
+                                           const std::function<int32_t(const char *, char *, size_t)> & meta_val_str);
 void fusion_common_sampling_add_preserved_tokens(fusion_common_params_sampling & sampling, const fusion_model_vocab * vocab, const std::vector<std::string> & tokens);
 void fusion_common_sampling_add_grammar_triggers(fusion_common_params_sampling & sampling, const fusion_model_vocab * vocab, std::vector<fusion_common_grammar_trigger> triggers);
 fusion_model_sampler * fusion_model_sampler_init_llg(const fusion_model_vocab * vocab, const char * grammar_kind, const char * grammar_data);
