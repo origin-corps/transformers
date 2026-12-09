@@ -207,7 +207,10 @@ bool Qwen35Tokenizer::load_from_dir(const std::string& model_dir) {
 
     std::fprintf(stderr, "[tok] vocab=%zu merges=%zu specials=%zu\n",
                  id_to_token_.size(), merges_.size(), special_ids_.size());
-    return !id_to_token_.empty() && !merges_.empty();
+    // A vocab with no BPE merges is still usable (bpe_encode falls back
+    // to per-byte tokens); requiring merges rejected such tokenizers
+    // even though the GGUF loader path already accepts them.
+    return !id_to_token_.empty();
 }
 
 // Load tokenizer embedded in a GGUF file. tokenizer.ggml.tokens/merges/
