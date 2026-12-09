@@ -552,6 +552,37 @@ void test_arch_mapping() {
     })", "zaya"));
     check(zaya.ok && zaya.wire_arch == "zaya1", "zaya (GAP) maps to zaya1 (builder pending)");
 
+    // Segment-5 families (batch 12): specs/builders landed; hf_config rules.
+    const auto qwen3next = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "qwen3_next", "architectures": ["Qwen3NextForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "head_dim": 128, "max_position_embeddings": 128, "rms_norm_eps": 0.000001,
+        "linear_key_head_dim": 128, "linear_value_head_dim": 128,
+        "linear_num_key_heads": 4, "linear_num_value_heads": 16
+    })", "qwen3_next"));
+    check(qwen3next.ok && qwen3next.wire_arch == "qwen3next", "qwen3_next maps to qwen3next");
+
+    const auto kimi = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "kimi_linear", "architectures": ["KimiLinearForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
+        "max_position_embeddings": 128, "rms_norm_eps": 0.00001
+    })", "kimi_linear"));
+    check(kimi.ok && kimi.wire_arch == "kimi-linear", "kimi_linear maps to kimi-linear");
+
+    const auto muse = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "muse_spark", "architectures": ["MuseSparkForConditionalGeneration"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "head_dim": 64, "intermediate_size": 64, "vocab_size": 50,
+        "moe_hidden_size": 16, "moe_intermediate_size": 64, "num_local_experts": 4,
+        "num_experts_per_tok": 2, "max_position_embeddings": 128, "rms_norm_eps": 0.00001,
+        "sliding_window": 2048
+    })", "muse_spark"));
+    check(muse.ok && muse.wire_arch == "muse-spark", "muse_spark maps to muse-spark");
+    check(muse.hp.n_expert == 4 && muse.sliding_window && *muse.sliding_window == 2048,
+          "muse_spark experts + sliding recorded");
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,

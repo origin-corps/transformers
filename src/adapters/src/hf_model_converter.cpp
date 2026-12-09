@@ -1580,6 +1580,28 @@ bool permute_attention_rows(std::vector<float>& data, uint64_t rows, uint64_t co
     return true;
 }
 
+// Inverse of permute_attention_rows (rotate-half interleaved layout ->
+// half-split layout), mirroring pinned _unpermute_for_rope.
+bool unpermute_attention_rows(std::vector<float>& data, uint64_t rows, uint64_t cols, uint64_t n_head) {
+    if (n_head == 0 || rows % (2 * n_head) != 0) return false;
+    if (data.size() != rows * cols) return false;
+    const uint64_t half_rows = rows / (2 * n_head);
+    std::vector<float> out(data.size());
+    for (uint64_t head = 0; head < n_head; ++head) {
+        for (uint64_t a = 0; a < 2; ++a) {
+            for (uint64_t r = 0; r < half_rows; ++r) {
+                const uint64_t src_row = (head * half_rows + r) * 2 + a;
+                const uint64_t dst_row = (head * 2 + a) * half_rows + r;
+                std::memcpy(&out[static_cast<size_t>(dst_row * cols)],
+                            &data[static_cast<size_t>(src_row * cols)],
+                            static_cast<size_t>(cols * sizeof(float)));
+            }
+        }
+    }
+    data = std::move(out);
+    return true;
+}
+
 namespace {
 
 // ---- architecture registry ---------------------------------------------------
@@ -1614,7 +1636,7 @@ enum class SpecId {
     Mimo2, Zaya1,
     Sarashina2, Xing40, Dots3Note,
     HyV4, BailingMoe3,
-    Ministral3, BioGpt,
+    Ministral3, BioGpt, MuseSpark,
     Beam, Llama4, Qwen3Next, CloverMoe,
     Metis16, Raon1Mini,
     KimiLinear,
@@ -2771,6 +2793,65 @@ const std::vector<ArchSpec>& specs() {
             };
             spec.tokenizer_model = "gpt2";
             spec.fuse_separate_qkv = true;
+            out.push_back(std::move(spec));
+        }
+        {   // muse-spark (MuseSparkModel: latent-space MoE, residual
+            // alpha/beta gates decomposed in handlers below, q/k norms
+            // synthesized from qk_scale_factor, offset norms +1 except
+            // the output norm; checkpoints carry model.language_model.*
+            // prefix, text-only exports model.* - both rule sets included)
+            ArchSpec spec;
+            spec.id = SpecId::MuseSpark;
+            spec.wire_arch = "muse-spark";
+            spec.hf_archs = {"MuseSparkForConditionalGeneration", "MuseSparkTextForCausalLM", "muse_spark"};
+            spec.rules = {
+                {"model.language_model.embed_tokens", "token_embd"},
+                {"model.language_model.norm", "output_norm"},
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.language_model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.language_model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.language_model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.language_model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.language_model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.language_model.layers.{bid}.self_attn.gate_proj", "blk.{bid}.attn_gate"},
+                {"model.layers.{bid}.self_attn.gate_proj", "blk.{bid}.attn_gate"},
+                {"model.language_model.layers.{bid}.pre_feedforward_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.pre_feedforward_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.language_model.layers.{bid}.post_feedforward_layernorm", "blk.{bid}.ffn_post_norm"},
+                {"model.layers.{bid}.post_feedforward_layernorm", "blk.{bid}.ffn_post_norm"},
+                {"model.language_model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.language_model.layers.{bid}.mlp.gate.e_score_correction_bias", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction_bias", "blk.{bid}.exp_probs_b"},
+                {"model.language_model.layers.{bid}.mlp.pre_expert_proj", "blk.{bid}.ffn_latent_down"},
+                {"model.layers.{bid}.mlp.pre_expert_proj", "blk.{bid}.ffn_latent_down"},
+                {"model.language_model.layers.{bid}.mlp.post_expert_proj", "blk.{bid}.ffn_latent_up"},
+                {"model.layers.{bid}.mlp.post_expert_proj", "blk.{bid}.ffn_latent_up"},
+                {"model.language_model.layers.{bid}.mlp.pre_expert_norm", "blk.{bid}.ffn_pre_exp_norm"},
+                {"model.layers.{bid}.mlp.pre_expert_norm", "blk.{bid}.ffn_pre_exp_norm"},
+                {"model.language_model.layers.{bid}.mlp.experts.post_expert_norm", "blk.{bid}.ffn_post_exp_norm"},
+                {"model.layers.{bid}.mlp.experts.post_expert_norm", "blk.{bid}.ffn_post_exp_norm"},
+                {"model.language_model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+            };
+            spec.experts = {
+                {"model.language_model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.language_model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.language_model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.generic_meta = false;
+            spec.multimodal_skip = true;
             out.push_back(std::move(spec));
         }
         {   // llada (dense diffusion LM; model.transformer.* names, q/k undo-permute)
@@ -5732,6 +5813,46 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::MuseSpark: {
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            if (auto ctx = cfg.u64({"max_position_embeddings"})) meta_u32(file, arch_key(arch, ".context_length"), *ctx);
+            if (geom.hidden) meta_u32(file, arch_key(arch, ".embedding_length"), *geom.hidden);
+            if (auto ffn = cfg.u64({"moe_intermediate_size"})) meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *ffn);
+            if (auto ffn = cfg.u64({"intermediate_size"})) meta_u32(file, arch_key(arch, ".feed_forward_length"), *ffn);
+            if (geom.heads) meta_u32(file, arch_key(arch, ".attention.head_count"), *geom.heads);
+            if (geom.heads) meta_u32(file, arch_key(arch, ".attention.head_count_kv"), geom.kv_heads.value_or(*geom.heads));
+            if (auto eps = cfg.f64({"rms_norm_eps"})) meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"), *eps);
+            if (auto eps = cfg.f64({"post_norm_eps"})) meta_f32(file, arch_key(arch, ".post_norm_epsilon"), *eps);
+            if (geom.head_dim) {
+                meta_u32(file, arch_key(arch, ".attention.key_length"), *geom.head_dim);
+                meta_u32(file, arch_key(arch, ".attention.value_length"), *geom.head_dim);
+                const double partial = cfg.rope_f64({"partial_rotary_factor"}).value_or(1.0);
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"),
+                         static_cast<uint64_t>(static_cast<double>(*geom.head_dim) * partial));
+            }
+            const double theta = cfg.rope_f64({"rope_theta"}).value_or(cfg.f64({"rope_theta"}).value_or(10000.0));
+            meta_f32(file, arch_key(arch, ".rope.freq_base"), theta);
+            meta_f32(file, arch_key(arch, ".rope.freq_base_swa"), theta);
+            if (auto v = cfg.f64({"output_multiplier"})) meta_f32(file, arch_key(arch, ".logit_scale"), *v);
+            if (auto v = cfg.f64({"final_logit_softcapping"})) meta_f32(file, arch_key(arch, ".final_logit_softcapping"), *v);
+            if (auto v = cfg.u64({"sliding_window"})) meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            const Json* layer_types = cfg.find("layer_types");
+            if (layer_types != nullptr && layer_types->type == Json::Type::Array) {
+                std::vector<uint32_t> pattern;
+                for (const Json& item : layer_types->array) {
+                    pattern.push_back(item.type == Json::Type::String && item.str == "sliding_attention" ? 1u : 0u);
+                }
+                file.metadata.emplace_back(arch_key(arch, ".attention.sliding_window_pattern"),
+                                           ModelWireValue::make_uint32_array(pattern));
+            }
+            if (auto v = cfg.u64({"moe_hidden_size"})) meta_u32(file, arch_key(arch, ".moe_latent_size"), *v);
+            if (auto v = cfg.f64({"routed_scaling_factor"})) meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            meta_bool(file, arch_key(arch, ".expert_weights_norm"), true);
+            meta_u32(file, arch_key(arch, ".expert_gating_func"), 2);
+            if (auto v = cfg.u64({"num_local_experts", "num_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            if (auto v = cfg.u64({"num_experts_per_tok"})) meta_u32(file, arch_key(arch, ".expert_used_count"), *v);
+            break;
+        }
         case SpecId::BioGpt: {
             if (cfg.boolean("scale_embedding").value_or(false) && geom.hidden) {
                 meta_f32(file, arch_key(arch, ".embedding_scale"),
@@ -8590,6 +8711,19 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (!cfg.u64({"hidden_size", "n_embed"}) || !cfg.u64({"n_head", "num_attention_heads"})) {
             fail("chatglm: config.json missing hidden_size/n_embed or n_head/num_attention_heads");
             return;
+        }
+    }
+    if (spec->id == SpecId::MuseSpark) {
+        // Pinned MuseSparkModel.set_gguf_parameters asserts: rope only
+        // on sliding layers, every MLP layer sparse (latent MoE).
+        const Json* mlp_types = cfg.find("mlp_layer_types");
+        if (mlp_types != nullptr && mlp_types->type == Json::Type::Array) {
+            for (const Json& item : mlp_types->array) {
+                if (!(item.type == Json::Type::String && item.str == "sparse")) {
+                    fail("muse-spark: mlp_layer_types must be all sparse");
+                    return;
+                }
+            }
         }
     }
     if (spec->id == SpecId::Mamba) {
@@ -12120,6 +12254,82 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             auto bid = extract_block_id(name);
             if (!bid) { fail("granitemoe shared output_linear tensor has an unparseable block id: " + name); return; }
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".ffn_down.weight", tensor.shape, emitted);
+        } else if (spec->id == SpecId::MuseSpark &&
+                   ends_with(name, ".mlp.gate.e_score_correction_bias")) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("muse-spark correction bias has an unparseable block id: " + name); return; }
+            emit_wire(tensor, "blk." + std::to_string(*bid) + ".exp_probs_b.bias", tensor.shape, emitted);
+        } else if (spec->id == SpecId::MuseSpark &&
+                   (ends_with(name, ".mlp.experts.gate_up_proj") ||
+                    ends_with(name, ".mlp.experts.gate_up_proj.weight"))) {
+            // Fused routed experts [n_expert, 2*moe_ff, moe_hidden] split
+            // gate-first (pinned modify_tensors chunk order).
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            const uint64_t ff_dim = cfg.u64({"moe_intermediate_size"}).value_or(0);
+            if (!bid || tensor.shape.size() != 3 || ff_dim == 0 || tensor.shape[1] != 2 * ff_dim) {
+                fail("muse-spark fused expert tensor is malformed: " + name);
+                return;
+            }
+            const uint64_t n_exp = tensor.shape[0];
+            const uint64_t cols = tensor.shape[2];
+            std::vector<float> floats = to_floats(tensor);
+            auto collect = [&](bool up_part) {
+                std::vector<float> out;
+                out.reserve(floats.size() / 2);
+                for (uint64_t e = 0; e < n_exp; ++e) {
+                    const uint64_t begin = e * 2 * ff_dim + (up_part ? ff_dim : 0);
+                    out.insert(out.end(),
+                               floats.begin() + static_cast<std::ptrdiff_t>(begin * cols),
+                               floats.begin() + static_cast<std::ptrdiff_t>((begin + ff_dim) * cols));
+                }
+                return out;
+            };
+            auto emit_experts = [&](const std::vector<float>& values, const char* wire_suffix) {
+                SourceTensor part_tensor;
+                part_tensor.name = name;
+                store_floats(part_tensor, values);
+                emit_wire(part_tensor, "blk." + std::to_string(*bid) + wire_suffix,
+                          {n_exp, ff_dim, cols}, emitted);
+            };
+            emit_experts(collect(false), ".ffn_gate_exps.weight");
+            emit_experts(collect(true), ".ffn_up_exps.weight");
+        } else if (spec->id == SpecId::MuseSpark &&
+                   (ends_with(name, ".post_attention_residual_gate.gate") ||
+                    ends_with(name, ".post_feedforward_residual_gate.gate"))) {
+            // Pinned residual-gate decomposition: beta=sigmoid(w),
+            // alpha=sqrt(clamp(sigmoid(-w)*(1+beta), min=1e-3)),
+            // w = gate / residual_gate_temperature.
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("muse-spark residual gate tensor has an unparseable block id: " + name); return; }
+            const bool attn = ends_with(name, ".post_attention_residual_gate.gate");
+            const double temp = cfg.f64({"residual_gate_temperature"}).value_or(0.3);
+            if (!(temp > 0.0) || !std::isfinite(temp)) {
+                fail("muse-spark residual_gate_temperature is invalid: " + name);
+                return;
+            }
+            std::vector<float> floats = to_floats(tensor);
+            std::vector<float> alpha(floats.size()), beta(floats.size());
+            for (size_t i = 0; i < floats.size(); ++i) {
+                const double w = static_cast<double>(floats[i]) / temp;
+                const double b = 1.0 / (1.0 + std::exp(-w));
+                const double a_sq = (1.0 / (1.0 + std::exp(w))) * (1.0 + b);
+                beta[i] = static_cast<float>(b);
+                alpha[i] = static_cast<float>(std::sqrt(std::max(a_sq, 1e-3)));
+            }
+            const std::string pre = "blk." + std::to_string(*bid);
+            SourceTensor a_tensor;
+            a_tensor.name = name;
+            store_floats(a_tensor, alpha);
+            emit_wire(a_tensor, pre + (attn ? ".attn_resid_alpha.weight" : ".ffn_resid_alpha.weight"),
+                      tensor.shape, emitted);
+            SourceTensor b_tensor;
+            b_tensor.name = name;
+            store_floats(b_tensor, beta);
+            emit_wire(b_tensor, pre + (attn ? ".attn_resid_beta.weight" : ".ffn_resid_beta.weight"),
+                      tensor.shape, emitted);
         } else if ((spec->id == SpecId::GraniteMoe || spec->id == SpecId::GraniteMoeSwa ||
                     spec->id == SpecId::GraniteHybrid) &&
                    ends_with(name, "block_sparse_moe.experts.down_proj")) {
@@ -12709,6 +12919,46 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         // --- pinned per-class value transforms ---
         const bool is_qk_weight_or_bias =
             name.find("q_proj") != std::string::npos || name.find("k_proj") != std::string::npos;
+        if (spec->id == SpecId::MuseSpark) {
+            // Pinned MuseSparkModel.modify_tensors value transforms:
+            // offset (delta-around-one) block norms += 1; Q/K unpermute
+            // for rope; router weight scaled by output_multiplier.
+            static constexpr const char* kOffsetSuffixes[] = {
+                "input_layernorm.weight",
+                "pre_feedforward_layernorm.weight",
+                "post_feedforward_layernorm.weight",
+                "pre_expert_norm.weight",
+                "post_expert_norm.weight",
+            };
+            bool offset_norm = false;
+            for (const char* suffix : kOffsetSuffixes) {
+                if (ends_with(name, suffix)) { offset_norm = true; break; }
+            }
+            if (offset_norm) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& value : floats) value += 1.0f;
+                store_floats(tensor, floats);
+            } else if (is_qk_weight_or_bias &&
+                       (ends_with(name, ".weight") || ends_with(name, ".bias"))) {
+                const bool is_q = name.find("q_proj") != std::string::npos;
+                const uint64_t rows = tensor.shape[0];
+                const uint64_t cols = tensor.shape.size() > 1 ? tensor.shape[1] : 1;
+                if (tensor.shape.size() > 2) { fail("q/k tensor has rank > 2: " + name); return; }
+                const uint64_t n_head = is_q ? heads : kv;
+                std::vector<float> floats = to_floats(tensor);
+                if (!unpermute_attention_rows(floats, rows, cols, n_head)) {
+                    fail("muse-spark q/k unpermute failed for tensor: " + name);
+                    return;
+                }
+                store_floats(tensor, floats);
+            } else if (ends_with(name, ".mlp.gate.weight")) {
+                if (auto mult = cfg.f64({"output_multiplier"}); mult && *mult != 0.0) {
+                    std::vector<float> floats = to_floats(tensor);
+                    for (float& value : floats) value = static_cast<float>(value * *mult);
+                    store_floats(tensor, floats);
+                }
+            }
+        }
         if (spec->permute_qk && is_qk_weight_or_bias && !tensor.shape.empty()) {
             const bool is_q = name.find("q_proj") != std::string::npos;
             const uint64_t rows = tensor.shape[0];
@@ -13778,6 +14028,31 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 per_layer.name = "blk." + std::to_string(il) + ".rope_freqs.weight";
                 out_file.tensors.push_back(std::move(per_layer));
             }
+        }
+    }
+
+    // MuseSpark: HF carries weightless QK norms; pinned conversion
+    // synthesizes them (q scaled by qk_scale_factor, k ones) so the
+    // plain 1/sqrt(head_dim) graph scale stays exact.
+    if (spec->id == SpecId::MuseSpark && geom.layers && geom.head_dim) {
+        const double qk_scale = cfg.f64({"qk_scale_factor"}).value_or(5.4730064863875);
+        for (uint64_t il = 0; il < *geom.layers; ++il) {
+            ModelWireTensor qn;
+            qn.name = "blk." + std::to_string(il) + ".attn_q_norm.weight";
+            qn.data_type = 0;
+            qn.dimensions = {*geom.head_dim};
+            qn.bytes.resize(static_cast<size_t>(*geom.head_dim * sizeof(float)));
+            std::vector<float> qvals(static_cast<size_t>(*geom.head_dim), static_cast<float>(qk_scale));
+            std::memcpy(qn.bytes.data(), qvals.data(), qn.bytes.size());
+            out_file.tensors.push_back(std::move(qn));
+            ModelWireTensor kn;
+            kn.name = "blk." + std::to_string(il) + ".attn_k_norm.weight";
+            kn.data_type = 0;
+            kn.dimensions = {*geom.head_dim};
+            kn.bytes.resize(static_cast<size_t>(*geom.head_dim * sizeof(float)));
+            std::vector<float> kvals(static_cast<size_t>(*geom.head_dim), 1.0f);
+            std::memcpy(kn.bytes.data(), kvals.data(), kn.bytes.size());
+            out_file.tensors.push_back(std::move(kn));
         }
     }
 
