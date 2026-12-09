@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 110, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 111, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 47, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 46, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -2840,6 +2840,92 @@ int main() {
                 check(graph->node_count(FusionOp::kMulMatId) == 2, "minimax-01 moe nodes");
                 check(graph->node_count(FusionOp::kRecurrentRead) == 1, "minimax-01 state read");
                 check(graph->node_count(FusionOp::kCpy) >= 1, "minimax-01 state writeback");
+            }
+        }
+
+        // muse-spark (weightless norms + resid scales + latent MoE + SWA)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 2;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_expert = 4, latent = 16;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "muse-spark";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-muse-spark");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_f32(a + ".post_norm_epsilon", 1e-6f);
+            w.add_u32(a + ".attention.sliding_window", 64);
+            w.add_u32_array(a + ".attention.sliding_window_pattern", {1, 0});
+            w.add_f32(a + ".rope.freq_base_swa", 5000.0f);
+            w.add_f32(a + ".final_logit_softcapping", 30.0f);
+            w.add_f32(a + ".logit_scale", 2.0f);
+            w.add_u32(a + ".moe_latent_size", latent);
+            w.add_f32(a + ".expert_weights_scale", 1.0f);
+            w.add_u32(a + ".expert_gating_func", 2); // sigmoid wire
+            w.add_bool(a + ".expert_weights_norm", true);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32(a + ".expert_feed_forward_length", n_ff);
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_post_norm.weight", {n_embd});
+                w.add_tensor(b + "attn_resid_alpha.weight", {n_embd});
+                w.add_tensor(b + "attn_resid_beta.weight", {n_embd});
+                w.add_tensor(b + "ffn_resid_alpha.weight", {n_embd});
+                w.add_tensor(b + "ffn_resid_beta.weight", {n_embd});
+                w.add_tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head});
+                w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                w.add_tensor(b + "attn_q_norm.weight", {n_embd_head});
+                w.add_tensor(b + "attn_k_norm.weight", {n_embd_head});
+                w.add_tensor(b + "attn_gate.weight", {n_embd, n_embd_head * n_head});
+                w.add_tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd});
+                w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                w.add_tensor(b + "exp_probs_b.bias", {n_expert});
+                w.add_tensor(b + "ffn_latent_down.weight", {n_embd, latent});
+                w.add_tensor(b + "ffn_latent_up.weight", {latent, n_embd});
+                w.add_tensor(b + "ffn_pre_exp_norm.weight", {latent});
+                w.add_tensor(b + "ffn_post_exp_norm.weight", {latent});
+                w.add_tensor(b + "ffn_gate_exps.weight", {latent, n_ff, n_expert});
+                w.add_tensor(b + "ffn_up_exps.weight", {latent, n_ff, n_expert});
+                w.add_tensor(b + "ffn_down_exps.weight", {n_ff, latent, n_expert});
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("muse-spark factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "muse-spark factory creates model");
+            check(std::string(arch_wire_name(QuantArch::MuseSpark)) == "muse-spark", "wire name muse-spark");
+            if (res.model) {
+                check(res.model->hparams().f_post_norm_eps == 1e-6f, "muse-spark post norm eps");
+                check(res.model->hparams().f_final_logit_softcapping == 30.0f, "muse-spark final softcap");
+                check(res.model->hparams().is_swa(0) && !res.model->hparams().is_swa(1), "muse-spark swa pattern");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "muse-spark logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "muse-spark attn nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "muse-spark moe nodes");
+                check(graph->node_count(FusionOp::kRope) == 2, "muse-spark rope on swa layer only");
+                bool post_seen = false;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kMulMatId && n.inputs.size() == 6) post_seen = true;
+                }
+                check(post_seen, "muse-spark post_exp_norm input recorded");
             }
         }
 
