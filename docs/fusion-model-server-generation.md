@@ -330,7 +330,7 @@ Remaining blockers:
    blobs are rejected without mutating the context) — checkpoint
    restore after load, cross-context, is bitwise
    (`tests/test_runtime_blockers.cpp` §7). Slot state save/load
-   *files* are implemented (GGUF): FSQF header +
+   *files* are implemented (arch containers GGUF/.quant): FSQF header +
    packed tokens + FSQ1 blob, returning the payload end offset the
    server uses to seek checkpoint appendices; continuation after a
    file restore is bitwise equal to the original run
@@ -352,5 +352,40 @@ Remaining blockers:
    name, and any adapter change clears per-seq KV/recurrent state.
    Proven bitwise against a reference model with manually merged
    weights (`tests/test_runtime_blockers.cpp`).
+8. **Native `.quant` (QUA1) serving (partial; metadata section owned
+   by hf-quants).** Startup dispatch (`fusion_model_load_tiny` magic
+   routing + `fusion_model_load_quant`), router peek, tensor decode,
+   and D-45 integrity are wired. What QUA1 carries **today** (live
+   code: `include/quant/quant_format.h`, `src/codec/quant_format.cpp`,
+   `DenseModel::save` in `src/model/model.cpp`): header
+   `{magic, version, flags(bit0=D-45 tag), config_size}` + opaque
+   config blob (`DenseModel` writes a raw `TransformerConfig`:
+   vocab/hidden/layers/heads/ffn/`max_seq_len`/...); format table
+   `{block_id, format u8, cb_bytes}` per block; tensor table
+   `{name_len, name, block_start, num_blocks}` per tensor — **no
+   dims/shape/dtype fields** (`TensorEntry` has none; `read_tensor`
+   reconstructs flat `[numel]`); block payloads
+   `{num_weights, codebook, indices}`. What the server loader
+   additionally needs and QUA1 does **not** have: `general.architecture`
+   + `<arch>.*` hparams KV, `tokenizer.ggml.*` (tokens/scores/types),
+   `tokenizer.chat_template`, per-tensor Fusion dims. Coordination
+   checked 2026-12-09: `slice/hf-quants` tip `72dd239` is an ancestor
+   of the rebase base and carries no `ModelWireFile -> native .quant`
+   writer; `slice/quant-first` == base. All metadata access goes
+   through the single named seam
+   `read_quant_container_metadata()` in `model_shim_runtime.cpp`,
+   which loud-fails by name (`missing op: .quant container metadata
+   section`) until the hf-quants container section lands; the rest
+   of `load_quant_container` (QuantReader parse/integrity/format
+   validation/tensor decode, arch+vocab tail consuming the metadata
+   struct) is implemented and ready. Proven in
+   `tests/test_runtime_blockers.cpp` §8: DenseModel-layout fixture
+   parses/integrity-verifies, peek reads `max_seq_len`, full load
+   fails **by that exact name** before any context exists — so
+   `.quant` decode + FSQ1 checkpoint round-trip from a `.quant`
+   model remain blocked on the hf-quants writer, not faked here.
+   FSQ1/FSQF themselves are container-agnostic and already proven
+   on GGUF (§6/§7); `.quant` contexts join the same arch-container
+   gates (`kQuant`: decode/LoRA/embd/state) once metadata lands.
 
 UI severance is untouched: `GET /` remains the 404 JSON error.
