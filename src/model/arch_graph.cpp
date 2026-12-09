@@ -710,7 +710,7 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
                                                    FusionTensor down_exps_b, FusionTensor precomp_probs,
                                                    bool weights_before_ffn, float chunk_remap_divisor,
                                                    float swiglu_clamp_limit, FusionTensor post_exp_norm,
-                                                   float post_exp_norm_eps) const {
+                                                   float post_exp_norm_eps, float router_softcap) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     FusionTensor logits;
     if (precomp_probs.present) {
@@ -725,6 +725,9 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
         if (exp_probs_b.present) {
             logits = self->add(logits, exp_probs_b);
         }
+    }
+    if (router_softcap > 0.0f) {
+        logits = self->scale(self->tanh(self->scale(logits, 1.0f / router_softcap)), router_softcap);
     }
     if (gating == FusionGatingFunc::kSoftmax) {
         logits = self->softmax(logits);
