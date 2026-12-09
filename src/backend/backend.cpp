@@ -1820,18 +1820,38 @@ public:
     bool is_available() const override {
         return vk_ && vk_->is_initialized() && vk_->compute_ready();
     }
-    // REAL ONLY verdict PARTIAL (measured 2026-09-08, AMD iGPU): the relu /
-    // gelu / silu / add / mul dispatch path is real code (device buffers +
-    // dispatch_simple/binary in gpu_compute_vulkan.cpp) but the five shipped
-    // SPIR-V blobs FAIL structural validation, so compute_ready() is false,
-    // is_available() is false, and every op throws fail-loud. gemm/gemv/
-    // softmax/norm/scale have NO SPIR-V shader -> fail loud when a device IS
-    // present (perf-invalid fallback REMOVED), unavailable-throw when no
-    // device. Previous warn+CPU path let callers mistake CPU GFLOPS for
-    // Vulkan GFLOPS.
-    void gemm(float, const Tensor&, const Tensor&, float, Tensor&) override {
-        if (!vk_ || !vk_->is_initialized()) throw_unavailable("GPU_VULKAN", "gemm", "no Vulkan device on this host");
-        throw_unavailable("GPU_VULKAN", "gemm", "GEMM SPIR-V shader not implemented (relu/gelu/silu/add/mul only)");
+    // REAL ONLY verdict PARTIAL: relu / gelu / silu / add / mul and gemm
+    // dispatch real SPIR-V (device buffers + dispatch_simple/binary/gemm in
+    // gpu_compute_vulkan.cpp) gated on compute_ready() (device up AND the
+    // embedded SPIR-V blobs structurally valid). gemv/softmax/norm/scale
+    // have NO SPIR-V shader in the underlying backend (CPU fallback there is
+    // perf-invalid) -> fail loud when a device IS present (perf-invalid
+    // fallback REMOVED), unavailable-throw when no device. Previous
+    // warn+CPU path let callers mistake CPU GFLOPS for Vulkan GFLOPS.
+    // (The gemm refusal this replaced was stale: gpu::VulkanBackend::gemm
+    // dispatches g_gemm_spirv for real when compute_ready().)
+    void gemm(float alpha, const Tensor& A, const Tensor& B, float beta, Tensor& C) override {
+        require_available(is_available(), "GPU_VULKAN", "gemm", "no compute-ready Vulkan device on this host");
+        void* dA = vk_->allocate((size_t)A.numel() * sizeof(float));
+        void* dB = vk_->allocate((size_t)B.numel() * sizeof(float));
+        void* dC = vk_->allocate((size_t)C.numel() * sizeof(float));
+        if (!dA || !dB || !dC) {
+            if (dA) vk_->free(dA);
+            if (dB) vk_->free(dB);
+            if (dC) vk_->free(dC);
+            throw_unavailable("GPU_VULKAN", "gemm", "device alloc failed");
+        }
+        vk_->upload(A, dA);
+        vk_->upload(B, dB);
+        if (beta != 0.0f) vk_->upload(C, dC);
+        int64_t M = A.numel() / A.dim(A.rank() - 1);
+        int64_t N = B.dim(B.rank() - 1);
+        int64_t K = A.dim(A.rank() - 1);
+        vk_->gemm(alpha, dA, dB, beta, dC, M, N, K);
+        vk_->download(dC, C);
+        vk_->free(dA);
+        vk_->free(dB);
+        vk_->free(dC);
     }
     void gemv(float, const Tensor&, const Tensor&, float, Tensor&) override {
         if (!vk_ || !vk_->is_initialized()) throw_unavailable("GPU_VULKAN", "gemv", "no Vulkan device on this host");
