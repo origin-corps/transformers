@@ -1944,8 +1944,18 @@ void run_quant_file_case(const char * label, fusion_mtmd_backends & backends,
 
     auto buft = quant_tensor_backend_get_default_buffer_type(backends.backend_cpu);
     fusion_mtmd_model_params lp{};
-    auto models_g = fusion_mtmd_model_load(gguf_path.c_str(), lp, buft);
-    auto models_q = fusion_mtmd_model_load(quant_path.c_str(), lp, buft);
+    fusion_mtmd_models models_g, models_q;
+    try {
+        models_g = fusion_mtmd_model_load(gguf_path.c_str(), lp, buft);
+        models_q = fusion_mtmd_model_load(quant_path.c_str(), lp, buft);
+    } catch (const std::exception & e) {
+        std::snprintf(msg, sizeof(msg), "%s: both GGUF and .quant models loaded (threw: %s)", label, e.what());
+        check(false, msg);
+        std::error_code ec2;
+        std::filesystem::remove(gguf_path, ec2);
+        std::filesystem::remove(quant_path, ec2);
+        return;
+    }
     std::snprintf(msg, sizeof(msg), "%s: both GGUF and .quant models loaded", label);
     check(models_g.v != nullptr && models_q.v != nullptr, msg);
     if (models_g.v && models_q.v) {
@@ -2441,6 +2451,100 @@ void case_quant_siglip2_bitwise(fusion_mtmd_backends & backends) {
             quant_kv_arr_f32("clip.vision.image_mean", mean, 3),
             quant_kv_arr_f32("clip.vision.image_std", stdv, 3),
         }, ft);
+        run_quant_file_case(row.label, backends, man, ft, row.proj, make_image(kImg, kImg, false), false);
+    }
+}
+
+void case_quant_siglip3_bitwise(fusion_mtmd_backends & backends) {
+    struct Row { fusion_mtmd_projector_type proj; const char * label; const char * proj_str; };
+    const Row rows[7] = {
+        {FUSION_MTMD_PROJECTOR_TYPE_LFM2,        "QUANT_LFM2_FILE", "lfm2"},
+        {FUSION_MTMD_PROJECTOR_TYPE_D1OMNI_V,    "QUANT_D1OMNI_FILE", "d1omni_v"},
+        {FUSION_MTMD_PROJECTOR_TYPE_KIMIVL,      "QUANT_KIMIVL_FILE", "kimivl"},
+        {FUSION_MTMD_PROJECTOR_TYPE_PADDLEOCR,   "QUANT_PADDLE_FILE", "paddleocr"},
+        {FUSION_MTMD_PROJECTOR_TYPE_KIMIK25,     "QUANT_KIMIK25_FILE", "kimik25"},
+        {FUSION_MTMD_PROJECTOR_TYPE_DOTS_OCR,    "QUANT_DOTSOCR_FILE", "dots_ocr"},
+        {FUSION_MTMD_PROJECTOR_TYPE_DOTS3NOTE_V, "QUANT_DOTS3NOTE_V_FILE", "dots3note_v"},
+    };
+    for (const auto & row : rows) {
+        if (!want_case(row.label)) {
+            continue;
+        }
+        SynthModel s;
+        s.init_ctx();
+        auto & m = s.model;
+        base_hparams(m, row.proj);
+        m.layers.resize(1);
+        std::vector<quant_tensor_tensor *> ft;
+        auto T = [&](const char * name, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+            auto * t = s.make(name, kind, dims);
+            ft.push_back(t);
+            return t;
+        };
+        {
+            auto & L = m.layers[0];
+            L.ln_1_w = T("v.blk.0.ln1.weight", {kEmbd}, FillKind::NormW);
+            L.ln_1_b = T("v.blk.0.ln1.bias", {kEmbd}, FillKind::Bias);
+            L.q_w    = T("v.blk.0.attn_q.weight", {kEmbd, kEmbd});
+            L.k_w    = T("v.blk.0.attn_k.weight", {kEmbd, kEmbd});
+            L.v_w    = T("v.blk.0.attn_v.weight", {kEmbd, kEmbd});
+            L.o_w    = T("v.blk.0.attn_out.weight", {kEmbd, kEmbd});
+            L.o_b    = T("v.blk.0.attn_out.bias", {kEmbd}, FillKind::Bias);
+            L.ln_2_w = T("v.blk.0.ln2.weight", {kEmbd}, FillKind::NormW);
+            L.ln_2_b = T("v.blk.0.ln2.bias", {kEmbd}, FillKind::Bias);
+            L.ff_up_w   = T("v.blk.0.ffn_up.weight", {kEmbd, kFF});
+            L.ff_down_w = T("v.blk.0.ffn_down.weight", {kFF, kEmbd});
+        }
+        m.patch_embeddings_0 = T("v.patch_embd.weight", {kPatch, kPatch, 3, kEmbd});
+        if (row.proj == FUSION_MTMD_PROJECTOR_TYPE_KIMIK25) {
+            m.position_embeddings = T("v.position_embd.weight", {kEmbd, 4, 4}, FillKind::Pos);
+        } else {
+            m.position_embeddings = T("v.position_embd.weight", {kEmbd, 16}, FillKind::Pos);
+        }
+        m.mm_input_norm_w = T("mm.input_norm.weight", {kEmbd}, FillKind::NormW);
+        m.mm_input_norm_b = T("mm.input_norm.bias", {kEmbd}, FillKind::Bias);
+        if (row.proj == FUSION_MTMD_PROJECTOR_TYPE_DOTS_OCR || row.proj == FUSION_MTMD_PROJECTOR_TYPE_DOTS3NOTE_V) {
+            m.mm_0_w = T("mm.0.weight", {kEmbd * 4, kFF});
+            m.mm_0_b = T("mm.0.bias", {kFF}, FillKind::Bias);
+            m.mm_2_w = T("mm.2.weight", {kFF, kText});
+            m.mm_2_b = T("mm.2.bias", {kText}, FillKind::Bias);
+            m.post_ln_w = T("mm.post_norm.weight", {kEmbd}, FillKind::NormW);
+        } else {
+            m.mm_1_w = T("mm.1.weight", {kEmbd * 4, kFF});
+            m.mm_1_b = T("mm.1.bias", {kFF}, FillKind::Bias);
+            m.mm_2_w = T("mm.2.weight", {kFF, kText});
+            m.mm_2_b = T("mm.2.bias", {kText}, FillKind::Bias);
+        }
+        s.finish(backends.backend_cpu);
+
+        const float mean[3] = {0, 0, 0};
+        const float stdv[3] = {1, 1, 1};
+        std::vector<fusion_mtmd_quant_manifest::KvEntry> kvs;
+        kvs.push_back(quant_kv_str("general.name", "synth-siglip3"));
+        kvs.push_back(quant_kv_bool("clip.has_vision_encoder", true));
+        kvs.push_back(quant_kv_str("clip.projector_type", row.proj_str));
+        kvs.push_back(quant_kv_bool("clip.use_gelu", true));
+        kvs.push_back(quant_kv_u32("clip.vision.embedding_length", kEmbd));
+        kvs.push_back(quant_kv_u32("clip.vision.attention.head_count", kHead));
+        kvs.push_back(quant_kv_u32("clip.vision.attention.head_count_kv", kHead));
+        kvs.push_back(quant_kv_u32("clip.vision.feed_forward_length", kFF));
+        kvs.push_back(quant_kv_u32("clip.vision.block_count", 1));
+        kvs.push_back(quant_kv_u32("clip.vision.projection_dim", kText));
+        kvs.push_back(quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f));
+        kvs.push_back(quant_kv_u32("clip.vision.image_size", 256));
+        kvs.push_back(quant_kv_u32("clip.vision.patch_size", kPatch));
+        kvs.push_back(quant_kv_u32("clip.vision.projector.scale_factor", 2));
+        kvs.push_back(quant_kv_arr_f32("clip.vision.image_mean", mean, 3));
+        kvs.push_back(quant_kv_arr_f32("clip.vision.image_std", stdv, 3));
+        if (row.proj == FUSION_MTMD_PROJECTOR_TYPE_DOTS_OCR || row.proj == FUSION_MTMD_PROJECTOR_TYPE_DOTS3NOTE_V || row.proj == FUSION_MTMD_PROJECTOR_TYPE_PADDLEOCR) {
+            kvs.push_back(quant_kv_u32("clip.vision.image_min_pixels", 1));
+            kvs.push_back(quant_kv_u32("clip.vision.image_max_pixels", 1048576));
+        }
+        if (row.proj == FUSION_MTMD_PROJECTOR_TYPE_DOTS3NOTE_V) {
+            kvs.push_back(quant_kv_u32("clip.vision.spatial_merge_size", 2));
+            kvs.push_back(quant_kv_u32("clip.vision.expert_used_count", 1));
+        }
+        auto man = quant_manifest_of(std::move(kvs), ft);
         run_quant_file_case(row.label, backends, man, ft, row.proj, make_image(kImg, kImg, false), false);
     }
 }
@@ -8179,6 +8283,7 @@ int main() {
     case_quant_deepseekocr_bitwise(backends);
     case_quant_granite4_bitwise(backends);
     case_quant_siglip2_bitwise(backends);
+    case_quant_siglip3_bitwise(backends);
     case_quant_loud_fail(backends);
     case_quant_mlp_bitwise(backends);
     case_muse_spark_audio(backends);
