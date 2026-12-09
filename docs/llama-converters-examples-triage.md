@@ -280,6 +280,19 @@ branch with pinned id renames, zero scores past the SPM vocab, and
 nextn block count + `nextn_predict_layers`; Cohere2Vision remains
 deferred as Mmproj).
 
+Delivered in the converters wave 7 slice (rebased onto integrator tip
+`8c93ba2`): 4 further specs (98 total, 92 distinct wire architectures) —
+whole-file completions of `mamba.py` (Mamba + Mamba2: backbone SSM rules,
+`A_log` -> `-exp`, conv1d squeeze, Mamba2 A/D unsqueeze + per-group norm
+reshape, Codestral name stripping, `dt_bias` rename, tied-output drop,
+padded-vocab token lists; builtin-vocab fallback without tokenizer files
+fails loudly), `falcon_h1.py` (hybrid Mamba2 + Llama attention permute;
+per-tensor multiplier scaling incl. in_proj row bands; mamba.-prefixed
+hparams), and partial completion of `step3.py` (Step35 text class:
+norm+1, attn gate, routed+shared experts, per-layer head/kv arrays,
+sliding pattern, swiglu clamps, MTP nextn layers; Step3VLVision Mmproj
+and Step3VLText remain with the vision/Qwen3.5 classes).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -292,7 +305,7 @@ tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `talkie.py`, `jais.py`, `mellum.py`, `grovemoe.py`, `k2_horizon.py`,
 `laguna.py`, `bailingmoe.py`, `dbrx.py`, `chameleon.py`, `grok.py`,
 `deci.py`, `jamba.py`, `limite.py`, `gpt_oss.py`, `ergo.py`,
-`chatglm.py` — 50 files.
+`chatglm.py`, `mamba.py`, `falcon_h1.py` — 53 files.
 Sentencepiece-tokenizer architectures among these (baichuan, bitnet,
 orion, internlm2/3, apertus, pangu-embedded, gemma-family and phi-family
 specs in partial files, ernie, arctic, minicpm3) now also convert from a
@@ -313,6 +326,7 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `ernie.py` | Ernie4.5 dense, Ernie4.5-MoE (text; SPM vocab, fused qkv/up_gate splits) | PaddleOCR text+vision classes |
 | `nemotron.py` | NemotronModel (layernorm1p norm shift; partial RoPE `rope.dimension_count`; linear/none rope scaling; `layer_norm_epsilon`; `vocab_size`; sentencepiece `pad`=0/`unknown`=1 + GPT2 vocab selection) | NemotronH hybrid (GraniteHybrid base unimplemented), NemotronHPuzzle, NemotronTranscribe, NemotronNanoV2VL/NemotronOmni vision+audio, LiLiCorr draft, SPM-style BPE `<0xXX>` byte retype |
 | `command_r.py` | CommandR2Model/Cohere (integrator) + Cohere2 dense (zero-bias loud drop; tied lm_head; logit_scale/sliding_window/vocab/rope-dim; rope scaling none) + Cohere2Moe (expert stacking; shared experts; leading-dense; sliding pattern; nextn block count) | Cohere2Vision Mmproj |
+| `step3.py` | Step35 text (norm+1; attn gate; routed+shared experts; per-layer head/kv arrays; sliding pattern; swiglu clamps; MTP nextn) | Step3VLVision Mmproj, Step3VLText (Qwen3.5 linear attention) |
 
 Wave-3 deferred candidates evaluated and deliberately not converted
 (missing upstream semantics in this converter's current shape, each a
@@ -324,16 +338,14 @@ itself is done), `metis.py`/`raon1_mini.py`/`zaya1.py`
 (Sinkhorn-generated tensors / packed hyper-connection parts with no
 existing handler shape), `hunyuan.py`/`minimax.py`/`mimo.py` (multi-class files mixing text MoE
 with continuous-batching tensor packing or audio/vision towers),
-`deepseek.py`/`deepseek41.py`/`xing.py`/`hy_v4*.py` (routed-expert +
-MLA + shared-expert family whose base classes are themselves
-unimplemented), `bert.py`/`t5.py`/encoder-decoder and embedding-only
+`bert.py`/`t5.py`/encoder-decoder and embedding-only
 classes (non-causal architectures outside the causal TextModel
 converter scope), and all remaining MmprojModel/vision/audio classes
 (vision field owns them).
 
-**Remaining**: of the 132 enumerated files below, 50 are whole-file
-done, 9 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **73 files are untouched** — each a
+**Remaining**: of the 132 enumerated files below, 53 are whole-file
+done, 10 are partial (above, excluding llama.py/qwen.py which L8 already
+counted as delivered-partial), and **69 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
