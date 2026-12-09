@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 111, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 112, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 46, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 45, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -2926,6 +2926,90 @@ int main() {
                     if (n.op == FusionOp::kMulMatId && n.inputs.size() == 6) post_seen = true;
                 }
                 check(post_seen, "muse-spark post_exp_norm input recorded");
+            }
+        }
+
+        // step35 (SWA pattern + optional QK norms/gate + dense/MoE probed FFN)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 2;
+            const int64_t n_head = 4, n_head_kv = 4, n_embd_head = n_embd / n_head;
+            const int64_t n_ff = 64, n_expert = 4;
+            const int64_t n_embd_gqa = n_embd_head * n_head_kv;
+
+            quant::MockGgufWriter w;
+            const std::string a = "step35";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-step35");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".feed_forward_length_shexp", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head_kv);
+            w.add_u32(a + ".attention.key_length", n_embd_head);
+            w.add_u32(a + ".attention.value_length", n_embd_head);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".attention.sliding_window", 64);
+            w.add_u32_array(a + ".attention.sliding_window_pattern", {1, 0});
+            w.add_f32(a + ".swiglu_clamp_exp", 7.0f);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32(a + ".expert_feed_forward_length", n_ff);
+            w.add_bool(a + ".expert_weights_norm", true);
+            // gating absent -> sigmoid default in graph builder
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                w.add_tensor(b + "attn_q.weight", {n_embd, n_embd_head * n_head});
+                w.add_tensor(b + "attn_k.weight", {n_embd, n_embd_gqa});
+                w.add_tensor(b + "attn_v.weight", {n_embd, n_embd_gqa});
+                w.add_tensor(b + "attn_q_norm.weight", {n_embd_head});
+                w.add_tensor(b + "attn_k_norm.weight", {n_embd_head});
+                w.add_tensor(b + "attn_gate.weight", {n_embd, n_head});
+                w.add_tensor(b + "attn_output.weight", {n_embd_head * n_head, n_embd});
+                if (i == 0) {
+                    w.add_tensor(b + "ffn_gate.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_up.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down.weight", {n_ff, n_embd});
+                } else {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                    w.add_tensor(b + "exp_probs_b.bias", {n_expert});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+                    w.add_tensor(b + "ffn_gate_shexp.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_up_shexp.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down_shexp.weight", {n_ff, n_embd});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("step35 factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "step35 factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Step35)) == "step35", "wire name step35");
+            if (res.model) {
+                check(res.model->hparams().is_swa(0) && !res.model->hparams().is_swa(1), "step35 swa pattern");
+                check(res.model->hparams().expert_gating_func == 2, "step35 gating defaults sigmoid wire");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "step35 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "step35 attn nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 1, "step35 moe node");
+                check(graph->node_count(FusionOp::kSigmoid) >= 2, "step35 attn gate sigmoids");
+                bool clamp_seen = false;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kMulMatId &&
+                        n.iparams[2] == static_cast<int64_t>(FusionFfnAct::kSwigluClamp)) {
+                        clamp_seen = true;
+                    }
+                }
+                check(clamp_seen, "step35 swiglu clamp recorded");
             }
         }
 
