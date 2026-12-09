@@ -51,6 +51,7 @@
 #include "model_shim_runtime.h"
 
 #include "adapters/model_wire.h"
+#include "adapters/quant_wire.h"
 #include "context/fusion_context.h"
 #include "fusion/common/fusion_core_seam_bindings.h"
 #include "fusion/common/fusion_json.h"
@@ -962,14 +963,20 @@ fusion_model * load_gguf_container(const char * path, std::string * error) {
 // tokenizer metadata (see their writer comments). Such files cannot boot
 // a server context honestly - there is no vocabulary to tokenize with.
 //
-// The server therefore accepts .quant containers carrying the FQM1
-// metadata envelope in the config blob:
+// The server therefore accepts .quant containers carrying EITHER
+// (a) the FQM1 metadata envelope in the config blob:
 //   config = "FQM1" (4B) || u32le json_len || JSON {
 //     "format": "fusion-server-quant-v1",
 //     "metadata": { GGUF-KV-compatible map: general.architecture,
 //                   "<arch>.context_length", ...,
 //                   tokenizer.ggml.tokens/scores/token_type, ... },
 //     "tensors": { "<name>": {"dims": [wire-order dims...]} } }
+// or (b) a converter-written QW01 wire section (hf-quants format,
+// QUANT_FLAG_WIRE_SECTION): read_model_wire_file sniffs QUA1 magic
+// and delegates to the wire reader, yielding a full ModelWireFile
+// (metadata + tensor bytes + type codes) served via the exact GGUF
+// arch path. Bare flat .quant files carrying NEITHER section fail
+// loudly naming both missing sections.
 // Tensors are read through quant::QuantReader (dequantized F32) and must
 // be GGUF-named (token_embd.weight, blk.N.*, output.weight, ...); dims
 // come from the envelope and are numel-validated against the payload.
@@ -1020,6 +1027,34 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
                     "': QuantReader invalid (bad QUA1 magic/header)");
     }
     const std::vector<uint8_t> config = reader.read_config();
+    const bool has_fqm1 = config.size() >= 4 && std::memcmp(config.data(), "FQM1", 4) == 0;
+    if (!has_fqm1) {
+        // Converter-written .quant files (hf-quants) carry the wire
+        // section (QW01) instead of an FQM1 envelope: read the whole
+        // ModelWireFile through the QUA1-sniffing wire reader and
+        // serve it via the exact GGUF arch path.
+        if (quant::adapters::quant_file_has_wire_section(path)) {
+            ModelWireFile wire;
+            quant::adapters::ModelWireIoResult io;
+            quant::adapters::read_model_wire_file(path, wire, io);
+            if (!io.ok) {
+                return fail(std::string(".quant (QW01) wire section in '") + path + "': " + io.error);
+            }
+            uint64_t file_size = 0;
+            {
+                std::ifstream in(path, std::ios::binary | std::ios::ate);
+                if (in) {
+                    file_size = static_cast<uint64_t>(in.tellg());
+                }
+            }
+            return load_from_model_wire(wire, file_size, path, error, ".quant (QW01 wire)",
+                                        fusion_model_container_kind::kQuant);
+        }
+        return fail(std::string(".quant container in '") + path +
+                    "': missing op: .quant container metadata section: no FQM1 metadata envelope in config "
+                    "blob and no QW01 wire section (bare flat .quant files carry no arch/tokenizer metadata "
+                    "or tensor dims and cannot boot a server context)");
+    }
     fusion_json envelope;
     {
         std::string env_error;
@@ -1145,16 +1180,39 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
     return load_from_model_wire(wire, file_size, path, error, ".quant (QUA1)", fusion_model_container_kind::kQuant);
 }
 
-bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out) {
+bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
+                     std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr) {
     quant::QuantReader reader(path);
     if (!reader.valid()) {
         return false;
     }
+    auto clear_outs = [&]() {
+        if (arch_wire_out != nullptr) *arch_wire_out = "";
+        if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = false;
+    };
     fusion_json envelope;
     std::string env_error;
     if (!quant_envelope_parse(reader.read_config(), envelope, env_error)) {
-        // No FQM1 envelope: fall back to the DenseModel
+        // No FQM1 envelope: converter-written files carry
+        // arch/context/chat-template in the QW01 wire section;
+        // read it through the hf-quants peek helper (metadata only,
+        // no tensor materialization).
+        if (quant::adapters::quant_file_has_wire_section(path)) {
+            std::string arch_s;
+            uint32_t ctx = 0;
+            bool has_chat = false;
+            if (!quant::adapters::quant_wire_peek_info(path, arch_s, ctx, has_chat)) {
+                clear_outs();
+                return false;
+            }
+            if (n_ctx_train_out != nullptr) *n_ctx_train_out = ctx;
+            if (arch_wire_out != nullptr) *arch_wire_out = arch_s;
+            if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = has_chat;
+            return true;
+        }
+        // Bare flat .quant: fall back to the DenseModel
         // TransformerConfig config blob (max_seq_len) when present.
+        clear_outs();
         if (n_ctx_train_out != nullptr && reader.header().config_size >= sizeof(quant::TransformerConfig)) {
             auto cfg = reader.read_config();
             if (cfg.size() >= sizeof(quant::TransformerConfig)) {
@@ -1169,20 +1227,25 @@ bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out) {
         return false;
     }
     if (!envelope.contains("metadata") || !envelope.at("metadata").is_object()) {
+        clear_outs();
         return false;
     }
     const fusion_json & meta = envelope.at("metadata");
     if (!meta.contains("general.architecture") || !meta.at("general.architecture").is_string()) {
+        clear_outs();
         return false;
     }
     const std::string arch = meta.at("general.architecture").get<std::string>();
     const std::string key = arch + ".context_length";
     if (!meta.contains(key) || !meta.at(key).is_number()) {
+        clear_outs();
         return false;
     }
     if (n_ctx_train_out != nullptr) {
         *n_ctx_train_out = static_cast<uint32_t>(meta.at(key).get<uint64_t>());
     }
+    if (arch_wire_out != nullptr) *arch_wire_out = arch;
+    if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = meta.contains("tokenizer.chat_template");
     return true;
 }
 
@@ -1382,9 +1445,9 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
 
 } // namespace
 
-// NOT-IMPLEMENTED-TRACKED[E-122]: .quant peek covers n_ctx_train
-// (QUA1 header) only; arch wire + chat template stay unknown for
-// .quant files until a wire-section (QW01) peek lands.
+// .quant peek (E-122): FQM1 envelope metadata when present, else
+// QW01 wire-section metadata (arch/context/chat-template), else the
+// bare-flat DenseModel TransformerConfig fallback (max_seq_len only).
 bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
                                  std::string * arch_wire_out, bool * has_chat_tmpl_out) {
     // Header-only peek for both containers (legacy name kept): FTINY001
@@ -1405,7 +1468,7 @@ bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
             return gguf_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out);
         }
         if (std::memcmp(magic, "QUA1", 4) == 0) {
-            return quant_peek_info(path, n_ctx_train_out);
+            return quant_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out);
         }
         if (std::memcmp(magic, "FTINY001", 8) != 0) {
             return false;

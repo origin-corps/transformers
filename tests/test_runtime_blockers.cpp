@@ -16,9 +16,12 @@
 #include "model_slot_sched.h"
 
 #include "fusion/common/fusion_chat.h"
+#include "adapters/model_wire.h"
+#include "adapters/quant_wire.h"
 #include "quant/quant_format.h"
 #include "quant/transformer.h"
 
+#include <array>
 #include <cstdint>
 #include <cmath>
 #include <cstdio>
@@ -977,11 +980,12 @@ int main() {
     // Fixture mirrors DenseModel::save byte layout exactly (QuantWriter:
     // header + TransformerConfig config blob + format-9 F32 blocks +
     // tensor table WITHOUT dims — live QUA1 has no dims/arch/tokenizer
-    // fields). The server loader must parse/integrity-check/decode the
-    // tensor sections and then fail BY NAME at the single named
-    // metadata seam (read_quant_container_metadata) until the
-    // hf-quants container section lands. Peek (header-only) succeeds
-    // from the existing TransformerConfig max_seq_len field.
+    // fields). The server loader parses/integrity-checks/decodes the
+    // tensor sections and then fails BY NAME naming both missing
+    // metadata sections (FQM1 envelope + QW01 wire section — bare flat
+    // .quant carrying neither). Peek (header-only) succeeds from the
+    // existing TransformerConfig max_seq_len field. (§9 covers the
+    // QW01 converter-written acceptance path.)
     {
         const std::string quant_path = tmp + "\\tiny_qwen3.quant";
         {
@@ -1052,11 +1056,15 @@ int main() {
             CHECK(n_ctx == 512);
         }
         // full load reaches the named metadata seam and fails by name
+        // (bare flat .quant: neither FQM1 envelope nor QW01 section;
+        // error must name BOTH missing sections)
         {
             std::string err;
             fusion_model * m = fusion_model_load_quant(quant_path.c_str(), &err);
             CHECK(m == nullptr);
             CHECK(err.find("missing op: .quant container metadata section") != std::string::npos);
+            CHECK(err.find("FQM1") != std::string::npos);
+            CHECK(err.find("QW01") != std::string::npos);
             if (m == nullptr && err.find("metadata section") == std::string::npos) {
                 std::printf(" quant load err: %s\n", err.c_str());
             }
@@ -1080,6 +1088,173 @@ int main() {
             CHECK(err.find(".quant container") != std::string::npos);
             uint32_t dummy = 0;
             CHECK(!fusion_model_tiny_peek_info(bad_path.c_str(), &dummy));
+        }
+    }
+
+    // =============== (9) converter-written .quant (QW01 wire section) ===============
+    // Fixture: read the §1 GGUF model as a ModelWireFile, write it back
+    // with the hf-quants quant_wire writer (QUA1 + QW01 section). The
+    // server must boot it via read_model_wire_file -> load_from_model_wire
+    // and decode bitwise-identically to the GGUF path; FSQ1 checkpoint
+    // capture/load on the .quant context round-trips bitwise; peek
+    // reads arch/context/chat-template from QW01 metadata (E-122).
+    {
+        using namespace quant::adapters;
+        ModelWireFile wire;
+        ModelWireIoResult io;
+        read_model_wire_file(model_path, wire, io);
+        CHECK(io.ok);
+        const std::string conv_quant_path = tmp + "\\tiny_qwen3_conv.quant";
+        {
+            ModelWireIoResult wio;
+            write_quant_wire_file(conv_quant_path, wire, wio);
+            CHECK(wio.ok);
+            if (!wio.ok) std::printf(" quant_wire write err: %s\n", wio.error.c_str());
+        }
+        CHECK(quant_file_has_wire_section(conv_quant_path));
+        {
+            ModelWireFile back;
+            ModelWireIoResult rio;
+            read_model_wire_file(conv_quant_path, back, rio);
+            CHECK(rio.ok);
+            CHECK(back.tensors.size() == wire.tensors.size());
+            CHECK(back.metadata.size() == wire.metadata.size());
+        }
+        // peek from QW01 metadata (E-122 arch/chat part)
+        {
+            uint32_t n_ctx = 0;
+            std::string arch;
+            bool has_chat = true;
+            CHECK(fusion_model_tiny_peek_info(conv_quant_path.c_str(), &n_ctx, &arch, &has_chat));
+            CHECK(n_ctx == 512);
+            CHECK(arch == "qwen3");
+            CHECK(has_chat == false); // plain fixture carries no chat template KV
+        }
+        // chat-template variant peek: chat=true from QW01 metadata
+        {
+            ModelWireFile wire_t = wire;
+            wire_t.metadata.emplace_back("tokenizer.chat_template",
+                                         ModelWireValue::make_string("{% for m in messages %}{{m.role}}: {{m.content}}{% endfor %}"));
+            const std::string conv_tmpl_path = tmp + "\\tiny_qwen3_conv_tmpl.quant";
+            ModelWireIoResult wio;
+            write_quant_wire_file(conv_tmpl_path, wire_t, wio);
+            CHECK(wio.ok);
+            uint32_t n_ctx = 0;
+            std::string arch;
+            bool has_chat = false;
+            CHECK(fusion_model_tiny_peek_info(conv_tmpl_path.c_str(), &n_ctx, &arch, &has_chat));
+            CHECK(n_ctx == 512);
+            CHECK(arch == "qwen3");
+            CHECK(has_chat == true);
+            // and it boots (chat template exposed to the shim)
+            std::string err;
+            fusion_model * mt = fusion_model_load_quant(conv_tmpl_path.c_str(), &err);
+            CHECK(mt != nullptr);
+            if (mt != nullptr) {
+                const char * tmpl = fusion_model_model_chat_template(mt, nullptr);
+                CHECK(tmpl != nullptr && std::string(tmpl).find("{% for m in messages %}") != std::string::npos);
+                fusion_model_destroy(mt);
+            }
+        }
+        // E-122: server peek delegates to quant_wire_peek_info for
+        // converter files — llama (128, no chat) + gemma2 (8192, chat)
+        // fixtures written with the quant_wire writer.
+        {
+            auto write_peek_fixture = [&](const std::string & p, const std::string & arch_wire,
+                                          uint32_t ctx_len, bool with_chat) {
+                ModelWireFile w;
+                w.version = 3;
+                w.alignment = 32;
+                w.metadata.emplace_back("general.architecture", ModelWireValue::make_string(arch_wire));
+                w.metadata.emplace_back(arch_wire + ".context_length", ModelWireValue::make_uint32(ctx_len));
+                if (with_chat) {
+                    w.metadata.emplace_back("tokenizer.chat_template",
+                                            ModelWireValue::make_string("{% for m in messages %}{{m.content}}{% endfor %}"));
+                }
+                ModelWireTensor t;
+                t.name = "token_embd.weight";
+                t.dimensions = {4};
+                t.data_type = 0;
+                t.bytes.resize(4 * sizeof(float));
+                std::memcpy(t.bytes.data(), std::array<float, 4>{1.0f, 2.0f, 3.0f, 4.0f}.data(), t.bytes.size());
+                w.tensors.push_back(std::move(t));
+                ModelWireIoResult wio;
+                write_quant_wire_file(p, w, wio);
+                CHECK(wio.ok);
+                if (!wio.ok) std::printf(" peek fixture write err: %s\n", wio.error.c_str());
+            };
+            struct PeekCase { const char * arch; uint32_t ctx; bool chat; };
+            const PeekCase cases[2] = {{"llama", 128, false}, {"gemma2", 8192, true}};
+            for (const auto & c : cases) {
+                const std::string p = tmp + "\\peek_" + c.arch + ".quant";
+                write_peek_fixture(p, c.arch, c.ctx, c.chat);
+                // hf-quants helper directly
+                {
+                    std::string h_arch;
+                    uint32_t h_ctx = 0;
+                    bool h_chat = false;
+                    CHECK(quant_wire_peek_info(p, h_arch, h_ctx, h_chat));
+                    CHECK(h_arch == c.arch);
+                    CHECK(h_ctx == c.ctx);
+                    CHECK(h_chat == c.chat);
+                }
+                // server peek (tiny_peek QUA1 branch -> helper) agrees
+                {
+                    uint32_t s_ctx = 0;
+                    std::string s_arch;
+                    bool s_chat = false;
+                    CHECK(fusion_model_tiny_peek_info(p.c_str(), &s_ctx, &s_arch, &s_chat));
+                    CHECK(s_ctx == c.ctx);
+                    CHECK(s_arch == c.arch);
+                    CHECK(s_chat == c.chat);
+                }
+            }
+        }
+        // decode equality vs GGUF path + FSQ1 checkpoint on .quant ctx
+        {
+            const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7};
+            const size_t n = toks.size();
+            std::vector<fusion_model_pos> poss(n);
+            for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+            std::map<int32_t, std::vector<float>> gguf_out;
+            run_separate(model_path, 0, toks, poss, &gguf_out);
+
+            std::string err;
+            fusion_model * mq = fusion_model_load_quant(conv_quant_path.c_str(), &err);
+            CHECK(mq != nullptr);
+            if (mq == nullptr) std::printf(" qw01 load err: %s\n", err.c_str());
+            fusion_model_context * ctxq = mq != nullptr ? fusion_model_create_context(mq, 512, 512, 512, 512) : nullptr;
+            CHECK(ctxq != nullptr);
+            const fusion_model_seq_id seq = 5;
+            auto run_toks = [&](const std::vector<fusion_model_token> & tk,
+                                const std::vector<fusion_model_pos> & ps) -> bool {
+                std::vector<fusion_model_seq_id> seqs(tk.size(), seq);
+                std::vector<int8_t> outputs(tk.size(), 1);
+                auto b = make_batch(seqs, tk, ps, outputs);
+                auto ext = b.render_ext();
+                return fusion_model_process(ctxq, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0;
+            };
+            CHECK(run_toks(toks, poss));
+            bool eq_gguf = true;
+            for (size_t p = 0; p < n; p++) eq_gguf &= bitwise_eq(logits_at(ctxq, (int32_t) p), gguf_out[(int32_t) p]);
+            CHECK(eq_gguf);
+
+            // checkpoint capture -> continuation -> load rollback -> bitwise re-fold
+            fusion_common_prompt_checkpoint ckpt;
+            ckpt.update_pos((int64_t) n, 0, (fusion_model_pos) n - 1);
+            ckpt.update_tgt(ctxq, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+            CHECK(!ckpt.data_tgt.empty());
+            const fusion_model_token cont_tok = 11;
+            CHECK(run_toks({cont_tok}, {(fusion_model_pos) n}));
+            auto cont_want = logits_at(ctxq, 0);
+            CHECK(!cont_want.empty());
+            CHECK(ckpt.load_tgt(ctxq, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+            CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctxq), seq) == (fusion_model_pos) n - 1);
+            CHECK(run_toks({cont_tok}, {(fusion_model_pos) n}));
+            CHECK(bitwise_eq(logits_at(ctxq, 0), cont_want));
+
+            fusion_model_context_destroy(ctxq);
+            fusion_model_destroy(mq);
         }
     }
 
