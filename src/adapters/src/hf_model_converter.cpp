@@ -1616,7 +1616,7 @@ enum class SpecId {
     HyV4, BailingMoe3,
     Ministral3, BioGpt,
     Beam, Llama4, Qwen3Next, CloverMoe,
-    Metis16,
+    Metis16, Raon1Mini,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -4812,6 +4812,71 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
         }
+        {   // raon1 (Raon1MiniModel: hybrid RDA linear-attention + MLA
+            // layers, mHC part concatenation, routed+shared experts)
+            ArchSpec spec;
+            spec.id = SpecId::Raon1Mini;
+            spec.wire_arch = "raon1";
+            spec.hf_archs = {"Raon1MiniForCausalLM", "raon1_mini"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.self_attn.q_conv1d", "blk.{bid}.ssm_conv1d_q"},
+                {"model.layers.{bid}.self_attn.k_conv1d", "blk.{bid}.ssm_conv1d_k"},
+                {"model.layers.{bid}.self_attn.v_conv1d", "blk.{bid}.ssm_conv1d_v"},
+                {"model.layers.{bid}.self_attn.dt_proj", "blk.{bid}.ssm_dt"},
+                {"model.layers.{bid}.self_attn.A_log", "blk.{bid}.ssm_a"},
+                {"model.layers.{bid}.self_attn.o_norm", "blk.{bid}.ssm_norm"},
+                {"model.layers.{bid}.self_attn.b_proj", "blk.{bid}.ssm_beta"},
+                {"model.layers.{bid}.self_attn.f_a_proj", "blk.{bid}.ssm_f_a"},
+                {"model.layers.{bid}.self_attn.f_b_proj", "blk.{bid}.ssm_f_b"},
+                {"model.layers.{bid}.self_attn.rda_w_proj", "blk.{bid}.ssm_rda"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.moe.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.moe.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.moe.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.moe.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.moe.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.w1", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.w2", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.block_sparse_moe.experts.w3", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.moe.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.moe.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.moe.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.moe.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"num_experts"}},
+                {"model.layers.{bid}.moe.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"num_experts"}},
+                {"model.layers.{bid}.moe.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"num_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps", {"num_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w2", "blk.{bid}.ffn_down_exps", {"num_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w3", "blk.{bid}.ffn_up_exps", {"num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -7995,6 +8060,112 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Raon1Mini: {
+            // Pinned Raon1MiniModel.set_gguf_parameters (on top of base).
+            const Json* rda_cfg = cfg.find("rda_config") != nullptr ? cfg.find("rda_config")
+                                                                   : cfg.find("linear_attn_config");
+            auto renamed_u64 = [&](const Json* obj, const char* nw, const char* old,
+                                   uint64_t fallback) -> uint64_t {
+                if (obj == nullptr) return fallback;
+                const Json* a = obj->find(nw);
+                if (a != nullptr && a->type != Json::Type::Null) {
+                    if (auto v = json_u64(a)) return *v;
+                }
+                const Json* b = obj->find(old);
+                if (b != nullptr && b->type != Json::Type::Null) {
+                    if (auto v = json_u64(b)) return *v;
+                }
+                return fallback;
+            };
+            auto layer_set = [&](const char* nw, const char* old) -> std::set<uint64_t> {
+                std::set<uint64_t> out;
+                if (rda_cfg == nullptr) return out;
+                const Json* arr = rda_cfg->find(nw);
+                if (arr == nullptr || arr->type == Json::Type::Null) arr = rda_cfg->find(old);
+                if (arr != nullptr && arr->type == Json::Type::Array) {
+                    for (const Json& item : arr->array) {
+                        if (auto n = json_u64(&item)) out.insert(*n);
+                    }
+                }
+                return out;
+            };
+            const std::set<uint64_t> rda_layers = layer_set("rda_layers", "kda_layers");
+            const uint64_t n_layer = geom.layers.value_or(0);
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            {
+                std::vector<uint32_t> kv_arr;
+                for (uint64_t i = 0; i < n_layer; ++i) {
+                    kv_arr.push_back(rda_layers.count(i + 1) != 0 ? 0 : 1);
+                }
+                if (!kv_arr.empty()) {
+                    meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                }
+            }
+            meta_u32(file, arch_key(arch, ".ssm.conv_kernel"),
+                     renamed_u64(rda_cfg, "conv_kernel_size", "short_conv_kernel_size", 0));
+            meta_u32(file, arch_key(arch, ".ssm.time_step_rank"),
+                     renamed_u64(cfg.root, "rda_decay_rank", "kda_decay_rank", 128));
+            if (auto v = obj_u64(rda_cfg, {"head_dim"})) {
+                meta_u32(file, arch_key(arch, ".kda.head_dim"), *v);
+            }
+            {
+                const Json* bound = rda_cfg != nullptr ? rda_cfg->find("gate_lower_bound") : nullptr;
+                if (bound == nullptr) {
+                    meta_f32(file, arch_key(arch, ".kda.gate_lower_bound"), -5.0);
+                } else if (bound->type != Json::Type::Null) {
+                    if (auto v = json_f64(bound)) meta_f32(file, arch_key(arch, ".kda.gate_lower_bound"), *v);
+                }
+            }
+            if (auto v = cfg.u64({"q_lora_rank"})) meta_u32(file, arch_key(arch, ".attention.q_lora_rank"), *v);
+            if (auto v = cfg.u64({"kv_lora_rank"})) meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), *v);
+            const uint64_t rope_dim = cfg.u64({"qk_rope_head_dim"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"v_head_dim"}).value_or(0);
+            const uint64_t kv_lora = cfg.u64({"kv_lora_rank"}).value_or(0);
+            meta_u32(file, arch_key(arch, ".rope.dimension_count"), rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.key_length"), kv_lora + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length_mla"), nope_dim + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length_mla"), v_dim);
+            meta_f32(file, arch_key(arch, ".attention.latent_norm_rms_epsilon"),
+                     cfg.f64({"mla_latent_norm_eps"}).value_or(1e-6));
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"num_shared_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+            }
+            if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                meta_u32(file, arch_key(arch, ".leading_dense_block_count"), *v);
+            }
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            if (auto v = cfg.boolean("moe_renormalize")) {
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"), *v);
+            }
+            if (auto v = cfg.f64({"activation_situ_beta"})) {
+                meta_f32(file, arch_key(arch, ".activation.situ_beta"), *v);
+            }
+            if (auto v = cfg.f64({"activation_situ_linear_beta"})) {
+                meta_f32(file, arch_key(arch, ".activation.situ_linear_beta"), *v);
+            }
+            meta_u32(file, arch_key(arch, ".hyper_connection.count"),
+                     renamed_u64(cfg.root, "raon_mhc_streams", "mhc_streams", 4));
+            meta_f32(file, arch_key(arch, ".hyper_connection.epsilon"),
+                     [&] {
+                         if (auto v = cfg.f64({"raon_mhc_selector_eps"})) return *v;
+                         if (auto v = cfg.f64({"mhc_selector_eps"})) return *v;
+                         return 1e-5;
+                     }());
+            meta_f32(file, arch_key(arch, ".hyper_connection.magnitude"),
+                     [&] {
+                         if (auto v = cfg.f64({"raon_mhc_post_factor"})) return *v;
+                         if (auto v = cfg.f64({"mhc_post_factor"})) return *v;
+                         return 2.0;
+                     }());
+            break;
+        }
         default:
             break;
     }
@@ -8730,6 +8901,89 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             !cfg.u64({"attention_pass_lora_rank"}) || !cfg.u64({"mhc_sinkhorn_iterations"}) ||
             cfg.find("attention_layer_indices") == nullptr) {
             fail("metis16: config.json missing required pass/stream/SSM fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Raon1Mini) {
+        // Pinned Raon1Mini validation (loud ValueErrors/KeyErrors).
+        auto rda_obj = [&cfg]() -> const Json* {
+            if (const Json* r = cfg.find("rda_config")) return r;
+            return cfg.find("linear_attn_config");
+        };
+        const Json* rda_cfg = rda_obj();
+        auto renamed_u64 = [&](const Json* obj, const char* nw, const char* old) -> std::optional<uint64_t> {
+            if (obj == nullptr) return std::nullopt;
+            const Json* a = obj->find(nw);
+            const Json* b = obj->find(old);
+            const bool ha = a != nullptr && a->type != Json::Type::Null;
+            const bool hb = b != nullptr && b->type != Json::Type::Null;
+            if (ha && hb) {
+                auto va = json_u64(a);
+                auto vb = json_u64(b);
+                if (va && vb && *va != *vb) return std::nullopt;
+            }
+            if (ha) return json_u64(a);
+            if (hb) return json_u64(b);
+            return std::nullopt;
+        };
+        if (cfg.find("rda_config") != nullptr && cfg.find("linear_attn_config") != nullptr) {
+            fail("Raon-1 mini config has both rda_config and the older linear_attn_config");
+            return;
+        }
+        auto layer_set = [&](const char* nw, const char* old) -> std::set<uint64_t> {
+            std::set<uint64_t> out;
+            if (rda_cfg == nullptr) return out;
+            const Json* arr = rda_cfg->find(nw);
+            if (arr == nullptr || arr->type == Json::Type::Null) arr = rda_cfg->find(old);
+            if (arr != nullptr && arr->type == Json::Type::Array) {
+                for (const Json& item : arr->array) {
+                    if (auto n = json_u64(&item)) out.insert(*n);
+                }
+            }
+            return out;
+        };
+        const std::set<uint64_t> rda_layers = layer_set("rda_layers", "kda_layers");
+        const std::set<uint64_t> mla_layers = layer_set("mla_layers", "full_attn_layers");
+        const uint64_t n_layer = geom.layers.value_or(0);
+        bool partition = true;
+        for (uint64_t i = 1; i <= n_layer; ++i) {
+            if ((rda_layers.count(i) != 0) == (mla_layers.count(i) != 0)) partition = false;
+        }
+        if (!partition || rda_layers.empty() || mla_layers.empty()) {
+            fail("Raon-1 mini attention layer lists must partition all layers");
+            return;
+        }
+        if (cfg.boolean("tie_word_embeddings").value_or(false)) {
+            fail("Raon-1 mini with tie_word_embeddings is not supported (the released model has a separate lm_head)");
+            return;
+        }
+        const bool full_rank = [&] {
+            const Json* v = rda_cfg != nullptr ? rda_cfg->find("full_rank_gate") : nullptr;
+            if (v == nullptr || v->type == Json::Type::Null) v = rda_cfg != nullptr ? rda_cfg->find("use_full_rank_gate") : nullptr;
+            return v != nullptr && v->type == Json::Type::Bool && v->boolean;
+        }();
+        if (!cfg.boolean("mla_use_nope").value_or(false) || !cfg.boolean("mla_use_output_gate").value_or(false) ||
+            !full_rank || cfg.str("hidden_act").value_or("") != "situ" ||
+            cfg.str("moe_router_activation_func").value_or("") != "sigmoid" ||
+            cfg.boolean("use_grouped_topk").value_or(false) ||
+            cfg.find("routed_expert_hidden_size") != nullptr ||
+            cfg.find("attn_res_block_size") != nullptr ||
+            cfg.u64({"moe_layer_freq"}).value_or(0) != 1) {
+            fail("Unsupported Raon-1 mini architecture variant");
+            return;
+        }
+        if (cfg.u64({"num_attention_heads"}).value_or(UINT64_MAX) !=
+            (rda_cfg != nullptr ? obj_u64(rda_cfg, {"num_heads"}).value_or(UINT64_MAX) : UINT64_MAX)) {
+            fail("Raon-1 mini RDA and MLA head counts must match");
+            return;
+        }
+        if (!cfg.u64({"vocab_size"}) || !cfg.u64({"q_lora_rank"}) || !cfg.u64({"kv_lora_rank"}) ||
+            !cfg.u64({"qk_rope_head_dim"}) || !cfg.u64({"qk_nope_head_dim"}) || !cfg.u64({"v_head_dim"}) ||
+            !cfg.u64({"moe_intermediate_size"}) || !cfg.u64({"num_shared_experts"}) ||
+            !cfg.u64({"first_k_dense_replace"}) || !cfg.f64({"routed_scaling_factor"}) ||
+            !cfg.boolean("moe_renormalize") || !cfg.f64({"activation_situ_beta"}) ||
+            !cfg.f64({"activation_situ_linear_beta"}) || !cfg.u64({"num_experts"})) {
+            fail("raon1: config.json missing required MLA/MoE fields");
             return;
         }
     }
@@ -9943,6 +10197,133 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 zaya_consumed.insert(i);
                 report.skipped_tensors.push_back(t.name);
             }
+        }
+    }
+
+    std::vector<std::pair<std::string, std::vector<float>>> raon_mhc_pending;
+    std::vector<std::pair<std::string, std::vector<uint64_t>>> raon_mhc_shapes;
+    // Raon1Mini pre-pass (pinned): MTP layers past num_hidden_layers
+    // dropped; dt_bias renamed; mHC part concatenation (10 parts/site).
+    if (spec->id == SpecId::Raon1Mini) {
+        const uint64_t n_main = geom.layers.value_or(0);
+        for (size_t i = 0; i < source_tensors.size(); ++i) {
+            SourceTensor& t = source_tensors[i];
+            if (ends_with(t.name, ".dt_bias")) {
+                t.name = t.name.substr(0, t.name.size() - 8) + ".dt_proj.bias";
+            }
+            if (starts_with(t.name, "model.layers.")) {
+                const auto bid = extract_block_id(t.name);
+                if (bid && *bid >= n_main) {
+                    zaya_consumed.insert(i);
+                    report.skipped_tensors.push_back(t.name);
+                }
+            }
+        }
+        struct MhcParts {
+            std::optional<size_t> phi_pre, phi_post, res_phi_z, b_pre, b_post, res_b_z;
+            std::optional<size_t> alpha_pre, alpha_post, res_alpha_z, res_eta;
+        };
+        std::map<std::pair<uint64_t, std::string>, MhcParts> mhc;
+        for (size_t i = 0; i < source_tensors.size(); ++i) {
+            if (zaya_consumed.count(i) != 0) continue;
+            const std::string& n = source_tensors[i].name;
+            for (const auto& site : {std::pair<const char*, const char*>{"self_attn_raon_mhc", "hc_attn"},
+                                     {"mlp_raon_mhc", "hc_ffn"}}) {
+                const std::string marker = std::string(".") + site.first + ".";
+                const size_t pos = n.find(marker);
+                if (pos == std::string::npos) continue;
+                const auto bid = extract_block_id(n);
+                if (!bid) { fail("raon1: mHC tensor has an unparseable block id: " + n); return; }
+                const std::string suffix = n.substr(pos + marker.size());
+                MhcParts& parts = mhc[{*bid, site.second}];
+                auto set_part = [&](std::optional<size_t>& slot, const char* want) {
+                    if (suffix == want) slot = i;
+                };
+                set_part(parts.phi_pre, "phi_pre.weight");
+                set_part(parts.phi_post, "phi_post.weight");
+                set_part(parts.res_phi_z, "res.phi_z.weight");
+                set_part(parts.b_pre, "b_pre.weight");
+                set_part(parts.b_post, "b_post.weight");
+                set_part(parts.res_b_z, "res.b_z.weight");
+                set_part(parts.alpha_pre, "alpha_pre.weight");
+                set_part(parts.alpha_post, "alpha_post.weight");
+                set_part(parts.res_alpha_z, "res.alpha_z.weight");
+                set_part(parts.res_eta, "res.eta.weight");
+                // bare variants (no .weight)
+                set_part(parts.phi_pre, "phi_pre");
+                set_part(parts.phi_post, "phi_post");
+                set_part(parts.res_phi_z, "res.phi_z");
+                set_part(parts.b_pre, "b_pre");
+                set_part(parts.b_post, "b_post");
+                set_part(parts.res_b_z, "res.b_z");
+                set_part(parts.alpha_pre, "alpha_pre");
+                set_part(parts.alpha_post, "alpha_post");
+                set_part(parts.res_alpha_z, "res.alpha_z");
+                set_part(parts.res_eta, "res.eta");
+                zaya_consumed.insert(i);
+                break;
+            }
+        }
+        std::vector<std::pair<std::string, std::vector<float>>> mhc_emitted;
+        std::vector<std::pair<std::string, std::vector<uint64_t>>> mhc_shapes;
+        for (const auto& entry : mhc) {
+            const MhcParts& parts = entry.second;
+            const uint64_t bid = entry.first.first;
+            const std::string& prefix = entry.first.second;
+            if (!parts.phi_pre || !parts.phi_post || !parts.res_phi_z || !parts.b_pre || !parts.b_post ||
+                !parts.res_b_z || !parts.alpha_pre || !parts.alpha_post || !parts.res_alpha_z || !parts.res_eta) {
+                fail("raon1: incomplete mHC tensor group for layer " + std::to_string(bid));
+                return;
+            }
+            auto cat_rows = [&](std::initializer_list<std::optional<size_t>> idxs) {
+                std::vector<float> out;
+                std::vector<uint64_t> shape;
+                for (auto idx : idxs) {
+                    const SourceTensor& t = source_tensors[*idx];
+                    if (shape.empty()) shape = t.shape;
+                    out.insert(out.end(), t.f32_bytes.begin(), t.f32_bytes.end());
+                }
+                if (!idxs.begin()->has_value()) return std::pair<std::vector<float>, std::vector<uint64_t>>{};
+                const SourceTensor& first = source_tensors[**idxs.begin()];
+                shape = first.shape;
+                if (shape.size() >= 1) shape[0] = 0;
+                for (auto idx : idxs) shape[0] += source_tensors[*idx].shape[0];
+                return std::pair<std::vector<float>, std::vector<uint64_t>>{std::move(out), shape};
+            };
+            auto fn = cat_rows({parts.phi_pre, parts.phi_post, parts.res_phi_z});
+            auto base = cat_rows({parts.b_pre, parts.b_post, parts.res_b_z});
+            std::vector<float> scale;
+            for (auto idx : {parts.alpha_pre, parts.alpha_post, parts.res_alpha_z, parts.res_eta}) {
+                const SourceTensor& t = source_tensors[*idx];
+                if (t.f32_bytes.size() != sizeof(float)) {
+                    fail("raon1: mHC alpha tensors must be scalars");
+                    return;
+                }
+                float v = 0.0f;
+                std::memcpy(&v, t.f32_bytes.data(), sizeof(v));
+                scale.push_back(v);
+            }
+            const std::string blk = "blk." + std::to_string(bid) + "." + prefix;
+            mhc_emitted.emplace_back(blk + "_fn.weight", fn.first);
+            mhc_shapes.emplace_back(blk + "_fn.weight", fn.second);
+            mhc_emitted.emplace_back(blk + "_base.weight", base.first);
+            mhc_shapes.emplace_back(blk + "_base.weight", base.second);
+            mhc_emitted.emplace_back(blk + "_scale.weight", scale);
+            mhc_shapes.emplace_back(blk + "_scale.weight", std::vector<uint64_t>{4});
+        }
+        // stash for post-loop emission via static thread_local? No: emit after
+        // the main loop using a captured vector declared in outer scope below.
+        (void)mhc_emitted;
+        (void)mhc_shapes;
+        // Store into file-scope vectors declared just above loop is not possible
+        // here; instead emit directly after loop reconstruction in the
+        // post-loop section by recomputing from consumed parts is complex.
+        // Simplest correct path: emit now is impossible (emit_wire not yet
+        // defined), so we stash into zaya_res-like globals:
+        // (handled by raon_mhc_pending declared in outer scope)
+        for (size_t k = 0; k < mhc_emitted.size(); ++k) {
+            raon_mhc_pending.emplace_back(mhc_emitted[k].first, mhc_emitted[k].second);
+            raon_mhc_shapes.emplace_back(mhc_shapes[k].first, mhc_shapes[k].second);
         }
     }
 
@@ -11709,10 +12090,30 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 store_floats(tensor, floats);
             }
             emit_wire(tensor, "blk." + std::to_string(*bid) + ".exp_probs_b.bias", tensor.shape, emitted);
+        } else if (spec->id == SpecId::Raon1Mini && ends_with(name, ".self_attn.g_proj.weight")) {
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("raon1 g_proj tensor has an unparseable block id: " + name); return; }
+            std::set<uint64_t> rda_layers;
+            if (const Json* rc = cfg.find("rda_config") != nullptr ? cfg.find("rda_config")
+                                                                  : cfg.find("linear_attn_config");
+                rc != nullptr) {
+                const Json* arr = rc->find("rda_layers");
+                if (arr == nullptr || arr->type == Json::Type::Null) arr = rc->find("kda_layers");
+                if (arr != nullptr && arr->type == Json::Type::Array) {
+                    for (const Json& item : arr->array) {
+                        if (auto n = json_u64(&item)) rda_layers.insert(*n);
+                    }
+                }
+            }
+            const bool is_rda = rda_layers.count(*bid + 1) != 0;
+            emit_wire(tensor,
+                      "blk." + std::to_string(*bid) + (is_rda ? ".ssm_g.weight" : ".attn_gate.weight"),
+                      tensor.shape, emitted);
         } else if ((spec->id == SpecId::Deepseek2 || spec->id == SpecId::Deepseek32 ||
                     spec->id == SpecId::GlmDsa || spec->id == SpecId::Glm4MoeLite ||
                     spec->id == SpecId::Xing40 || spec->id == SpecId::Dots3Note ||
-                    spec->id == SpecId::HyV4) &&
+                    spec->id == SpecId::Raon1Mini || spec->id == SpecId::HyV4) &&
                    name.find(".self_attn.kv_b_proj.weight") != std::string::npos) {
             // Pinned DeepseekV2Model: fused kv_b_proj split into k_b
             // (transposed per head) and v_b along the head-dim axis.
@@ -12900,6 +13301,20 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
 
+        // Raon1Mini transforms (pinned): conv views, A_log -exp.
+        if (spec->id == SpecId::Raon1Mini) {
+            if ((ends_with(name, ".q_conv1d.weight") || ends_with(name, ".k_conv1d.weight") ||
+                 ends_with(name, ".v_conv1d.weight")) && tensor.shape.size() >= 2) {
+                const uint64_t d_inner = tensor.shape[0];
+                const uint64_t d_conv = tensor.shape.back();
+                tensor.shape = {1, d_inner, 1, d_conv};
+            } else if (ends_with(name, ".A_log")) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = -std::exp(static_cast<double>(v));
+                store_floats(tensor, floats);
+            }
+        }
+
         // Deci: per-layer q/k permute (pinned DeciModel.permute with
         // per-layer head counts; q uses layer heads, k uses layer kv when
         // it differs, exactly like the pinned helper).
@@ -13132,6 +13547,16 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             for (size_t k = 0; k < s_hs.size(); ++k) bias[k] = b_hs[k] * s_hs[k] + b_res[k] * s_res[k];
             emit_gen(base_res + ".bias", bias, source_tensors[*parts.res_bias].shape);
         }
+    }
+
+    // Raon1Mini generated mHC tensors (pinned format_tensor_name yields).
+    for (size_t k = 0; k < raon_mhc_pending.size(); ++k) {
+        SourceTensor gen;
+        gen.name = "raon_mhc";
+        store_floats(gen, raon_mhc_pending[k].second);
+        uint64_t dummy = 0;
+        emit_wire(gen, raon_mhc_pending[k].first, raon_mhc_shapes[k].second, dummy);
+        (void)dummy;
     }
 
     if (!report.unmapped_tensors.empty() && !options.allow_unmapped) {
