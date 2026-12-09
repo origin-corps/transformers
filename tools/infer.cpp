@@ -8,6 +8,8 @@
 #endif
 #include "quant/detail/cli_parse.h"
 
+#include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <string>
 #include <filesystem>
@@ -110,6 +112,20 @@ int main(int argc, char** argv) {
         if (!quant::adapters::load_model_any(model_path, model, &load_err))
             throw std::runtime_error(load_err);
 #else
+        {
+            // Adapters-off build: refuse GGUF by suffix with the remedy
+            // this binary can actually offer (DenseModel's own message
+            // references the adapter loader, which is not linked here).
+            std::string lower = model_path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return (char)std::tolower(c); });
+            if (lower.size() >= 5 && lower.substr(lower.size() - 5) == ".gguf") {
+                std::cerr << "Error loading model: input is GGUF; this build loads native "
+                             "`.quant` only. Convert first, or rebuild with QUANT_BUILD_ADAPTERS=ON."
+                          << std::endl;
+                return 1;
+            }
+        }
         model.load(model_path);
 #endif
     } catch (const std::exception& e) {
