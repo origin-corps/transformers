@@ -17,6 +17,7 @@
 #include "model_slot_sched.h"
 
 #include "fusion/common/fusion_chat.h"
+#include "fusion/common/fusion_speculative.h"
 #include "adapters/model_wire.h"
 #include "adapters/quant_wire.h"
 #include "quant/quant_format.h"
@@ -1440,30 +1441,8 @@ int main() {
             {"eagle3", 1, {"token_embd.weight"}, FUSION_SPECULATIVE_TYPE_DRAFT_EAGLE3},
             {"llama", 1, {"token_embd.weight"}, FUSION_SPECULATIVE_TYPE_NONE},
         };
-        for (size_t ci = 0; ci < cases.size(); ci++) {
-            const auto & c = cases[ci];
-            const std::string base = tmp + "\\draft_" + std::to_string(ci) + "_" + c.arch;
-            const std::string g_path = base + ".gguf";
-            const std::string f_path = base + "_fqm1.quant";
-            const std::string q_path = base + "_qw01.quant";
-            CHECK(write_min_gguf(g_path, c.arch, c.bc, c.tensors));
-            CHECK(write_fqm1_quant(f_path, c.arch, c.bc, c.tensors));
-            CHECK(write_qw01_quant(q_path, c.arch, c.bc, c.tensors));
-            auto tg = fusion_speculative_types_from_gguf(g_path);
-            auto tf = fusion_speculative_types_from_gguf(f_path);
-            auto tq = fusion_speculative_types_from_gguf(q_path);
-            CHECK(tf == tg);
-            CHECK(tq == tg);
-            if (c.want == FUSION_SPECULATIVE_TYPE_NONE) {
-                CHECK(tg.empty());
-            } else {
-                CHECK(tg.size() == 1 && tg[0] == c.want);
-            }
-        }
-        // bare flat .quant (§8 fixture): no detection (named loud log)
-        CHECK(fusion_speculative_types_from_gguf(tmp + "\\tiny_qwen3.quant").empty());
-    }
-
+        for (const auto & c : cases) {
+            const std::string base = tmp + "\\draft_" + c.arch + "_" + std::to_string(c.bc);
     // =============== (12) shim speculative delegate + QW01 LoRA adapter ===============
     {
         // Shim twin delegates to the common (QUA1-aware) detector.

@@ -12,8 +12,12 @@
 
 #include "fusion/common/fusion_speculative.h"
 
+#include "adapters/model_wire.h"
+#include "adapters/quant_wire.h"
 #include "fusion/common/fusion_common.h"
+#include "fusion/common/fusion_json.h"
 #include "fusion/common/fusion_log.h"
+#include "quant/quant_format.h"
 
 #include <algorithm>
 #include <cmath>
@@ -161,10 +165,26 @@ struct gguf_reader {
 
 } // namespace
 
-// NOT-IMPLEMENTED-TRACKED[E-121]: draft auto-detection parses GGUF wire
-// layout only (hand-rolled gguf_reader); .quant draft models get no
-// auto-detection until a container-neutral reader exists.
+namespace {
+
+std::vector<fusion_speculative_type> fusion_speculative_types_from_quant(const std::string & path);
+
+} // namespace
+
+// Draft auto-detection (E-121 resolved): GGUF wire layout via the
+// hand-rolled gguf_reader above; .quant (QUA1) drafts via the QUA1
+// branch below (FQM1 envelope or QW01 wire section, shared
+// spec_types_from_arch_tensors tail), so .quant twins detect
+// identically to their GGUF originals. Entry point name kept for
+// API compatibility.
 std::vector<fusion_speculative_type> fusion_speculative_types_from_gguf(const std::string & path) {
+    {
+        std::ifstream sniff(path, std::ios::binary);
+        char magic4[4] = {};
+        if (sniff && sniff.read(magic4, 4) && std::memcmp(magic4, "QUA1", 4) == 0) {
+            return fusion_speculative_types_from_quant(path);
+        }
+    }
     gguf_reader r;
     r.in.open(path, std::ios::binary);
     if (!r.in) {
@@ -230,6 +250,124 @@ std::vector<fusion_speculative_type> fusion_speculative_types_from_gguf(const st
     }
     return {};
 }
+
+namespace {
+
+// Shared detection tail (E-121): arch dflash/eagle3 shortcuts, else
+// MTP when block_count>0 and tensor blk.{bc-1}.nextn.eh_proj.weight
+// exists. GGUF, FQM1-envelope .quant and QW01 wire .quant all feed
+// (arch, block_count, tensor names) here so twins detect identically.
+std::vector<fusion_speculative_type> spec_types_from_arch_tensors(
+        const std::string & arch, uint32_t block_count, bool have_block_count,
+        const std::vector<std::string> & tensor_names) {
+    if (arch == "dflash") {
+        FUSION_LOG_INF("auto-detected speculative type '%s' from the draft model metadata\n",
+                       fusion_speculative_type_to_str(FUSION_SPECULATIVE_TYPE_DRAFT_DFLASH).c_str());
+        return { FUSION_SPECULATIVE_TYPE_DRAFT_DFLASH };
+    }
+    if (arch == "eagle3") {
+        FUSION_LOG_INF("auto-detected speculative type '%s' from the draft model metadata\n",
+                       fusion_speculative_type_to_str(FUSION_SPECULATIVE_TYPE_DRAFT_EAGLE3).c_str());
+        return { FUSION_SPECULATIVE_TYPE_DRAFT_EAGLE3 };
+    }
+    if (!have_block_count || block_count == 0) {
+        return {};
+    }
+    const std::string want = "blk." + std::to_string(block_count - 1) + ".nextn.eh_proj.weight";
+    for (const auto & name : tensor_names) {
+        if (name == want) {
+            return { FUSION_SPECULATIVE_TYPE_DRAFT_MTP };
+        }
+    }
+    return {};
+}
+
+bool json_u32(const fusion_json & obj, const std::string & key, uint32_t & out) {
+    if (!obj.contains(key) || !obj.at(key).is_number()) return false;
+    out = static_cast<uint32_t>(obj.at(key).get<uint64_t>());
+    return true;
+}
+
+// .quant (QUA1) draft auto-detection (E-121): FQM1 envelope metadata
+// (arch/block_count + QuantReader tensor names) or QW01 wire-section
+// metadata (quant_wire_peek_info arch + wire block_count/tensor
+// names). Bare flat .quant carrying neither section loud-fails by
+// name (named error log; empty result keeps the historical
+// no-detection contract of this entry point).
+std::vector<fusion_speculative_type> fusion_speculative_types_from_quant(const std::string & path) {
+    quant::QuantReader reader(path);
+    if (!reader.valid()) {
+        FUSION_LOG_ERR("fusion_speculative_types_from_gguf: '.quant' draft model '%s' is not a readable "
+                       "QUA1 container (missing op: .quant container parse)\n", path.c_str());
+        return {};
+    }
+    const std::vector<uint8_t> config = reader.read_config();
+    const bool has_fqm1 = config.size() >= 4 && std::memcmp(config.data(), "FQM1", 4) == 0;
+    if (has_fqm1) {
+        fusion_json env;
+        try {
+            if (config.size() < 8) throw std::runtime_error("truncated FQM1 envelope");
+            uint32_t json_len = 0;
+            std::memcpy(&json_len, config.data() + 4, sizeof(json_len));
+            if (json_len == 0 || size_t(json_len) > config.size() - 8) {
+                throw std::runtime_error("FQM1 envelope JSON length out of range");
+            }
+            env = fusion_json::parse(std::string(reinterpret_cast<const char *>(config.data() + 8), size_t(json_len)));
+        } catch (const std::exception & e) {
+            FUSION_LOG_ERR("fusion_speculative_types_from_gguf: FQM1 envelope in '.quant' draft model '%s': %s\n",
+                           path.c_str(), e.what());
+            return {};
+        }
+        if (!env.is_object() || !env.contains("metadata") || !env.at("metadata").is_object()) {
+            FUSION_LOG_ERR("fusion_speculative_types_from_gguf: FQM1 envelope in '.quant' draft model '%s' "
+                           "has no metadata object\n", path.c_str());
+            return {};
+        }
+        const fusion_json & meta = env.at("metadata");
+        std::string arch;
+        if (meta.contains("general.architecture") && meta.at("general.architecture").is_string()) {
+            arch = meta.at("general.architecture").get<std::string>();
+        }
+        uint32_t block_count = 0;
+        const bool have_bc = json_u32(meta, arch + ".block_count", block_count);
+        return spec_types_from_arch_tensors(arch, block_count, have_bc, reader.tensor_names());
+    }
+    if (quant::adapters::quant_file_has_wire_section(path)) {
+        std::string arch;
+        uint32_t ctx = 0;
+        bool has_chat = false;
+        if (!quant::adapters::quant_wire_peek_info(path, arch, ctx, has_chat)) {
+            FUSION_LOG_ERR("fusion_speculative_types_from_gguf: QW01 wire peek failed for '.quant' draft model '%s'\n",
+                           path.c_str());
+            return {};
+        }
+        quant::adapters::ModelWireFile wire;
+        quant::adapters::ModelWireIoResult io;
+        quant::adapters::read_model_wire_file(path, wire, io);
+        if (!io.ok) {
+            FUSION_LOG_ERR("fusion_speculative_types_from_gguf: QW01 wire read failed for '.quant' draft model '%s': %s\n",
+                           path.c_str(), io.error.c_str());
+            return {};
+        }
+        uint32_t block_count = 0;
+        bool have_bc = false;
+        if (const auto * v = wire.find_metadata(arch + ".block_count")) {
+            if (auto u = v->as_unsigned()) { block_count = static_cast<uint32_t>(*u); have_bc = true; }
+            else if (auto s = v->as_signed()) { block_count = static_cast<uint32_t>(*s); have_bc = true; }
+        }
+        std::vector<std::string> names;
+        names.reserve(wire.tensors.size());
+        for (const auto & t : wire.tensors) names.push_back(t.name);
+        return spec_types_from_arch_tensors(arch, block_count, have_bc, names);
+    }
+    FUSION_LOG_ERR("fusion_speculative_types_from_gguf: '.quant' draft model '%s': missing op: .quant "
+                   "container metadata section: no FQM1 metadata envelope in config blob and no QW01 wire "
+                   "section (bare flat .quant files carry no arch/block_count metadata for auto-detection)\n",
+                   path.c_str());
+    return {};
+}
+
+} // namespace
 
 int32_t fusion_speculative_n_max(const fusion_params_speculative * spec) {
     int32_t n_max = 0;

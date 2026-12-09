@@ -79,6 +79,9 @@ target_include_directories(fusion-common PRIVATE
 
 # Vendored JSON library: PRIVATE (wrapper decision, see header of this file).
 target_link_libraries(fusion-common PRIVATE fusion_json_vendor)
+# .quant draft auto-detection (E-121): QuantReader (QUA1/FQM1) + wire
+# reader (QW01) for speculative type inference from .quant drafts.
+target_link_libraries(fusion-common PRIVATE quant_format quant_model_wire)
 # Vendored HTTP library: PRIVATE. fusion_http.h is an internal header; its
 # pure-string helpers are the documented public surface.
 target_link_libraries(fusion-common PRIVATE httplib)
