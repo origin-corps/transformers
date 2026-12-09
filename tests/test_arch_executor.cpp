@@ -1776,6 +1776,33 @@ int main() {
         }
     }
 
+    // ---- build_ffn gated relu_sqr: relu(gate)^2 * up, then down ----
+    // x=[-2,3]; gate=I -> [-2,3]; relu_sqr -> [0,9]; up=2I -> [-4,6];
+    // product [0,54]; down=I -> [0,54].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("xffn_grs", 2, 1);
+        auto gate_w = graph.input_tensor("gatew_ffn_grs", 2, 2);
+        auto up_w = graph.input_tensor("upw_ffn_grs", 2, 2);
+        auto down_w = graph.input_tensor("downw_ffn_grs", 2, 2);
+        graph.t_logits = graph.build_ffn(x, up_w, quant::FusionTensor::absent(), gate_w,
+                                         quant::FusionTensor::absent(), down_w,
+                                         quant::FusionTensor::absent(), quant::FusionFfnAct::kReluSqr, 0);
+        const float xd[2] = {-2.0f, 3.0f};
+        const float ident[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+        const float two_i[4] = {2.0f, 0.0f, 0.0f, 2.0f};
+        Inputs inputs;
+        inputs["xffn_grs"] = {xd, 2};
+        inputs["gatew_ffn_grs"] = {ident, 4};
+        inputs["upw_ffn_grs"] = {two_i, 4};
+        inputs["downw_ffn_grs"] = {ident, 4};
+        std::vector<float> logits;
+        if (run_case("ffn_gated_relu_sqr", graph, inputs, logits)) {
+            check_vec("ffn_gated_relu_sqr", logits, {0.0, 54.0}, 1e-4);
+        }
+    }
+
     // ---- mul_mat_id llama4 ordering: router weights scale expert
     // inputs before the FFN instead of scaling outputs after. ----
     // n_expert=2 n_used=1; expert0 FFN(x)=x^2; expert1=0; router picks
