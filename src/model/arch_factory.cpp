@@ -502,6 +502,9 @@ ArchFactoryResult make_arch_model(QuantArch arch, const FusionFileManifest& mani
     return result;
 }
 
+// NOT-IMPLEMENTED-TRACKED[E-119]: this bytes entry point parses GGUF wire
+// layout only (parse_mock_gguf); there is no .quant-bytes factory path, so
+// .quant models cannot enter through the arch factory from memory.
 ArchFactoryResult make_arch_model_from_bytes(const std::vector<uint8_t>& bytes) {
     ArchFactoryResult result;
     FusionFileManifest manifest;

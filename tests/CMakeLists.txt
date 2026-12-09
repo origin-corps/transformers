@@ -521,6 +521,12 @@ target_include_directories(test_model_schema_specfields PRIVATE
     ${CMAKE_SOURCE_DIR}/src/model_server
     ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
     ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
+add_quant_test_full(test_gguf_peek_info test_gguf_peek_info.cpp quant_model_server ${_default_timeout})
+set_tests_properties(test_gguf_peek_info PROPERTIES LABELS "inference")
+target_include_directories(test_gguf_peek_info PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/model_server
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
+    ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
 add_quant_test_full(test_server_base64_tokens test_server_base64_tokens.cpp quant_model_server ${_default_timeout})
 set_tests_properties(test_server_base64_tokens PROPERTIES LABELS "inference")
 target_include_directories(test_server_base64_tokens PRIVATE
