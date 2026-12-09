@@ -248,6 +248,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/beam.cpp
   src/model/arch/maple.cpp
   src/model/arch/clover_moe.cpp
+  src/model/arch/ergo.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC ${FUSION_PUBLIC_INCLUDE})

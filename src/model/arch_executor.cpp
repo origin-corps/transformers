@@ -956,8 +956,14 @@ case FusionOp::kMulMatId: {
                     }
                     const int64_t seq_bias_mask = node.iparams[5];
                     const int64_t seq_bias_count = ((seq_bias_mask & 2) != 0) + ((seq_bias_mask & 4) != 0);
-                    if ((seq_bias_mask & 1) != 0 || node.inputs.size() != 4 + static_cast<size_t>(seq_bias_count)) {
-                        return bad_inputs();
+                    const bool seq_has_post_norm =
+                        node.inputs.size() == 4 + static_cast<size_t>(seq_bias_count) + 1;
+                    if ((seq_bias_mask & 1) != 0 || node.inputs.size() != 4 + static_cast<size_t>(seq_bias_count) ||
+                        seq_has_post_norm) {
+                        if ((seq_bias_mask & 1) != 0 ||
+                            (node.inputs.size() != 4 + static_cast<size_t>(seq_bias_count) && !seq_has_post_norm)) {
+                            return bad_inputs();
+                        }
                     }
                     auto * seq_up_exp = in(0);
                     auto * seq_down_exp = in(1);
@@ -1046,6 +1052,22 @@ case FusionOp::kMulMatId: {
                     if (seq_down_b && seq_down_id) {
                         seq_down_id = quant_tensor_add_id(ctx, seq_down_id, seq_down_b, seq_ids);
                     }
+                    if (seq_has_post_norm && seq_down_id) {
+                        // Ergo per-expert output norm: rms_norm(down) *
+                        // post_exp_norm[expert] gathered by selected ids,
+                        // applied before router weighting.
+                        auto * post_norm_w = in(static_cast<int>(4 + seq_bias_count));
+                        const FusionTensor & post_norm_d =
+                            input_desc(st, node, static_cast<size_t>(4 + seq_bias_count));
+                        if (post_norm_d.ne_dim(1) != seq_n_expert || post_norm_d.ne_dim(0) != seq_downd.ne_dim(1)) {
+                            return bad_inputs();
+                        }
+                        auto * normed = quant_tensor_rms_norm(ctx, seq_down_id, node.fparams[3]);
+                        auto * ids_flat = quant_tensor_reshape_1d(ctx, seq_ids, seq_n_used * seq_tokens);
+                        auto * gathered = quant_tensor_get_rows(ctx, post_norm_w, ids_flat);
+                        auto * gathered3 = quant_tensor_reshape_3d(ctx, gathered, seq_downd.ne_dim(1), seq_n_used, seq_tokens);
+                        seq_down_id = quant_tensor_mul(ctx, normed, gathered3);
+                    }
                     quant_tensor_tensor * seq_weighted =
                         (seq_down_id && seq_weights) ? quant_tensor_mul(ctx, seq_down_id, seq_weights) : nullptr;
                     if (!seq_weighted) {
@@ -1077,6 +1099,10 @@ case FusionOp::kMulMatId: {
                 // (iparams[5]: bit0 gate, bit1 up, bit2 down, in that order).
                 const int64_t bias_mask = node.iparams[5];
                 const int64_t bias_count = ((bias_mask & 1) != 0) + ((bias_mask & 2) != 0) + ((bias_mask & 4) != 0);
+                if (node.inputs.size() == 5 + static_cast<size_t>(bias_count) + 1) {
+                    return fail("executor: gated mul_mat_id with post_exp_norm is unsupported (seq path only) at node " +
+                                std::to_string(ni));
+                }
                 if (node.inputs.size() < 5 || node.inputs.size() != 5 + static_cast<size_t>(bias_count)) {
                     return bad_inputs();
                 }
