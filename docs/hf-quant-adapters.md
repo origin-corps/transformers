@@ -204,6 +204,39 @@ or checkpoints with `quantization_config` `quant_method="bitsandbytes"`,
   and calibration are not reimplemented here; checkpoint dequantization +
   converter paths are proven.
 
+## Native `.quant` output container (primary since this slice)
+
+`.quant` (QUA1) is the primary container; GGUF (`write_model_wire_file`)
+remains as the adapter/bridge path and is **not** deleted. Converter output
+dispatches on the output path suffix: `*.quant` writes the native container
+via `write_quant_wire_file` (`src/adapters/src/quant_wire.cpp`), every other
+path writes the GGUF bridge. `read_model_wire_file` sniffs QUA1 magic and
+delegates to the wire-section reader, so `.quant -> GGUF -> .quant` and any
+in-memory `ModelWireFile -> .quant` both work through the converter stack.
+
+**Format decision (additive, lossless):** header version stays 1; a new flag
+bit `QUANT_FLAG_WIRE_SECTION` (1<<1) signals a trailing wire section inside
+the D-45 SHA256 payload: `QW01` section (wire version, alignment, ordered
+metadata with GGUF-identical value encoding, tensors with wire dims +
+data_type + verbatim bytes) + `QWFE` footer (20B). Legacy `QuantReader`
+ignores trailing bytes and accepts these files unchanged. The wire section
+is authoritative (bitwise); native blocks mirror only F32 wire tensors as
+Q_32 blocks (32768-weight chunks, DenseModel::save style) so native readers
+can load them, and llama files additionally carry a metadata-mapped
+`TransformerConfig` blob plus DenseModel-name alias entries sharing those
+blocks — making converter `.quant` files loadable via `load_model_any` /
+`DenseModel::load`. Non-F32 tensors exist only in the wire section (zero
+native blocks; never mislabelled with a native format id). Loud failures by
+name cover nested arrays, duplicate keys/names, zero dims, bad alignment,
+unsupported versions, oversized names, missing/corrupt footer or section,
+SHA mismatch, and legacy `.quant` files without a wire section.
+
+**Remaining GGUF-default call sites (by design, bridge only):** the HF
+converter for non-`.quant` output paths; `convert_matrix::quant_to_gguf`
+(lossless via wire section when present, legacy minimal F32 otherwise);
+`gguf_to_quant_streaming` / native `.quant -> safetensors` in convert_matrix
+(unchanged native paths, no wire metadata either direction).
+
 ## Verification
 
 All `-j1`, targeted, Ninja/Release/clang, build dir `.ztmp/build-hfquant`:
@@ -212,6 +245,7 @@ All `-j1`, targeted, Ninja/Release/clang, build dir `.ztmp/build-hfquant`:
 |---|---|
 | `test_hf_quant_adapters` (new) | passed — GPTQ 2/3/4/8-bit (act-order `g_idx`, per-channel −1, contiguous, symmetric, v2) exact values; AWQ 2/3/4-bit interleaved exact values incl. literal packed-word proof; AWQ `gemv` identity packing exact (adapter + llama e2e); AWQ `gemv_fast` interleaved packing exact vs independently derived forward pack (also cross-checked against a NumPy reimplementation of `pack_intweight`); BNB NF4 custom-map + built-in table, FP4 e2m1, double-quant nested absmax exact; BNB 8-bit row-absmax exact (adapter + llama e2e); FP8 E4M3FN/E5M2 decoders + scalar/per-row/block/flat-block scales exact; EXL3 codebook constants, all-zero/mixed-tile Hadamard references, half-rate mul1, q4nx zero/ones-stream references, r4nx zero-stream, embedding-ring decode (adapter + llama e2e), and llama e2e; converter end-to-end GPTQ-llama / AWQ-qwen2 / BNB-llama / FP8-qwen2 with exact wire values; loud failures for exl2/qtip/awq-gemv_fast-without-qweight/malformed-exl3 naming the format |
 | `test_hf_converter` (extended) | passed — all pre-existing arch sections plus new GPTQ synthetic-checkpoint section (exact wire values incl. llama q permutation) and exl2 loud-failure section |
+| `test_quant_wire` (new) | passed — ModelWireFile ↔ .quant bitwise roundtrip (all metadata types/arrays, F32/Q8_0/BF16-code tensors); native QuantReader valid+SHA+F32 mirror exact; .quant→GGUF→.quant bitwise; HF llama → .quant direct with wire tensors+metadata equal to GGUF path; DenseModel::load(.quant) logits bitwise equal GGUF-wire path; packed GPTQ HF → .quant exact gate values; loud failures (nested arrays, dup key/name, zero dim, alignment, version, oversized name, legacy .quant, corrupt footer, GGUF-to-quant-reader) |
 
 Never run, per hard rules: any grammar test, `test_fusion_seams`.
 
