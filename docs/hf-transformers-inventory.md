@@ -6,7 +6,7 @@ submodule). This register enumerates every modeling family directory in
 the pinned reference checkout and maps it against Fusion's arch catalog
 (186 entries in `include/quant/arch_catalog.h`, incl. the `Unknown`
 sentinel) and the HF converter specs in
-`src/adapters/src/hf_model_converter.cpp` (97 spec blocks, **89 unique
+`src/adapters/src/hf_model_converter.cpp` (123 spec blocks, **112 unique
 wire architectures**).
 
 ## Provenance / pin evidence
@@ -61,7 +61,7 @@ below and are not counted as mapped HF families.
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
-Wire-level (distinct from dir-level): 89 unique converter wires (of 97
+Wire-level (distinct from dir-level): 112 unique converter wires (of 123
 spec blocks; `llama` carries mistral/internlm3/mixtral specs); 106
 implemented archs in the registry (`test_arch_models` count); 99
 distinct catalog wires are matched by at least one HF directory.
