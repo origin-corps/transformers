@@ -433,6 +433,38 @@ void test_vaultgemma() {
           "vaultgemma sliding pattern array");
 }
 
+// Ministral3 (GAP-TEXT): Mistral-attention dense decoder on mistral3
+// wire; yarn rope + llama4 temperature scaling metadata for builder IR.
+void test_ministral3() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"Ministral3ForCausalLM\"],\"model_type\":\"ministral3\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"head_dim\":4,\"vocab_size\":5,\"max_position_embeddings\":262144,"
+        "\"rms_norm_eps\":1e-5,\"sliding_window\":4096,\"layer_types\":[\"full_attention\"],"
+        "\"rope_parameters\":{\"type\":\"yarn\",\"rope_theta\":10000.0,\"factor\":16.0,"
+        "\"original_max_position_embeddings\":8192,\"beta_fast\":32.0,\"beta_slow\":1.0,"
+        "\"mscale_all_dim\":1.0,\"llama_4_scaling_beta\":0.1}}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    const auto dir = make_fixture_dir("fixture_ministral3", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_ministral3.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "mistral3"), "ministral3 wire arch");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "ministral3 q permuted (mistral layout)");
+    check(file.find_tensor("blk.0.attn_norm.weight") != nullptr, "ministral3 input_layernorm");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "ministral3 gate mapped");
+    check(file.find_tensor("output.weight") != nullptr, "ministral3 lm_head mapped");
+    check(meta_is_f32(file, "mistral3.attention.temperature_scale", 0.1f), "ministral3 temperature beta");
+    check(meta_is_str(file, "mistral3.rope.scaling.type", "yarn"), "ministral3 yarn type");
+    check(meta_is_u32(file, "mistral3.rope.scaling.original_context_length", 8192), "ministral3 yarn orig ctx");
+    check(meta_is_f32(file, "mistral3.rope.scaling.beta_fast", 32.0f), "ministral3 yarn beta_fast");
+    check(meta_is_u32(file, "mistral3.attention.sliding_window", 4096), "ministral3 sliding window");
+    const auto* pat = file.find_metadata("mistral3.attention.sliding_window_pattern");
+    check(pat != nullptr && pat->array_value.size() == 1 && pat->array_value[0].as_unsigned().value_or(99) == 0,
+          "ministral3 sliding pattern (full first layer)");
+}
+
 // CWM (GAP-TEXT): Qwen2-attention/Llama-decoder dense llama layout with
 // llama3 rope scaling; converter generates rope_freqs tensors.
 void test_cwm() {
@@ -2338,7 +2370,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 111, "supported wire arch count is 111 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 112, "supported wire arch count is 112 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2353,7 +2385,7 @@ void test_supported_registry() {
               contains("bailingmoe") && contains("bailingmoe2") && contains("spark2_5") && contains("arctic") &&
               contains("ernie4_5") && contains("ernie4_5-moe") && contains("plm") && contains("ricursive") &&
               contains("hrm_text") && contains("talkie") && contains("jais") && contains("jais2") &&
-              contains("granitemoe") && contains("granitehybrid") && contains("exaone4") && contains("exaone-moe") && contains("minicpm3") &&
+              contains("granitemoe") && contains("granitehybrid") && contains("mistral3") && contains("exaone4") && contains("exaone-moe") && contains("minicpm3") &&
               contains("minicpm5_moe") && contains("command-r") && contains("dbrx") && contains("chameleon") && contains("grok") &&
               contains("nemotron") && contains("deci") && contains("jamba") && contains("cohere2") && contains("limite") &&
               contains("gpt-oss") && contains("ergo") && contains("cohere2moe") && contains("chatglm") &&
@@ -6645,6 +6677,7 @@ int main() {
     test_cwm();
     test_hyperclovax();
     test_vaultgemma();
+    test_ministral3();
     test_qwen2();
     test_qwen3();
     test_granite();
