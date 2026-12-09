@@ -423,7 +423,9 @@ static void print_usage() {
 "      NOTE: honest NOT-claim-model-runs-my-engine; `.quant` + Qwen35 tokenizer\n"
 "            required; NOT verified on Q2_0/qwen35/MTP GGUF.\n"
 "  infer                  Wraps existing `quant_infer` (re-exec; `.quant`; no -n).\n"
-"  chat                   Chat. Wraps `quant_chat` (adapters) if built; else honest.\n"
+"  chat                   Chat. Default wraps `quant_chat` (Qwen35Engine);\n"
+"                         with -m/--model or --native: native DenseModel chat\n"
+"                         on `.quant` (stdin lines, raw prompts, seeded).\n"
 "                         `serve`/`server` expose HTTP chat. NOT claim fusion-server.\n"
 "  convert | convert-any  any->any `.quant` canonical hub.\n"
 "      <in> <out> | --input P --output P   (.quant|.safetensors|.gguf|raw fp32/fp16/fp8)\n"
@@ -796,6 +798,27 @@ static int cmd_to_gguf(const std::vector<std::string>& args) {
     return 0;
 }
 
+// Native-`.quant`-only refusal for the DenseModel paths (`run`, native
+// chat): GGUF is detected by magic (extension-independent) or by a
+// `.gguf` suffix on an existing file. Returns true when refused.
+static bool refuse_gguf(const std::string& model_path) {
+    bool is_gguf = quant::adapters::model_file_is_gguf(model_path);
+    if (!is_gguf) {
+        std::string lower = model_path;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+        std::error_code ec;
+        is_gguf = lower.size() >= 5 && lower.substr(lower.size() - 5) == ".gguf" &&
+                  fs::exists(model_path, ec);
+    }
+    if (is_gguf) {
+        std::fprintf(stderr,
+            "[transformers-cli] Error: input is GGUF; this path loads native `.quant` only "
+            "(DenseModel). Convert first: transformers-cli convert <in.gguf> <out.quant>\n");
+    }
+    return is_gguf;
+}
+
 // ----------------------------------------------------------------------------
 // run / inference (llama-cli style, native my-engine; HONEST not-verified)
 // ----------------------------------------------------------------------------
@@ -850,12 +873,8 @@ static int cmd_run(const std::vector<std::string>& args) {
 
     if (model_path.empty()) { std::fprintf(stderr, "Error: -m/--model required (my `.quant` model)\n"); return 1; }
 
-    // honesty about model type
-    {
-        std::string lower = model_path; std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c){return (char)std::tolower(c);});
-        if (lower.size() >= 5 && lower.substr(lower.size()-5) == ".gguf")
-            std::fprintf(stderr, "[transformers-cli] WARNING: input is GGUF; my `run` needs my `.quant`; NOT verified; likely fails. Use `convert` to `.quant` first.\n");
-    }
+    // Native `.quant` only: refuse GGUF loudly before any load attempt.
+    if (refuse_gguf(model_path)) return 1;
 
     if (model_dir.empty()) {
         model_dir = fs::path(model_path).parent_path().string();
@@ -890,7 +909,7 @@ static int cmd_run(const std::vector<std::string>& args) {
 
     quant::Qwen35Tokenizer tokenizer;
     try {
-        if (!tokenizer.load_from_dir(model_dir)) { std::fprintf(stderr, "Error: failed to load Qwen35 tokenizer from %s\n", model_dir.c_str()); return 1; }
+        if (!tokenizer.load_from_dir(model_dir)) { std::fprintf(stderr, "Error: failed to load Qwen35 tokenizer: missing %s\n", (fs::path(model_dir) / "tokenizer.json").string().c_str()); return 1; }
         std::fprintf(stderr, "Tokenizer loaded (%d vocab)\n", tokenizer.vocab_size());
     } catch (const std::exception& e) { std::fprintf(stderr, "Error loading tokenizer: %s\n", e.what()); return 1; }
 
@@ -907,6 +926,80 @@ static int cmd_run(const std::vector<std::string>& args) {
     std::fprintf(stderr, "[transformers-cli] Generated %d tok/s (%.3fs) truncated=%s\n",
                  r.tokens_per_sec, (double)r.duration_sec, bool_str(r.truncated).c_str());
     std::fprintf(stderr, "[transformers-cli] HONEST: generation above is my `.quant` engine output; NOT a claim of verified Q2_0/MTP/qwen35 model run.\n");
+    return 0;
+}
+
+// ----------------------------------------------------------------------------
+// chat (native DenseModel path; the default `chat` wraps quant_chat /
+// Qwen35Engine for Ornith/Qwen35 `.quant` files, selected here with
+// `-m/--model` or `--native`). stdin lines are raw prompts (no chat
+// template); `exit`/`quit`/EOF ends. Seeded via QUANT_SEED exactly as
+// `run`, so identical stdin + seed reproduces identical stdout across
+// processes at any temperature.
+// ----------------------------------------------------------------------------
+static int cmd_chat_native(const std::vector<std::string>& args) {
+    std::string model_path, model_dir;
+    int n_predict = 64;
+    quant::SamplerConfig cfg;
+    cfg.temperature = 0.7f; cfg.top_k = 40; cfg.top_p = 0.9f; cfg.repetition_penalty = 1.0f;
+    uint64_t seed = 0; bool seed_set = false;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto next = [&](const char* name) -> std::string {
+            if (i + 1 >= args.size()) { std::fprintf(stderr, "Error: %s needs a value\n", name); std::exit(2); }
+            return args[++i];
+        };
+        if (a == "--native") continue;
+        else if (a == "-m" || a == "--model") model_path = next(a.c_str());
+        else if (a == "--model-dir") model_dir = next(a.c_str());
+        else if (a == "-n" || a == "--n-predict" || a == "--max-new") { n_predict = std::atoi(next(a.c_str()).c_str()); if (n_predict <= 0) n_predict = 1; }
+        else if (a == "--temp" || a == "--temperature") cfg.temperature = std::strtof(next(a.c_str()).c_str(), nullptr);
+        else if (a == "--top-k" || a == "--topk") cfg.top_k = std::atoi(next(a.c_str()).c_str());
+        else if (a == "--top-p") cfg.top_p = std::strtof(next(a.c_str()).c_str(), nullptr);
+        else if (a == "--seed") { seed = std::strtoull(next(a.c_str()).c_str(), nullptr, 10); seed_set = true; }
+        else if (a == "-h" || a == "--help") { std::printf("Usage: %s chat --native -m <model.quant> [--model-dir DIR --temp F --top-k N --top-p F -n N --seed N]\n", kCliName); return 0; }
+        else if (model_path.empty() && !a.empty() && a[0] != '-') model_path = a;
+        else { std::fprintf(stderr, "[transformers-cli] note: ignoring unknown chat arg '%s'\n", a.c_str()); }
+    }
+    if (model_path.empty()) { std::fprintf(stderr, "Error: -m/--model required (native `.quant` model)\n"); return 1; }
+    if (refuse_gguf(model_path)) return 1;
+    if (model_dir.empty()) {
+        model_dir = fs::path(model_path).parent_path().string();
+        if (model_dir.empty()) model_dir = ".";
+    }
+    if (seed_set) {
+        std::string s = std::to_string(seed);
+#ifdef _WIN32
+        _putenv_s("QUANT_SEED", s.c_str());
+#else
+        setenv("QUANT_SEED", s.c_str(), 1);
+#endif
+    }
+    quant::DenseModel model;
+    try { model.load(model_path); }
+    catch (const std::exception& e) { std::fprintf(stderr, "Error loading model: %s\n", e.what()); return 1; }
+    quant::Qwen35Tokenizer tokenizer;
+    try {
+        if (!tokenizer.load_from_dir(model_dir)) { std::fprintf(stderr, "Error: failed to load Qwen35 tokenizer: missing %s\n", (fs::path(model_dir) / "tokenizer.json").string().c_str()); return 1; }
+    } catch (const std::exception& e) { std::fprintf(stderr, "Error loading tokenizer: %s\n", e.what()); return 1; }
+    cfg.max_tokens = n_predict;
+    cfg.reasoning_budget = quant::ReasoningBudget::Max;
+    cfg.reasoning_max_tokens = n_predict;
+    quant::Generator gen(&model, &tokenizer);
+    std::fprintf(stderr, "[transformers-cli] native chat: %s (vocab %d); lines are raw prompts, exit/quit/EOF ends\n",
+                 model_path.c_str(), tokenizer.vocab_size());
+    std::string line;
+    std::printf("> "); std::fflush(stdout);
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == "exit" || line == "quit") break;
+        if (line.empty()) { std::printf("> "); std::fflush(stdout); continue; }
+        quant::GenerationResult r;
+        try { r = gen.generate_full(line, cfg); }
+        catch (const std::exception& e) { std::fprintf(stderr, "Error during generation: %s\n", e.what()); return 1; }
+        std::cout << r.text << std::endl;
+        std::printf("> "); std::fflush(stdout);
+    }
     return 0;
 }
 
@@ -1004,7 +1097,13 @@ int main(int argc, char** argv) {
     if (lower == "run" || lower == "inference" || lower == "infer-run" || lower == "generate" || lower == "chat-run")
         return cmd_run(rest);
     if (lower == "infer") return run_tool("quant_infer", rest);
-    if (lower == "chat") return run_tool("quant_chat", rest);   // adapters chat if built; honest otherwise
+    if (lower == "chat") {
+        const bool native = std::find(rest.begin(), rest.end(), "--native") != rest.end() ||
+                            std::find(rest.begin(), rest.end(), "-m") != rest.end() ||
+                            std::find(rest.begin(), rest.end(), "--model") != rest.end();
+        if (native) return cmd_chat_native(rest);
+        return run_tool("quant_chat", rest);   // adapters chat if built; honest otherwise
+    }
 
     if (lower == "convert" || lower == "convert-any" || lower == "convert_any") return cmd_convert(rest);
     if (lower == "to-safetensors" || lower == "quant_to_safetensors") {

@@ -430,9 +430,12 @@ QuantReader::QuantReader(const std::string& path)
     const uint8_t* tt_start = p;
     const uint8_t* tt_end = data_ + eff_size;
     for (uint32_t i = 0; i < num_tensors_; i++) {
-        if (tt_start + sizeof(uint16_t) > tt_end) { num_tensors_ = i; break; }
+        // Truncated tensor table: the file is corrupt, not "fewer
+        // tensors". Fail closed (invalid) instead of walking blocks at
+        // a mid-table offset.
+        if (tt_start + sizeof(uint16_t) > tt_end) return;
         uint16_t name_len; memcpy(&name_len, tt_start, sizeof(name_len)); tt_start += sizeof(name_len);
-        if (tt_start + name_len + sizeof(uint32_t) + sizeof(uint32_t) > tt_end) { num_tensors_ = i; break; }
+        if (tt_start + name_len + sizeof(uint32_t) + sizeof(uint32_t) > tt_end) return;
         tt_start += name_len;
         tt_start += sizeof(uint32_t) + sizeof(uint32_t);
     }
@@ -453,11 +456,15 @@ QuantReader::QuantReader(const std::string& path)
     for (uint32_t i = 0; i < num_format_blocks_; i++) {
         block_offsets_[i] = off;
         const uint8_t* q = data_ + off;
-        if (q + sizeof(uint32_t) * 2 > end) break;
+        // Truncated block payload: fail closed. Previously this broke
+        // out and still set valid_=true, so tail-truncated files
+        // loaded with zero/garbage weights and generated silently.
+        if (q + sizeof(uint32_t) * 2 > end) return;
         uint32_t nw; memcpy(&nw, q, sizeof(nw));
         uint32_t cb; memcpy(&cb, q + sizeof(nw), sizeof(cb));
-        if (q + sizeof(nw) + sizeof(cb) + cb + sizeof(uint32_t) > end) break;
+        if (q + sizeof(nw) + sizeof(cb) + cb + sizeof(uint32_t) > end) return;
         uint32_t idx; memcpy(&idx, q + sizeof(nw) + sizeof(cb) + cb, sizeof(idx));
+        if (q + sizeof(nw) + sizeof(cb) + cb + sizeof(idx) + idx > end) return;
         off += sizeof(nw) + sizeof(cb) + cb + sizeof(idx) + idx;
     }
     valid_ = true; // P0: whole header walk succeeded — file is valid

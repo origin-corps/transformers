@@ -185,6 +185,134 @@ void test_generator_context_bound() {
     fs::remove_all(dir, ec);
 }
 
+// Error paths behind the CLI proofs (library level; CLI exit codes are
+// proven by the executed transcripts): missing tokenizer file fails
+// cleanly, truncated/bad-magic `.quant` throws by name, GGUF paths are
+// refused by DenseModel::load, and temp>0 generation replays exactly
+// across fresh Generator instances under the same QUANT_SEED.
+void test_quant_error_paths() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "quant_first_err_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    {
+        std::ofstream f(dir / "tokenizer.json");
+        f << "{\"added_tokens\":[{\"id\":0,\"content\":\"<unk>\",\"special\":true}],"
+             "\"model\":{\"vocab\":{\"<unk>\":0,\"b\":1,\"c\":2,\"a\":3,\"d\":4,"
+             "\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"i\":9,\"j\":10,\"aa\":11},"
+             "\"merges\":[]}}";
+        assert(f.good());
+    }
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 12;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 64;
+    quant::DenseModel model(cfg);
+    model.init_weights(42);
+    const std::string good = (dir / "tiny.quant").string();
+    model.save(good);
+
+    auto load_throws = [&](const std::string& path) {
+        std::string msg;
+        try {
+            quant::DenseModel m;
+            m.load(path);
+        } catch (const std::exception& e) {
+            msg = e.what();
+        }
+        return msg;
+    };
+    // Round-trip first: the unmodified file loads.
+    {
+        quant::DenseModel m;
+        m.load(good);
+        assert(m.config.vocab_size == 12);
+    }
+    // Truncated (60%): loud throw naming the file, never silent garbage.
+    {
+        std::ifstream in(good, std::ios::binary);
+        std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        assert(bytes.size() > 100);
+        const std::string trunc = (dir / "trunc.quant").string();
+        std::ofstream out(trunc, std::ios::binary);
+        out.write(bytes.data(), (std::streamsize)(bytes.size() * 3 / 5));
+        out.close();
+        const std::string msg = load_throws(trunc);
+        assert(!msg.empty());
+        assert(msg.find("trunc.quant") != std::string::npos);
+        assert(msg.find("corrupt") != std::string::npos || msg.find("incomplete") != std::string::npos);
+    }
+    // Bad magic: same loud refusal.
+    {
+        std::ifstream in(good, std::ios::binary);
+        std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        bytes[0] = 'X';
+        const std::string bad = (dir / "badmagic.quant").string();
+        std::ofstream out(bad, std::ios::binary);
+        out.write(bytes.data(), (std::streamsize)bytes.size());
+        out.close();
+        const std::string msg = load_throws(bad);
+        assert(!msg.empty());
+        assert(msg.find("badmagic.quant") != std::string::npos);
+    }
+    // GGUF path: DenseModel refuses by extension (CLI refuses earlier
+    // by magic; library contract is the same native-only rule).
+    {
+        const std::string gg = (dir / "tiny.gguf").string();
+        std::ofstream out(gg, std::ios::binary);
+        out << "GGUF-not-a-quant";
+        out.close();
+        const std::string msg = load_throws(gg);
+        assert(msg.find(".quant files only") != std::string::npos);
+    }
+    // Missing sibling tokenizer.json: load_from_dir fails cleanly.
+    {
+        const fs::path bare = dir / "bare";
+        fs::create_directories(bare, ec);
+        quant::Qwen35Tokenizer tok;
+        assert(!tok.load_from_dir(bare.string()));
+    }
+    // temp>0 seeded determinism across fresh Generators (processes in
+    // the CLI proof; instances here): same QUANT_SEED, same output.
+    {
+        quant::Qwen35Tokenizer tok;
+        assert(tok.load_from_dir(dir.string()));
+        quant::SamplerConfig scfg;
+        scfg.temperature = 0.7f;
+        scfg.top_p = 0.9f;
+        scfg.top_k = 40;
+        scfg.max_tokens = 32;
+        scfg.reasoning_budget = quant::ReasoningBudget::Max;
+        scfg.reasoning_max_tokens = 32;
+        const char* prev = std::getenv("QUANT_SEED");
+        const std::string prev_s = prev ? prev : "";
+#ifdef _WIN32
+        _putenv_s("QUANT_SEED", "42");
+#else
+        setenv("QUANT_SEED", "42", 1);
+#endif
+        quant::Generator g1(&model, &tok);
+        auto r1 = g1.generate_full("aa", scfg);
+        quant::Generator g2(&model, &tok);
+        auto r2 = g2.generate_full("aa", scfg);
+#ifdef _WIN32
+        _putenv_s("QUANT_SEED", prev_s.c_str());
+#else
+        setenv("QUANT_SEED", prev_s.c_str(), 1);
+#endif
+        assert(r1.token_ids == r2.token_ids);
+        assert(r1.text == r2.text);
+        assert(r1.token_ids.size() > 2);
+    }
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     std::cout << "[Test] Running Sampler test..." << std::endl;
     test_greedy();
@@ -194,6 +322,7 @@ int main() {
     test_top_p_basic();
     test_sample_dispatch();
     test_generator_context_bound();
+    test_quant_error_paths();
     std::cout << "Sampler test passed!" << std::endl;
     return 0;
 }
