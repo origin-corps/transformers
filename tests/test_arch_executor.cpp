@@ -1185,6 +1185,48 @@ int main() {
         }
     }
 
+    // Sequential MoE post-exp-norm (Ergo): identity experts, relu_sqr,
+    // down=[1,4]; rms_norm then per-expert weights [2,2]/[1,1] gathered,
+    // then sigmoid norm-w router weights. Expected hand-computed.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto gate_w = graph.input_tensor("gatew", 2, 2);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        auto post_norm = graph.input_tensor("postnorm", 2, 2);
+        graph.t_logits = graph.build_moe_ffn(x, gate_w, up, quant::FusionTensor::absent(), down,
+                                             quant::FusionTensor::absent(), 2, 2,
+                                             quant::FusionFfnAct::kReluSqr, true, 1.0f,
+                                             quant::FusionGatingFunc::kSigmoid, 0,
+                                             quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                             quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                             false, 0.0f, 0.0f, post_norm, 1e-5f);
+        const float xd[2] = {1, 2};
+        const float gw[4] = {2, 0, 0, 0};
+        const float ident2[8] = {1, 0, 0, 1, 1, 0, 0, 1};
+        const float pn[4] = {2, 2, 1, 1}; // [n_embd, n_expert] col0=[2,2], col1=[1,1]
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["gatew"] = {gw, 4};
+        inputs["upe"] = {ident2, 8};
+        inputs["downe"] = {ident2, 8};
+        inputs["postnorm"] = {pn, 4};
+        std::vector<float> logits;
+        if (run_case("mul_mat_id_seq_postnorm", graph, inputs, logits)) {
+            const double s2 = 1.0 / (1.0 + std::exp(-2.0));
+            const double s0 = 0.5;
+            const double w0 = s2 / (s2 + s0);
+            const double w1 = s0 / (s2 + s0);
+            const double denom = std::sqrt(8.5 + 1e-5);
+            const double n0 = 1.0 / denom;
+            const double n1 = 4.0 / denom;
+            const double scale = w0 * 2.0 + w1 * 1.0;
+            check_vec("mul_mat_id_seq_postnorm", logits, {n0 * scale, n1 * scale}, 1e-3);
+        }
+    }
+
     // ---- MoE limited swiglu + expert biases + softmax-weight gating ----
     // Top-1 expert 0 (logit 10; selected-softmax weight = 1). Gate bias 0,
     // up bias +1 changes up {1,2}->{2,3}; gated = (g*sigmoid(1.702*g)) *
