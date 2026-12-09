@@ -314,19 +314,18 @@ bool load_wire_section_manifest(const std::string& path, FusionFileManifest& out
         }
         manifest.tensors[name] = ne;
         if (payloads != nullptr) {
-            // Dequantize-on-load: only codes with per-type numeric
-            // proof in test_quant_arch_load are consumed here; every
-            // other wire type fails loudly by name (even where
-            // wire_dequant could decode it).
-            const bool supported = data_type == 0 || data_type == 1 || data_type == 2 ||
-                                   data_type == 3 || data_type == 6 || data_type == 7 ||
-                                   data_type == 8 || data_type == 9 || data_type == 26 ||
-                                   data_type == 30;
+            // Dequantize-on-load: every live wire code in the pinned
+            // layout table (wire_dequant) is consumed here; each is
+            // numerically proven in test_quant_arch_load. Removed
+            // codes (4,5,31,32,33,36,37,38) and unknown codes have no
+            // layout and fail loudly by name.
+            uint64_t epb = 0, bpb = 0;
+            const bool supported = wire_tensor_layout(data_type, epb, bpb);
             if (!supported) {
                 return fail(error, "quant arch load: tensor '" + name + "' wire data_type " +
                                    std::to_string(data_type) +
                                    " unsupported in .quant payload dequantize path "
-                                   "(no per-type numeric proof yet)");
+                                   "(removed or unknown wire type)");
             }
             uint64_t elems = 1;
             for (uint64_t dim : dims) {
