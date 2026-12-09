@@ -65,6 +65,12 @@ target_link_libraries(quant_adapter PUBLIC
     quant_kernel
     quant_model
 )
+# model_wire.cpp/quant_wire.cpp compiled into this archive call
+# quant::wire_tensor_expected_bytes (src/model/wire_dequant.cpp);
+# executables pulling those members need the symbol on the link line.
+if(TARGET quant_wire_dequant)
+    target_link_libraries(quant_adapter PUBLIC quant_wire_dequant)
+endif()
 # HF converter consumes the third_party checkpoint-format adapters
 # (GPTQ/AWQ/bitsandbytes/FP8 input-side dequantizers). Guarded: in a
 # standalone adapters-tree configure the parent project may not have
