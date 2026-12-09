@@ -1071,6 +1071,50 @@ FusionTensor FusionArchGraphContext::top_k(FusionTensor scores, int64_t k) const
     return out;
 }
 
+FusionTensor FusionArchGraphContext::hc_sinkhorn(FusionTensor comb, FusionTensor eps, int64_t iters) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    if (comb.ne_dim(0) <= 0 || comb.ne_dim(1) <= 0 || eps.ne_dim(0) != 1 || eps.ne_dim(1) != 1) {
+        fail("hc_sinkhorn: bad shapes (want comb[dst,src,nt], eps[1])");
+    }
+    FusionTensor cur = self->softmax(comb);
+    const FusionTensor eps_t = self->ensure_node(eps);
+    cur = self->add(cur, eps_t);
+    auto norm_cols = [&]() {
+        FusionTensor t = self->cont(self->permute(cur, 1, 0, 2, 3));
+        FusionTensor col_sum = self->add(self->sum_rows(t), eps_t);
+        col_sum = self->permute(col_sum, 1, 0, 2, 3);
+        cur = self->div(cur, col_sum);
+    };
+    auto norm_rows = [&]() {
+        FusionTensor row_sum = self->add(self->sum_rows(cur), eps_t);
+        cur = self->div(cur, row_sum);
+    };
+    norm_cols();
+    for (int64_t i = 1; i < iters; ++i) {
+        norm_rows();
+        norm_cols();
+    }
+    return cur;
+}
+
+FusionTensor FusionArchGraphContext::hc_pre(FusionTensor x, FusionTensor weights) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    const int64_t n_embd = x.ne_dim(0);
+    const int64_t hc = x.ne_dim(1);
+    const int64_t nt = x.ne_dim(2);
+    if (hc <= 0 || weights.ne_dim(0) != hc || weights.ne_dim(1) != nt) {
+        fail("hc_pre: shape mismatch (want x[n_embd,hc,nt], w[hc,nt])");
+    }
+    FusionTensor result = FusionTensor::absent();
+    for (int64_t h = 0; h < hc; ++h) {
+        FusionTensor xh = self->view_2d(x, n_embd, nt, x.nb_dim(2), h * x.nb_dim(1));
+        FusionTensor wh = self->view_2d(weights, 1, nt, weights.nb_dim(1), h * weights.nb_dim(0));
+        FusionTensor cur = self->mul(xh, wh);
+        result = result.present ? self->add(result, cur) : cur;
+    }
+    return result;
+}
+
 FusionTensor FusionArchGraphContext::build_inp_embd(FusionTensor tok_embd) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     if (cparams_.inp_embd) {
