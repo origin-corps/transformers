@@ -107,6 +107,7 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kSwigluClamp: return "swiglu_clamp";
         case FusionOp::kLightningIndexer: return "lightning_indexer";
         case FusionOp::kTopK: return "top_k";
+        case FusionOp::kHadamardRot: return "hadamard_rot";
         case FusionOp::kRecurrentRead: return "recurrent_read";
         case FusionOp::kStateStore: return "state_store";
         case FusionOp::kCpy: return "cpy";
@@ -861,13 +862,13 @@ FusionArchGraphContext::Qkv FusionArchGraphContext::build_qkv(const FusionArchLa
 }
 
 FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos, int il,
-                                               float freq_base_override) const {
+                                               float freq_base_override, int32_t mode_override) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t ix = self->ensure_node(x).id;
     const int32_t ip = self->ensure_node(pos).id;
     const auto& hp = model_.hparams();
     const int32_t scaling = hp.rope_scaling_type_train;
-    const int32_t mode = hp.rope_mode;
+    const int32_t mode = mode_override >= 0 ? mode_override : hp.rope_mode;
 
     // Optional per-dimension frequency factors. LongRope selects the
     // long/short factor tables; other scaling uses rope_freqs when the
@@ -1059,7 +1060,7 @@ FusionTensor FusionArchGraphContext::lightning_indexer(FusionTensor q, FusionTen
     return out;
 }
 
-FusionTensor FusionArchGraphContext::top_k(FusionTensor scores, int64_t k) const {
+FusionTensor FusionArchGraphContext::top_k(FusionTensor scores, int64_t k, bool causal) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     if (k <= 0) {
         fail("top_k: k must be positive");
@@ -1070,7 +1071,21 @@ FusionTensor FusionArchGraphContext::top_k(FusionTensor scores, int64_t k) const
     out.type = ArchElemType::I32;
     out.ne = {kc, scores.ne_dim(1), scores.ne_dim(2), scores.ne_dim(3)};
     out.nb = contiguous_strides(out.type, out.ne);
-    out.id = self->push_node(FusionOp::kTopK, {self->ensure_node(scores).id}, out, {kc, 0, 0, 0});
+    out.id = self->push_node(FusionOp::kTopK, {self->ensure_node(scores).id}, out, {kc, causal ? 1 : 0, 0, 0});
+    return out;
+}
+
+FusionTensor FusionArchGraphContext::hadamard_rot(FusionTensor x) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    const int64_t n = x.ne_dim(0);
+    if (n <= 0 || (n & (n - 1)) != 0) {
+        fail("hadamard_rot: dim 0 must be a positive power of two");
+    }
+    FusionTensor out = x;
+    out.type = ArchElemType::F32;
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.name.clear();
+    out.id = self->push_node(FusionOp::kHadamardRot, {self->ensure_node(x).id}, out);
     return out;
 }
 
