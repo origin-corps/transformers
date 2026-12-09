@@ -2351,6 +2351,100 @@ void case_quant_deepseekocr_bitwise(fusion_mtmd_backends & backends) {
     run_quant_file_case("QUANT_DEEPSEEKOCR_FILE", backends, man, ft, FUSION_MTMD_PROJECTOR_TYPE_DEEPSEEKOCR, img, false);
 }
 
+void case_quant_siglip2_bitwise(fusion_mtmd_backends & backends) {
+    struct Row { fusion_mtmd_projector_type proj; const char * label; const char * proj_str; };
+    const Row rows[4] = {
+        {FUSION_MTMD_PROJECTOR_TYPE_IDEFICS3,    "QUANT_IDEFICS3_FILE", "idefics3"},
+        {FUSION_MTMD_PROJECTOR_TYPE_INTERNVL,    "QUANT_INTERNVL_FILE", "internvl"},
+        {FUSION_MTMD_PROJECTOR_TYPE_NEMOTRON_V2_VL, "QUANT_NEMOTRON_FILE", "nemotron_v2_vl"},
+        {FUSION_MTMD_PROJECTOR_TYPE_META4,       "QUANT_META4_FILE", "llama4"},
+    };
+    for (const auto & row : rows) {
+        if (!want_case(row.label)) {
+            continue;
+        }
+        SynthModel s;
+        s.init_ctx();
+        auto & m = s.model;
+        base_hparams(m, row.proj);
+        m.layers.resize(1);
+        std::vector<quant_tensor_tensor *> ft;
+        auto T = [&](const char * name, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+            auto * t = s.make(name, kind, dims);
+            ft.push_back(t);
+            return t;
+        };
+        {
+            auto & L = m.layers[0];
+            L.ln_1_w = T("v.blk.0.ln1.weight", {kEmbd}, FillKind::NormW);
+            L.ln_1_b = T("v.blk.0.ln1.bias", {kEmbd}, FillKind::Bias);
+            L.q_w    = T("v.blk.0.attn_q.weight", {kEmbd, kEmbd});
+            L.k_w    = T("v.blk.0.attn_k.weight", {kEmbd, kEmbd});
+            L.v_w    = T("v.blk.0.attn_v.weight", {kEmbd, kEmbd});
+            L.o_w    = T("v.blk.0.attn_out.weight", {kEmbd, kEmbd});
+            L.o_b    = T("v.blk.0.attn_out.bias", {kEmbd}, FillKind::Bias);
+            L.ln_2_w = T("v.blk.0.ln2.weight", {kEmbd}, FillKind::NormW);
+            L.ln_2_b = T("v.blk.0.ln2.bias", {kEmbd}, FillKind::Bias);
+            L.ff_up_w   = T("v.blk.0.ffn_up.weight", {kEmbd, kFF});
+            L.ff_down_w = T("v.blk.0.ffn_down.weight", {kFF, kEmbd});
+        }
+        int proj_dim = kText;
+        if (row.proj == FUSION_MTMD_PROJECTOR_TYPE_META4) {
+            m.patch_embeddings_0 = T("v.patch_embd.weight", {kPatch * kPatch * 3, kEmbd});
+            m.position_embeddings = T("v.position_embd.weight", {kEmbd, 17}, FillKind::Pos);
+            m.class_embedding = T("v.class_embd", {kEmbd, 1});
+            m.mm_model_proj = T("mm.model.fc.weight", {kFF, kText});
+            m.mm_model_mlp_1_w = T("mm.model.mlp.1.weight", {kEmbd * 4, kFF});
+            m.mm_model_mlp_2_w = T("mm.model.mlp.2.weight", {kFF, kFF});
+        } else if (row.proj == FUSION_MTMD_PROJECTOR_TYPE_IDEFICS3) {
+            proj_dim = 40;
+            m.patch_embeddings_0 = T("v.patch_embd.weight", {kPatch, kPatch, 3, kEmbd});
+            m.position_embeddings = T("v.position_embd.weight", {kEmbd, 16}, FillKind::Pos);
+            m.mm_fc_w = T("mm.model.fc.weight", {kEmbd * 4, 40});
+        } else if (row.proj == FUSION_MTMD_PROJECTOR_TYPE_INTERNVL) {
+            m.patch_embeddings_0 = T("v.patch_embd.weight", {kPatch, kPatch, 3, kEmbd});
+            m.position_embeddings = T("v.position_embd.weight", {kEmbd, 17}, FillKind::Pos);
+            m.class_embedding = T("v.class_embd", {kEmbd, 1});
+            m.mm_0_w = T("mm.model.mlp.0.weight", {kEmbd * 4}, FillKind::NormW);
+            m.mm_0_b = T("mm.model.mlp.0.bias", {kEmbd * 4}, FillKind::Bias);
+            m.mm_1_w = T("mm.model.mlp.1.weight", {kEmbd * 4, kFF});
+            m.mm_1_b = T("mm.model.mlp.1.bias", {kFF}, FillKind::Bias);
+            m.mm_3_w = T("mm.model.mlp.3.weight", {kFF, kText});
+            m.mm_3_b = T("mm.model.mlp.3.bias", {kText}, FillKind::Bias);
+        } else { // NEMOTRON_V2_VL
+            m.patch_embeddings_0 = T("v.patch_embd.weight", {kPatch, kPatch, 3, kEmbd});
+            m.position_embeddings = T("v.position_embd.weight", {kEmbd, 16}, FillKind::Pos);
+            m.class_embedding = T("v.class_embd", {kEmbd, 1});
+            m.mm_0_w = T("mm.model.mlp.0.weight", {kEmbd * 4}, FillKind::NormW);
+            m.mm_1_w = T("mm.model.mlp.1.weight", {kEmbd * 4, kFF});
+            m.mm_3_w = T("mm.model.mlp.3.weight", {kFF, kText});
+        }
+        s.finish(backends.backend_cpu);
+
+        const float mean[3] = {0, 0, 0};
+        const float stdv[3] = {1, 1, 1};
+        auto man = quant_manifest_of({
+            quant_kv_str("general.name", "synth-siglip2"),
+            quant_kv_bool("clip.has_vision_encoder", true),
+            quant_kv_str("clip.projector_type", row.proj_str),
+            quant_kv_bool("clip.use_gelu", true),
+            quant_kv_u32("clip.vision.embedding_length", kEmbd),
+            quant_kv_u32("clip.vision.attention.head_count", kHead),
+            quant_kv_u32("clip.vision.attention.head_count_kv", kHead),
+            quant_kv_u32("clip.vision.feed_forward_length", kFF),
+            quant_kv_u32("clip.vision.block_count", 1),
+            quant_kv_u32("clip.vision.projection_dim", (uint32_t) proj_dim),
+            quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f),
+            quant_kv_u32("clip.vision.image_size", 256),
+            quant_kv_u32("clip.vision.patch_size", kPatch),
+            quant_kv_u32("clip.vision.projector.scale_factor", 2),
+            quant_kv_arr_f32("clip.vision.image_mean", mean, 3),
+            quant_kv_arr_f32("clip.vision.image_std", stdv, 3),
+        }, ft);
+        run_quant_file_case(row.label, backends, man, ft, row.proj, make_image(kImg, kImg, false), false);
+    }
+}
+
 void case_quant_granite4_bitwise(fusion_mtmd_backends & backends) {
     if (!want_case("QUANT_GRANITE4_FILE")) return;
     constexpr int E = kEmbd * 2; // 64: QFormer d_h=64
@@ -2501,6 +2595,7 @@ void case_quant_loud_fail(fusion_mtmd_backends & backends) {
             quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f),
             quant_kv_u32("clip.vision.image_size", 256),
             quant_kv_u32("clip.vision.patch_size", kPatch),
+            quant_kv_u32("clip.vision.projector.scale_factor", 2),
             quant_kv_arr_f32("clip.vision.image_mean", mean, 3),
             quant_kv_arr_f32("clip.vision.image_std", stdv, 3),
         }, ft);
@@ -8083,6 +8178,7 @@ int main() {
     case_quant_minicpmv_bitwise(backends);
     case_quant_deepseekocr_bitwise(backends);
     case_quant_granite4_bitwise(backends);
+    case_quant_siglip2_bitwise(backends);
     case_quant_loud_fail(backends);
     case_quant_mlp_bitwise(backends);
     case_muse_spark_audio(backends);
