@@ -316,6 +316,13 @@ so `hunyuan.py` is partial below) and `minimax.py` MiniMaxText01Model
 rotary_dim) + MiniMaxM2Model (w1/w2/w3 stacking, e_score_correction;
 M3/DSpark/Vision remain deferred, `minimax.py` partial below).
 
+Delivered in the converters wave 11 slice: 3 further specs (112 total,
+105 distinct wire architectures) — whole-file completion of `plamo.py`
+(PlamoModel GQA row shuffles with pinned 5120 asserts + sentencepiece
+vocab; Plamo2Model hybrid mamba/attention with jsonl vocab, norm shifts,
+per-layer head arrays; Plamo3Model jsonl vocab with tag eot, yarn-from-
+flat-keys rope params).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -328,7 +335,7 @@ tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `talkie.py`, `jais.py`, `mellum.py`, `grovemoe.py`, `k2_horizon.py`,
 `laguna.py`, `bailingmoe.py`, `dbrx.py`, `chameleon.py`, `grok.py`,
 `deci.py`, `jamba.py`, `limite.py`, `gpt_oss.py`, `ergo.py`,
-`chatglm.py`, `mamba.py`, `falcon_h1.py` — 53 files.
+`chatglm.py`, `mamba.py`, `falcon_h1.py`, `plamo.py` — 54 files.
 Sentencepiece-tokenizer architectures among these (baichuan, bitnet,
 orion, internlm2/3, apertus, pangu-embedded, gemma-family and phi-family
 specs in partial files, ernie, arctic, minicpm3) now also convert from a
@@ -370,9 +377,9 @@ classes (non-causal architectures outside the causal TextModel
 converter scope), and all remaining MmprojModel/vision/audio classes
 (vision field owns them).
 
-**Remaining**: of the 132 enumerated files below, 53 are whole-file
+**Remaining**: of the 132 enumerated files below, 54 are whole-file
 done, 14 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **65 files are untouched** — each a
+counted as delivered-partial), and **64 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
