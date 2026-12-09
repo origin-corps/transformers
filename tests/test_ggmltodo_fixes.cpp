@@ -270,6 +270,47 @@ int main() {
             TEST_CHECK(ok16, "permute: repeat F16 transposed-src matches naive");
         }
 
+        // repeat I64: src [3,2] -> [6,4] (contiguous + transposed-src)
+        {
+            const std::vector<int64_t> i64_src = {10, 20, 30, 40, 50, 60};
+            std::vector<int64_t> i64_expected(24);
+            for (int i1 = 0; i1 < 4; ++i1) {
+                for (int i0 = 0; i0 < 6; ++i0) { i64_expected[i0 + 6 * i1] = i64_src[(i0 % 3) + 3 * (i1 % 2)]; }
+            }
+            auto fill_i64 = [&](std::vector<PermGraphRunner::Fill> & fills, quant_tensor_tensor * t, const std::vector<int64_t> & vals) {
+                PermGraphRunner::Fill f;
+                f.t = t;
+                f.bytes.resize(vals.size() * sizeof(int64_t));
+                std::memcpy(f.bytes.data(), vals.data(), f.bytes.size());
+                fills.push_back(std::move(f));
+            };
+            auto build_repeat_i64 = [&](bool permuted) {
+                return [&, permuted](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                    quant_tensor_tensor * src = nullptr;
+                    if (permuted) {
+                        auto * base = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_I64, 2, 3);
+                        const auto phys_f = perm_transpose_physical(std::vector<float>{10.f, 20.f, 30.f, 40.f, 50.f, 60.f}, 3, 2);
+                        std::vector<int64_t> phys(6);
+                        for (int i = 0; i < 6; ++i) { phys[i] = (int64_t) phys_f[i]; }
+                        fill_i64(fills, base, phys);
+                        src = quant_tensor_transpose(ctx, base);
+                    } else {
+                        src = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_I64, 3, 2);
+                        fill_i64(fills, src, i64_src);
+                    }
+                    return quant_tensor_repeat_4d(ctx, src, 6, 4, 1, 1);
+                };
+            };
+            TEST_CHECK(runner.run(build_repeat_i64(false), out_c), "permute: repeat I64 contiguous runs");
+            TEST_CHECK(runner.run(build_repeat_i64(true),  out_p), "permute: repeat I64 transposed-src runs");
+            bool oki = (out_c.size() == i64_expected.size() * sizeof(int64_t)) &&
+                       (std::memcmp(out_c.data(), i64_expected.data(), out_c.size()) == 0);
+            TEST_CHECK(oki, "permute: repeat I64 contiguous matches naive");
+            bool okp = (out_p.size() == i64_expected.size() * sizeof(int64_t)) &&
+                       (std::memcmp(out_p.data(), i64_expected.data(), out_p.size()) == 0);
+            TEST_CHECK(okp, "permute: repeat I64 transposed-src matches naive");
+        }
+
         // repeat_back F32: src [6,4] -> shape of b [3,2]
         std::vector<float> rb_src(24);
         for (int i = 0; i < 24; ++i) { rb_src[i] = float(i) * 0.5f - 3.0f; }
