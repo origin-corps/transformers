@@ -1181,7 +1181,8 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
 }
 
 bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
-                     std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr) {
+                     std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr,
+                     bool * has_vision_out = nullptr, bool * has_audio_out = nullptr) {
     quant::QuantReader reader(path);
     if (!reader.valid()) {
         return false;
@@ -1189,6 +1190,11 @@ bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
     auto clear_outs = [&]() {
         if (arch_wire_out != nullptr) *arch_wire_out = "";
         if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = false;
+        if (has_vision_out != nullptr) *has_vision_out = false;
+        if (has_audio_out != nullptr) *has_audio_out = false;
+    };
+    auto meta_bool = [](const fusion_json & meta, const char * key) -> bool {
+        return meta.contains(key) && meta.at(key).is_boolean() && meta.at(key).get<bool>();
     };
     fusion_json envelope;
     std::string env_error;
@@ -1208,6 +1214,27 @@ bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
             if (n_ctx_train_out != nullptr) *n_ctx_train_out = ctx;
             if (arch_wire_out != nullptr) *arch_wire_out = arch_s;
             if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = has_chat;
+            // vision/audio caps live in the same wire metadata
+            // (clip.has_*_encoder bool keys); the peek helper does
+            // not surface them, so read the wire metadata directly
+            // when the caller asked.
+            if (has_vision_out != nullptr || has_audio_out != nullptr) {
+                ModelWireFile wire;
+                quant::adapters::ModelWireIoResult io;
+                quant::adapters::read_model_wire_file(path, wire, io);
+                auto wire_bool = [&](const char * key) -> bool {
+                    const ModelWireValue * v = wire.find_metadata(key);
+                    if (v == nullptr) return false;
+                    if (v->type == ModelWireValueType::Bool) return v->bool_value;
+                    if (auto u = v->as_unsigned()) return *u != 0;
+                    if (auto s = v->as_signed()) return *s != 0;
+                    return false;
+                };
+                if (io.ok) {
+                    if (has_vision_out != nullptr) *has_vision_out = wire_bool("clip.has_vision_encoder");
+                    if (has_audio_out != nullptr) *has_audio_out = wire_bool("clip.has_audio_encoder");
+                }
+            }
             return true;
         }
         // Bare flat .quant: fall back to the DenseModel
@@ -1246,6 +1273,8 @@ bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
     }
     if (arch_wire_out != nullptr) *arch_wire_out = arch;
     if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = meta.contains("tokenizer.chat_template");
+    if (has_vision_out != nullptr) *has_vision_out = meta_bool(meta, "clip.has_vision_encoder");
+    if (has_audio_out != nullptr) *has_audio_out = meta_bool(meta, "clip.has_audio_encoder");
     return true;
 }
 
@@ -1254,7 +1283,8 @@ bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
 // section (discarding values) for general.architecture and the
 // matching "<arch>.context_length"; tensor payloads are not read.
 bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
-                    std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr) {
+                    std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr,
+                    bool * has_vision_out = nullptr, bool * has_audio_out = nullptr) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         return false;
@@ -1345,8 +1375,19 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
             *has_chat_tmpl_out = true;
         }
         const bool want_ctx = key.size() >= 15 && key.compare(key.size() - 15, 15, ".context_length") == 0;
+        const bool want_vision = key == "clip.has_vision_encoder";
+        const bool want_audio = key == "clip.has_audio_encoder";
         switch (type) {
-            case 0: case 1: case 7: // u8/i8/bool
+            case 7: // bool (1 byte)
+                {
+                    unsigned char b = 0;
+                    if (!read_exact_bytes(&b, 1)) return false;
+                    if (want_vision && has_vision_out != nullptr) *has_vision_out = b != 0;
+                    if (want_audio && has_audio_out != nullptr) *has_audio_out = b != 0;
+                    if (want_ctx) context_by_key[key] = b;
+                }
+                break;
+            case 0: case 1: // u8/i8
                 if (want_ctx) {
                     unsigned char b = 0;
                     if (!read_exact_bytes(&b, 1)) return false;
@@ -1449,7 +1490,8 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
 // QW01 wire-section metadata (arch/context/chat-template), else the
 // bare-flat DenseModel TransformerConfig fallback (max_seq_len only).
 bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
-                                 std::string * arch_wire_out, bool * has_chat_tmpl_out) {
+                                 std::string * arch_wire_out, bool * has_chat_tmpl_out,
+                                 bool * has_vision_out, bool * has_audio_out) {
     // Header-only peek for both containers (legacy name kept): FTINY001
     // reads its fixed header; GGUF scans only the KV section.
     if (path == nullptr) {
@@ -1465,10 +1507,12 @@ bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
             return false;
         }
         if (std::memcmp(magic, "GGUF", 4) == 0) {
-            return gguf_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out);
+            return gguf_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out,
+                                  has_vision_out, has_audio_out);
         }
         if (std::memcmp(magic, "QUA1", 4) == 0) {
-            return quant_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out);
+            return quant_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out,
+                                   has_vision_out, has_audio_out);
         }
         if (std::memcmp(magic, "FTINY001", 8) != 0) {
             return false;
@@ -1487,6 +1531,10 @@ bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
     if (n_ctx_train_out != nullptr) {
         *n_ctx_train_out = header[2];
     }
+    if (arch_wire_out != nullptr) *arch_wire_out = "";
+    if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = false;
+    if (has_vision_out != nullptr) *has_vision_out = false;
+    if (has_audio_out != nullptr) *has_audio_out = false;
     return true;
 }
 

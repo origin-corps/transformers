@@ -360,6 +360,8 @@ void fusion_server_model_meta::fusion_server_update_caps(const fusion_common_par
     architecture = fusion_server_model_architecture_json(false, false, false, {"text"});
     n_ctx_train  = 0;
     architecture_wire.clear();
+    has_vision = false;
+    has_audio  = false;
 
     // resolve the model file offline; do not download
     fusion_common_params params;
@@ -399,7 +401,8 @@ void fusion_server_model_meta::fusion_server_update_caps(const fusion_common_par
         // keep the output modalities from the GGUF metadata
     }
 
-    // read the output modalities and the trained context from the GGUF metadata
+    // read the output modalities and the trained context from the file metadata
+    // (GGUF KV section, .quant FQM1 envelope, or QW01 wire section via peek)
     std::vector<std::string> output_modalities = {"text"};
     if (!params.model.path.empty()) {
         const fusion_common_gguf_info info = fusion_common_get_gguf_info(params.model.path);
@@ -408,6 +411,12 @@ void fusion_server_model_meta::fusion_server_update_caps(const fusion_common_par
         output_modalities = fusion_server_model_output_modalities(info.decision_type, can_chat, gen_audio);
         n_ctx_train       = info.n_ctx_train;
         architecture_wire = info.architecture_wire;
+        // modalities declared in the model's own metadata (absent keys
+        // stay false — accurate default, never synthesized)
+        has_vision = info.has_vision;
+        has_audio  = info.has_audio;
+        inp_image  = inp_image || info.has_vision;
+        inp_audio  = inp_audio || info.has_audio;
     }
 
     // offline discovery cannot see video; a loaded model reports it
@@ -2301,6 +2310,16 @@ void fusion_server_models_routes::fusion_server_init_routes() {
 
             if (!meta.architecture_wire.empty()) {
                 model_info["architecture_wire"] = meta.architecture_wire;
+            }
+
+            // modality caps declared in the model's own file metadata
+            // (GGUF/FQM1/QW01); fields emitted only when true so absent
+            // keys never claim a capability.
+            if (meta.has_vision) {
+                model_info["has_vision"] = true;
+            }
+            if (meta.has_audio) {
+                model_info["has_audio"] = true;
             }
 
             if (!meta.progress.is_null()) {
