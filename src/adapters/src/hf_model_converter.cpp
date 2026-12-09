@@ -1606,6 +1606,7 @@ enum class SpecId {
     Dbrx, Chameleon, Grok, Nemotron,
     Deci, Jamba, Cohere2, Limite,
     GptOss, Ergo, Cohere2Moe, ChatGlm, VaultGemma,
+    Mamba, Mamba2, FalconH1, Step35,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -3670,6 +3671,143 @@ const std::vector<ArchSpec>& specs() {
             spec.generic_meta = false;
             out.push_back(std::move(spec));
         }
+        {   // mamba (MambaForCausalLM/MambaLMHeadModel/FalconMamba: backbone
+            // SSM blocks; A_log -> -exp; conv1d squeeze; tied output drop;
+            // padded vocab tokenizer)
+            ArchSpec spec;
+            spec.id = SpecId::Mamba;
+            spec.wire_arch = "mamba";
+            spec.hf_archs = {"MambaForCausalLM", "MambaLMHeadModel", "FalconMambaForCausalLM", "mamba"};
+            spec.rules = {
+                {"backbone.embedding", "token_embd"},
+                {"backbone.embeddings", "token_embd"},
+                {"model.embedding", "token_embd"},
+                {"lm_head", "output"},
+                {"backbone.norm_f", "output_norm"},
+                {"model.norm_f", "output_norm"},
+                {"backbone.layers.{bid}.norm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.norm", "blk.{bid}.attn_norm"},
+                {"backbone.layers.{bid}.mixer.in_proj", "blk.{bid}.ssm_in"},
+                {"model.layers.{bid}.in_proj", "blk.{bid}.ssm_in"},
+                {"backbone.layers.{bid}.mixer.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"model.layers.{bid}.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"backbone.layers.{bid}.mixer.x_proj", "blk.{bid}.ssm_x"},
+                {"model.layers.{bid}.x_proj", "blk.{bid}.ssm_x"},
+                {"backbone.layers.{bid}.mixer.dt_proj", "blk.{bid}.ssm_dt"},
+                {"model.layers.{bid}.dt_proj", "blk.{bid}.ssm_dt"},
+                {"backbone.layers.{bid}.mixer.A_log", "blk.{bid}.ssm_a"},
+                {"model.layers.{bid}.A_log", "blk.{bid}.ssm_a"},
+                {"backbone.layers.{bid}.mixer.D", "blk.{bid}.ssm_d"},
+                {"model.layers.{bid}.D", "blk.{bid}.ssm_d"},
+                {"backbone.layers.{bid}.mixer.out_proj", "blk.{bid}.ssm_out"},
+                {"model.layers.{bid}.out_proj", "blk.{bid}.ssm_out"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.spm_tokenizer = true;
+            spec.generic_meta = false;
+            out.push_back(std::move(spec));
+        }
+        {   // mamba2 (Mamba2ForCausalLM: backbone SSM blocks; A/D unsqueeze,
+            // norm reshape per group; Codestral model. prefix stripping;
+            // dt_bias -> dt_proj.bias rename)
+            ArchSpec spec;
+            spec.id = SpecId::Mamba2;
+            spec.wire_arch = "mamba2";
+            spec.hf_archs = {"Mamba2ForCausalLM", "mamba2"};
+            spec.rules = {
+                {"backbone.embedding", "token_embd"},
+                {"backbone.embeddings", "token_embd"},
+                {"model.embedding", "token_embd"},
+                {"lm_head", "output"},
+                {"backbone.norm_f", "output_norm"},
+                {"model.norm_f", "output_norm"},
+                {"backbone.layers.{bid}.norm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.norm", "blk.{bid}.attn_norm"},
+                {"backbone.layers.{bid}.mixer.in_proj", "blk.{bid}.ssm_in"},
+                {"model.layers.{bid}.in_proj", "blk.{bid}.ssm_in"},
+                {"backbone.layers.{bid}.mixer.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"model.layers.{bid}.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"backbone.layers.{bid}.mixer.dt_proj", "blk.{bid}.ssm_dt"},
+                {"model.layers.{bid}.dt_proj", "blk.{bid}.ssm_dt"},
+                {"backbone.layers.{bid}.mixer.A_log", "blk.{bid}.ssm_a"},
+                {"model.layers.{bid}.A_log", "blk.{bid}.ssm_a"},
+                {"backbone.layers.{bid}.mixer.D", "blk.{bid}.ssm_d"},
+                {"model.layers.{bid}.D", "blk.{bid}.ssm_d"},
+                {"backbone.layers.{bid}.mixer.norm", "blk.{bid}.ssm_norm"},
+                {"backbone.layers.{bid}.mixer.out_proj", "blk.{bid}.ssm_out"},
+                {"model.layers.{bid}.out_proj", "blk.{bid}.ssm_out"},
+            };
+            spec.tokenizer_model = "llama";
+            spec.spm_tokenizer = true;
+            spec.generic_meta = false;
+            out.push_back(std::move(spec));
+        }
+        {   // falcon-h1 (FalconH1ForCausalLM: hybrid mamba2 + llama attention
+            // + mlp; multiplier scaling; mamba.-prefixed hparams)
+            ArchSpec spec;
+            spec.id = SpecId::FalconH1;
+            spec.wire_arch = "falcon-h1";
+            spec.hf_archs = {"FalconH1ForCausalLM", "falcon_h1"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.pre_feedforward_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mamba.in_proj", "blk.{bid}.ssm_in"},
+                {"model.layers.{bid}.mamba.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"model.layers.{bid}.mamba.dt_proj", "blk.{bid}.ssm_dt"},
+                {"model.layers.{bid}.mamba.A_log", "blk.{bid}.ssm_a"},
+                {"model.layers.{bid}.mamba.D", "blk.{bid}.ssm_d"},
+                {"model.layers.{bid}.mamba.norm", "blk.{bid}.ssm_norm"},
+                {"model.layers.{bid}.mamba.out_proj", "blk.{bid}.ssm_out"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.permute_qk = true;
+            spec.generic_meta = false;
+            out.push_back(std::move(spec));
+        }
+        {   // step35 (Step3p5ForCausalLM: llama/qwen3 names + norm+1,
+            // head-wise attn gate, routed+shared experts, per-layer
+            // head/kv arrays, MTP nextn layers appended)
+            ArchSpec spec;
+            spec.id = SpecId::Step35;
+            spec.wire_arch = "step35";
+            spec.hf_archs = {"Step3p5ForCausalLM", "step35"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.rules.push_back({"model.layers.{bid}.self_attn.g_proj", "blk.{bid}.attn_gate"});
+            spec.rules.push_back({"model.layers.{bid}.moe.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.moe.router_bias", "blk.{bid}.exp_probs_b"});
+            spec.rules.push_back({"model.layers.{bid}.moe.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.moe.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.moe.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.moe.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.moe.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.moe.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.share_expert.gate_proj", "blk.{bid}.ffn_gate_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.share_expert.down_proj", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.share_expert.up_proj", "blk.{bid}.ffn_up_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"});
+            spec.rules.push_back({"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"});
+            spec.rules.push_back({"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.head", "blk.{bid}.nextn.shared_head_head"});
+            spec.experts = {
+                {"model.layers.{bid}.moe.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"moe_num_experts"}},
+                {"model.layers.{bid}.moe.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"moe_num_experts"}},
+                {"model.layers.{bid}.moe.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"moe_num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.norm_plus_one = true;
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -5670,6 +5808,211 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             meta_f32(file, arch_key(arch, ".rope.freq_base"), rope_freq);
             break;
         }
+        case SpecId::Mamba: {
+            // Pinned MambaModel.set_gguf_parameters (custom-only).
+            const uint64_t d_model = cfg.u64({"hidden_size", "d_model"}).value_or(0);
+            const uint64_t d_conv = cfg.u64({"conv_kernel", "d_conv"}).value_or(4);
+            const uint64_t d_inner = cfg.u64({"intermediate_size", "d_inner"}).value_or(2 * d_model);
+            const uint64_t d_state = cfg.u64({"state_size", "d_state"}).value_or(16);
+            meta_u32(file, arch_key(arch, ".context_length"), 1048576);
+            meta_u32(file, arch_key(arch, ".embedding_length"), d_model);
+            meta_u32(file, arch_key(arch, ".feed_forward_length"), 0);
+            meta_u32(file, arch_key(arch, ".attention.head_count"), 0);
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            meta_u32(file, arch_key(arch, ".ssm.conv_kernel"), d_conv);
+            meta_u32(file, arch_key(arch, ".ssm.inner_size"), d_inner);
+            meta_u32(file, arch_key(arch, ".ssm.state_size"), d_state);
+            meta_u32(file, arch_key(arch, ".ssm.time_step_rank"),
+                     cfg.u64({"time_step_rank", "dt_rank"}).value_or(d_model != 0 ? (d_model + 15) / 16 : 0));
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"layer_norm_epsilon", "rms_norm_eps"}).value_or(1e-5));
+            const bool falcon = cfg.str("model_type").value_or("") == "falcon_mamba";
+            meta_bool(file, arch_key(arch, ".ssm.dt_b_c_rms"), falcon);
+            break;
+        }
+        case SpecId::Mamba2: {
+            // Pinned Mamba2Model.set_gguf_parameters (custom-only).
+            const uint64_t d_model = cfg.u64({"hidden_size", "d_model", "dim"}).value_or(0);
+            const uint64_t expand = cfg.u64({"mamba_expand", "expand"}).value_or(2);
+            const uint64_t d_inner = cfg.u64({"mamba_d_ssm", "intermediate_size", "d_inner"})
+                                         .value_or(expand * d_model);
+            const uint64_t head_dim = cfg.u64({"mamba_d_head", "head_dim"}).value_or(64);
+            meta_u32(file, arch_key(arch, ".context_length"), 1048576);
+            meta_u32(file, arch_key(arch, ".embedding_length"), d_model);
+            meta_u32(file, arch_key(arch, ".feed_forward_length"), 0);
+            meta_u32(file, arch_key(arch, ".attention.head_count"), 0);
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            meta_u32(file, arch_key(arch, ".ssm.conv_kernel"),
+                     cfg.u64({"conv_kernel", "d_conv"}).value_or(4));
+            meta_u32(file, arch_key(arch, ".ssm.inner_size"), d_inner);
+            meta_u32(file, arch_key(arch, ".ssm.state_size"),
+                     cfg.u64({"state_size", "d_state"}).value_or(128));
+            meta_u32(file, arch_key(arch, ".ssm.time_step_rank"), head_dim != 0 ? d_inner / head_dim : 0);
+            meta_u32(file, arch_key(arch, ".ssm.group_count"),
+                     cfg.u64({"n_groups"}).value_or(1));
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"layer_norm_epsilon", "rms_norm_eps"}).value_or(1e-5));
+            break;
+        }
+        case SpecId::FalconH1: {
+            // Pinned FalconH1Model.set_gguf_parameters (Mamba2 base + overrides).
+            auto mh_u64 = [&cfg](const char* key) -> std::optional<uint64_t> {
+                if (auto v = cfg.u64({key})) return v;
+                const std::string pk = std::string("mamba_") + key;
+                if (auto v = cfg.u64({pk.c_str()})) return v;
+                if (const Json* sub = cfg.find("mamba")) return obj_u64(sub, {key});
+                return std::nullopt;
+            };
+            const uint64_t d_model = cfg.u64({"hidden_size", "d_model", "dim"}).value_or(0);
+            const uint64_t expand = cfg.u64({"mamba_expand", "expand"}).value_or(2);
+            uint64_t d_inner = mh_u64("d_ssm").value_or(0);
+            if (d_inner == 0) d_inner = mh_u64("mamba_d_ssm").value_or(expand * d_model);
+            const uint64_t head_dim = cfg.u64({"mamba_d_head", "head_dim"}).value_or(64);
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            meta_u32(file, arch_key(arch, ".context_length"),
+                     cfg.u64({"max_position_embeddings"}).value_or(0));
+            if (d_model != 0) meta_u32(file, arch_key(arch, ".embedding_length"), d_model);
+            meta_u32(file, arch_key(arch, ".feed_forward_length"),
+                     cfg.u64({"intermediate_size"}).value_or(0));
+            if (auto v = cfg.u64({"num_attention_heads"})) meta_u32(file, arch_key(arch, ".attention.head_count"), *v);
+            if (auto v = cfg.u64({"num_key_value_heads"})) meta_u32(file, arch_key(arch, ".attention.head_count_kv"), *v);
+            if (auto v = cfg.u64({"head_dim"})) {
+                meta_u32(file, arch_key(arch, ".attention.key_length"), *v);
+                meta_u32(file, arch_key(arch, ".attention.value_length"), *v);
+            }
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            meta_u32(file, arch_key(arch, ".ssm.conv_kernel"),
+                     mh_u64("d_conv").value_or(mh_u64("conv_kernel").value_or(4)));
+            meta_u32(file, arch_key(arch, ".ssm.inner_size"), d_inner);
+            meta_u32(file, arch_key(arch, ".ssm.state_size"),
+                     mh_u64("d_state").value_or(mh_u64("state_size").value_or(128)));
+            {
+                const uint64_t d_head = mh_u64("d_head").value_or(head_dim);
+                meta_u32(file, arch_key(arch, ".ssm.time_step_rank"), d_head != 0 ? d_inner / d_head : 0);
+            }
+            meta_u32(file, arch_key(arch, ".ssm.group_count"),
+                     mh_u64("n_groups").value_or(cfg.u64({"n_groups"}).value_or(1)));
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"layer_norm_epsilon", "rms_norm_eps"}).value_or(1e-5));
+            if (auto theta = cfg.rope_f64({"rope_theta"})) {
+                meta_f32(file, arch_key(arch, ".rope.freq_base"), *theta);
+            }
+            break;
+        }
+        case SpecId::Step35: {
+            // Pinned Step35Model.set_gguf_parameters extras (on top of base).
+            const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+            const uint64_t total = geom.layers.value_or(0) + n_nextn;
+            if (n_nextn > 0) {
+                meta_u32(file, arch_key(arch, ".block_count"), total);
+                meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+            }
+            const uint64_t n_head_base = cfg.u64({"num_attention_heads"}).value_or(0);
+            const uint64_t n_kv_base = cfg.u64({"num_attention_groups"}).value_or(0);
+            uint64_t n_head_swa = n_head_base;
+            uint64_t n_kv_swa = n_kv_base;
+            if (const Json* other = cfg.find("attention_other_setting");
+                other != nullptr && other->type == Json::Type::Object) {
+                n_head_swa = obj_u64(other, {"num_attention_heads"}).value_or(n_head_swa);
+                n_kv_swa = obj_u64(other, {"num_attention_groups"}).value_or(n_kv_swa);
+            }
+            std::vector<std::string> layer_types;
+            if (const Json* arr = cfg.find("layer_types");
+                arr != nullptr && arr->type == Json::Type::Array) {
+                for (const Json& item : arr->array) {
+                    layer_types.push_back(item.type == Json::Type::String ? item.str : "");
+                }
+            }
+            while (layer_types.size() < total) layer_types.push_back("full_attention");
+            std::vector<uint32_t> head_arr;
+            std::vector<uint32_t> kv_arr;
+            std::vector<bool> swa_pat;
+            for (uint64_t i = 0; i < total; ++i) {
+                const bool swa = layer_types[static_cast<size_t>(i)] == "sliding_attention";
+                head_arr.push_back(static_cast<uint32_t>(swa ? n_head_swa : n_head_base));
+                kv_arr.push_back(static_cast<uint32_t>(swa ? n_kv_swa : n_kv_base));
+                swa_pat.push_back(swa);
+            }
+            if (!head_arr.empty()) {
+                meta_u32_array(file, arch_key(arch, ".attention.head_count"), head_arr);
+                meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                meta_bool_array(file, arch_key(arch, ".attention.sliding_window_pattern"), swa_pat);
+            }
+            if (auto v = cfg.u64({"sliding_window"})) {
+                meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            }
+            if (auto v = cfg.u64({"head_dim"})) {
+                meta_u32(file, arch_key(arch, ".attention.value_length"), *v);
+            }
+            if (auto v = cfg.u64({"moe_num_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+            if (auto v = cfg.u64({"moe_top_k"})) meta_u32(file, arch_key(arch, ".expert_used_count"), *v);
+            if (auto v = cfg.u64({"moe_intermediate_size"})) {
+                meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.u64({"share_expert_dim"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *v);
+            }
+            if (auto v = cfg.f64({"moe_router_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            if (auto v = cfg.boolean("norm_expert_weight")) {
+                meta_bool(file, arch_key(arch, ".expert_weights_norm"), *v);
+            }
+            uint64_t leading_dense = 0;
+            if (const Json* enum_json = cfg.find("moe_layers_enum");
+                enum_json != nullptr && enum_json->type == Json::Type::String && !enum_json->str.empty()) {
+                std::string text = enum_json->str;
+                std::istringstream iss(text);
+                std::string token;
+                bool first = true;
+                while (std::getline(iss, token, ',')) {
+                    while (!token.empty() && (token.front() == ' ' || token.front() == '\t')) token.erase(token.begin());
+                    while (!token.empty() && (token.back() == ' ' || token.back() == '\t')) token.pop_back();
+                    if (token.empty()) continue;
+                    uint64_t idx = 0;
+                    bool digits = true;
+                    for (char ch : token) {
+                        if (ch < '0' || ch > '9') { digits = false; break; }
+                        idx = idx * 10 + static_cast<uint64_t>(ch - '0');
+                    }
+                    if (!digits) continue;
+                    if (first) { leading_dense = idx; first = false; }
+                    else leading_dense = std::min(leading_dense, idx);
+                }
+            }
+            meta_u32(file, arch_key(arch, ".leading_dense_block_count"), leading_dense);
+            meta_u32(file, arch_key(arch, ".moe_every_n_layers"),
+                     cfg.u64({"moe_every_n_layer"}).value_or(1));
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"rms_norm_eps"}).value_or(1e-5));
+            auto pad_f32_array = [&](const char* key, const char* suffix) {
+                const Json* arr = cfg.find(key);
+                if (arr == nullptr || arr->type != Json::Type::Array) return;
+                std::vector<float> values;
+                for (uint64_t i = 0; i < total; ++i) {
+                    if (i < arr->array.size()) {
+                        auto v = json_f64(&arr->array[static_cast<size_t>(i)]);
+                        values.push_back(v ? static_cast<float>(*v) : 0.0f);
+                    } else {
+                        values.push_back(0.0f);
+                    }
+                }
+                meta_f32_array(file, arch_key(arch, suffix), values);
+            };
+            pad_f32_array("swiglu_limits", ".swiglu_clamp_exp");
+            pad_f32_array("swiglu_limits_shared", ".swiglu_clamp_shexp");
+            // rope_theta may be [full, local] (pinned pre-pass).
+            if (const Json* rt = cfg.find("rope_theta");
+                rt != nullptr && rt->type == Json::Type::Array && rt->array.size() >= 2) {
+                if (auto full = json_f64(&rt->array[0])) {
+                    meta_f32(file, arch_key(arch, ".rope.freq_base"), *full);
+                }
+                if (auto local = json_f64(&rt->array[1])) {
+                    meta_f32(file, arch_key(arch, ".rope.freq_base_swa"), *local);
+                }
+            }
+            break;
+        }
         default:
             break;
     }
@@ -5734,6 +6077,11 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     HfConfigView cfg;
     cfg.root = &*config;
     cfg.text = config->find("text_config");
+    if (cfg.text == nullptr) {
+        // Mamba2 checkpoints nest the LLM config under llm_config (pinned
+        // Mamba2Model.__init__ maps it onto text_config).
+        cfg.text = config->find("llm_config");
+    }
 
     const ArchSpec* spec = nullptr;
     if (!options.architecture.empty()) {
@@ -5977,6 +6325,82 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             return;
         }
     }
+    if (spec->id == SpecId::Mamba) {
+        // Pinned MambaModel.set_gguf_parameters asserts expand==2.
+        const uint64_t d_model = cfg.u64({"hidden_size", "d_model"}).value_or(0);
+        const uint64_t d_inner = cfg.u64({"intermediate_size", "d_inner"}).value_or(2 * d_model);
+        if (d_model == 0 || d_inner != 2 * d_model) {
+            fail("mamba: config requires d_inner == 2 * d_model");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Mamba2) {
+        const uint64_t d_model = cfg.u64({"hidden_size", "d_model", "dim"}).value_or(0);
+        const uint64_t expand = cfg.u64({"mamba_expand", "expand"}).value_or(2);
+        const uint64_t d_inner = cfg.u64({"mamba_d_ssm", "intermediate_size", "d_inner"}).value_or(expand * d_model);
+        const uint64_t head_dim = cfg.u64({"mamba_d_head", "head_dim"}).value_or(64);
+        if (d_model == 0 || d_inner != expand * d_model || head_dim == 0 || d_inner % head_dim != 0) {
+            fail("mamba2: config requires d_inner == expand * d_model and head_dim dividing d_inner");
+            return;
+        }
+    }
+    if (spec->id == SpecId::FalconH1) {
+        // Pinned FalconH1Model.set_gguf_parameters validation.
+        const Json* act = cfg.find("hidden_act");
+        if (act != nullptr && !(act->type == Json::Type::String && act->str == "silu")) {
+            fail("falcon-h1: only SILU activation supported");
+            return;
+        }
+        auto mh_u64 = [&cfg](std::initializer_list<const char*> keys) -> std::optional<uint64_t> {
+            if (auto v = cfg.u64v({keys.begin(), keys.end()})) return v;
+            std::vector<const char*> prefixed;
+            for (const char* k : keys) prefixed.push_back((std::string("mamba_") + k).c_str());
+            (void)prefixed;
+            for (const char* k : keys) {
+                const std::string pk = std::string("mamba_") + k;
+                if (auto v = cfg.u64({pk.c_str()})) return v;
+            }
+            if (const Json* sub = cfg.find("mamba")) {
+                if (auto v = obj_u64(sub, keys)) return v;
+            }
+            return std::nullopt;
+        };
+        const uint64_t d_head = mh_u64({"d_head"}).value_or(0);
+        const uint64_t d_inner = mh_u64({"mamba_d_ssm", "d_ssm", "intermediate_size", "d_inner"}).value_or(0);
+        if (d_head == 0 || d_inner == 0 || d_inner % d_head != 0) {
+            fail("falcon-h1: SSM inner size must be a multiple of d_head");
+            return;
+        }
+        if (!cfg.u64({"num_attention_heads"}) || !cfg.u64({"num_key_value_heads"}) || !cfg.u64({"head_dim"}) ||
+            !cfg.u64({"intermediate_size"}) || !cfg.u64({"vocab_size"})) {
+            fail("falcon-h1: config.json missing required attention/head/intermediate/vocab fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Step35) {
+        // Pinned Step35Model.set_gguf_parameters asserts.
+        if (!cfg.u64({"num_attention_heads"}) || !cfg.u64({"num_attention_groups"}) ||
+            !cfg.u64({"sliding_window"}) || !cfg.u64({"head_dim"}) || !cfg.u64({"moe_num_experts"}) ||
+            !cfg.u64({"moe_top_k"}) || !cfg.u64({"moe_intermediate_size"}) || !cfg.u64({"share_expert_dim"})) {
+            fail("step35: config.json missing required head/MoE geometry fields");
+            return;
+        }
+        const Json* types = cfg.find("layer_types");
+        const Json* factors = cfg.find("partial_rotary_factors");
+        if (types != nullptr && types->type == Json::Type::Array &&
+            factors != nullptr && factors->type == Json::Type::Array) {
+            const uint64_t total = geom.layers.value_or(0) + cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+            for (uint64_t i = 0; i < total && i < types->array.size() && i < factors->array.size(); ++i) {
+                const Json& lt = types->array[static_cast<size_t>(i)];
+                const double want = (lt.type == Json::Type::String && lt.str == "sliding_attention") ? 1.0 : 0.5;
+                auto got = json_f64(&factors->array[static_cast<size_t>(i)]);
+                if (!got || *got != want) {
+                    fail("step35: partial_rotary_factors disagree with layer_types");
+                    return;
+                }
+            }
+        }
+    }
     if (spec->id == SpecId::Flint) {
         const Json* dense = cfg.find("mlp_only_layers");
         bool ok = dense != nullptr && dense->type == Json::Type::Array;
@@ -6151,9 +6575,23 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         token_ids[tokens[token_i]] = static_cast<uint32_t>(token_i);
     }
     const auto vocab_size_config = cfg.u64({"vocab_size"});
-    if (!use_spm && vocab_size_config && *vocab_size_config != tokens.size()) {
+    const bool mamba_vocab_pad = spec->id == SpecId::Mamba || spec->id == SpecId::Mamba2;
+    if (!use_spm && !mamba_vocab_pad && vocab_size_config && *vocab_size_config != tokens.size()) {
         fail("config vocab_size disagrees with tokenizer.json vocab size");
         return;
+    }
+    if (!use_spm && mamba_vocab_pad && vocab_size_config) {
+        const uint64_t multiple = cfg.u64({"pad_vocab_size_multiple"})
+                                      .value_or(spec->id == SpecId::Mamba ? 8 : 16);
+        uint64_t padded = *vocab_size_config;
+        if (multiple != 0 && padded % multiple != 0) padded += multiple - (padded % multiple);
+        if (padded < tokens.size()) {
+            fail("mamba: padded vocab size is smaller than tokenizer.json vocab size");
+            return;
+        }
+        for (uint64_t i = tokens.size(); i < padded; ++i) {
+            tokens.push_back("[PAD" + std::to_string(i) + "]");
+        }
     }
     std::vector<std::string> merges = tok_spec.merges_strings;
 
@@ -6180,8 +6618,17 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         std::vector<SpmPiece> pieces;
         std::string spm_error;
         if (!parse_spm_model(*spm_bytes, pieces, spm_error, &spm_add_dummy_prefix)) { fail("tokenizer.model: " + spm_error); return; }
-        const uint64_t vocab_size = cfg.u64({"vocab_size_per_layer_input"})
-                                        .value_or(cfg.u64({"vocab_size"}).value_or(pieces.size()));
+        uint64_t vocab_size = cfg.u64({"vocab_size_per_layer_input"})
+                                  .value_or(cfg.u64({"vocab_size"}).value_or(pieces.size()));
+        if (spec->id == SpecId::Mamba || spec->id == SpecId::Mamba2) {
+            // Pinned mamba set_vocab rounds vocab_size up to a multiple
+            // (pad_vocab_size_multiple; 8 for mamba, 16 for mamba2) and pads.
+            const uint64_t multiple = cfg.u64({"pad_vocab_size_multiple"})
+                                          .value_or(spec->id == SpecId::Mamba ? 8 : 16);
+            if (multiple != 0 && vocab_size % multiple != 0) {
+                vocab_size += multiple - (vocab_size % multiple);
+            }
+        }
         tokens.resize(static_cast<size_t>(vocab_size));
         spm_scores.assign(static_cast<size_t>(vocab_size), -10000.0f);
         spm_types.assign(static_cast<size_t>(vocab_size), 5); // UNUSED
@@ -6322,7 +6769,23 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             if (tokens[i].empty()) { fail("tokenizer.json vocab ids are not contiguous from 0"); return; }
         }
         const auto vocab_size_config = cfg.u64({"vocab_size"});
-        if (vocab_size_config && *vocab_size_config != tokens.size()) {
+        if (spec->id == SpecId::Mamba || spec->id == SpecId::Mamba2) {
+            // Pinned mamba set_vocab rounds vocab up and pads the token list;
+            // tokens beyond the tokenizer vocab become [PADi].
+            if (vocab_size_config) {
+                const uint64_t multiple = cfg.u64({"pad_vocab_size_multiple"})
+                                              .value_or(spec->id == SpecId::Mamba ? 8 : 16);
+                uint64_t padded = *vocab_size_config;
+                if (multiple != 0 && padded % multiple != 0) padded += multiple - (padded % multiple);
+                if (padded < tokens.size()) {
+                    fail("mamba: padded vocab size is smaller than tokenizer.json vocab size");
+                    return;
+                }
+                for (uint64_t i = tokens.size(); i < padded; ++i) {
+                    tokens.push_back("[PAD" + std::to_string(i) + "]");
+                }
+            }
+        } else if (vocab_size_config && *vocab_size_config != tokens.size()) {
             fail("config vocab_size disagrees with tokenizer.json vocab size");
             return;
         }
@@ -6761,6 +7224,52 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
 
+    // Mamba2 filter (pinned): Codestral model.backbone/model.lm_head names
+    // lose the model. prefix; .dt_bias becomes .dt_proj.bias.
+    if (spec->id == SpecId::Mamba2 || spec->id == SpecId::FalconH1) {
+        for (SourceTensor& tensor : source_tensors) {
+            if (starts_with(tensor.name, "model.backbone") || starts_with(tensor.name, "model.lm_head")) {
+                tensor.name = tensor.name.substr(6);
+            }
+            if (ends_with(tensor.name, ".dt_bias")) {
+                tensor.name = tensor.name.substr(0, tensor.name.size() - 8) + ".dt_proj.bias";
+            }
+        }
+    }
+
+    // Mamba tied output (pinned modify_tensors): when lm_head equals the
+    // embedding tensor, the output tensor is omitted (recorded skipped).
+    std::set<size_t> mamba_tied_dropped;
+    if (spec->id == SpecId::Mamba) {
+        const SourceTensor* embd = nullptr;
+        const SourceTensor* head = nullptr;
+        for (const SourceTensor& t : source_tensors) {
+            if (t.name.find("embedding") != std::string::npos && ends_with(t.name, ".weight")) embd = &t;
+            if (t.name == "lm_head.weight") head = &t;
+        }
+        if (embd != nullptr && head != nullptr && embd->shape == head->shape &&
+            embd->f32_bytes == head->f32_bytes) {
+            for (size_t i = 0; i < source_tensors.size(); ++i) {
+                if (source_tensors[i].name == "lm_head.weight") mamba_tied_dropped.insert(i);
+            }
+        }
+    }
+
+    // Step35 filter renames (pinned): router_bias gains .bias; MTP blocks
+    // past num_hidden_layers lose .transformer. and shared_head.output ->
+    // shared_head.head.
+    if (spec->id == SpecId::Step35) {
+        const uint64_t n_main = geom.layers.value_or(0);
+        for (SourceTensor& tensor : source_tensors) {
+            if (ends_with(tensor.name, ".moe.router_bias")) tensor.name += ".bias";
+            const auto bid = extract_block_id(tensor.name);
+            if (bid && *bid >= n_main) {
+                tensor.name = replace_all_bytes(tensor.name, ".transformer.", ".");
+                tensor.name = replace_all_bytes(tensor.name, "shared_head.output", "shared_head.head");
+            }
+        }
+    }
+
     // DBRX: expert tensor names carry no .weight suffix in checkpoints; the
     // pinned modify_tensors appends it before name mapping.
     if (spec->id == SpecId::Dbrx) {
@@ -6776,6 +7285,10 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
 
     // StableLM: stack per-head q/k layernorms before the main mapping pass.
     std::set<size_t> consumed;
+    for (size_t idx : mamba_tied_dropped) {
+        consumed.insert(idx);
+        report.skipped_tensors.push_back(source_tensors[idx].name);
+    }
     if (spec->id == SpecId::StableLm) {
         std::map<std::tuple<int, uint64_t, uint64_t>, size_t> norm_index; // (0=q,1=k), bid, head -> tensor idx
         for (size_t i = 0; i < source_tensors.size(); ++i) {
@@ -8398,6 +8911,138 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
             store_floats(tensor, out);
             tensor.shape = {a, c, b};
+        }
+
+        // Mamba/Mamba2 pinned transforms.
+        if (spec->id == SpecId::Mamba || spec->id == SpecId::Mamba2 || spec->id == SpecId::FalconH1) {
+            if (ends_with(name, ".A_log")) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = -std::exp(static_cast<double>(v));
+                store_floats(tensor, floats);
+            }
+            const bool is_conv = wire_name.find("ssm_conv1d") != std::string::npos;
+            if (is_conv && tensor.shape.size() > 1) {
+                std::vector<uint64_t> squeezed;
+                for (uint64_t d : tensor.shape) if (d != 1) squeezed.push_back(d);
+                if (!squeezed.empty()) tensor.shape = squeezed;
+            }
+            if (spec->id == SpecId::Mamba2 || spec->id == SpecId::FalconH1) {
+                const bool is_ad = wire_name.find(".ssm_a") != std::string::npos ||
+                                   wire_name.find(".ssm_d") != std::string::npos;
+                if (is_ad) {
+                    tensor.shape.push_back(1);
+                }
+                if (wire_name.find(".ssm_norm") != std::string::npos) {
+                    const uint64_t d_model = cfg.u64({"hidden_size", "d_model", "dim"}).value_or(hidden);
+                    const uint64_t expand = cfg.u64({"mamba_expand", "expand"}).value_or(2);
+                    uint64_t d_inner = cfg.u64({"mamba_d_ssm", "intermediate_size", "d_inner"})
+                                           .value_or(expand * d_model);
+                    if (spec->id == SpecId::FalconH1) {
+                        if (const Json* sub = cfg.find("mamba")) {
+                            if (auto v = obj_u64(sub, {"d_ssm"})) d_inner = *v;
+                        }
+                        if (auto v = cfg.u64({"mamba_d_ssm"})) d_inner = *v;
+                    }
+                    const uint64_t n_group = cfg.u64({"n_groups", "mamba_n_groups"}).value_or(1);
+                    if (n_group == 0 || d_inner % n_group != 0) {
+                        fail("mamba2: ssm norm reshape geometry disagrees with config: " + name);
+                        return;
+                    }
+                    tensor.shape = {n_group, d_inner / n_group};
+                }
+            }
+        }
+        // Step35: squeeze fused gate tensors (pinned modify_tensors).
+        if (spec->id == SpecId::Step35 &&
+            (ends_with(name, ".self_attn.g_proj.weight") || name.find(".moe.gate") != std::string::npos ||
+             name.find(".moe.up_proj") != std::string::npos || name.find(".moe.gate_proj") != std::string::npos ||
+             name.find(".moe.down_proj") != std::string::npos) && tensor.shape.size() > 1) {
+            std::vector<uint64_t> squeezed;
+            for (uint64_t d : tensor.shape) if (d != 1) squeezed.push_back(d);
+            if (!squeezed.empty()) tensor.shape = squeezed;
+        }
+        // FalconH1 multiplier scaling (pinned FalconH1Model.modify_tensors,
+        // applied after the Mamba2/Llama transforms).
+        if (spec->id == SpecId::FalconH1) {
+            auto mh_f64 = [&cfg](const char* key) -> std::optional<double> {
+                if (auto v = cfg.f64({key})) return v;
+                const std::string pk = std::string("mamba_") + key;
+                return cfg.f64({pk.c_str()});
+            };
+            auto mh_f64_arr = [&cfg](const char* key) -> std::vector<double> {
+                const Json* arr = cfg.find(key);
+                if (arr == nullptr || arr->type != Json::Type::Array) {
+                    const std::string pk = std::string("mamba_") + key;
+                    arr = cfg.find(pk);
+                }
+                std::vector<double> out;
+                if (arr == nullptr || arr->type != Json::Type::Array) return out;
+                for (const Json& item : arr->array) {
+                    auto v = json_f64(&item);
+                    if (!v) return {};
+                    out.push_back(*v);
+                }
+                return out;
+            };
+            std::optional<double> scale;
+            if (name.find("mlp.down_proj") != std::string::npos) {
+                const auto m = mh_f64_arr("mlp_multipliers");
+                if (m.size() >= 2) scale = m[1];
+            } else if (name.find("mlp.gate_proj") != std::string::npos) {
+                const auto m = mh_f64_arr("mlp_multipliers");
+                if (!m.empty()) scale = m[0];
+            } else if (ends_with(name, "k_proj.weight")) {
+                auto a = mh_f64("key_multiplier");
+                auto b = mh_f64("attention_in_multiplier");
+                if (a && b) scale = *a * *b;
+            } else if (ends_with(name, "q_proj.weight") || ends_with(name, "v_proj.weight")) {
+                scale = mh_f64("attention_in_multiplier");
+            } else if (ends_with(name, "o_proj.weight")) {
+                scale = mh_f64("attention_out_multiplier");
+            } else if (ends_with(name, "mamba.out_proj.weight")) {
+                scale = mh_f64("ssm_out_multiplier");
+            } else if (ends_with(name, "mamba.in_proj.weight")) {
+                scale = mh_f64("ssm_in_multiplier");
+            } else if (name.find("lm_head") != std::string::npos) {
+                scale = mh_f64("lm_head_multiplier");
+            } else if (name.find("embed_tokens") != std::string::npos) {
+                scale = mh_f64("embedding_multiplier");
+            }
+            if (scale) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = static_cast<float>(static_cast<double>(v) * *scale);
+                store_floats(tensor, floats);
+            }
+            if (ends_with(name, "mamba.in_proj.weight")) {
+                const auto mults = mh_f64_arr("ssm_multipliers");
+                uint64_t d_ssm = cfg.u64({"mamba_d_ssm"}).value_or(0);
+                if (d_ssm == 0) {
+                    if (const Json* sub = cfg.find("mamba")) d_ssm = obj_u64(sub, {"d_ssm"}).value_or(0);
+                }
+                const uint64_t n_groups = cfg.u64({"mamba_n_groups", "n_groups"}).value_or(0);
+                const uint64_t d_state = cfg.u64({"mamba_d_state", "state_size"}).value_or(0);
+                if (mults.size() >= 5 && d_ssm != 0 && tensor.shape.size() == 2 && tensor.shape[0] >= 2 * d_ssm) {
+                    const uint64_t gts = n_groups * d_state;
+                    uint64_t row0 = 0;
+                    std::vector<float> floats = to_floats(tensor);
+                    const uint64_t cols = tensor.shape[1];
+                    const uint64_t bands[5][2] = {{0, d_ssm}, {d_ssm, 2 * d_ssm},
+                                                  {2 * d_ssm, 2 * d_ssm + gts},
+                                                  {2 * d_ssm + gts, 2 * d_ssm + 2 * gts},
+                                                  {2 * d_ssm + 2 * gts, UINT64_MAX}};
+                    for (int b = 0; b < 5; ++b) {
+                        const uint64_t r_end = bands[b][1] == UINT64_MAX ? tensor.shape[0] : bands[b][1];
+                        for (uint64_t r = bands[b][0]; r < r_end && r < tensor.shape[0]; ++r) {
+                            for (uint64_t c = 0; c < cols; ++c) {
+                                float& v = floats[static_cast<size_t>(r * cols + c)];
+                                v = static_cast<float>(static_cast<double>(v) * mults[static_cast<size_t>(b)]);
+                            }
+                        }
+                        (void)row0;
+                    }
+                    store_floats(tensor, floats);
+                }
+            }
         }
 
         // Deci: per-layer q/k permute (pinned DeciModel.permute with
