@@ -7,13 +7,126 @@
 #include "quant/test.h"
 
 #include "quant_tensor_impl.h" // quant_tensor_fp32_to_ue4m3 / quant_tensor_ue4m3_to_fp32
+#include "quant_tensor.h"
+#include "quant_tensor_backend.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
 extern "C" double quant_tensor_vec_cvar_f32(int n, float * y, const float * x, float mean);
+
+namespace {
+
+// One-shot CPU graph runner for permuted-layout equivalence tests: builds a
+// graph in a meta ctx, allocates it through the scheduler, uploads the
+// registered base-tensor fills (views share the base allocation and must
+// never be filled directly), computes, and reads the output back.
+struct PermGraphRunner {
+    quant_tensor_backend_t cpu  = nullptr;
+    bool                   ok   = false;
+
+    struct Fill {
+        quant_tensor_tensor * t = nullptr;
+        std::vector<char>     bytes;
+    };
+
+    PermGraphRunner() {
+        cpu = quant_tensor_backend_init_by_type(QUANT_TENSOR_BACKEND_DEVICE_TYPE_CPU, nullptr);
+        ok = (cpu != nullptr);
+    }
+    ~PermGraphRunner() {
+        if (cpu) { quant_tensor_backend_free(cpu); }
+    }
+
+    // Direct CPU-backend execution (no scheduler split): allocate the meta
+    // ctx tensors from the CPU default buffer type, upload fills, compute.
+    template <typename Fn>
+    bool run(Fn && build, std::vector<char> & out_bytes) {
+        if (!ok) { return false; }
+        std::vector<char> meta((size_t) 4096 * quant_tensor_tensor_overhead(), 0);
+        struct quant_tensor_init_params p = {meta.size(), meta.data(), true};
+        quant_tensor_context * ctx = quant_tensor_init(p);
+        if (!ctx) { return false; }
+        quant_tensor_cgraph * g = quant_tensor_new_graph_custom(ctx, 4096, false);
+        std::vector<Fill> fills;
+        quant_tensor_tensor * out_t = build(ctx, fills);
+        if (!out_t) { quant_tensor_free(ctx); return false; }
+        quant_tensor_build_forward_expand(g, out_t);
+        quant_tensor_backend_buffer_type_t buft = quant_tensor_backend_get_default_buffer_type(cpu);
+        quant_tensor_backend_buffer_t buf = quant_tensor_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+        if (!buf) { quant_tensor_free(ctx); return false; }
+        for (auto & f : fills) {
+            quant_tensor_backend_tensor_set(f.t, f.bytes.data(), 0, f.bytes.size());
+        }
+        const auto status = quant_tensor_backend_graph_compute(cpu, g);
+        if (status != QUANT_TENSOR_STATUS_SUCCESS) {
+            quant_tensor_backend_buffer_free(buf);
+            quant_tensor_free(ctx);
+            return false;
+        }
+        out_bytes.assign((size_t) quant_tensor_nelements(out_t) * (size_t) quant_tensor_type_size(out_t->type), 0);
+        quant_tensor_backend_tensor_get(out_t, out_bytes.data(), 0, out_bytes.size());
+        quant_tensor_backend_buffer_free(buf);
+        quant_tensor_free(ctx);
+        return true;
+    }
+};
+
+void perm_fill_f32(std::vector<PermGraphRunner::Fill> & fills, quant_tensor_tensor * t,
+                   const std::vector<float> & vals) {
+    PermGraphRunner::Fill f;
+    f.t = t;
+    f.bytes.resize(vals.size() * sizeof(float));
+    std::memcpy(f.bytes.data(), vals.data(), f.bytes.size());
+    fills.push_back(std::move(f));
+}
+
+void perm_fill_f16(std::vector<PermGraphRunner::Fill> & fills, quant_tensor_tensor * t,
+                   const std::vector<float> & vals) {
+    PermGraphRunner::Fill f;
+    f.t = t;
+    f.bytes.resize(vals.size() * sizeof(quant_tensor_fp16_t));
+    auto * h = (quant_tensor_fp16_t *) f.bytes.data();
+    for (size_t i = 0; i < vals.size(); ++i) { h[i] = quant_tensor_fp32_to_fp16(vals[i]); }
+    fills.push_back(std::move(f));
+}
+
+// Physical layout of a contiguous base whose transpose view has logical
+// shape [ne0, ne1] and logical values `logical` (index i0 + ne0*i1).
+std::vector<float> perm_transpose_physical(const std::vector<float> & logical, int64_t ne0, int64_t ne1) {
+    std::vector<float> phys(logical.size(), 0.0f);
+    for (int64_t i1 = 0; i1 < ne1; ++i1) {
+        for (int64_t i0 = 0; i0 < ne0; ++i0) {
+            phys[(size_t) (i1 + ne1 * i0)] = logical[(size_t) (i0 + ne0 * i1)];
+        }
+    }
+    return phys;
+}
+
+bool perm_close_f32(const std::vector<char> & bytes, const std::vector<float> & expected, double tol) {
+    if (bytes.size() != expected.size() * sizeof(float)) { return false; }
+    const float * got = (const float *) bytes.data();
+    for (size_t i = 0; i < expected.size(); ++i) {
+        if (std::fabs(double(got[i]) - double(expected[i])) > tol) { return false; }
+    }
+    return true;
+}
+
+bool perm_close_bytes(const std::vector<char> & a, const std::vector<char> & b, double tol) {
+    if (a.size() != b.size() || a.size() % sizeof(float) != 0) { return false; }
+    const float * fa = (const float *) a.data();
+    const float * fb = (const float *) b.data();
+    const size_t n = a.size() / sizeof(float);
+    for (size_t i = 0; i < n; ++i) {
+        if (std::fabs(double(fa[i]) - double(fb[i])) > tol) { return false; }
+    }
+    return true;
+}
+
+} // namespace
 
 int main() {
     TEST_SUITE("GGML-TODO Fixes");
@@ -94,6 +207,226 @@ int main() {
             TEST_CHECK(y_ok, msg);
             std::snprintf(msg, sizeof(msg), "vec_cvar_f32 variance n=%d", n);
             TEST_CHECK_CLOSE(sum, ref_var, 1e-4 + 1e-4 * std::fabs(ref_var), msg);
+        }
+    }
+
+    // Permuted-layout CPU kernels (ops.cpp QT-UNSUPPORTED-VARIANT sites):
+    // contiguous and transposed-view runs must agree numerically.
+    {
+        PermGraphRunner runner;
+        TEST_CHECK(runner.ok, "permute: CPU backend + sched initialise");
+
+        // repeat F32: src [3,2] -> [6,4]
+        const std::vector<float> rep_src = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
+        std::vector<float> rep_expected(24);
+        for (int i1 = 0; i1 < 4; ++i1) {
+            for (int i0 = 0; i0 < 6; ++i0) { rep_expected[i0 + 6 * i1] = rep_src[(i0 % 3) + 3 * (i1 % 2)]; }
+        }
+        auto build_repeat = [&](bool permuted) {
+            return [&, permuted](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                quant_tensor_tensor * src = nullptr;
+                if (permuted) {
+                    auto * base = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 2, 3);
+                    perm_fill_f32(fills, base, perm_transpose_physical(rep_src, 3, 2));
+                    src = quant_tensor_transpose(ctx, base);
+                } else {
+                    src = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 3, 2);
+                    perm_fill_f32(fills, src, rep_src);
+                }
+                return quant_tensor_repeat_4d(ctx, src, 6, 4, 1, 1);
+            };
+        };
+        std::vector<char> out_c, out_p;
+        TEST_CHECK(runner.run(build_repeat(false), out_c), "permute: repeat F32 contiguous runs");
+        TEST_CHECK(runner.run(build_repeat(true),  out_p), "permute: repeat F32 transposed-src runs");
+        TEST_CHECK(perm_close_f32(out_c, rep_expected, 1e-6), "permute: repeat F32 contiguous matches naive");
+        TEST_CHECK(perm_close_f32(out_p, rep_expected, 1e-6), "permute: repeat F32 transposed-src matches naive");
+
+        // repeat F16: src [3,2] -> [6,4]
+        auto build_repeat16 = [&](bool permuted) {
+            return [&, permuted](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                quant_tensor_tensor * src = nullptr;
+                if (permuted) {
+                    auto * base = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F16, 2, 3);
+                    perm_fill_f16(fills, base, perm_transpose_physical(rep_src, 3, 2));
+                    src = quant_tensor_transpose(ctx, base);
+                } else {
+                    src = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F16, 3, 2);
+                    perm_fill_f16(fills, src, rep_src);
+                }
+                return quant_tensor_repeat_4d(ctx, src, 6, 4, 1, 1);
+            };
+        };
+        TEST_CHECK(runner.run(build_repeat16(false), out_c), "permute: repeat F16 contiguous runs");
+        TEST_CHECK(runner.run(build_repeat16(true),  out_p), "permute: repeat F16 transposed-src runs");
+        {
+            bool ok16 = (out_p.size() == rep_expected.size() * sizeof(quant_tensor_fp16_t));
+            if (ok16) {
+                const auto * h = (const quant_tensor_fp16_t *) out_p.data();
+                for (size_t i = 0; i < rep_expected.size(); ++i) {
+                    if (std::fabs(double(quant_tensor_fp16_to_fp32(h[i])) - double(rep_expected[i])) > 1e-3) { ok16 = false; }
+                }
+            }
+            TEST_CHECK(ok16, "permute: repeat F16 transposed-src matches naive");
+        }
+
+        // repeat_back F32: src [6,4] -> shape of b [3,2]
+        std::vector<float> rb_src(24);
+        for (int i = 0; i < 24; ++i) { rb_src[i] = float(i) * 0.5f - 3.0f; }
+        std::vector<float> rb_expected(6, 0.0f);
+        for (int i1 = 0; i1 < 2; ++i1) {
+            for (int i0 = 0; i0 < 3; ++i0) {
+                float s = 0.0f;
+                for (int a = 0; a < 2; ++a) {
+                    for (int b = 0; b < 2; ++b) { s += rb_src[(i0 + 3 * a) + 6 * (i1 + 2 * b)]; }
+                }
+                rb_expected[i0 + 3 * i1] = s;
+            }
+        }
+        auto build_repeat_back = [&](bool permuted) {
+            return [&, permuted](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                quant_tensor_tensor * src = nullptr;
+                if (permuted) {
+                    auto * base = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 4, 6);
+                    perm_fill_f32(fills, base, perm_transpose_physical(rb_src, 6, 4));
+                    src = quant_tensor_transpose(ctx, base);
+                } else {
+                    src = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 6, 4);
+                    perm_fill_f32(fills, src, rb_src);
+                }
+                auto * b = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 3, 2);
+                return quant_tensor_repeat_back(ctx, src, b);
+            };
+        };
+        TEST_CHECK(runner.run(build_repeat_back(false), out_c), "permute: repeat_back contiguous runs");
+        TEST_CHECK(runner.run(build_repeat_back(true),  out_p), "permute: repeat_back transposed-src runs");
+        TEST_CHECK(perm_close_f32(out_c, rb_expected, 1e-5), "permute: repeat_back contiguous matches naive");
+        TEST_CHECK(perm_close_f32(out_p, rb_expected, 1e-5), "permute: repeat_back transposed-src matches naive");
+
+        // diag F32: src [4,1] -> [4,4]
+        const std::vector<float> diag_src = {7.f, -2.f, 3.5f, 9.f};
+        std::vector<float> diag_expected(16, 0.0f);
+        for (int i = 0; i < 4; ++i) { diag_expected[i + 4 * i] = diag_src[i]; }
+        auto build_diag = [&](bool permuted) {
+            return [&, permuted](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                quant_tensor_tensor * src = nullptr;
+                if (permuted) {
+                    auto * base = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 1, 4);
+                    perm_fill_f32(fills, base, perm_transpose_physical(diag_src, 4, 1));
+                    src = quant_tensor_transpose(ctx, base);
+                } else {
+                    src = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 4, 1);
+                    perm_fill_f32(fills, src, diag_src);
+                }
+                return quant_tensor_diag(ctx, src);
+            };
+        };
+        TEST_CHECK(runner.run(build_diag(false), out_c), "permute: diag contiguous runs");
+        TEST_CHECK(runner.run(build_diag(true),  out_p), "permute: diag transposed-src runs");
+        TEST_CHECK(perm_close_f32(out_c, diag_expected, 1e-6), "permute: diag contiguous matches naive");
+        TEST_CHECK(perm_close_f32(out_p, diag_expected, 1e-6), "permute: diag transposed-src matches naive");
+
+        // soft_max_ext_back F32: dy,y [3,2], scale 2
+        const std::vector<float> sm_dy = {0.5f, -1.f, 2.f, 0.25f, 3.f, -0.75f};
+        const std::vector<float> sm_y  = {0.2f, 0.3f, 0.5f, 0.4f, 0.1f, 0.5f};
+        std::vector<float> sm_expected(6);
+        for (int i1 = 0; i1 < 2; ++i1) {
+            float dot = 0.0f;
+            for (int i0 = 0; i0 < 3; ++i0) { dot += sm_y[i0 + 3 * i1] * sm_dy[i0 + 3 * i1]; }
+            for (int i0 = 0; i0 < 3; ++i0) {
+                sm_expected[i0 + 3 * i1] = 2.0f * (sm_dy[i0 + 3 * i1] - dot) * sm_y[i0 + 3 * i1];
+            }
+        }
+        auto build_softmax_back = [&](bool permuted) {
+            return [&, permuted](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                quant_tensor_tensor * dy = nullptr;
+                quant_tensor_tensor * y  = nullptr;
+                if (permuted) {
+                    auto * bdy = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 2, 3);
+                    auto * by  = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 2, 3);
+                    perm_fill_f32(fills, bdy, perm_transpose_physical(sm_dy, 3, 2));
+                    perm_fill_f32(fills, by,  perm_transpose_physical(sm_y, 3, 2));
+                    dy = quant_tensor_transpose(ctx, bdy);
+                    y  = quant_tensor_transpose(ctx, by);
+                } else {
+                    dy = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 3, 2);
+                    y  = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 3, 2);
+                    perm_fill_f32(fills, dy, sm_dy);
+                    perm_fill_f32(fills, y,  sm_y);
+                }
+                return quant_tensor_soft_max_ext_back(ctx, dy, y, 2.0f, 0.0f);
+            };
+        };
+        TEST_CHECK(runner.run(build_softmax_back(false), out_c), "permute: soft_max_ext_back contiguous runs");
+        TEST_CHECK(runner.run(build_softmax_back(true),  out_p), "permute: soft_max_ext_back transposed-srcs run");
+        TEST_CHECK(perm_close_f32(out_c, sm_expected, 1e-6), "permute: soft_max_ext_back contiguous matches naive");
+        TEST_CHECK(perm_close_f32(out_p, sm_expected, 1e-6), "permute: soft_max_ext_back transposed-srcs match naive");
+
+        // cross_entropy_loss + back F32: logits/targets [4,3]
+        const std::vector<float> cel_logits = {2.f, 0.f, -1.f, 0.5f,  -0.5f, 1.5f, 0.f, 2.f,  1.f, 1.f, -2.f, 0.f};
+        const std::vector<float> cel_targets = {1.f, 0.f, 0.f, 0.f,  0.f, 0.f, 1.f, 0.f,  0.f, 0.f, 0.f, 1.f};
+        auto cel_view = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills,
+                            bool permuted, const std::vector<float> & logical) -> quant_tensor_tensor * {
+            if (permuted) {
+                auto * base = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 3, 4);
+                perm_fill_f32(fills, base, perm_transpose_physical(logical, 4, 3));
+                return quant_tensor_transpose(ctx, base);
+            }
+            auto * t = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 4, 3);
+            perm_fill_f32(fills, t, logical);
+            return t;
+        };
+        auto build_cel = [&](bool permuted) {
+            return [&, permuted](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                auto * logits  = cel_view(ctx, fills, permuted, cel_logits);
+                auto * targets = cel_view(ctx, fills, permuted, cel_targets);
+                return quant_tensor_cross_entropy_loss(ctx, logits, targets);
+            };
+        };
+        auto build_cel_back = [&](bool permuted) {
+            return [&, permuted](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                auto * logits  = cel_view(ctx, fills, permuted, cel_logits);
+                auto * targets = cel_view(ctx, fills, permuted, cel_targets);
+                auto * grad    = quant_tensor_new_tensor_1d(ctx, QUANT_TENSOR_TYPE_F32, 1);
+                perm_fill_f32(fills, grad, std::vector<float>{1.0f});
+                return quant_tensor_cross_entropy_loss_back(ctx, grad, logits, targets);
+            };
+        };
+        TEST_CHECK(runner.run(build_cel(false), out_c), "permute: cross_entropy_loss contiguous runs");
+        TEST_CHECK(runner.run(build_cel(true),  out_p), "permute: cross_entropy_loss transposed-srcs run");
+        TEST_CHECK(perm_close_bytes(out_p, out_c, 1e-5), "permute: cross_entropy_loss transposed == contiguous");
+        {
+            // Naive true CE: -mean over rows of sum_i t_i * log_softmax(x)_i.
+            double total = 0.0;
+            for (int r = 0; r < 3; ++r) {
+                double mx = -1e30, se = 0.0;
+                for (int i = 0; i < 4; ++i) { mx = std::max(mx, double(cel_logits[r * 4 + i])); }
+                for (int i = 0; i < 4; ++i) { se += std::exp(double(cel_logits[r * 4 + i]) - mx); }
+                const double ls = std::log(se);
+                for (int i = 0; i < 4; ++i) {
+                    total += (double(cel_logits[r * 4 + i]) - mx - ls) * double(cel_targets[r * 4 + i]);
+                }
+            }
+            const float expected = float(-total / 3.0);
+            TEST_CHECK(perm_close_f32(out_c, {expected}, 1e-5), "permute: cross_entropy_loss contiguous matches naive CE");
+            TEST_CHECK(perm_close_f32(out_p, {expected}, 1e-5), "permute: cross_entropy_loss transposed matches naive CE");
+        }
+        TEST_CHECK(runner.run(build_cel_back(false), out_c), "permute: cross_entropy_loss_back contiguous runs");
+        TEST_CHECK(runner.run(build_cel_back(true),  out_p), "permute: cross_entropy_loss_back transposed-srcs run");
+        TEST_CHECK(perm_close_bytes(out_p, out_c, 1e-5), "permute: cross_entropy_loss_back transposed == contiguous");
+
+        // scale F32 out-of-place (fused vec_mad1 path, no memcpy): [5,3] * -2.5
+        {
+            const std::vector<float> sc_src = {1.f, -2.f, 3.f, 0.5f, -0.25f, 4.f, -5.f, 6.f, 0.f, 2.5f, -1.f, 0.75f, 8.f, -3.f, 1.25f};
+            std::vector<float> sc_expected(sc_src.size());
+            for (size_t i = 0; i < sc_src.size(); ++i) { sc_expected[i] = sc_src[i] * -2.5f; }
+            auto build_scale = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                auto * a = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 5, 3);
+                perm_fill_f32(fills, a, sc_src);
+                return quant_tensor_scale(ctx, a, -2.5f);
+            };
+            TEST_CHECK(runner.run(build_scale, out_c), "permute: scale out-of-place runs");
+            TEST_CHECK(perm_close_f32(out_c, sc_expected, 1e-6), "permute: scale fused mad1 path matches naive");
         }
     }
 
