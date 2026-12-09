@@ -104,6 +104,7 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kRwkvWkv6: return "rwkv_wkv6";
         case FusionOp::kRwkvWkv7: return "rwkv_wkv7";
         case FusionOp::kSwigluSplit: return "swiglu_split";
+        case FusionOp::kSwigluClamp: return "swiglu_clamp";
         case FusionOp::kRecurrentRead: return "recurrent_read";
         case FusionOp::kStateStore: return "state_store";
         case FusionOp::kCpy: return "cpy";
@@ -578,6 +579,15 @@ FusionTensor FusionArchGraphContext::swiglu_split(FusionTensor gate, FusionTenso
     return out;
 }
 
+FusionTensor FusionArchGraphContext::swiglu_clamp(FusionTensor gate, FusionTensor value, float limit) const {
+    const int32_t ig = ensure_node(gate).id;
+    const int32_t iv = ensure_node(value).id;
+    FusionTensor out = value;
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = push_node(FusionOp::kSwigluClamp, {ig, iv}, out, {}, {limit, 0.0f});
+    return out;
+}
+
 void FusionArchGraphContext::build_forward_expand(FusionTensor t) const {
     const int32_t it = ensure_node(std::move(t)).id;
     FusionTensor out = nodes_.at(static_cast<size_t>(it)).output;
@@ -873,8 +883,11 @@ FusionTensor FusionArchGraphContext::build_rope(FusionTensor x, FusionTensor pos
     out.nb = contiguous_strides(out.type, out.ne);
     const float freq_base = freq_base_override > 0.0f ? freq_base_override
                                                        : hp.rope_freq_base_train;
+    const int64_t rope_dims = (il >= 0 && hp.n_rot_swa_ > 0 && hp.is_swa(static_cast<uint32_t>(il)))
+                                  ? static_cast<int64_t>(hp.n_rot_swa_)
+                                  : static_cast<int64_t>(hp.n_rot());
     out.id = self->push_node(FusionOp::kRope, in, out,
-                             {static_cast<int64_t>(hp.n_rot()),
+                             {rope_dims,
                               static_cast<int64_t>(mode),
                               static_cast<int64_t>(scaling),
                               static_cast<int64_t>(n_ctx_orig),

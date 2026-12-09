@@ -3238,6 +3238,26 @@ int main() {
             check_vec("rwkv_wkv7_q8", logits, expected, 1e-2);
         }
     }
+    // ---- swiglu clamp: silu(min(gate,L)) * clamp(up,-L,L) ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto g = graph.input_tensor("gate", 4, 1, 1);
+        auto u = graph.input_tensor("up", 4, 1, 1);
+        graph.t_logits = graph.swiglu_clamp(g, u, 2.0f);
+        const float gv[4] = {10.0f, -1.0f, 0.5f, -3.0f};
+        const float uv[4] = {10.0f, 2.0f, -5.0f, 1.0f};
+        Inputs inputs;
+        inputs["gate"] = {gv, 4};
+        inputs["up"] = {uv, 4};
+        std::vector<float> out;
+        if (run_case("swiglu_clamp", graph, inputs, out)) {
+            auto silu = [](double x) { return x / (1.0 + std::exp(-x)); };
+            const double expv[4] = {silu(2.0) * 2.0, silu(-1.0) * 2.0, silu(0.5) * -2.0, silu(-3.0) * 1.0};
+            check_vec("swiglu_clamp_values", out, {expv[0], expv[1], expv[2], expv[3]}, 1e-4);
+        }
+    }
+
 if (failures == 0) {
         std::printf("test_arch_executor: ALL OK\n");
         return 0;
