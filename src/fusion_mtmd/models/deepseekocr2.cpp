@@ -58,7 +58,7 @@ quant_tensor_cgraph * fusion_mtmd_graph_deepseekocr2::build() {
         };
 
         build_vit_opts vit_opts;
-        vit_opts.attn_mask = attn_mask;
+        vit_opts.attn_mask_for_layer = [attn_mask](int) { return attn_mask; };
 
         // build_vit applies model.post_ln_w internally; do not re-apply
         quant_tensor_tensor * cur = build_vit(inp, seq_len, NORM_TYPE_RMS, FFN_SILU,

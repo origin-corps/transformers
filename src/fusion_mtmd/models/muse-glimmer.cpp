@@ -58,11 +58,6 @@ quant_tensor_cgraph * fusion_mtmd_graph_muse_glimmer::build() {
     cb(x, "after_sp_perm", -1);
 
     // per-layer mask: sparse layers get sp_mask, global layers (every sf-th and last) get none
-    std::vector<quant_tensor_tensor *> attn_mask_layers(n_layer);
-    for (int il = 0; il < n_layer; ++il) {
-        const bool is_global = (il == n_layer - 1) || ((il + 1) % sf == 0);
-        attn_mask_layers[il] = is_global ? nullptr : sp_mask;
-    }
 
     // 2D RoPE: first half of head_dim uses width pos, second half uses height pos
     auto add_pos = [&](quant_tensor_tensor * cur, const fusion_mtmd_layer &) {
@@ -70,7 +65,10 @@ quant_tensor_cgraph * fusion_mtmd_graph_muse_glimmer::build() {
     };
 
     build_vit_opts opts;
-    opts.attn_mask_layers = std::move(attn_mask_layers);
+    opts.attn_mask_for_layer = [&, this](int il) -> quant_tensor_tensor * {
+        const bool is_global = (il == n_layer - 1) || ((il + 1) % sf == 0);
+        return is_global ? nullptr : sp_mask;
+    };
 
     // pre_ln, per-layer transformer, post_ln (all inside build_vit); reference uses exact (erf) GELU
     x = build_vit(x, n_tok, NORM_TYPE_NORMAL, FFN_GELU_ERF, nullptr, add_pos, opts);
