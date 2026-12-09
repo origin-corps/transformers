@@ -1610,6 +1610,7 @@ enum class SpecId {
     Deepseek, Deepseek2, Deepseek32,
     Glm4, Glm4Moe, GlmDsa, Glm4MoeLite,
     HunyuanDense, HunyuanMoe, Minimax01, MinimaxM2,
+    Plamo, Plamo2, Plamo3,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -4159,6 +4160,112 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
         }
+        {   // plamo (PlamoModel: double-layer names, GQA-shuffled q/output
+            // rows, sentencepiece vocab, hardcoded 4096 context / 5 kv)
+            ArchSpec spec;
+            spec.id = SpecId::Plamo;
+            spec.wire_arch = "plamo";
+            spec.hf_archs = {"PlamoForCausalLM", "plamo"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.layers.{bid}.norm", "blk.{bid}.attn_norm"},
+                {"model.layers.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+            };
+            spec.tokenizer_model = "llama";
+            spec.spm_tokenizer = true;
+            spec.generic_meta = false;
+            out.push_back(std::move(spec));
+        }
+        {   // plamo2 (Plamo2Model: hybrid mamba/attention double-layer names,
+            // norm shifts, SSM metadata, jsonl vocab)
+            ArchSpec spec;
+            spec.id = SpecId::Plamo2;
+            spec.wire_arch = "plamo2";
+            spec.hf_archs = {"Plamo2ForCausalLM", "PLaMo2ForCausalLM", "plamo2"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.layers.{bid}.pre_mixer_norm", "blk.{bid}.attn_norm"},
+                {"model.layers.layers.{bid}.mixer.qkv_proj", "blk.{bid}.attn_qkv"},
+                {"model.layers.layers.{bid}.mixer.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.layers.{bid}.post_mixer_norm", "blk.{bid}.post_attention_norm"},
+                {"model.layers.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.layers.{bid}.mixer.q", "blk.{bid}.attn_q_norm"},
+                {"model.layers.layers.{bid}.mixer.k", "blk.{bid}.attn_k_norm"},
+                {"model.layers.layers.{bid}.pre_mlp_norm", "blk.{bid}.ffn_norm"},
+                {"model.layers.layers.{bid}.post_mlp_norm", "blk.{bid}.post_ffw_norm"},
+                {"model.layers.layers.{bid}.mlp.gate_up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.layers.{bid}.mixer.in_proj", "blk.{bid}.ssm_in"},
+                {"model.layers.layers.{bid}.mixer.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"model.layers.layers.{bid}.mixer.bcdt_proj", "blk.{bid}.ssm_x"},
+                {"model.layers.layers.{bid}.mixer.dt_proj", "blk.{bid}.ssm_dt"},
+                {"model.layers.layers.{bid}.mixer.dt_norm", "blk.{bid}.ssm_dt_norm"},
+                {"model.layers.layers.{bid}.mixer.A_log", "blk.{bid}.ssm_a"},
+                {"model.layers.layers.{bid}.mixer.B_norm", "blk.{bid}.ssm_b_norm"},
+                {"model.layers.layers.{bid}.mixer.C_norm", "blk.{bid}.ssm_c_norm"},
+                {"model.layers.layers.{bid}.mixer.D", "blk.{bid}.ssm_d"},
+                {"model.layers.layers.{bid}.mixer.out_proj", "blk.{bid}.ssm_out"},
+            };
+            spec.tokenizer_model = "plamo2";
+            spec.generic_meta = false;
+            out.push_back(std::move(spec));
+        }
+        {   // plamo3 (Plamo3Model: plamo2-style names, norm shifts only;
+            // jsonl vocab with <|plamo:tag|> eot; yarn from flat keys)
+            ArchSpec spec;
+            spec.id = SpecId::Plamo3;
+            spec.wire_arch = "plamo3";
+            spec.hf_archs = {"Plamo3ForCausalLM", "PLaMo3ForCausalLM", "plamo3"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.layers.{bid}.pre_mixer_norm", "blk.{bid}.attn_norm"},
+                {"model.layers.layers.{bid}.mixer.qkv_proj", "blk.{bid}.attn_qkv"},
+                {"model.layers.layers.{bid}.mixer.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.layers.{bid}.post_mixer_norm", "blk.{bid}.post_attention_norm"},
+                {"model.layers.layers.{bid}.self_attn.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.layers.{bid}.self_attn.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.layers.{bid}.self_attn.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.layers.{bid}.mixer.q_norm", "blk.{bid}.attn_q_norm"},
+                {"model.layers.layers.{bid}.mixer.k_norm", "blk.{bid}.attn_k_norm"},
+                {"model.layers.layers.{bid}.pre_mlp_norm", "blk.{bid}.ffn_norm"},
+                {"model.layers.layers.{bid}.post_mlp_norm", "blk.{bid}.post_ffw_norm"},
+                {"model.layers.layers.{bid}.mlp.gate_up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.layers.{bid}.mixer.in_proj", "blk.{bid}.ssm_in"},
+                {"model.layers.layers.{bid}.mixer.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"model.layers.layers.{bid}.mixer.bcdt_proj", "blk.{bid}.ssm_x"},
+                {"model.layers.layers.{bid}.mixer.dt_proj", "blk.{bid}.ssm_dt"},
+                {"model.layers.layers.{bid}.mixer.dt_norm", "blk.{bid}.ssm_dt_norm"},
+                {"model.layers.layers.{bid}.mixer.A_log", "blk.{bid}.ssm_a"},
+                {"model.layers.layers.{bid}.mixer.B_norm", "blk.{bid}.ssm_b_norm"},
+                {"model.layers.layers.{bid}.mixer.C_norm", "blk.{bid}.ssm_c_norm"},
+                {"model.layers.layers.{bid}.mixer.D", "blk.{bid}.ssm_d"},
+                {"model.layers.layers.{bid}.mixer.out_proj", "blk.{bid}.ssm_out"},
+            };
+            spec.tokenizer_model = "plamo3";
+            spec.generic_meta = false;
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -6666,6 +6773,99 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Plamo: {
+            // Pinned PlamoModel.set_gguf_parameters (custom-only; context
+            // hardcoded 4096 in config-less metadata, kv heads hardcoded 5).
+            meta_u32(file, arch_key(arch, ".context_length"), 4096);
+            if (geom.hidden) meta_u32(file, arch_key(arch, ".embedding_length"), *geom.hidden);
+            if (auto v = cfg.u64({"intermediate_size"})) meta_u32(file, arch_key(arch, ".feed_forward_length"), *v);
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            if (auto v = cfg.u64({"num_attention_heads"})) meta_u32(file, arch_key(arch, ".attention.head_count"), *v);
+            meta_u32(file, arch_key(arch, ".attention.head_count_kv"), 5);
+            if (auto v = cfg.f64({"rms_norm_eps"})) {
+                meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"), *v);
+            }
+            break;
+        }
+        case SpecId::Plamo2: {
+            // Pinned Plamo2Model.set_gguf_parameters (custom-only).
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            const uint64_t layers = geom.layers.value_or(0);
+            const uint64_t mamba_step = cfg.u64({"mamba_step"}).value_or(2);
+            const bool mamba_enabled = cfg.boolean("mamba_enabled").value_or(true);
+            if (mamba_enabled && layers != 0 && mamba_step != 0) {
+                std::vector<uint32_t> kv_arr;
+                std::vector<uint32_t> head_arr;
+                for (uint64_t i = 0; i < layers; ++i) {
+                    bool is_mamba;
+                    if (layers <= (mamba_step / 2)) is_mamba = (i != layers - 1);
+                    else is_mamba = (i % mamba_step) != (mamba_step / 2);
+                    if (is_mamba) {
+                        kv_arr.push_back(0);
+                        head_arr.push_back(0);
+                    } else {
+                        kv_arr.push_back(static_cast<uint32_t>(cfg.u64({"num_key_value_heads"}).value_or(4)));
+                        head_arr.push_back(static_cast<uint32_t>(cfg.u64({"num_attention_heads"}).value_or(32)));
+                    }
+                }
+                meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                meta_u32_array(file, arch_key(arch, ".attention.head_count"), head_arr);
+            }
+            meta_u32(file, arch_key(arch, ".context_length"),
+                     cfg.u64({"max_position_embeddings"}).value_or(2048));
+            meta_u32(file, arch_key(arch, ".embedding_length"),
+                     cfg.u64({"hidden_size"}).value_or(4096));
+            const uint64_t per_head = cfg.u64({"hidden_size_per_head"}).value_or(128);
+            meta_u32(file, arch_key(arch, ".attention.key_length"), per_head);
+            meta_u32(file, arch_key(arch, ".attention.value_length"), per_head);
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"rms_norm_eps"}).value_or(1e-6));
+            meta_f32(file, arch_key(arch, ".rope.freq_base"),
+                     cfg.rope_f64({"rope_theta"}).value_or(10000.0));
+            meta_u32(file, arch_key(arch, ".ssm.state_size"),
+                     cfg.u64({"mamba_d_state"}).value_or(64));
+            meta_u32(file, arch_key(arch, ".ssm.conv_kernel"),
+                     cfg.u64({"mamba_d_conv"}).value_or(4));
+            const uint64_t mamba_heads = cfg.u64({"mamba_num_heads"}).value_or(64);
+            meta_u32(file, arch_key(arch, ".ssm.time_step_rank"), mamba_heads);
+            meta_u32(file, arch_key(arch, ".ssm.inner_size"), mamba_heads * per_head);
+            meta_u32(file, arch_key(arch, ".ssm.group_count"), 0);
+            meta_u32(file, arch_key(arch, ".feed_forward_length"),
+                     cfg.u64({"intermediate_size"}).value_or(13312));
+            break;
+        }
+        case SpecId::Plamo3: {
+            // Pinned Plamo3Model.set_gguf_parameters (on top of base).
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            if (auto v = cfg.u64({"window_size", "sliding_window"})) {
+                meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            }
+            if (const Json* arr = cfg.find("sliding_window_pattern");
+                arr != nullptr && arr->type == Json::Type::Array) {
+                std::vector<bool> pattern;
+                for (const Json& item : arr->array) {
+                    pattern.push_back(item.type == Json::Type::Bool ? item.boolean : false);
+                }
+                if (!pattern.empty()) {
+                    meta_bool_array(file, arch_key(arch, ".attention.sliding_window_pattern"), pattern);
+                }
+            }
+            // Pinned __init__ mirrors flat rope_scaling_factor into YaRN rope
+            // params (beta_fast 32 / beta_slow 1 / truncate False).
+            const double factor = cfg.f64({"rope_scaling_factor"}).value_or(1.0);
+            if (factor != 1.0 && cfg.rope_obj() == nullptr) {
+                meta_str(file, arch_key(arch, ".rope.scaling.type"), "yarn");
+                meta_f32(file, arch_key(arch, ".rope.scaling.factor"), factor);
+                if (auto orig = cfg.u64({"initial_context_length"})) {
+                    meta_u32(file, arch_key(arch, ".rope.scaling.original_context_length"), *orig);
+                }
+                meta_f32(file, arch_key(arch, ".rope.scaling.yarn_beta_fast"), 32.0);
+                meta_f32(file, arch_key(arch, ".rope.scaling.yarn_beta_slow"), 1.0);
+                meta_bool(file, arch_key(arch, ".rope.scaling.yarn_truncate"), false);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -7313,8 +7513,11 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     // by id, merges as strings, added-token ids. Error strings for the
     auto tokenizer_text = read_text_file(input_dir + "/tokenizer.json");
     const bool have_spm_file = file_exists(input_dir + "/tokenizer.model");
-    const bool use_spm = have_spm_file &&
-                         (spec->spm_tokenizer || spec->id == SpecId::Gemma3 || !tokenizer_text);
+    const bool plamo_jsonl_vocab_early = (spec->id == SpecId::Plamo2 || spec->id == SpecId::Plamo3) &&
+                                         file_exists(input_dir + "/tokenizer.jsonl");
+    const bool use_spm = plamo_jsonl_vocab_early ||
+                         (have_spm_file &&
+                          (spec->spm_tokenizer || spec->id == SpecId::Gemma3 || !tokenizer_text));
     // tokenizer.json spec (shared loader, hf_tokenizer_spec.h): vocab
     // by id, merges as strings, added-token ids. Error strings for the
     // object-vocab form are unchanged from the previous inline parser.
@@ -7363,9 +7566,82 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     std::vector<float> spm_scores;
     std::vector<int32_t> spm_types;
     std::optional<bool> spm_add_dummy_prefix;  // normalizer_spec.add_dummy_prefix (ergo vocab)
+    const bool plamo_jsonl_vocab = plamo_jsonl_vocab_early;
     const bool chatglm3 = spec->id == SpecId::ChatGlm &&
                           cfg.str("_name_or_path").value_or("").find("THUDM/chatglm3-6b") != std::string::npos;
-    if (use_spm) {
+    if (use_spm && plamo_jsonl_vocab) {
+        // Pinned _set_vocab_plamo: tokenizer.jsonl rows [token, score, type],
+        // padded to vocab_size with [PADi]/-1000/UNUSED.
+        auto jsonl_bytes = read_text_file(input_dir + "/tokenizer.jsonl");
+        if (!jsonl_bytes) { fail("cannot read tokenizer.jsonl in input directory"); return; }
+        std::string tc_class;
+        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+            if (auto tc = parse_json_text(*tc_text); tc && tc->type == Json::Type::Object) {
+                tc_class = json_str(tc->find("tokenizer_class")).value_or("");
+            }
+        }
+        std::string want_model;
+        if (spec->id == SpecId::Plamo2) {
+            if (tc_class != "Plamo2Tokenizer" && !tc_class.empty()) {
+                fail("Unsupported PLaMo tokenizer class: " + tc_class);
+                return;
+            }
+            want_model = "plamo2";
+        } else {
+            if (tc_class != "Plamo3Tokenizer" && !tc_class.empty()) {
+                fail("Unsupported PLaMo tokenizer class: " + tc_class);
+                return;
+            }
+            want_model = "plamo3";
+        }
+        std::vector<std::string> normal_tokens;
+        if (spec->id == SpecId::Plamo3) {
+            normal_tokens = {"<|plamo:begin_", "<|plamo:end_", ":plamo|>"};
+        }
+        std::istringstream lines(*jsonl_bytes);
+        std::string line;
+        std::vector<std::string> raw_tokens;
+        while (std::getline(lines, line)) {
+            if (line.empty()) continue;
+            auto row = parse_json_text(line);
+            if (!row || row->type != Json::Type::Array || row->array.size() < 2 ||
+                row->array[0].type != Json::Type::String) {
+                fail("tokenizer.jsonl: malformed token row");
+                return;
+            }
+            const std::string& tok = row->array[0].str;
+            auto score = json_f64(&row->array[1]);
+            if (!score) { fail("tokenizer.jsonl: malformed token score"); return; }
+            const std::string type_str = row->array.size() > 2 && row->array[2].type == Json::Type::String
+                                             ? row->array[2].str
+                                             : "NORMAL";
+            int32_t tok_type = 1; // NORMAL
+            bool is_normal_token = false;
+            for (const std::string& nt : normal_tokens) {
+                if (tok.find(nt) != std::string::npos) is_normal_token = true;
+            }
+            if (is_normal_token) tok_type = 1;
+            else if (type_str == "UNKNOWN") tok_type = 2;
+            else if (type_str == "CONTROL") tok_type = 3;
+            else if (type_str == "BYTE") tok_type = 6;
+            else if (starts_with(tok, "<|plamo:") && ends_with(tok, "|>")) tok_type = 3;
+            else tok_type = 1;
+            tokens.push_back(tok);
+            spm_scores.push_back(static_cast<float>(*score));
+            spm_types.push_back(tok_type);
+            raw_tokens.push_back(tok);
+        }
+        const uint64_t want_vocab = cfg.u64({"vocab_size"}).value_or(tokens.size());
+        for (uint64_t i = tokens.size(); i < want_vocab; ++i) {
+            tokens.push_back("[PAD" + std::to_string(i - tokens.size() + 1) + "]");
+            spm_scores.push_back(-1000.0f);
+            spm_types.push_back(5); // UNUSED
+        }
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            token_ids.emplace(tokens[i], static_cast<uint32_t>(i));
+        }
+        (void)want_model;
+    } else if (use_spm) {
         auto spm_bytes = read_text_file(input_dir + "/tokenizer.model");
         if (!spm_bytes) { fail("cannot read tokenizer.model in input directory"); return; }
         std::vector<SpmPiece> pieces;
@@ -8046,6 +8322,26 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             embd->f32_bytes == head->f32_bytes) {
             for (size_t i = 0; i < source_tensors.size(); ++i) {
                 if (source_tensors[i].name == "lm_head.weight") mamba_tied_dropped.insert(i);
+            }
+        }
+    }
+
+    // Plamo2 renames (pinned modify_tensors): dt_bias/dt_norm/B_norm/C_norm
+    // and q/k legacy suffixes rewritten before name mapping.
+    if (spec->id == SpecId::Plamo2) {
+        for (SourceTensor& tensor : source_tensors) {
+            if (ends_with(tensor.name, ".dt_bias")) {
+                tensor.name = tensor.name.substr(0, tensor.name.size() - 8) + ".dt_proj.bias";
+            } else if (ends_with(tensor.name, ".dt_norm_weight")) {
+                tensor.name = tensor.name.substr(0, tensor.name.size() - 15) + ".dt_norm.weight";
+            } else if (ends_with(tensor.name, ".B_norm_weight")) {
+                tensor.name = tensor.name.substr(0, tensor.name.size() - 14) + ".B_norm.weight";
+            } else if (ends_with(tensor.name, ".C_norm_weight")) {
+                tensor.name = tensor.name.substr(0, tensor.name.size() - 14) + ".C_norm.weight";
+            } else if (ends_with(tensor.name, ".k_weight")) {
+                tensor.name = tensor.name.substr(0, tensor.name.size() - 9) + ".k.weight";
+            } else if (ends_with(tensor.name, ".q_weight")) {
+                tensor.name = tensor.name.substr(0, tensor.name.size() - 9) + ".q.weight";
             }
         }
     }
@@ -9940,6 +10236,89 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             store_floats(tensor, out);
         }
 
+        // Plamo (pinned modify_tensors): norm shifts, renames, conv squeeze;
+        // Plamo v1 GQA q/output shuffles (hardcoded 5120 shapes, loud).
+        if (spec->id == SpecId::Plamo2 || spec->id == SpecId::Plamo3) {
+            auto shift_by = [&](double delta) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = static_cast<float>(static_cast<double>(v) + delta);
+                store_floats(tensor, floats);
+            };
+            if (spec->id == SpecId::Plamo2) {
+                if (ends_with(name, ".A_log")) {
+                    std::vector<float> floats = to_floats(tensor);
+                    for (float& v : floats) v = -std::exp(static_cast<double>(v));
+                    store_floats(tensor, floats);
+                } else if (ends_with(name, ".conv1d.weight") && wire_name.find("ssm_conv1d") != std::string::npos) {
+                    if (tensor.shape.size() > 1) {
+                        std::vector<uint64_t> squeezed;
+                        for (uint64_t d : tensor.shape) if (d != 1) squeezed.push_back(d);
+                        if (squeezed.size() != 2) { fail("plamo2: conv1d tensor must squeeze to 2-D: " + name); return; }
+                        tensor.shape = squeezed;
+                    }
+                }
+            }
+            if (ends_with(name, ".pre_mixer_norm.weight") || ends_with(name, ".pre_mlp_norm.weight")) {
+                shift_by(1.0);
+            } else if (ends_with(name, ".post_mixer_norm.weight")) {
+                shift_by(1.0 / 5.0);
+            } else if (ends_with(name, ".post_mlp_norm.weight")) {
+                shift_by(1.0 / std::pow(5.0, 1.5));
+            } else if (spec->id == SpecId::Plamo3 &&
+                       (ends_with(name, ".mixer.q_norm.weight") || ends_with(name, ".mixer.k_norm.weight"))) {
+                shift_by(1.0);
+            } else if (ends_with(name, ".norm.weight") && spec->id == SpecId::Plamo2) {
+                shift_by(1.0);
+            }
+        }
+        if (spec->id == SpecId::Plamo) {
+            if (wire_name == "blk.0.attn_q.weight" || wire_name.find(".attn_q.weight") != std::string::npos) {
+                // shuffle_attn_q_weight: (5120,5120) -> (8,5,128,5120) permute(1,0,2,3)
+                if (tensor.shape.size() != 2 || tensor.shape[0] != 5120 || tensor.shape[1] != 5120) {
+                    fail("plamo: attn_q tensor must be (5120, 5120): " + name);
+                    return;
+                }
+                const uint64_t cols = 5120;
+                const std::vector<float> in = to_floats(tensor);
+                std::vector<float> out(in.size());
+                for (uint64_t g = 0; g < 5; ++g) {          // kv group (was dim1)
+                    for (uint64_t q = 0; q < 8; ++q) {      // q-in-group (was dim0)
+                        for (uint64_t r = 0; r < 128; ++r) {
+                            const uint64_t src_row = (q * 5 + g) * 128 + r;
+                            const uint64_t dst_row = (g * 8 + q) * 128 + r;
+                            std::copy(in.begin() + static_cast<std::ptrdiff_t>(src_row * cols),
+                                      in.begin() + static_cast<std::ptrdiff_t>((src_row + 1) * cols),
+                                      out.begin() + static_cast<std::ptrdiff_t>(dst_row * cols));
+                        }
+                    }
+                }
+                store_floats(tensor, out);
+            } else if (wire_name.find(".attn_output.weight") != std::string::npos) {
+                // shuffle_attn_output_weight: (5120,5120) -> (5120,8,5,128) permute(0,2,1,3)
+                if (tensor.shape.size() != 2 || tensor.shape[0] != 5120 || tensor.shape[1] != 5120) {
+                    fail("plamo: attn_output tensor must be (5120, 5120): " + name);
+                    return;
+                }
+                // View as rows [5120][8][5][128] (row-major flatten of last index 128 per (g,q) chunk):
+                // element (r, q*640+g*128+i) move to (r, g*1024+q*128+i) with cols grouped as 8*5*128=5120:
+                // dst col = g*1024 + q*128 + i where src col = q*640 + g*128 + i.
+                const std::vector<float> in = to_floats(tensor);
+                std::vector<float> out(in.size());
+                for (uint64_t r = 0; r < 5120; ++r) {
+                    for (uint64_t q = 0; q < 8; ++q) {
+                        for (uint64_t g = 0; g < 5; ++g) {
+                            for (uint64_t i = 0; i < 128; ++i) {
+                                const uint64_t src_c = q * 640 + g * 128 + i;
+                                const uint64_t dst_c = g * 1024 + q * 128 + i;
+                                out[static_cast<size_t>(r * 5120 + dst_c)] = in[static_cast<size_t>(r * 5120 + src_c)];
+                            }
+                        }
+                    }
+                }
+                store_floats(tensor, out);
+            }
+        }
+
         // Deci: per-layer q/k permute (pinned DeciModel.permute with
         // per-layer head counts; q uses layer heads, k uses layer kv when
         // it differs, exactly like the pinned helper).
@@ -10313,6 +10692,30 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             if (auto it = added_token_ids.find("<|observation|>"); it != added_token_ids.end()) {
                 out_file.metadata.emplace_back("tokenizer.ggml.eom_token_id",
                                                ModelWireValue::make_uint32(static_cast<uint32_t>(it->second)));
+            }
+        }
+    }
+    if (spec->id == SpecId::Plamo2 || spec->id == SpecId::Plamo3) {
+        // Pinned _set_vocab_plamo: eot by token text + add_space_prefix false.
+        const char* eot_text = spec->id == SpecId::Plamo2 ? "<|plamo:op|>" : "<|plamo:tag|>";
+        if (auto it = token_ids.find(eot_text); it != token_ids.end()) {
+            out_file.metadata.emplace_back("tokenizer.ggml.eot_token_id",
+                                           ModelWireValue::make_uint32(it->second));
+        }
+        out_file.metadata.emplace_back("tokenizer.ggml.add_space_prefix",
+                                       ModelWireValue::make_bool(false));
+        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+            if (auto tc = parse_json_text(*tc_text); tc && tc->type == Json::Type::Object) {
+                if (const Json* ab = tc->find("add_bos_token");
+                    ab != nullptr && ab->type == Json::Type::Bool) {
+                    out_file.metadata.emplace_back("tokenizer.ggml.add_bos_token",
+                                                   ModelWireValue::make_bool(ab->boolean));
+                }
+                if (const Json* ae = tc->find("add_eos_token");
+                    ae != nullptr && ae->type == Json::Type::Bool) {
+                    out_file.metadata.emplace_back("tokenizer.ggml.add_eos_token",
+                                                   ModelWireValue::make_bool(ae->boolean));
+                }
             }
         }
     }
