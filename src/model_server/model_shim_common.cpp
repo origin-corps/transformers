@@ -848,15 +848,23 @@ void fusion_common_prompt_checkpoint::update_dft(fusion_model_context * ctx, fus
     }
 }
 
-// Checkpoint loads (slice/runtime-blockers): install the captured
-// FSQ1 state blob through fusion_model_state_seq_set_data_ext.
-// update_* above capture via state_seq_get_size/get_data, so a
-// GGUF checkpoint round-trips bitwise; tiny/other contexts capture
-// empty blobs and load fails cleanly (callers fall back to full
-// prompt re-processing). A null draft context loads trivially (no
-// draft state to restore), matching the server call sites.
+// Checkpoint loads (union of slice/runtime-blockers and server-tests;
+// both test sites in test_runtime_blockers pin this contract): install
+// the captured FSQ1 state blob through fusion_model_state_seq_set_data_ext.
+// update_* above capture via state_seq_get_size/get_data, so a GGUF
+// checkpoint round-trips bitwise. Empty-blob semantics are
+// flag-dependent: with FUSION_MODEL_STATE_SEQ_FLAGS_NONE an empty blob
+// is a no-op success (tiny/stateless runtime captured nothing), while
+// PARTIAL_ONLY asks for partial state that an empty blob does not
+// contain and fails. A null target context with a non-empty blob
+// fails; a null draft context loads trivially (no draft state to
+// restore), matching the server call sites. Non-empty blobs must be
+// consumed fully by the restore; garbage fails cleanly.
 bool fusion_common_prompt_checkpoint::load_tgt(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags) const {
-    if (ctx == nullptr || data_tgt.empty()) {
+    if (data_tgt.empty()) {
+        return flags == FUSION_MODEL_STATE_SEQ_FLAGS_NONE;
+    }
+    if (ctx == nullptr) {
         return false;
     }
     return fusion_model_state_seq_set_data_ext(ctx, data_tgt.data(), data_tgt.size(), seq_id, flags) == data_tgt.size();
@@ -867,7 +875,7 @@ bool fusion_common_prompt_checkpoint::load_dft(fusion_model_context * ctx, fusio
         return true;
     }
     if (data_dft.empty()) {
-        return false;
+        return flags == FUSION_MODEL_STATE_SEQ_FLAGS_NONE;
     }
     return fusion_model_state_seq_set_data_ext(ctx, data_dft.data(), data_dft.size(), seq_id, flags) == data_dft.size();
 }
