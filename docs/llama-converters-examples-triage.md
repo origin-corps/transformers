@@ -378,6 +378,12 @@ controller/pass/anchor tensors, folded tensor drops, feature splits
 for route/continuation, pass-gate tanh with bf16 rounding, expanded
 pass block count metadata).
 
+Delivered in the converters wave 19 slice: 1 further spec (128 total
+live, 118 distinct wire architectures) — whole-file completion of
+`raon1_mini.py` (RDA/MLA hybrid routing with loud partition validation,
+mHC part concatenation into fn/base/scale, kv_b split, branch-dependent
+g_proj routing, conv views, KDA/situ/hyper-connection metadata).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -390,7 +396,7 @@ tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `talkie.py`, `jais.py`, `mellum.py`, `grovemoe.py`, `k2_horizon.py`,
 `laguna.py`, `bailingmoe.py`, `dbrx.py`, `chameleon.py`, `grok.py`,
 `deci.py`, `jamba.py`, `limite.py`, `gpt_oss.py`, `ergo.py`,
-`chatglm.py`, `mamba.py`, `falcon_h1.py`, `plamo.py`, `zaya1.py`, `xing.py`, `hy_v4.py`, `beam.py`, `clover.py`, `metis.py` — 60 files.
+`chatglm.py`, `mamba.py`, `falcon_h1.py`, `plamo.py`, `zaya1.py`, `xing.py`, `hy_v4.py`, `beam.py`, `clover.py`, `metis.py`, `raon1_mini.py` — 61 files.
 Sentencepiece-tokenizer architectures among these (baichuan, bitnet,
 orion, internlm2/3, apertus, pangu-embedded, gemma-family and phi-family
 specs in partial files, ernie, arctic, minicpm3) now also convert from a
@@ -442,9 +448,9 @@ architectures outside the causal TextModel converter scope — exact
 blocker: no causal Fusion wire exists for them); all remaining
 MmprojModel/vision/audio classes (vision field owns them).
 
-**Remaining**: of the 132 enumerated files below, 60 are whole-file
+**Remaining**: of the 132 enumerated files below, 61 are whole-file
 done, 18 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **54 files are untouched** — each a
+counted as delivered-partial), and **53 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
