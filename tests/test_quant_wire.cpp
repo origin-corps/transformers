@@ -1,0 +1,617 @@
+// test_quant_wire.cpp — native .quant (QUA1) wire container proofs.
+// ModelWireFile <-> .quant lossless roundtrip (tensors bitwise + all
+// metadata), .quant -> GGUF -> .quant bitwise stability, HF safetensors and
+// packed GPTQ checkpoints -> converter -> .quant, native QuantReader and
+// DenseModel::load agreement (logits vs the GGUF-wire path), and loud
+// failures by name on lossy/unsupported metadata. Hand-built fixtures only.
+#include "adapters/hf_model_converter.h"
+#include "adapters/model_wire.h"
+#include "adapters/quant_wire.h"
+#include "quant/model.h"
+#include "quant/quant_format.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+using namespace quant::adapters;
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, const std::string& message) {
+    if (!condition) {
+        std::fprintf(stderr, "FAIL: %s\n", message.c_str());
+        ++failures;
+    }
+}
+
+bool value_eq(const ModelWireValue& a, const ModelWireValue& b) {
+    if (a.type != b.type || a.element_type != b.element_type) return false;
+    switch (a.type) {
+        case ModelWireValueType::UInt8:
+        case ModelWireValueType::UInt16:
+        case ModelWireValueType::UInt32:
+        case ModelWireValueType::UInt64:
+            return a.unsigned_value == b.unsigned_value;
+        case ModelWireValueType::Int8:
+        case ModelWireValueType::Int16:
+        case ModelWireValueType::Int32:
+        case ModelWireValueType::Int64:
+            return a.signed_value == b.signed_value;
+        case ModelWireValueType::Bool:
+            return a.bool_value == b.bool_value;
+        case ModelWireValueType::Float32: {
+            const float fa = static_cast<float>(a.float_value);
+            const float fb = static_cast<float>(b.float_value);
+            return std::memcmp(&fa, &fb, sizeof(fa)) == 0;
+        }
+        case ModelWireValueType::Float64: {
+            const double da = a.float_value, db = b.float_value;
+            return std::memcmp(&da, &db, sizeof(da)) == 0;
+        }
+        case ModelWireValueType::String:
+            return a.string_value == b.string_value;
+        case ModelWireValueType::Array: {
+            if (a.array_value.size() != b.array_value.size()) return false;
+            for (size_t i = 0; i < a.array_value.size(); ++i)
+                if (!value_eq(a.array_value[i], b.array_value[i])) return false;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool wire_eq(const ModelWireFile& a, const ModelWireFile& b) {
+    if (a.version != b.version || a.alignment != b.alignment) return false;
+    if (a.metadata.size() != b.metadata.size() || a.tensors.size() != b.tensors.size())
+        return false;
+    for (size_t i = 0; i < a.metadata.size(); ++i) {
+        if (a.metadata[i].first != b.metadata[i].first) return false;
+        if (!value_eq(a.metadata[i].second, b.metadata[i].second)) return false;
+    }
+    for (size_t i = 0; i < a.tensors.size(); ++i) {
+        const auto& ta = a.tensors[i];
+        const auto& tb = b.tensors[i];
+        if (ta.name != tb.name || ta.dimensions != tb.dimensions ||
+            ta.data_type != tb.data_type || ta.bytes != tb.bytes)
+            return false;
+    }
+    return true;
+}
+
+std::vector<float> f32_seq(float start, size_t count) {
+    std::vector<float> out(count);
+    for (size_t i = 0; i < count; ++i) out[i] = start + static_cast<float>(i) * 0.25f;
+    return out;
+}
+
+ModelWireTensor make_tensor(const std::string& name, std::vector<uint64_t> dims,
+                            uint32_t data_type, std::vector<uint8_t> bytes) {
+    ModelWireTensor t;
+    t.name = name;
+    t.dimensions = std::move(dims);
+    t.data_type = data_type;
+    t.bytes = std::move(bytes);
+    return t;
+}
+
+std::vector<uint8_t> f32_bytes(const std::vector<float>& values) {
+    std::vector<uint8_t> out(values.size() * sizeof(float));
+    if (!values.empty()) std::memcpy(out.data(), values.data(), out.size());
+    return out;
+}
+
+ModelWireFile sample_wire_file() {
+    ModelWireFile f;
+    f.version = 3;
+    f.alignment = 32;
+    auto& m = f.metadata;
+    m.emplace_back("general.architecture", ModelWireValue::make_string("llama"));
+    m.emplace_back("general.name", ModelWireValue::make_string("tiny-quant-wire"));
+    m.emplace_back("llama.embedding_length", ModelWireValue::make_uint32(8));
+    m.emplace_back("llama.block_count", ModelWireValue::make_uint64(1));
+    m.emplace_back("llama.feed_forward_length", ModelWireValue::make_uint32(16));
+    m.emplace_back("llama.attention.head_count", ModelWireValue::make_uint32(2));
+    m.emplace_back("llama.attention.head_count_kv", ModelWireValue::make_uint32(1));
+    m.emplace_back("llama.attention.key_length", ModelWireValue::make_uint32(4));
+    m.emplace_back("llama.context_length", ModelWireValue::make_uint32(128));
+    m.emplace_back("llama.attention.layer_norm_rms_epsilon", ModelWireValue::make_float32(1e-5f));
+    m.emplace_back("llama.rope.freq_base", ModelWireValue::make_float64(10000.0));
+    m.emplace_back("custom.u8", ModelWireValue::make_uint8(7));
+    m.emplace_back("custom.i8", ModelWireValue::make_int8(-3));
+    m.emplace_back("custom.u16", ModelWireValue::make_uint16(513));
+    m.emplace_back("custom.i16", ModelWireValue::make_int16(-513));
+    m.emplace_back("custom.i32", ModelWireValue::make_int32(-123456));
+    m.emplace_back("custom.i64", ModelWireValue::make_int64(-1234567890123LL));
+    m.emplace_back("custom.bool", ModelWireValue::make_bool(true));
+    m.emplace_back("custom.strings", ModelWireValue::make_string_array({"a", "bb", ""}));
+    m.emplace_back("custom.u32s", ModelWireValue::make_uint32_array({1, 2, 3}));
+    m.emplace_back("custom.i32s", ModelWireValue::make_int32_array({-1, 0, 1}));
+    m.emplace_back("custom.f32s", ModelWireValue::make_float32_array({0.5f, -1.25f}));
+    m.emplace_back("custom.u64s", ModelWireValue::make_uint64_array({9, 10}));
+    m.emplace_back("custom.i64s", ModelWireValue::make_int64_array({-9, 10}));
+    m.emplace_back("custom.f64s", ModelWireValue::make_float64_array({0.125, -2.5}));
+    m.emplace_back("custom.bools", ModelWireValue::make_bool_array({true, false, true}));
+    m.emplace_back("custom.u8s", ModelWireValue::make_uint8_array({4, 5}));
+    m.emplace_back("custom.i8s", ModelWireValue::make_int8_array({-4, 5}));
+    m.emplace_back("custom.u16s", ModelWireValue::make_uint16_array({6, 7}));
+    m.emplace_back("custom.i16s", ModelWireValue::make_int16_array({-6, 7}));
+    m.emplace_back("custom.empty_strings", ModelWireValue::make_string_array({}));
+
+    f.tensors.push_back(make_tensor("token_embd.weight", {8, 5}, 0,
+                                    f32_bytes(f32_seq(1.0f, 40))));
+    // Q8_0-code tensor (8): 64 elems = 2 blocks x 34 bytes (GGUF reader
+    // validates the exact payload length for known wire types).
+    std::vector<uint8_t> q8(68);
+    for (size_t i = 0; i < q8.size(); ++i) q8[i] = static_cast<uint8_t>(i * 7 + 1);
+    f.tensors.push_back(make_tensor("blk.0.attn_q.weight", {8, 8}, 8, q8));
+    // BF16-code tensor (30): 3 elems = 6 bytes.
+    f.tensors.push_back(make_tensor("odd.weight", {3}, 30, {0x01, 0x02, 0x03, 0x04, 0x05, 0x06}));
+    return f;
+}
+
+void test_roundtrip_bitwise() {
+    const ModelWireFile src = sample_wire_file();
+    const std::string path = "fixture_wire_roundtrip.quant";
+    ModelWireIoResult io;
+    write_quant_wire_file(path, src, io);
+    check(io.ok, "quant wire write succeeds: " + io.error);
+    if (!io.ok) return;
+    check(model_wire_file_is_quant(path), "QUA1 magic sniff");
+    check(quant_file_has_wire_section(path), "wire section flag sniff");
+
+    ModelWireFile back;
+    read_quant_wire_file(path, back, io);
+    check(io.ok, "quant wire read succeeds: " + io.error);
+    check(wire_eq(src, back), "quant wire roundtrip: metadata + tensors bitwise equal");
+
+    // Magic-dispatch reader path.
+    ModelWireFile via_dispatch;
+    read_model_wire_file(path, via_dispatch, io);
+    check(io.ok && wire_eq(src, via_dispatch), "read_model_wire_file dispatches QUA1");
+
+    // Native reader agreement: valid + SHA + F32 mirror tensor exact.
+    quant::QuantReader native(path);
+    check(native.valid(), "native QuantReader accepts wire .quant");
+    check(native.verify_integrity(), "native SHA256 integrity verifies wire section");
+    const quant::Tensor emb = native.read_tensor("token_embd.weight");
+    const std::vector<float> want = f32_seq(1.0f, 40);
+    bool emb_ok = emb.numel() == 40;
+    for (size_t i = 0; i < want.size() && emb_ok; ++i)
+        emb_ok = emb.data<float>()[i] == want[i];
+    check(emb_ok, "native read_tensor F32 mirror exact");
+    const quant::Tensor q8 = native.read_tensor("blk.0.attn_q.weight");
+    check(q8.data<float>() == nullptr,
+          "non-F32 wire tensor has no native blocks (wire section authoritative)");
+}
+
+void test_quant_gguf_quant_bitwise() {
+    const ModelWireFile src = sample_wire_file();
+    ModelWireIoResult io;
+    write_quant_wire_file("fixture_wire_step1.quant", src, io);
+    check(io.ok, "step1 quant write: " + io.error);
+    ModelWireFile step1;
+    read_quant_wire_file("fixture_wire_step1.quant", step1, io);
+    check(io.ok, "step1 quant read: " + io.error);
+
+    write_model_wire_file("fixture_wire_bridge.gguf", step1, io);
+    check(io.ok, "quant -> GGUF bridge write: " + io.error);
+    ModelWireFile step2;
+    read_model_wire_file("fixture_wire_bridge.gguf", step2, io);
+    check(io.ok, "GGUF bridge read: " + io.error);
+    check(wire_eq(step1, step2), ".quant -> GGUF tensors+metadata bitwise equal");
+
+    write_quant_wire_file("fixture_wire_step2.quant", step2, io);
+    check(io.ok, "step2 quant write: " + io.error);
+    ModelWireFile step3;
+    read_quant_wire_file("fixture_wire_step2.quant", step3, io);
+    check(io.ok && wire_eq(step1, step3), "GGUF -> .quant roundtrip bitwise equal");
+}
+
+// ---- HF fixture helpers (mirrors tests/test_hf_quant_adapters.cpp) ----------
+
+struct RawFixture {
+    std::string name;
+    std::vector<uint64_t> shape;
+    std::string dtype;
+    std::vector<uint8_t> bytes;
+};
+
+RawFixture raw_f32(const std::string& name, std::vector<uint64_t> shape,
+                   const std::vector<float>& values) {
+    RawFixture t;
+    t.name = name;
+    t.shape = std::move(shape);
+    t.dtype = "F32";
+    t.bytes.resize(values.size() * sizeof(float));
+    if (!values.empty()) std::memcpy(t.bytes.data(), values.data(), t.bytes.size());
+    return t;
+}
+
+RawFixture raw_i32(const std::string& name, std::vector<uint64_t> shape,
+                   const std::vector<int32_t>& values) {
+    RawFixture t;
+    t.name = name;
+    t.shape = std::move(shape);
+    t.dtype = "I32";
+    t.bytes.resize(values.size() * sizeof(int32_t));
+    if (!values.empty()) std::memcpy(t.bytes.data(), values.data(), t.bytes.size());
+    return t;
+}
+
+void write_text(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+}
+
+void write_raw_safetensors(const std::filesystem::path& path,
+                           const std::vector<RawFixture>& tensors) {
+    std::ostringstream header;
+    header << "{";
+    uint64_t offset = 0;
+    for (size_t i = 0; i < tensors.size(); ++i) {
+        const auto& t = tensors[i];
+        if (i != 0) header << ",";
+        header << "\"" << t.name << "\":{\"dtype\":\"" << t.dtype << "\",\"shape\":[";
+        for (size_t d = 0; d < t.shape.size(); ++d)
+            header << (d == 0 ? "" : ",") << t.shape[d];
+        header << "],\"data_offsets\":[" << offset << "," << (offset + t.bytes.size()) << "]}";
+        offset += t.bytes.size();
+    }
+    header << "}";
+    const std::string header_text = header.str();
+    std::ofstream out(path, std::ios::binary);
+    const uint64_t len = header_text.size();
+    out.write(reinterpret_cast<const char*>(&len), sizeof(len));
+    out << header_text;
+    for (const auto& t : tensors) {
+        if (!t.bytes.empty())
+            out.write(reinterpret_cast<const char*>(t.bytes.data()),
+                      static_cast<std::streamsize>(t.bytes.size()));
+    }
+}
+
+std::vector<float> seqf(float start, size_t count) {
+    std::vector<float> out(count);
+    for (size_t i = 0; i < count; ++i) out[i] = start + static_cast<float>(i);
+    return out;
+}
+
+std::filesystem::path make_hf_case(const char* name, const std::string& config,
+                                   const std::vector<RawFixture>& tensors) {
+    namespace fs = std::filesystem;
+    const fs::path dir = name;
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    write_text(dir / "tokenizer.json",
+               "{\"model\":{\"vocab\":{\"<unk>\":0,\"a\":1,\"b\":2,\"ab\":3,\"<eos>\":4},"
+               "\"merges\":[[\"a\",\"b\"]]}}");
+    write_text(dir / "tokenizer_config.json",
+               "{\"bos_token\":\"<unk>\",\"eos_token\":\"<eos>\"}");
+    write_raw_safetensors(dir / "model.safetensors", tensors);
+    return dir;
+}
+
+void append_llama_plain(std::vector<RawFixture>& tensors) {
+    tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 8}, seqf(100, 40)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.weight", {8, 8}, seqf(0, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.weight", {4, 8}, seqf(200, 32)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.weight", {4, 8}, seqf(300, 32)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.weight", {8, 8}, seqf(400, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate_proj.weight", {16, 8}, seqf(500, 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.down_proj.weight", {8, 16}, seqf(600, 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.up_proj.weight", {16, 8}, seqf(700, 128)));
+    tensors.push_back(raw_f32("model.layers.0.input_layernorm.weight", {8}, seqf(800, 8)));
+    tensors.push_back(raw_f32("model.layers.0.post_attention_layernorm.weight", {8}, seqf(900, 8)));
+    tensors.push_back(raw_f32("model.norm.weight", {8}, seqf(1000, 8)));
+    tensors.push_back(raw_f32("lm_head.weight", {5, 8}, seqf(1100, 40)));
+}
+
+const char* kLlamaConfig =
+    "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+    "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+    "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5}";
+
+std::vector<float> read_wire_f32(const ModelWireTensor& tensor) {
+    std::vector<float> out(tensor.bytes.size() / sizeof(float));
+    if (!out.empty()) std::memcpy(out.data(), tensor.bytes.data(), tensor.bytes.size());
+    return out;
+}
+
+void test_hf_e2e_quant_and_logits() {
+    std::vector<RawFixture> tensors;
+    append_llama_plain(tensors);
+    const auto dir = make_hf_case("fixture_quant_wire_hf", kLlamaConfig, tensors);
+
+    HfConversionOptions options;
+    HfConversionReport rep_gguf;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_hf_bridge.gguf", options, rep_gguf);
+    check(rep_gguf.ok, "HF -> GGUF bridge conversion: " +
+                           (rep_gguf.errors.empty() ? std::string{} : rep_gguf.errors.front()));
+
+    HfConversionReport rep_quant;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_hf_native.quant", options, rep_quant);
+    check(rep_quant.ok, "HF -> .quant direct conversion: " +
+                            (rep_quant.errors.empty() ? std::string{} : rep_quant.errors.front()));
+    if (!rep_gguf.ok || !rep_quant.ok) return;
+
+    ModelWireFile from_gguf, from_quant;
+    ModelWireIoResult io;
+    read_model_wire_file("fixture_hf_bridge.gguf", from_gguf, io);
+    check(io.ok, "bridge GGUF readable: " + io.error);
+    read_model_wire_file("fixture_hf_native.quant", from_quant, io);
+    check(io.ok, ".quant readable via dispatch: " + io.error);
+    check(wire_eq(from_gguf, from_quant),
+          "HF -> .quant wire tensors+metadata equal HF -> GGUF path");
+
+    quant::QuantReader native("fixture_hf_native.quant");
+    check(native.valid() && native.verify_integrity(), "native QuantReader validates HF .quant");
+
+    // Native load (.quant) vs GGUF-wire load: identical logits.
+    quant::DenseModel dense_quant;
+    bool quant_loaded = false;
+    try {
+        dense_quant.load("fixture_hf_native.quant");
+        quant_loaded = true;
+    } catch (const std::exception& e) {
+        check(false, std::string("DenseModel::load(.quant) succeeds: ") + e.what());
+    }
+    if (!quant_loaded) return;
+
+    // GGUF-wire path: dequantized F32 tensors mapped by the runtime names.
+    std::unordered_map<std::string, quant::Tensor> weights;
+    auto put = [&](const char* wire_name, const char* dense_name,
+                   const std::vector<int64_t>& shape) {
+        const ModelWireTensor* t = from_gguf.find_tensor(wire_name);
+        if (t == nullptr) return;
+        quant::Shape shp;
+        if (shape.size() == 1) shp = quant::Shape{shape[0]};
+        else if (shape.size() == 2) shp = quant::Shape{shape[0], shape[1]};
+        else shp = quant::Shape{shape[0], shape[1], shape[2]};
+        quant::Tensor wt(shp);
+        const auto vals = read_wire_f32(*t);
+        std::memcpy(wt.data<float>(), vals.data(), vals.size() * sizeof(float));
+        weights[dense_name] = std::move(wt);
+    };
+    put("token_embd.weight", "tok_embeddings.weight", {5, 8});
+    put("output_norm.weight", "norm.weight", {8});
+    put("output.weight", "lm_head.weight", {5, 8});
+    put("blk.0.attn_norm.weight", "layers.0.attention_norm.weight", {8});
+    put("blk.0.ffn_norm.weight", "layers.0.ffn_norm.weight", {8});
+    put("blk.0.attn_q.weight", "layers.0.attention.q_proj.weight", {8, 8});
+    put("blk.0.attn_k.weight", "layers.0.attention.k_proj.weight", {4, 8});
+    put("blk.0.attn_v.weight", "layers.0.attention.v_proj.weight", {4, 8});
+    put("blk.0.attn_output.weight", "layers.0.attention.o_proj.weight", {8, 8});
+    put("blk.0.ffn_gate.weight", "layers.0.ffn.gate_proj.weight", {16, 8});
+    put("blk.0.ffn_up.weight", "layers.0.ffn.up_proj.weight", {16, 8});
+    put("blk.0.ffn_down.weight", "layers.0.ffn.down_proj.weight", {8, 16});
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 5;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 128;
+    quant::DenseModel dense_gguf(cfg);
+    bool gguf_loaded = false;
+    try {
+        dense_gguf.load_weights_from_map(weights);
+        gguf_loaded = true;
+    } catch (const std::exception& e) {
+        check(false, std::string("GGUF-wire load_weights_from_map succeeds: ") + e.what());
+    }
+    if (!gguf_loaded) return;
+
+    quant::Tensor ids(quant::Shape{1, 2});
+    quant::Tensor pos(quant::Shape{1, 2});
+    ids.data<float>()[0] = 3.0f;
+    ids.data<float>()[1] = 4.0f;
+    pos.data<float>()[0] = 0.0f;
+    pos.data<float>()[1] = 1.0f;
+    const quant::Tensor logits_q = dense_quant.forward(ids, pos, nullptr);
+    const quant::Tensor logits_g = dense_gguf.forward(ids, pos, nullptr);
+    bool same = logits_q.numel() == logits_g.numel() && logits_q.numel() > 0;
+    for (int64_t i = 0; i < logits_q.numel() && same; ++i)
+        same = std::memcmp(&logits_q.data<float>()[i], &logits_g.data<float>()[i],
+                           sizeof(float)) == 0;
+    check(same, "native .quant load logits bitwise equal GGUF-wire path logits");
+}
+
+void test_hf_gptq_to_quant() {
+    // Minimal GPTQ 4-bit llama fixture (in=8, gs=4, contiguous groups):
+    // gate_proj packed parts; every other tensor plain F32.
+    std::vector<RawFixture> tensors;
+    append_llama_plain(tensors);
+    tensors.erase(std::remove_if(tensors.begin(), tensors.end(),
+                                 [](const RawFixture& t) {
+                                     return t.name == "model.layers.0.mlp.gate_proj.weight";
+                                 }),
+                  tensors.end());
+    const uint64_t O = 16, I = 8;
+    std::vector<uint32_t> codes(O * I);
+    for (uint64_t i = 0; i < I; ++i)
+        for (uint64_t o = 0; o < O; ++o)
+            codes[static_cast<size_t>(i * O + o)] = static_cast<uint32_t>((i * 3 + o) % 11);
+    std::vector<int32_t> qweight(O, 0), qzeros(2 * 2, 0);
+    for (uint64_t o = 0; o < O; ++o) {
+        uint32_t word = 0;
+        for (uint64_t i = 0; i < I; ++i)
+            word |= codes[static_cast<size_t>(i * O + o)] << (i * 4);
+        qweight[static_cast<size_t>(o)] = static_cast<int32_t>(word);
+    }
+    for (uint64_t o = 0; o < O; ++o) {
+        qzeros[static_cast<size_t>((o * 4) / 32)] |=
+            static_cast<int32_t>(0u << ((o * 4) % 32)); // true zero 1 -> stored 0
+        qzeros[static_cast<size_t>(2 + (o * 4) / 32)] |=
+            static_cast<int32_t>(3u << ((o * 4) % 32)); // true zero 4 -> stored 3
+    }
+    std::vector<float> scales(2 * O);
+    for (uint64_t o = 0; o < O; ++o) {
+        scales[static_cast<size_t>(o)] = 1.0f;
+        scales[static_cast<size_t>(O + o)] = 0.25f;
+    }
+    tensors.push_back(raw_i32("model.layers.0.mlp.gate_proj.qweight", {1, O}, qweight));
+    tensors.push_back(raw_i32("model.layers.0.mlp.gate_proj.qzeros", {2, 2}, qzeros));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate_proj.scales", {2, O}, scales));
+    const auto dir = make_hf_case(
+        "fixture_quant_wire_gptq",
+        "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"quantization_config\":{\"quant_method\":\"gptq\",\"bits\":4,\"group_size\":4,"
+        "\"desc_act\":false,\"sym\":false,\"checkpoint_format\":\"gptq\"}}",
+        tensors);
+    HfConversionOptions options;
+    HfConversionReport report;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_gptq_native.quant", options, report);
+    check(report.ok, "GPTQ HF -> .quant conversion: " +
+                         (report.errors.empty() ? std::string{} : report.errors.front()));
+    check(report.quant_adapter == "gptq", "gptq adapter recorded on .quant path");
+    if (!report.ok) return;
+    ModelWireFile wire;
+    ModelWireIoResult io;
+    read_quant_wire_file("fixture_gptq_native.quant", wire, io);
+    check(io.ok, "GPTQ .quant readable: " + io.error);
+    std::vector<float> expected(O * I);
+    for (uint64_t i = 0; i < I; ++i) {
+        const uint64_t g = i / 4;
+        for (uint64_t o = 0; o < O; ++o) {
+            expected[static_cast<size_t>(o * I + i)] =
+                (static_cast<float>(codes[static_cast<size_t>(i * O + o)]) -
+                 (g == 0 ? 1.0f : 4.0f)) *
+                (g == 0 ? 1.0f : 0.25f);
+        }
+    }
+    const ModelWireTensor* gate = wire.find_tensor("blk.0.ffn_gate.weight");
+    check(gate != nullptr && read_wire_f32(*gate) == expected,
+          "packed GPTQ -> .quant gate_proj exact dequant values");
+}
+
+void test_loud_failures() {
+    ModelWireIoResult io;
+    auto expect_write_fail = [&](ModelWireFile f, const char* needle, const char* what) {
+        write_quant_wire_file("fixture_wire_should_fail.quant", f, io);
+        check(!io.ok, std::string(what) + " write fails");
+        check(io.error.find(needle) != std::string::npos,
+              std::string(what) + " error names '" + needle + "': " + io.error);
+    };
+    {
+        ModelWireFile f = sample_wire_file();
+        ModelWireValue nested;
+        nested.type = ModelWireValueType::Array;
+        nested.element_type = ModelWireValueType::Array;
+        f.metadata.emplace_back("custom.nested", nested);
+        expect_write_fail(f, "nested", "nested array metadata");
+    }
+    {
+        ModelWireFile f = sample_wire_file();
+        f.metadata.emplace_back("general.name", ModelWireValue::make_string("dup"));
+        expect_write_fail(f, "duplicate metadata key", "duplicate metadata key");
+    }
+    {
+        ModelWireFile f = sample_wire_file();
+        f.tensors.push_back(f.tensors.front());
+        expect_write_fail(f, "duplicate tensor name", "duplicate tensor name");
+    }
+    {
+        ModelWireFile f = sample_wire_file();
+        f.tensors[0].dimensions = {0, 5};
+        expect_write_fail(f, "zero dimension", "zero dimension");
+    }
+    {
+        ModelWireFile f = sample_wire_file();
+        f.alignment = 3;
+        expect_write_fail(f, "alignment", "non-power-of-two alignment");
+    }
+    {
+        ModelWireFile f = sample_wire_file();
+        f.version = 4;
+        expect_write_fail(f, "version", "unsupported wire version");
+    }
+    {
+        ModelWireFile f = sample_wire_file();
+        f.tensors[0].name = std::string(65536, 'a');
+        expect_write_fail(f, "u16", "oversized tensor name");
+    }
+    {
+        // Legacy native .quant (no wire section) must be rejected by name.
+        quant::QuantWriter writer("fixture_wire_legacy.quant");
+        quant::QuantHeader hdr{};
+        std::memcpy(hdr.magic, "QUA1", 4);
+        hdr.version = 1;
+        hdr.flags = 0;
+        hdr.config_size = 0;
+        writer.write_header(hdr, nullptr);
+        writer.write_format_table({});
+        writer.write_tensor_table({}, {});
+        writer.close();
+        ModelWireFile back;
+        read_quant_wire_file("fixture_wire_legacy.quant", back, io);
+        check(!io.ok && io.error.find("wire section") != std::string::npos,
+              "legacy .quant without wire section rejected by name: " + io.error);
+    }
+    {
+        // Corrupted footer magic must be rejected by name.
+        const ModelWireFile src = sample_wire_file();
+        write_quant_wire_file("fixture_wire_corrupt.quant", src, io);
+        check(io.ok, "corrupt-fixture source write: " + io.error);
+        std::vector<uint8_t> bytes;
+        {
+            std::ifstream in("fixture_wire_corrupt.quant", std::ios::binary | std::ios::ate);
+            bytes.resize(static_cast<size_t>(in.tellg()));
+            in.seekg(0);
+            in.read(reinterpret_cast<char*>(bytes.data()),
+                    static_cast<std::streamsize>(bytes.size()));
+        }
+        // Footer sits 32 (SHA trailer) + 20 (footer) before EOF.
+        bytes[bytes.size() - 32 - 20] = static_cast<uint8_t>('X');
+        {
+            std::ofstream out("fixture_wire_corrupt.quant", std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+        }
+        ModelWireFile back;
+        read_quant_wire_file("fixture_wire_corrupt.quant", back, io);
+        check(!io.ok && io.error.find("footer") != std::string::npos,
+              "corrupt wire footer rejected by name: " + io.error);
+    }
+    {
+        // GGUF file fed to the quant reader is rejected by name.
+        ModelWireFile back;
+        read_quant_wire_file("fixture_hf_bridge.gguf", back, io);
+        check(!io.ok && io.error.find("QUA1") != std::string::npos,
+              "GGUF input to quant reader rejected by name: " + io.error);
+    }
+}
+
+} // namespace
+
+int main() {
+    const size_t wires = hf_supported_wire_architectures().size();
+    std::printf("registered wires: %zu (all emit .quant via converter extension dispatch)\n",
+                wires);
+    test_roundtrip_bitwise();
+    test_quant_gguf_quant_bitwise();
+    test_hf_e2e_quant_and_logits();
+    test_hf_gptq_to_quant();
+    test_loud_failures();
+    if (failures != 0) {
+        std::fprintf(stderr, "%d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("test_quant_wire: all checks passed\n");
+    return 0;
+}
