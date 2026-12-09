@@ -321,7 +321,8 @@ public:
                                float chunk_remap_divisor = 0.0f, // grovemoe chunk id remap (recorded in fparams[1])
                                float swiglu_clamp_limit = 0.0f, // kSwigluClamp limit (recorded in fparams[2])
                                FusionTensor post_exp_norm = FusionTensor::absent(), // per-expert output norm weights (Ergo), appended input
-                               float post_exp_norm_eps = 0.0f) const; // recorded in fparams[3]
+                               float post_exp_norm_eps = 0.0f, // recorded in fparams[3]
+                               float router_softcap = 0.0f) const; // tanh router logit cap before gating
     struct Qkv {
         FusionTensor q;
         FusionTensor k;
