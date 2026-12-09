@@ -4,7 +4,9 @@
 #include "adapters/convert_matrix.h"
 #include "adapters/safetensors_bridge.h"
 #include "adapters/gguf_bridge.h"
+#include "adapters/model_wire.h"
 #include "adapters/ptq_bridge.h"
+#include "adapters/quant_wire.h"
 #include "quant/quant_format.h"
 
 #include <cstdio>
@@ -100,6 +102,17 @@ static void put_u64(std::ofstream& o, uint64_t v) { o.write((const char*)&v, 8);
 
 bool quant_to_gguf(const std::string& in, const std::string& out, bool verbose) {
     (void)verbose;
+    // Wire-carrying .quant: lossless path through ModelWireFile (all
+    // metadata + tensor bytes/types preserved into the GGUF bridge file).
+    if (quant_file_has_wire_section(in)) {
+        ModelWireFile wire;
+        ModelWireIoResult io;
+        read_model_wire_file(in, wire, io);
+        if (!io.ok) return false;
+        write_model_wire_file(out, wire, io);
+        return io.ok;
+    }
+    // Legacy native .quant (no wire section): minimal F32 GGUF below.
     quant::QuantReader r(in);
     std::vector<std::string> names = r.tensor_names();
     struct Rec { std::string name; std::vector<float> data; };
