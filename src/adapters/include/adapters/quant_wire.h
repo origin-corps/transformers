@@ -78,5 +78,13 @@ bool model_wire_file_is_quant(const std::string& path);
 // False for legacy/native .quant files and for unreadable paths.
 bool quant_file_has_wire_section(const std::string& path);
 
+// Loud native-load diagnostic: "" when every tensor in the wire-carrying
+// .quant at `path` has native blocks; otherwise a message naming the first
+// tensor that exists only in the wire section (name + wire type code/name),
+// so native-load failures can name the exact tensor+type instead of a
+// generic missing-weight error. Returns a "cannot read" message when the
+// file has no readable wire section.
+std::string quant_wire_unmirrored_message(const std::string& path);
+
 } // namespace adapters
 } // namespace quant
