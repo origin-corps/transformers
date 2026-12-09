@@ -6,7 +6,7 @@ submodule). This register enumerates every modeling family directory in
 the pinned reference checkout and maps it against Fusion's arch catalog
 (186 entries in `include/quant/arch_catalog.h`, incl. the `Unknown`
 sentinel) and the HF converter specs in
-`src/adapters/src/hf_model_converter.cpp` (123 spec blocks, **112 unique
+`src/adapters/src/hf_model_converter.cpp` (131 spec blocks, **113 unique
 wire architectures**).
 
 ## Provenance / pin evidence
@@ -49,8 +49,8 @@ below and are not counted as mapped HF families.
 
 | Category | HF family dirs |
 |---|---:|
-| CONVERTER (wire has HF->wire converter spec) | 89 |
-| CATALOG-BUILDER (implemented builder, no converter spec) | 10 |
+| CONVERTER (wire has HF->wire converter spec) | 92 |
+| CATALOG-BUILDER (implemented builder, no converter spec) | 7 |
 | CATALOG-PENDING (catalog wire only) | 29 |
 | **Mapped subtotal** | **128** |
 | GAP-TEXT | 299 |
@@ -61,8 +61,8 @@ below and are not counted as mapped HF families.
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
-Wire-level (distinct from dir-level): 112 unique converter wires (of 123
-spec blocks; `llama` carries mistral/internlm3/mixtral specs); 106
+Wire-level (distinct from dir-level): 113 unique converter wires (of 131
+spec blocks; `llama` carries mistral/internlm3/mixtral specs); 113
 implemented archs in the registry (`test_arch_models` count); 99
 distinct catalog wires are matched by at least one HF directory.
 
@@ -269,7 +269,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `inkling2_loop` | CATALOG-PENDING | `inkling2_loop` | dir norm == wire norm |
 | `jais2` | CONVERTER | `jais2` | converter spec landed; builder implemented |
 | `jamba` | CONVERTER | `jamba` | converter spec landed; builder implemented |
-| `kimi_linear` | CATALOG-BUILDER | `kimi-linear` | builder implemented (segment-5 KDA+MLA hybrid); converter spec not yet landed - named follow-up for converters agent |
+| `kimi_linear` | CONVERTER | `kimi-linear` | converter spec landed (converters waves 17-20): KimiLinearForCausalLM on kimi-linear (hybrid MLA + KDA two-stage f/g, dt_bias rename); builder implemented; hf_config `kimi_linear`->kimi-linear |
 | `laguna` | CONVERTER | `laguna` | converter spec landed; builder implemented |
 | `lfm2` | CATALOG-BUILDER | `lfm2` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
 | `lfm2_moe` | CATALOG-BUILDER | `lfm2moe` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
@@ -287,7 +287,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `modernbert` | CATALOG-PENDING | `modern-bert` | dir norm == wire norm |
 | `moshi` | CATALOG-PENDING | `moshi` | dir norm == wire norm |
 | `muse_glimmer` | CATALOG-PENDING | `muse-glimmer` | dir norm == wire norm |
-| `muse_spark` | CATALOG-BUILDER | `muse-spark` | builder implemented (segment-5 latent-MoE); converter spec not yet landed - named follow-up for converters agent |
+| `muse_spark` | CONVERTER | `muse-spark` | converter `MuseSparkForConditionalGeneration` spec added this wave (latent-MoE: residual alpha/beta decomposition, synthesized QK norms carrying qk_scale_factor, q/k rope unpermute, router output_multiplier fold, offset norms +1 except output norm; model.language_model.* + model.* prefixes); builder implemented; hf_config `muse_spark`->muse-spark |
 | `nemotron` | CONVERTER | `nemotron` | converter spec landed; builder implemented |
 | `nemotron_h` | CATALOG-BUILDER | `nemotron_h` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
 | `nomic_bert` | CATALOG-PENDING | `nomic-bert` | dir norm == wire norm |
@@ -295,7 +295,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `qwen2_vl` | CATALOG-PENDING | `qwen2vl` | dir norm == wire norm |
 | `qwen3_5` | CATALOG-PENDING | `qwen35` | dir norm == wire norm |
 | `qwen3_5_moe` | CATALOG-PENDING | `qwen35moe` | dir norm == wire norm |
-| `qwen3_next` | CATALOG-BUILDER | `qwen3next` | builder implemented (segment-5 gated-delta hybrid); converter spec not yet landed - named follow-up for converters agent |
+| `qwen3_next` | CONVERTER | `qwen3next` | converter spec landed (converters waves 17-20): Qwen3NextForCausalLM on qwen3next (fused in_proj_qkvz split handler, norm+1, recurrent array, A_log/dt transforms); builder implemented; hf_config `qwen3_next`->qwen3next |
 | `qwen3_vl` | CATALOG-PENDING | `qwen3vl` | dir norm == wire norm |
 | `qwen3_vl_moe` | CATALOG-PENDING | `qwen3vlmoe` | dir norm == wire norm |
 | `qwen4_exp` | CATALOG-PENDING | `qwen4exp` | dir norm == wire norm |
