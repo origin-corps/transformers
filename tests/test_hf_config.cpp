@@ -481,6 +481,77 @@ void test_arch_mapping() {
     check(biogpt.ok && biogpt.wire_arch == "gpt2", "biogpt (GAP) maps to gpt2");
     check(biogpt.hp.n_ctx_train == 1024 && biogpt.hp.n_head_kv_ == 4, "biogpt geometry (MHA)");
 
+    // Converters-wave families (batch 9): specs landed upstream; hf_config
+    // rules added so config->hparams routes to the same wires.
+    const auto glm4_moe_lite = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "glm4_moe_lite", "architectures": ["Glm4MoeLiteForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
+        "n_routed_experts": 4, "num_experts_per_tok": 2,
+        "max_position_embeddings": 128, "rms_norm_eps": 0.00001
+    })", "glm4_moe_lite"));
+    check(glm4_moe_lite.ok && glm4_moe_lite.wire_arch == "deepseek2", "glm4_moe_lite (GAP) maps to deepseek2");
+    check(glm4_moe_lite.hp.n_expert == 4 && glm4_moe_lite.hp.n_expert_used == 2, "glm4_moe_lite experts");
+
+    const auto solar_open = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "solar_open", "architectures": ["SolarOpenForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "head_dim": 128, "max_position_embeddings": 128, "rms_norm_eps": 0.00001
+    })", "solar_open"));
+    check(solar_open.ok && solar_open.wire_arch == "glm4moe", "solar_open (GAP) maps to glm4moe");
+
+    const auto hunyuan_dense = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "hunyuan_v1_dense", "architectures": ["HunYuanDenseV1ForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
+        "max_position_embeddings": 128, "rms_norm_eps": 0.00001
+    })", "hunyuan_v1_dense"));
+    check(hunyuan_dense.ok && hunyuan_dense.wire_arch == "hunyuan-dense", "hunyuan_v1_dense (GAP) maps");
+
+    const auto hunyuan_moe = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "hunyuan_v1_moe", "architectures": ["HunYuanMoEV1ForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
+        "num_experts": 4, "moe_topk": 2,
+        "max_position_embeddings": 128, "rms_norm_eps": 0.00001
+    })", "hunyuan_v1_moe"));
+    check(hunyuan_moe.ok && hunyuan_moe.wire_arch == "hunyuan-moe", "hunyuan_v1_moe (GAP) maps");
+    check(hunyuan_moe.hp.n_expert == 4, "hunyuan_v1_moe experts");
+
+    const auto youtu = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "youtu", "architectures": ["YoutuForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
+        "qk_nope_head_dim": 128, "qk_rope_head_dim": 64, "v_head_dim": 128,
+        "max_position_embeddings": 128, "rms_norm_eps": 0.000001
+    })", "youtu"));
+    check(youtu.ok && youtu.wire_arch == "deepseek2", "youtu (GAP) maps to deepseek2");
+
+    const auto glm_dsa = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "glm_moe_dsa", "architectures": ["GlmMoeDsaForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
+        "max_position_embeddings": 128, "rms_norm_eps": 0.00001
+    })", "glm_moe_dsa"));
+    check(glm_dsa.ok && glm_dsa.wire_arch == "glm-dsa", "glm_moe_dsa (GAP) maps to glm-dsa (builder pending)");
+
+    const auto mimo = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "mimo_v2_flash", "architectures": ["MiMoV2FlashForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "head_dim": 128, "max_position_embeddings": 128, "rms_norm_eps": 0.00001
+    })", "mimo_v2_flash"));
+    check(mimo.ok && mimo.wire_arch == "mimo2", "mimo_v2_flash (GAP) maps to mimo2 (builder pending)");
+
+    const auto zaya = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "zaya", "architectures": ["ZayaForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "head_dim": 128, "max_position_embeddings": 128, "rms_norm_eps": 0.00001
+    })", "zaya"));
+    check(zaya.ok && zaya.wire_arch == "zaya1", "zaya (GAP) maps to zaya1 (builder pending)");
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,

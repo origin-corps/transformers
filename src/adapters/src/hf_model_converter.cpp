@@ -3320,7 +3320,7 @@ const std::vector<ArchSpec>& specs() {
             ArchSpec spec;
             spec.id = SpecId::MiniCpm5Moe;
             spec.wire_arch = "minicpm5_moe";
-            spec.hf_archs = {"MiniCPM5MoEForCausalLM", "minicpm5_moe"};
+            spec.hf_archs = {"MiniCPM5MoEForCausalLM", "MiniCPM5MoeForCausalLM", "minicpm5_moe"};
             spec.rules = llama_family_rules(false, false, false);
             spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
             spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
