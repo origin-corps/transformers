@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 114, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 115, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 43, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 42, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -5261,6 +5261,83 @@ int main() {
                     if (n.op == FusionOp::kAttn && n.iparams[4] != 1) rows_ok = false;
                 }
                 check(rows_ok, "glm-dsa kv_rows recorded on all attn nodes");
+            }
+        }
+
+        {
+            // deepseek32: decompressed MLA + indexer on every layer
+            MockGgufWriter w;
+            w.add_str("general.architecture", "deepseek32");
+            w.add_str("general.name", "mock-deepseek32");
+            w.add_u32("deepseek32.context_length", 128);
+            w.add_u32("deepseek32.embedding_length", 32);
+            w.add_u32("deepseek32.block_count", 3);
+            w.add_u32("deepseek32.feed_forward_length", 64);
+            w.add_u32("deepseek32.attention.head_count", 4);
+            w.add_u32("deepseek32.attention.key_length", 16);
+            w.add_u32("deepseek32.attention.value_length", 16);
+            w.add_u32("deepseek32.rope.dimension_count", 8);
+            w.add_f32("deepseek32.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("deepseek32.vocab_size", 50);
+            w.add_u32("deepseek32.attention.q_lora_rank", 8);
+            w.add_u32("deepseek32.attention.kv_lora_rank", 8);
+            w.add_u32("deepseek32.attention.key_length_mla", 16);
+            w.add_u32("deepseek32.attention.value_length_mla", 16);
+            w.add_u32("deepseek32.attention.indexer_head_count", 2);
+            w.add_u32("deepseek32.attention.indexer_key_length", 8);
+            w.add_u32("deepseek32.attention.indexer_top_k", 2);
+            w.add_u32("deepseek32.expert_count", 4);
+            w.add_u32("deepseek32.expert_used_count", 2);
+            w.add_u32("deepseek32.expert_shared_count", 1);
+            w.add_u32("deepseek32.expert_feed_forward_length", 32);
+            w.add_u32("deepseek32.leading_dense_block_count", 1);
+            w.add_u32("deepseek32.expert_gating_func", 2);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 3; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q_a_norm.weight", {8});
+                w.add_tensor(b + "attn_kv_a_norm.weight", {8});
+                w.add_tensor(b + "attn_q_a.weight", {32, 8});
+                w.add_tensor(b + "attn_q_b.weight", {8, 64});
+                w.add_tensor(b + "attn_kv_a_mqa.weight", {32, 16});
+                w.add_tensor(b + "attn_k_b.weight", {8, 8, 4});
+                w.add_tensor(b + "attn_v_b.weight", {8, 16, 4});
+                w.add_tensor(b + "attn_output.weight", {64, 32});
+                w.add_tensor(b + "indexer.k_norm.weight", {8});
+                w.add_tensor(b + "indexer.k_norm.bias", {8});
+                w.add_tensor(b + "indexer.proj.weight", {32, 2});
+                w.add_tensor(b + "indexer.attn_k.weight", {32, 8});
+                w.add_tensor(b + "indexer.attn_q_b.weight", {8, 16});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                if (i == 0) {
+                    w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                    w.add_tensor(b + "ffn_up.weight", {32, 64});
+                    w.add_tensor(b + "ffn_down.weight", {64, 32});
+                } else {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {32, 4});
+                    w.add_tensor(b + "exp_probs_b.bias", {4});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {32, 32, 4});
+                    w.add_tensor(b + "ffn_up_exps.weight", {32, 32, 4});
+                    w.add_tensor(b + "ffn_down_exps.weight", {32, 32, 4});
+                    w.add_tensor(b + "ffn_gate_shexp.weight", {32, 32});
+                    w.add_tensor(b + "ffn_up_shexp.weight", {32, 32});
+                    w.add_tensor(b + "ffn_down_shexp.weight", {32, 32});
+                }
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("deepseek32 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "deepseek32 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "deepseek32 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 3, "deepseek32 attn nodes");
+                check(graph->node_count(FusionOp::kLightningIndexer) == 3, "deepseek32 indexer nodes");
+                check(graph->node_count(FusionOp::kTopK) == 3, "deepseek32 topk nodes");
+                check(graph->node_count(FusionOp::kHadamardRot) == 6, "deepseek32 hadamard nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "deepseek32 moe layers");
             }
         }
 
