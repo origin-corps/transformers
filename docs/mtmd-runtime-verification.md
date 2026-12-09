@@ -215,7 +215,7 @@ env-gated real-weight probe in the harness stays as-is (see bottom).
 | 48 | `parakeet.cpp` | verified (PARAKEET) | 0 |
 | 49 | `pixtral.cpp` | verified (PIXTRAL, LIGHTONOCR) | 0 |
 | 50 | `pockettts-gen.cpp` | verified (POCKETTTS_GEN GEN_CODE flow at temp=0; latent finite/deterministic across fresh gen states; x2 on gen_input_lin_w doubles output, latent unchanged) | 0 |
-| 51 | `pockettts-seanet.cpp` | blocked: no standalone encode entry - SEANet graph is a shared sub-graph of pockettts spkenc/gen builders (build() aborts by design); the encoder direction is synthetic-verified via POCKETTTS_SPKENC | 0 |
+| 51 | `pockettts-seanet.cpp` | blocked: no standalone encode entry - dispatch never constructs fusion_mtmd_graph_pockettts_seanet (fusion_mtmd_graph.cpp has no such case) and its build() unconditionally aborts at fusion_mtmd_models.h:586 ("call encode()/decode() instead"); encoder direction synthetic-verified via POCKETTTS_SPKENC, decoder direction via POCKETTTS_GEN/MOSHI_GEN GEN_WAV reserve graphs | 0 |
 | 52 | `pockettts-spkenc.cpp` | verified (POCKETTTS_SPKENC; SEANet 3 stages ratios 8/5/3 + 1 mimi transformer layer; fresh cold state) | 0 |
 | 53 | `qwen2vl.cpp` | verified (QWEN2VL, QWEN25VL) | 0 |
 | 54 | `qwen3a.cpp` | verified (QWEN3A) | 0 |
