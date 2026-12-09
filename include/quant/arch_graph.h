@@ -90,6 +90,8 @@ enum class FusionOp : int32_t {
     kGelu,
     kXielu,
     kSwigluClamp,
+    kLightningIndexer,
+    kTopK,
     kSoftplus,
     kSqrt,
 };
@@ -347,7 +349,16 @@ public:
                             float max_bias = 0.0f,
                             FusionTensor attn_bias = FusionTensor::absent(),
                             bool chunked_swa = false,
-                            bool attn_temp_enabled = true) const;
+                            bool attn_temp_enabled = true,
+                            FusionTensor kv_rows = FusionTensor::absent()) const;
+    // Lightning indexer scores: sum_h relu(q_h . k) * w_h (+ optional
+    // additive F16 mask). q [d,n_head,n_tok], k [d,1,n_kv], w [n_head,n_tok]
+    // -> scores [n_kv, n_tok] F32. Weights are pre-scaled by the caller.
+    FusionTensor lightning_indexer(FusionTensor q, FusionTensor k, FusionTensor w,
+                                   FusionTensor mask = FusionTensor::absent()) const;
+    // Top-k indices per token column of scores [n_kv, n_tok] -> I32 [k, n_tok]
+    // (k clamped to n_kv). Indices are in no particular order.
+    FusionTensor top_k(FusionTensor scores, int64_t k) const;
     FusionTensor build_inp_embd(FusionTensor tok_embd) const;
     FusionTensor build_inp_pos() const;
     FusionTensor build_inp_out_ids() const;
