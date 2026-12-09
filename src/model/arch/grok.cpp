@@ -69,7 +69,7 @@ void FusionGrokModel::load_arch_tensors(FusionArchLoader& /*ml*/) {
                            static_cast<int64_t>(hp.n_embd_v_gqa(il)), kTensorRequired);
         layer.set("wo", create_tensor(tn("attn_output", "weight", i), {n_embd, n_embd}, kTensorRequired));
         layer.set("wo_b", create_tensor(tn("attn_output", "bias", i), {n_embd}, kTensorNotRequired));
-        layer.set("attn_post_norm", create_tensor(tn("attn_out_norm", "weight", i), {n_embd}, kTensorRequired));
+        layer.set("attn_post_norm", create_tensor(tn("attn_output_norm", "weight", i), {n_embd}, kTensorRequired));
 
         layer.set("ffn_norm", create_tensor(tn("ffn_norm", "weight", i), {n_embd}, kTensorRequired));
         // Optional dense FFN branch, recorded as the plain shared expert.
@@ -88,10 +88,10 @@ void FusionGrokModel::load_arch_tensors(FusionArchLoader& /*ml*/) {
         layer.set("ffn_up_exps", create_tensor(tn("ffn_up_exps", "weight", i),
                                                {n_embd, n_ff_exp, n_expert}, kTensorRequired));
 
-        FusionTensor post_norm = create_tensor(tn("layer_output_scale", "weight", i), {n_embd},
+        FusionTensor post_norm = create_tensor(tn("layer_output_norm", "weight", i), {n_embd},
                                                kTensorNotRequired);
         if (!post_norm.present) {
-            post_norm = create_tensor(tn("ffn_post_norm", "weight", i), {n_embd}, kTensorRequired);
+            post_norm = create_tensor(tn("post_ffw_norm", "weight", i), {n_embd}, kTensorRequired);
         }
         layer.set("ffn_post_norm", post_norm);
     }
