@@ -5115,6 +5115,64 @@ int main() {
         }
 
         {
+            // limite: value embeddings, XSA, MUDD taps, SWA-only RoPE, sigmoid cap
+            MockGgufWriter w;
+            w.add_str("general.architecture", "limite");
+            w.add_str("general.name", "mock-limite");
+            w.add_u32("limite.context_length", 128);
+            w.add_u32("limite.embedding_length", 32);
+            w.add_u32("limite.block_count", 2);
+            w.add_u32("limite.feed_forward_length", 64);
+            w.add_u32("limite.attention.head_count", 4);
+            w.add_u32("limite.attention.head_count_kv", 2);
+            w.add_u32("limite.attention.key_length", 8);
+            w.add_u32("limite.attention.value_length", 8);
+            w.add_u32("limite.rope.dimension_count", 8);
+            w.add_f32("limite.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("limite.vocab_size", 50);
+            w.add_f32("limite.attention.scale", 0.35355339f);
+            w.add_f32("limite.attention.xsa_epsilon", 1e-6f);
+            w.add_u32("limite.attention.sliding_window", 16);
+            w.add_u32("limite.attention.sliding_window_pattern", 4);
+            w.add_u32("limite.mudd.tap_count", 2);
+            w.add_u32("limite.mudd.feed_forward_length", 16);
+            w.add_i32_array("limite.mudd.tap_indices", {0, 0, 0, 1});
+            w.add_f32_array("limite.final_logit_sigmoid_capping", {10.0f, 0.25f, 2.0f});
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("value_embd", {16, 50});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_gate.weight", {32, 4});
+                w.add_tensor(b + "attn_ve_gate.weight", {32, 2});
+                w.add_tensor(b + "attn_xsa_alpha.weight", {4});
+                w.add_tensor(b + "attn_resid_scale.weight", {1});
+                w.add_tensor(b + "ffn_resid_scale.weight", {1});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+                w.add_tensor(b + "mudd_down.weight", {32, 16});
+                w.add_tensor(b + "mudd_up.weight", {16, 4});
+                w.add_tensor(b + "mudd_up.bias", {4});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("limite error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "limite factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "limite logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "limite attn nodes");
+                check(graph->node_count(FusionOp::kL2Norm) == 2, "limite xsa l2 norm nodes");
+                check(graph->node_count(FusionOp::kScaleBias) == 1, "limite final sigmoid cap scale_bias");
+                check(graph->node_count(FusionOp::kSigmoid) == 5, "limite ve+attn gates + final sigmoid");
+            }
+        }
+
+        {
             // llama4: chunked SWA default, no-rope step 4, MoE interleave 2
             MockGgufWriter w;
             w.add_str("general.architecture", "llama4");
