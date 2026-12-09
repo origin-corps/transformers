@@ -2338,7 +2338,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 109, "supported wire arch count is 109 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 110, "supported wire arch count is 110 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2362,7 +2362,7 @@ void test_supported_registry() {
               contains("glm4") && contains("glm4moe") && contains("glm-dsa") &&
               contains("hunyuan-dense") && contains("hunyuan-moe") && contains("minimax-01") && contains("minimax-m2") &&
               contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2") && contains("zaya1") &&
-              contains("xing4_0") && contains("dots3note"),
+              contains("xing4_0") && contains("dots3note") && contains("hy_v4"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -6338,6 +6338,84 @@ void test_dots3note() {
     check(qn != nullptr && read_f32(*qn)[0] > 600.0f, "dots3note q_a norm lora rescale folded");
 }
 
+void test_hy_v4() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"HYV4ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-6,"
+        "\"q_lora_rank\":4,\"kv_lora_rank\":4,\"qk_rope_head_dim\":2,\"qk_nope_head_dim\":2,"
+        "\"v_head_dim\":2,\"mlp_layer_types\":[\"dense\",\"sparse\"],\"first_k_dense_replace\":1,"
+        "\"moe_intermediate_size\":16,\"n_routed_experts\":2,\"n_shared_experts\":1,\"moe_top_k\":1,"
+        "\"n_group\":1,\"topk_group\":1,"
+        "\"index_n_heads\":4,\"index_head_dim\":128,\"index_topk\":2048,"
+        "\"indexer_types\":[\"full\"]}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        {"model.hc_head.hc_head_fn", {16, 4}, seq(50, 64)},
+        {"model.hc_head.hc_head_base", {16}, seq(60, 16)},
+        {"model.hc_head.hc_head_scale", {1}, {0.5f}},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.self_attn.q_a_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.q_b_proj.weight", {8, 8}, seq(100, 64)},
+        {"model.layers.0.self_attn.kv_a_proj_with_mqa.weight", {6, 8}, seq(200, 48)},
+        {"model.layers.0.self_attn.kv_b_proj.weight", {8, 4}, seq(0, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.self_attn.linear_gate.weight", {2, 8}, seq(410, 16)},
+        {"model.layers.0.self_attn.learnable_sink_param", {2}, seq(420, 2)},
+        {"model.layers.0.self_attn.q_a_layernorm.weight", {8}, seq(600, 8)},
+        {"model.layers.0.self_attn.kv_a_layernorm.weight", {8}, seq(610, 8)},
+        {"model.layers.0.self_attn.indexer.k_norm.weight", {8}, seq(620, 8)},
+        {"model.layers.0.self_attn.indexer.weights_proj.weight", {4, 8}, seq(630, 32)},
+        {"model.layers.0.self_attn.indexer.wk.weight", {8, 8}, seq(700, 64)},
+        {"model.layers.0.self_attn.indexer.wq_b.weight", {8, 8}, seq(800, 64)},
+        {"model.layers.0.hc_attn_layer.hc_pre.hc_fn", {16, 4}, seq(900, 64)},
+        {"model.layers.0.hc_attn_layer.hc_pre.hc_base", {16}, seq(910, 16)},
+        {"model.layers.0.hc_attn_layer.hc_pre.hc_scale", {1}, {0.5f}},
+        {"model.layers.0.hc_mlp_layer.hc_pre.hc_fn", {16, 4}, seq(1000, 64)},
+        {"model.layers.0.hc_mlp_layer.hc_pre.hc_base", {16}, seq(1010, 16)},
+        {"model.layers.0.hc_mlp_layer.hc_pre.hc_scale", {1}, {0.5f}},
+        {"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)},
+        {"model.layers.0.mlp.gate.e_score_correction", {2}, seq(470, 2)},
+        {"model.layers.0.mlp.experts.down_proj", {2, 8, 16}, seq(600, 256)},
+        {"model.layers.0.mlp.experts.gate_up_proj", {2, 32, 8}, seq(2000, 512)},
+        {"model.layers.0.mlp.shared_experts.gate_proj.weight", {16, 8}, seq(2500, 128)},
+        {"model.layers.0.mlp.shared_experts.up_proj.weight", {16, 8}, seq(2700, 128)},
+        {"model.layers.0.mlp.shared_experts.down_proj.weight", {8, 16}, seq(2600, 128)},
+        {"model.layers.1.input_layernorm.weight", {8}, seq(1800, 8)},
+    };
+    const auto dir = make_fixture_dir("fixture_hy_v4", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_hy_v4.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "hy_v4"), "hy_v4 arch");
+    check(meta_is_u32(file, "hy_v4.leading_dense_block_count", 1), "hy_v4 leading dense derived");
+    check(file.find_metadata("hy_v4.expert_group_count") == nullptr, "hy_v4 group count popped");
+    check(meta_is_u32(file, "hy_v4.attention.indexer.head_count", 4), "hy_v4 indexer heads");
+    check(file.find_tensor("output_hc_fn.weight") != nullptr, "hy_v4 hc_head_fn present");
+    check(file.find_tensor("blk.0.attn_sinks.weight") != nullptr, "hy_v4 learnable sink present");
+    check(file.find_tensor("blk.0.attn_gate.weight") != nullptr, "hy_v4 linear gate present");
+    check(file.find_tensor("blk.0.hc_attn_fn.weight") != nullptr, "hy_v4 hc attn fn present");
+    check(file.find_tensor("blk.0.hc_ffn_scale.weight") != nullptr, "hy_v4 hc ffn scale present");
+    const auto* gate = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate != nullptr && gate->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "hy_v4 gate_up split gate stacked shape");
+    if (gate != nullptr) {
+        check(rows_match(read_f32(*gate), 8, 0, seq(2000, 8)), "hy_v4 gate half rows");
+    }
+    const auto* up = file.find_tensor("blk.0.ffn_up_exps.weight");
+    check(up != nullptr && rows_match(read_f32(*up), 8, 0, seq(2128, 8)), "hy_v4 gate_up split up half");
+    check(file.find_tensor("blk.0.ffn_down_exps.weight") != nullptr, "hy_v4 down stacked present");
+    bool mtp_dropped = false;
+    for (const std::string& s : report.skipped_tensors) {
+        mtp_dropped = mtp_dropped || s == "model.layers.1.input_layernorm.weight";
+    }
+    check(mtp_dropped, "hy_v4 MTP layer dropped recorded");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -6604,6 +6682,7 @@ int main() {
     test_sarashina2();
     test_xing40();
     test_dots3note();
+    test_hy_v4();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
