@@ -1317,11 +1317,10 @@ case FusionOp::kMulMatId: {
                 // (iparams[5]: bit0 gate, bit1 up, bit2 down, in that order).
                 const int64_t bias_mask = node.iparams[5];
                 const int64_t bias_count = ((bias_mask & 1) != 0) + ((bias_mask & 2) != 0) + ((bias_mask & 4) != 0);
-                if (node.inputs.size() == 5 + static_cast<size_t>(bias_count) + 1) {
-                    return fail("executor: gated mul_mat_id with post_exp_norm is unsupported (seq path only) at node " +
-                                std::to_string(ni));
-                }
-                if (node.inputs.size() < 5 || node.inputs.size() != 5 + static_cast<size_t>(bias_count)) {
+                const bool gated_has_post_norm =
+                    node.inputs.size() == 5 + static_cast<size_t>(bias_count) + 1;
+                if (node.inputs.size() < 5 ||
+                    (node.inputs.size() != 5 + static_cast<size_t>(bias_count) && !gated_has_post_norm)) {
                     return bad_inputs();
                 }
                 auto * up_exp = in(0);
@@ -1485,6 +1484,20 @@ case FusionOp::kMulMatId: {
                 if (down_b && down_id) {
                     // Down bias joins before the router weight multiplies.
                     down_id = quant_tensor_add_id(ctx, down_id, down_b, ids);
+                }
+                if (gated_has_post_norm && down_id) {
+                    // Shared broadcast post-exp norm (MuseSpark form):
+                    // rms_norm(down) * post_exp_norm[n_embd] broadcast over
+                    // expert/token dims, before router weighting.
+                    auto * post_norm_w = in(static_cast<int>(5 + bias_count));
+                    const FusionTensor & post_norm_d =
+                        input_desc(st, node, static_cast<size_t>(5 + bias_count));
+                    if (post_norm_d.ne_dim(0) != downd.ne_dim(1) || post_norm_d.n_elements() != downd.ne_dim(1)) {
+                        return bad_inputs();
+                    }
+                    auto * normed = quant_tensor_rms_norm(ctx, down_id, node.fparams[3]);
+                    auto * post3 = quant_tensor_reshape_3d(ctx, post_norm_w, downd.ne_dim(1), 1, 1);
+                    down_id = quant_tensor_mul(ctx, normed, post3);
                 }
                 // weights_before_ffn (llama4): router weights were applied
                 // to expert inputs; outputs sum unweighted. Otherwise the
