@@ -428,6 +428,197 @@ int main() {
             TEST_CHECK(runner.run(build_scale, out_c), "permute: scale out-of-place runs");
             TEST_CHECK(perm_close_f32(out_c, sc_expected, 1e-6), "permute: scale fused mad1 path matches naive");
         }
+
+        // solve_tri variants: all left/right x lower/upper x uni combos,
+        // verified by substitution residual (A X == B or X A == B).
+        {
+            const int n = 4;
+            auto run_solve_tri = [&](bool left, bool lower, bool uni, const char * tag) {
+                // Math A (row-major), B (rows x cols), ggml physical = [col + ne0*row].
+                const int brows = left ? n : 5;
+                const int bcols = left ? 3 : n;
+                std::vector<float> A(n * n), B(brows * bcols);
+                for (int i = 0; i < n; ++i) {
+                    for (int j = 0; j < n; ++j) {
+                        float v = 0.0f;
+                        if (lower && i > j) { v = float(i - j) * 0.5f + 0.25f; }
+                        if (!lower && i < j) { v = float(j - i) * 0.75f - 0.5f; }
+                        if (i == j) { v = uni ? 99.0f : 2.0f + float(i); }
+                        A[i * n + j] = v;
+                    }
+                }
+                for (int i = 0; i < brows * bcols; ++i) { B[i] = float(i % 7) - 3.0f; }
+                auto build = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                    auto * ta = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, n, n);
+                    std::vector<float> pa(n * n);
+                    for (int r = 0; r < n; ++r) { for (int c = 0; c < n; ++c) { pa[c + n * r] = A[r * n + c]; } }
+                    perm_fill_f32(fills, ta, pa);
+                    auto * tb = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, bcols, brows);
+                    std::vector<float> pb(brows * bcols);
+                    for (int r = 0; r < brows; ++r) { for (int c = 0; c < bcols; ++c) { pb[c + bcols * r] = B[r * bcols + c]; } }
+                    perm_fill_f32(fills, tb, pb);
+                    return quant_tensor_solve_tri(ctx, ta, tb, left, lower, uni);
+                };
+                std::vector<char> out;
+                char msg[128];
+                std::snprintf(msg, sizeof(msg), "solve_tri %s runs", tag);
+                TEST_CHECK(runner.run(build, out), msg);
+                bool ok = (out.size() == B.size() * sizeof(float));
+                if (ok) {
+                    const float * Xp = (const float *) out.data();
+                    auto X = [&](int r, int c) { return double(Xp[c + bcols * r]); };
+                    auto Aeff = [&](int r, int c) { return (r == c && uni) ? 1.0 : double(A[r * n + c]); };
+                    double worst = 0.0;
+                    if (left) {
+                        for (int r = 0; r < n; ++r) {
+                            for (int c = 0; c < bcols; ++c) {
+                                double s = 0.0;
+                                for (int t = 0; t < n; ++t) { s += Aeff(r, t) * X(t, c); }
+                                worst = std::max(worst, std::fabs(s - double(B[r * bcols + c])));
+                            }
+                        }
+                    } else {
+                        for (int r = 0; r < brows; ++r) {
+                            for (int c = 0; c < n; ++c) {
+                                double s = 0.0;
+                                for (int t = 0; t < n; ++t) { s += X(r, t) * Aeff(t, c); }
+                                worst = std::max(worst, std::fabs(s - double(B[r * bcols + c])));
+                            }
+                        }
+                    }
+                    ok = worst < 1e-3;
+                }
+                std::snprintf(msg, sizeof(msg), "solve_tri %s residual ~0", tag);
+                TEST_CHECK(ok, msg);
+            };
+            run_solve_tri(true,  true,  false, "left/lower");
+            run_solve_tri(true,  true,  true,  "left/lower/uni");
+            run_solve_tri(true,  false, false, "left/upper");
+            run_solve_tri(true,  false, true,  "left/upper/uni");
+            run_solve_tri(false, true,  false, "right/lower");
+            run_solve_tri(false, true,  true,  "right/lower/uni");
+            run_solve_tri(false, false, false, "right/upper");
+            run_solve_tri(false, false, true,  "right/upper/uni");
+        }
+
+        // add_cast less-strict constraint: b [16,1] repeats along dim 0 of
+        // quantized a [32,2] (old can_repeat_rows required b.ne0 == a.ne0).
+        {
+            std::vector<char> abytes(2 * 34, 0);
+            const float scales[2] = {0.5f, 0.25f};
+            for (int row = 0; row < 2; ++row) {
+                auto * blk = (uint8_t *) (abytes.data() + row * 34);
+                const uint16_t h = quant_tensor_fp32_to_fp16(scales[row]);
+                std::memcpy(blk, &h, sizeof(h));
+                auto * qs = (int8_t *) (blk + 2);
+                for (int i = 0; i < 32; ++i) { qs[i] = (int8_t) ((row == 0) ? (i - 16) : (16 - i)); }
+            }
+            std::vector<float> bvals(16);
+            for (int i = 0; i < 16; ++i) { bvals[i] = float(i) * 0.1f; }
+            std::vector<float> expected(64);
+            for (int row = 0; row < 2; ++row) {
+                for (int i = 0; i < 32; ++i) {
+                    const float av = scales[row] * float(row == 0 ? (i - 16) : (16 - i));
+                    expected[i + 32 * row] = av + bvals[i % 16];
+                }
+            }
+            auto build_add_cast = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                auto * a = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_Q8_0, 32, 2);
+                PermGraphRunner::Fill f;
+                f.t = a;
+                f.bytes = abytes;
+                fills.push_back(std::move(f));
+                auto * b = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 16, 1);
+                perm_fill_f32(fills, b, bvals);
+                return quant_tensor_add_cast(ctx, a, b, QUANT_TENSOR_TYPE_F32);
+            };
+            TEST_CHECK(runner.run(build_add_cast, out_c), "add_cast dim0-broadcast runs");
+            TEST_CHECK(perm_close_f32(out_c, expected, 1e-4), "add_cast dim0-broadcast matches naive");
+        }
+
+        // get_rows non-F32 returns: F16/BF16 sources keep their type.
+        {
+            const std::vector<float> table = {1.f, 2.f, 3.f, 4.f,  5.f, 6.f, 7.f, 8.f,  9.f, 10.f, 11.f, 12.f};
+            const std::vector<int32_t> idx = {2, 0, 2, 1};
+            const std::vector<float> expected = {9.f, 10.f, 11.f, 12.f,  1.f, 2.f, 3.f, 4.f,  9.f, 10.f, 11.f, 12.f,  5.f, 6.f, 7.f, 8.f};
+            auto build_get_rows16 = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                auto * a = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F16, 4, 3);
+                perm_fill_f16(fills, a, table);
+                auto * b = quant_tensor_new_tensor_1d(ctx, QUANT_TENSOR_TYPE_I32, 4);
+                PermGraphRunner::Fill f;
+                f.t = b;
+                f.bytes.resize(idx.size() * sizeof(int32_t));
+                std::memcpy(f.bytes.data(), idx.data(), f.bytes.size());
+                fills.push_back(std::move(f));
+                return quant_tensor_get_rows(ctx, a, b);
+            };
+            TEST_CHECK(runner.run(build_get_rows16, out_c), "get_rows F16-return runs");
+            {
+                bool ok16 = (out_c.size() == expected.size() * sizeof(quant_tensor_fp16_t));
+                if (ok16) {
+                    const auto * h = (const quant_tensor_fp16_t *) out_c.data();
+                    for (size_t i = 0; i < expected.size(); ++i) {
+                        if (std::fabs(double(quant_tensor_fp16_to_fp32(h[i])) - double(expected[i])) > 1e-3) { ok16 = false; }
+                    }
+                }
+                TEST_CHECK(ok16, "get_rows F16-return rows copied in F16");
+            }
+            auto build_get_rowsbf = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                auto * a = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_BF16, 4, 3);
+                PermGraphRunner::Fill f;
+                f.t = a;
+                f.bytes.resize(table.size() * sizeof(quant_tensor_bf16_t));
+                auto * h = (quant_tensor_bf16_t *) f.bytes.data();
+                for (size_t i = 0; i < table.size(); ++i) { h[i] = quant_tensor_fp32_to_bf16(table[i]); }
+                fills.push_back(std::move(f));
+                auto * b = quant_tensor_new_tensor_1d(ctx, QUANT_TENSOR_TYPE_I32, 4);
+                PermGraphRunner::Fill fb;
+                fb.t = b;
+                fb.bytes.resize(idx.size() * sizeof(int32_t));
+                std::memcpy(fb.bytes.data(), idx.data(), fb.bytes.size());
+                fills.push_back(std::move(fb));
+                return quant_tensor_get_rows(ctx, a, b);
+            };
+            TEST_CHECK(runner.run(build_get_rowsbf, out_c), "get_rows BF16-return runs");
+            {
+                bool okbf = (out_c.size() == expected.size() * sizeof(quant_tensor_bf16_t));
+                if (okbf) {
+                    const auto * h = (const quant_tensor_bf16_t *) out_c.data();
+                    for (size_t i = 0; i < expected.size(); ++i) {
+                        if (std::fabs(double(quant_tensor_bf16_to_fp32(h[i])) - double(expected[i])) > 1e-2) { okbf = false; }
+                    }
+                }
+                TEST_CHECK(okbf, "get_rows BF16-return rows copied in BF16");
+            }
+            // get_rows_back F16 accumulation: grad rows scattered by idx.
+            auto build_grb16 = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                const std::vector<float> grad = {1.f, 2.f, 3.f, 4.f,  0.5f, 0.5f, 0.5f, 0.5f,  -1.f, -2.f, -3.f, -4.f};
+                auto * a = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F16, 4, 3);
+                perm_fill_f16(fills, a, grad);
+                auto * b = quant_tensor_new_tensor_1d(ctx, QUANT_TENSOR_TYPE_I32, 3);
+                PermGraphRunner::Fill f;
+                f.t = b;
+                const int32_t gidx[3] = {1, 1, 0};
+                f.bytes.resize(sizeof(gidx));
+                std::memcpy(f.bytes.data(), gidx, sizeof(gidx));
+                fills.push_back(std::move(f));
+                auto * c = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F16, 4, 2);
+                perm_fill_f16(fills, c, std::vector<float>(8, 0.0f));
+                return quant_tensor_get_rows_back(ctx, a, b, c);
+            };
+            const std::vector<float> grb_expected = {-1.f, -2.f, -3.f, -4.f,  1.5f, 2.5f, 3.5f, 4.5f};
+            TEST_CHECK(runner.run(build_grb16, out_c), "get_rows_back F16-return runs");
+            {
+                bool ok16 = (out_c.size() == grb_expected.size() * sizeof(quant_tensor_fp16_t));
+                if (ok16) {
+                    const auto * h = (const quant_tensor_fp16_t *) out_c.data();
+                    for (size_t i = 0; i < grb_expected.size(); ++i) {
+                        if (std::fabs(double(quant_tensor_fp16_to_fp32(h[i])) - double(grb_expected[i])) > 1e-3) { ok16 = false; }
+                    }
+                }
+                TEST_CHECK(ok16, "get_rows_back F16 accumulates in F16");
+            }
+        }
     }
 
     return ::quant::test::TestRunner::instance().report();
