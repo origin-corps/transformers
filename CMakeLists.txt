@@ -253,6 +253,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/ergo.cpp
   src/model/arch/qwen3next.cpp
   src/model/arch/bailingmoe3.cpp
+  src/model/arch/kimi_linear.cpp
   src/model/arch_factory.cpp
   src/model/quant_arch_load.cpp
 )
