@@ -2076,6 +2076,92 @@ void case_quant_qwen2vl_bitwise(fusion_mtmd_backends & backends) {
     run_quant_file_case("QUANT_QWEN2VL_FILE", backends, man, ft, FUSION_MTMD_PROJECTOR_TYPE_QWEN2VL, make_image(kImg, kImg, false), false);
 }
 
+void case_quant_siglip_bitwise(fusion_mtmd_backends & backends) {
+    struct Head { fusion_mtmd_projector_type proj; const char * label; const char * proj_str; };
+    const Head heads[3] = {
+        {FUSION_MTMD_PROJECTOR_TYPE_JANUS_PRO, "QUANT_JANUS_FILE", "janus_pro"},
+        {FUSION_MTMD_PROJECTOR_TYPE_COHERE2V,  "QUANT_COHERE_FILE", "cohere2v"},
+        {FUSION_MTMD_PROJECTOR_TYPE_PHI4,      "QUANT_PHI4_FILE", "phi4"},
+    };
+    for (const auto & hd : heads) {
+        if (!want_case(hd.label)) {
+            continue;
+        }
+        SynthModel s;
+        s.init_ctx();
+        auto & m = s.model;
+        base_hparams(m, hd.proj);
+        m.layers.resize(1);
+        std::vector<quant_tensor_tensor *> ft;
+        {
+            auto & L = m.layers[0];
+            L.ln_1_w = s.make("v.blk.0.ln1.weight", FillKind::NormW, {kEmbd});
+            L.ln_1_b = s.make("v.blk.0.ln1.bias", FillKind::Bias, {kEmbd});
+            L.q_w    = s.make("v.blk.0.attn_q.weight", FillKind::Mat, {kEmbd, kEmbd});
+            L.k_w    = s.make("v.blk.0.attn_k.weight", FillKind::Mat, {kEmbd, kEmbd});
+            L.v_w    = s.make("v.blk.0.attn_v.weight", FillKind::Mat, {kEmbd, kEmbd});
+            L.o_w    = s.make("v.blk.0.attn_out.weight", FillKind::Mat, {kEmbd, kEmbd});
+            L.o_b    = s.make("v.blk.0.attn_out.bias", FillKind::Bias, {kEmbd});
+            L.ln_2_w = s.make("v.blk.0.ln2.weight", FillKind::NormW, {kEmbd});
+            L.ln_2_b = s.make("v.blk.0.ln2.bias", FillKind::Bias, {kEmbd});
+            L.ff_up_w   = s.make("v.blk.0.ffn_up.weight", FillKind::Mat, {kEmbd, kFF});
+            L.ff_down_w = s.make("v.blk.0.ffn_down.weight", FillKind::Mat, {kFF, kEmbd});
+            ft.insert(ft.end(), {L.ln_1_w, L.ln_1_b, L.q_w, L.k_w, L.v_w, L.o_w, L.o_b, L.ln_2_w, L.ln_2_b, L.ff_up_w, L.ff_down_w});
+        }
+        m.patch_embeddings_0 = s.make("v.patch_embd.weight", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+        m.position_embeddings = s.make("v.position_embd.weight", FillKind::Pos, {kEmbd, 16});
+        ft.insert(ft.end(), {m.patch_embeddings_0, m.position_embeddings});
+        if (hd.proj == FUSION_MTMD_PROJECTOR_TYPE_JANUS_PRO) {
+            m.mm_0_w = s.make("mm.0.weight", FillKind::Mat, {kEmbd, kFF});
+            m.mm_0_b = s.make("mm.0.bias", FillKind::Bias, {kFF});
+            m.mm_1_w = s.make("mm.1.weight", FillKind::Mat, {kFF, kText});
+            m.mm_1_b = s.make("mm.1.bias", FillKind::Bias, {kText});
+            ft.insert(ft.end(), {m.mm_0_w, m.mm_0_b, m.mm_1_w, m.mm_1_b});
+        } else if (hd.proj == FUSION_MTMD_PROJECTOR_TYPE_COHERE2V) {
+            m.mm_1_w = s.make("mm.1.weight", FillKind::Mat, {kEmbd * 4, 2 * kFF});
+            m.mm_1_b = s.make("mm.1.bias", FillKind::Bias, {2 * kFF});
+            m.mm_2_w = s.make("mm.2.weight", FillKind::Mat, {kFF, kText});
+            m.mm_2_b = s.make("mm.2.bias", FillKind::Bias, {kText});
+            ft.insert(ft.end(), {m.mm_1_w, m.mm_1_b, m.mm_2_w, m.mm_2_b});
+        } else {
+            m.mm_0_w = s.make("mm.0.weight", FillKind::Mat, {kEmbd, kFF});
+            m.mm_0_b = s.make("mm.0.bias", FillKind::Bias, {kFF});
+            m.mm_2_w = s.make("mm.2.weight", FillKind::Mat, {kFF, kText});
+            m.mm_2_b = s.make("mm.2.bias", FillKind::Bias, {kText});
+            ft.insert(ft.end(), {m.mm_0_w, m.mm_0_b, m.mm_2_w, m.mm_2_b});
+        }
+        s.finish(backends.backend_cpu);
+
+        const float mean[3] = {0, 0, 0};
+        const float stdv[3] = {1, 1, 1};
+        std::vector<fusion_mtmd_quant_manifest::KvEntry> kvs;
+        kvs.push_back(quant_kv_str("general.name", "synth-siglip"));
+        kvs.push_back(quant_kv_bool("clip.has_vision_encoder", true));
+        kvs.push_back(quant_kv_str("clip.projector_type", hd.proj_str));
+        kvs.push_back(quant_kv_bool("clip.use_gelu", true));
+        kvs.push_back(quant_kv_u32("clip.vision.embedding_length", kEmbd));
+        kvs.push_back(quant_kv_u32("clip.vision.attention.head_count", kHead));
+        kvs.push_back(quant_kv_u32("clip.vision.attention.head_count_kv", kHead));
+        kvs.push_back(quant_kv_u32("clip.vision.feed_forward_length", kFF));
+        kvs.push_back(quant_kv_u32("clip.vision.block_count", 1));
+        kvs.push_back(quant_kv_u32("clip.vision.projection_dim", kText));
+        kvs.push_back(quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f));
+        kvs.push_back(quant_kv_u32("clip.vision.image_size", 256));
+        kvs.push_back(quant_kv_u32("clip.vision.patch_size", kPatch));
+        kvs.push_back(quant_kv_arr_f32("clip.vision.image_mean", mean, 3));
+        kvs.push_back(quant_kv_arr_f32("clip.vision.image_std", stdv, 3));
+        if (hd.proj == FUSION_MTMD_PROJECTOR_TYPE_COHERE2V) {
+            kvs.push_back(quant_kv_u32("clip.vision.projector.scale_factor", 2));
+            kvs.push_back(quant_kv_u32("clip.vision.preproc_max_tiles", 4));
+        } else if (hd.proj == FUSION_MTMD_PROJECTOR_TYPE_PHI4) {
+            kvs.push_back(quant_kv_u32("clip.vision.image_min_pixels", 1));
+            kvs.push_back(quant_kv_u32("clip.vision.image_max_pixels", 1048576));
+        }
+        auto man = quant_manifest_of(std::move(kvs), ft);
+        run_quant_file_case(hd.label, backends, man, ft, hd.proj, make_image(kImg, kImg, false), false);
+    }
+}
+
 // Native .quant load must fail loud (named) on: non-F32 tensors and
 // owned-text sections (tiny-voca prosody/acoustic stacks are GGUF-offset
 // loaders; the context ctor rejects them on .quant files by section name).
@@ -2155,6 +2241,31 @@ void case_quant_loud_fail(fusion_mtmd_backends & backends) {
         check(threw_named, "QUANT_LOUD_FAIL: non-F32 tensor fails loud by name+type");
         std::error_code ec;
         std::filesystem::remove(path, ec);
+
+        // (a2) BF16 width shares the same throw site.
+        {
+            auto man_bf16 = man;
+            for (auto & te : man_bf16.tensors) {
+                if (te.name == "mm.2.bias") {
+                    te.type = (uint32_t) QUANT_TENSOR_TYPE_F32;
+                }
+                if (te.name == "mm.0.weight") {
+                    te.type = (uint32_t) QUANT_TENSOR_TYPE_BF16;
+                }
+            }
+            const std::string path2 = (dir / "fusion_mtmd_synth_nonbf16.quant").string();
+            check(quant_write_synth_file(path2, fusion_mtmd_quant_manifest::serialize(man_bf16), ft), "QUANT_LOUD_FAIL: BF16 .quant written");
+            bool threw_bf16 = false;
+            try {
+                auto bad = fusion_mtmd_model_load(path2.c_str(), lp, buft);
+                (void) bad;
+            } catch (const std::exception & e) {
+                const std::string w = e.what();
+                threw_bf16 = w.find("mm.0.weight") != std::string::npos && w.find("bf16") != std::string::npos;
+            }
+            check(threw_bf16, "QUANT_LOUD_FAIL: BF16 tensor fails loud by name+type");
+            std::filesystem::remove(path2, ec);
+        }
     }
 
     // (b) owned-text section (tiny-voca prosody/acoustic stacks) on .quant
@@ -2203,6 +2314,226 @@ void case_quant_loud_fail(fusion_mtmd_backends & backends) {
         check(models.gen_a != nullptr, "QUANT_LOUD_FAIL: tiny-voca .quant gen model loads (loader path)");
         auto * ctx = fusion_mtmd_init_from_file(path.c_str(), nullptr, fusion_mtmd_context_params_default());
         check(ctx == nullptr, "QUANT_LOUD_FAIL: owned-text section on .quant fails loud in init_from_file");
+        if (ctx) {
+            fusion_mtmd_free(ctx);
+        }
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    // (c) yue2 NAR owned-text section on .quant fails loud in
+    // fusion_mtmd_init_from_file while the loader path itself succeeds.
+    {
+        constexpr int E = kEmbd;
+        SynthModel s;
+        s.init_ctx();
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_YUE2_GEN);
+        std::vector<quant_tensor_tensor *> ft;
+        auto T = [&](const char * name, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+            auto * t = s.make(name, kind, dims);
+            ft.push_back(t);
+            return t;
+        };
+        T("a.gen.nar.inp.weight", {64, E});
+        T("a.gen.nar.inp.bias", {E}, FillKind::Bias);
+        T("a.gen.nar.out.weight", {E, 64});
+        T("a.gen.nar.out.bias", {64}, FillKind::Bias);
+        T("a.gen.nar.time.0.weight", {256, E});
+        T("a.gen.nar.time.0.bias", {E}, FillKind::Bias);
+        T("a.gen.nar.time.2.weight", {E, E});
+        T("a.gen.nar.time.2.bias", {E, 1}, FillKind::Bias);
+        // snake_vae: in conv -> 8 blocks (strides 2x7 * 15 = ratio 1920) -> post snake -> out conv [*,*,2]
+        T("a.gen.vae.conv_in.weight", {7, 64, E});
+        T("a.gen.vae.conv_in.bias", {E}, FillKind::Bias);
+        const int strides[8] = {2, 2, 2, 2, 2, 2, 2, 15};
+        for (int b = 0; b < 8; b++) {
+            char q[96];
+            std::snprintf(q, sizeof(q), "a.gen.vae.blk.%d", b);
+            auto TS = [&](const char * suf, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+                char nm[160];
+                std::snprintf(nm, sizeof(nm), "%s.%s", q, suf);
+                return T(nm, dims, kind);
+            };
+            TS("snake.alpha", {E});
+            TS("snake.beta", {E});
+            TS("up.weight", {2 * strides[b], E, E});
+            TS("up.bias", {E}, FillKind::Bias);
+            for (int r = 0; r < 3; r++) {
+                char rq[128];
+                std::snprintf(rq, sizeof(rq), "%s.res.%d", q, r);
+                auto TR = [&](const char * suf, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+                    char nm[192];
+                    std::snprintf(nm, sizeof(nm), "%s.%s", rq, suf);
+                    return T(nm, dims, kind);
+                };
+                TR("snake1.alpha", {E});
+                TR("snake1.beta", {E});
+                TR("conv1.weight", {7, E, E});
+                TR("conv1.bias", {E}, FillKind::Bias);
+                TR("snake2.alpha", {E});
+                TR("snake2.beta", {E});
+                TR("conv2.weight", {1, E, E});
+                TR("conv2.bias", {E}, FillKind::Bias);
+            }
+        }
+        T("a.gen.vae.post_snake.alpha", {E});
+        T("a.gen.vae.post_snake.beta", {E});
+        T("a.gen.vae.conv_out.weight", {7, E, 2});
+        T("a.gen.vae.conv_out.bias", {2}, FillKind::Bias);
+        s.finish(backends.backend_cpu);
+
+        auto man = quant_manifest_of({
+            quant_kv_str("general.name", "synth-yue2"),
+            quant_kv_bool("clip.has_gen_audio_encoder", true),
+            quant_kv_str("clip.gen.audio.projector_type", "yue2_gen"),
+            quant_kv_u32("clip.gen.audio.embedding_length", E),
+            quant_kv_u32("clip.gen.audio.attention.head_count", kHead),
+            quant_kv_u32("clip.gen.audio.feed_forward_length", kFF),
+            quant_kv_u32("clip.gen.audio.block_count", 1),
+            quant_kv_u32("clip.gen.audio.projection_dim", E),
+            quant_kv_f32("clip.gen.audio.attention.layer_norm_epsilon", 1e-6f),
+        }, ft);
+        const std::string path = (dir / "fusion_mtmd_synth_yue2.quant").string();
+        check(quant_write_synth_file(path, fusion_mtmd_quant_manifest::serialize(man), ft), "QUANT_LOUD_FAIL: yue2 .quant written");
+        auto models = fusion_mtmd_model_load(path.c_str(), lp, buft);
+        check(models.gen_a != nullptr, "QUANT_LOUD_FAIL: yue2 .quant gen model loads (loader path)");
+        auto * ctx = fusion_mtmd_init_from_file(path.c_str(), nullptr, fusion_mtmd_context_params_default());
+        check(ctx == nullptr, "QUANT_LOUD_FAIL: yue2 NAR owned-text section on .quant fails loud in init_from_file");
+        if (ctx) {
+            fusion_mtmd_free(ctx);
+        }
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    // (d) voxcpm2 residual-LM owned-text section on .quant fails loud in
+    // fusion_mtmd_init_from_file (warmup off so the guard is what fires).
+    {
+        constexpr int E = 128; // head_dim; layers[0].q_w->ne[1] must be 128*n_head
+        SynthModel s;
+        s.init_ctx();
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_VOXCPM2_GEN);
+        m.hparams.n_embd = E;
+        m.hparams.n_head = 1;
+        m.hparams.n_head_kv = 1;
+        m.hparams.n_layer = 1;
+        std::vector<quant_tensor_tensor *> ft;
+        auto T = [&](const char * name, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+            auto * t = s.make(name, kind, dims);
+            ft.push_back(t);
+            return t;
+        };
+        auto TBLK = [&](const char * prefix) {
+            char nm[160];
+            auto B = [&](const char * suf, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+                std::snprintf(nm, sizeof(nm), "%s.%s", prefix, suf);
+                return T(nm, dims, kind);
+            };
+            B("ln1.weight", {E}, FillKind::NormW); B("ln1.bias", {E}, FillKind::Bias);
+            B("attn_q.weight", {E, E}); B("attn_k.weight", {E, E}); B("attn_v.weight", {E, E});
+            B("attn_out.weight", {E, E}); B("attn_out.bias", {E}, FillKind::Bias);
+            B("ln2.weight", {E}, FillKind::NormW); B("ln2.bias", {E}, FillKind::Bias);
+            B("ffn_up.weight", {E, kFF}); B("ffn_down.weight", {kFF, E});
+            B("ffn_gate.weight", {E, kFF});
+        };
+        // common gen-code trunk layer (LocDiT): q_w ne[1] must be 128 * n_head
+        T("a.gen.code.blk.0.ln1.weight", {E}, FillKind::NormW);
+        T("a.gen.code.blk.0.ln1.bias", {E}, FillKind::Bias);
+        T("a.gen.code.blk.0.attn_q.weight", {E, 128});
+        T("a.gen.code.blk.0.attn_k.weight", {E, E});
+        T("a.gen.code.blk.0.attn_v.weight", {E, E});
+        T("a.gen.code.blk.0.attn_out.weight", {E, E});
+        T("a.gen.code.blk.0.attn_out.bias", {E}, FillKind::Bias);
+        T("a.gen.code.blk.0.ln2.weight", {E}, FillKind::NormW);
+        T("a.gen.code.blk.0.ln2.bias", {E}, FillKind::Bias);
+        T("a.gen.code.blk.0.ffn_up.weight", {E, kFF});
+        T("a.gen.code.blk.0.ffn_down.weight", {kFF, E});
+        // LocEnc layers (a.gen.enc.blk.0.*)
+        TBLK("a.gen.enc.blk.0");
+        T("a.gen.rope_factors", {64});
+        T("a.gen.enc.special_token", {E});
+        T("a.gen.enc.in_proj.weight", {E, E}); T("a.gen.enc.in_proj.bias", {E}, FillKind::Bias);
+        T("a.gen.enc.post_ln.weight", {E}, FillKind::NormW);
+        T("a.gen.enc_to_lm.weight", {E, E});   T("a.gen.enc_to_lm.bias", {E}, FillKind::Bias);
+        T("a.gen.dit.in_proj.weight", {64, E}); T("a.gen.dit.in_proj.bias", {E}, FillKind::Bias);
+        T("a.gen.dit.cond_proj.weight", {E, E}); T("a.gen.dit.cond_proj.bias", {E}, FillKind::Bias);
+        T("a.gen.dit.out_proj.weight", {E, 64}); T("a.gen.dit.out_proj.bias", {64}, FillKind::Bias);
+        T("a.gen.dit.time_mlp.0.weight", {E, E}); T("a.gen.dit.time_mlp.0.bias", {E}, FillKind::Bias);
+        T("a.gen.dit.time_mlp.1.weight", {E, E}); T("a.gen.dit.time_mlp.1.bias", {E}, FillKind::Bias);
+        T("a.gen.lm_to_dit.weight", {E, E});   T("a.gen.lm_to_dit.bias", {E}, FillKind::Bias);
+        T("a.gen.res_to_dit.weight", {E, E});  T("a.gen.res_to_dit.bias", {E}, FillKind::Bias);
+        T("a.gen.fsq.in.weight", {E, E});      T("a.gen.fsq.in.bias", {E}, FillKind::Bias);
+        T("a.gen.fsq.out.weight", {E, E});     T("a.gen.fsq.out.bias", {E}, FillKind::Bias);
+        T("a.gen.fusion.weight", {E, E});      T("a.gen.fusion.bias", {E}, FillKind::Bias);
+        T("a.gen.stop_proj.weight", {E, E});   T("a.gen.stop_proj.bias", {E}, FillKind::Bias);
+        T("a.gen.stop_head.weight", {E, 1});
+        // AudioVAE decoder (a.gen.vae.*): in_dw/in convs + 8 blocks (ratio 1920) + post/out
+        T("a.gen.vae.conv_in_dw.weight", {7, 1, 64});
+        T("a.gen.vae.conv_in_dw.bias", {E}, FillKind::Bias);
+        T("a.gen.vae.conv_in.weight", {7, E, E});
+        T("a.gen.vae.conv_in.bias", {E}, FillKind::Bias);
+        const int strides[8] = {2, 2, 2, 2, 2, 2, 2, 15};
+        for (int b = 0; b < 8; b++) {
+            char q[96];
+            std::snprintf(q, sizeof(q), "a.gen.vae.blk.%d", b);
+            auto TS = [&](const char * suf, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+                char nm[160];
+                std::snprintf(nm, sizeof(nm), "%s.%s", q, suf);
+                return T(nm, dims, kind);
+            };
+            TS("snake.alpha", {E});
+            TS("snake.beta", {E});
+            TS("up.weight", {2 * strides[b], E, E});
+            TS("up.bias", {E}, FillKind::Bias);
+            TS("sr_scale", {E});
+            TS("sr_bias", {E}, FillKind::Bias);
+            for (int r = 0; r < 3; r++) {
+                char rq[128];
+                std::snprintf(rq, sizeof(rq), "%s.res.%d", q, r);
+                auto TR = [&](const char * suf, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+                    char nm[192];
+                    std::snprintf(nm, sizeof(nm), "%s.%s", rq, suf);
+                    return T(nm, dims, kind);
+                };
+                TR("snake1.alpha", {E});
+                TR("snake1.beta", {E});
+                TR("conv1.weight", {7, E, E});
+                TR("conv1.bias", {E}, FillKind::Bias);
+                TR("snake2.alpha", {E});
+                TR("snake2.beta", {E});
+                TR("conv2.weight", {1, E, E});
+                TR("conv2.bias", {E}, FillKind::Bias);
+            }
+        }
+        T("a.gen.vae.post_snake.alpha", {E});
+        T("a.gen.vae.post_snake.beta", {E});
+        T("a.gen.vae.conv_out.weight", {7, E, 1});
+        T("a.gen.vae.conv_out.bias", {1}, FillKind::Bias);
+        s.finish(backends.backend_cpu);
+
+        auto man = quant_manifest_of({
+            quant_kv_str("general.name", "synth-voxcpm2"),
+            quant_kv_bool("clip.has_gen_audio_encoder", true),
+            quant_kv_str("clip.gen.audio.projector_type", "voxcpm2_gen"),
+            quant_kv_u32("clip.gen.audio.embedding_length", E),
+            quant_kv_u32("clip.gen.audio.attention.head_count", 1),
+            quant_kv_u32("clip.gen.audio.attention.head_count_kv", 1),
+            quant_kv_u32("clip.gen.audio.feed_forward_length", kFF),
+            quant_kv_u32("clip.gen.audio.block_count", 1),
+            quant_kv_u32("clip.gen.audio.projection_dim", E),
+            quant_kv_f32("clip.gen.audio.attention.layer_norm_epsilon", 1e-6f),
+            quant_kv_u32("clip.gen.audio.window_size", 8),
+        }, ft);
+        const std::string path = (dir / "fusion_mtmd_synth_voxcpm2.quant").string();
+        check(quant_write_synth_file(path, fusion_mtmd_quant_manifest::serialize(man), ft), "QUANT_LOUD_FAIL: voxcpm2 .quant written");
+        auto models = fusion_mtmd_model_load(path.c_str(), lp, buft);
+        check(models.gen_a != nullptr, "QUANT_LOUD_FAIL: voxcpm2 .quant gen model loads (loader path)");
+        auto ctx_params = fusion_mtmd_context_params_default();
+        ctx_params.warmup = false; // guard must be what fires, not a warmup graph
+        auto * ctx = fusion_mtmd_init_from_file(path.c_str(), nullptr, ctx_params);
+        check(ctx == nullptr, "QUANT_LOUD_FAIL: voxcpm2 residual-LM owned-text section on .quant fails loud in init_from_file");
         if (ctx) {
             fusion_mtmd_free(ctx);
         }
@@ -7467,6 +7798,7 @@ int main() {
     case_yue2_gen(backends);
     case_quant_gemma3_bitwise(backends);
     case_quant_qwen2vl_bitwise(backends);
+    case_quant_siglip_bitwise(backends);
     case_quant_loud_fail(backends);
     case_quant_mlp_bitwise(backends);
     case_muse_spark_audio(backends);
