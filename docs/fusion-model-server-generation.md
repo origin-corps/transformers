@@ -1,7 +1,8 @@
 # Fusion model server — generation wiring (slice/server-generation + slice/server-loader + slice/kv-state)
 
-Status: **generation works end-to-end for tiny FTINY001 test models and
-for real GGUF text containers** through the general loader.
+Status: **generation works end-to-end for tiny FTINY001 test models,
+for real GGUF text containers, and for native `.quant` (QUA1) containers
+carrying the FQM1 metadata envelope** through the general loader.
 `/completion` and `/v1/chat/completions` return real tokens produced by
 the recorded graph on `quant::FusionExecutor`, sampled by the
 fusion-common sampler over the seam context. Router mode is unchanged.
@@ -12,7 +13,8 @@ loudly by name; no logits are ever fabricated.
 
 | Server surface | Real engine behind it |
 |---|---|
-| `fusion_model_load_tiny()` (`model_shim_runtime.cpp`, legacy entry name) | Container dispatcher on magic: FTINY001 parser, or `fusion_model_load_gguf()` below |
+| `fusion_model_load_tiny()` (`model_shim_runtime.cpp`, legacy entry name) | Container dispatcher on magic: FTINY001 parser, `fusion_model_load_gguf()`, or `fusion_model_load_quant()` below |
+| `fusion_model_load_quant()` (`model_shim_runtime.cpp`) | Native `.quant` loader: `quant::QuantReader` tensors (GGUF-named, dequantized F32) + FQM1 envelope (arch/tokenizer KV + wire dims) in the config blob → same `ModelWireFile` arch path as GGUF. Converter-written `.quant` files (`config_size=0`, flat, no metadata/vocab) fail loudly naming the missing envelope — they cannot boot a server context honestly. Proof: `test_server_quant_serving` (boot/tokenize/detokenize/greedy/checkpoint/state-seq on `.quant`) |
 | `fusion_model_load_gguf()` (`model_shim_runtime.cpp`) | GGUF wire reader (`src/adapters/src/model_wire.cpp`) → `FusionFileManifest` + `MetadataCapture`; arch resolved via catalog/registry (`make_arch_model`); `quant::Vocab::from_metadata`; tensor payloads decoded to F32/I32 at load |
 | `fusion_model_create_context()` GGUF | Landed arch builder graph recorded once with single-position ubatch (`n_tokens=1`); every named weight input validated against decoded buffers at startup |
 | `fusion_model_process()` DECODE (tiny) | Recorded tiny graph on `quant::FusionExecutor` (`src/model/arch_executor.cpp`): `logits = scale(silu(rms_norm(mul_mat(out_w, tok_embd[token]))))` |
