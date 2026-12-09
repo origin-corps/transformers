@@ -49,20 +49,20 @@ below and are not counted as mapped HF families.
 
 | Category | HF family dirs |
 |---|---:|
-| CONVERTER (wire has HF->wire converter spec) | 48 |
+| CONVERTER (wire has HF->wire converter spec) | 49 |
 | CATALOG-BUILDER (implemented builder, no converter spec) | 1 |
 | CATALOG-PENDING (catalog wire only) | 65 |
-| **Mapped subtotal** | **114** |
-| GAP-TEXT | 313 |
+| **Mapped subtotal** | **115** |
+| GAP-TEXT | 312 |
 | GAP-VISION/MM | 88 |
 | GAP-AUDIO | 36 |
 | GAP-SEQ2SEQ | 18 |
-| **GAP subtotal** | **455** |
+| **GAP subtotal** | **454** |
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
 Wire-level (distinct from dir-level): 88 unique converter wires (of 95
-spec blocks; `llama` carries mistral/internlm3/mixtral specs); 91
+spec blocks; `llama` carries mistral/internlm3/mixtral specs); 97
 implemented-builder wires; 99
 distinct catalog wires are matched by at least one HF directory.
 
@@ -293,8 +293,8 @@ or llama.cpp-only families). They are **not** HF mappings:
 |---|---|---|---|
 | `albert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `autoformer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `axk1` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `axk2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `axk1` | GAP-TEXT | `-` | proven blocker: MLA (DeepseekV3 lineage) plus extra `post_mlp_layernorm` in the MoE block and yarn mscale attention scaling; `deepseek2` builder has no post-mlp norm slot |
+| `axk2` | GAP-TEXT | `-` | proven blocker: DeepseekV32 MLA variant with fused `q_gate_proj` (qk+v head dims), gated RMSNorm input norm (fc1/fc2 tensors), sparse-indexer keys (`index_topk`); no matching builder |
 | `bailing_hybrid` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `bamba` | CONVERTER | `granitehybrid` | converter `BambaForCausalLM` shares the GraniteHybrid conversion (pinned llama.cpp `GraniteHybridModel` registers both); dense `feed_forward.*` MLP + `pre_ff_layernorm` + `final_layernorm` rules added; recurrent pattern from `layers_block_type` (`linear_attention`/`full_attention`); hf_config `bamba`->granitehybrid |
 | `bert_generation` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -330,7 +330,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `csm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `ctrl` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `cvt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `cwm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `cwm` | CONVERTER | `llama` | converter `CwmForCausalLM`/`CwmModel`/`cwm` aliases on `llama` (llama already generates llama3 `rope_freqs`, now emitted per-layer `blk.{i}.rope_freqs.weight` for builder binding); sliding window/`layer_types` recorded but no Fusion SWA slot (mistral precedent) |
 | `d_fine` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `dac` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `data2vec` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -351,7 +351,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `dinov2_with_registers` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `dinov3_convnext` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `distilbert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `doge` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `doge` | GAP-TEXT | `-` | proven blocker: CDMoE codebook experts (`down_embed`/`up_embed` embeddings + 2D router gate) plus per-element residual scale parameters and attention A/dt_proj params; no builder represents codebook-MoE |
 | `dory` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `dpr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `dpt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -373,7 +373,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `falcon_mamba` | GAP-TEXT | `-` | proven blocker: FalconMambaMixer applies `dt_layernorm` to the time step *before* `dt_proj` (custom `(dt_proj(x)-bias)` discretization) vs standard Mamba in the implemented `mamba` builder, and carries a `dt_layernorm` tensor the builder has no slot for |
 | `flaubert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `flava` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `flex_olmo` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `flex_olmo` | GAP-TEXT | `-` | proven blocker: post-norm decoder (only `post_attention_layernorm`/`post_feedforward_layernorm`, no input norm) with full-width qk norms on projections and fused `experts.gate_up_proj`; `olmoe` builder is pre-norm with separate expert tensors - norm placement differs semantically |
 | `fnet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `focalnet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `fsmt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -415,11 +415,11 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `inkling` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `iquestcoder` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `janus` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `jetmoe` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `jetmoe` | GAP-TEXT | `-` | proven blocker: MoA attention (query routed through experts) + fused `kv_proj` + MoE `bias` parameter + `self_attention` (not `self_attn`) naming; no builder represents query-routing attention |
 | `jev` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `jina_embeddings_v3` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `kimi_k25` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `kolibri1_1` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `kolibri1_1` | GAP-TEXT | `-` | proven blocker: indexed attention every 5th layer (`indexer` modules) + KV-sharing modes + four norms/layer (`post_self_attn`/`post_mlp` extra) + sliding window; `kolibri1` spec/builder has none of these |
 | `lara_mini` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `lasr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `layoutlm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -430,7 +430,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `lighton_ocr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `lilt` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `liquid_codec` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `longcat_flash` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `longcat_flash` | GAP-TEXT | `-` | proven blocker: two MLA sublayers per decoder layer (`self_attn`/`mlps` ModuleLists) plus zero-expert identity routing in the MoE block; no builder represents dual-subblock layers |
 | `longformer` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `luke` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `lxmert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -440,7 +440,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `megatron_bert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mgp_str` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mimi` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `mimo_v2_flash` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `mimo_v2_flash` | GAP-TEXT | `-` | proven blocker: pinned wire is MIMO2 (not implemented in Fusion); TP-sharded fused `qkv_proj` with block-scale dequant in pinned conversion, fused `gate_up` experts, and three trained MTP layers (`model.mtp.layers.*`) |
 | `minicpm_ocr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minicpmv4_6` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minicpmv4_7` | GAP-TEXT | `-` | no catalog wire / no converter spec |
