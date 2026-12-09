@@ -22,6 +22,7 @@
 #include <cctype>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <stdexcept>
@@ -860,6 +861,78 @@ void fusion_sampling_add_preserved_tokens(fusion_params_sampling & sampling, con
             sampling.preserved_tokens.insert(ids[0]);
         }
     }
+}
+
+void fusion_init_sampler_from_model(fusion_params_sampling & sparams,
+                                    const std::function<int32_t(const char *, char *, size_t)> & meta_val_str) {
+    const uint64_t config = sparams.user_sampling_config;
+
+    auto get_int32 = [&](const char * key, int32_t & dst, uint64_t user_config) {
+        if (config & user_config) {
+            return;
+        }
+
+        char buf[64] = {0};
+        if (meta_val_str(key, buf, sizeof(buf)) > 0) {
+            char * end = nullptr;
+            const int32_t v = (int32_t) strtol(buf, &end, 10);
+            if (end && end != buf) {
+                dst = v;
+            }
+        }
+    };
+
+    auto get_float = [&](const char * key, float & dst, uint64_t user_config) {
+        if (config & user_config) {
+            return;
+        }
+
+        char buf[128] = {0};
+        if (meta_val_str(key, buf, sizeof(buf)) > 0) {
+            char * end = nullptr;
+            const float v = strtof(buf, &end);
+            if (end && end != buf) {
+                dst = v;
+            }
+        }
+    };
+
+    // Sampling sequence
+    if (!(config & FUSION_PARAMS_SAMPLING_CONFIG_SAMPLERS)) {
+        char buf[512] = {0};
+        if (meta_val_str("general.sampling.sequence", buf, sizeof(buf)) > 0) {
+            std::vector<std::string> sampler_names;
+            std::string cur;
+            for (const char * p = buf; ; ++p) {
+                if (*p == ';' || *p == '\0') {
+                    if (!cur.empty()) {
+                        sampler_names.push_back(cur);
+                        cur.clear();
+                    }
+                    if (*p == '\0') {
+                        break;
+                    }
+                } else {
+                    cur += *p;
+                }
+            }
+            if (!sampler_names.empty()) {
+                sparams.samplers = fusion_sampler_types_from_names(sampler_names);
+            }
+        }
+    }
+
+    get_int32("general.sampling.top_k",           sparams.top_k,           FUSION_PARAMS_SAMPLING_CONFIG_TOP_K);
+    get_float("general.sampling.top_p",           sparams.top_p,           FUSION_PARAMS_SAMPLING_CONFIG_TOP_P);
+    get_float("general.sampling.min_p",           sparams.min_p,           FUSION_PARAMS_SAMPLING_CONFIG_MIN_P);
+    get_float("general.sampling.xtc_probability", sparams.xtc_probability, FUSION_PARAMS_SAMPLING_CONFIG_XTC_PROBABILITY);
+    get_float("general.sampling.xtc_threshold",   sparams.xtc_threshold,   FUSION_PARAMS_SAMPLING_CONFIG_XTC_THRESHOLD);
+    get_float("general.sampling.temp",            sparams.temp,            FUSION_PARAMS_SAMPLING_CONFIG_TEMP);
+    get_int32("general.sampling.penalty_last_n",  sparams.penalty_last_n,  FUSION_PARAMS_SAMPLING_CONFIG_PENALTY_LAST_N);
+    get_float("general.sampling.penalty_repeat",  sparams.penalty_repeat,  FUSION_PARAMS_SAMPLING_CONFIG_PENALTY_REPEAT);
+    get_int32("general.sampling.mirostat",        sparams.mirostat,        FUSION_PARAMS_SAMPLING_CONFIG_MIROSTAT);
+    get_float("general.sampling.mirostat_tau",    sparams.mirostat_tau,    FUSION_PARAMS_SAMPLING_CONFIG_MIROSTAT_TAU);
+    get_float("general.sampling.mirostat_eta",    sparams.mirostat_eta,    FUSION_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA);
 }
 
 void fusion_sampling_add_grammar_triggers(fusion_params_sampling & sampling, const fusion_vocab * vocab, const fusion_vocab_ops * ops, std::vector<fusion_grammar_trigger> triggers) {
