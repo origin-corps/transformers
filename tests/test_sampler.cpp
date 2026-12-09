@@ -185,6 +185,48 @@ void test_generator_context_bound() {
     fs::remove_all(dir, ec);
 }
 
+// save_quantized round-trip at a codebook format (the format the
+// `--bpw` native convert path selects): Q_4 file loads through the
+// native DenseModel::load and forwards finite logits.
+void test_save_quantized_roundtrip() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "quant_first_bpw_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 12;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 64;
+    quant::DenseModel model(cfg);
+    model.init_weights(42);
+    const std::string q4_path = (dir / "tiny_q4.quant").string();
+    const std::string f32_path = (dir / "tiny_f32.quant").string();
+    model.save_quantized(q4_path, quant::Format::Q_4);
+    model.save(f32_path);
+    const auto q4_size = fs::file_size(q4_path, ec);
+    const auto f32_size = fs::file_size(f32_path, ec);
+    assert(!ec && q4_size > 0 && q4_size < f32_size);
+    quant::DenseModel loaded;
+    loaded.load(q4_path);
+    assert(loaded.config.vocab_size == 12);
+    quant::Tensor ids(quant::Shape{1, 2}, quant::DType::F32);
+    ids.data<float>()[0] = 3.0f;
+    ids.data<float>()[1] = 4.0f;
+    quant::Tensor pos(quant::Shape{1, 2}, quant::DType::F32);
+    pos.data<float>()[0] = 0.0f;
+    pos.data<float>()[1] = 1.0f;
+    quant::Tensor logits = loaded.forward(ids, pos, nullptr);
+    assert(logits.shape() == quant::Shape({1, 2, 12}));
+    for (int64_t i = 0; i < logits.numel(); ++i) assert(std::isfinite(logits.data<float>()[i]));
+    fs::remove_all(dir, ec);
+}
+
 // Error paths behind the CLI proofs (library level; CLI exit codes are
 // proven by the executed transcripts): missing tokenizer file fails
 // cleanly, truncated/bad-magic `.quant` throws by name, GGUF paths are
@@ -322,6 +364,7 @@ int main() {
     test_top_p_basic();
     test_sample_dispatch();
     test_generator_context_bound();
+    test_save_quantized_roundtrip();
     test_quant_error_paths();
     std::cout << "Sampler test passed!" << std::endl;
     return 0;
