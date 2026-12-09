@@ -5152,6 +5152,189 @@ void case_voxcpm2_gen(fusion_mtmd_backends & backends) {
 }
 
 
+void case_chatterbox_gen(fusion_mtmd_backends & backends) {
+    if (!want_case("CHATTERBOX_GEN")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_CHATTERBOX);
+    m.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    m.max_nodes = 100000;
+    const int W = 512;   // flow width (hardcoded in builder)
+    const int FF = 2048;
+    auto & c = m.cbx;
+    char buf[160];
+    auto nm = [&](const std::string & base, const char * what) {
+        std::snprintf(buf, sizeof(buf), "%s.%s", base.c_str(), what);
+        return std::string(buf);
+    };
+    auto mklin = [&](quant_tensor_tensor *& w, quant_tensor_tensor *& b, const std::string & base, int in, int out) {
+        w = s.make(nm(base, "w").c_str(), FillKind::Mat, {in, out});
+        b = s.make(nm(base, "b").c_str(), FillKind::Bias, {out});
+    };
+    auto mkenc = [&](fusion_mtmd_chatterbox::enc_layer & l, const std::string & base) {
+        l.norm_mha_w = s.make(nm(base, "norm_mha.w").c_str(), FillKind::NormW, {W});
+        l.norm_mha_b = s.make(nm(base, "norm_mha.b").c_str(), FillKind::Bias, {W});
+        mklin(l.attn_q_w, l.attn_q_b, base + ".q", W, W);
+        mklin(l.attn_k_w, l.attn_k_b, base + ".k", W, W);
+        mklin(l.attn_v_w, l.attn_v_b, base + ".v", W, W);
+        l.attn_pos_w = s.make(nm(base, "pos.w").c_str(), FillKind::Mat, {W, W});
+        l.attn_pos_bias_u = s.make(nm(base, "pos_u").c_str(), FillKind::Bias, {64, 8});
+        l.attn_pos_bias_v = s.make(nm(base, "pos_v").c_str(), FillKind::Bias, {64, 8});
+        mklin(l.attn_out_w, l.attn_out_b, base + ".o", W, W);
+        l.norm_ff_w = s.make(nm(base, "norm_ff.w").c_str(), FillKind::NormW, {W});
+        l.norm_ff_b = s.make(nm(base, "norm_ff.b").c_str(), FillKind::Bias, {W});
+        mklin(l.ffn_1_w, l.ffn_1_b, base + ".ff1", W, FF);
+        mklin(l.ffn_2_w, l.ffn_2_b, base + ".ff2", FF, W);
+    };
+    c.input_embedding_w = s.make("cbx.input_embedding.w", FillKind::Mat, {W, 64});
+    mklin(c.embed_linear_w, c.embed_linear_b, "cbx.embed", W, W);
+    c.embed_norm_w = s.make("cbx.embed_norm.w", FillKind::NormW, {W});
+    c.embed_norm_b = s.make("cbx.embed_norm.b", FillKind::Bias, {W});
+    c.pre_conv1_w = s.make("cbx.pre_conv1.w", FillKind::Mat, {4, W, W});
+    c.pre_conv1_b = s.make("cbx.pre_conv1.b", FillKind::Bias, {W});
+    c.pre_conv2_w = s.make("cbx.pre_conv2.w", FillKind::Mat, {3, W, W});
+    c.pre_conv2_b = s.make("cbx.pre_conv2.b", FillKind::Bias, {W});
+    c.enc.resize(1); mkenc(c.enc[0], "cbx.enc0");
+    c.up_conv_w = s.make("cbx.up_conv.w", FillKind::Mat, {5, W, W});
+    c.up_conv_b = s.make("cbx.up_conv.b", FillKind::Bias, {W});
+    mklin(c.up_embed_linear_w, c.up_embed_linear_b, "cbx.up_embed", W, W);
+    c.up_embed_norm_w = s.make("cbx.up_embed_norm.w", FillKind::NormW, {W});
+    c.up_embed_norm_b = s.make("cbx.up_embed_norm.b", FillKind::Bias, {W});
+    c.up_enc.resize(1); mkenc(c.up_enc[0], "cbx.up_enc0");
+    c.after_norm_w = s.make("cbx.after_norm.w", FillKind::NormW, {W});
+    c.after_norm_b = s.make("cbx.after_norm.b", FillKind::Bias, {W});
+    mklin(c.encoder_proj_w, c.encoder_proj_b, "cbx.enc_proj", W, 80);
+    mklin(c.time_mlp_1_w, c.time_mlp_1_b, "cbx.time1", 320, 1024);
+    mklin(c.time_mlp_2_w, c.time_mlp_2_b, "cbx.time2", 1024, 1024);
+    // time_embed_mixer_w stays null: classic 10-step solver with CFG
+    const int EW = 256;
+    auto mkcausal = [&](fusion_mtmd_chatterbox::causal_block & b, const std::string & base, int cin, int cout) {
+        b.conv_w = s.make(nm(base, "conv.w").c_str(), FillKind::Mat, {3, cin, cout});
+        b.conv_b = s.make(nm(base, "conv.b").c_str(), FillKind::Bias, {cout});
+        b.norm_w = s.make(nm(base, "norm.w").c_str(), FillKind::NormW, {cout});
+        b.norm_b = s.make(nm(base, "norm.b").c_str(), FillKind::Bias, {cout});
+    };
+    auto mkresnet = [&](fusion_mtmd_chatterbox::resnet & r, const std::string & base, int cin) {
+        mkcausal(r.block1, base + ".b1", cin, EW);
+        mklin(r.mlp_w, r.mlp_b, base + ".mlp", 1024, EW);
+        mkcausal(r.block2, base + ".b2", EW, EW);
+        r.res_conv_w = s.make(nm(base, "res_conv.w").c_str(), FillKind::Mat, {1, cin, EW});
+        r.res_conv_b = s.make(nm(base, "res_conv.b").c_str(), FillKind::Bias, {EW});
+    };
+    auto mktfmblk = [&](fusion_mtmd_chatterbox::tfm_block & b, const std::string & base) {
+        b.norm1_w = s.make(nm(base, "n1.w").c_str(), FillKind::NormW, {EW});
+        b.norm1_b = s.make(nm(base, "n1.b").c_str(), FillKind::Bias, {EW});
+        b.attn_q_w = s.make(nm(base, "q.w").c_str(), FillKind::Mat, {EW, 512});
+        b.attn_k_w = s.make(nm(base, "k.w").c_str(), FillKind::Mat, {EW, 512});
+        b.attn_v_w = s.make(nm(base, "v.w").c_str(), FillKind::Mat, {EW, 512});
+        b.attn_out_w = s.make(nm(base, "o.w").c_str(), FillKind::Mat, {512, EW});
+        b.attn_out_b = s.make(nm(base, "o.b").c_str(), FillKind::Bias, {EW});
+        b.norm3_w = s.make(nm(base, "n3.w").c_str(), FillKind::NormW, {EW});
+        b.norm3_b = s.make(nm(base, "n3.b").c_str(), FillKind::Bias, {EW});
+        mklin(b.ff_in_w, b.ff_in_b, base + ".ff_in", EW, 1024);
+        mklin(b.ff_out_w, b.ff_out_b, base + ".ff_out", 1024, EW);
+    };
+    auto mkstage = [&](fusion_mtmd_chatterbox::est_stage & st, const std::string & base, int cin) {
+        mkresnet(st.res, base + ".res", cin);
+        st.tfm.resize(1); mktfmblk(st.tfm[0], base + ".tfm0");
+        st.conv_w = s.make(nm(base, "conv.w").c_str(), FillKind::Mat, {3, EW, EW});
+        st.conv_b = s.make(nm(base, "conv.b").c_str(), FillKind::Bias, {EW});
+    };
+    mkstage(c.est_down, "cbx.est_down", 320);
+    c.est_mid.resize(1); mkstage(c.est_mid[0], "cbx.est_mid0", EW);
+    mkstage(c.est_up, "cbx.est_up", 2 * EW);
+    mkcausal(c.est_final_block, "cbx.est_final", EW, EW);
+    c.est_final_proj_w = s.make("cbx.est_final_proj.w", FillKind::Mat, {1, EW, 80});
+    c.est_final_proj_b = s.make("cbx.est_final_proj.b", FillKind::Bias, {80});
+    c.f0_condnet.resize(1);
+    c.f0_condnet[0].w = s.make("cbx.f0_cond.w", FillKind::Mat, {3, 80, 80});
+    c.f0_condnet[0].b = s.make("cbx.f0_cond.b", FillKind::Bias, {80});
+    c.f0_classifier_w = s.make("cbx.f0_clf.w", FillKind::Mat, {80, 1});
+    c.f0_classifier_b = s.make("cbx.f0_clf.b", FillKind::Bias, {1});
+    mklin(c.spk_affine_w, c.spk_affine_b, "cbx.spk_affine", 192, 80);
+    // hift vocoder
+    const int HC = 16;
+    c.hift_pre_w = s.make("cbx.hift_pre.w", FillKind::Mat, {7, 80, HC});
+    c.hift_pre_b = s.make("cbx.hift_pre.b", FillKind::Bias, {HC});
+    auto mkhiftres = [&](fusion_mtmd_chatterbox::hift_res & r, const std::string & base) {
+        r.units.resize(1);
+        auto & u = r.units[0];
+        u.act1_alpha = s.make(nm(base, "a1").c_str(), FillKind::Bias, {HC});
+        u.act2_alpha = s.make(nm(base, "a2").c_str(), FillKind::Bias, {HC});
+        u.conv1_w = s.make(nm(base, "c1.w").c_str(), FillKind::Mat, {3, HC, HC});
+        u.conv1_b = s.make(nm(base, "c1.b").c_str(), FillKind::Bias, {HC});
+        u.conv2_w = s.make(nm(base, "c2.w").c_str(), FillKind::Mat, {3, HC, HC});
+        u.conv2_b = s.make(nm(base, "c2.b").c_str(), FillKind::Bias, {HC});
+    };
+    c.hift_ups.resize(1);
+    {
+        auto & up = c.hift_ups[0];
+        up.up_w = s.make("cbx.hift_up0.up.w", FillKind::Mat, {4, HC, HC});
+        up.up_b = s.make("cbx.hift_up0.up.b", FillKind::Bias, {HC});
+        up.source_down_w = s.make("cbx.hift_up0.src.w", FillKind::Mat, {2, 18, HC});
+        up.source_down_b = s.make("cbx.hift_up0.src.b", FillKind::Bias, {HC});
+        mkhiftres(up.source_res, "cbx.hift_up0.src_res");
+        mkhiftres(up.res_0, "cbx.hift_up0.res0");
+        mkhiftres(up.res_1, "cbx.hift_up0.res1");
+        mkhiftres(up.res_2, "cbx.hift_up0.res2");
+    }
+    c.hift_post_w = s.make("cbx.hift_post.w", FillKind::Mat, {7, HC, 18});
+    c.hift_post_b = s.make("cbx.hift_post.b", FillKind::Bias, {18});
+    // s3 tokenizer (executed path)
+    const int SW = 1280;
+    c.s3tok_conv1_w = s.make("cbx.s3_conv1.w", FillKind::Mat, {3, 128, SW});
+    c.s3tok_conv1_b = s.make("cbx.s3_conv1.b", FillKind::Bias, {SW});
+    c.s3tok_conv2_w = s.make("cbx.s3_conv2.w", FillKind::Mat, {3, SW, SW});
+    c.s3tok_conv2_b = s.make("cbx.s3_conv2.b", FillKind::Bias, {SW});
+    c.s3tok_blocks.resize(1);
+    {
+        auto & blk = c.s3tok_blocks[0];
+        blk.attn_ln_w = s.make("cbx.s3blk.attn_ln.w", FillKind::NormW, {SW});
+        blk.attn_ln_b = s.make("cbx.s3blk.attn_ln.b", FillKind::Bias, {SW});
+        mklin(blk.attn_q_w, blk.attn_q_b, "cbx.s3blk.q", SW, SW);
+        blk.attn_k_w = s.make("cbx.s3blk.k.w", FillKind::Mat, {SW, SW});
+        mklin(blk.attn_v_w, blk.attn_v_b, "cbx.s3blk.v", SW, SW);
+        blk.fsmn_w = s.make("cbx.s3blk.fsmn.w", FillKind::Mat, {5, 1, SW});
+        mklin(blk.attn_out_w, blk.attn_out_b, "cbx.s3blk.o", SW, SW);
+        blk.mlp_ln_w = s.make("cbx.s3blk.mlp_ln.w", FillKind::NormW, {SW});
+        blk.mlp_ln_b = s.make("cbx.s3blk.mlp_ln.b", FillKind::Bias, {SW});
+        mklin(blk.mlp_in_w, blk.mlp_in_b, "cbx.s3blk.mlp_in", SW, 5120);
+        mklin(blk.mlp_out_w, blk.mlp_out_b, "cbx.s3blk.mlp_out", 5120, SW);
+    }
+    c.s3tok_down_w = s.make("cbx.s3_down.w", FillKind::Mat, {SW, 8});
+    c.s3tok_down_b = s.make("cbx.s3_down.b", FillKind::Bias, {8});
+    // speech table for n_mmproj_embd() (TOKENIZE out_code_embd path not exercised)
+    m.cbx_tensors["a.gen.code.out_embd.weight"] = s.make("cbx.code_out_embd.w", FillKind::Mat, {W, 6561});
+    s.finish(backends.backend_cpu);
+
+    const auto img = make_image(8, 128, true);
+    const char * label = "CHATTERBOX_GEN";
+    fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+    fusion_mtmd_subcontext sub(m, backends, sp);
+    auto run_tok = [&](const fusion_mtmd_image_f32 & im, std::vector<int32_t> & codes_out) {
+        fusion_mtmd_image_f32_batch batch; batch.is_audio = true; batch.entries.push_back(im);
+        codes_out.clear();
+        fusion_mtmd_subctx_encode_params params;
+        params.n_threads = 1; params.imgs = &batch; params.out_embd = nullptr;
+        params.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_TOKENIZE;
+        params.out_codes = &codes_out;
+        return sub.encode(&params);
+    };
+    std::vector<int32_t> codes1, codes2;
+    bool ok1 = run_tok(img, codes1);
+    bool ok2 = run_tok(img, codes2);
+    std::printf("%s (synthetic weights, TOKENIZE s3 tokenizer):\n", label);
+    check(ok1 && ok2, "encode pass 1+2 succeeded");
+    check(codes1.size() == 2, "token count is T2=2 for 8 mel frames");
+    bool codes_ok = codes1.size() == 2 && codes1 == codes2;
+    for (int32_t code : codes1) codes_ok = codes_ok && code >= 0 && code < 6561;
+    check(codes_ok, "fsq codes deterministic across runs and in base-3 range [0,6561)");
+    // fsq output is tanh-bounded with host rounding; no topology-exact perturbation
+    // exists, so this case pins determinism + code range only.
+    if (ok1 && ok2 && codes_ok) g_synthetic_verified++;
+}
+
+
 } // namespace
 
 int main() {
@@ -5277,6 +5460,7 @@ int main() {
     case_kokoro(backends);
     case_music3_gen(backends);
     case_voxcpm2_gen(backends);
+    case_chatterbox_gen(backends);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
     std::printf("  shared-scheduler unexpected reallocs: %d\n", (int) backends.n_reallocs_unexpected);
 
