@@ -189,8 +189,12 @@ Tensor MoEModel::forward(const Tensor& input_ids, const Tensor& positions,
     KVCache local_cache;
     KVCache* active_cache = cache;
     if (!active_cache) {
+        // GQA/KV completion (mirrors DenseModel::forward): the throwaway
+        // cache must be sized by the KV head count, not num_heads, or
+        // Attention appends overflow the cache planes.
+        const int64_t kv_heads = config.num_kv_heads > 0 ? config.num_kv_heads : config.num_heads;
         local_cache.init((int)config.num_layers, config.max_seq_len,
-                         config.num_heads, config.head_dim);
+                         kv_heads, config.head_dim);
         active_cache = &local_cache;
     }
 
@@ -204,7 +208,6 @@ Tensor MoEModel::forward(const Tensor& input_ids, const Tensor& positions,
 
     total_load_balance_loss = 0.0f;
     total_z_loss = 0.0f;
-
     for (int64_t i = 0; i < config.num_layers; i++) {
         h = layers[i].forward(h, positions, causal_mask, *active_cache, (int)i);
         total_load_balance_loss += layers[i].load_balance_loss;

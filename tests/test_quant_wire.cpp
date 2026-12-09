@@ -8,6 +8,7 @@
 #include "adapters/model_wire.h"
 #include "adapters/quant_wire.h"
 #include "quant/model.h"
+#include "quant/moe_model.h"
 #include "quant/quant_format.h"
 
 #include <cmath>
@@ -500,6 +501,158 @@ void test_hf_gptq_to_quant() {
           "packed GPTQ -> .quant gate_proj exact dequant values");
 }
 
+void test_unmirrored_message() {
+    ModelWireIoResult io;
+    write_quant_wire_file("fixture_wire_unmirrored.quant", sample_wire_file(), io);
+    check(io.ok, "unmirrored fixture write: " + io.error);
+    const std::string msg = quant_wire_unmirrored_message("fixture_wire_unmirrored.quant");
+    check(msg.find("blk.0.attn_q.weight") != std::string::npos &&
+              msg.find("Q8_0") != std::string::npos &&
+              msg.find("wire type 8") != std::string::npos,
+          "unmirrored message names tensor+type: " + msg);
+
+    ModelWireFile f;
+    f.metadata.emplace_back("general.architecture", ModelWireValue::make_string("llama"));
+    f.tensors.push_back(make_tensor("token_embd.weight", {4}, 0, f32_bytes({1, 2, 3, 4})));
+    write_quant_wire_file("fixture_wire_allmirrored.quant", f, io);
+    check(io.ok, "all-mirrored fixture write: " + io.error);
+    check(quant_wire_unmirrored_message("fixture_wire_allmirrored.quant").empty(),
+          "fully mirrored file reports no unmirrored tensor");
+}
+
+void test_moe_e2e_qwen2moe() {
+    std::vector<RawFixture> tensors;
+    tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 8}, seqf(100, 40)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.weight", {8, 8}, seqf(0, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.weight", {4, 8}, seqf(200, 32)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.weight", {4, 8}, seqf(300, 32)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.weight", {8, 8}, seqf(400, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate.weight", {2, 8}, seqf(450, 16)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.experts.0.gate_proj.weight", {8, 8}, seqf(500, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.experts.1.gate_proj.weight", {8, 8}, seqf(600, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.experts.0.down_proj.weight", {8, 8}, seqf(700, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.experts.1.down_proj.weight", {8, 8}, seqf(800, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.experts.0.up_proj.weight", {8, 8}, seqf(900, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.experts.1.up_proj.weight", {8, 8}, seqf(1000, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.shared_expert.gate_proj.weight", {8, 8}, seqf(1100, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.shared_expert.down_proj.weight", {8, 8}, seqf(1200, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.shared_expert.up_proj.weight", {8, 8}, seqf(1300, 64)));
+    tensors.push_back(raw_f32("model.layers.0.input_layernorm.weight", {8}, seqf(1400, 8)));
+    tensors.push_back(raw_f32("model.layers.0.post_attention_layernorm.weight", {8}, seqf(1500, 8)));
+    tensors.push_back(raw_f32("model.norm.weight", {8}, seqf(1600, 8)));
+    tensors.push_back(raw_f32("lm_head.weight", {5, 8}, seqf(1700, 40)));
+    const auto dir = make_hf_case(
+        "fixture_quant_wire_moe",
+        "{\"architectures\":[\"Qwen2MoeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rms_norm_eps\":1e-5,"
+        "\"num_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":8,"
+        "\"shared_expert_intermediate_size\":8}",
+        tensors);
+    HfConversionOptions options;
+    HfConversionReport rep_gguf, rep_quant;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_moe_bridge.gguf", options, rep_gguf);
+    check(rep_gguf.ok, "MoE HF -> GGUF: " +
+                           (rep_gguf.errors.empty() ? std::string{} : rep_gguf.errors.front()));
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_moe_native.quant", options, rep_quant);
+    check(rep_quant.ok, "MoE HF -> .quant: " +
+                            (rep_quant.errors.empty() ? std::string{} : rep_quant.errors.front()));
+    if (!rep_gguf.ok || !rep_quant.ok) return;
+
+    ModelWireFile from_gguf, from_quant;
+    ModelWireIoResult io;
+    read_model_wire_file("fixture_moe_bridge.gguf", from_gguf, io);
+    check(io.ok, "MoE bridge GGUF readable: " + io.error);
+    read_model_wire_file("fixture_moe_native.quant", from_quant, io);
+    check(io.ok, "MoE .quant readable: " + io.error);
+    check(wire_eq(from_gguf, from_quant), "MoE HF -> .quant equal HF -> GGUF wire");
+    check(quant_wire_unmirrored_message("fixture_moe_native.quant").empty(),
+          "MoE .quant fully native-mirrored (incl. expert slices)");
+
+    // Per-expert native slice exactness.
+    quant::QuantReader native("fixture_moe_native.quant");
+    check(native.valid() && native.verify_integrity(), "MoE .quant native-valid + SHA");
+    const quant::Tensor e1 = native.read_tensor("layers.0.moe.expert.1.gate_proj.weight");
+    bool e1_ok = e1.numel() == 64;
+    for (int i = 0; i < 64 && e1_ok; ++i) e1_ok = e1.data<float>()[i] == 600.0f + static_cast<float>(i);
+    check(e1_ok, "MoE expert.1 gate native slice exact vs HF source");
+
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 5;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 256;
+    quant::moe::MoEAllConfig moe_cfg;
+    moe_cfg.num_experts = 2;
+    moe_cfg.top_k = 1;
+    moe_cfg.expert_hidden_size = 8;
+    moe_cfg.use_shared_expert = true;
+    moe_cfg.num_shared_experts = 1;
+
+    quant::MoEModel moe_quant(cfg, moe_cfg);
+    bool loaded = false;
+    try {
+        moe_quant.load("fixture_moe_native.quant");
+        loaded = true;
+    } catch (const std::exception& e) {
+        check(false, std::string("MoEModel::load(.quant) succeeds: ") + e.what());
+    }
+    if (!loaded) return;
+
+    // Wire-path reference: same MoEModel filled manually from wire tensors.
+    quant::MoEModel moe_wire(cfg, moe_cfg);
+    auto copy_into = [&](quant::Tensor& dst, const ModelWireTensor* src, size_t float_off) {
+        const auto vals = read_wire_f32(*src);
+        std::memcpy(dst.data<float>(), vals.data() + float_off,
+                    static_cast<size_t>(dst.numel()) * sizeof(float));
+    };
+    copy_into(moe_wire.tok_embeddings->weight, from_gguf.find_tensor("token_embd.weight"), 0);
+    copy_into(moe_wire.norm->weight, from_gguf.find_tensor("output_norm.weight"), 0);
+    copy_into(moe_wire.lm_head->weight, from_gguf.find_tensor("output.weight"), 0);
+    auto& blk = moe_wire.layers[0];
+    copy_into(blk.attention_norm.weight, from_gguf.find_tensor("blk.0.attn_norm.weight"), 0);
+    copy_into(blk.ffn_norm.weight, from_gguf.find_tensor("blk.0.ffn_norm.weight"), 0);
+    copy_into(blk.attention.q_proj.weight, from_gguf.find_tensor("blk.0.attn_q.weight"), 0);
+    copy_into(blk.attention.k_proj.weight, from_gguf.find_tensor("blk.0.attn_k.weight"), 0);
+    copy_into(blk.attention.v_proj.weight, from_gguf.find_tensor("blk.0.attn_v.weight"), 0);
+    copy_into(blk.attention.o_proj.weight, from_gguf.find_tensor("blk.0.attn_output.weight"), 0);
+    copy_into(blk.moe->router_weight.weight, from_gguf.find_tensor("blk.0.ffn_gate_inp.weight"), 0);
+    const ModelWireTensor* gate_exps = from_gguf.find_tensor("blk.0.ffn_gate_exps.weight");
+    const ModelWireTensor* up_exps = from_gguf.find_tensor("blk.0.ffn_up_exps.weight");
+    const ModelWireTensor* down_exps = from_gguf.find_tensor("blk.0.ffn_down_exps.weight");
+    for (uint64_t e = 0; e < 2; ++e) {
+        copy_into(blk.moe->experts[e].gate_proj.weight, gate_exps, static_cast<size_t>(e * 64));
+        copy_into(blk.moe->experts[e].up_proj.weight, up_exps, static_cast<size_t>(e * 64));
+        copy_into(blk.moe->experts[e].down_proj.weight, down_exps, static_cast<size_t>(e * 64));
+    }
+    if (blk.shared_expert) {
+        copy_into(blk.shared_expert->gate_proj.weight,
+                  from_gguf.find_tensor("blk.0.ffn_gate_shexp.weight"), 0);
+        copy_into(blk.shared_expert->up_proj.weight,
+                  from_gguf.find_tensor("blk.0.ffn_up_shexp.weight"), 0);
+        copy_into(blk.shared_expert->down_proj.weight,
+                  from_gguf.find_tensor("blk.0.ffn_down_shexp.weight"), 0);
+    }
+
+    quant::Tensor ids(quant::Shape{1, 2});
+    quant::Tensor pos(quant::Shape{1, 2});
+    ids.data<float>()[0] = 3.0f;
+    ids.data<float>()[1] = 4.0f;
+    pos.data<float>()[0] = 0.0f;
+    pos.data<float>()[1] = 1.0f;
+    const quant::Tensor logits_q = moe_quant.forward(ids, pos, nullptr);
+    const quant::Tensor logits_w = moe_wire.forward(ids, pos, nullptr);
+    bool same = logits_q.numel() == logits_w.numel() && logits_q.numel() > 0;
+    for (int64_t i = 0; i < logits_q.numel() && same; ++i)
+        same = std::memcmp(&logits_q.data<float>()[i], &logits_w.data<float>()[i],
+                           sizeof(float)) == 0;
+    check(same, "MoEModel .quant logits bitwise equal wire-path logits");
+}
+
 void test_loud_failures() {
     ModelWireIoResult io;
     auto expect_write_fail = [&](ModelWireFile f, const char* needle, const char* what) {
@@ -607,6 +760,8 @@ int main() {
     test_quant_gguf_quant_bitwise();
     test_hf_e2e_quant_and_logits();
     test_hf_gptq_to_quant();
+    test_unmirrored_message();
+    test_moe_e2e_qwen2moe();
     test_loud_failures();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

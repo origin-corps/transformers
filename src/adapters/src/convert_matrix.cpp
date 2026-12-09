@@ -8,6 +8,7 @@
 #include "adapters/ptq_bridge.h"
 #include "adapters/quant_wire.h"
 #include "quant/quant_format.h"
+#include "quant/wire_dequant.h"
 
 #include <cstdio>
 #include <cstring>
@@ -65,6 +66,54 @@ ConvertFormat detect_output_format(const std::string& path) {
 // ---- `.quant` -> safetensors (F32, flat) ----
 bool quant_to_safetensors(const std::string& in, const std::string& out, bool verbose) {
     (void)verbose;
+    // Wire-carrying .quant: dequantize wire tensors explicitly. Unsupported
+    // wire types FAIL LOUD (named tensor+type), never zero-filled.
+    if (quant_file_has_wire_section(in)) {
+        ModelWireFile wire;
+        ModelWireIoResult io;
+        read_model_wire_file(in, wire, io);
+        if (!io.ok) return false;
+        std::string json = "{";
+        std::vector<std::vector<float>> blobs;
+        size_t off = 0;
+        for (size_t i = 0; i < wire.tensors.size(); ++i) {
+            const ModelWireTensor& t = wire.tensors[i];
+            const auto elems = t.element_count();
+            std::vector<float> f32;
+            std::vector<int32_t> i32;
+            bool is_i32 = false;
+            std::string err;
+            const bool ok = elems.has_value() &&
+                            dequantize_wire_tensor(t.data_type, *elems, t.bytes.data(),
+                                                   t.bytes.size(), f32, i32, is_i32, err);
+            if (!ok || is_i32) {
+                std::fprintf(stderr,
+                             "quant_to_safetensors: tensor '%s' (wire type %u '%s') cannot "
+                             "be exported as F32 safetensors: %s\n",
+                             t.name.c_str(), t.data_type,
+                             quant::wire_tensor_type_name(t.data_type),
+                             ok ? "I32 wire tensors are not F32-exportable" : err.c_str());
+                return false;
+            }
+            size_t bytes = f32.size() * 4, a = off;
+            off += bytes;
+            std::string esc;
+            for (char c : t.name) { if (c == '"' || c == '\\') esc.push_back('\\'); esc.push_back(c); }
+            if (i) json += ",";
+            json += "\"" + esc + "\":{\"dtype\":\"F32\",\"shape\":[" +
+                    std::to_string(f32.size()) + "],\"data_offsets\":[" +
+                    std::to_string(a) + "," + std::to_string(off) + "]}";
+            blobs.push_back(std::move(f32));
+        }
+        json += "}";
+        std::ofstream o(out, std::ios::binary);
+        if (!o) return false;
+        uint64_t hlen = json.size();
+        o.write((const char*)&hlen, 8);
+        o.write(json.data(), (std::streamsize)json.size());
+        for (auto& b : blobs) if (!b.empty()) o.write((const char*)b.data(), (std::streamsize)(b.size() * 4));
+        return (bool)o;
+    }
     quant::QuantReader r(in);
     // NB: match the verified standalone `.quant`->safetensors tool - it does NOT
     // require QuantReader::valid(); a fail-closed-but-readable QUA1 still reads.
@@ -157,9 +206,19 @@ bool any_to_quant(const std::string& in, const std::string& out_quant, const Con
     ConvertFormat fmt = detect_input_format(in);
     switch (fmt) {
         case ConvertFormat::SAFETENSORS: return safetensors_to_quant(in, cfg);
-        case ConvertFormat::GGUF:
-            // memory-bounded streaming; peak ~ one tensor
-            return gguf_to_quant_streaming(in, cfg, opt.hadamard_unrotate);
+        case ConvertFormat::GGUF: {
+            // Lossless container conversion (bitwise tensors + all metadata
+            // into the wire section). The streaming requantizer
+            // (gguf_to_quant_streaming) remains the explicit PTQ path used
+            // by quant_import/quant_ptq tools; it is NOT a container
+            // conversion (dequantize+requantize, flat, lossy by design).
+            ModelWireFile wire;
+            ModelWireIoResult io;
+            read_model_wire_file(in, wire, io);
+            if (!io.ok) return false;
+            write_quant_wire_file(out_quant, wire, io);
+            return io.ok;
+        }
         case ConvertFormat::QUANT: return ptq_requant_quant(in, cfg);
         case ConvertFormat::RAW_FP32: return ptq_raw(in, ExternalFormat::RAW_FP32, cfg);
         case ConvertFormat::RAW_FP16: return ptq_raw(in, ExternalFormat::RAW_FP16, cfg);
