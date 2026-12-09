@@ -6,6 +6,7 @@
  * tensor names, projector name strings).
  */
 #include "fusion_mtmd_subcontext.h"
+#include "fusion_mtmd_hf_audio_seq2seq.h"
 #include "models/fusion_mtmd_models.h"
 #include "fusion_mtmd_impl.h"
 #include "quant/fusion_mtmd.h"
@@ -652,6 +653,9 @@ static bool cbx_is_mtl(const fusion_mtmd_model & model) {
 // the text-model library loads them from a synthetic GGUF: gdst holds the arch hparams, the tensor data is read from the mmproj file
 struct fusion_mtmd_owned_text_source {
     std::ifstream f;
+    // When non-empty, tensor bytes are read from this in-memory bridged
+    // GGUF image (native .quant input) instead of the file.
+    std::vector<uint8_t> buffer;
     std::map<std::string, std::pair<size_t, size_t>> tensors; // name in the synthetic model -> offset and size in the mmproj
 };
 
@@ -664,9 +668,16 @@ static void fusion_mtmd_owned_text_set_tensor_data(quant_tensor_tensor * t, void
         if (it->second.second != buf.size()) {
             throw std::runtime_error(fusion_mtmd_format("unexpected size of %s", t->name));
         }
-        src->f.seekg((std::streamoff) it->second.first, std::ios::beg);
-        if (!src->f.read((char *) buf.data(), (std::streamsize) buf.size())) {
-            throw std::runtime_error(fusion_mtmd_format("failed to read %s", t->name));
+        if (!src->buffer.empty()) {
+            if (it->second.first + buf.size() > src->buffer.size()) {
+                throw std::runtime_error(fusion_mtmd_format("failed to read %s (bridged .quant buffer out of range)", t->name));
+            }
+            std::memcpy(buf.data(), src->buffer.data() + it->second.first, buf.size());
+        } else {
+            src->f.seekg((std::streamoff) it->second.first, std::ios::beg);
+            if (!src->f.read((char *) buf.data(), (std::streamsize) buf.size())) {
+                throw std::runtime_error(fusion_mtmd_format("failed to read %s", t->name));
+            }
         }
     } else {
         // optional tensors that the text-model library creates by itself, give them neutral values (scale = 1, dense_2 = identity, others = 0)
@@ -700,7 +711,25 @@ static void fusion_mtmd_owned_text_set_tensor_data(quant_tensor_tensor * t, void
 static fusion_mtmd_text_model * fusion_mtmd_owned_text_load(const char * fname, quant_tensor_backend_dev_t device, gguf_context * gdst, const std::string & prefix, size_t & n_tensors) {
     quant_tensor_context * meta = nullptr;
     gguf_init_params gparams = { /*no_alloc =*/ true, /*ctx =*/ &meta };
-    gguf_context_ptr gsrc(gguf_init_from_file(fname, gparams));
+    // Native .quant audio sub-models (yue2 NAR, tiny-voca stacks, voxcpm2
+    // residual via this loader) bridge to an in-memory GGUF image; the
+    // buffer lives in `src` below for the duration of model init. A
+    // .quant suffix without QUA1 magic fails loudly by name.
+    std::vector<uint8_t> quant_buffer;
+    gguf_context_ptr gsrc;
+    const bool quant_path = fusion_mtmd_hf_quant_has_suffix(fname) || fusion_mtmd_hf_quant_detect(fname);
+    if (quant_path) {
+        if (!fusion_mtmd_hf_quant_detect(fname)) {
+            throw std::runtime_error(fusion_mtmd_format("fusion_mtmd_owned_text_load: '.quant' file '%s' does not start with QUA1 magic (native .quant required)", fname));
+        }
+        std::string quant_error;
+        if (!fusion_mtmd_hf_quant_build_gguf_buffer(fname, quant_buffer, quant_error)) {
+            throw std::runtime_error(quant_error);
+        }
+        gsrc.reset(gguf_init_from_buffer(quant_buffer.data(), quant_buffer.size(), gparams));
+    } else {
+        gsrc.reset(gguf_init_from_file(fname, gparams));
+    }
     quant_tensor_context_ptr meta_ptr(meta);
     if (!gsrc) {
         throw std::runtime_error(fusion_mtmd_format("failed to read %s", fname));
@@ -719,9 +748,13 @@ static fusion_mtmd_text_model * fusion_mtmd_owned_text_load(const char * fname, 
         src.tensors[t.name] = { gguf_get_data_offset(gsrc.get()) + gguf_get_tensor_offset(gsrc.get(), i), quant_tensor_nbytes(&t) };
     }
     n_tensors = src.tensors.size();
-    src.f = open_ifstream_binary(fname);
-    if (!src.f) {
-        throw std::runtime_error(fusion_mtmd_format("failed to open %s", fname));
+    if (!quant_buffer.empty()) {
+        src.buffer = std::move(quant_buffer);
+    } else {
+        src.f = open_ifstream_binary(fname);
+        if (!src.f) {
+            throw std::runtime_error(fusion_mtmd_format("failed to open %s", fname));
+        }
     }
 
     fusion_mtmd_text_model_params mparams = fusion_mtmd_text_model_default_params();
@@ -805,7 +838,22 @@ static fusion_mtmd_text_model * fusion_mtmd_voxcpm2_res_load(const char * fname,
     using g = fusion_mtmd_graph_voxcpm2_gen;
     quant_tensor_context * meta = nullptr;
     gguf_init_params gparams = { /*no_alloc =*/ true, /*ctx =*/ &meta };
-    gguf_context_ptr gsrc(gguf_init_from_file(fname, gparams));
+    // Shape probe only (.quant bridges to an in-memory GGUF image here;
+    // owned_text_load below bridges again for the actual sub-model load).
+    std::vector<uint8_t> quant_buffer;
+    gguf_context_ptr gsrc;
+    if (fusion_mtmd_hf_quant_has_suffix(fname) || fusion_mtmd_hf_quant_detect(fname)) {
+        if (!fusion_mtmd_hf_quant_detect(fname)) {
+            throw std::runtime_error(fusion_mtmd_format("fusion_mtmd_voxcpm2_res_load: '.quant' file '%s' does not start with QUA1 magic (native .quant required)", fname));
+        }
+        std::string quant_error;
+        if (!fusion_mtmd_hf_quant_build_gguf_buffer(fname, quant_buffer, quant_error)) {
+            throw std::runtime_error(quant_error);
+        }
+        gsrc.reset(gguf_init_from_buffer(quant_buffer.data(), quant_buffer.size(), gparams));
+    } else {
+        gsrc.reset(gguf_init_from_file(fname, gparams));
+    }
     quant_tensor_context_ptr meta_ptr(meta);
     if (!gsrc) {
         throw std::runtime_error(fusion_mtmd_format("failed to read %s", fname));
