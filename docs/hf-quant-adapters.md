@@ -232,10 +232,28 @@ unsupported versions, oversized names, missing/corrupt footer or section,
 SHA mismatch, and legacy `.quant` files without a wire section.
 
 **Remaining GGUF-default call sites (by design, bridge only):** the HF
-converter for non-`.quant` output paths; `convert_matrix::quant_to_gguf`
-(lossless via wire section when present, legacy minimal F32 otherwise);
-`gguf_to_quant_streaming` / native `.quant -> safetensors` in convert_matrix
-(unchanged native paths, no wire metadata either direction).
+converter for non-`.quant` output paths. `convert_matrix` closed gaps:
+GGUF -> `.quant` is now the lossless wire path in `any_to_quant`;
+`.quant -> safetensors` dequantizes wire tensors via the shared wire
+dequantizer and fails loud (naming tensor+type) on unsupported/I32 types;
+`gguf_to_quant_streaming` remains only as the explicitly-labelled PTQ
+requantizer behind `quant_import`/`quant_ptq` tools (dequantize+requantize,
+flat, lossy by design — documented at `gguf_bridge.cpp`), not a container
+conversion. Native safetensors -> `.quant` (`safetensors_to_quant`) keeps
+F32-exact blocks; single-file safetensors carry no metadata to preserve.
+
+**Native-load coverage:** DenseModel (llama-family dense) and MoEModel
+(llama-family MoE: qwen2moe/qwen3moe/mixtral-style stacked experts sliced
+per-expert into native blocks, router + shared-expert aliases) load
+converter `.quant` files with bitwise-equal logits vs the wire path
+(proven for llama + qwen2moe in `test_quant_wire`). Non-F32 wire tensors
+stay wire-section-only by design (never mislabelled); native loads then
+fail loud — `quant_wire_unmirrored_message()` names the first such
+tensor+type. Other architectures without a native model class fail loudly
+in their loaders (missing weights), never silently. One prerequisite bug
+was fixed in passing: `MoEModel::forward` sized its KV cache with
+`num_heads` instead of `num_kv_heads` (GQA crash; mirrors the earlier
+DenseModel fix).
 
 ## Verification
 
@@ -245,7 +263,9 @@ All `-j1`, targeted, Ninja/Release/clang, build dir `.ztmp/build-hfquant`:
 |---|---|
 | `test_hf_quant_adapters` (new) | passed — GPTQ 2/3/4/8-bit (act-order `g_idx`, per-channel −1, contiguous, symmetric, v2) exact values; AWQ 2/3/4-bit interleaved exact values incl. literal packed-word proof; AWQ `gemv` identity packing exact (adapter + llama e2e); AWQ `gemv_fast` interleaved packing exact vs independently derived forward pack (also cross-checked against a NumPy reimplementation of `pack_intweight`); BNB NF4 custom-map + built-in table, FP4 e2m1, double-quant nested absmax exact; BNB 8-bit row-absmax exact (adapter + llama e2e); FP8 E4M3FN/E5M2 decoders + scalar/per-row/block/flat-block scales exact; EXL3 codebook constants, all-zero/mixed-tile Hadamard references, half-rate mul1, q4nx zero/ones-stream references, r4nx zero-stream, embedding-ring decode (adapter + llama e2e), and llama e2e; converter end-to-end GPTQ-llama / AWQ-qwen2 / BNB-llama / FP8-qwen2 with exact wire values; loud failures for exl2/qtip/awq-gemv_fast-without-qweight/malformed-exl3 naming the format |
 | `test_hf_converter` (extended) | passed — all pre-existing arch sections plus new GPTQ synthetic-checkpoint section (exact wire values incl. llama q permutation) and exl2 loud-failure section |
-| `test_quant_wire` (new) | passed — ModelWireFile ↔ .quant bitwise roundtrip (all metadata types/arrays, F32/Q8_0/BF16-code tensors); native QuantReader valid+SHA+F32 mirror exact; .quant→GGUF→.quant bitwise; HF llama → .quant direct with wire tensors+metadata equal to GGUF path; DenseModel::load(.quant) logits bitwise equal GGUF-wire path; packed GPTQ HF → .quant exact gate values; loud failures (nested arrays, dup key/name, zero dim, alignment, version, oversized name, legacy .quant, corrupt footer, GGUF-to-quant-reader) |
+| `test_quant_wire` (new) | passed — ModelWireFile ↔ .quant bitwise roundtrip (all metadata types/arrays, F32/Q8_0/BF16-code tensors); native QuantReader valid+SHA+F32 mirror exact; .quant→GGUF→.quant bitwise; HF llama → .quant direct with wire tensors+metadata equal to GGUF path; DenseModel::load(.quant) logits bitwise equal GGUF-wire path; packed GPTQ HF → .quant exact gate values; qwen2moe HF → .quant with MoEModel::load logits bitwise equal wire-path MoEModel (per-expert native slices exact); unmirrored-tensor loud message names tensor+wire type; loud failures (nested arrays, dup key/name, zero dim, alignment, version, oversized name, legacy .quant, corrupt footer, GGUF-to-quant-reader) |
+| `test_convert_matrix` (extended) | passed — GGUF → .quant wire container → GGUF values preserved; pre-existing hub checks unchanged |
+| `test_adapter_bridges` | passed — no regressions from converter/convert_matrix routing changes |
 
 Never run, per hard rules: any grammar test, `test_fusion_seams`.
 
