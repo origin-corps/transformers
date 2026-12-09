@@ -181,8 +181,22 @@ struct fusion_server_batch {
     // embedding entries, they can be mixed with tokens if the context supports it
     std::vector<float> embd; // n_embd per row
 
+    // aLoRA temporary-disable state for this batch: the adapter at
+    // alora_disabled_id runs at scale 0 until its invocation point, then
+    // alora_scale (> 0) is restored. -1 = nothing disabled (E-080).
     float  alora_scale       = -1.0f;
     size_t alora_disabled_id = 0;
+
+    bool alora_is_disabled() const { return alora_scale > 0.0f; }
+
+    void alora_disable(size_t idx, float scale) {
+        alora_disabled_id = idx;
+        alora_scale       = scale;
+    }
+
+    void alora_reenable() {
+        alora_scale = -1.0f;
+    }
 
     void init(fusion_model_context * ctx, int32_t n_tokens_alloc, int32_t n_embd) {
         this->n_tokens_alloc = n_tokens_alloc;
@@ -321,7 +335,10 @@ struct fusion_server_slot {
     bool spec_is_replay = false;
     std::mt19937 spec_synth_rng;
 
-    // NOT-IMPLEMENTED-TRACKED[E-068]: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
+    // NOT-IMPLEMENTED-TRACKED[E-068]: no task_results_state type exists in
+    // tree; moving generated/has_new_line/etc. needs that new state type
+    // plus a sweep of all slot access sites - blocked on the type design,
+    // not a mechanical rename.
     //       see (pinned upstream reference)
     std::unique_ptr<const fusion_server_task> task;
     std::unique_ptr<const fusion_server_task> task_prev; // used for debugging
@@ -3830,19 +3847,18 @@ private:
         FUSION_TENSOR_ASSERT(batch.slot_batched || batch.size() == 0);
 
         if (batch.slot_batched) {
-            auto & slot_batched      = batch.slot_batched;
-            auto & alora_scale       = batch.alora_scale;
-            auto & alora_disabled_id = batch.alora_disabled_id;
+            auto & slot_batched = batch.slot_batched;
 
-            // NOT-IMPLEMENTED-TRACKED[E-080] @ngxson : alora handling is too messy, need to refactor it to be more clear and maintainable
-            // apply lora, only need to do it once per batch
+            // apply lora, only need to do it once per batch (E-080: the
+            // disable/re-enable state lives on the batch; see alora_*())
             fusion_common_set_adapter_lora(ctx_tgt, slot_batched->fusion_server_lora);
 
             // if the lora is temporarily disabled for an alora, re-enable it
             // for next time
-            if (alora_scale > 0.0f) {
-                FUSION_SRV_DBG("re-enabling alora with scale %f\n", alora_scale);
-                slot_batched->fusion_server_lora[alora_disabled_id].scale = alora_scale;
+            if (batch.alora_is_disabled()) {
+                FUSION_SRV_DBG("re-enabling alora with scale %f\n", batch.alora_scale);
+                slot_batched->fusion_server_lora[batch.alora_disabled_id].scale = batch.alora_scale;
+                batch.alora_reenable();
             }
 
             fusion_model_set_embeddings(ctx_tgt, slot_batched->fusion_server_need_embd());
@@ -4200,9 +4216,6 @@ private:
         int32_t n_batch  = fusion_model_n_batch(ctx_tgt);
         int32_t n_ubatch = fusion_model_n_ubatch(ctx_tgt);
 
-        auto & alora_scale       = batch.alora_scale;
-        auto & alora_disabled_id = batch.alora_disabled_id;
-
         // next, batch any pending prompts without exceeding n_batch
         if (params_base.cont_batching || batch.size() == 0) {
             bool add_ok = true; // false means the batch is full, skip remaining slots
@@ -4240,7 +4253,11 @@ private:
                     // used to determine the number of tokens added to the batch for the current slot
                     const auto n_tokens_prev = batch.size();
 
-                    // NOT-IMPLEMENTED-TRACKED[E-084]: maybe move branch to outside of this loop in the future
+                    // NOT-IMPLEMENTED-TRACKED[E-084]: hoisting this STARTED
+                    // transition out of the loop would transition slots that
+                    // this round's batch-full checks may not admit (prompt
+                    // start stats would be stamped early); blocked on
+                    // splitting admission from transition.
                     if (slot.state == SLOT_STATE_STARTED) {
                         slot.stats.fusion_server_update_prompt_start();
 
@@ -4589,9 +4606,8 @@ private:
                         FUSION_SLT_DBG(slot, "processing pre-alora tokens without the adapter (n_tokens = %d, alora_invocation_start = %d)\n", slot.prompt.n_tokens(), slot.alora_invocation_start);
                         const auto & enabled_loras = fusion_server_lora_get_enabled_ids(slot.fusion_server_lora);
                         FUSION_TENSOR_ASSERT(enabled_loras.size() == 1);
-                        alora_scale = slot.fusion_server_lora[enabled_loras[0]].scale;
+                        batch.alora_disable(enabled_loras[0], slot.fusion_server_lora[enabled_loras[0]].scale);
                         slot.fusion_server_lora[enabled_loras[0]].scale = 0.0f;
-                        alora_disabled_id = enabled_loras[0];
                     }
 
                     bool do_checkpoint = params_base.n_ctx_checkpoints > 0;
@@ -4609,7 +4625,11 @@ private:
                             ctx_tgt_seq_rm_type == FUSION_COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                             n_swa > 0);
 
-                    // NOT-IMPLEMENTED-TRACKED[E-086]: do the same for all models, then remove process_mtmd_chunk()
+                    // NOT-IMPLEMENTED-TRACKED[E-086]: the mixed path above
+                    // only runs when use_mixed_batch(); removing
+                    // process_mtmd_chunk() needs mixed batching for every
+                    // context (memory/causal support), which the core does
+                    // not yet guarantee - see use_mixed_batch().
                     if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                         if (!add_prompt_mixed(slot)) {
                             return;
@@ -4695,7 +4715,7 @@ private:
                         // if this is an alora request with pre-invocation
                         // tokens that are not cached, we need to stop filling
                         // this batch at those pre-invocation tokens.
-                        if (alora_scale > 0 && slot.prompt.n_tokens() == slot.alora_invocation_start - 1) {
+                        if (batch.alora_is_disabled() && slot.prompt.n_tokens() == slot.alora_invocation_start - 1) {
                             FUSION_SLT_DBG(slot, "stop prompt batch filling at (n_tokens = %d, alora_invocation_start = %d)\n", slot.prompt.n_tokens(), slot.alora_invocation_start);
                             break;
                         }
@@ -4814,7 +4834,10 @@ private:
     }
 
     // see (pinned upstream reference)
-    // NOT-IMPLEMENTED-TRACKED[E-088] @ngxson : maybe remove this once we use "mixed" batch everywhere
+    // NOT-IMPLEMENTED-TRACKED[E-088]: removable only once every context has
+    // memory + causal attention (the two conditions below); the shim
+    // reports memory-less contexts for some backends today, so the mixed
+    // fallback must stay.
     bool use_mixed_batch() const {
         return !fusion_model_get_memory(ctx_tgt) || !fusion_model_get_causal_attn(ctx_tgt);
     }
@@ -5598,7 +5621,9 @@ std::unique_ptr<fusion_server_res_generator> fusion_server_routes::handle_comple
             // chat path, only the media markers from the chat template are replaced by files
             inputs.push_back(fusion_server_process_mtmd_chat_prompt(ctx_server.mctx, chat_session, files, ctx_server.init_opt));
         } else if (res_type != FUSION_SERVER_TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr) {
-            // OAI compatible path with MTMD and a raw prompt string. NOT-IMPLEMENTED-TRACKED[E-098] It can be moved to the path below.
+            // OAI compatible path with MTMD and a raw prompt string. NOT-IMPLEMENTED-TRACKED[E-098]: cannot merge into the generic path below:
+            // files here come from already-extracted OAI content parts, while
+            // tokenize_input_prompts reloads media from the prompt JSON.
             inputs.push_back(fusion_server_process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt));
         } else {
             // Everything else, including multimodal completions.
@@ -7571,13 +7596,8 @@ std::unique_ptr<fusion_server_res_generator> fusion_server_routes::fusion_server
     fusion_server_json prompt = body_parsed.at("prompt");
     // SRV_DBG("prompt = %s\n", prompt.dump().c_str());
 
-    // NOT-IMPLEMENTED-TRACKED[E-101] @ngxson : refactor this code block, move this to server-common and reuse it in other places
-    size_t n_tokens;
-    if (ctx_server.mctx != nullptr) {
-        n_tokens = fusion_server_process_mtmd_chat_prompt(ctx_server.mctx, session, files, ctx_server.init_opt, true).size();
-    } else {
-        n_tokens = fusion_server_tokenize_mixed(ctx_server.vocab, prompt, true, true).size();
-    }
+    const size_t n_tokens = fusion_server_count_chat_tokens(
+        ctx_server.mctx, ctx_server.vocab, session, prompt, files, ctx_server.init_opt);
 
     fusion_server_json response = {{"input_tokens", static_cast<int64_t>(n_tokens)}};
     if (is_oai) {
