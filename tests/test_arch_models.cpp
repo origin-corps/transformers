@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 104, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 105, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 53, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 52, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -4396,6 +4396,70 @@ int main() {
                     if (n.label.find("ffn_shexp@") != std::string::npos) ++shexp;
                 }
                 check(shexp == 2, "hy_v3 shared expert per MoE layer");
+            }
+        }
+
+        {
+            // grok: GELU MoE + dense blend, attn out norm, scale/softcap defaults
+            MockGgufWriter w;
+            w.add_str("general.architecture", "grok");
+            w.add_str("general.name", "mock-grok");
+            w.add_u32("grok.context_length", 128);
+            w.add_u32("grok.embedding_length", 32);
+            w.add_u32("grok.block_count", 2);
+            w.add_u32("grok.feed_forward_length", 64);
+            w.add_u32("grok.attention.head_count", 4);
+            w.add_u32("grok.attention.head_count_kv", 2);
+            w.add_u32("grok.attention.key_length", 8);
+            w.add_u32("grok.attention.value_length", 8);
+            w.add_u32("grok.rope.dimension_count", 8);
+            w.add_f32("grok.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("grok.vocab_size", 50);
+            w.add_u32("grok.expert_count", 4);
+            w.add_u32("grok.expert_used_count", 2);
+            w.add_u32("grok.expert_feed_forward_length", 64);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_out_norm.weight", {32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+                w.add_tensor(b + "ffn_gate_inp.weight", {32, 4});
+                w.add_tensor(b + "ffn_gate_exps.weight", {32, 64, 4});
+                w.add_tensor(b + "ffn_up_exps.weight", {32, 64, 4});
+                w.add_tensor(b + "ffn_down_exps.weight", {64, 32, 4});
+                w.add_tensor(b + "layer_output_scale.weight", {32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("grok error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "grok factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "grok logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "grok attn nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "grok moe nodes");
+                check(graph->node_count(FusionOp::kGelu) == 2, "grok dense gelu nodes");
+                bool scale_ok = true, softcap_ok = true;
+                int shexp = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kAttn) {
+                        if (!(n.fparams[0] > 0.08f && n.fparams[0] < 0.09f)) scale_ok = false;
+                        if (n.fparams[1] != 30.0f) softcap_ok = false;
+                    }
+                    if (n.label.find("ffn_shexp@") != std::string::npos) ++shexp;
+                }
+                check(scale_ok, "grok attn out scale recorded");
+                check(softcap_ok, "grok attn logit softcap 30 recorded");
+                check(shexp == 2, "grok dense blend per layer");
             }
         }
 
