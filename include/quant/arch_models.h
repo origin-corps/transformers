@@ -616,6 +616,18 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+class FusionLimiteModel final : public FusionArchModelBase {
+public:
+    FusionLimiteModel() : FusionArchModelBase(QuantArch::Limite) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+    const FusionTensor& value_embd() const { return value_embd_; }
+
+private:
+    FusionTensor value_embd_; // model-level per-token value embeddings ("value_embd")
+};
+
 class FusionHyV3Model final : public FusionArchModelBase {
 public:
     FusionHyV3Model() : FusionArchModelBase(QuantArch::HyV3) {}
