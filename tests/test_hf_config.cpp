@@ -387,6 +387,30 @@ void test_arch_mapping() {
     check(granitemoehybrid.hp.n_expert == 4 && granitemoehybrid.hp.n_ff_shexp == 16,
           "granitemoehybrid expert geometry");
 
+    // GAP family: glm (modern HF modeling) -> chatglm backbone (hparams-level).
+    const auto glm_new = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "glm", "architectures": ["GlmForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00000015625,
+        "partial_rotary_factor": 0.5, "attention_bias": true
+    })", "glm"));
+    check(glm_new.ok && glm_new.wire_arch == "chatglm", "glm (GAP) maps to chatglm");
+    check(glm_new.hp.n_head_kv_ == 2 && glm_new.hp.n_rot_ == 4, "glm partial rotary dims");
+    check(glm_new.hp.f_norm_rms_eps > 0.0f && glm_new.hp.f_norm_rms_eps < 1e-6f, "glm tiny rms eps");
+
+    // GAP family: bamba -> granitehybrid (hparams-level).
+    const auto bamba = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "bamba", "architectures": ["BambaForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "partial_rotary_factor": 0.5,
+        "layers_block_type": ["linear_attention", "full_attention"],
+        "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
+    })", "bamba"));
+    check(bamba.ok && bamba.wire_arch == "granitehybrid", "bamba (GAP) maps to granitehybrid");
+    check(bamba.hp.n_rot_ == 4 && bamba.hp.n_expert == 0, "bamba dense + partial rotary geometry");
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,

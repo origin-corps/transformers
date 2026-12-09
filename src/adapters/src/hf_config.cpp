@@ -245,6 +245,8 @@ HfArchMapping hf_config_to_arch_hparams(const HfPretrainedConfig& cfg) {
         {"sarvam_moe", "bailingmoe2", "sarvam_moe shares the bailingmoe2 wire (full rotary; expert-bias zero-mean normalization in converter)"},
         {"granitemoe_swa", "granite_swa", "granitemoe_swa MoE on the granite_swa backbone (sliding window + sinks; shared expert from shared_intermediate_size)"},
         {"granitemoehybrid", "granitehybrid", "granitemoehybrid per-layer Mamba2/attention hybrid (recurrent pattern + ssm sizes have no FusionArchHyperparams slot; converter emits them as metadata)"},
+        {"glm", "chatglm", "glm (modern HF modeling) on the chatglm backbone (separate q/k/v, fused gate_up_proj, partial rotary 0.5 default; rms_norm_eps)"},
+        {"bamba", "granitehybrid", "bamba dense-MLP hybrid shares the granitehybrid conversion (recurrent pattern from layers_block_type; no FusionArchHyperparams slot)"},
     };
     const FamilyRule* rule = nullptr;
     for (const FamilyRule& candidate : kRules) {

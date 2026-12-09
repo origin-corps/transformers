@@ -4823,6 +4823,132 @@ void test_cohere2moe() {
     check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "cohere2moe dense layer0 gate present");
 }
 
+// Modern HF `glm` modeling (GAP-TEXT): model.* llama-style tensor names,
+// separate q/k/v with biases, fused gate_up_proj MLP, on the chatglm wire.
+void test_glm_new() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"GlmForCausalLM\"],\"model_type\":\"glm\","
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":1,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"head_dim\":4,\"vocab_size\":5,\"max_position_embeddings\":128,"
+        "\"rms_norm_eps\":1e-6,\"attention_bias\":true,"
+        "\"rope_parameters\":{\"rope_theta\":10000.0,\"partial_rotary_factor\":0.5}}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.q_proj.bias", {8}, seq(1000, 8)},
+        {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"model.layers.0.self_attn.k_proj.bias", {4}, seq(1100, 4)},
+        {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.0.self_attn.v_proj.bias", {4}, seq(1200, 4)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.mlp.gate_up_proj.weight", {32, 8}, seq(500, 256)},
+        {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+    };
+    const fs::path dir = "fixture_glm_new";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    write_text(dir / "tokenizer.json",
+               "{\"model\":{\"vocab\":{\"<unk>\":0,\"a\":1,\"b\":2,\"ab\":3,\"<eos>\":4},"
+               "\"merges\":[[\"a\",\"b\"]]}}");
+    write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<unk>\",\"eos_token\":\"<eos>\"}");
+    write_safetensors(dir / "model.safetensors", tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_glm_new.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "chatglm"), "glm-new arch");
+    check(report.architecture == "chatglm", "glm-new detected");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && read_f32(*q) == seq(0, 64), "glm-new q_proj passthrough");
+    check(file.find_tensor("blk.0.attn_q.bias") != nullptr, "glm-new q bias mapped");
+    check(file.find_tensor("blk.0.attn_k.weight") != nullptr, "glm-new k mapped");
+    check(file.find_tensor("blk.0.attn_v.weight") != nullptr, "glm-new v mapped");
+    check(file.find_tensor("blk.0.attn_output.weight") != nullptr, "glm-new o mapped");
+    check(file.find_tensor("blk.0.attn_norm.weight") != nullptr, "glm-new input_layernorm");
+    check(file.find_tensor("blk.0.ffn_norm.weight") != nullptr, "glm-new post_attention_layernorm");
+    check(file.find_tensor("blk.0.ffn_up.weight") != nullptr, "glm-new gate_up_proj fused up");
+    check(file.find_tensor("blk.0.ffn_down.weight") != nullptr, "glm-new down_proj");
+    check(file.find_tensor("output_norm.weight") != nullptr, "glm-new model.norm");
+    check(file.find_tensor("output.weight") != nullptr, "glm-new lm_head");
+    check(meta_is_u32(file, "chatglm.context_length", 128), "glm-new context from max_position_embeddings");
+    check(meta_is_f32(file, "chatglm.attention.layer_norm_rms_epsilon", 1e-6), "glm-new rms eps");
+    check(meta_is_u32(file, "chatglm.rope.dimension_count", 2), "glm-new rope dim partial 0.5");
+    check(meta_is_f32(file, "chatglm.rope.freq_base", 10000.0f), "glm-new rope theta");
+}
+
+// Bamba (GAP-TEXT): dense-MLP Mamba2/attention hybrid sharing the
+// granitehybrid conversion (final_layernorm, pre_ff_layernorm,
+// feed_forward.* dense MLP, layers_block_type recurrent pattern).
+void test_bamba() {
+    const std::string cfg =
+        std::string("{\"architectures\":[\"BambaForCausalLM\"],\"model_type\":\"bamba\",") +
+        "\"hidden_size\":8,\"intermediate_size\":16,\"num_hidden_layers\":2,\"num_attention_heads\":2,"
+        "\"num_key_value_heads\":1,\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"tie_word_embeddings\":false,\"partial_rotary_factor\":0.5,"
+        "\"layers_block_type\":[\"linear_attention\",\"full_attention\"],"
+        "\"mamba_expand\":2,\"mamba_n_heads\":2,\"mamba_d_state\":2,\"mamba_d_conv\":4,\"mamba_n_groups\":1,"
+        "\"mamba_conv_bias\":true,\"mamba_proj_bias\":false,\"attention_bias\":false,\"mlp_bias\":false}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.final_layernorm.weight", {8}, seq(9900, 8)},
+        {"lm_head.weight", {5, 8}, seq(10000, 40)},
+        {"model.layers.0.mamba.in_proj.weight", {38, 8}, seq(5000, 304)},
+        {"model.layers.0.mamba.conv1d.weight", {20, 1, 4}, seq(6000, 80)},
+        {"model.layers.0.mamba.conv1d.bias", {20}, seq(6100, 20)},
+        {"model.layers.0.mamba.A_log", {2}, seq(6200, 2)},
+        {"model.layers.0.mamba.D", {2}, seq(6300, 2)},
+        {"model.layers.0.mamba.dt_bias", {2}, seq(6400, 2)},
+        {"model.layers.0.mamba.norm.weight", {16}, seq(6500, 16)},
+        {"model.layers.0.mamba.out_proj.weight", {8, 16}, seq(6600, 128)},
+        {"model.layers.1.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.1.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"model.layers.1.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.1.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+    };
+    for (int il = 0; il < 2; ++il) {
+        const std::string p = "model.layers." + std::to_string(il) + ".";
+        tensors.push_back({p + "input_layernorm.weight", {8}, seq(static_cast<float>(800 + il * 100), 8)});
+        tensors.push_back({p + "pre_ff_layernorm.weight", {8}, seq(static_cast<float>(1000 + il * 100), 8)});
+        tensors.push_back({p + "feed_forward.gate_proj.weight", {16, 8},
+                           seq(static_cast<float>(1500 + il * 1000), 128)});
+        tensors.push_back({p + "feed_forward.up_proj.weight", {16, 8},
+                           seq(static_cast<float>(1600 + il * 1000), 128)});
+        tensors.push_back({p + "feed_forward.down_proj.weight", {8, 16},
+                           seq(static_cast<float>(1700 + il * 1000), 128)});
+    }
+    const auto dir = make_fixture_dir("fixture_bamba", cfg, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_bamba.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "granitehybrid"), "bamba wire arch");
+    check(file.find_tensor("blk.0.ssm_in.weight") != nullptr, "bamba layer0 ssm_in");
+    check(file.find_tensor("blk.0.ssm_conv1d.weight") != nullptr, "bamba layer0 conv1d");
+    check(file.find_tensor("blk.0.attn_q.weight") == nullptr, "bamba layer0 has no attention");
+    check(file.find_tensor("blk.1.ssm_in.weight") == nullptr, "bamba layer1 has no mamba");
+    const auto* q = file.find_tensor("blk.1.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "bamba q permuted (granite layout)");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "bamba dense gate");
+    check(file.find_tensor("blk.0.ffn_up.weight") != nullptr, "bamba dense up");
+    check(file.find_tensor("blk.0.ffn_down.weight") != nullptr, "bamba dense down");
+    check(file.find_tensor("blk.0.ffn_gate_inp.weight") == nullptr, "bamba dense (no router)");
+    check(file.find_tensor("blk.0.ffn_norm.weight") != nullptr, "bamba pre_ff_layernorm -> ffn_norm (L0)");
+    check(file.find_tensor("blk.1.ffn_norm.weight") != nullptr, "bamba pre_ff_layernorm -> ffn_norm (L1)");
+    check(file.find_tensor("output_norm.weight") != nullptr, "bamba final_layernorm -> output_norm");
+    check(file.find_tensor("output.weight") != nullptr, "bamba lm_head (untied)");
+    const auto* rec = file.find_metadata("granitehybrid.attention.recurrent_layers");
+    check(rec != nullptr && rec->array_value.size() == 2 &&
+              rec->array_value[0].as_unsigned().value_or(99) == 1 &&
+              rec->array_value[1].as_unsigned().value_or(99) == 0,
+          "bamba recurrent_layers from layers_block_type");
+    check(meta_is_u32(file, "granitehybrid.ssm.inner_size", 16), "bamba ssm inner size");
+}
+
 void test_chatglm() {
     namespace fs = std::filesystem;
     auto chatglm_tensors = [] {
@@ -5160,6 +5286,8 @@ int main() {
     test_ergo();
     test_ergo_bf16();
     test_cohere2moe();
+    test_glm_new();
+    test_bamba();
     test_chatglm();
     test_supported_registry();
     test_unmapped_loud();
