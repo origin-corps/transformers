@@ -248,6 +248,10 @@ bool load_wire_section_manifest(const std::string& path, FusionFileManifest& out
                 v = FusionKvValue{};
                 v.kind = FusionKvValue::Kind::kArrF32;
                 for (auto& e : elems) v.arr_f32.push_back(static_cast<float>(e.d));
+            } else if (elem_code == 5) {
+                v = FusionKvValue{};
+                v.kind = FusionKvValue::Kind::kArrI32;
+                for (auto& e : elems) v.arr_i32.push_back(static_cast<int32_t>(e.i));
             } else if (elem_code == 8) {
                 v = FusionKvValue{};
                 v.kind = FusionKvValue::Kind::kArrStr;
@@ -392,7 +396,11 @@ bool quant_manifest_serialize(const FusionFileManifest& manifest,
     for (const auto& [key, v] : manifest.kv) {
         if (!key_ok(key)) return fail(error, "quant manifest config: kv key too long: " + key);
         w.str16(key);
-        w.u8(static_cast<uint8_t>(v.kind));
+        // kArrI32 has no QMN1 kind byte; stored bitcast as kArrU32
+        // (get_i32_arr converts back). Keeps manifest format version 1.
+        w.u8(static_cast<uint8_t>(v.kind == FusionKvValue::Kind::kArrI32
+                                      ? FusionKvValue::Kind::kArrU32
+                                      : v.kind));
         switch (v.kind) {
             case FusionKvValue::Kind::kU32: w.u32(static_cast<uint32_t>(v.u64)); break;
             case FusionKvValue::Kind::kI32: w.i64(v.i64); break;
@@ -405,6 +413,10 @@ bool quant_manifest_serialize(const FusionFileManifest& manifest,
             case FusionKvValue::Kind::kArrU32:
                 w.u32(static_cast<uint32_t>(v.arr_u32.size()));
                 for (uint32_t e : v.arr_u32) w.u32(e);
+                break;
+            case FusionKvValue::Kind::kArrI32:
+                w.u32(static_cast<uint32_t>(v.arr_i32.size()));
+                for (int32_t e : v.arr_i32) w.u32(static_cast<uint32_t>(e));
                 break;
             case FusionKvValue::Kind::kArrF32:
                 w.u32(static_cast<uint32_t>(v.arr_f32.size()));

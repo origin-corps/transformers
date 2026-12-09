@@ -116,6 +116,7 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kXielu: return "xielu";
         case FusionOp::kSoftplus: return "softplus";
         case FusionOp::kSqrt: return "sqrt";
+        case FusionOp::kScaleBias: return "scale_bias";
     }
     return "?";
 }
@@ -300,6 +301,7 @@ FusionTensor FusionArchGraphContext::xielu(FusionTensor a, float alpha_n, float 
 FusionTensor FusionArchGraphContext::softplus(FusionTensor a) const { return unary(*this, FusionOp::kSoftplus, std::move(a)); }
 FusionTensor FusionArchGraphContext::sqrt(FusionTensor a) const { return unary(*this, FusionOp::kSqrt, std::move(a)); }
 FusionTensor FusionArchGraphContext::scale(FusionTensor a, float f) const { return unary(*this, FusionOp::kScale, std::move(a), f); }
+FusionTensor FusionArchGraphContext::scale_bias(FusionTensor a, float s, float b) const { return unary(*this, FusionOp::kScaleBias, std::move(a), s, b); }
 FusionTensor FusionArchGraphContext::clamp(FusionTensor a, float lo, float hi) const { return unary(*this, FusionOp::kClamp, std::move(a), lo, hi); }
 FusionTensor FusionArchGraphContext::rms_norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kRmsNorm, std::move(a), eps); }
 FusionTensor FusionArchGraphContext::norm(FusionTensor a, float eps) const { return unary(*this, FusionOp::kNorm, std::move(a), eps); }
