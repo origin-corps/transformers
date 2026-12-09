@@ -1822,6 +1822,15 @@ fusion_mtmd_quant_manifest::KvEntry quant_kv_arr_f32(const char * k, const float
     return e;
 }
 
+fusion_mtmd_quant_manifest::KvEntry quant_kv_arr_i32(const char * k, const int32_t * v, size_t n) {
+    fusion_mtmd_quant_manifest::KvEntry e; e.key = k; e.type = GGUF_TYPE_ARRAY;
+    e.bytes.push_back(GGUF_TYPE_INT32);
+    const uint64_t cnt = n;
+    e.bytes.insert(e.bytes.end(), (const uint8_t *) &cnt, (const uint8_t *) &cnt + 8);
+    e.bytes.insert(e.bytes.end(), (const uint8_t *) v, (const uint8_t *) v + n * 4);
+    return e;
+}
+
 fusion_mtmd_quant_manifest::Manifest quant_manifest_of(
         std::vector<fusion_mtmd_quant_manifest::KvEntry> kvs,
         const std::vector<quant_tensor_tensor *> & tensors) {
@@ -2340,6 +2349,98 @@ void case_quant_deepseekocr_bitwise(fusion_mtmd_backends & backends) {
     auto img = make_image(kImg, kImg, false);
     img.add_viewsep = true;
     run_quant_file_case("QUANT_DEEPSEEKOCR_FILE", backends, man, ft, FUSION_MTMD_PROJECTOR_TYPE_DEEPSEEKOCR, img, false);
+}
+
+void case_quant_granite4_bitwise(fusion_mtmd_backends & backends) {
+    if (!want_case("QUANT_GRANITE4_FILE")) return;
+    constexpr int E = kEmbd * 2; // 64: QFormer d_h=64
+    constexpr int EFF = kEmbd * 2;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_GRANITE4_VISION);
+    m.layers.resize(1);
+    std::vector<quant_tensor_tensor *> ft;
+    auto T = [&](const char * name, std::initializer_list<int64_t> dims, FillKind kind = FillKind::Mat) {
+        auto * t = s.make(name, kind, dims);
+        ft.push_back(t);
+        return t;
+    };
+    {
+        auto & L = m.layers[0];
+        L.ln_1_w = T("v.blk.0.ln1.weight", {E}, FillKind::NormW);
+        L.ln_1_b = T("v.blk.0.ln1.bias", {E}, FillKind::Bias);
+        L.q_w    = T("v.blk.0.attn_q.weight", {E, E});
+        L.q_b    = T("v.blk.0.attn_q.bias", {E}, FillKind::Bias);
+        L.k_w    = T("v.blk.0.attn_k.weight", {E, E});
+        L.k_b    = T("v.blk.0.attn_k.bias", {E}, FillKind::Bias);
+        L.v_w    = T("v.blk.0.attn_v.weight", {E, E});
+        L.v_b    = T("v.blk.0.attn_v.bias", {E}, FillKind::Bias);
+        L.o_w    = T("v.blk.0.attn_out.weight", {E, E});
+        L.o_b    = T("v.blk.0.attn_out.bias", {E}, FillKind::Bias);
+        L.ln_2_w = T("v.blk.0.ln2.weight", {E}, FillKind::NormW);
+        L.ln_2_b = T("v.blk.0.ln2.bias", {E}, FillKind::Bias);
+        L.ff_up_w   = T("v.blk.0.ffn_up.weight", {E, EFF});
+        L.ff_up_b   = T("v.blk.0.ffn_up.bias", {EFF}, FillKind::Bias);
+        L.ff_down_w = T("v.blk.0.ffn_down.weight", {EFF, E});
+        L.ff_down_b = T("v.blk.0.ffn_down.bias", {E}, FillKind::Bias);
+    }
+    m.patch_embeddings_0 = T("v.patch_embd.weight", {kPatch, kPatch, 3, E});
+    m.position_embeddings = T("v.position_embd.weight", {E, 16}, FillKind::Pos);
+    m.image_newline = T("v.image_newline", {E, 1});
+    m.qf_proj_blocks.emplace_back();
+    auto & blk = m.qf_proj_blocks[0];
+    blk.qf_proj_img_pos     = T("v.proj_blk.0.img_pos", {E, 4}, FillKind::Pos);
+    blk.qf_proj_query       = T("v.proj_blk.0.query", {E, 4});
+    blk.qf_proj_linear_w    = T("v.proj_blk.0.linear.weight", {E, E});
+    blk.qf_proj_linear_b    = T("v.proj_blk.0.linear.bias", {E}, FillKind::Bias);
+    blk.qf_proj_norm_w      = T("v.proj_blk.0.norm.weight", {E}, FillKind::NormW);
+    blk.qf_proj_norm_b      = T("v.proj_blk.0.norm.bias", {E}, FillKind::Bias);
+    blk.qf_proj_post_norm_w = T("v.proj_blk.0.post_norm.weight", {E}, FillKind::NormW);
+    blk.qf_proj_post_norm_b = T("v.proj_blk.0.post_norm.bias", {E}, FillKind::Bias);
+    blk.qf_proj_layers.emplace_back();
+    auto & pl = blk.qf_proj_layers[0];
+    pl.q_w = T("v.proj_blk.0.self_attn_q.weight", {E, E}); pl.q_b = T("v.proj_blk.0.self_attn_q.bias", {E}, FillKind::Bias);
+    pl.k_w = T("v.proj_blk.0.self_attn_k.weight", {E, E}); pl.k_b = T("v.proj_blk.0.self_attn_k.bias", {E}, FillKind::Bias);
+    pl.v_w = T("v.proj_blk.0.self_attn_v.weight", {E, E}); pl.v_b = T("v.proj_blk.0.self_attn_v.bias", {E}, FillKind::Bias);
+    pl.o_w = T("v.proj_blk.0.self_attn_out.weight", {E, E}); pl.o_b = T("v.proj_blk.0.self_attn_out.bias", {E}, FillKind::Bias);
+    pl.ln_1_w = T("v.proj_blk.0.self_attn_norm.weight", {E}, FillKind::NormW); pl.ln_1_b = T("v.proj_blk.0.self_attn_norm.bias", {E}, FillKind::Bias);
+    pl.cross_attn_q_w = T("v.proj_blk.0.cross_attn_q.weight", {E, E}); pl.cross_attn_q_b = T("v.proj_blk.0.cross_attn_q.bias", {E}, FillKind::Bias);
+    pl.cross_attn_k_w = T("v.proj_blk.0.cross_attn_k.weight", {E, E}); pl.cross_attn_k_b = T("v.proj_blk.0.cross_attn_k.bias", {E}, FillKind::Bias);
+    pl.cross_attn_v_w = T("v.proj_blk.0.cross_attn_v.weight", {E, E}); pl.cross_attn_v_b = T("v.proj_blk.0.cross_attn_v.bias", {E}, FillKind::Bias);
+    pl.cross_attn_o_w = T("v.proj_blk.0.cross_attn_out.weight", {E, E}); pl.cross_attn_o_b = T("v.proj_blk.0.cross_attn_out.bias", {E}, FillKind::Bias);
+    pl.cross_attn_norm_w = T("v.proj_blk.0.cross_attn_norm.weight", {E}, FillKind::NormW); pl.cross_attn_norm_b = T("v.proj_blk.0.cross_attn_norm.bias", {E}, FillKind::Bias);
+    pl.ff_up_w   = T("v.proj_blk.0.ffn_up.weight", {E, EFF}); pl.ff_up_b = T("v.proj_blk.0.ffn_up.bias", {EFF}, FillKind::Bias);
+    pl.ff_down_w = T("v.proj_blk.0.ffn_down.weight", {EFF, E}); pl.ff_down_b = T("v.proj_blk.0.ffn_down.bias", {E}, FillKind::Bias);
+    pl.ln_2_w = T("v.proj_blk.0.ffn_norm.weight", {E}, FillKind::NormW); pl.ln_2_b = T("v.proj_blk.0.ffn_norm.bias", {E}, FillKind::Bias);
+    s.finish(backends.backend_cpu);
+
+    const float mean[3] = {0, 0, 0};
+    const float stdv[3] = {1, 1, 1};
+    const int32_t feat_layers[1] = {0};
+    const int32_t spatial_off[1] = {-1};
+    auto man = quant_manifest_of({
+        quant_kv_str("general.name", "synth-granite4"),
+        quant_kv_bool("clip.has_vision_encoder", true),
+        quant_kv_str("clip.projector_type", "granite4_vision"),
+        quant_kv_bool("clip.use_gelu", true),
+        quant_kv_u32("clip.vision.embedding_length", E),
+        quant_kv_u32("clip.vision.attention.head_count", 1),
+        quant_kv_u32("clip.vision.attention.head_count_kv", 1),
+        quant_kv_u32("clip.vision.feed_forward_length", EFF),
+        quant_kv_u32("clip.vision.block_count", 1),
+        quant_kv_u32("clip.vision.projection_dim", E),
+        quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f),
+        quant_kv_u32("clip.vision.image_size", 256),
+        quant_kv_u32("clip.vision.patch_size", kPatch),
+        quant_kv_arr_i32("clip.vision.feature_layer", feat_layers, 1),
+        quant_kv_arr_i32("clip.vision.projector.spatial_offsets", spatial_off, 1),
+        quant_kv_u32("clip.vision.projector.query_side", 2),
+        quant_kv_u32("clip.vision.projector.window_side", 2),
+        quant_kv_arr_f32("clip.vision.image_mean", mean, 3),
+        quant_kv_arr_f32("clip.vision.image_std", stdv, 3),
+    }, ft);
+    run_quant_file_case("QUANT_GRANITE4_FILE", backends, man, ft, FUSION_MTMD_PROJECTOR_TYPE_GRANITE4_VISION, make_image(kImg, kImg, false), false);
 }
 
 // Native .quant load must fail loud (named) on: non-F32 tensors and
@@ -7981,6 +8082,7 @@ int main() {
     case_quant_siglip_bitwise(backends);
     case_quant_minicpmv_bitwise(backends);
     case_quant_deepseekocr_bitwise(backends);
+    case_quant_granite4_bitwise(backends);
     case_quant_loud_fail(backends);
     case_quant_mlp_bitwise(backends);
     case_muse_spark_audio(backends);
