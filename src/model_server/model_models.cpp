@@ -359,6 +359,7 @@ void fusion_server_model_meta::fusion_server_update_caps(const fusion_common_par
     // reset to the default so a failed refresh cannot keep old values
     architecture = fusion_server_model_architecture_json(false, false, false, {"text"});
     n_ctx_train  = 0;
+    architecture_wire.clear();
 
     // resolve the model file offline; do not download
     fusion_common_params params;
@@ -406,6 +407,7 @@ void fusion_server_model_meta::fusion_server_update_caps(const fusion_common_par
         const bool can_chat = !gen_audio || info.has_chat_tmpl;
         output_modalities = fusion_server_model_output_modalities(info.decision_type, can_chat, gen_audio);
         n_ctx_train       = info.n_ctx_train;
+        architecture_wire = info.architecture_wire;
     }
 
     // offline discovery cannot see video; a loaded model reports it
@@ -2291,11 +2293,14 @@ void fusion_server_models_routes::fusion_server_init_routes() {
                 {"source",        fusion_server_model_source_to_string(meta.source)},
                 {"can_remove",    meta.source == FUSION_SERVER_MODEL_SOURCE_CACHE},
                 // {"need_download", meta.need_download},
-                // NOT-IMPLEMENTED-TRACKED[E-106]: add other fields from the GGUF metadata
             };
 
             if (meta.n_ctx_train > 0) {
                 model_info["context_length"] = meta.n_ctx_train;
+            }
+
+            if (!meta.architecture_wire.empty()) {
+                model_info["architecture_wire"] = meta.architecture_wire;
             }
 
             if (!meta.progress.is_null()) {

@@ -3022,6 +3022,12 @@ private:
     static constexpr uint32_t SLOT_DRAFT_MAGIC   = 0x54464453; // "SDFT"
     static constexpr uint32_t SLOT_DRAFT_VERSION = 1;
 
+    // the prompt's LoRA configuration follows the draft state (E-113):
+    // per-adapter path + scale + task/prefix strings; the runtime adapter
+    // pointer is re-resolved by path on restore
+    static constexpr uint32_t SLOT_LORA_MAGIC   = 0x524f4c53; // "SLOR"
+    static constexpr uint32_t SLOT_LORA_VERSION = 1;
+
     // returns false if the draft state could not be written completely
     bool save_slot_draft(const std::string & filepath, const fusion_server_slot & slot, size_t & n_written) const {
         n_written = 0;
@@ -3095,6 +3101,97 @@ private:
             fusion_common_speculative_set_state(spec.get(), slot.id, data_spec);
         }
         FUSION_SLT_INF(slot, "restored the draft state (%.3f MiB) from '%s'\n", (float) n_read / 1024 / 1024, filepath.c_str());
+        return n_read;
+    }
+
+    // returns false if the LoRA section could not be written completely;
+    // an empty LoRA config writes nothing (old files stay valid)
+    bool save_slot_lora(const std::string & filepath, const fusion_server_slot & slot, size_t & n_written) const {
+        n_written = 0;
+        const auto & loras = slot.prompt.fusion_server_lora;
+        if (loras.empty()) {
+            return true;
+        }
+        std::ofstream ofs(filepath, std::ios::binary | std::ios::app);
+        if (!ofs) {
+            FUSION_SLT_WRN(slot, "failed to append the LoRA config to '%s'\n", filepath.c_str());
+            return false;
+        }
+        const uint32_t magic   = SLOT_LORA_MAGIC;
+        const uint32_t version = SLOT_LORA_VERSION;
+        const uint64_t count   = loras.size();
+        fusion_server_ckpt_write(ofs, &magic,   sizeof(magic),   n_written);
+        fusion_server_ckpt_write(ofs, &version, sizeof(version), n_written);
+        fusion_server_ckpt_write(ofs, &count,   sizeof(count),   n_written);
+        for (const auto & lora : loras) {
+            fusion_server_ckpt_write_buf(ofs, lora.path,          n_written);
+            fusion_server_ckpt_write(ofs, &lora.scale, sizeof(lora.scale), n_written);
+            fusion_server_ckpt_write_buf(ofs, lora.task_name,     n_written);
+            fusion_server_ckpt_write_buf(ofs, lora.prompt_prefix, n_written);
+        }
+        ofs.flush();
+        if (!ofs) {
+            FUSION_SLT_WRN(slot, "failed to append the LoRA config to '%s' - it is incomplete\n", filepath.c_str());
+            return false;
+        }
+        FUSION_SLT_INF(slot, "appended the LoRA config (%zu adapters) to '%s'\n", loras.size(), filepath.c_str());
+        return true;
+    }
+
+    // returns the number of bytes consumed, 0 if there is no usable LoRA
+    // section (pre-E-113 files, or an empty saved config). Saved scales are
+    // applied to currently loaded adapters matched by path; unmatched
+    // entries are dropped with a warning.
+    size_t load_slot_lora(const std::string & filepath, size_t offset, fusion_server_slot & slot) {
+        std::ifstream ifs(filepath, std::ios::binary | std::ios::ate);
+        const size_t file_size = ifs ? (size_t) ifs.tellg() : 0;
+        if (!ifs || file_size < offset || !ifs.seekg(offset)) {
+            return 0;
+        }
+        const size_t n_avail = file_size - offset;
+        size_t n_read = 0;
+        uint32_t magic = 0, version = 0;
+        if (!fusion_server_ckpt_read(ifs, &magic, sizeof(magic), n_read) || magic != SLOT_LORA_MAGIC) {
+            return 0;
+        }
+        uint64_t count = 0;
+        if (!fusion_server_ckpt_read(ifs, &version, sizeof(version), n_read) || version != SLOT_LORA_VERSION ||
+            !fusion_server_ckpt_read(ifs, &count, sizeof(count), n_read)) {
+            FUSION_SLT_WRN(slot, "invalid LoRA config in '%s' - ignored\n", filepath.c_str());
+            return 0;
+        }
+        std::vector<fusion_common_adapter_lora_info> restored;
+        for (uint64_t i = 0; i < count; ++i) {
+            fusion_common_adapter_lora_info entry;
+            std::string path, task_name, prompt_prefix;
+            float scale = 1.0f;
+            if (!fusion_server_ckpt_read_buf(ifs, path, n_avail, n_read) ||
+                !fusion_server_ckpt_read(ifs, &scale, sizeof(scale), n_read) ||
+                !fusion_server_ckpt_read_buf(ifs, task_name, n_avail, n_read) ||
+                !fusion_server_ckpt_read_buf(ifs, prompt_prefix, n_avail, n_read)) {
+                FUSION_SLT_WRN(slot, "invalid LoRA config in '%s' - ignored\n", filepath.c_str());
+                return 0;
+            }
+            entry.path          = path;
+            entry.scale         = scale;
+            entry.task_name     = task_name;
+            entry.prompt_prefix = prompt_prefix;
+            restored.push_back(std::move(entry));
+        }
+        std::vector<fusion_common_adapter_lora_info> applied;
+        for (auto & entry : restored) {
+            const auto it = std::find_if(lora_adapters.begin(), lora_adapters.end(),
+                                         [&](const fusion_common_adapter_lora_info & l) { return l.path == entry.path; });
+            if (it == lora_adapters.end()) {
+                FUSION_SLT_WRN(slot, "saved LoRA adapter '%s' is not loaded - dropped\n", entry.path.c_str());
+                continue;
+            }
+            entry.ptr = it->ptr;
+            applied.push_back(std::move(entry));
+        }
+        slot.prompt.fusion_server_lora = std::move(applied);
+        FUSION_SLT_INF(slot, "restored the LoRA config (%zu adapters) from '%s'\n",
+                       slot.prompt.fusion_server_lora.size(), filepath.c_str());
         return n_read;
     }
 
@@ -3356,6 +3453,12 @@ private:
                         break;
                     }
 
+                    size_t nwrite_lora = 0;
+                    if (!save_slot_lora(filepath, *slot, nwrite_lora)) {
+                        send_error(task, "Unable to save slot: incomplete LoRA config", FUSION_SERVER_ERROR_TYPE_SERVER);
+                        break;
+                    }
+
                     const int64_t t_end = fusion_tensor_time_us();
                     const double t_save_ms = (t_end - t_start) / 1000.0;
 
@@ -3365,7 +3468,7 @@ private:
                     res->filename = filename;
                     res->is_save  = true;
                     res->n_tokens = slot->prompt.tokens.size();
-                    res->n_bytes  = nwrite + nwrite_ckpt + nwrite_dft;
+                    res->n_bytes  = nwrite + nwrite_ckpt + nwrite_dft + nwrite_lora;
                     res->t_ms     = t_save_ms;
                     queue_results.send(std::move(res));
                 } break;
@@ -3424,6 +3527,7 @@ private:
                     // nread is the end offset of the fusion model state payload within the file
                     const size_t nread_ckpt = load_slot_checkpoints(filepath, nread, *slot);
                     const size_t nread_dft  = load_slot_draft(filepath, nread + nread_ckpt, *slot);
+                    const size_t nread_lora = load_slot_lora(filepath, nread + nread_ckpt + nread_dft, *slot);
 
                     const int64_t t_end = fusion_tensor_time_us();
                     const double t_restore_ms = (t_end - t_start) / 1000.0;
@@ -3434,7 +3538,7 @@ private:
                     res->filename = filename;
                     res->is_save  = false;
                     res->n_tokens = slot->prompt.tokens.size();
-                    res->n_bytes  = nread + nread_ckpt + nread_dft;
+                    res->n_bytes  = nread + nread_ckpt + nread_dft + nread_lora;
                     res->t_ms     = t_restore_ms;
                     queue_results.send(std::move(res));
                 } break;

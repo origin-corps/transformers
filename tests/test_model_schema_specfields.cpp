@@ -1,8 +1,8 @@
 // test_model_schema_specfields.cpp - Proof that draft-model speculative
 // parameters are adjustable per request via the model-completion schema
-// (engine marker round 2, E-109/E-110 in docs/engine-todo-census.md):
-// speculative.n_max / n_min / p_min / type apply with hard limits, while
-// ngram lookup adjustment remains disabled.
+// (engine marker rounds 2+6, E-109/E-110 in docs/engine-todo-census.md):
+// speculative.n_max / n_min / p_min / type apply with hard limits, and
+// ngram lookup parameters (size_n/size_m/min_hits) apply as well.
 #include "quant/test.h"
 
 #include "model_schema.h"
@@ -59,12 +59,14 @@ int main() {
         TEST_CHECK(found, "speculative.type=draft-eagle3 applied");
     }
 
-    // ngram lookup adjustment remains disabled: the key is ignored
+    // ngram lookup parameters are adjustable per request (E-110)
     {
-        fusion_common_params base;
-        const auto params = eval_schema({{"speculative.ngram_size_n", 99}});
-        TEST_CHECK(params.speculative.ngram_simple.size_n == base.speculative.ngram_simple.size_n,
-                   "speculative.ngram_size_n ignored (still disabled)");
+        const auto params = eval_schema({{"speculative.ngram_size_n", 99},
+                                         {"speculative.ngram_size_m", 7},
+                                         {"speculative.ngram_min_hits", 3}});
+        TEST_CHECK(params.speculative.ngram_simple.size_n == 99, "speculative.ngram_size_n applied");
+        TEST_CHECK(params.speculative.ngram_simple.size_m == 7, "speculative.ngram_size_m applied");
+        TEST_CHECK(params.speculative.ngram_simple.min_hits == 3, "speculative.ngram_min_hits applied");
     }
 
     return ::quant::test::TestRunner::instance().report();
