@@ -11,6 +11,9 @@
 #include "quant_tensor.h"
 #include "quant_tensor_backend.h"
 #include "quant_tensor_cpu.h"
+#if defined(QUANT_TENSOR_HAS_VULKAN_BACKEND)
+#include "quant_tensor_vulkan.h"
+#endif
 
 #include <cmath>
 #include <cstring>
@@ -80,8 +83,19 @@ struct ExecutorState {
 };
 
 // Copy a strided F32 tensor out in ggml row-major (ne0-fastest) order.
-bool copy_tensor_f32_strided(const quant_tensor_tensor * t, std::vector<float> & out) {
-    if (!t || !t->data || t->type != QUANT_TENSOR_TYPE_F32) {
+// Contiguous tensors are read through the backend (device-safe); the direct
+// host-pointer path is only valid for the CPU backend, whose buffers are
+// host memory. Non-contiguous tensors on other backends fail loudly.
+bool copy_tensor_f32_strided(const quant_tensor_tensor * t, std::vector<float> & out, bool host_accessible) {
+    if (!t || t->type != QUANT_TENSOR_TYPE_F32) {
+        return false;
+    }
+    if (quant_tensor_is_contiguous(t)) {
+        out.resize(static_cast<size_t>(quant_tensor_nelements(t)));
+        quant_tensor_backend_tensor_get(t, out.data(), 0, out.size() * sizeof(float));
+        return true;
+    }
+    if (!host_accessible || !t->data) {
         return false;
     }
     const int64_t n0 = t->ne[0], n1 = t->ne[1], n2 = t->ne[2], n3 = t->ne[3];
@@ -228,10 +242,27 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
         quant_tensor_free(static_cast<quant_tensor_context *>(ctx_));
         ctx_ = nullptr;
     }
-    if (!backend_) {
-        backend_ = quant_tensor_backend_cpu_init();
-        if (!backend_) {
-            return fail("executor: cpu backend init failed");
+    if (!backend_initialized_ || backend_kind_ != options.backend) {
+        if (backend_) {
+            quant_tensor_backend_free(static_cast<quant_tensor_backend_t>(backend_));
+            backend_ = nullptr;
+        }
+        backend_kind_ = options.backend;
+        backend_initialized_ = true;
+        if (options.backend == FusionExecutorBackend::Vulkan) {
+#if defined(QUANT_TENSOR_HAS_VULKAN_BACKEND)
+            backend_ = quant_tensor_backend_vk_init(0);
+            if (!backend_) {
+                return fail("executor: vulkan backend init failed (no Vulkan device)");
+            }
+#else
+            return fail("executor: vulkan backend requested but tensor-core Vulkan is not compiled in (QUANT_TENSOR_VULKAN=OFF)");
+#endif
+        } else {
+            backend_ = quant_tensor_backend_cpu_init();
+            if (!backend_) {
+                return fail("executor: cpu backend init failed");
+            }
         }
     }
     auto * backend = static_cast<quant_tensor_backend_t>(backend_);
@@ -1753,19 +1784,20 @@ case FusionOp::kMulMatId: {
     if (!quant_tensor_backend_alloc_ctx_tensors(ctx, backend)) {
         return fail("executor: backend tensor allocation failed");
     }
+    // Backend-safe transfers: tensor data pointers are only host memory on
+    // the CPU backend; device backends require tensor_set/tensor_get.
     for (auto & [t, src] : st.pending_copies) {
-        if (t->data && src) {
-            std::memcpy(t->data, src, static_cast<size_t>(quant_tensor_nbytes(t)));
+        if (src) {
+            quant_tensor_backend_tensor_set(t, src, 0, static_cast<size_t>(quant_tensor_nbytes(t)));
         }
     }
     for (auto * t : st.zero_on_alloc) {
-        if (t->data) {
-            std::memset(t->data, 0, static_cast<size_t>(quant_tensor_nbytes(t)));
-        }
+        std::vector<uint8_t> zeros(static_cast<size_t>(quant_tensor_nbytes(t)), 0);
+        quant_tensor_backend_tensor_set(t, zeros.data(), 0, zeros.size());
     }
     for (auto & [t, bytes] : st.owned_fills) {
-        if (t->data && !bytes.empty()) {
-            std::memcpy(t->data, bytes.data(),
+        if (!bytes.empty()) {
+            quant_tensor_backend_tensor_set(t, bytes.data(), 0,
                         std::min(bytes.size(), static_cast<size_t>(quant_tensor_nbytes(t))));
         }
     }
@@ -1776,12 +1808,14 @@ case FusionOp::kMulMatId: {
         return fail("executor: v1 logits must be F32");
     }
     const int64_t n = quant_tensor_nelements(logits_tensor);
-    logits_out.assign(static_cast<const float *>(logits_tensor->data),
-                      static_cast<const float *>(logits_tensor->data) + n);
+    logits_out.resize(static_cast<size_t>(n));
+    quant_tensor_backend_tensor_get(logits_tensor, logits_out.data(), 0,
+                                    static_cast<size_t>(n) * sizeof(float));
     if (embd_out) {
         const int64_t m = quant_tensor_nelements(embd_tensor);
-        embd_out->assign(static_cast<const float *>(embd_tensor->data),
-                         static_cast<const float *>(embd_tensor->data) + m);
+        embd_out->resize(static_cast<size_t>(m));
+        quant_tensor_backend_tensor_get(embd_tensor, embd_out->data(), 0,
+                                        static_cast<size_t>(m) * sizeof(float));
     }
 
     // KV-cache capture, then named-state snapshot. Both run only after a
@@ -1792,8 +1826,9 @@ case FusionOp::kMulMatId: {
         for (const auto & cap : st.kv_captures) {
             std::vector<float> ck;
             std::vector<float> cv;
-            if (!copy_tensor_f32_strided(cap.k, ck) || !copy_tensor_f32_strided(cap.v, cv)) {
-                return fail("executor: kv-cache capture requires F32 K/V tensors");
+            const bool host_accessible = (options.backend == FusionExecutorBackend::Cpu);
+            if (!copy_tensor_f32_strided(cap.k, ck, host_accessible) || !copy_tensor_f32_strided(cap.v, cv, host_accessible)) {
+                return fail("executor: kv-cache capture requires F32 K/V tensors (contiguous, or strided on the CPU backend)");
             }
             if (static_cast<int64_t>(ck.size()) != cap.head_dim * cap.n_head_kv * cap.n_tokens ||
                 static_cast<int64_t>(cv.size()) != cap.head_dim * cap.n_head_kv * cap.n_tokens) {
@@ -1847,7 +1882,7 @@ case FusionOp::kMulMatId: {
         // this run's pending copies.
         std::vector<std::pair<std::string, FusionStateTensor>> snapshots;
         for (const auto & rec : st.named_input_tensors) {
-            if (!rec.tensor || !rec.tensor->data) {
+            if (!rec.tensor) {
                 continue;
             }
             bool already = false;
@@ -1880,20 +1915,22 @@ case FusionOp::kMulMatId: {
             FusionStateTensor snap;
             snap.type = rec.type;
             const int64_t n = quant_tensor_nelements(rec.tensor);
+            // Named inputs are contiguous allocations; read them back through
+            // the backend so device buffers work too.
+            std::vector<uint8_t> host_bytes(static_cast<size_t>(quant_tensor_nbytes(rec.tensor)));
+            quant_tensor_backend_tensor_get(rec.tensor, host_bytes.data(), 0, host_bytes.size());
             if (rec.type == ArchElemType::F32) {
-                snap.f32.assign(static_cast<const float *>(rec.tensor->data),
-                                static_cast<const float *>(rec.tensor->data) + n);
+                snap.f32.resize(static_cast<size_t>(n));
+                std::memcpy(snap.f32.data(), host_bytes.data(), static_cast<size_t>(n) * sizeof(float));
             } else if (rec.type == ArchElemType::I32) {
-                snap.i32.assign(static_cast<const int32_t *>(rec.tensor->data),
-                                static_cast<const int32_t *>(rec.tensor->data) + n);
+                snap.i32.resize(static_cast<size_t>(n));
+                std::memcpy(snap.i32.data(), host_bytes.data(), static_cast<size_t>(n) * sizeof(int32_t));
             } else if (rec.type == ArchElemType::F16 || rec.type == ArchElemType::BF16) {
-                snap.h16.assign(static_cast<const uint16_t *>(rec.tensor->data),
-                                static_cast<const uint16_t *>(rec.tensor->data) + n);
+                snap.h16.resize(static_cast<size_t>(n));
+                std::memcpy(snap.h16.data(), host_bytes.data(), static_cast<size_t>(n) * sizeof(uint16_t));
             } else {
                 // Quantized: snapshot the packed block bytes verbatim.
-                const size_t nbytes = static_cast<size_t>(quant_tensor_nbytes(rec.tensor));
-                snap.bytes.assign(static_cast<const uint8_t *>(rec.tensor->data),
-                                  static_cast<const uint8_t *>(rec.tensor->data) + nbytes);
+                snap.bytes = host_bytes;
                 snap.elem_count = n;
             }
             snapshots.emplace_back(rec.name, std::move(snap));
