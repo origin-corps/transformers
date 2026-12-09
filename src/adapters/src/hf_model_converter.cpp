@@ -1614,6 +1614,7 @@ enum class SpecId {
     Mimo2, Zaya1,
     Sarashina2, Xing40, Dots3Note,
     HyV4, BailingMoe3,
+    Ministral3,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -1804,6 +1805,19 @@ const std::vector<ArchSpec>& specs() {
             spec.norm_plus_one = true;
             spec.skip_lm_head = true;
             spec.spm_tokenizer = true;
+            out.push_back(std::move(spec));
+        }
+        {   // ministral3 (Mistral-attention dense decoder; yarn rope +
+            // llama4-style per-token attention temperature scaling on Q,
+            // emitted as mistral3 metadata for the builder IR)
+            ArchSpec spec;
+            spec.id = SpecId::Ministral3;
+            spec.wire_arch = "mistral3";
+            spec.hf_archs = {"Ministral3ForCausalLM", "Ministral3Model", "ministral3"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.tokenizer_model = "llama";
+            spec.generic_meta = false;
+            spec.permute_qk = true;
             out.push_back(std::move(spec));
         }
         {   // gemma3 text (conditional-generation checkpoints: vision tensors
@@ -5160,6 +5174,44 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Ministral3: {
+            if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
+            if (auto ctx = cfg.u64({"max_position_embeddings"})) meta_u32(file, arch_key(arch, ".context_length"), *ctx);
+            if (geom.hidden) meta_u32(file, arch_key(arch, ".embedding_length"), *geom.hidden);
+            if (auto ffn = cfg.u64({"intermediate_size"})) meta_u32(file, arch_key(arch, ".feed_forward_length"), *ffn);
+            if (geom.heads) meta_u32(file, arch_key(arch, ".attention.head_count"), *geom.heads);
+            if (geom.heads) meta_u32(file, arch_key(arch, ".attention.head_count_kv"), geom.kv_heads.value_or(*geom.heads));
+            if (auto eps = cfg.f64({"rms_norm_eps"})) meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"), *eps);
+            if (geom.head_dim) {
+                meta_u32(file, arch_key(arch, ".attention.key_length"), *geom.head_dim);
+                meta_u32(file, arch_key(arch, ".attention.value_length"), *geom.head_dim);
+                meta_u32(file, arch_key(arch, ".rope.dimension_count"), *geom.head_dim);
+            }
+            double theta = cfg.rope_f64({"rope_theta"}).value_or(cfg.f64({"rope_theta"}).value_or(10000.0));
+            meta_f32(file, arch_key(arch, ".rope.freq_base"), theta);
+            meta_str(file, arch_key(arch, ".rope.scaling.type"), "yarn");
+            if (auto v = cfg.rope_f64({"factor"})) meta_f32(file, arch_key(arch, ".rope.scaling.factor"), *v);
+            if (auto v = cfg.rope_u64({"original_max_position_embeddings"})) {
+                meta_u32(file, arch_key(arch, ".rope.scaling.original_context_length"), *v);
+            }
+            if (auto v = cfg.rope_f64({"mscale_all_dim"})) meta_f32(file, arch_key(arch, ".rope.scaling.attn_factor"), *v);
+            if (auto v = cfg.rope_f64({"beta_fast"})) meta_f32(file, arch_key(arch, ".rope.scaling.beta_fast"), *v);
+            if (auto v = cfg.rope_f64({"beta_slow"})) meta_f32(file, arch_key(arch, ".rope.scaling.beta_slow"), *v);
+            if (auto v = cfg.rope_f64({"llama_4_scaling_beta"})) {
+                meta_f32(file, arch_key(arch, ".attention.temperature_scale"), *v);
+            }
+            if (auto v = cfg.u64({"sliding_window"})) meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            const Json* layer_types = cfg.find("layer_types");
+            if (layer_types != nullptr && layer_types->type == Json::Type::Array) {
+                std::vector<uint32_t> pattern;
+                for (const Json& item : layer_types->array) {
+                    pattern.push_back(item.type == Json::Type::String && item.str == "sliding_attention" ? 1u : 0u);
+                }
+                file.metadata.emplace_back(arch_key(arch, ".attention.sliding_window_pattern"),
+                                           ModelWireValue::make_uint32_array(pattern));
+            }
+            break;
+        }
         case SpecId::Gemma3: {
             if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
             meta_u32(file, arch_key(arch, ".context_length"), cfg.u64({"max_position_embeddings"}).value_or(131072));
@@ -8174,6 +8226,25 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             !cfg.u64({"first_k_dense_replace"}) || !cfg.f64({"routed_scaling_factor"}) ||
             !cfg.boolean("norm_topk_prob") || !cfg.f64({"kda_lower_bound"})) {
             fail("bailingmoe3: config.json missing required KDA/MLA/MoE fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::Ministral3) {
+        // Pinned Ministral3Model.set_gguf_parameters asserts yarn rope.
+        const Json* rp = cfg.rope_params();
+        std::string rope_type;
+        if (rp != nullptr && rp->type == Json::Type::Object) {
+            if (const Json* rt = rp->find("rope_type")) {
+                if (rt->type == Json::Type::String) rope_type = lower_ascii(rt->str);
+            }
+            if (rope_type.empty()) {
+                if (const Json* rt = rp->find("type")) {
+                    if (rt->type == Json::Type::String) rope_type = lower_ascii(rt->str);
+                }
+            }
+        }
+        if (rope_type != "yarn") {
+            fail("ministral3: rope_parameters.rope_type must be yarn (got '" + rope_type + "')");
             return;
         }
     }

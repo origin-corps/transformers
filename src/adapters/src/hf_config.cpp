@@ -250,6 +250,7 @@ HfArchMapping hf_config_to_arch_hparams(const HfPretrainedConfig& cfg) {
         {"cwm", "llama", "cwm dense llama backbone (llama3 rope scaling via converter rope_freqs; sliding_window/layer_types recorded but no Fusion SWA slot, as for mistral)"},
         {"hyperclovax", "granite", "hyperclovax granite-family decoder with peri-layer post norms (use_post_norm tensors probed by builder; scales via granite metadata)"},
         {"vaultgemma", "gemma2", "vaultgemma gemma2 variant without post-attention/post-ffw norms (builder probes post-norm presence; query_pre_attn_scalar scale + sliding pattern via converter metadata)"},
+        {"ministral3", "mistral3", "ministral3 dense decoder on the mistral3 backbone (yarn rope + llama4 temperature scaling + sliding pattern emitted as converter metadata)"},
     };
     const FamilyRule* rule = nullptr;
     for (const FamilyRule& candidate : kRules) {
