@@ -246,6 +246,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/maion_coder.cpp
   src/model/arch/deepseek2.cpp
   src/model/arch/glm_dsa.cpp
+  src/model/arch/deepseek32.cpp
   src/model/arch/dream.cpp
   src/model/arch/flint.cpp
   src/model/arch/kolibri1.cpp
