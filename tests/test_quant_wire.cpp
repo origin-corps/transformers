@@ -836,7 +836,215 @@ void test_gemma_loudfail_and_generic() {
           "Gemma2 peek arch/context: " + peek_arch + "/" + std::to_string(peek_ctx));
 }
 
-void test_qwen3moe_no_alias_loudfail() {
+void test_qwen2_dense_e2e() {
+    std::vector<RawFixture> tensors;
+    tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 8}, seqf(100, 40)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.weight", {8, 8}, seqf(0, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.bias", {8}, seqf(1000, 8)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.weight", {8, 8}, seqf(200, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.bias", {8}, seqf(1100, 8)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.weight", {8, 8}, seqf(300, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.bias", {8}, seqf(1200, 8)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.weight", {8, 8}, seqf(400, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.bias", {8}, seqf(1300, 8)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate_proj.weight", {16, 8}, seqf(500, 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.down_proj.weight", {8, 16}, seqf(600, 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.up_proj.weight", {16, 8}, seqf(700, 128)));
+    tensors.push_back(raw_f32("model.layers.0.input_layernorm.weight", {8}, seqf(800, 8)));
+    tensors.push_back(raw_f32("model.layers.0.post_attention_layernorm.weight", {8}, seqf(900, 8)));
+    tensors.push_back(raw_f32("model.norm.weight", {8}, seqf(1000, 8)));
+    const auto dir = make_hf_case(
+        "fixture_quant_wire_qwen2",
+        "{\"architectures\":[\"Qwen2ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rope_theta\":1000000.0,"
+        "\"tie_word_embeddings\":true}",
+        tensors);
+    HfConversionOptions options;
+    HfConversionReport rep_gguf, rep_quant;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_qwen2_bridge.gguf", options, rep_gguf);
+    check(rep_gguf.ok, "Qwen2 HF -> GGUF: " +
+                           (rep_gguf.errors.empty() ? std::string{} : rep_gguf.errors.front()));
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_qwen2_native.quant", options, rep_quant);
+    check(rep_quant.ok, "Qwen2 HF -> .quant: " +
+                            (rep_quant.errors.empty() ? std::string{} : rep_quant.errors.front()));
+    if (!rep_gguf.ok || !rep_quant.ok) return;
+    check(quant_wire_unmirrored_message("fixture_qwen2_native.quant").empty(),
+          "Qwen2 .quant fully native-mirrored (incl. biases)");
+
+    ModelWireFile from_gguf;
+    ModelWireIoResult io;
+    read_model_wire_file("fixture_qwen2_bridge.gguf", from_gguf, io);
+    check(io.ok, "Qwen2 bridge readable: " + io.error);
+
+    quant::DenseModel dense_quant;
+    bool loaded = false;
+    try {
+        dense_quant.load("fixture_qwen2_native.quant");
+        loaded = true;
+    } catch (const std::exception& e) {
+        check(false, std::string("Qwen2 DenseModel::load(.quant) succeeds: ") + e.what());
+    }
+    if (!loaded) return;
+
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 5;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 2;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 256;
+    cfg.rope_theta = 1000000.0f;
+    quant::DenseModel dense_wire(cfg);
+    auto copy_into = [&](quant::Tensor& dst, const char* wire_name) {
+        const ModelWireTensor* src = from_gguf.find_tensor(wire_name);
+        if (src == nullptr) return;
+        const auto vals = read_wire_f32(*src);
+        std::memcpy(dst.data<float>(), vals.data(),
+                    static_cast<size_t>(dst.numel()) * sizeof(float));
+    };
+    copy_into(dense_wire.tok_embeddings->weight, "token_embd.weight");
+    copy_into(dense_wire.norm->weight, "output_norm.weight");
+    // Tied embeddings: lm_head shares token_embd (no output.weight on wire).
+    copy_into(dense_wire.lm_head->weight, "token_embd.weight");
+    auto& blk = *dense_wire.layers[0];
+    copy_into(blk.attention_norm.weight, "blk.0.attn_norm.weight");
+    copy_into(blk.ffn_norm.weight, "blk.0.ffn_norm.weight");
+    copy_into(blk.attention.q_proj.weight, "blk.0.attn_q.weight");
+    copy_into(blk.attention.k_proj.weight, "blk.0.attn_k.weight");
+    copy_into(blk.attention.v_proj.weight, "blk.0.attn_v.weight");
+    copy_into(blk.attention.o_proj.weight, "blk.0.attn_output.weight");
+    copy_into(blk.attention.q_proj.bias, "blk.0.attn_q.bias");
+    copy_into(blk.attention.k_proj.bias, "blk.0.attn_k.bias");
+    copy_into(blk.attention.v_proj.bias, "blk.0.attn_v.bias");
+    copy_into(blk.attention.o_proj.bias, "blk.0.attn_output.bias");
+    copy_into(blk.ffn.gate_proj.weight, "blk.0.ffn_gate.weight");
+    copy_into(blk.ffn.up_proj.weight, "blk.0.ffn_up.weight");
+    copy_into(blk.ffn.down_proj.weight, "blk.0.ffn_down.weight");
+
+    quant::Tensor ids(quant::Shape{1, 2});
+    quant::Tensor pos(quant::Shape{1, 2});
+    ids.data<float>()[0] = 3.0f;
+    ids.data<float>()[1] = 4.0f;
+    pos.data<float>()[0] = 0.0f;
+    pos.data<float>()[1] = 1.0f;
+    const quant::Tensor logits_q = dense_quant.forward(ids, pos, nullptr);
+    const quant::Tensor logits_w = dense_wire.forward(ids, pos, nullptr);
+    bool same = logits_q.numel() == logits_w.numel() && logits_q.numel() > 0;
+    for (int64_t i = 0; i < logits_q.numel() && same; ++i)
+        same = std::memcmp(&logits_q.data<float>()[i], &logits_w.data<float>()[i],
+                           sizeof(float)) == 0;
+    check(same, "Qwen2 DenseModel .quant logits bitwise equal wire-path logits (biases assigned)");
+}
+
+void test_qwen3_dense_e2e() {
+    std::vector<RawFixture> tensors;
+    tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 8}, seqf(100, 40)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.weight", {8, 8}, seqf(0, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.bias", {8}, seqf(1000, 8)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.weight", {8, 8}, seqf(200, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.weight", {8, 8}, seqf(300, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.weight", {8, 8}, seqf(400, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_norm.weight", {4}, seqf(1300, 4)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_norm.weight", {4}, seqf(1400, 4)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate_proj.weight", {16, 8}, seqf(500, 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.down_proj.weight", {8, 16}, seqf(600, 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.up_proj.weight", {16, 8}, seqf(700, 128)));
+    tensors.push_back(raw_f32("model.layers.0.input_layernorm.weight", {8}, seqf(800, 8)));
+    tensors.push_back(raw_f32("model.layers.0.post_attention_layernorm.weight", {8}, seqf(900, 8)));
+    tensors.push_back(raw_f32("model.norm.weight", {8}, seqf(1000, 8)));
+    tensors.push_back(raw_f32("lm_head.weight", {5, 8}, seqf(1100, 40)));
+    const auto dir = make_hf_case(
+        "fixture_quant_wire_qwen3",
+        "{\"architectures\":[\"Qwen3ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rope_theta\":1000000.0}",
+        tensors);
+    HfConversionOptions options;
+    HfConversionReport rep_gguf, rep_quant;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_qwen3_bridge.gguf", options, rep_gguf);
+    check(rep_gguf.ok, "Qwen3 HF -> GGUF: " +
+                           (rep_gguf.errors.empty() ? std::string{} : rep_gguf.errors.front()));
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_qwen3_native.quant", options, rep_quant);
+    check(rep_quant.ok, "Qwen3 HF -> .quant: " +
+                            (rep_quant.errors.empty() ? std::string{} : rep_quant.errors.front()));
+    if (!rep_gguf.ok || !rep_quant.ok) return;
+    check(quant_wire_unmirrored_message("fixture_qwen3_native.quant").empty(),
+          "Qwen3 .quant fully native-mirrored (incl. QK norms)");
+
+    ModelWireFile from_gguf;
+    ModelWireIoResult io;
+    read_model_wire_file("fixture_qwen3_bridge.gguf", from_gguf, io);
+    check(io.ok, "Qwen3 bridge readable: " + io.error);
+
+    quant::DenseModel dense_quant;
+    bool loaded = false;
+    try {
+        dense_quant.load("fixture_qwen3_native.quant");
+        loaded = true;
+    } catch (const std::exception& e) {
+        check(false, std::string("Qwen3 DenseModel::load(.quant) succeeds: ") + e.what());
+    }
+    if (!loaded) return;
+    check(dense_quant.layers[0]->attention.q_norm.has_value() &&
+              dense_quant.layers[0]->attention.k_norm.has_value(),
+          "Qwen3 native load created QK norms from map");
+
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 5;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 2;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 256;
+    cfg.rope_theta = 1000000.0f;
+    quant::DenseModel dense_wire(cfg);
+    auto copy_into = [&](quant::Tensor& dst, const char* wire_name) {
+        const ModelWireTensor* src = from_gguf.find_tensor(wire_name);
+        if (src == nullptr) return;
+        const auto vals = read_wire_f32(*src);
+        std::memcpy(dst.data<float>(), vals.data(),
+                    static_cast<size_t>(dst.numel()) * sizeof(float));
+    };
+    copy_into(dense_wire.tok_embeddings->weight, "token_embd.weight");
+    copy_into(dense_wire.norm->weight, "output_norm.weight");
+    copy_into(dense_wire.lm_head->weight, "output.weight");
+    auto& blk = *dense_wire.layers[0];
+    copy_into(blk.attention_norm.weight, "blk.0.attn_norm.weight");
+    copy_into(blk.ffn_norm.weight, "blk.0.ffn_norm.weight");
+    copy_into(blk.attention.q_proj.weight, "blk.0.attn_q.weight");
+    copy_into(blk.attention.k_proj.weight, "blk.0.attn_k.weight");
+    copy_into(blk.attention.v_proj.weight, "blk.0.attn_v.weight");
+    copy_into(blk.attention.o_proj.weight, "blk.0.attn_output.weight");
+    copy_into(blk.attention.q_proj.bias, "blk.0.attn_q.bias");
+    blk.attention.q_norm.emplace(cfg.head_dim, cfg.norm_eps);
+    copy_into(blk.attention.q_norm->weight, "blk.0.attn_q_norm.weight");
+    blk.attention.k_norm.emplace(cfg.head_dim, cfg.norm_eps);
+    copy_into(blk.attention.k_norm->weight, "blk.0.attn_k_norm.weight");
+    copy_into(blk.ffn.gate_proj.weight, "blk.0.ffn_gate.weight");
+    copy_into(blk.ffn.up_proj.weight, "blk.0.ffn_up.weight");
+    copy_into(blk.ffn.down_proj.weight, "blk.0.ffn_down.weight");
+
+    quant::Tensor ids(quant::Shape{1, 2});
+    quant::Tensor pos(quant::Shape{1, 2});
+    ids.data<float>()[0] = 3.0f;
+    ids.data<float>()[1] = 4.0f;
+    pos.data<float>()[0] = 0.0f;
+    pos.data<float>()[1] = 1.0f;
+    const quant::Tensor logits_q = dense_quant.forward(ids, pos, nullptr);
+    const quant::Tensor logits_w = dense_wire.forward(ids, pos, nullptr);
+    bool same = logits_q.numel() == logits_w.numel() && logits_q.numel() > 0;
+    for (int64_t i = 0; i < logits_q.numel() && same; ++i)
+        same = std::memcmp(&logits_q.data<float>()[i], &logits_w.data<float>()[i],
+                           sizeof(float)) == 0;
+    check(same, "Qwen3 DenseModel .quant logits bitwise equal wire-path logits (QK-norm)");
+}
+
+void test_qwen3moe_e2e() {
     std::vector<RawFixture> tensors;
     tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 8}, seqf(100, 40)));
     tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.weight", {8, 8}, seqf(0, 64)));
@@ -860,19 +1068,100 @@ void test_qwen3moe_no_alias_loudfail() {
         "\"num_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":8}",
         tensors);
     HfConversionOptions options;
-    HfConversionReport rep;
-    convert_hf_dir_to_model_wire(dir.string(), "fixture_qwen3moe_native.quant", options, rep);
-    check(rep.ok, "Qwen3MoE HF -> .quant conversion succeeds (wire path): " +
-                      (rep.errors.empty() ? std::string{} : rep.errors.front()));
-    if (!rep.ok) return;
-    quant::QuantReader native("fixture_qwen3moe_native.quant");
-    bool has_alias = false;
-    for (const std::string& n : native.tensor_names())
-        has_alias = has_alias || n == "tok_embeddings.weight";
-    check(!has_alias, "Qwen3MoE (QK-norm) carries no DenseModel/MoEModel aliases");
-    const std::string msg = quant_wire_unmirrored_message("fixture_qwen3moe_native.quant");
-    check(msg.find("QK-norm") != std::string::npos,
-          "Qwen3MoE unmirrored message names QK-norm reason: " + msg);
+    HfConversionReport rep_gguf, rep_quant;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_qwen3moe_bridge.gguf", options, rep_gguf);
+    check(rep_gguf.ok, "Qwen3MoE HF -> GGUF: " +
+                           (rep_gguf.errors.empty() ? std::string{} : rep_gguf.errors.front()));
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_qwen3moe_native.quant", options, rep_quant);
+    check(rep_quant.ok, "Qwen3MoE HF -> .quant: " +
+                            (rep_quant.errors.empty() ? std::string{} : rep_quant.errors.front()));
+    if (!rep_gguf.ok || !rep_quant.ok) return;
+    check(quant_wire_unmirrored_message("fixture_qwen3moe_native.quant").empty(),
+          "Qwen3MoE .quant fully native-mirrored (incl. QK norms + experts)");
+
+    ModelWireFile from_gguf;
+    ModelWireIoResult io;
+    read_model_wire_file("fixture_qwen3moe_bridge.gguf", from_gguf, io);
+    check(io.ok, "Qwen3MoE bridge readable: " + io.error);
+
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 5;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 256;
+    quant::moe::MoEAllConfig moe_cfg;
+    moe_cfg.num_experts = 2;
+    moe_cfg.top_k = 1;
+    moe_cfg.expert_hidden_size = 8;
+    moe_cfg.use_shared_expert = false;
+    moe_cfg.num_shared_experts = 0;
+
+    quant::MoEModel moe_quant(cfg, moe_cfg);
+    bool loaded = false;
+    try {
+        moe_quant.load("fixture_qwen3moe_native.quant");
+        loaded = true;
+    } catch (const std::exception& e) {
+        check(false, std::string("Qwen3MoE MoEModel::load(.quant) succeeds: ") + e.what());
+    }
+    if (!loaded) return;
+    check(moe_quant.layers[0].attention.q_norm.has_value() &&
+              moe_quant.layers[0].attention.k_norm.has_value(),
+          "Qwen3MoE native load created QK norms from map");
+
+    quant::MoEModel moe_wire(cfg, moe_cfg);
+    auto copy_into = [&](quant::Tensor& dst, const ModelWireTensor* src, size_t float_off) {
+        const auto vals = read_wire_f32(*src);
+        std::memcpy(dst.data<float>(), vals.data() + float_off,
+                    static_cast<size_t>(dst.numel()) * sizeof(float));
+    };
+    copy_into(moe_wire.tok_embeddings->weight, from_gguf.find_tensor("token_embd.weight"), 0);
+    copy_into(moe_wire.norm->weight, from_gguf.find_tensor("output_norm.weight"), 0);
+    copy_into(moe_wire.lm_head->weight, from_gguf.find_tensor("output.weight"), 0);
+    auto& blk = moe_wire.layers[0];
+    copy_into(blk.attention_norm.weight, from_gguf.find_tensor("blk.0.attn_norm.weight"), 0);
+    copy_into(blk.ffn_norm.weight, from_gguf.find_tensor("blk.0.ffn_norm.weight"), 0);
+    copy_into(blk.attention.q_proj.weight, from_gguf.find_tensor("blk.0.attn_q.weight"), 0);
+    copy_into(blk.attention.k_proj.weight, from_gguf.find_tensor("blk.0.attn_k.weight"), 0);
+    copy_into(blk.attention.v_proj.weight, from_gguf.find_tensor("blk.0.attn_v.weight"), 0);
+    copy_into(blk.attention.o_proj.weight, from_gguf.find_tensor("blk.0.attn_output.weight"), 0);
+    blk.attention.q_norm.emplace(cfg.head_dim, cfg.norm_eps);
+    copy_into(blk.attention.q_norm->weight, from_gguf.find_tensor("blk.0.attn_q_norm.weight"), 0);
+    blk.attention.k_norm.emplace(cfg.head_dim, cfg.norm_eps);
+    copy_into(blk.attention.k_norm->weight, from_gguf.find_tensor("blk.0.attn_k_norm.weight"), 0);
+    copy_into(blk.moe->router_weight.weight, from_gguf.find_tensor("blk.0.ffn_gate_inp.weight"), 0);
+    const ModelWireTensor* gate_exps = from_gguf.find_tensor("blk.0.ffn_gate_exps.weight");
+    const ModelWireTensor* up_exps = from_gguf.find_tensor("blk.0.ffn_up_exps.weight");
+    const ModelWireTensor* down_exps = from_gguf.find_tensor("blk.0.ffn_down_exps.weight");
+    const uint64_t per_expert = gate_exps != nullptr && gate_exps->element_count().has_value()
+                                    ? *gate_exps->element_count() / 2
+                                    : 64;
+    for (uint64_t e = 0; e < 2; ++e) {
+        copy_into(blk.moe->experts[e].gate_proj.weight, gate_exps,
+                  static_cast<size_t>(e * per_expert));
+        copy_into(blk.moe->experts[e].up_proj.weight, up_exps,
+                  static_cast<size_t>(e * per_expert));
+        copy_into(blk.moe->experts[e].down_proj.weight, down_exps,
+                  static_cast<size_t>(e * per_expert));
+    }
+
+    quant::Tensor ids(quant::Shape{1, 2});
+    quant::Tensor pos(quant::Shape{1, 2});
+    ids.data<float>()[0] = 3.0f;
+    ids.data<float>()[1] = 4.0f;
+    pos.data<float>()[0] = 0.0f;
+    pos.data<float>()[1] = 1.0f;
+    const quant::Tensor logits_q = moe_quant.forward(ids, pos, nullptr);
+    const quant::Tensor logits_w = moe_wire.forward(ids, pos, nullptr);
+    bool same = logits_q.numel() == logits_w.numel() && logits_q.numel() > 0;
+    for (int64_t i = 0; i < logits_q.numel() && same; ++i)
+        same = std::memcmp(&logits_q.data<float>()[i], &logits_w.data<float>()[i],
+                           sizeof(float)) == 0;
+    check(same, "Qwen3MoE MoEModel .quant logits bitwise equal wire-path logits (QK-norm)");
 }
 
 void test_uneven_stack_loudfail() {
@@ -1010,7 +1299,9 @@ int main() {
     test_moe_e2e_qwen2moe();
     test_mixtral_e2e();
     test_gemma_loudfail_and_generic();
-    test_qwen3moe_no_alias_loudfail();
+    test_qwen2_dense_e2e();
+    test_qwen3_dense_e2e();
+    test_qwen3moe_e2e();
     test_uneven_stack_loudfail();
     test_peek_llama();
     test_loud_failures();
