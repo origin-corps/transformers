@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 107, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 108, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 50, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 49, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -2555,6 +2555,120 @@ int main() {
                 check(graph->node_count(FusionOp::kAttn) == 1, "qwen3next full attn node");
                 check(graph->node_count(FusionOp::kMulMatId) == 2, "qwen3next moe nodes");
                 check(graph->node_count(FusionOp::kRepeat) == 2, "qwen3next head repeat interleave");
+            }
+        }
+
+        // bailingmoe3 (KDA layer + MLA layer + dense lead + clamped MoE/shared)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_layer = 2;
+            const int64_t head_dim = 8, d_inner = 32, d_conv = 4;
+            const int64_t n_head = 4, head_k = 16, head_v = 16, rope_dim = 8;
+            const int64_t nope_dim = head_k - rope_dim;
+            const int64_t kv_lora = 16, q_lora = 16;
+            const int64_t n_ff = 64, n_expert = 4;
+
+            quant::MockGgufWriter w;
+            const std::string a = "bailingmoe3";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-bailingmoe3");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_layer);
+            w.add_u32(a + ".feed_forward_length", n_ff);
+            w.add_u32(a + ".feed_forward_length_shexp", n_ff);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32(a + ".attention.head_count_kv", n_head);
+            w.add_u32(a + ".attention.key_length", head_k);
+            w.add_u32(a + ".attention.value_length", head_v);
+            w.add_u32(a + ".attention.key_length_mla", head_k);
+            w.add_u32(a + ".attention.value_length_mla", head_v);
+            w.add_u32(a + ".attention.kv_lora_rank", kv_lora);
+            w.add_u32(a + ".attention.q_lora_rank", q_lora);
+            w.add_u32(a + ".rope.dimension_count", rope_dim);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".ssm.conv_kernel", d_conv);
+            w.add_u32(a + ".kda.head_dim", head_dim);
+            w.add_bool(a + ".kda.safe_gate", true);
+            w.add_f32(a + ".kda.gate_lower_bound", -5.0f);
+            w.add_f32(a + ".swiglu_clamp_exp", 7.0f);
+            w.add_u32(a + ".expert_shared_count", 1);
+            w.add_u32(a + ".leading_dense_block_count", 1);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32(a + ".expert_feed_forward_length", n_ff);
+            w.add_u32(a + ".expert_gating_func", 2); // sigmoid wire
+            w.add_bool(a + ".expert_weights_norm", true);
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            for (int i = 0; i < n_layer; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                if (i == 0) {
+                    w.add_tensor(b + "ssm_conv1d_q.weight", {d_conv, 1, d_inner, 1});
+                    w.add_tensor(b + "ssm_conv1d_k.weight", {d_conv, 1, d_inner, 1});
+                    w.add_tensor(b + "ssm_conv1d_v.weight", {d_conv, 1, d_inner, 1});
+                    w.add_tensor(b + "attn_q.weight", {n_embd, d_inner});
+                    w.add_tensor(b + "attn_k.weight", {n_embd, d_inner});
+                    w.add_tensor(b + "attn_v.weight", {n_embd, d_inner});
+                    w.add_tensor(b + "ssm_f_a.weight", {n_embd, d_inner});
+                    w.add_tensor(b + "ssm_beta.weight", {n_embd, n_head});
+                    w.add_tensor(b + "ssm_a", {1, n_head});
+                    w.add_tensor(b + "ssm_dt.bias", {d_inner});
+                    w.add_tensor(b + "ssm_g_a.weight", {n_embd, d_inner});
+                    w.add_tensor(b + "ssm_norm.weight", {head_dim});
+                    w.add_tensor(b + "attn_output.weight", {d_inner, n_embd});
+                } else {
+                    w.add_tensor(b + "attn_q_a.weight", {n_embd, q_lora});
+                    w.add_tensor(b + "attn_q_a_norm.weight", {q_lora});
+                    w.add_tensor(b + "attn_q_b.weight", {q_lora, n_head * head_k});
+                    w.add_tensor(b + "attn_kv_a_mqa.weight", {n_embd, kv_lora + rope_dim});
+                    w.add_tensor(b + "attn_kv_a_norm.weight", {kv_lora});
+                    w.add_tensor(b + "attn_k_b.weight", {nope_dim, kv_lora, n_head});
+                    w.add_tensor(b + "attn_v_b.weight", {kv_lora, head_v, n_head});
+                    w.add_tensor(b + "attn_gate.weight", {n_embd, n_head});
+                    w.add_tensor(b + "attn_output.weight", {n_head * head_v, n_embd});
+                }
+                if (i == 0) {
+                    w.add_tensor(b + "ffn_gate.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_up.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down.weight", {n_ff, n_embd});
+                } else {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {n_embd, n_expert});
+                    w.add_tensor(b + "exp_probs_b.bias", {n_expert});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_up_exps.weight", {n_embd, n_ff, n_expert});
+                    w.add_tensor(b + "ffn_down_exps.weight", {n_ff, n_embd, n_expert});
+                    w.add_tensor(b + "ffn_gate_shexp.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_up_shexp.weight", {n_embd, n_ff});
+                    w.add_tensor(b + "ffn_down_shexp.weight", {n_ff, n_embd});
+                }
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("bailingmoe3 factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "bailingmoe3 factory creates model");
+            check(std::string(arch_wire_name(QuantArch::Bailingmoe3)) == "bailingmoe3", "wire name bailingmoe3");
+            if (res.model) {
+                check(res.model->hparams().kda_gate_lower_bound == -5.0f, "bailingmoe3 kda gate bound");
+                check(res.model->hparams().n_embd_head_kda == 8, "bailingmoe3 kda head dim");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50 && graph->t_logits.ne_dim(1) == 3, "bailingmoe3 logits dims");
+                check(graph->node_count(FusionOp::kGatedDeltaNet) == 1, "bailingmoe3 delta node");
+                check(graph->node_count(FusionOp::kSsmConv) == 3, "bailingmoe3 kda conv nodes");
+                check(graph->node_count(FusionOp::kAttn) == 1, "bailingmoe3 mla attn node");
+                check(graph->node_count(FusionOp::kMulMatId) == 1, "bailingmoe3 moe node");
+                bool clamp_seen = false;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kMulMatId &&
+                        n.iparams[2] == static_cast<int64_t>(FusionFfnAct::kSwigluClamp) && n.fparams[2] == 7.0f) {
+                        clamp_seen = true;
+                    }
+                }
+                check(clamp_seen, "bailingmoe3 swiglu clamp recorded");
             }
         }
 
