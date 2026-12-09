@@ -8,9 +8,13 @@
  */
 #include "fusion_mtmd_hf_audio_seq2seq.h"
 
+#include "quant/quant_format.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 
 // ---------------------------------------------------------------------------
 // Registry: every GAP-AUDIO / GAP-SEQ2SEQ row of
@@ -784,4 +788,337 @@ quant_tensor_tensor * fusion_mtmd_hf_expand_by_indices(
         return nullptr;
     }
     return quant_tensor_get_rows(ctx, x, idx_i32);
+}
+
+// ---------------------------------------------------------------------------
+// Native .quant audio loading (HQNT1 config convention; see header)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct ByteCursor {
+    const uint8_t * p;
+    const uint8_t * end;
+    bool ok() const { return p <= end; }
+    bool need(size_t n) const { return (size_t) (end - p) >= n; }
+    bool u32(uint32_t & v) {
+        if (!need(4)) return false;
+        std::memcpy(&v, p, 4); p += 4; return true;
+    }
+    bool u64(uint64_t & v) {
+        if (!need(8)) return false;
+        std::memcpy(&v, p, 8); p += 8; return true;
+    }
+    bool str(std::string & s) {
+        uint64_t len = 0;
+        if (!u64(len) || len > (uint64_t) (end - p)) return false;
+        s.assign((const char *) p, (size_t) len); p += len; return true;
+    }
+    bool skip(size_t n) {
+        if (!need(n)) return false;
+        p += n; return true;
+    }
+};
+
+void put_u32(std::vector<uint8_t> & b, uint32_t v) {
+    uint8_t t[4]; std::memcpy(t, &v, 4); b.insert(b.end(), t, t + 4);
+}
+void put_u64(std::vector<uint8_t> & b, uint64_t v) {
+    uint8_t t[8]; std::memcpy(t, &v, 8); b.insert(b.end(), t, t + 8);
+}
+void put_str(std::vector<uint8_t> & b, const std::string & s) {
+    put_u64(b, (uint64_t) s.size());
+    b.insert(b.end(), s.begin(), s.end());
+}
+uint64_t align_up(uint64_t v, uint64_t a) { return a <= 1 ? v : (v + a - 1) / a * a; }
+
+// Skip one GGUF KV value (v3 types 0..12). Returns false on bad type/truncation.
+bool skip_kv_value(ByteCursor & c, uint32_t type) {
+    switch (type) {
+        case 0: case 1: case 7: return c.skip(1);
+        case 2: case 3: return c.skip(2);
+        case 4: case 5: case 6: return c.skip(4);
+        case 10: case 11: case 12: return c.skip(8);
+        case 8: { std::string s; return c.str(s); }
+        case 9: {
+            uint32_t et = 0; uint64_t n = 0;
+            if (!c.u32(et) || !c.u64(n)) return false;
+            if (et == 8) { for (uint64_t i = 0; i < n; i++) { std::string s; if (!c.str(s)) return false; } return true; }
+            size_t esz = 0;
+            switch (et) { case 0: case 1: case 7: esz = 1; break; case 2: case 3: esz = 2; break;
+                          case 4: case 5: case 6: esz = 4; break; case 10: case 11: case 12: esz = 8; break;
+                          default: return false; }
+            if (n > (uint64_t) (c.end - c.p) / (esz ? esz : 1)) return false;
+            return c.skip((size_t) (n * esz));
+        }
+        default: return false;
+    }
+}
+
+// Walk GGUF KV entries; capture byte range and general.alignment (u32).
+bool scan_gguf_kv(ByteCursor & c, uint64_t n_kv, uint32_t & alignment, std::string & err, const char * what) {
+    alignment = 32;
+    for (uint64_t i = 0; i < n_kv; i++) {
+        std::string key;
+        uint32_t type = 0;
+        if (!c.str(key) || !c.u32(type)) { err = std::string("truncated GGUF KV at entry ") + std::to_string(i) + " in " + what; return false; }
+        if (key == "general.alignment" && type == 4) {
+            uint32_t v = 0;
+            if (!c.u32(v)) { err = std::string("truncated general.alignment in ") + what; return false; }
+            alignment = v;
+            continue;
+        }
+        if (!skip_kv_value(c, type)) { err = std::string("unsupported/truncated GGUF KV type ") + std::to_string(type) + " for key '" + key + "' in " + what; return false; }
+    }
+    return true;
+}
+
+std::string qerr(const char * path, const std::string & msg) {
+    return std::string("fusion_mtmd_hf_quant: '") + (path ? path : "?") + "': " + msg;
+}
+
+struct ShapeInfo { std::string name; std::vector<uint64_t> dims; };
+
+bool parse_hqnt_config(const std::vector<uint8_t> & cfg, uint64_t & n_kv,
+                       std::vector<uint8_t> & kv_bytes, uint32_t & alignment,
+                       std::vector<ShapeInfo> & shapes, std::string & err, const char * path) {
+    ByteCursor c{cfg.data(), cfg.data() + cfg.size()};
+    if (cfg.size() < 8 || std::memcmp(cfg.data(), "HQNT", 4) != 0) {
+        err = qerr(path, "config blob is not an HQNT1 audio .quant config (magic mismatch)");
+        return false;
+    }
+    c.p += 4;
+    uint32_t ver = 0, kv_len = 0;
+    if (!c.u32(ver) || ver != 1) { err = qerr(path, "unsupported HQNT config version " + std::to_string(ver)); return false; }
+    if (!c.u64(n_kv) || !c.u32(kv_len) || !c.need(kv_len)) { err = qerr(path, "truncated HQNT config (kv section)"); return false; }
+    kv_bytes.assign(c.p, c.p + kv_len); c.p += kv_len;
+    uint32_t n_shapes = 0;
+    if (!c.u32(alignment) || !c.u32(n_shapes)) { err = qerr(path, "truncated HQNT config (alignment/shapes)"); return false; }
+    if (alignment == 0 || alignment > 65536) { err = qerr(path, "invalid alignment " + std::to_string(alignment) + " in HQNT config"); return false; }
+    for (uint32_t i = 0; i < n_shapes; i++) {
+        ShapeInfo s;
+        uint32_t name_len = 0, nd = 0;
+        if (!c.u32(name_len) || !c.need(name_len)) { err = qerr(path, "truncated HQNT shape name"); return false; }
+        s.name.assign((const char *) c.p, name_len); c.p += name_len;
+        if (!c.u32(nd) || nd == 0 || nd > 4) { err = qerr(path, "invalid ndims for tensor '" + s.name + "' in HQNT config"); return false; }
+        for (uint32_t d = 0; d < nd; d++) {
+            uint64_t dim = 0;
+            if (!c.u64(dim)) { err = qerr(path, "truncated HQNT shape dims for tensor '" + s.name + "'"); return false; }
+            s.dims.push_back(dim);
+        }
+        shapes.push_back(std::move(s));
+    }
+    return true;
+}
+
+} // namespace
+
+bool fusion_mtmd_hf_quant_has_suffix(const char * path) {
+    if (!path) return false;
+    const std::string s(path);
+    if (s.size() < 6) return false;
+    std::string tail = s.substr(s.size() - 6);
+    for (auto & ch : tail) { if (ch >= 'A' && ch <= 'Z') ch = (char) (ch - 'A' + 'a'); }
+    return tail == ".quant";
+}
+
+bool fusion_mtmd_hf_quant_detect(const char * path) {
+    if (!path) return false;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    char magic[4] = {0, 0, 0, 0};
+    f.read(magic, 4);
+    return f.gcount() == 4 && std::memcmp(magic, "QUA1", 4) == 0;
+}
+
+bool fusion_mtmd_hf_quant_build_gguf_buffer(const char * quant_path,
+                                            std::vector<uint8_t> & gguf_out,
+                                            std::string & error) {
+    gguf_out.clear();
+    error.clear();
+    if (!quant_path) { error = qerr("?", "null path"); return false; }
+    quant::QuantReader reader(quant_path);
+    if (!reader.valid()) {
+        error = qerr(quant_path, "cannot open valid .quant file (bad magic/truncated header)");
+        return false;
+    }
+    if (!reader.verify_integrity()) {
+        error = qerr(quant_path, ".quant SHA256 integrity check failed");
+        return false;
+    }
+    const auto cfg = reader.read_config();
+    uint64_t n_kv = 0;
+    uint32_t alignment = 32;
+    std::vector<uint8_t> kv_bytes;
+    std::vector<ShapeInfo> shapes;
+    if (!parse_hqnt_config(cfg, n_kv, kv_bytes, alignment, shapes, error, quant_path)) {
+        return false;
+    }
+    {
+        ByteCursor kc{kv_bytes.data(), kv_bytes.data() + kv_bytes.size()};
+        uint32_t kv_align = 32;
+        if (!scan_gguf_kv(kc, n_kv, kv_align, error, quant_path)) {
+            error = qerr(quant_path, error);
+            return false;
+        }
+        if (kv_align != alignment) {
+            error = qerr(quant_path, "HQNT alignment " + std::to_string(alignment) +
+                                     " disagrees with GGUF general.alignment " + std::to_string(kv_align));
+            return false;
+        }
+    }
+    struct Decoded { ShapeInfo shape; std::vector<float> data; };
+    std::vector<Decoded> decoded;
+    decoded.reserve(shapes.size());
+    for (const auto & s : shapes) {
+        quant::Tensor t = reader.read_tensor(s.name);
+        if (t.numel() == 0) {
+            error = qerr(quant_path, "tensor '" + s.name + "' missing or undecodable in .quant file");
+            return false;
+        }
+        uint64_t expect = 1;
+        for (uint64_t d : s.dims) expect *= d;
+        if ((uint64_t) t.numel() != expect) {
+            error = qerr(quant_path, "tensor '" + s.name + "' element count " + std::to_string(t.numel()) +
+                                     " != HQNT shape product " + std::to_string(expect));
+            return false;
+        }
+        Decoded d;
+        d.shape = s;
+        const float * src = t.data<float>();
+        d.data.assign(src, src + t.numel());
+        decoded.push_back(std::move(d));
+    }
+    std::vector<uint8_t> out;
+    out.insert(out.end(), {'G', 'G', 'U', 'F'});
+    put_u32(out, 3);
+    put_u64(out, (uint64_t) decoded.size());
+    put_u64(out, n_kv);
+    out.insert(out.end(), kv_bytes.begin(), kv_bytes.end());
+    uint64_t rel = 0;
+    for (const auto & d : decoded) {
+        rel = align_up(rel, alignment);
+        put_str(out, d.shape.name);
+        put_u32(out, (uint32_t) d.shape.dims.size());
+        for (uint64_t dim : d.shape.dims) put_u64(out, dim);
+        put_u32(out, 0);
+        put_u64(out, rel);
+        rel += (uint64_t) d.data.size() * 4;
+    }
+    if (out.size() % alignment != 0) {
+        out.insert(out.end(), alignment - out.size() % alignment, 0);
+    }
+    const uint64_t data_start = out.size();
+    (void) data_start;
+    uint64_t cur_rel = 0;
+    for (const auto & d : decoded) {
+        const uint64_t target = align_up(cur_rel, alignment);
+        while (cur_rel < target) { out.push_back(0); cur_rel++; }
+        const uint8_t * bytes = (const uint8_t *) d.data.data();
+        out.insert(out.end(), bytes, bytes + d.data.size() * 4);
+        cur_rel += (uint64_t) d.data.size() * 4;
+    }
+    gguf_out = std::move(out);
+    return true;
+}
+
+bool fusion_mtmd_hf_quant_write_from_gguf(const char * gguf_path,
+                                          const char * quant_path,
+                                          std::string & error) {
+    error.clear();
+    if (!gguf_path || !quant_path) { error = qerr("?", "null path"); return false; }
+    std::ifstream f(gguf_path, std::ios::binary | std::ios::ate);
+    if (!f) { error = qerr(gguf_path, "cannot open GGUF file"); return false; }
+    const std::streamoff sz = f.tellg();
+    if (sz < 24) { error = qerr(gguf_path, "GGUF file too small"); return false; }
+    f.seekg(0);
+    std::vector<uint8_t> buf((size_t) sz);
+    if (!f.read((char *) buf.data(), sz)) { error = qerr(gguf_path, "cannot read GGUF file"); return false; }
+    if (std::memcmp(buf.data(), "GGUF", 4) != 0) { error = qerr(gguf_path, "bad GGUF magic (expected GGUF)"); return false; }
+    ByteCursor c{buf.data(), buf.data() + buf.size()};
+    c.p += 4;
+    uint32_t version = 0;
+    uint64_t n_tensors = 0, n_kv = 0;
+    if (!c.u32(version) || !c.u64(n_tensors) || !c.u64(n_kv)) { error = qerr(gguf_path, "truncated GGUF header"); return false; }
+    if (version != 3) { error = qerr(gguf_path, "unsupported GGUF version " + std::to_string(version) + " (v3 required)"); return false; }
+    const uint8_t * kv_begin = c.p;
+    uint32_t alignment = 32;
+    if (!scan_gguf_kv(c, n_kv, alignment, error, gguf_path)) { error = qerr(gguf_path, error); return false; }
+    const uint8_t * kv_end = c.p;
+    struct GgufTensor { std::string name; std::vector<uint64_t> dims; uint32_t type; uint64_t offset; };
+    std::vector<GgufTensor> gt;
+    for (uint64_t i = 0; i < n_tensors; i++) {
+        GgufTensor t;
+        uint32_t nd = 0;
+        if (!c.str(t.name) || !c.u32(nd) || nd == 0 || nd > 4) { error = qerr(gguf_path, "truncated GGUF tensor info"); return false; }
+        for (uint32_t d = 0; d < nd; d++) { uint64_t dim = 0; if (!c.u64(dim)) { error = qerr(gguf_path, "truncated GGUF tensor dims for '" + t.name + "'"); return false; } t.dims.push_back(dim); }
+        if (!c.u32(t.type) || !c.u64(t.offset)) { error = qerr(gguf_path, "truncated GGUF tensor '" + t.name + "'"); return false; }
+        gt.push_back(std::move(t));
+    }
+    const uint64_t data_start = align_up((uint64_t) (c.p - buf.data()), alignment);
+    std::vector<uint8_t> cfg;
+    cfg.insert(cfg.end(), {'H', 'Q', 'N', 'T'});
+    put_u32(cfg, 1);
+    put_u64(cfg, n_kv);
+    put_u32(cfg, (uint32_t) (kv_end - kv_begin));
+    cfg.insert(cfg.end(), kv_begin, kv_end);
+    put_u32(cfg, alignment);
+    put_u32(cfg, (uint32_t) gt.size());
+    for (const auto & t : gt) {
+        put_u32(cfg, (uint32_t) t.name.size());
+        cfg.insert(cfg.end(), t.name.begin(), t.name.end());
+        put_u32(cfg, (uint32_t) t.dims.size());
+        for (uint64_t d : t.dims) put_u64(cfg, d);
+    }
+    std::vector<quant::FormatBlockEntry> ft;
+    std::vector<quant::TensorEntry> te;
+    std::vector<quant::BlockData> blocks;
+    std::vector<std::string> names;
+    uint32_t bid = 0;
+    for (const auto & t : gt) {
+        if (t.type != 0) {
+            error = qerr(gguf_path, "tensor '" + t.name + "' has GGUF tensor type " + std::to_string(t.type) +
+                                    " (only F32=0 is bridged to audio .quant)");
+            return false;
+        }
+        uint64_t numel = 1;
+        for (uint64_t d : t.dims) numel *= d;
+        const uint64_t off = data_start + t.offset;
+        if (off + numel * 4 > buf.size()) { error = qerr(gguf_path, "tensor '" + t.name + "' data out of range"); return false; }
+        const float * src = (const float *) (buf.data() + off);
+        quant::TensorEntry e{};
+        e.block_start = bid;
+        uint32_t bcnt = 0;
+        for (uint64_t o = 0; o < numel;) {
+            const uint32_t chunk = (uint32_t) std::min<uint64_t>(32768, numel - o);
+            quant::BlockData bd;
+            bd.format = quant::Format::Q_32;
+            bd.num_weights = chunk;
+            bd.indices.resize((size_t) chunk * 4);
+            std::memcpy(bd.indices.data(), src + o, (size_t) chunk * 4);
+            blocks.push_back(std::move(bd));
+            quant::FormatBlockEntry fbe{};
+            fbe.block_id = bid++;
+            fbe.format = (uint8_t) quant::Format::Q_32;
+            fbe.cb_bytes = 0;
+            ft.push_back(fbe);
+            ++bcnt;
+            o += chunk;
+        }
+        e.num_blocks = bcnt;
+        te.push_back(e);
+        names.push_back(t.name);
+    }
+    quant::QuantWriter w(quant_path);
+    quant::QuantHeader hdr{};
+    std::memcpy(hdr.magic, "QUA1", 4);
+    hdr.version = 1;
+    hdr.flags = 0;
+    hdr.config_size = (uint32_t) cfg.size();
+    w.write_header(hdr, cfg.data());
+    w.write_format_table(ft);
+    w.write_tensor_table(te, names);
+    for (auto & bd : blocks) w.write_block(bd);
+    w.close();
+    return true;
 }

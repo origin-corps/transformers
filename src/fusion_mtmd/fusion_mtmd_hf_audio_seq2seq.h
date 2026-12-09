@@ -301,3 +301,38 @@ quant_tensor_tensor * fusion_mtmd_hf_conv_transpose1d(
         quant_tensor_context * ctx,
         quant_tensor_tensor * x, quant_tensor_tensor * conv_w,
         quant_tensor_tensor * bias, int stride, int pad, float negative_slope);
+
+// ---------------------------------------------------------------------------
+// Native .quant audio loading (.quant-first slice)
+// ---------------------------------------------------------------------------
+// Audio mmproj files in native .quant form (QUA1, quant::QuantReader) are
+// bridged to an in-memory GGUF v3 image (all tensors F32) so the landed
+// GGUF loader path executes unchanged: outputs are bitwise equal to the
+// GGUF path when the .quant payloads decode to the same F32 values.
+// Config blob convention ("HQNT1") inside the .quant header config:
+//   magic "HQNT" | u32 version=1 | u64 n_kv | u32 kv_len + GGUF KV bytes
+//   (verbatim) | u32 alignment | u32 n_shapes | per shape:
+//   u32 name_len + name + u32 ndims + u64 dims[ndims] (GGUF wire order).
+// .quant tensor payloads are flat (QuantReader::read_tensor); shapes come
+// from this table and are checked by name. Only F32 tensors are bridged;
+// any other tensor type fails loudly by tensor name. All failures return
+// false with `error` naming the file (and tensor where relevant) —
+// callers must not fall back silently.
+
+// True when the file at `path` starts with the QUA1 magic (false when
+// unreadable / not .quant).
+bool fusion_mtmd_hf_quant_detect(const char * path);
+
+// True when `path` ends in ".quant" (case-insensitive).
+bool fusion_mtmd_hf_quant_has_suffix(const char * path);
+
+// Build an in-memory GGUF v3 image from a native .quant audio file.
+bool fusion_mtmd_hf_quant_build_gguf_buffer(const char * quant_path,
+                                             std::vector<uint8_t> & gguf_out,
+                                             std::string & error);
+
+// Converter (integrator/test use): GGUF (F32 tensors) -> native .quant
+// with an HQNT1 config blob carrying the verbatim KV section + shapes.
+bool fusion_mtmd_hf_quant_write_from_gguf(const char * gguf_path,
+                                          const char * quant_path,
+                                          std::string & error);
