@@ -55,10 +55,11 @@ quant_tensor_cgraph * fusion_mtmd_graph_music3_gen::build_depth() {
 
         quant_tensor_tensor * ones = quant_tensor_fill(ctx0, quant_tensor_new_tensor_2d(ctx0, QUANT_TENSOR_TYPE_F32, n_pos, n_pos), 1.0f);
         build_vit_opts opts;
-        opts.attn_mask = quant_tensor_log(ctx0, quant_tensor_tri(ctx0, ones, QUANT_TENSOR_TRI_TYPE_LOWER_DIAG)); // 0 = keep, -inf = masked
+        quant_tensor_tensor * causal_mask = quant_tensor_log(ctx0, quant_tensor_tri(ctx0, ones, QUANT_TENSOR_TRI_TYPE_LOWER_DIAG)); // 0 = keep, -inf = masked
         if (flash_attn_type == FUSION_MTMD_FLASH_ATTN_TYPE_ENABLED) {
-            opts.attn_mask = quant_tensor_cast(ctx0, opts.attn_mask, QUANT_TENSOR_TYPE_F16);
+            causal_mask = quant_tensor_cast(ctx0, causal_mask, QUANT_TENSOR_TYPE_F16);
         }
+        opts.attn_mask_for_layer = [causal_mask](int) { return causal_mask; };
         quant_tensor_tensor * pos = quant_tensor_view_2d(ctx0, model.position_embeddings, n_embd, n_pos, model.position_embeddings->nb[1], 0);
 
         quant_tensor_tensor * out  = build_vit(seq, n_pos, NORM_TYPE_RMS, FFN_SILU, pos, nullptr, opts); // [n_embd, n_pos, B]

@@ -307,7 +307,11 @@ struct fusion_mtmd_image_tokens {
         uint32_t nz = batch_f32.entries.size();
         if (n_temporal_merge > 1) {
             // [QWEN_VIDEO] this logic is quite ugly, it's mostly to make qwen-vl temporal merge work, can be improved in the future
-            // NOT-IMPLEMENTED-TRACKED[E-016]: simplify this by repeating the last frame until it fits the temporal merge
+            // NOT-IMPLEMENTED-TRACKED[E-016]: blocked on tokenize/graph agreement:
+            // repeating the last frame means materializing padded entries in
+            // batch_f32 AND matching temporal-merge input shapes in the
+            // qwen-vl graph; the current ceiling-division count is the
+            // agreed contract between the two today.
             if (nz % n_temporal_merge != 0) {
                 nz = nz / n_temporal_merge + 1;
             } else {
@@ -477,7 +481,30 @@ struct fusion_mtmd_input_chunk {
             return tokens_image->can_batch_with(*other.tokens_image);
         }
 
-        // NOT-IMPLEMENTED-TRACKED[E-017]: allow batching audio chunks of the same size
+        if (tokens_audio && other.tokens_audio) {
+            // Audio chunks batch when they encode identically: same token
+            // count and same per-entry mel shapes. Source/track slices are
+            // excluded (their batch_f32 is shared/unused, not per-chunk data).
+            const auto & a = tokens_audio;
+            const auto & b = other.tokens_audio;
+            if (a->source || b->source || a->track || b->track) {
+                return false;
+            }
+            if (a->n_tokens != b->n_tokens || a->is_placeholder() || b->is_placeholder()) {
+                return false;
+            }
+            const auto & ea = a->batch_f32.entries;
+            const auto & eb = b->batch_f32.entries;
+            if (ea.size() != eb.size() || a->batch_f32.is_audio != b->batch_f32.is_audio) {
+                return false;
+            }
+            for (size_t i = 0; i < ea.size(); ++i) {
+                if (ea[i].nx() != eb[i].nx() || ea[i].ny() != eb[i].ny()) {
+                    return false;
+                }
+            }
+            return true;
+        }
 
         return false;
     }
@@ -898,7 +925,11 @@ struct fusion_mtmd_context {
     // batching
     int32_t batch_max_tokens;
 
-    // NOT-IMPLEMENTED-TRACKED[E-018] @ngxson : add timings
+    // encode timings (updated by the public encode entry points; logged
+    // when print_timings is set)
+    double   t_encode_last_ms = 0.0;
+    double   t_encode_total_ms = 0.0;
+    uint64_t n_encode_calls = 0;
 
     fusion_mtmd_context(const char * mmproj_fname,
                    const fusion_mtmd_text_model * text_model,
@@ -2223,7 +2254,12 @@ struct fusion_mtmd_tokenizer {
                 const float * samples = nullptr;
                 size_t n_samples = 0;
                 if (bitmap->is_placeholder()) {
-                    // NOT-IMPLEMENTED-TRACKED[E-023] @ngxson : skip underlay processing if bitmap is placeholder
+                    // NOT-IMPLEMENTED-TRACKED[E-023]: skipping the mel
+                    // preprocess for placeholders needs shape-only fabricated
+                    // entries downstream consumers accept; placeholder chunks
+                    // are rejected at encode time but tokenize paths still
+                    // read entry shapes, so fabrication needs an audit of
+                    // every consumer first.
                     QUANT_TENSOR_ASSERT(bitmap->ny == 1);
 
                     dummy.resize(bitmap->nx);
@@ -2816,8 +2852,18 @@ static int32_t fusion_mtmd_encode_chunk_impl(fusion_mtmd_context * ctx, const fu
 int32_t fusion_mtmd_encode_chunk(fusion_mtmd_context * ctx, const fusion_mtmd_input_chunk * chunk) {
     // this is the non-batching version
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const int64_t t0 = quant_tensor_time_us();
     try {
-        return fusion_mtmd_encode_chunk_impl(ctx, chunk, ctx->out_embd);
+        const int32_t res = fusion_mtmd_encode_chunk_impl(ctx, chunk, ctx->out_embd);
+        ctx->t_encode_last_ms  = (quant_tensor_time_us() - t0) / 1000.0;
+        ctx->t_encode_total_ms += ctx->t_encode_last_ms;
+        ctx->n_encode_calls++;
+        if (ctx->print_timings) {
+            LOG_INF("%s: encode chunk in %.2f ms (total %.2f ms over %llu calls)\n", __func__,
+                    ctx->t_encode_last_ms, ctx->t_encode_total_ms,
+                    (unsigned long long) ctx->n_encode_calls);
+        }
+        return res;
     } catch (const std::exception & e) {
         LOG_ERR("%s: error: %s\n", __func__, e.what());
         return 1;
@@ -4742,14 +4788,19 @@ static int32_t fusion_mtmd_batch_encode_impl(fusion_mtmd_batch * batch) {
         auto & b0_f32 = batch_chunk->tokens_audio->batch_f32;
         // copy all entries from other chunks into the first chunk's batch_f32
         // note: skip first entry because it's already in batch_chunk
+        uint32_t n_tokens_total = batch_chunk->tokens_audio->n_tokens;
         for (size_t ic = 1; ic < batch->entries.size(); ic++) {
             auto & chunk = batch->entries[ic];
             QUANT_TENSOR_ASSERT(chunk->tokens_audio);
+            n_tokens_total += chunk->tokens_audio->n_tokens;
             auto b1_f32 = chunk->tokens_audio->batch_f32.clone();
             for (size_t i = 0; i < b1_f32.entries.size(); i++) {
                 b0_f32.entries.push_back(std::move(b1_f32.entries[i]));
             }
         }
+        // the merged chunk encodes all concatenated entries, so its token
+        // count is the sum (the first chunk's alone would undersize output)
+        batch_chunk->tokens_audio->n_tokens = n_tokens_total;
     } else {
         LOG_ERR("%s: unsupported chunk type\n", __func__);
         return 1;
@@ -4766,8 +4817,18 @@ static int32_t fusion_mtmd_batch_encode_impl(fusion_mtmd_batch * batch) {
 
 int32_t fusion_mtmd_batch_encode(fusion_mtmd_batch * batch) {
     std::lock_guard<std::mutex> lock(batch->ctx->compute_mutex);
+    const int64_t t0 = quant_tensor_time_us();
     try {
-        return fusion_mtmd_batch_encode_impl(batch);
+        const int32_t res = fusion_mtmd_batch_encode_impl(batch);
+        batch->ctx->t_encode_last_ms  = (quant_tensor_time_us() - t0) / 1000.0;
+        batch->ctx->t_encode_total_ms += batch->ctx->t_encode_last_ms;
+        batch->ctx->n_encode_calls++;
+        if (batch->ctx->print_timings) {
+            LOG_INF("%s: encode batch (%zu entries) in %.2f ms (total %.2f ms over %llu calls)\n", __func__,
+                    batch->entries.size(), batch->ctx->t_encode_last_ms, batch->ctx->t_encode_total_ms,
+                    (unsigned long long) batch->ctx->n_encode_calls);
+        }
+        return res;
     } catch (const std::exception & e) {
         LOG_ERR("%s: error: %s\n", __func__, e.what());
         return 1;

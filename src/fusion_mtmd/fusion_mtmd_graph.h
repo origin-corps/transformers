@@ -19,9 +19,9 @@
 #define DEFAULT_INTERPOLATION_MODE (static_cast<uint32_t>(QUANT_TENSOR_SCALE_MODE_BILINEAR) | static_cast<uint32_t>(QUANT_TENSOR_SCALE_FLAG_ANTIALIAS))
 
 struct build_vit_opts {
-    quant_tensor_tensor * attn_mask = nullptr;
-    // NOT-IMPLEMENTED-TRACKED[E-032] @ngxson : merge attn_mask and attn_mask_layers into one call
-    std::vector<quant_tensor_tensor *> attn_mask_layers; // one per layer
+    // single attention-mask source for all layers: returns the mask for
+    // layer il (nullptr = no mask)
+    std::function<quant_tensor_tensor * (int il)> attn_mask_for_layer;
 
     // hook at layer output embeddings
     std::function<void(quant_tensor_tensor * cur, int il)> callback_layer_out = nullptr;
@@ -49,7 +49,7 @@ struct fusion_mtmd_graph {
     const int n_layer;
     const int n_mmproj_embd;
     const float eps;
-    float kq_scale; // NOT-IMPLEMENTED-TRACKED[E-033]: maybe move this to hparams
+    float kq_scale; // from hparams.kq_scale (0 = derived 1/sqrt(d_head))
     const fusion_mtmd_flash_attn_type flash_attn_type;
 
     // NOT-IMPLEMENTED-TRACKED[E-034] [QWEN_VIDEO]: improve this in the future
