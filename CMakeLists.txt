@@ -1030,6 +1030,14 @@ if(QUANT_TENSOR_CORE)
   endif()
   unset(_fusion_saved_bsl)
   unset(_fusion_saved_rpc)
+  # quant-first: the arch executor can select the tensor-core Vulkan backend
+  # (FusionExecutorBackend::Vulkan). The target only exists after the
+  # add_subdirectory above, so link + define here, not at quant_arch_models
+  # definition time (where TARGET quant-tensor-vulkan is still false).
+  if(QUANT_TENSOR_VULKAN AND TARGET quant-tensor-vulkan)
+    target_link_libraries(quant_arch_models PRIVATE quant-tensor-vulkan)
+    target_compile_definitions(quant_arch_models PRIVATE QUANT_TENSOR_HAS_VULKAN_BACKEND=1)
+  endif()
 endif()
 
 # L4 multimodal library (src/fusion_mtmd): projector graphs + media
@@ -1116,7 +1124,8 @@ endforeach()
 if(QUANT_TENSOR_CORE)
   foreach(_fusion_tc
       quant-tensor quant-tensor-base quant-tensor-cpu quant-tensor-rpc
-      quant-tensor-cpu-extra quant-tensor-openmp-c quant-tensor-openmp-cxx)
+      quant-tensor-cpu-extra quant-tensor-openmp-c quant-tensor-openmp-cxx
+      quant-tensor-vulkan)
     fusion_install_library(${_fusion_tc})
   endforeach()
 endif()
