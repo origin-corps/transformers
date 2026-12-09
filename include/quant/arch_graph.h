@@ -92,6 +92,7 @@ enum class FusionOp : int32_t {
     kSwigluClamp,
     kLightningIndexer,
     kTopK,
+    kHadamardRot,
     kSoftplus,
     kSqrt,
 };
@@ -330,7 +331,8 @@ public:
     };
     Qkv build_qkv(const FusionArchLayer& layer, FusionTensor x,
                   int64_t n_embd_head, int64_t n_head, int64_t n_head_kv, int il) const;
-    FusionTensor build_rope(FusionTensor x, FusionTensor pos, int il, float freq_base_override = 0.0f) const;
+    FusionTensor build_rope(FusionTensor x, FusionTensor pos, int il, float freq_base_override = 0.0f,
+                            int32_t mode_override = -1) const;
     // Optional per-head attention sink logits ([n_head]) appended as a
     // fourth node input when present; absent keeps the three-input node.
     // Optional per-head attention sink logits ([n_head]) and additive
@@ -359,7 +361,10 @@ public:
                                    FusionTensor mask = FusionTensor::absent()) const;
     // Top-k indices per token column of scores [n_kv, n_tok] -> I32 [k, n_tok]
     // (k clamped to n_kv). Indices are in no particular order.
-    FusionTensor top_k(FusionTensor scores, int64_t k) const;
+    FusionTensor top_k(FusionTensor scores, int64_t k, bool causal = false) const;
+    // Orthonormal Walsh-Hadamard rotation along dim 0 (synthesized
+    // Sylvester matrix, no file tensor). Dim 0 must be a power of two.
+    FusionTensor hadamard_rot(FusionTensor x) const;
     // Hyper-connection Sinkhorn normalization of comb [dst,src,n_tok]:
     // row softmax over dst, +eps, then column normalization followed by
     // (iters-1) row/column normalization rounds. eps is a 1-element
