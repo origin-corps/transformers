@@ -133,6 +133,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Bailingmoe3:
         case QuantArch::KimiLinear:
         case QuantArch::Minimax01:
+        case QuantArch::MuseSpark:
             return true;
         default:
             return false;
@@ -308,6 +309,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Bailingmoe3:
             case QuantArch::KimiLinear:
             case QuantArch::Minimax01:
+            case QuantArch::MuseSpark:
                 e.wave = 6;
                 break;
             default:
@@ -452,6 +454,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Bailingmoe3: return std::make_unique<FusionBailingmoe3Model>();
         case QuantArch::KimiLinear: return std::make_unique<FusionKimiLinearModel>();
         case QuantArch::Minimax01: return std::make_unique<FusionMinimax01Model>();
+        case QuantArch::MuseSpark: return std::make_unique<FusionMuseSparkModel>();
         default: return nullptr;
     }
 }
