@@ -560,21 +560,28 @@ bitwise vs GGUF twins; types already counted in-memory, never
 double-counted): MLP, MLP_NORM, GEMMA3, QWEN2VL, JANUS_PRO, COHERE2V,
 PHI4, IDEFICS3, INTERNVL, NEMOTRON_V2_VL, META4, LFM2, D1OMNI_V,
 KIMIVL, PADDLEOCR, KIMIK25, KIMIK31, DOTS_OCR, DOTS3NOTE_V, MINICPMV,
-MINICPMV4_6, DEEPSEEKOCR, GRANITE4_VISION (23 types).
+MINICPMV4_6, DEEPSEEKOCR, GRANITE4_VISION (23 types), plus Pass H
+file-load cases VOXCPM2_GEN, KOKORO, MUSIC3_GEN, CHATTERBOX_GEN,
+QWEN2A, VIBEVOICE_ASR, SOPRANO, TINY_VOCA, YUE2_GEN (QUANTLOAD_*),
+and the full whisper family VOXTRAL, ULTRAVOX, MUSIC_FLAMINGO,
+HIGGS_AUDIO, MERALION, GLMA, QWEN3A, VOXTRAL_RT, MIMO_AUDIO
+(QUANTLOAD types total 18; QUANT_ROUNDTRIP=3 separate).
 Loud-fail asserts (named): F16 + BF16 non-F32 tensors; tiny-voca,
 yue2 (NAR) and voxcpm2 (residual-LM) owned-text sections.
 
 Remaining harness types without a file-level proof, by exact blocker:
 
-- Gen-contract talkers (codes/audio out via text backbone; owned-text
-  or pipeline entry required, not the embedding loader path):
+- Gen-contract talkers without file-load cases (codes/audio built by
+  the proven in-memory gen cases; loader tensor sets are the same
+  wire names, file provisioning unwritten for this slice):
   QWEN3TTS_GEN, POCKETTTS_GEN, MOSHI_GEN, LFM3A_GEN, DRAMA3_GEN,
-  FISH_S2_GEN, ZONOS3_GEN, MUSIC3_GEN, CHATTERBOX (gen), KOKORO
-  (staged io), VOXCPM2_GEN (loader path proven by QUANTLOAD cases;
-  owned-text section asserted in QUANT_LOUD_FAIL).
-- Streaming-state encoders (enc_state slots required at encode;
-  loader tensors themselves are plain): VOXTRAL_RT,
-  NEMOTRON_TRANSCRIBE, MOSHI, LFM3A.
+  FISH_S2_GEN, ZONOS3_GEN. (MUSIC3_GEN, CHATTERBOX_GEN, KOKORO and
+  VOXCPM2_GEN file-load proven by QUANTLOAD cases above; owned-text
+  sections asserted loud in QUANT_LOUD_FAIL.)
+- Streaming-state encoders without file-load cases (enc_state slots
+  required at encode; loader tensors themselves are plain):
+  NEMOTRON_TRANSCRIBE, MOSHI, LFM3A. (VOXTRAL_RT proven by
+  QUANTLOAD_VOXTRAL_RT with fresh enc_state per encode.)
 - Bespoke per-family file provisioning not yet written (loader path
   shared; missing piece named): QWEN25VL/QWEN3VL (wa_pattern +
   deepstack tensors), QWEN3A/DOTS3NOTE_A (conv-stem KV sets),
