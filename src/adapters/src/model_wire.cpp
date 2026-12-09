@@ -10,6 +10,7 @@
 
 #include "adapters/model_wire.h"
 
+#include "adapters/quant_wire.h"
 #include "quant/wire_dequant.h"
 
 #include <cmath>
@@ -565,6 +566,13 @@ void read_model_wire_file(const std::string& path, ModelWireFile& out, ModelWire
     result = ModelWireIoResult{};
     out = ModelWireFile{};
     auto fail = [&result](std::string message) { result.error = std::move(message); };
+
+    // Native .quant (QUA1) inputs delegate to the wire-section reader; the
+    // GGUF bridge below remains the path for GGUF-magic files.
+    if (model_wire_file_is_quant(path)) {
+        read_quant_wire_file(path, out, result);
+        return;
+    }
 
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) { fail("cannot open input file: " + path); return; }

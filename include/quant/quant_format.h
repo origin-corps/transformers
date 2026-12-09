@@ -46,6 +46,11 @@ struct BlockData {
 // (format table + tensor table + blocks + dedup blobs). Legacy tag-less files
 // (bit clear) auto-detect and read unchanged.
 constexpr uint32_t QUANT_FLAG_SHA256_TAG = 1u << 0;
+// Additive wire section (adapters/quant_wire): a trailing ModelWireFile
+// section (bitwise tensors + all metadata) appended after the native blocks,
+// inside the SHA256 payload. Legacy readers ignore trailing bytes after the
+// last block; new readers require this bit. See adapters/quant_wire.h.
+constexpr uint32_t QUANT_FLAG_WIRE_SECTION = 1u << 1;
 // "format-contract generation" hashed into the D-45 tag; bump on any wire
 // format-contract change (FORMAT_COUNT / id-layout / codec contract).
 constexpr uint32_t QUANT_CONTRACT_GENERATION = 1u;

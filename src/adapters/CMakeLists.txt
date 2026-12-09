@@ -47,6 +47,7 @@ set(ADAPTER_SOURCES
     "src/delta_adapter.cpp"
     "src/mtp_head_trainer.cpp"
     "src/model_wire.cpp"
+    "src/quant_wire.cpp"
     "src/hf_model_converter.cpp"
 )
 

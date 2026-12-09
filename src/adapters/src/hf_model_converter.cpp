@@ -14,6 +14,7 @@
 #include "adapters/hf_config.h"
 #include "adapters/hf_tokenizer_spec.h"
 #include "adapters/model_wire.h"
+#include "adapters/quant_wire.h"
 #include "quant_format_adapters/hf_quant_adapters.h"
 
 #include <algorithm>
@@ -8770,8 +8771,16 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         add_u32_meta("tokenizer.ggml.eot_token_id", 107);
     }
 
+    // .quant is the primary native output: an output path ending in ".quant"
+    // writes the native QUA1 container (wire section, lossless); every other
+    // path keeps the GGUF bridge container (write_model_wire_file).
     ModelWireIoResult io;
-    write_model_wire_file(output_path, out_file, io);
+    if (output_path.size() >= 6 &&
+        output_path.compare(output_path.size() - 6, 6, ".quant") == 0) {
+        write_quant_wire_file(output_path, out_file, io);
+    } else {
+        write_model_wire_file(output_path, out_file, io);
+    }
     if (!io.ok) { fail("writing output failed: " + io.error); return; }
     report.ok = true;
 }
