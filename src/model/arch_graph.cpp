@@ -961,7 +961,7 @@ std::vector<float> bloom_alibi_slopes(int64_t n_head) {
 FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k,
                                                 FusionTensor v, float kq_scale, int /*il*/, bool use_cache,
                                                 FusionTensor attn_sinks, int64_t window, float logit_softcap,
-                                                float max_bias, FusionTensor attn_bias) const {
+                                                float max_bias, FusionTensor attn_bias, bool chunked_swa) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t iq = self->ensure_node(q).id;
     const int32_t ik = self->ensure_node(k).id;
@@ -990,8 +990,15 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     const float eff_max_bias = max_bias != 0.0f ? max_bias : hp.max_alibi_bias;
     const int64_t has_sinks = attn_sinks.present ? 1 : 0;
     const int64_t has_bias = attn_bias.present ? 1 : 0;
-    // iparams layout: [0]=window, [1]=has_sinks, [2]=has_bias.
-    std::array<int64_t, 8> iparams{window, has_sinks, has_bias, 0, 0, 0, 0, 0};
+    // Chunked sliding window (query attends only keys at/after its own
+    // chunk start) when requested explicitly or via the hyperparameters.
+    if (chunked_swa && window <= 0) {
+        fail("build_attn: chunked sliding window needs a positive window");
+    }
+    const bool eff_chunked =
+        window > 0 && (chunked_swa || hp.swa_type == FusionArchHyperparams::kSwaChunked);
+    // iparams layout: [0]=window, [1]=has_sinks, [2]=has_bias, [3]=chunked_swa.
+    std::array<int64_t, 8> iparams{window, has_sinks, has_bias, eff_chunked ? 1 : 0, 0, 0, 0, 0};
     core.id = self->push_node(use_cache ? FusionOp::kAttn : FusionOp::kAttnNoCache, attn_inputs, core,
                               iparams, {kq_scale, eff_softcap, eff_max_bias, 0.0f});
     FusionArchNode& node = self->nodes_.at(static_cast<size_t>(core.id));

@@ -345,7 +345,8 @@ public:
                             int64_t window = 0,
                             float logit_softcap = 0.0f,
                             float max_bias = 0.0f,
-                            FusionTensor attn_bias = FusionTensor::absent()) const;
+                            FusionTensor attn_bias = FusionTensor::absent(),
+                            bool chunked_swa = false) const;
     FusionTensor build_inp_embd(FusionTensor tok_embd) const;
     FusionTensor build_inp_pos() const;
     FusionTensor build_inp_out_ids() const;
