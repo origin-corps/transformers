@@ -2141,9 +2141,9 @@ static struct quant_tensor_tensor * quant_tensor_add_cast_impl(
         struct quant_tensor_tensor  * a,
         struct quant_tensor_tensor  * b,
         enum   quant_tensor_type      type) {
-    // QT-UNSUPPORTED-VARIANT: support less-strict constraint
-    //       QUANT_TENSOR_ASSERT(quant_tensor_can_repeat(b, a));
-    QUANT_TENSOR_ASSERT(quant_tensor_can_repeat_rows(b, a));
+    // Less-strict constraint: b may repeat along every dimension,
+    // including dim 0 (binary kernels broadcast dim 0 by modulo).
+    QUANT_TENSOR_ASSERT(quant_tensor_can_repeat(b, a));
 
     // currently only supported for quantized input and f16
     QUANT_TENSOR_ASSERT(quant_tensor_is_quantized(a->type) ||
@@ -4083,9 +4083,11 @@ struct quant_tensor_tensor * quant_tensor_get_rows(
     QUANT_TENSOR_ASSERT(b->ne[3] == 1);
     QUANT_TENSOR_ASSERT(b->type == QUANT_TENSOR_TYPE_I32);
 
-    // QT-UNSUPPORTED-VARIANT: implement non F32 return
+    // Non-F32 returns for plain (non-quantized) sources: rows are copied
+    // in the source type. Quantized sources still return F32 (dequantized).
     enum quant_tensor_type type = QUANT_TENSOR_TYPE_F32;
-    if (a->type == QUANT_TENSOR_TYPE_I32) {
+    if (a->type == QUANT_TENSOR_TYPE_I32 || a->type == QUANT_TENSOR_TYPE_F32 ||
+        a->type == QUANT_TENSOR_TYPE_F16 || a->type == QUANT_TENSOR_TYPE_BF16) {
         type = a->type;
     }
     struct quant_tensor_tensor * result = quant_tensor_new_tensor_4d(ctx, type, a->ne[0], b->ne[0], b->ne[1], b->ne[2]);
@@ -4107,9 +4109,13 @@ struct quant_tensor_tensor * quant_tensor_get_rows_back(
     QUANT_TENSOR_ASSERT(quant_tensor_is_matrix(a) && quant_tensor_is_vector(b) && b->type == QUANT_TENSOR_TYPE_I32);
     QUANT_TENSOR_ASSERT(quant_tensor_is_matrix(c) && (a->ne[0] == c->ne[0]));
 
-    // QT-UNSUPPORTED-VARIANT: implement non F32 return
-    //struct quant_tensor_tensor * result = quant_tensor_new_tensor_2d(ctx, a->type, a->ne[0], b->ne[0]);
-    struct quant_tensor_tensor * result = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, c->ne[0], c->ne[1]);
+    // Non-F32 return for F32/F16 gradients (accumulation in gradient type);
+    // other gradient types keep the F32 accumulation buffer.
+    enum quant_tensor_type type = QUANT_TENSOR_TYPE_F32;
+    if (a->type == QUANT_TENSOR_TYPE_F32 || a->type == QUANT_TENSOR_TYPE_F16) {
+        type = a->type;
+    }
+    struct quant_tensor_tensor * result = quant_tensor_new_tensor_2d(ctx, type, c->ne[0], c->ne[1]);
 
     result->op     = QUANT_TENSOR_OP_GET_ROWS_BACK;
     result->src[0] = a;
@@ -6509,10 +6515,15 @@ struct quant_tensor_tensor * quant_tensor_solve_tri(
     QUANT_TENSOR_ASSERT(a->type == QUANT_TENSOR_TYPE_F32);
     QUANT_TENSOR_ASSERT(b->type == QUANT_TENSOR_TYPE_F32);
 
-    // A must be square and lower diagonal
+    // A must be square and triangular
     QUANT_TENSOR_ASSERT(a->ne[0] == a->ne[1]);
-    // B must have same outer dimension as A
-    QUANT_TENSOR_ASSERT(a->ne[1] == b->ne[1]);
+    // B must have the A-facing dimension of A: rows for left (A X = B),
+    // columns for right (X A = B).
+    if (left) {
+        QUANT_TENSOR_ASSERT(a->ne[1] == b->ne[1]);
+    } else {
+        QUANT_TENSOR_ASSERT(a->ne[0] == b->ne[0]);
+    }
 
     // batch dimensions must be equal
     QUANT_TENSOR_ASSERT(a->ne[2] == b->ne[2]);
@@ -6521,9 +6532,14 @@ struct quant_tensor_tensor * quant_tensor_solve_tri(
     QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(a));
     QUANT_TENSOR_ASSERT(quant_tensor_is_contiguous(b));
 
-    QUANT_TENSOR_ASSERT(lower && left && !uni); // QT-UNSUPPORTED-VARIANT: support other variants
-
+    // Variant flags for the kernel: [0]=left, [1]=lower, [2]=uni.
+    // CPU backend implements all combinations; other backends must
+    // reject non-default (left/lower/non-uni) variants loudly.
     struct quant_tensor_tensor * result = quant_tensor_new_tensor_4d(ctx, QUANT_TENSOR_TYPE_F32, b->ne[0], b->ne[1], b->ne[2], b->ne[3]);
+
+    quant_tensor_set_op_params_i32(result, 0, left ? 1 : 0);
+    quant_tensor_set_op_params_i32(result, 1, lower ? 1 : 0);
+    quant_tensor_set_op_params_i32(result, 2, uni ? 1 : 0);
 
     result->op     = QUANT_TENSOR_OP_SOLVE_TRI;
     result->src[0] = a;

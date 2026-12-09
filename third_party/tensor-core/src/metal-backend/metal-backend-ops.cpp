@@ -2208,6 +2208,12 @@ int quant_tensor_metal_op_gated_delta_net(quant_tensor_metal_op_t ctx, int idx) 
 int quant_tensor_metal_op_solve_tri(quant_tensor_metal_op_t ctx, int idx) {
     quant_tensor_tensor * op = ctx->node(idx);
 
+    // Only the default left/lower/non-uni variant is implemented here;
+    // other variants are implemented by the CPU backend (loud elsewhere).
+    if (!(((const int32_t *) op->op_params)[0] == 1 && ((const int32_t *) op->op_params)[1] == 1 && ((const int32_t *) op->op_params)[2] == 0)) {
+        QUANT_TENSOR_ABORT("SOLVE_TRI variant unsupported on this backend (CPU backend only)");
+    }
+
     quant_tensor_metal_library_t lib = ctx->lib;
     quant_tensor_metal_encoder_t enc = ctx->enc;
 
