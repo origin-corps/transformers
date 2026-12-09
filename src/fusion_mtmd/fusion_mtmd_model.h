@@ -215,6 +215,7 @@ struct fusion_mtmd_hparams {
     // sampling defaults of the generated audio: greedy, no top-k, no repetition penalty
     float   gen_temp           = 0.0f;
     int32_t gen_top_k          = 0;
+    float   gen_top_p          = 1.0f;
     float   gen_penalty_repeat = 1.0f;
     int32_t gen_penalty_last_n = 0;
 

@@ -64,5 +64,25 @@ int main() {
         TEST_CHECK(args.size() == 1 && args[0] == "--verbose", "truthy flag is emitted");
     }
 
+    // to_args validation (E-104): an option without CLI args throws instead
+    // of UB on args.back().
+    {
+        fusion_preset p;
+        fusion_arg broken; // args empty
+        broken.env = "LLAMA_ARG_BROKEN";
+        p.options[broken] = "x";
+        bool threw = false;
+        try { (void) p.to_args(); } catch (const std::exception &) { threw = true; }
+        TEST_CHECK(threw, "to_args rejects an option with no CLI arg");
+    }
+    {
+        fusion_preset p;
+        fusion_arg only;
+        only.args = {"--only"};
+        only.is_preset_only = true; // skipped before validation
+        p.options[only] = "x";
+        TEST_CHECK(p.to_args().empty(), "preset-only options skip validation/rendering");
+    }
+
     return ::quant::test::TestRunner::instance().report();
 }

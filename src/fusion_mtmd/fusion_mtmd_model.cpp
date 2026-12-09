@@ -1101,8 +1101,19 @@ struct fusion_mtmd_model_loader {
                     } break;
                 case FUSION_MTMD_PROJECTOR_TYPE_QWEN3TTS_GEN:
                     {
-                        // NOT-IMPLEMENTED-TRACKED[E-041]: hardcoded for now, read from code_predictor_config instead
+                        // NOT-IMPLEMENTED-TRACKED[E-041]: rope_theta is fixed at
+                        // the code-predictor config value (1e6): no GGUF key for
+                        // code_predictor_config.rope_theta is read anywhere in
+                        // this loader (only KEY_A_ROPE_DIMS-style audio-rope keys
+                        // exist), so per-checkpoint override needs a new GGUF
+                        // metadata key + converter support first.
                         hparams.rope_theta = 1000000.0f;
+
+                        // speech-code sampling defaults (the graph samples with
+                        // these; see fusion_mtmd.cpp gen defaults)
+                        hparams.gen_temp  = 0.9f;
+                        hparams.gen_top_k = 50;
+                        hparams.gen_top_p = 1.0f;
 
                         // reference encoder: mimi with the stride-2 downsample of the 12.5 Hz tokenizer
                         // seanet ratios are [8,6,5,4] in the config, the encoder reverses them
