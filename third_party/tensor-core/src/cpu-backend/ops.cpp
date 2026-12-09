@@ -1783,6 +1783,57 @@ static void quant_tensor_compute_forward_repeat_f32(
     }
 }
 
+static void quant_tensor_compute_forward_repeat_i64(
+        const quant_tensor_compute_params * params,
+        quant_tensor_tensor * dst) {
+
+    const quant_tensor_tensor * src0 = dst->src[0];
+
+    if (params->ith != 0) {
+        return;
+    }
+
+    QUANT_TENSOR_ASSERT(quant_tensor_can_repeat(src0, dst));
+
+    QUANT_TENSOR_TENSOR_UNARY_OP_LOCALS
+
+    // guaranteed to be an integer due to the check in quant_tensor_can_repeat
+    const int nr0 = (int)(ne0/ne00);
+    const int nr1 = (int)(ne1/ne01);
+    const int nr2 = (int)(ne2/ne02);
+    const int nr3 = (int)(ne3/ne03);
+
+    // Transposed/permuted dim-0 layouts take the generic strided copy;
+    // the contiguous fast path is unchanged.
+    const bool contiguous_dim0 = (nb0 == sizeof(int64_t) && nb00 == sizeof(int64_t));
+
+    for                         (int i3 = 0; i3 < nr3;  i3++) {
+        for                     (int k3 = 0; k3 < ne03; k3++) {
+            for                 (int i2 = 0; i2 < nr2;  i2++) {
+                for             (int k2 = 0; k2 < ne02; k2++) {
+                    for         (int i1 = 0; i1 < nr1;  i1++) {
+                        for     (int k1 = 0; k1 < ne01; k1++) {
+                            for (int i0 = 0; i0 < nr0;  i0++) {
+                                int64_t *       y = (int64_t *)       ((char *)  dst->data + (i3*ne03 + k3)*nb3  + (i2*ne02 + k2)*nb2  + (i1*ne01 + k1)*nb1  + (i0*ne00)*nb0);
+                                const int64_t * x = (const int64_t *) ((const char *) src0->data + (          k3)*nb03 + (          k2)*nb02 + (          k1)*nb01);
+                                if (contiguous_dim0) {
+                                    for (int k0 = 0; k0 < ne00; ++k0) {
+                                        y[k0] = x[k0];
+                                    }
+                                } else {
+                                    for (int k0 = 0; k0 < ne00; ++k0) {
+                                        *(int64_t *)       ((char *)       y + k0*nb0)  = *(const int64_t *) ((const char *) x + k0*nb00);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void quant_tensor_compute_forward_repeat_f16(
         const quant_tensor_compute_params * params,
         quant_tensor_tensor * dst) {
@@ -1854,12 +1905,10 @@ void quant_tensor_compute_forward_repeat(
             {
                 quant_tensor_compute_forward_repeat_f32(params, dst);
             } break;
-        // QT-UNSUPPORTED-VARIANT: templateify the implementation and support for I64
-        //       ref https://github.com/quant-tensor-org/llama.cpp/pull/14274#discussion_r2169492225
-        //case QUANT_TENSOR_TYPE_I64:
-        //    {
-        //        quant_tensor_compute_forward_repeat_i64(params, dst);
-        //    } break;
+        case QUANT_TENSOR_TYPE_I64:
+            {
+                quant_tensor_compute_forward_repeat_i64(params, dst);
+            } break;
         default:
             {
                 QUANT_TENSOR_ABORT("fatal error");
