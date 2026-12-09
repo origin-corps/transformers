@@ -82,6 +82,7 @@ target_link_libraries(quant_math PUBLIC quant_core)
 
 add_library(quant_format
   src/codec/quant_format.cpp
+  src/codec/qckpt_format.cpp
   src/codec/codebook.cpp
   src/codec/format_planner.cpp
   src/codec/format_registry.cpp
@@ -364,6 +365,7 @@ add_library(quant_trainer
   src/trainer/zero_offload.cpp
   src/trainer/zero_optimizer_core.cpp
   src/trainer/zero_optimizer_mem.cpp
+  src/trainer/qckpt_optimizer_bridge.cpp
 )
 target_include_directories(quant_trainer PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_trainer PUBLIC quant_model quant_inference quant_tokenizer quant_continual)

@@ -116,6 +116,11 @@ SHA256Hash sha256(const uint8_t* data, size_t len) {
 
 } // namespace
 
+SHA256Hash sha256_of(const uint8_t* data, size_t len) {
+    if (data == nullptr && len > 0) return sha256(reinterpret_cast<const uint8_t*>(""), 0);
+    return sha256(data, len);
+}
+
 #if defined(_WIN32)
 class MappedFile {
 public:

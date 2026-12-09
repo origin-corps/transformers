@@ -4,6 +4,7 @@
 #include "quant/transformer.h"
 #include "quant/kv_cache.h"
 #include "quant/quant_format.h"
+#include "quant/qckpt_format.h"
 #include "quant/codebook.h"
 #include <vector>
 #include <memory>
@@ -58,6 +59,13 @@ public:
     // achieved wire BPW over tensor payloads (indices bytes only;
     // lattice formats carry no codebook blob).
     float save_quantized_bpw(const std::string& quant_path, float target_bpw) const;
+    // .qckpt training checkpoint (D-63): native low-bit blocks (no FP
+    // master copies) + caller sections (e.g. optimizer.adamw). load_qckpt
+    // strict-assigns params and returns the file's sections. See
+    // qckpt_format.h / docs/qckpt-format.md.
+    void save_qckpt(const std::string& path, Format fmt,
+                    const std::vector<QckptSection>& sections) const;
+    std::map<std::string, std::vector<uint8_t>> load_qckpt(const std::string& path);
     int64_t param_count() const override;
     int64_t vocab_size() const override;
 

@@ -442,6 +442,51 @@ float DenseModel::save_quantized_bpw(const std::string& quant_path, float target
                : 0.0f;
 }
 
+void DenseModel::save_qckpt(const std::string& path, Format fmt,
+                            const std::vector<QckptSection>& sections) const {
+    auto named_all = collect_named_tensors(*this);
+    std::vector<std::pair<std::string, Tensor>> named;
+    for (auto& [name, t] : named_all) {
+        if (t.numel() == 0) continue;
+        named.emplace_back(name, t);
+    }
+    QckptHeader hdr{};
+    std::memcpy(hdr.magic, "QCK1", 4);
+    hdr.version = QCKPT_VERSION;
+    hdr.flags = 0;
+    hdr.num_tensors = static_cast<uint32_t>(named.size());
+    hdr.num_sections = static_cast<uint32_t>(sections.size());
+    hdr.config_size = static_cast<uint32_t>(sizeof(TransformerConfig));
+    QckptWriter writer(path);
+    writer.write_header(hdr, reinterpret_cast<const uint8_t*>(&config));
+    std::string error;
+    if (!qckpt_encode_tensors_into(writer, named, fmt, error))
+        throw Error("DenseModel::save_qckpt: " + error);
+    writer.write_sections(sections);
+    writer.close();
+}
+
+std::map<std::string, std::vector<uint8_t>> DenseModel::load_qckpt(const std::string& path) {
+    QckptReader reader(path);
+    if (!reader.valid())
+        throw Error("DenseModel::load_qckpt: cannot open valid .qckpt: " + reader.error());
+    if (!reader.verify_integrity())
+        throw Error("DenseModel::load_qckpt: .qckpt SHA256 integrity check failed: " + path);
+    if (reader.header().config_size >= sizeof(TransformerConfig)) {
+        auto cfg_data = reader.read_config();
+        if (cfg_data.size() >= sizeof(TransformerConfig))
+            std::memcpy(&config, cfg_data.data(), sizeof(TransformerConfig));
+    }
+    build_layers();
+    std::unordered_map<std::string, Tensor> loaded_weights;
+    for (const auto& n : reader.tensor_names()) {
+        Tensor t = reader.read_tensor(n);
+        if (t.numel() > 0) loaded_weights[n] = std::move(t);
+    }
+    load_weights_from_map(loaded_weights);
+    return reader.sections();
+}
+
 // ========================================================================
 // REAL load: read named tensors from Quant format and assign to model
 // ========================================================================

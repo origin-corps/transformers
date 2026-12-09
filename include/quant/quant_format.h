@@ -189,6 +189,10 @@ struct SHA256Hash {
     uint8_t bytes[32];
 };
 
+// One-shot SHA-256 over a contiguous buffer (shared with the .qckpt
+// container in qckpt_format.h; same pure-C++ implementation as the D-45 tag).
+SHA256Hash sha256_of(const uint8_t* data, size_t len);
+
 struct IdxTensorEntry {
     std::string name;
     SHA256Hash name_hash;   // sha256(name) stored in file
