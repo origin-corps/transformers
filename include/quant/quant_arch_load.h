@@ -85,12 +85,16 @@ ArchFactoryResult make_arch_model_from_quant(const std::string& path);
 // the decoded types (F32 for every float/quant code, I32 for code
 // 26), matching the server GGUF glue precedent.
 //
-// Supported payload codes (each numerically verified in
-// test_quant_arch_load): 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0,
-// 7 Q5_1, 8 Q8_0, 9 Q8_1, 26 I32, 30 BF16. Every other wire type
-// (K/IQ/TQ/MX/NVFP4/F8 families) fails loudly by name here even
-// though wire_dequant can decode it - extended only with per-type
-// numeric proof. QMN1 files carry no payloads and fail by name.
+// Supported payload codes: every live layout in the pinned
+// wire_dequant table (0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0, 7 Q5_1,
+// 8 Q8_0, 9 Q8_1, 10 Q2_K, 11 Q3_K, 12 Q4_K, 13 Q5_K, 14 Q6_K,
+// 15 Q8_K, 16 IQ2_XXS, 17 IQ2_XS, 18 IQ3_XXS, 19 IQ1_S, 20 IQ4_NL,
+// 21 IQ3_S, 22 IQ2_S, 23 IQ4_XS, 24 I8, 25 I16, 26 I32, 27 I64,
+// 28 F64, 29 IQ1_M, 30 BF16, 34 TQ1_0, 35 TQ2_0, 39 MXFP4,
+// 40 NVFP4, 41 Q1_0, 42 Q2_0, 43 F8_E4M3), each numerically verified
+// with hand-encoded block fixtures in test_quant_arch_load.
+// Removed codes (4,5,31,32,33,36,37,38) and unknown codes fail
+// loudly by name. QMN1 files carry no payloads and fail by name.
 struct QuantArchPayloads {
     FusionFileManifest manifest; // decoded tensor types (F32/I32)
     std::unordered_map<std::string, std::vector<float>> f32_tensors;
