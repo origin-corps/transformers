@@ -454,6 +454,152 @@ void MoEModel::save(const std::string& quant_path) const {
     writer.close();
 }
 
+namespace {
+
+std::vector<uint8_t> moe_qckpt_config_blob(const TransformerConfig& cfg,
+                                           const moe::MoEAllConfig& moe_cfg) {
+    std::vector<uint8_t> blob(reinterpret_cast<const uint8_t*>(&cfg),
+                              reinterpret_cast<const uint8_t*>(&cfg) + sizeof(cfg));
+    auto put_u32 = [&blob](uint32_t v) {
+        for (int i = 0; i < 4; ++i) blob.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+    };
+    auto put_u64 = [&blob](uint64_t v) {
+        for (int i = 0; i < 8; ++i) blob.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+    };
+    blob.insert(blob.end(), {'Q', 'M', 'O', 'E'});
+    put_u32(1);
+    put_u64(static_cast<uint64_t>(moe_cfg.num_experts));
+    put_u64(static_cast<uint64_t>(moe_cfg.top_k));
+    put_u64(static_cast<uint64_t>(moe_cfg.expert_hidden_size));
+    blob.push_back(moe_cfg.use_shared_expert ? 1 : 0);
+    return blob;
+}
+
+void moe_qckpt_verify_block(const uint8_t* p, size_t n, const moe::MoEAllConfig& want) {
+    auto rd32 = [&](size_t off) {
+        uint32_t v = 0;
+        for (int i = 0; i < 4; ++i) v |= static_cast<uint32_t>(p[off + i]) << (8 * i);
+        return v;
+    };
+    auto rd64 = [&](size_t off) {
+        uint64_t v = 0;
+        for (int i = 0; i < 8; ++i) v |= static_cast<uint64_t>(p[off + i]) << (8 * i);
+        return v;
+    };
+    if (n < 4 + 4 + 24 + 1 || std::memcmp(p, "QMOE", 4) != 0)
+        throw Error("MoEModel::load_qckpt: missing/invalid QMOE verify block in config blob");
+    if (rd32(4) != 1)
+        throw Error("MoEModel::load_qckpt: unsupported QMOE verify-block version " +
+                    std::to_string(rd32(4)));
+    auto check_field = [](const char* field, uint64_t file_v, uint64_t want_v) {
+        if (file_v != want_v)
+            throw Error(std::string("MoEModel::load_qckpt: moe_config mismatch on ") + field +
+                        " (file=" + std::to_string(file_v) + " model=" +
+                        std::to_string(want_v) + ")");
+    };
+    check_field("num_experts", rd64(8), static_cast<uint64_t>(want.num_experts));
+    check_field("top_k", rd64(16), static_cast<uint64_t>(want.top_k));
+    check_field("expert_hidden_size", rd64(24), static_cast<uint64_t>(want.expert_hidden_size));
+    const uint64_t shared = p[32];
+    check_field("use_shared_expert", shared, want.use_shared_expert ? 1 : 0);
+}
+
+} // namespace
+
+void MoEModel::save_qckpt(const std::string& path, Format fmt,
+                          const std::vector<QckptSection>& sections) const {
+    auto named_all = collect_moe_named_tensors(*this);
+    std::vector<std::pair<std::string, Tensor>> named;
+    for (auto& [name, t] : named_all) {
+        if (t.numel() == 0) continue;
+        named.emplace_back(name, t);
+    }
+    QckptHeader hdr{};
+    std::memcpy(hdr.magic, "QCK1", 4);
+    hdr.version = QCKPT_VERSION;
+    hdr.flags = 0;
+    hdr.num_tensors = static_cast<uint32_t>(named.size());
+    hdr.num_sections = static_cast<uint32_t>(sections.size());
+    const std::vector<uint8_t> cfg_blob = moe_qckpt_config_blob(config, moe_config);
+    hdr.config_size = static_cast<uint32_t>(cfg_blob.size());
+    QckptWriter writer(path);
+    writer.write_header(hdr, cfg_blob.data());
+    std::string error;
+    if (!qckpt_encode_tensors_into(writer, named, fmt, error))
+        throw Error("MoEModel::save_qckpt: " + error);
+    writer.write_sections(sections);
+    writer.close();
+}
+
+std::map<std::string, std::vector<uint8_t>> MoEModel::load_qckpt(const std::string& path) {
+    QckptReader reader(path);
+    if (!reader.valid())
+        throw Error("MoEModel::load_qckpt: cannot open valid .qckpt: " + reader.error());
+    if (!reader.verify_integrity())
+        throw Error("MoEModel::load_qckpt: .qckpt SHA256 integrity check failed: " + path);
+    const std::vector<uint8_t> cfg_data = reader.read_config();
+    if (cfg_data.size() < sizeof(TransformerConfig))
+        throw Error("MoEModel::load_qckpt: config blob too small for TransformerConfig");
+    TransformerConfig file_cfg;
+    std::memcpy(&file_cfg, cfg_data.data(), sizeof(TransformerConfig));
+    moe_qckpt_verify_block(cfg_data.data() + sizeof(TransformerConfig),
+                           cfg_data.size() - sizeof(TransformerConfig), moe_config);
+    config = file_cfg;
+    build_layers();
+    std::unordered_map<std::string, Tensor> loaded_weights;
+    for (const auto& n : reader.tensor_names()) {
+        Tensor t = reader.read_tensor(n);
+        if (t.numel() > 0) loaded_weights[n] = std::move(t);
+    }
+    auto assign = [&](const std::string& name, Tensor& dst) {
+        auto it = loaded_weights.find(name);
+        if (it != loaded_weights.end() && it->second.numel() == dst.numel()) {
+            dst.copy_from(it->second);
+        }
+    };
+    assign("tok_embeddings.weight", tok_embeddings->weight);
+    for (size_t i = 0; i < layers.size(); i++) {
+        std::string p = "layers." + std::to_string(i) + ".";
+        auto& l = layers[i];
+        assign(p + "attention_norm.weight", l.attention_norm.weight);
+        assign(p + "ffn_norm.weight", l.ffn_norm.weight);
+        assign(p + "attention.q_proj.weight", l.attention.q_proj.weight);
+        assign(p + "attention.k_proj.weight", l.attention.k_proj.weight);
+        assign(p + "attention.v_proj.weight", l.attention.v_proj.weight);
+        assign(p + "attention.o_proj.weight", l.attention.o_proj.weight);
+        assign(p + "attention.q_proj.bias", l.attention.q_proj.bias);
+        assign(p + "attention.k_proj.bias", l.attention.k_proj.bias);
+        assign(p + "attention.v_proj.bias", l.attention.v_proj.bias);
+        assign(p + "attention.o_proj.bias", l.attention.o_proj.bias);
+        {
+            auto assign_qk = [&](const std::string& name, std::optional<RMSNorm>& dst) {
+                const auto it = loaded_weights.find(name);
+                if (it == loaded_weights.end()) return;
+                if (it->second.numel() != config.head_dim) return;
+                dst.emplace(config.head_dim, config.norm_eps);
+                dst->weight.copy_from(it->second);
+            };
+            assign_qk(p + "attention.q_norm.weight", l.attention.q_norm);
+            assign_qk(p + "attention.k_norm.weight", l.attention.k_norm);
+        }
+        assign(p + "moe.router.weight", l.moe->router_weight.weight);
+        for (size_t e = 0; e < l.moe->experts.size(); e++) {
+            std::string ep = p + "moe.expert." + std::to_string(e) + ".";
+            assign(ep + "gate_proj.weight", l.moe->experts[e].gate_proj.weight);
+            assign(ep + "up_proj.weight", l.moe->experts[e].up_proj.weight);
+            assign(ep + "down_proj.weight", l.moe->experts[e].down_proj.weight);
+        }
+        if (l.shared_expert) {
+            assign(p + "shared_expert.gate_proj.weight", l.shared_expert->gate_proj.weight);
+            assign(p + "shared_expert.up_proj.weight", l.shared_expert->up_proj.weight);
+            assign(p + "shared_expert.down_proj.weight", l.shared_expert->down_proj.weight);
+        }
+    }
+    assign("norm.weight", norm->weight);
+    assign("lm_head.weight", lm_head->weight);
+    return reader.sections();
+}
+
 void MoEModel::load(const std::string& quant_path) {
     if (quant_path.size() < 6 ||
         quant_path.substr(quant_path.size() - 6) != ".quant") {
