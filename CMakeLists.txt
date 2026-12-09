@@ -246,6 +246,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/flint.cpp
   src/model/arch/kolibri1.cpp
   src/model/arch/beam.cpp
+  src/model/arch/maple.cpp
   src/model/arch_factory.cpp
 )
 target_include_directories(quant_arch_models PUBLIC ${FUSION_PUBLIC_INCLUDE})
