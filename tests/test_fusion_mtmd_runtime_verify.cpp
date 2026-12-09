@@ -4831,6 +4831,169 @@ void case_kokoro(fusion_mtmd_backends & backends) {
 }
 
 
+void case_music3_gen(fusion_mtmd_backends & backends) {
+    if (!want_case("MUSIC3_GEN")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN);
+    m.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    const int ne = kEmbd;
+    const int V = 16;
+    const int n_cb = 2;
+    m.hparams.n_embd = ne;
+    m.hparams.n_head = kHead;
+    m.hparams.n_head_kv = kHead;
+    m.hparams.n_layer = 1;
+    m.hparams.rope_theta = 10000.0f;
+    m.layers.resize(1);
+    provision_layer_qkv(s, m.layers[0], "music3gen.blk0", true, true, true);
+    m.position_embeddings = s.make("music3gen.pos_embd", FillKind::Pos, {ne, 16});
+    m.gen_code_proj_in_w = s.make("music3gen.proj_in.w", FillKind::Mat, {ne, ne});
+    m.gen_code_out_embd_w = s.make("music3gen.code_out.w", FillKind::Mat, {ne, V});
+    m.gen_code_embd_w = s.make("music3gen.code_embd.w", FillKind::Mat, {ne, V, n_cb});
+    m.gen_code_head_w = s.make("music3gen.code_head.w", FillKind::Mat, {ne, V, n_cb});
+    {
+        auto & mz = m.music3;
+        mz.cond_layer_w = s.make("music3gen.cond_layer.w", FillKind::Mat, {n_cb + 1, ne});
+        mz.cond_w = s.make("music3gen.cond.w", FillKind::Mat, {3, ne, 16});
+        mz.cond_b = s.make("music3gen.cond.b", FillKind::Bias, {16});
+        const int n_in = 8;
+        const int n_dit = 64;
+        mz.pre_w = s.make("music3gen.pre.w", FillKind::Mat, {n_in, n_in});
+        mz.proj_in_w = s.make("music3gen.proj_in.w", FillKind::Mat, {n_in, n_dit});
+        mz.proj_out_w = s.make("music3gen.proj_out.w", FillKind::Mat, {n_dit, 128});
+        mz.post_w = s.make("music3gen.post.w", FillKind::Mat, {128, 128});
+        mz.time_freq = s.make("music3gen.time_freq", FillKind::Mat, {16});
+        mz.time_in_w = s.make("music3gen.time_in.w", FillKind::Mat, {32, n_dit});
+        mz.time_in_b = s.make("music3gen.time_in.b", FillKind::Bias, {n_dit});
+        mz.time_out_w = s.make("music3gen.time_out.w", FillKind::Mat, {n_dit, n_dit});
+        mz.time_out_b = s.make("music3gen.time_out.b", FillKind::Bias, {n_dit});
+        mz.dit.resize(1);
+        {
+            auto & dl = mz.dit[0];
+            char buf[96];
+            auto nm = [&](const char * what) { std::snprintf(buf, sizeof(buf), "music3gen.dit0.%s", what); return std::string(buf); };
+            dl.ln_1_w = s.make(nm("ln1.w").c_str(), FillKind::NormW, {n_dit});
+            dl.ln_1_b = s.make(nm("ln1.b").c_str(), FillKind::Bias, {n_dit});
+            dl.q_w = s.make(nm("q.w").c_str(), FillKind::Mat, {n_dit, n_dit});
+            dl.k_w = s.make(nm("k.w").c_str(), FillKind::Mat, {n_dit, n_dit});
+            dl.v_w = s.make(nm("v.w").c_str(), FillKind::Mat, {n_dit, n_dit});
+            dl.o_w = s.make(nm("o.w").c_str(), FillKind::Mat, {n_dit, n_dit});
+            dl.ln_2_w = s.make(nm("ln2.w").c_str(), FillKind::NormW, {n_dit});
+            dl.ln_2_b = s.make(nm("ln2.b").c_str(), FillKind::Bias, {n_dit});
+            dl.ff_up_w = s.make(nm("ff_up.w").c_str(), FillKind::Mat, {n_dit, 256});
+            dl.ff_up_b = s.make(nm("ff_up.b").c_str(), FillKind::Bias, {256});
+            dl.ff_gate_w = s.make(nm("ff_gate.w").c_str(), FillKind::Mat, {n_dit, 256});
+            dl.ff_gate_b = s.make(nm("ff_gate.b").c_str(), FillKind::Bias, {256});
+            dl.ff_down_w = s.make(nm("ff_down.w").c_str(), FillKind::Mat, {256, n_dit});
+            dl.ff_down_b = s.make(nm("ff_down.b").c_str(), FillKind::Bias, {n_dit});
+        }
+    }
+    {
+        auto & vae = m.snake_vae;
+        const int C = 64;
+        vae.in_w = s.make("music3gen.vae.in.w", FillKind::Mat, {3, C, C});
+        vae.in_b = s.make("music3gen.vae.in.b", FillKind::Bias, {C});
+        vae.blocks.resize(1);
+        {
+            auto & blk = vae.blocks[0];
+            blk.act.alpha = s.make("music3gen.vae.blk0.act.a", FillKind::Bias, {C});
+            blk.act.beta  = s.make("music3gen.vae.blk0.act.b", FillKind::Bias, {C});
+            blk.up_w = s.make("music3gen.vae.blk0.up.w", FillKind::Mat, {1024, C, C});
+            blk.up_b = s.make("music3gen.vae.blk0.up.b", FillKind::Bias, {C});
+            blk.res.resize(3);
+            for (int ir = 0; ir < 3; ir++) {
+                auto & ru = blk.res[ir];
+                const std::string pfx = "music3gen.vae.blk0.res" + std::to_string(ir);
+                ru.act1.alpha = s.make((pfx + ".a1a").c_str(), FillKind::Bias, {C});
+                ru.act1.beta  = s.make((pfx + ".a1b").c_str(), FillKind::Bias, {C});
+                ru.conv1_w    = s.make((pfx + ".c1.w").c_str(), FillKind::Mat, {7, C, C});
+                ru.conv1_b    = s.make((pfx + ".c1.b").c_str(), FillKind::Bias, {C});
+                ru.act2.alpha = s.make((pfx + ".a2a").c_str(), FillKind::Bias, {C});
+                ru.act2.beta  = s.make((pfx + ".a2b").c_str(), FillKind::Bias, {C});
+                ru.conv2_w    = s.make((pfx + ".c2.w").c_str(), FillKind::Mat, {1, C, C});
+                ru.conv2_b    = s.make((pfx + ".c2.b").c_str(), FillKind::Bias, {C});
+            }
+        }
+        vae.post.alpha = s.make("music3gen.vae.post.a", FillKind::Bias, {C});
+        vae.post.beta  = s.make("music3gen.vae.post.b", FillKind::Bias, {C});
+        vae.out_w = s.make("music3gen.vae.out.w", FillKind::Mat, {3, C, 1});
+        vae.out_b = s.make("music3gen.vae.out.b", FillKind::Bias, {1});
+    }
+    s.finish(backends.backend_cpu);
+
+    const auto img = make_image(ne, 1, true);
+    const int n_out = m.n_mmproj_embd();
+    const char * label = "MUSIC3_GEN";
+    fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+    fusion_mtmd_subcontext sub(m, backends, sp);
+    std::vector<float> feats((size_t) ne * 2); // cond + uncond rows (B=2 with guidance)
+    { FillRng rng(99); for (auto & v : feats) v = rng.next(0.5f); }
+    auto run_fresh = [&](const fusion_mtmd_image_f32 & im, std::vector<float> & out, std::vector<int32_t> & codes_out, std::vector<float> & cond_out) {
+        fusion_mtmd_image_f32_batch batch; batch.is_audio = true; batch.entries.push_back(im);
+        out.assign((size_t) n_out, 0.0f);
+        codes_out.clear();
+        cond_out.clear();
+        fusion_mtmd_subctx_gen_state * gst = sub.gen_state_init(1234);
+        if (!gst) return false;
+        fusion_mtmd_subctx_encode_params params;
+        params.n_threads = 1; params.imgs = &batch; params.out_embd = &out;
+        params.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_GEN_CODE;
+        params.gen_state = gst;
+        params.feats = &feats;
+        params.code0 = 0;
+        params.temp = 0.0f; // greedy argmax
+        params.cfg_scale = 1.5f;
+        params.out_codes = &codes_out;
+        params.out_feats = &cond_out;
+        bool ok = sub.encode(&params);
+        delete gst;
+        return ok;
+    };
+    std::vector<float> out1, out2, out3, cond1, cond2, cond3;
+    std::vector<int32_t> codes1, codes2, codes3;
+    bool ok1 = run_fresh(img, out1, codes1, cond1);
+    bool ok2 = run_fresh(img, out2, codes2, cond2);
+    std::printf("%s (synthetic weights, GEN_CODE depth greedy):\n", label);
+    check(ok1 && ok2, "encode pass 1+2 (fresh gen_state) succeeded");
+    check((int) out1.size() == n_out, "output element count matches n_mmproj_embd");
+    check(all_finite(out1), "outputs are finite");
+    bool bitwise = out1.size() == out2.size() &&
+                   (out1.empty() || std::memcmp(out1.data(), out2.data(), out1.size() * sizeof(float)) == 0);
+    check(bitwise, "repeat encode is bitwise deterministic");
+    bool codes_ok = codes1.size() == (size_t) (n_cb + 1) && codes1 == codes2;
+    for (int32_t code : codes1) codes_ok = codes_ok && code >= 0 && code < V;
+    check(codes_ok, "greedy codes are deterministic across fresh gen states and in vocab range");
+    { char cmsg[128]; std::snprintf(cmsg, sizeof(cmsg), "condition rows (out_feats) finite (got %zu elements)", cond1.size()); check(!cond1.empty() && all_finite(cond1), cmsg); }
+    bool case_ok = ok1 && ok2 && all_finite(out1) && codes_ok;
+    // out = (E_lm[code0] + sum_g E_cb[g][code_g]) / sqrt(n_cb+1); last page feeds
+    // only this sum, so +0.5 there shifts output by exactly 0.5/sqrt(n_cb+1).
+    {
+        std::vector<float> vals;
+        read_tensor_f32(m.gen_code_embd_w, vals);
+        const size_t page_elems = (size_t) ne * V;
+        for (size_t i = page_elems; i < vals.size(); i++) vals[i] += 0.5f;
+        write_tensor_f32(m.gen_code_embd_w, vals);
+        bool ok3 = run_fresh(img, out3, codes3, cond3);
+        check(ok3, "encode after perturbation succeeded");
+        const float delta = 0.5f / std::sqrt((float) (n_cb + 1));
+        char pmsg[192];
+        std::snprintf(pmsg, sizeof(pmsg), "MUSIC3_GEN: +0.5 on last codebook page shifts output by %.5f, codes unchanged", (double) delta);
+        bool pok = ok3 && codes3 == codes1 && out1.size() == out3.size();
+        float max_err = 0.0f;
+        if (pok) {
+            for (size_t i = 0; i < out1.size(); i++) {
+                max_err = std::max(max_err, std::fabs(out3[i] - out1[i] - delta));
+            }
+            pok = max_err < 1e-4f;
+        }
+        check(pok, pmsg);
+        case_ok = case_ok && ok3;
+    }
+    if (case_ok) g_synthetic_verified++;
+}
+
+
 } // namespace
 
 int main() {
@@ -4954,6 +5117,7 @@ int main() {
     case_moshi_gen(backends);
     case_pockettts_gen(backends);
     case_kokoro(backends);
+    case_music3_gen(backends);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
     std::printf("  shared-scheduler unexpected reallocs: %d\n", (int) backends.n_reallocs_unexpected);
 
