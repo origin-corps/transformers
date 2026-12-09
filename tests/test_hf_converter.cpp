@@ -2338,7 +2338,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 95, "supported wire arch count is 95 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 98, "supported wire arch count is 98 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2358,7 +2358,8 @@ void test_supported_registry() {
               contains("nemotron") && contains("deci") && contains("jamba") && contains("cohere2") && contains("limite") &&
               contains("gpt-oss") && contains("ergo") && contains("cohere2moe") && contains("chatglm") &&
               contains("mamba") && contains("mamba2") && contains("falcon-h1") && contains("step35") &&
-              contains("deepseek") && contains("deepseek2") && contains("deepseek32"),
+              contains("deepseek") && contains("deepseek2") && contains("deepseek32") &&
+              contains("glm4") && contains("glm4moe") && contains("glm-dsa"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -5549,6 +5550,157 @@ void test_deepseek32() {
           "deepseek32 nextn experts stacked");
 }
 
+void test_glm4() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Glm4ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"partial_rotary_factor\":0.5,\"rope_parameters\":{\"mrope_section\":[2,2,2,2]}}";
+    const fs::path dir = "fixture_glm4";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    write_text(dir / "tokenizer.json",
+               "{\"model\":{\"vocab\":{\"<unk>\":0,\"a\":1,\"b\":2,\"ab\":3,\"<eos>\":4},"
+               "\"merges\":[[\"a\",\"b\"]]},"
+               "\"added_tokens\":[{\"content\":\"[gMASK]\",\"id\":5,\"special\":true},"
+               "{\"content\":\"<|user|>\",\"id\":6,\"special\":true},"
+               "{\"content\":\"<|endoftext|>\",\"id\":7,\"special\":true},"
+               "{\"content\":\"<|observation|>\",\"id\":8,\"special\":true}]}");
+    write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<unk>\",\"eos_token\":\"<eos>\"}");
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.pre_feedforward_layernorm.weight", {8}, seq(910, 8)},
+        {"model.layers.0.mlp.gate_proj.weight", {16, 8}, seq(500, 128)},
+        {"model.layers.0.mlp.up_proj.weight", {16, 8}, seq(700, 128)},
+        {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(600, 128)},
+        {"model.layers.0.post_feedforward_layernorm.weight", {8}, seq(920, 8)},
+    };
+    write_safetensors(dir / "model.safetensors", tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_glm4.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "glm4"), "glm4 arch");
+    check(meta_is_u32(file, "glm4.rope.dimension_count", 2), "glm4 partial rope dim");
+    check(meta_is_u32(file, "tokenizer.ggml.bos_token_id", 5), "glm4 bos [gMASK]");
+    check(meta_is_u32(file, "tokenizer.ggml.eot_token_id", 6), "glm4 eot <|user|>");
+    check(meta_is_u32(file, "tokenizer.ggml.unknown_token_id", 7), "glm4 unk <|endoftext|>");
+    check(meta_is_u32(file, "tokenizer.ggml.eom_token_id", 8), "glm4 eom <|observation|>");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    // head_dim=4, rotary_dim=2: rotary rows [0,1] -> evens then odds = identity on rotary part.
+    check(q != nullptr && rows_match(read_f32(*q), 8, 0, seq(0, 8)) &&
+              rows_match(read_f32(*q), 8, 1, seq(8, 8)) && rows_match(read_f32(*q), 8, 2, seq(16, 8)),
+          "glm4 mrope neox permute (rotary_dim=2 identity)");
+    check(file.find_tensor("blk.0.post_attention_norm.weight") != nullptr, "glm4 post attn norm");
+    check(file.find_tensor("blk.0.post_ffw_norm.weight") != nullptr, "glm4 post ffn norm");
+}
+
+void test_glm4moe() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Glm4MoeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"partial_rotary_factor\":0.5,\"n_routed_experts\":2,\"moe_intermediate_size\":16,"
+        "\"n_shared_experts\":1,\"first_k_dense_replace\":1,\"routed_scaling_factor\":2.5,"
+        "\"norm_topk_prob\":true,\"num_nextn_predict_layers\":1}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.push_back({"model.layers.0.pre_feedforward_layernorm.weight", {8}, seq(910, 8)});
+    tensors.push_back({"model.layers.0.self_attn.q_norm.weight", {4}, seq(1300, 4)});
+    tensors.push_back({"model.layers.0.self_attn.k_norm.weight", {4}, seq(1400, 4)});
+    tensors.push_back({"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.gate_proj.weight", {16, 8}, seq(500, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.up_proj.weight", {16, 8}, seq(700, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.down_proj.weight", {8, 16}, seq(600, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.gate_proj.weight", {16, 8}, seq(1500, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.up_proj.weight", {16, 8}, seq(1700, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.down_proj.weight", {8, 16}, seq(1600, 128)});
+    tensors.push_back({"model.layers.0.mlp.shared_experts.gate_proj.weight", {16, 8}, seq(2500, 128)});
+    tensors.push_back({"model.layers.0.mlp.shared_experts.up_proj.weight", {16, 8}, seq(2700, 128)});
+    tensors.push_back({"model.layers.0.mlp.shared_experts.down_proj.weight", {8, 16}, seq(2600, 128)});
+    tensors.push_back({"model.layers.1.eh_proj.weight", {8, 8}, seq(2900, 64)});
+    const auto dir = make_fixture_dir("fixture_glm4moe", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_glm4moe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "glm4moe"), "glm4moe arch");
+    check(meta_is_u32(file, "glm4moe.block_count", 2), "glm4moe block_count includes nextn");
+    check(meta_is_u32(file, "glm4moe.leading_dense_block_count", 1), "glm4moe leading dense");
+    check(meta_is_u32(file, "glm4moe.expert_gating_func", 2), "glm4moe sigmoid gating");
+    check(meta_is_f32(file, "glm4moe.expert_weights_scale", 2.5f), "glm4moe weights scale");
+    check(meta_is_bool(file, "glm4moe.expert_weights_norm", true), "glm4moe weights norm");
+    check(meta_is_u32(file, "glm4moe.rope.dimension_count", 2), "glm4moe partial rope dim");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "glm4moe experts stacked");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "glm4moe shared gate present");
+    check(file.find_tensor("blk.1.nextn.eh_proj.weight") != nullptr, "glm4moe nextn eh_proj present");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(8, 8)), "glm4moe q NOT permuted (Neox)");
+}
+
+void test_glm_dsa() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"GlmMoeDsaForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-6,"
+        "\"q_lora_rank\":4,\"kv_lora_rank\":4,\"qk_rope_head_dim\":2,\"qk_nope_head_dim\":2,"
+        "\"v_head_dim\":2,\"moe_intermediate_size\":16,\"n_routed_experts\":1,\"n_shared_experts\":0,"
+        "\"moe_top_k\":1,\"num_nextn_predict_layers\":1,"
+        "\"index_n_heads\":4,\"index_head_dim\":128,\"index_topk\":2048,"
+        "\"indexer_types\":[\"full\",\"sparse\"]}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.self_attn.q_a_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.q_b_proj.weight", {8, 8}, seq(100, 64)},
+        {"model.layers.0.self_attn.kv_a_proj_with_mqa.weight", {6, 8}, seq(200, 48)},
+        {"model.layers.0.self_attn.kv_b_proj.weight", {8, 4}, seq(0, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.self_attn.q_a_layernorm.weight", {8}, seq(600, 8)},
+        {"model.layers.0.self_attn.kv_a_layernorm.weight", {8}, seq(610, 8)},
+        {"model.layers.0.self_attn.indexer.k_norm.weight", {8}, seq(620, 8)},
+        {"model.layers.0.self_attn.indexer.weights_proj.weight", {4, 8}, seq(630, 32)},
+        {"model.layers.0.self_attn.indexer.wk.weight", {8, 8}, seq(700, 64)},
+        {"model.layers.0.self_attn.indexer.wq_b.weight", {8, 8}, seq(800, 64)},
+        {"model.layers.0.mlp.gate.weight", {1, 8}, seq(450, 8)},
+        {"model.layers.0.mlp.experts.0.gate_proj.weight", {16, 8}, seq(500, 128)},
+        {"model.layers.0.mlp.experts.0.up_proj.weight", {16, 8}, seq(700, 128)},
+        {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 16}, seq(600, 128)},
+        {"model.layers.1.eh_proj.weight", {8, 8}, seq(2900, 64)},
+    };
+    const auto dir = make_fixture_dir("fixture_glm_dsa", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_glm_dsa.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "glm-dsa"), "glm-dsa arch");
+    check(meta_is_u32(file, "glm-dsa.attention.indexer.head_count", 4), "glm-dsa indexer heads");
+    check(meta_is_u32(file, "glm-dsa.attention.indexer.top_k", 2048), "glm-dsa indexer topk");
+    const auto* types = file.find_metadata("glm-dsa.attention.indexer.types");
+    check(types != nullptr && types->array_value.size() == 2 && types->array_value[0].bool_value &&
+              !types->array_value[1].bool_value,
+          "glm-dsa indexer types");
+    check(meta_is_u32(file, "glm-dsa.block_count", 2), "glm-dsa block_count includes nextn");
+    check(file.find_tensor("blk.0.indexer.k_norm.weight") != nullptr, "glm-dsa indexer k_norm present");
+    check(file.find_tensor("blk.1.nextn.eh_proj.weight") != nullptr, "glm-dsa nextn eh_proj present");
+    const auto* kb = file.find_tensor("blk.0.attn_k_b.weight");
+    check(kb != nullptr && kb->dimensions == std::vector<uint64_t>({2, 4, 2}), "glm-dsa k_b split dims");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -5801,6 +5953,9 @@ int main() {
     test_deepseek();
     test_deepseek2();
     test_deepseek32();
+    test_glm4();
+    test_glm4moe();
+    test_glm_dsa();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
