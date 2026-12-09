@@ -4079,13 +4079,24 @@ int main() {
                 check(graph->node_count(FusionOp::kAttn) == 2, "mistral3 attn nodes");
                 check(graph->node_count(FusionOp::kSilu) >= 2, "mistral3 silu nodes");
             }
-            // temperature-scaled files fail loudly (no per-token scale input)
+            // temperature-scaled files record per-token Q scaling params
             auto manifest = parse_mock_gguf(build_mock_dense_bytes(spec));
             manifest.kv["mistral3.attention.temperature_scale"] = FusionKvValue::make_f32(0.5f);
+            manifest.kv["mistral3.rope.scaling.original_context_length"] = FusionKvValue::make_u32(2048);
             auto res2 = make_arch_model(QuantArch::Mistral3, manifest);
-            check(res2.model == nullptr &&
-                      res2.error.find("temperature") != std::string::npos,
-                  "mistral3 temperature scale fails loudly");
+            check(res2.model != nullptr, "mistral3 temperature scale loads");
+            if (res2.model) {
+                check(res2.model->hparams().f_attn_temp_scale == 0.5f &&
+                          res2.model->hparams().n_attn_temp_floor_scale == 2048,
+                      "mistral3 temperature params recorded");
+            }
+            // temperature scaling without a floor length fails loudly
+            auto manifest2 = parse_mock_gguf(build_mock_dense_bytes(spec));
+            manifest2.kv["mistral3.attention.temperature_scale"] = FusionKvValue::make_f32(0.5f);
+            auto res3 = make_arch_model(QuantArch::Mistral3, manifest2);
+            check(res3.model == nullptr &&
+                      res3.error.find("temperature") != std::string::npos,
+                  "mistral3 temperature without floor fails loudly");
         }
 
         {

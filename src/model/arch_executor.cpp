@@ -805,6 +805,46 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                         ok = false;
                         break;
                     }
+                    // Per-token attention temperature scaling of Q
+                    // (recorded in fparams_ext[2..5] by build_attn).
+                    {
+                        const float temp_scale = node.fparams_ext[2];
+                        if (temp_scale != 0.0f) {
+                            const float temp_offset = node.fparams_ext[3];
+                            const float floor_scale = node.fparams_ext[4];
+                            const bool temp_pow = node.fparams_ext[5] != 0.0f;
+                            if (!std::isfinite(temp_scale) || !std::isfinite(temp_offset) ||
+                                !std::isfinite(floor_scale) || floor_scale <= 0.0f) {
+                                return bad_inputs();
+                            }
+                            if (qp->type != QUANT_TENSOR_TYPE_F32) {
+                                return fail("executor: attn temperature scaling needs F32 Q at node " +
+                                            std::to_string(ni));
+                            }
+                            const int64_t sne[4] = {1, n_q, 1, 1};
+                            auto * scale_t = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, sne);
+                            if (!scale_t) {
+                                ok = false;
+                                break;
+                            }
+                            std::vector<float> svals(static_cast<size_t>(n_q), 1.0f);
+                            for (int64_t i = 0; i < n_q; ++i) {
+                                const double pos = static_cast<double>(i + n_kv_past);
+                                const double rel = (pos + temp_offset) / static_cast<double>(floor_scale);
+                                svals[static_cast<size_t>(i)] =
+                                    temp_pow ? static_cast<float>(std::exp(temp_scale * std::log1p(rel)))
+                                             : static_cast<float>(std::log(std::floor(rel) + 1.0) * temp_scale + 1.0);
+                            }
+                            std::vector<uint8_t> sbytes(svals.size() * sizeof(float));
+                            std::memcpy(sbytes.data(), svals.data(), sbytes.size());
+                            st.owned_fills.emplace_back(scale_t, std::move(sbytes));
+                            qp = quant_tensor_mul(ctx, qp, scale_t);
+                            if (!qp) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
 
                     if (need_manual) {
                         // Fully explicit per-head attention. qp [D,T,H];
