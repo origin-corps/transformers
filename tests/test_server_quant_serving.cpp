@@ -15,12 +15,13 @@
 //   - loud failures: config_size=0 converter .quant (no envelope),
 //     dims/numel mismatch, envelope tensor missing from payload
 //   - converter-style .quant via quant_wire writer (QW01 wire section):
-//     writer/reader round-trip proven; server boot + router peek are
-//     NAMED GAPS (G-QW01-SERVER / G-QW01-PEEK, tracked E-122) - the
-//     server shim load_quant_container/quant_peek_info are FQM1-only
-//     until runtime-agent QW01 acceptance lands. The boot/decode/
-//     checkpoint assertions below are written in full and pass once
-//     acceptance lands; until then they fail by name.
+//     writer/reader round-trip, server boot + completion graph +
+//     checkpoint/state-seq restore, router peek (arch/context/chat
+//     template from wire metadata). QW01 server acceptance landed at
+//     integrator tip 98036ea (G-QW01-SERVER/G-QW01-PEEK resolved);
+//     live fusion-model-server binary probed on both fixtures
+//     (health/completion/tokenize/detokenize/slot save-erase-restore/
+//     chat) - see docs/fusion-model-server-generation.md.
 #include "model_shim_common.h"
 #include "model_shim_runtime.h"
 #include "adapters/model_wire.h"
@@ -406,11 +407,9 @@ int main() {
     }
 
     // ---- converter-style .quant (QW01 wire section via quant_wire writer)
-    // GAP G-QW01-SERVER / G-QW01-PEEK (named, expected-fail until the
-    // runtime agent lands server-side QW01 acceptance in
-    // load_quant_container + quant_peek_info; tracked E-122 in-tree):
-    // the quant_wire writer/reader are landed and round-trip bitwise,
-    // but the server shim still accepts only the FQM1 envelope.
+    // Server-side QW01 acceptance landed (load_quant_container QW01
+    // branch + quant_peek_info wire peek); boot/decode/checkpoint and
+    // router peek assertions below pass on this fixture class.
     {
         printf("--- converter .quant (QW01 wire section) ---\n");
         quant::adapters::ModelWireFile wire;
@@ -483,22 +482,22 @@ int main() {
             bool peek_chat = false;
             const bool peek_ok = fusion_model_tiny_peek_info(conv_path.c_str(), &peek_ctx, &peek_arch, &peek_chat);
             if (!(peek_ok && peek_ctx == 512 && peek_arch == "llama" && peek_chat)) {
-                std::printf("KNOWN GAP G-QW01-PEEK: router peek for converter .quant "
+                std::printf("QW01 peek detail: router peek for converter .quant "
                             "(ok=%d ctx=%u arch='%s' chat=%d) - quant_peek_info is FQM1-only (E-122)\n",
                             int(peek_ok), peek_ctx, peek_arch.c_str(), int(peek_chat));
             }
             CHECK(peek_ok && peek_ctx == 512, "peek converter .quant context_length");
-            CHECK(peek_arch == "llama", "GAP G-QW01-PEEK: peek converter .quant arch from wire metadata");
-            CHECK(peek_chat, "GAP G-QW01-PEEK: peek converter .quant has_chat_template from wire metadata");
+            CHECK(peek_arch == "llama", "peek converter .quant arch from wire metadata");
+            CHECK(peek_chat, "peek converter .quant has_chat_template from wire metadata");
         }
 
         // Server boot + completion graph + checkpoint restore on .quant.
         std::string cerr;
         fusion_model * cmodel = fusion_model_load_tiny(conv_path.c_str(), &cerr);
         if (!cmodel) {
-            std::printf("KNOWN GAP G-QW01-SERVER: converter .quant boot rejected by server loader: %s\n", cerr.c_str());
+            std::printf("QW01 boot detail: converter .quant boot rejected by server loader: %s\n", cerr.c_str());
         }
-        CHECK(cmodel != nullptr, ("GAP G-QW01-SERVER: converter .quant (QW01) boots server context: " + cerr).c_str());
+        CHECK(cmodel != nullptr, ("converter .quant (QW01) boots server context: " + cerr).c_str());
         if (cmodel) {
             fusion_model_context * cctx = fusion_model_create_context(cmodel, 512, 512, 32, 32);
             CHECK(cctx != nullptr, "converter .quant server context created");
