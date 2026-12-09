@@ -127,6 +127,7 @@ struct fusion_mtmd_hparams {
 
     float eps = 1e-6;
     float rope_theta = 0.0;
+    float kq_scale = 0.0f; // 0 = derive 1/sqrt(d_head) in the graph
 
     float swiglu_clamp = 0.0f;
     int32_t n_expert_used = 0;

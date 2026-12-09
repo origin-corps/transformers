@@ -482,7 +482,10 @@ struct fusion_mtmd_model_loader {
                 case FUSION_MTMD_PROJECTOR_TYPE_PIXTRAL:
                     {
                         // ref: https://huggingface.co/mistral-community/pixtral-12b/blob/main/preprocessor_config.json
-                        // NOT-IMPLEMENTED-TRACKED[E-038]: verify the image_min_tokens
+                        // NOT-IMPLEMENTED-TRACKED[E-038]: image_min_tokens is not
+                        // set here; verifying it needs the upstream
+                        // preprocessor_config values, which are not vendored in
+                        // tree (no local source of truth to check against).
                         hparams.n_merge = 1; // the original pixtral does not use patch merging
                         hparams.image_resize_algo = RESIZE_ALGO_BICUBIC;
                         hparams.rope_theta = 10000.0f;
@@ -640,6 +643,7 @@ struct fusion_mtmd_model_loader {
                 case FUSION_MTMD_PROJECTOR_TYPE_GEMMA4V:
                 case FUSION_MTMD_PROJECTOR_TYPE_GEMMA4UV:
                     {
+                        hparams.kq_scale = 1.0f; // gemma4v runs attention unscaled
                         hparams.rope_theta = 100.0f;
                         hparams.ffn_op = FFN_GELU;
                         log_ffn_op = "gelu";

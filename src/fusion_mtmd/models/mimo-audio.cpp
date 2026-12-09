@@ -32,10 +32,9 @@ quant_tensor_cgraph * fusion_mtmd_graph_mimo_audio::build() {
     quant_tensor_tensor * window_mask = build_inp_attn_mask(n_pos, n_pos, 1);
 
     build_vit_opts opts;
-    opts.attn_mask_layers.resize(n_layer);
-    for (int il = 0; il < n_layer; il++) {
-        opts.attn_mask_layers[il] = hparams.wa_pattern_mode[il] == -1 ? full_mask : window_mask;
-    }
+    opts.attn_mask_for_layer = [&, this](int il) -> quant_tensor_tensor * {
+        return hparams.wa_pattern_mode[il] == -1 ? full_mask : window_mask;
+    };
     // the skip connection below must be added before the post-transformer  norm,
     // so build_vit must not apply that norm itself
     opts.skip_post_ln = true;

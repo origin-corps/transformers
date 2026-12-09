@@ -38,7 +38,8 @@ fusion_mtmd_graph::fusion_mtmd_graph(fusion_mtmd_subcontext * ctx, const fusion_
         n_layer(hparams.n_layer),
         n_mmproj_embd(ctx->model.n_mmproj_embd()),
         eps(hparams.eps),
-        kq_scale(d_head > 0 ? 1.0f / sqrtf((float)d_head) : 0.0f),
+        kq_scale(hparams.kq_scale > 0.0f ? hparams.kq_scale
+                                         : (d_head > 0 ? 1.0f / sqrtf((float)d_head) : 0.0f)),
         flash_attn_type(ctx->flash_attn_type) {
     struct quant_tensor_init_params params = {
         /*.mem_size   =*/ ctx->buf_compute_meta.size(),
@@ -149,10 +150,7 @@ quant_tensor_tensor * fusion_mtmd_graph::build_vit(
         auto & layer = model.layers[il];
         quant_tensor_tensor * cur = inpL; // inpL = residual, cur = hidden_states
 
-        quant_tensor_tensor * attn_mask = opts.attn_mask;
-        if (opts.attn_mask_layers.size() > (size_t) il) {
-            attn_mask = opts.attn_mask_layers[il];
-        }
+        quant_tensor_tensor * attn_mask = opts.attn_mask_for_layer ? opts.attn_mask_for_layer(il) : nullptr;
 
         // layernorm1
         cur = build_norm(cur, layer.ln_1_w, layer.ln_1_b, norm_t, eps, il);
