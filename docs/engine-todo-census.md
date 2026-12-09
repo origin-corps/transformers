@@ -418,6 +418,69 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Round 6 (rebase onto `b85d665`; tracked 71 -> 70, bare 0 -> 0)
+
+Branch reset onto feat tip `b85d665` (wt-slice-a), where rounds 1-4 were
+integrated under replayed hashes but round 5 was not an ancestor; the
+round-5 patch was cherry-picked cleanly (tracked back to 71), then this
+round's batch applied. Live rescan after replay: bare 0, tracked 71.
+After: bare 0, tracked 70 (5 implemented, 4 new GGUF census markers).
+
+Implemented (5) — tags removed:
+
+- **E-106** GGUF metadata in server model listing: the header peek now
+  also returns `general.architecture` and `tokenizer.chat_template`
+  presence; `fusion_common_gguf_info` gained `architecture_wire`;
+  `fusion_server_model_meta` carries it and `/models` emits
+  `architecture_wire` when known. (Also fixes two latent peek bugs:
+  `has_chat_tmpl` was hardcoded false, and the `.context_length` suffix
+  test compared a 16-char substring against the 15-char literal, so
+  GGUF `n_ctx_train` was always 0.) Proof: `tests/test_gguf_peek_info.cpp`
+  (6 checks, minimal synthetic GGUF).
+- **E-110** ngram lookup schema fields enabled (`speculative.ngram_size_n` /
+  `size_m` / `min_hits`), completing the draft-subset enablement from
+  round 2. Proof: `tests/test_model_schema_specfields.cpp` (12 checks).
+- **E-113** slot files store the prompt LoRA config: additive `SLOR`
+  appendix section (path/scale/task/prefix per adapter) written after the
+  draft section; restore re-resolves adapter pointers by path against
+  loaded adapters, dropping unmatched entries with a warning. Pre-E-113
+  files (no section) restore with an empty LoRA config, unchanged.
+- **E-027** mtmd debug preprocess dump now logs per-entry content stats
+  (n, min, max, mean, first values) instead of dimensions only.
+- **E-019** (removed-justified): vocab-less `lookup_token` returning NULL
+  is the documented contract for memory-sizing-only contexts; comment now
+  states it instead of a wish.
+
+### GGUF-only assumption census (core paths; new markers E-119..E-122)
+
+Audited `src/model`, `src/inference`, executor/factory, mtmd loader, and
+server load paths for GGUF-only assumptions not covered by the .quant
+wave. The native .quant loaders (`DenseModel`/`HybridMoeModel`/
+`MoeModel::load`) already reject non-.quant paths loudly with conversion
+guidance — covered by design, no marker needed. Server caps peek covers
+GGUF + FTINY001. New loud markers where a GGUF-only assumption is NOT
+already documented at the site:
+
+- **E-119** `src/model/arch_factory.cpp` `make_arch_model_from_bytes`:
+  parses GGUF wire layout only (`parse_mock_gguf`); no .quant-bytes
+  factory path exists.
+- **E-120** `src/fusion_mtmd/fusion_mtmd_model.cpp` mmproj load:
+  `gguf_init_from_file` only; no .quant projector loader.
+- **E-121** `src/common/fusion_speculative.cpp`
+  `fusion_speculative_types_from_gguf`: hand-rolled GGUF reader only;
+  .quant draft models get no auto-detection.
+- **E-122** `src/model_server/model_shim_runtime.cpp`
+  `fusion_model_tiny_peek_info`: GGUF + FTINY001 only; .quant files peek
+  as unknown (`n_ctx_train=0`, no chat template in server caps).
+
+Round-6 counts (live grep): bare **0 -> 0**; tracked **71 -> 70**.
+Tests `-j1`: `test_gguf_peek_info` (6), `test_model_schema_specfields` (12),
+`test_jinja_fixes` (38), `test_preset_env` (9),
+`test_server_base64_tokens` (10), `test_kv_server_lifecycle` (41 checks),
+`fusion_mtmd_runtime_verify` (692 checks), `fusion_mtmd_media_smoke` —
+all pass; full build clean. Never built/ran: `test_grammar*`,
+`test_fusion_seams`. No push/PR.
+
 ## Round 5 (rebase onto `2c229b9`; tracked 78 -> 71, bare 0 -> 0)
 
 Branch reset onto `2c229b9` (round-4 integrated there; mtmd-47 types since
