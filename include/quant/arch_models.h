@@ -1045,6 +1045,17 @@ private:
     std::vector<float> clamp_exp_; // per-layer swiglu clamp limits (swiglu_clamp_exp metadata)
 };
 
+class FusionCloverMoeModel final : public FusionArchModelBase {
+public:
+    FusionCloverMoeModel() : FusionArchModelBase(QuantArch::CloverMoe) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    std::vector<bool> recurrent_; // per-layer gated-delta (true) vs full attention (false)
+};
+
 class FusionLfm2MoeModel final : public FusionArchModelBase {
 public:
     FusionLfm2MoeModel() : FusionArchModelBase(QuantArch::Lfm2moe) {}
