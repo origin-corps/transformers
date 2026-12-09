@@ -126,6 +126,15 @@ struct FusionArchHyperparams {
     std::vector<uint8_t> is_swa_impl;
     std::vector<uint8_t> rope_pattern;
 
+    // Sliding-window layer geometry (0 = same as the dense layers).
+    uint32_t n_embd_head_k_swa_ = 0;
+    uint32_t n_embd_head_v_swa_ = 0;
+    uint32_t n_rot_swa_ = 0;
+
+    // Per-layer SwiGLU clamp limits (0 = unclamped; scalar metadata
+    // broadcast to one entry per layer by the loader).
+    std::vector<float> swiglu_clamp_arr;
+
     float f_norm_rms_eps = 1e-5f;
     float f_norm_eps = 1e-5f;
     float f_attention_scale = 0.0f;
@@ -208,6 +217,20 @@ struct FusionArchHyperparams {
     bool is_swa(uint32_t il) const;
     bool has_rope(uint32_t il) const;
     uint32_t swa_window(uint32_t il) const { return (n_swa > 0 && is_swa(il)) ? n_swa : 0; }
+    // Per-layer head/rope geometry: SWA overrides win on SWA layers.
+    uint32_t head_k_at(uint32_t il) const {
+        return (n_embd_head_k_swa_ > 0 && is_swa(il)) ? n_embd_head_k_swa_ : n_embd_head_k_;
+    }
+    uint32_t head_v_at(uint32_t il) const {
+        return (n_embd_head_v_swa_ > 0 && is_swa(il)) ? n_embd_head_v_swa_ : n_embd_head_v_;
+    }
+    uint32_t rot_at(uint32_t il) const {
+        return (n_rot_swa_ > 0 && is_swa(il)) ? n_rot_swa_ : n_rot_;
+    }
+    float swiglu_clamp_at(uint32_t il) const {
+        if (swiglu_clamp_arr.empty()) return 0.0f;
+        return il < swiglu_clamp_arr.size() ? swiglu_clamp_arr[il] : swiglu_clamp_arr.back();
+    }
     void set_swa_pattern(uint32_t n_pattern, bool dense_first = false);
     // Expert FFN width recorded in metadata for layer il, when present.
     bool ff_exp_at(uint32_t il, uint32_t& out) const {
