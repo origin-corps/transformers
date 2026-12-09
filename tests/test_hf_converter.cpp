@@ -2338,7 +2338,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 92, "supported wire arch count is 92 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 95, "supported wire arch count is 95 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2357,7 +2357,8 @@ void test_supported_registry() {
               contains("minicpm5_moe") && contains("command-r") && contains("dbrx") && contains("chameleon") && contains("grok") &&
               contains("nemotron") && contains("deci") && contains("jamba") && contains("cohere2") && contains("limite") &&
               contains("gpt-oss") && contains("ergo") && contains("cohere2moe") && contains("chatglm") &&
-              contains("mamba") && contains("mamba2") && contains("falcon-h1") && contains("step35"),
+              contains("mamba") && contains("mamba2") && contains("falcon-h1") && contains("step35") &&
+              contains("deepseek") && contains("deepseek2") && contains("deepseek32"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -5368,6 +5369,186 @@ void test_step35() {
     check(file.find_tensor("blk.1.ffn_gate_inp.weight") != nullptr, "step35 nextn gate_inp present");
 }
 
+void test_deepseek() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"DeepseekForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"first_k_dense_replace\":1,\"moe_intermediate_size\":16,\"n_routed_experts\":2,"
+        "\"n_shared_experts\":1,\"moe_top_k\":1}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.push_back({"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)});
+    tensors.push_back({"model.layers.0.mlp.shared_experts.gate_proj.weight", {16, 8}, seq(2500, 128)});
+    tensors.push_back({"model.layers.0.mlp.shared_experts.up_proj.weight", {16, 8}, seq(2700, 128)});
+    tensors.push_back({"model.layers.0.mlp.shared_experts.down_proj.weight", {8, 16}, seq(2600, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.gate_proj.weight", {16, 8}, seq(500, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.up_proj.weight", {16, 8}, seq(700, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.down_proj.weight", {8, 16}, seq(600, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.gate_proj.weight", {16, 8}, seq(1500, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.up_proj.weight", {16, 8}, seq(1700, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.down_proj.weight", {8, 16}, seq(1600, 128)});
+    const auto dir = make_fixture_dir("fixture_deepseek", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_deepseek.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "deepseek"), "deepseek arch");
+    check(meta_is_u32(file, "deepseek.leading_dense_block_count", 1), "deepseek leading dense");
+    check(meta_is_u32(file, "deepseek.expert_feed_forward_length", 16), "deepseek expert ff length");
+    check(meta_is_f32(file, "deepseek.expert_weights_scale", 1.0f), "deepseek weights scale 1.0 pinned");
+    check(meta_is_u32(file, "deepseek.expert_shared_count", 1), "deepseek shared count");
+    check(meta_is_str(file, "deepseek.rope.scaling.type", "none"), "deepseek rope scaling none");
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && rows_match(read_f32(*q), 8, 1, seq(16, 8)), "deepseek q permuted");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "deepseek experts stacked");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "deepseek shared gate present");
+}
+
+void test_deepseek2() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"DeepseekV3ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-6,"
+        "\"q_lora_rank\":4,\"kv_lora_rank\":4,\"qk_rope_head_dim\":2,\"qk_nope_head_dim\":2,"
+        "\"v_head_dim\":2,\"first_k_dense_replace\":1,\"moe_intermediate_size\":16,"
+        "\"n_routed_experts\":2,\"n_shared_experts\":1,\"moe_top_k\":1,"
+        "\"routed_scaling_factor\":2.5,\"norm_topk_prob\":true,\"tie_word_embeddings\":true}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.self_attn.q_a_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.q_b_proj.weight", {8, 8}, seq(100, 64)},
+        {"model.layers.0.self_attn.kv_a_proj_with_mqa.weight", {6, 8}, seq(200, 48)},
+        {"model.layers.0.self_attn.kv_b_proj.weight", {8, 4}, seq(0, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.self_attn.q_a_layernorm.weight", {8}, seq(600, 8)},
+        {"model.layers.0.self_attn.kv_a_layernorm.weight", {8}, seq(610, 8)},
+        {"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)},
+        {"model.layers.0.mlp.gate.e_score_correction", {2}, seq(470, 2)},
+        {"model.layers.0.mlp.experts.0.gate_proj.weight", {16, 8}, seq(500, 128)},
+        {"model.layers.0.mlp.experts.0.up_proj.weight", {16, 8}, seq(700, 128)},
+        {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 16}, seq(600, 128)},
+        {"model.layers.0.mlp.experts.1.gate_proj.weight", {16, 8}, seq(1500, 128)},
+        {"model.layers.0.mlp.experts.1.up_proj.weight", {16, 8}, seq(1700, 128)},
+        {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 16}, seq(1600, 128)},
+        {"model.layers.0.mlp.shared_experts.gate_proj.weight", {16, 8}, seq(2500, 128)},
+        {"model.layers.0.mlp.shared_experts.up_proj.weight", {16, 8}, seq(2700, 128)},
+        {"model.layers.0.mlp.shared_experts.down_proj.weight", {8, 16}, seq(2600, 128)},
+        {"model.layers.1.input_layernorm.weight", {8}, seq(1800, 8)},
+    };
+    const auto dir = make_fixture_dir("fixture_deepseek2", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_deepseek2.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "deepseek2"), "deepseek2 arch");
+    check(meta_is_u32(file, "deepseek2.attention.head_count_kv", 1), "deepseek2 kv forced 1 (MQA)");
+    check(meta_is_u32(file, "deepseek2.leading_dense_block_count", 1), "deepseek2 leading dense");
+    check(meta_is_u32(file, "deepseek2.attention.q_lora_rank", 4), "deepseek2 q_lora");
+    check(meta_is_u32(file, "deepseek2.attention.kv_lora_rank", 4), "deepseek2 kv_lora");
+    check(meta_is_u32(file, "deepseek2.attention.key_length", 6), "deepseek2 key_length kv_lora+rope");
+    check(meta_is_u32(file, "deepseek2.attention.value_length", 4), "deepseek2 value_length kv_lora");
+    check(meta_is_u32(file, "deepseek2.attention.key_length_mla", 4), "deepseek2 key_length_mla nope+rope");
+    check(meta_is_u32(file, "deepseek2.attention.value_length_mla", 2), "deepseek2 value_length_mla");
+    check(meta_is_u32(file, "deepseek2.rope.dimension_count", 2), "deepseek2 rope dim");
+    check(meta_is_u32(file, "deepseek2.expert_count", 2), "deepseek2 expert count");
+    check(meta_is_f32(file, "deepseek2.expert_weights_scale", 2.5f), "deepseek2 weights scale");
+    check(meta_is_bool(file, "deepseek2.expert_weights_norm", true), "deepseek2 weights norm");
+    check(file.find_tensor("output.weight") == nullptr, "deepseek2 tied lm_head dropped");
+    check(file.find_tensor("blk.0.exp_probs_b") != nullptr, "deepseek2 e_score_correction present");
+    const auto* kb = file.find_tensor("blk.0.attn_k_b.weight");
+    check(kb != nullptr && kb->dimensions == std::vector<uint64_t>({2, 4, 2}), "deepseek2 k_b 3D transposed dims");
+    if (kb != nullptr) {
+        // kv_b rows [nope(0,1), v(2,3)] per head (n_kv=2, cols=4); k_b[h] = transpose of rows 0..1.
+        const std::vector<float> d = read_f32(*kb);
+        check(d.size() == 16 && d[0] == 0.0f && d[1] == 4.0f && d[2] == 1.0f && d[3] == 5.0f,
+              "deepseek2 k_b transpose values");
+    }
+    const auto* vb = file.find_tensor("blk.0.attn_v_b.weight");
+    check(vb != nullptr && rows_match(read_f32(*vb), 4, 0, {8.0f, 9.0f, 10.0f, 11.0f}), "deepseek2 v_b split rows");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "deepseek2 experts stacked");
+    bool mtp_skipped = false;
+    for (const std::string& s : report.skipped_tensors) {
+        mtp_skipped = mtp_skipped || s == "model.layers.1.input_layernorm.weight";
+    }
+    check(mtp_skipped, "deepseek2 MTP layer dropped recorded");
+}
+
+void test_deepseek32() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"DeepseekV32ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-6,"
+        "\"q_lora_rank\":4,\"kv_lora_rank\":4,\"qk_rope_head_dim\":2,\"qk_nope_head_dim\":2,"
+        "\"v_head_dim\":2,\"first_k_dense_replace\":0,\"moe_intermediate_size\":16,"
+        "\"n_routed_experts\":1,\"n_shared_experts\":0,\"moe_top_k\":1,"
+        "\"num_nextn_predict_layers\":1,"
+        "\"index_n_heads\":4,\"index_head_dim\":128,\"index_topk\":2048}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.self_attn.q_a_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.q_b_proj.weight", {8, 8}, seq(100, 64)},
+        {"model.layers.0.self_attn.kv_a_proj_with_mqa.weight", {6, 8}, seq(200, 48)},
+        {"model.layers.0.self_attn.kv_b_proj.weight", {8, 4}, seq(0, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.self_attn.q_a_layernorm.weight", {8}, seq(600, 8)},
+        {"model.layers.0.self_attn.kv_a_layernorm.weight", {8}, seq(610, 8)},
+        {"model.layers.0.self_attn.indexer.k_norm.weight", {8}, seq(620, 8)},
+        {"model.layers.0.self_attn.indexer.weights_proj.weight", {4, 8}, seq(630, 32)},
+        {"model.layers.0.self_attn.indexer.wk.weight", {8, 8}, seq(700, 64)},
+        {"model.layers.0.self_attn.indexer.wq_b.weight", {8, 8}, seq(800, 64)},
+        {"model.layers.0.mlp.gate.weight", {1, 8}, seq(450, 8)},
+        {"model.layers.0.mlp.gate.e_score_correction_bias", {1}, {0.5f}},
+        {"model.layers.0.mlp.experts.0.gate_proj.weight", {16, 8}, seq(500, 128)},
+        {"model.layers.0.mlp.experts.0.up_proj.weight", {16, 8}, seq(700, 128)},
+        {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 16}, seq(600, 128)},
+        {"model.layers.1.input_layernorm.weight", {8}, seq(1800, 8)},
+        {"model.layers.1.self_attn.q_a_proj.weight", {8, 8}, seq(1900, 64)},
+        {"model.layers.1.self_attn.q_b_proj.weight", {8, 8}, seq(2000, 64)},
+        {"model.layers.1.self_attn.kv_a_proj_with_mqa.weight", {6, 8}, seq(2100, 48)},
+        {"model.layers.1.self_attn.kv_b_proj.weight", {8, 4}, seq(2200, 32)},
+        {"model.layers.1.self_attn.o_proj.weight", {8, 8}, seq(2300, 64)},
+        {"model.layers.1.post_attention_layernorm.weight", {8}, seq(2400, 8)},
+        {"model.layers.1.mlp.gate.weight", {1, 8}, seq(2500, 8)},
+        {"model.layers.1.mlp.experts.0.gate_proj.weight", {16, 8}, seq(2600, 128)},
+        {"model.layers.1.mlp.experts.0.up_proj.weight", {16, 8}, seq(2700, 128)},
+        {"model.layers.1.mlp.experts.0.down_proj.weight", {8, 16}, seq(2800, 128)},
+        {"model.layers.1.eh_proj.weight", {8, 8}, seq(2900, 64)},
+        {"model.layers.1.enorm.weight", {8}, seq(3000, 8)},
+        {"model.layers.1.hnorm.weight", {8}, seq(3010, 8)},
+        {"model.layers.1.shared_head.norm.weight", {8}, seq(3020, 8)},
+    };
+    const auto dir = make_fixture_dir("fixture_deepseek32", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_deepseek32.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "deepseek32"), "deepseek32 arch");
+    check(meta_is_u32(file, "deepseek32.block_count", 2), "deepseek32 block_count includes nextn");
+    check(meta_is_u32(file, "deepseek32.nextn_predict_layers", 1), "deepseek32 nextn layers");
+    check(meta_is_u32(file, "deepseek32.attention.indexer.head_count", 4), "deepseek32 indexer heads");
+    check(meta_is_u32(file, "deepseek32.attention.indexer.key_length", 128), "deepseek32 indexer key length");
+    check(meta_is_u32(file, "deepseek32.attention.indexer.top_k", 2048), "deepseek32 indexer topk");
+    check(file.find_tensor("blk.0.indexer.k_norm.weight") != nullptr, "deepseek32 indexer k_norm present");
+    check(file.find_tensor("blk.0.indexer.proj.weight") != nullptr, "deepseek32 indexer proj present");
+    check(file.find_tensor("blk.1.nextn.eh_proj.weight") != nullptr, "deepseek32 nextn eh_proj present");
+    check(file.find_tensor("blk.1.nextn.shared_head_norm.weight") != nullptr, "deepseek32 nextn shared norm present");
+    const auto* gate_exps = file.find_tensor("blk.1.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 1}),
+          "deepseek32 nextn experts stacked");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -5617,6 +5798,9 @@ int main() {
     test_mamba2();
     test_falcon_h1();
     test_step35();
+    test_deepseek();
+    test_deepseek2();
+    test_deepseek32();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
