@@ -425,6 +425,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             case FusionOp::kAdd: { auto * a = in(0); auto * b = in(1); if (ok) result = quant_tensor_add(ctx, a, b); break; }
             case FusionOp::kSub: { auto * a = in(0); auto * b = in(1); if (ok) result = quant_tensor_sub(ctx, a, b); break; }
             case FusionOp::kMul: { auto * a = in(0); auto * b = in(1); if (ok) result = quant_tensor_mul(ctx, a, b); break; }
+            case FusionOp::kDiv: { auto * a = in(0); auto * b = in(1); if (ok) result = quant_tensor_div(ctx, a, b); break; }
             case FusionOp::kNeg: { auto * a = in(0); if (ok) result = quant_tensor_neg(ctx, a); break; }
             case FusionOp::kSqr: { auto * a = in(0); if (ok) result = quant_tensor_sqr(ctx, a); break; }
             case FusionOp::kSigmoid: { auto * a = in(0); if (ok) result = quant_tensor_sigmoid(ctx, a); break; }
