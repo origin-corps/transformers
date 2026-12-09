@@ -339,6 +339,12 @@ struct fusion_server_slot {
 
     size_t last_nl_pos = 0;
 
+    // indent-scan cache for the current line (E-076): scanning resumes at
+    // indent_scan_pos instead of recounting the line prefix on every token
+    size_t indent_scan_nl  = 0; // last_nl_pos this cache belongs to
+    size_t indent_scan_pos = 0; // first not-yet-scanned index (>= indent_scan_nl)
+    int    indent_scan_cnt = 0; // whitespace counted up to indent_scan_pos
+
     fusion_common_chat_input generated;
     std::string  debug_generated_text;
     fusion_model_tokens generated_tokens;
@@ -451,6 +457,9 @@ struct fusion_server_slot {
         spec_is_replay = false;
 
         last_nl_pos    = 0;
+        indent_scan_nl = 0;
+        indent_scan_pos = 0;
+        indent_scan_cnt = 0;
         generated      = {};
         has_new_line   = false;
         truncated      = false;
@@ -1917,10 +1926,10 @@ private:
     }
 
     // return true if at least one slot has been cleared
-    // NOT-IMPLEMENTED-TRACKED[E-071]: improve logic
-    //       - smarter decision which slot to clear (LRU or longest prompt?)
-    //       - move slot to level 2 cache instead of removing?
-    //       - instead of purging, try to store and resume later?
+    // Clears the idle slot with the longest retained prompt (the one holding
+    // the most KV), one slot per call. LRU (t_last_used) would also be
+    // defensible, but freeing the largest prompt releases the most memory
+    // per purge, which is the point of this fallback path.
     bool try_clear_idle_slots() {
         bool res = false;
 
@@ -1928,21 +1937,20 @@ private:
             return res;
         }
 
+        fusion_server_slot * victim = nullptr;
         for (auto & slot : slots) {
-            if (slot.is_processing()) {
+            if (slot.is_processing() || slot.prompt.n_tokens() == 0) {
                 continue;
             }
-
-            if (slot.prompt.n_tokens() > 0) {
-                FUSION_SRV_WRN("purging slot %d with %zu tokens\n", slot.id, slot.prompt.tokens.size());
-
-                slot.prompt_clear();
-
-                res = true;
-
-                // clear slots one by one
-                break;
+            if (victim == nullptr || slot.prompt.n_tokens() > victim->prompt.n_tokens()) {
+                victim = &slot;
             }
+        }
+
+        if (victim != nullptr) {
+            FUSION_SRV_WRN("purging slot %d with %zu tokens\n", victim->id, victim->prompt.tokens.size());
+            victim->prompt_clear();
+            res = true;
         }
 
         return res;
@@ -2257,16 +2265,24 @@ private:
         if (slot.has_new_line) {
             // require that each new line has a whitespace prefix (i.e. indentation) of at least slot.params.n_indent
             if (slot.task->params.n_indent > 0) {
-                // check the current indentation
-                // NOT-IMPLEMENTED-TRACKED[E-076]: improve by not doing it more than once for each new line
+                // check the current indentation (resume the cached scan for
+                // this line instead of recounting its prefix every token)
                 if (slot.last_nl_pos > 0) {
-                    size_t pos = slot.last_nl_pos;
+                    if (slot.indent_scan_nl != slot.last_nl_pos ||
+                            slot.indent_scan_pos > slot.generated.text.size()) {
+                        slot.indent_scan_nl  = slot.last_nl_pos;
+                        slot.indent_scan_pos = slot.last_nl_pos;
+                        slot.indent_scan_cnt = 0;
+                    }
+                    size_t pos = slot.indent_scan_pos;
 
-                    int n_indent = 0;
+                    int n_indent = slot.indent_scan_cnt;
                     while (pos < slot.generated.text.size() && (slot.generated.text[pos] == ' ' || slot.generated.text[pos] == '\t')) {
                         n_indent++;
                         pos++;
                     }
+                    slot.indent_scan_pos = pos;
+                    slot.indent_scan_cnt = n_indent;
 
                     if (pos < slot.generated.text.size() && n_indent < slot.task->params.n_indent) {
                         slot.stop           = FUSION_SERVER_STOP_TYPE_LIMIT;
@@ -6078,8 +6094,10 @@ void fusion_server_routes::fusion_server_init_routes() {
             params.n_predict,
             meta->slot_n_ctx,
             params.spm_infill,
-            tokenized_prompts[0].fusion_server_get_tokens() // multimodal prompts rejected above
-        );
+            tokenized_prompts[0].fusion_server_get_tokens(), // multimodal prompts rejected above
+            fusion_server_json_value(data, "fim_project_name", std::string("myproject")),
+            fusion_server_json_value(data, "fim_current_filename", std::string("filename")),
+            fusion_server_json_value(data, "fim_prefix_ratio", 3));
 
         std::vector<fusion_server_raw_buffer> files; // dummy
         return handle_completions_impl(

@@ -50,6 +50,13 @@ std::vector<std::string> fusion_preset::to_args(const std::string & bin_path) co
         if (opt.is_preset_only) {
             continue; // skip preset-only options (they are not CLI args)
         }
+        if (opt.args.empty()) {
+            // validation (previously undefined behavior on args.back()):
+            // a preset option without any CLI arg cannot be rendered.
+            throw std::runtime_error(string_format(
+                "fusion_preset::to_args(): option '%s' has no CLI arg to render",
+                opt.env ? opt.env : "<no-env>"));
+        }
 
         // use the last arg as the main arg (i.e. --long-form)
         args.push_back(opt.args.back());

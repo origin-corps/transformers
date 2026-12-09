@@ -400,7 +400,7 @@ public:
     // called from the monitor thread
     // payload per state:
     //     state = downloading -> payload = {url, downloaded, total}, or {result: "download_finished" | "download_failed"} to end it
-    //     state = loading     -> payload = {} (NOT-IMPLEMENTED-TRACKED[E-108]: add progress info)
+    //     state = loading     -> payload = {stages, current, value} progress, shown as "progress" in /models
     //     state = ready       -> payload = model_info (json) with a "memory" field, or {} if wakeup from sleeping
     //     state = sleeping    -> payload = {}
     //     state = measuring   -> payload = {result: "measured", min, max} or {result: "failed", error}
