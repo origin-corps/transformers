@@ -96,6 +96,7 @@ target_link_libraries(fusion_mtmd PRIVATE
     quant_arch_models
     quant_tokenizer
     quant_inference
+    quant_format
     quant_wire_dequant)
 set_target_properties(fusion_mtmd PROPERTIES CXX_STANDARD 20)
 
@@ -189,3 +190,14 @@ target_include_directories(fusion_mtmd_hf_audio_seq2seq PRIVATE
 target_link_libraries(fusion_mtmd_hf_audio_seq2seq PRIVATE fusion_mtmd)
 set_target_properties(fusion_mtmd_hf_audio_seq2seq PROPERTIES CXX_STANDARD 20)
 add_test(NAME fusion_mtmd_hf_audio_seq2seq COMMAND fusion_mtmd_hf_audio_seq2seq)
+
+# .quant-first audio slice: native .quant mmproj loads through the audio
+# path with output bitwise equal to the GGUF path; malformed inputs fail
+# loudly by name. Synthetic weights only (tests/fusion_mtmd_synth_files.h).
+add_executable(fusion_mtmd_quant_audio
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_fusion_mtmd_quant_audio.cpp)
+target_include_directories(fusion_mtmd_quant_audio PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(fusion_mtmd_quant_audio PRIVATE fusion_mtmd)
+set_target_properties(fusion_mtmd_quant_audio PROPERTIES CXX_STANDARD 20)
+add_test(NAME fusion_mtmd_quant_audio COMMAND fusion_mtmd_quant_audio)

@@ -228,6 +228,43 @@ Existing suites re-run in this slice (all pass, `-j1`):
 `fusion_mtmd_text_glue`, `fusion_mtmd_cli_smoke`, plus this test
 (`ctest -R fusion_mtmd -j1`, 5/5).
 
+## Native `.quant` audio loading (`.quant`-first slice, on tip `b85d665`)
+
+Audio mmproj files in native `.quant` form (QUA1) load through the landed
+audio path (`fusion_mtmd_init_from_file` → `fusion_mtmd_model_load`) with
+output bitwise equal to the GGUF path. Mechanism
+(`fusion_mtmd_hf_quant_build_gguf_buffer` in the hf module): QuantReader
+payloads (flat, dequantized) + an `HQNT1` config blob (verbatim GGUF KV
+section + per-tensor shape table + alignment) are bridged into an
+in-memory GGUF v3 image (F32 tensors) parsed by
+`gguf_init_from_buffer`; `load_tensors` reads tensor bytes from the
+bridged buffer (not the `.quant` file — offsets refer to the bridged
+image). The same bridge serves the owned-text audio sub-loaders
+(yue2 NAR / tiny-voca stacks via `fusion_mtmd_owned_text_load`, voxcpm2
+residual shape probe) in `fusion_mtmd.cpp`. Only F32 tensors are bridged;
+any other tensor type, bad magic, truncation, missing tensor, shape
+mismatch, SHA256 failure, or alignment disagreement fails loudly by name
+(`fusion_mtmd_hf_quant: '<path>': ... '<tensor>' ...`). A `.quant` suffix
+without QUA1 magic is likewise rejected by name in both loaders. The
+text-model loader (`fusion_mtmd_text_model_load_from_file`) does **not**
+accept `.quant` and fails loudly by name on stderr (returns nullptr).
+
+Converter for tests/integrator: `fusion_mtmd_hf_quant_write_from_gguf`
+(F32 GGUF → `.quant` Q_32 blocks + HQNT1 config; non-F32 tensors fail by
+name). Evidence (`tests/test_fusion_mtmd_quant_audio.cpp`, synthetic
+only): suffix/magic detection; conversion; bridged tensor bytes bitwise
+equal to source (all 20 tensors); public encode finite + bitwise equal;
+subcontext graph execution via `fusion_mtmd_model_load` for both files —
+bitwise equal outputs plus input-perturbation sensitivity on both paths
+(max diff 0.00169; synth fixture mm payloads are all-zero in both paths —
+pre-existing fixture quirk — so seeded nonzero mm weights are used for
+the sensitivity proof and documented in-test); loud-fails: GGUF-as-.quant
+(bridge + ctx), truncated .quant, missing file, text-loader refusal,
+converter refusal. Limits: F32-only bridging (quantized GGUF tensor
+types must be dequantized by the converter/integrator first, failing by
+name today); HQNT1 is this slice's audio-.quant config convention
+(integrator-owned converter must emit it); no real checkpoint claimed.
+
 ## Verified vs inferred
 
 - **Verified (executed here):** everything listed above; no real weights.

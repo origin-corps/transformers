@@ -7,6 +7,7 @@
  */
 #include "fusion_mtmd_impl.h"
 #include "fusion_mtmd_model.h"
+#include "fusion_mtmd_hf_audio_seq2seq.h"
 #include "models/fusion_mtmd_models.h"
 
 #include "quant_tensor.h"
@@ -42,6 +43,9 @@
 struct fusion_mtmd_model_loader {
     quant_tensor_context_ptr ctx_meta;
     gguf_context_ptr ctx_gguf;
+    // Owned bridged GGUF image when the input was a native .quant file;
+    // must outlive ctx_gguf (gguf_init_from_buffer references the bytes).
+    std::vector<uint8_t> quant_gguf_buffer;
 
     std::string fname;
 
@@ -78,17 +82,56 @@ struct fusion_mtmd_model_loader {
             }
         }
         if (is_quant) {
-            init_quant(&meta);
+            try {
+                init_quant(&meta);
+            } catch (const std::exception &) {
+                // Not an MTMDQ1-manifest file (e.g. HQNT1 audio .quant):
+                // fall back to the audio in-memory GGUF bridge, which
+                // fails loudly by name if it also cannot parse the file.
+                struct gguf_init_params qparams = {
+                    /*.no_alloc = */ true,
+                    /*.ctx      = */ &meta,
+                };
+                quant_reader.reset();
+                ctx_gguf.reset();
+                std::string quant_error;
+                if (!fusion_mtmd_hf_quant_build_gguf_buffer(fname, quant_gguf_buffer, quant_error)) {
+                    throw std::runtime_error(quant_error);
+                }
+                ctx_gguf = gguf_context_ptr(gguf_init_from_buffer(quant_gguf_buffer.data(), quant_gguf_buffer.size(), qparams));
+                if (!ctx_gguf.get()) {
+                    throw std::runtime_error(fusion_mtmd_format("%s: bridged .quant GGUF failed to parse for '%s'\n", __func__, fname));
+                }
+            }
         } else {
             struct gguf_init_params params = {
                 /*.no_alloc = */ true,
                 /*.ctx      = */ &meta,
             };
 
-            ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
-            if (!ctx_gguf.get()) {
-                throw std::runtime_error(fusion_mtmd_format("%s: failed to load mmproj model from %s. Does this file exist?\n", __func__, fname));
+        // Native .quant (QUA1) audio/mmproj files bridge to an in-memory
+        // GGUF image; anything else keeps the GGUF file path. A .quant
+        // suffix without QUA1 magic (or a failing bridge) fails loudly
+        // by name instead of falling back silently.
+        if (fusion_mtmd_hf_quant_has_suffix(fname) || fusion_mtmd_hf_quant_detect(fname)) {
+            if (!fusion_mtmd_hf_quant_detect(fname)) {
+                throw std::runtime_error(fusion_mtmd_format(
+                    "%s: '.quant' file '%s' does not start with QUA1 magic (native .quant required)\n", __func__, fname));
             }
+            std::string quant_error;
+            if (!fusion_mtmd_hf_quant_build_gguf_buffer(fname, quant_gguf_buffer, quant_error)) {
+                throw std::runtime_error(quant_error);
+            }
+            ctx_gguf = gguf_context_ptr(gguf_init_from_buffer(quant_gguf_buffer.data(), quant_gguf_buffer.size(), params));
+            if (!ctx_gguf.get()) {
+                throw std::runtime_error(fusion_mtmd_format("%s: bridged .quant GGUF failed to parse for '%s'\n", __func__, fname));
+            }
+        } else {
+            ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
+        }
+        if (!ctx_gguf.get()) {
+            throw std::runtime_error(fusion_mtmd_format("%s: failed to load mmproj model from %s. Does this file exist?\n", __func__, fname));
+        }
         }
 
         ctx_meta.reset(meta);
@@ -1663,6 +1706,17 @@ struct fusion_mtmd_model_loader {
         if (!fin) {
             throw std::runtime_error(fusion_mtmd_format("%s: failed to open %s\n", __func__, fname.c_str()));
         }
+        // Native .quant inputs were bridged to quant_gguf_buffer in the
+        // constructor; read tensor bytes from there instead of the file.
+        auto read_at = [&](size_t off, void * dst, size_t n) -> bool {
+            if (!quant_gguf_buffer.empty()) {
+                if (off + n > quant_gguf_buffer.size()) return false;
+                std::memcpy(dst, quant_gguf_buffer.data() + off, n);
+                return true;
+            }
+            fin.seekg((std::streamoff) off, std::ios::beg);
+            return (bool) fin.read(reinterpret_cast<char *>(dst), (std::streamsize) n);
+        };
 
         // NOT-IMPLEMENTED-TRACKED[E-042] @ngxson : support both audio and video in the future
         const char * prefix = model.modality == FUSION_MTMD_MODALITY_AUDIO ? "a"
@@ -1798,8 +1852,7 @@ struct fusion_mtmd_model_loader {
 
             const size_t n_elems = n_bytes / sizeof(float);
             result.resize(n_elems);
-            fin.seekg(it->second, std::ios::beg);
-            fin.read(reinterpret_cast<char*>(result.data()), n_bytes);
+            read_at(it->second, result.data(), n_bytes);
             return result;
         };
 
@@ -3019,8 +3072,7 @@ struct fusion_mtmd_model_loader {
                         }
                         auto & embd = model.gen_voices[name + 6].rows;
                         embd.resize(quant_tensor_nelements(t));
-                        fin.seekg(tensor_offset.at(name), std::ios::beg);
-                        if (!fin.read(reinterpret_cast<char *>(embd.data()), quant_tensor_nbytes(t))) {
+                        if (!read_at(tensor_offset.at(name), embd.data(), quant_tensor_nbytes(t))) {
                             throw std::runtime_error(fusion_mtmd_format("%s: failed to read %s\n", __func__, name));
                         }
                     }
@@ -3203,8 +3255,7 @@ struct fusion_mtmd_model_loader {
                         }
                         auto & embd = model.gen_voices[name + 6].rows;
                         embd.resize(quant_tensor_nelements(t));
-                        fin.seekg(tensor_offset.at(name), std::ios::beg);
-                        if (!fin.read(reinterpret_cast<char *>(embd.data()), quant_tensor_nbytes(t))) {
+                        if (!read_at(tensor_offset.at(name), embd.data(), quant_tensor_nbytes(t))) {
                             throw std::runtime_error(fusion_mtmd_format("%s: failed to read %s\n", __func__, name));
                         }
                     }
@@ -3278,8 +3329,7 @@ struct fusion_mtmd_model_loader {
                             throw std::runtime_error(fusion_mtmd_format("%s: invalid or missing tensor %s\n", __func__, name.c_str()));
                         }
                         dst.resize(quant_tensor_nelements(t));
-                        fin.seekg(tensor_offset.at(name), std::ios::beg);
-                        if (!fin.read(reinterpret_cast<char *>(dst.data()), quant_tensor_nbytes(t))) {
+                        if (!read_at(tensor_offset.at(name), dst.data(), quant_tensor_nbytes(t))) {
                             throw std::runtime_error(fusion_mtmd_format("%s: failed to read %s\n", __func__, name.c_str()));
                         }
                         return t;
@@ -3312,8 +3362,7 @@ struct fusion_mtmd_model_loader {
                             throw std::runtime_error(fusion_mtmd_format("%s: invalid or missing tensor %s\n", __func__, name.c_str()));
                         }
                         dst.resize(quant_tensor_nelements(t));
-                        fin.seekg(tensor_offset.at(name), std::ios::beg);
-                        if (!fin.read(reinterpret_cast<char *>(dst.data()), quant_tensor_nbytes(t))) {
+                        if (!read_at(tensor_offset.at(name), dst.data(), quant_tensor_nbytes(t))) {
                             throw std::runtime_error(fusion_mtmd_format("%s: failed to read %s\n", __func__, name.c_str()));
                         }
                     };
@@ -3786,8 +3835,7 @@ struct fusion_mtmd_model_loader {
                         if (!ok) {
                             throw std::runtime_error(fusion_mtmd_format("%s: invalid voice tensor %s\n", __func__, name.c_str()));
                         }
-                        fin.seekg(tensor_offset.at(name), std::ios::beg);
-                        if (!fin.read(reinterpret_cast<char *>(dst), quant_tensor_nbytes(t))) {
+                        if (!read_at(tensor_offset.at(name), dst, quant_tensor_nbytes(t))) {
                             throw std::runtime_error(fusion_mtmd_format("%s: failed to read %s\n", __func__, name.c_str()));
                         }
                         if (!ids.empty()) {
@@ -3923,8 +3971,7 @@ struct fusion_mtmd_model_loader {
                             throw std::runtime_error(fusion_mtmd_format("%s: invalid or missing tensor %s\n", __func__, name.c_str()));
                         }
                         dst.resize(quant_tensor_nelements(t));
-                        fin.seekg(tensor_offset.at(name), std::ios::beg);
-                        if (!fin.read(reinterpret_cast<char *>(dst.data()), quant_tensor_nbytes(t))) {
+                        if (!read_at(tensor_offset.at(name), dst.data(), quant_tensor_nbytes(t))) {
                             throw std::runtime_error(fusion_mtmd_format("%s: failed to read %s\n", __func__, name.c_str()));
                         }
                     };
@@ -4668,18 +4715,18 @@ struct fusion_mtmd_model_loader {
                     auto it_off = tensor_offset.find(t->name);
                     QUANT_TENSOR_ASSERT(it_off != tensor_offset.end() && "no offset for tensor");
                     const size_t offset = it_off->second;
-                    fin.seekg(offset, std::ios::beg);
-                    if (!fin) {
-                        throw std::runtime_error(fusion_mtmd_format("%s: failed to seek for tensor %s\n", __func__, t->name));
-                    }
                     size_t num_bytes = quant_tensor_nbytes(cur);
                     if (quant_tensor_backend_buft_is_host(buft)) {
                         // for the CPU and Metal backend, we can read directly into the tensor
-                        fin.read(reinterpret_cast<char *>(cur->data), num_bytes);
+                        if (!read_at(offset, cur->data, num_bytes)) {
+                            throw std::runtime_error(fusion_mtmd_format("%s: failed to read tensor %s\n", __func__, t->name));
+                        }
                     } else {
                         // read into a temporary buffer first, then copy to device memory
                         read_buf.resize(num_bytes);
-                        fin.read(reinterpret_cast<char *>(read_buf.data()), num_bytes);
+                        if (!read_at(offset, read_buf.data(), num_bytes)) {
+                            throw std::runtime_error(fusion_mtmd_format("%s: failed to read tensor %s\n", __func__, t->name));
+                        }
                         quant_tensor_backend_tensor_set(cur, read_buf.data(), 0, num_bytes);
                     }
                     data_loaded += num_bytes;
