@@ -4,10 +4,10 @@
 // (pin 4f96610ea3b7f35e27e16664dd5f3ece21cde843, mistral3). Changed:
 // Fusion naming (FusionMistral3Model); loaders over FusionArchLoader;
 // graph recorded via the shared backbone (dense or MoE FFN by
-// expert_count); attention temperature scaling and the ada-RMS time
-// conditioning are not recorded by the shared backbone IR — files
-// carrying them fail loudly at load instead of silently changing
-// numerics; C++20.
+// expert_count); per-token attention temperature scaling is recorded
+// on attention nodes by the shared IR; the ada-RMS time conditioning
+// has no t_cond input in the Fusion IR and fails loudly at load;
+// C++20.
 
 #include <quant/arch_models.h>
 
@@ -21,8 +21,12 @@ void FusionMistral3Model::load_arch_hparams(FusionArchLoader& ml) {
 
     float attn_temp_scale = 0.0f;
     if (ml.get_f32("attention.temperature_scale", attn_temp_scale, false) && attn_temp_scale != 0.0f) {
-        throw std::runtime_error("mistral3: attention temperature scaling has no per-token "
-                                 "scale input in the Fusion IR");
+        if (hp.n_ctx_orig_yarn == 0) {
+            throw std::runtime_error("mistral3: invalid n_ctx_orig_yarn for attention temperature scaling");
+        }
+        hp.f_attn_temp_scale = attn_temp_scale;
+        hp.f_attn_temp_offset = 0.0f;
+        hp.n_attn_temp_floor_scale = hp.n_ctx_orig_yarn;
     }
 
     switch (hp.n_layer()) {
