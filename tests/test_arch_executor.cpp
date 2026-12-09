@@ -1227,6 +1227,54 @@ int main() {
         }
     }
 
+    // Gated MoE broadcast post-exp-norm (MuseSpark form): identity
+    // experts, silu gate; experts = rms_norm(silu(x)*x) * [2,1], then
+    // sigmoid norm-w router weights.
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto gate_w = graph.input_tensor("gatew", 2, 2);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto gate = graph.input_tensor("gatee", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        auto post_norm = graph.input_tensor("postnorm", 2);
+        graph.t_logits = graph.build_moe_ffn(x, gate_w, up, gate, down, quant::FusionTensor::absent(),
+                                             2, 2, quant::FusionFfnAct::kSilu, true, 1.0f,
+                                             quant::FusionGatingFunc::kSigmoid, 0,
+                                             quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                             quant::FusionTensor::absent(), quant::FusionTensor::absent(),
+                                             false, 0.0f, 0.0f, post_norm, 1e-5f);
+        const float xd[2] = {1, 2};
+        const float gw[4] = {2, 0, 0, 0};
+        const float ident2[8] = {1, 0, 0, 1, 1, 0, 0, 1};
+        const float pn[2] = {2, 1};
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["gatew"] = {gw, 4};
+        inputs["upe"] = {ident2, 8};
+        inputs["gatee"] = {ident2, 8};
+        inputs["downe"] = {ident2, 8};
+        inputs["postnorm"] = {pn, 2};
+        std::vector<float> logits;
+        if (run_case("mul_mat_id_gated_postnorm", graph, inputs, logits)) {
+            auto silu = [](double v) { return v / (1.0 + std::exp(-v)); };
+            const double d0 = silu(1.0) * 1.0;
+            const double d1 = silu(2.0) * 2.0;
+            const double denom = std::sqrt((d0 * d0 + d1 * d1) / 2.0 + 1e-5);
+            const double s2 = 1.0 / (1.0 + std::exp(-2.0));
+            const double s0 = 0.5;
+            const double w = (s2 / (s2 + s0)) * 2.0 + (s0 / (s2 + s0)) * 1.0;
+            // norm weights broadcast per-element then weighted sum of experts:
+            // out = (w0*pn + w1*pn) * normed = pn_broadcast_sum * normed, pn=[2,1] shared.
+            const double scale0 = 2.0;
+            const double scale1 = 1.0;
+            check_vec("mul_mat_id_gated_postnorm", logits,
+                      {(d0 / denom) * scale0 * ((s2 + s0) / (s2 + s0)), (d1 / denom) * scale1}, 1e-3);
+            (void) w;
+        }
+    }
+
     // ---- MoE limited swiglu + expert biases + softmax-weight gating ----
     // Top-1 expert 0 (logit 10; selected-softmax weight = 1). Gate bias 0,
     // up bias +1 changes up {1,2}->{2,3}; gated = (g*sigmoid(1.702*g)) *
