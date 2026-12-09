@@ -7,6 +7,7 @@
 
 #include "quant/quant_format.h"
 #include "quant/transformer.h"
+#include "quant/wire_dequant.h"
 
 #include <cmath>
 #include <cstring>
@@ -343,24 +344,28 @@ std::optional<double> meta_f64(const ModelWireFile& file, const char* key) {
 TransformerConfig wire_config_blob(const ModelWireFile& file) {
     TransformerConfig cfg{};
     const ModelWireValue* arch = file.find_metadata("general.architecture");
-    const std::string arch_name = (arch != nullptr) ? arch->as_string().value_or("") : "";
-    if (arch_name != "llama") return cfg;
-    if (const auto v = meta_i64(file, "llama.embedding_length")) cfg.hidden_size = *v;
-    if (const auto v = meta_i64(file, "llama.block_count")) cfg.num_layers = *v;
-    if (const auto v = meta_i64(file, "llama.feed_forward_length")) cfg.ffn_hidden_size = *v;
-    if (const auto v = meta_i64(file, "llama.attention.head_count")) cfg.num_heads = *v;
-    if (const auto v = meta_i64(file, "llama.attention.head_count_kv")) cfg.num_kv_heads = *v;
-    if (const auto v = meta_i64(file, "llama.attention.key_length")) {
+    const std::string prefix = (arch != nullptr) ? arch->as_string().value_or("") : "";
+    if (prefix.empty()) return cfg;
+    // GGUF metadata keys are "{arch}.*" for every wire arch the converter
+    // emits (llama.*, qwen2moe.*, ...); the same fields map to the native
+    // config for DenseModel and MoEModel loaders.
+    auto key = [&prefix](const char* suffix) { return prefix + suffix; };
+    if (const auto v = meta_i64(file, key(".embedding_length").c_str())) cfg.hidden_size = *v;
+    if (const auto v = meta_i64(file, key(".block_count").c_str())) cfg.num_layers = *v;
+    if (const auto v = meta_i64(file, key(".feed_forward_length").c_str())) cfg.ffn_hidden_size = *v;
+    if (const auto v = meta_i64(file, key(".attention.head_count").c_str())) cfg.num_heads = *v;
+    if (const auto v = meta_i64(file, key(".attention.head_count_kv").c_str())) cfg.num_kv_heads = *v;
+    if (const auto v = meta_i64(file, key(".attention.key_length").c_str())) {
         cfg.head_dim = *v;
     } else if (cfg.hidden_size > 0 && cfg.num_heads > 0 &&
                cfg.hidden_size % cfg.num_heads == 0) {
         cfg.head_dim = cfg.hidden_size / cfg.num_heads; // GGUF runtime default
     }
-    if (const auto v = meta_i64(file, "llama.context_length")) cfg.max_seq_len = *v;
+    if (const auto v = meta_i64(file, key(".context_length").c_str())) cfg.max_seq_len = *v;
     if (cfg.num_kv_heads == 0) cfg.num_kv_heads = cfg.num_heads;
-    if (const auto v = meta_f64(file, "llama.attention.layer_norm_rms_epsilon"))
+    if (const auto v = meta_f64(file, key(".attention.layer_norm_rms_epsilon").c_str()))
         cfg.norm_eps = static_cast<float>(*v);
-    if (const auto v = meta_f64(file, "llama.rope.freq_base")) cfg.rope_theta = static_cast<float>(*v);
+    if (const auto v = meta_f64(file, key(".rope.freq_base").c_str())) cfg.rope_theta = static_cast<float>(*v);
     if (const ModelWireTensor* emb = file.find_tensor("token_embd.weight")) {
         if (cfg.hidden_size > 0) {
             if (const auto n = emb->element_count()) {
@@ -372,7 +377,9 @@ TransformerConfig wire_config_blob(const ModelWireFile& file) {
     return cfg;
 }
 
-// DenseModel alias for one llama wire tensor name (empty = no alias).
+// DenseModel/MoEModel alias for one llama-family wire tensor name
+// (empty = no alias). Name-based, not arch-gated: blk.* naming is shared by
+// every llama-family wire arch the converter emits.
 std::string dense_alias_for(const std::string& wire_name) {
     if (wire_name == "token_embd.weight") return "tok_embeddings.weight";
     if (wire_name == "output_norm.weight") return "norm.weight";
@@ -387,6 +394,10 @@ std::string dense_alias_for(const std::string& wire_name) {
         {"ffn_gate.weight", "ffn.gate_proj.weight"},
         {"ffn_up.weight", "ffn.up_proj.weight"},
         {"ffn_down.weight", "ffn.down_proj.weight"},
+        {"ffn_gate_inp.weight", "moe.router.weight"},
+        {"ffn_gate_shexp.weight", "shared_expert.gate_proj.weight"},
+        {"ffn_up_shexp.weight", "shared_expert.up_proj.weight"},
+        {"ffn_down_shexp.weight", "shared_expert.down_proj.weight"},
     };
     if (wire_name.rfind("blk.", 0) != 0) return "";
     const size_t dot = wire_name.find('.', 4);
@@ -446,6 +457,44 @@ bool quant_file_has_wire_section(const std::string& path) {
     return (le_u32(fb) & QUANT_FLAG_WIRE_SECTION) != 0;
 }
 
+std::string quant_wire_unmirrored_message(const std::string& path) {
+    ModelWireFile wire;
+    ModelWireIoResult io;
+    read_quant_wire_file(path, wire, io);
+    if (!io.ok) return "cannot read wire section of '" + path + "': " + io.error;
+    auto ends_with = [](const std::string& s, const char* suffix) {
+        const size_t n = std::strlen(suffix);
+        return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+    };
+    for (const ModelWireTensor& t : wire.tensors) {
+        const bool f32 = t.data_type == 0 && !t.bytes.empty() &&
+                         t.bytes.size() % sizeof(float) == 0;
+        if (!f32) {
+            return "tensor '" + t.name + "' (wire type " + std::to_string(t.data_type) +
+                   " '" + wire_tensor_type_name(t.data_type) +
+                   "') has no native blocks in '" + path +
+                   "'; its bytes exist only in the wire section "
+                   "(native loads cannot decode it)";
+        }
+        const bool stacked =
+            t.dimensions.size() == 3 &&
+            (ends_with(t.name, ".ffn_gate_exps.weight") ||
+             ends_with(t.name, ".ffn_up_exps.weight") ||
+             ends_with(t.name, ".ffn_down_exps.weight"));
+        if (stacked) {
+            const uint64_t experts = t.dimensions.back();
+            const uint64_t numel = t.bytes.size() / sizeof(float);
+            if (experts == 0 || numel % experts != 0) {
+                return "tensor '" + t.name +
+                       "' (stacked experts) does not split evenly into per-expert "
+                       "native blocks in '" +
+                       path + "'; its bytes exist only in the wire section";
+            }
+        }
+    }
+    return "";
+}
+
 void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
                            ModelWireIoResult& result) {
     result = ModelWireIoResult{};
@@ -477,11 +526,10 @@ void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
     }
 
     // Native mirror: F32 tensors as Q_32 blocks (32768-weight chunks).
-    const bool is_llama = [&file]() {
-        const ModelWireValue* a = file.find_metadata("general.architecture");
-        return a != nullptr && a->as_string().value_or("") == "llama";
-    }();
-
+    // Stacked MoE expert tensors (blk.*.ffn_*_exps.weight, 3-D wire dims,
+    // eid-major flat layout) are sliced per expert into dense-name entries
+    // (layers.{i}.moe.expert.{e}.*_proj.weight); their wire-name entry keeps
+    // zero blocks because the dense slices carry the same float ranges.
     std::vector<FormatBlockEntry> format_table;
     std::vector<BlockData> blocks;
     std::vector<TensorEntry> tensor_table;
@@ -492,57 +540,93 @@ void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
     };
     std::map<std::string, MirrorRange> mirrored;
     uint32_t next_block = 0;
+    auto emit_float_range = [&](const uint8_t* src, uint64_t numel, uint32_t& count_out) {
+        count_out = 0;
+        for (uint64_t off = 0; off < numel;) {
+            const uint64_t chunk = std::min<uint64_t>(32768, numel - off);
+            BlockData bd;
+            bd.format = Format::Q_32;
+            bd.num_weights = static_cast<uint32_t>(chunk);
+            bd.indices.assign(src + off * sizeof(float),
+                              src + (off + chunk) * sizeof(float));
+            FormatBlockEntry fbe{};
+            fbe.block_id = next_block++;
+            fbe.format = static_cast<uint8_t>(Format::Q_32);
+            fbe.cb_bytes = 0;
+            format_table.push_back(fbe);
+            blocks.push_back(std::move(bd));
+            ++count_out;
+            off += chunk;
+        }
+    };
+    auto ends_with = [](const std::string& s, const char* suffix) {
+        const size_t n = std::strlen(suffix);
+        return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+    };
+    auto stacked_expert_kind = [&ends_with](const ModelWireTensor& t) -> const char* {
+        if (t.dimensions.size() != 3) return nullptr;
+        if (ends_with(t.name, ".ffn_gate_exps.weight")) return "gate_proj";
+        if (ends_with(t.name, ".ffn_up_exps.weight")) return "up_proj";
+        if (ends_with(t.name, ".ffn_down_exps.weight")) return "down_proj";
+        return nullptr;
+    };
     for (const ModelWireTensor& tensor : file.tensors) {
         TensorEntry entry{};
         entry.block_start = next_block;
         entry.num_blocks = 0;
         const bool f32_mirror = tensor.data_type == 0 && tensor.bytes.size() % sizeof(float) == 0;
-        if (f32_mirror && !tensor.bytes.empty()) {
+        const char* expert_kind = f32_mirror ? stacked_expert_kind(tensor) : nullptr;
+        if (expert_kind != nullptr) {
+            const uint64_t experts = tensor.dimensions.back();
             const uint64_t numel = tensor.bytes.size() / sizeof(float);
-            for (uint64_t off = 0; off < numel;) {
-                const uint64_t chunk = std::min<uint64_t>(32768, numel - off);
-                BlockData bd;
-                bd.format = Format::Q_32;
-                bd.num_weights = static_cast<uint32_t>(chunk);
-                const uint8_t* src = tensor.bytes.data() + off * sizeof(float);
-                bd.indices.assign(src, src + chunk * sizeof(float));
-                FormatBlockEntry fbe{};
-                fbe.block_id = next_block++;
-                fbe.format = static_cast<uint8_t>(Format::Q_32);
-                fbe.cb_bytes = 0;
-                format_table.push_back(fbe);
-                blocks.push_back(std::move(bd));
-                ++entry.num_blocks;
-                off += chunk;
+            if (experts > 0 && numel % experts == 0) {
+                const uint64_t per_expert = numel / experts;
+                // Layer index from "blk.{i}." prefix.
+                const std::string layer_idx =
+                    tensor.name.substr(4, tensor.name.find('.', 4) - 4);
+                tensor_table.push_back(entry); // wire name: zero blocks (slices below)
+                tensor_names.push_back(tensor.name);
+                for (uint64_t e = 0; e < experts; ++e) {
+                    TensorEntry dense_entry{};
+                    dense_entry.block_start = next_block;
+                    emit_float_range(tensor.bytes.data() + e * per_expert * sizeof(float),
+                                     per_expert, dense_entry.num_blocks);
+                    tensor_table.push_back(dense_entry);
+                    tensor_names.push_back("layers." + layer_idx + ".moe.expert." +
+                                           std::to_string(e) + "." + expert_kind + ".weight");
+                }
+                continue;
             }
+        }
+        if (f32_mirror && !tensor.bytes.empty()) {
+            emit_float_range(tensor.bytes.data(), tensor.bytes.size() / sizeof(float),
+                             entry.num_blocks);
             mirrored[tensor.name] = MirrorRange{entry.block_start, entry.num_blocks};
         }
         tensor_table.push_back(entry);
         tensor_names.push_back(tensor.name);
     }
-    // DenseModel aliases (llama only), sharing mirrored blocks.
-    if (is_llama) {
-        for (const ModelWireTensor& tensor : file.tensors) {
-            const auto it = mirrored.find(tensor.name);
-            if (it == mirrored.end()) continue;
-            const std::string alias = dense_alias_for(tensor.name);
-            if (alias.empty()) continue;
+    // DenseModel/MoEModel aliases (name-based), sharing mirrored blocks.
+    for (const ModelWireTensor& tensor : file.tensors) {
+        const auto it = mirrored.find(tensor.name);
+        if (it == mirrored.end()) continue;
+        const std::string alias = dense_alias_for(tensor.name);
+        if (alias.empty()) continue;
+        TensorEntry entry{};
+        entry.block_start = it->second.start;
+        entry.num_blocks = it->second.count;
+        tensor_table.push_back(entry);
+        tensor_names.push_back(alias);
+    }
+    // Tied embeddings: lm_head aliases token_embd when output is absent.
+    if (file.find_tensor("output.weight") == nullptr) {
+        const auto it = mirrored.find("token_embd.weight");
+        if (it != mirrored.end()) {
             TensorEntry entry{};
             entry.block_start = it->second.start;
             entry.num_blocks = it->second.count;
             tensor_table.push_back(entry);
-            tensor_names.push_back(alias);
-        }
-        // Tied embeddings: lm_head aliases token_embd when output is absent.
-        if (file.find_tensor("output.weight") == nullptr) {
-            const auto it = mirrored.find("token_embd.weight");
-            if (it != mirrored.end()) {
-                TensorEntry entry{};
-                entry.block_start = it->second.start;
-                entry.num_blocks = it->second.count;
-                tensor_table.push_back(entry);
-                tensor_names.push_back("lm_head.weight");
-            }
+            tensor_names.push_back("lm_head.weight");
         }
     }
 
