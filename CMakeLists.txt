@@ -252,8 +252,10 @@ add_library(quant_arch_models STATIC
   src/model/arch/clover_moe.cpp
   src/model/arch/ergo.cpp
   src/model/arch_factory.cpp
+  src/model/quant_arch_load.cpp
 )
 target_include_directories(quant_arch_models PUBLIC ${FUSION_PUBLIC_INCLUDE})
+target_link_libraries(quant_arch_models PRIVATE quant_format)
 set_target_properties(quant_arch_models PROPERTIES CXX_STANDARD 20)
 if(QUANT_TENSOR_CORE)
   target_sources(quant_arch_models PRIVATE src/model/arch_executor.cpp)
