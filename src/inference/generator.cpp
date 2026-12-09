@@ -175,7 +175,10 @@ GenerationResult Generator::generate_full(const std::string& prompt,
     result.text = tokenizer_->decode(output_ids);
     result.duration_sec = std::chrono::duration<float>(end - start).count();
     int new_tokens = (int)output_ids.size() - (int)ids.size();
-    result.tokens_per_sec = result.duration_sec > 0.0f ? (int)(new_tokens / result.duration_sec) : 0;
+    // Over-long prompts fail closed with empty output; never report a
+    // negative rate.
+    const int generated = new_tokens > 0 ? new_tokens : 0;
+    result.tokens_per_sec = result.duration_sec > 0.0f ? (int)(generated / result.duration_sec) : 0;
     result.truncated = new_tokens >= cfg.effective_max_tokens();
     // Context-capped stop: output may reach max_seq_len+1 (last sampled
     // token is never forwarded), which only the cap can produce early.
