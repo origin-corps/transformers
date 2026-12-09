@@ -411,6 +411,22 @@ void test_arch_mapping() {
     check(bamba.ok && bamba.wire_arch == "granitehybrid", "bamba (GAP) maps to granitehybrid");
     check(bamba.hp.n_rot_ == 4 && bamba.hp.n_expert == 0, "bamba dense + partial rotary geometry");
 
+    // GAP family: cwm -> llama backbone (llama3 rope scaling handled by
+    // converter rope_freqs; sliding window recorded only).
+    const auto cwm = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "cwm", "architectures": ["CwmForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "head_dim": 128, "max_position_embeddings": 131072, "rope_theta": 1000000.0,
+        "sliding_window": 8192, "rms_norm_eps": 0.00001,
+        "rope_parameters": {"rope_type": "llama3", "rope_theta": 1000000.0, "factor": 16.0,
+                            "high_freq_factor": 4.0, "low_freq_factor": 1.0,
+                            "original_max_position_embeddings": 8192}
+    })", "cwm"));
+    check(cwm.ok && cwm.wire_arch == "llama", "cwm (GAP) maps to llama");
+    check(cwm.hp.n_embd_head_k_ == 128 && cwm.hp.n_head_kv_ == 2, "cwm geometry");
+    check(cwm.sliding_window && *cwm.sliding_window == 8192, "cwm sliding window recorded");
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,
