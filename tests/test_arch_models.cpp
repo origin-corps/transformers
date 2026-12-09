@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 96, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 97, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 61, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 60, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -3833,6 +3833,72 @@ int main() {
                 check(gates == 5, "ricursive attn gate per layer");
                 check(vres == 5, "ricursive value residual per layer");
                 check(swa == 4 && clamp_ok, "ricursive windows + clamp limit");
+            }
+        }
+
+        {
+            // hy_v3: leading dense block then MoE + shared expert, qk norms
+            MockGgufWriter w;
+            w.add_str("general.architecture", "hy_v3");
+            w.add_str("general.name", "mock-hy_v3");
+            w.add_u32("hy_v3.context_length", 128);
+            w.add_u32("hy_v3.embedding_length", 32);
+            w.add_u32("hy_v3.block_count", 3);
+            w.add_u32("hy_v3.feed_forward_length", 64);
+            w.add_u32("hy_v3.attention.head_count", 4);
+            w.add_u32("hy_v3.attention.head_count_kv", 2);
+            w.add_u32("hy_v3.attention.key_length", 8);
+            w.add_u32("hy_v3.attention.value_length", 8);
+            w.add_u32("hy_v3.rope.dimension_count", 8);
+            w.add_f32("hy_v3.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("hy_v3.vocab_size", 50);
+            w.add_u32("hy_v3.expert_count", 4);
+            w.add_u32("hy_v3.expert_used_count", 2);
+            w.add_u32("hy_v3.expert_feed_forward_length", 32);
+            w.add_u32("hy_v3.feed_forward_length_shexp", 32);
+            w.add_u32("hy_v3.leading_dense_block_count", 1);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 3; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_q_norm.weight", {8});
+                w.add_tensor(b + "attn_k_norm.weight", {8});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                if (i == 0) {
+                    w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                    w.add_tensor(b + "ffn_up.weight", {32, 64});
+                    w.add_tensor(b + "ffn_down.weight", {64, 32});
+                } else {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {32, 4});
+                    w.add_tensor(b + "exp_probs_b.bias", {4});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {32, 32, 4});
+                    w.add_tensor(b + "ffn_up_exps.weight", {32, 32, 4});
+                    w.add_tensor(b + "ffn_down_exps.weight", {32, 32, 4});
+                    w.add_tensor(b + "ffn_gate_shexp.weight", {32, 32});
+                    w.add_tensor(b + "ffn_up_shexp.weight", {32, 32});
+                    w.add_tensor(b + "ffn_down_shexp.weight", {32, 32});
+                }
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("hy_v3 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "hy_v3 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "hy_v3 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 3, "hy_v3 attn nodes");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "hy_v3 moe layers (2 of 3)");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 11, "hy_v3 qk norm nodes");
+                int shexp = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.label.find("ffn_shexp@") != std::string::npos) ++shexp;
+                }
+                check(shexp == 2, "hy_v3 shared expert per MoE layer");
             }
         }
 
