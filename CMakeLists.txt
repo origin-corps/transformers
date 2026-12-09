@@ -184,6 +184,9 @@ add_library(quant_arch_models STATIC
   src/model/arch/deci.cpp
   src/model/arch/minicpm3.cpp
   src/model/arch/plamo2.cpp
+  src/model/arch/llada.cpp
+  src/model/arch/bitnet.cpp
+  src/model/arch/arctic.cpp
   src/model/arch/chatglm.cpp
   src/model/arch/glm4.cpp
   src/model/arch/mistral3.cpp
