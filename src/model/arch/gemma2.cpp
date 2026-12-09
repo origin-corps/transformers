@@ -69,13 +69,15 @@ void FusionGemma2Model::load_arch_tensors(FusionArchLoader& /*ml*/) {
         create_qkv_tensors(layer, i, n_embd, n_embd_head * n_head,
                            n_embd_head * n_head_kv, n_embd_head * n_head_kv, kTensorRequired);
         layer.set("wo", create_tensor(tn("attn_output", "weight", i), {n_embd_head * n_head, n_embd}, kTensorRequired));
-        layer.set("attn_post_norm", create_tensor(tn("attn_post_norm", "weight", i), {n_embd}, kTensorRequired));
+        // Post norms are optional: VaultGemma-variant files omit both
+        // (only input + pre-feedforward norms); plain gemma2 files carry them.
+        layer.set("attn_post_norm", create_tensor(tn("attn_post_norm", "weight", i), {n_embd}, kTensorNotRequired));
 
         layer.set("ffn_norm", create_tensor(tn("ffn_norm", "weight", i), {n_embd}, kTensorRequired));
         layer.set("ffn_gate", create_tensor(tn("ffn_gate", "weight", i), {n_embd, n_ff}, kTensorRequired));
         layer.set("ffn_down", create_tensor(tn("ffn_down", "weight", i), {n_ff, n_embd}, kTensorRequired));
         layer.set("ffn_up", create_tensor(tn("ffn_up", "weight", i), {n_embd, n_ff}, kTensorRequired));
-        layer.set("ffn_post_norm", create_tensor(tn("ffn_post_norm", "weight", i), {n_embd}, kTensorRequired));
+        layer.set("ffn_post_norm", create_tensor(tn("ffn_post_norm", "weight", i), {n_embd}, kTensorNotRequired));
     }
 }
 
@@ -84,9 +86,11 @@ std::unique_ptr<FusionArchGraphContext> FusionGemma2Model::build_arch_graph(Fusi
     FusionDenseArchOptions opt;
     opt.ffn_act = FusionFfnAct::kGelu;
     opt.pre_attn_norm = true;
-    opt.post_attn_norm = true;
     opt.pre_ffn_norm = true;
-    opt.post_ffn_norm = true;
+    if (hparams_.n_layer() > 0) {
+        opt.post_attn_norm = layer(0).has("attn_post_norm");
+        opt.post_ffn_norm = layer(0).has("ffn_post_norm");
+    }
     opt.use_hp_attn_scale = true;
     opt.rope_swa_base_from_hp = true;
     return std::make_unique<FusionDenseBackboneGraph>(*this, ubatch, cparams, opt);

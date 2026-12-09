@@ -2655,6 +2655,21 @@ int main() {
             }
         }
         {
+            // granite peri-layer post norms (HyperCLOVAX variant):
+            // attn_post_norm/ffn_post_norm tensors present in manifest.
+            MockArchSpec spec;
+            spec.wire = "granite";
+            spec.extra_post_norms = true;
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("granite peri error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "granite peri factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "granite peri logits dims");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 6, "granite peri norm nodes (pre+post)");
+            }
+        }
+        {
             MockArchSpec spec;
             spec.wire = "granitemoe";
             spec.n_expert = 4;
@@ -3525,6 +3540,21 @@ int main() {
                 check(softcap_seen == 50, "gemma2 attn softcap recorded");
                 // embedding scale + post norms recorded
                 check(graph->node_count(FusionOp::kScale) >= 2, "gemma2 scale nodes");
+            }
+        }
+        {
+            // gemma2 without post norms (VaultGemma variant): builder
+            // probes attn_post_norm presence and skips post-norm mode.
+            MockArchSpec spec;
+            spec.wire = "gemma2";
+            auto res = make_arch_model_from_bytes(build_mock_dense_bytes(spec));
+            if (!res.model) std::printf("gemma2 nopost error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "gemma2 nopost factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "gemma2 nopost logits dims");
+                check(graph->node_count(FusionOp::kGelu) >= 1, "gemma2 nopost gelu nodes");
+                check(graph->node_count(FusionOp::kRmsNorm) >= 4, "gemma2 nopost pre-norm nodes");
             }
         }
         {
