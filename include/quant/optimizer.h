@@ -18,6 +18,9 @@ public:
     virtual void zero_grad();
     void add_param(Tensor* param);
     void add_param_group(std::vector<Tensor*> params);
+    // Replace the parameter list outright (checkpoint load rebuilds model
+    // layers, invalidating previously collected Tensor* pointers).
+    void set_params(std::vector<Tensor*> params) { parameters_ = std::move(params); }
 
     struct ParamState {
         Tensor m, v, u;  // u for Adamax infinity norm, reused by others
@@ -28,6 +31,9 @@ public:
     float get_weight_decay() const { return weight_decay_; }
     void set_weight_decay(float wd) { weight_decay_ = wd; }
     int step_count() const { return t_; }
+    // Checkpoint restore only (e.g. .qckpt optimizer section): sets the
+    // step counter so bias correction resumes exactly. Not for training.
+    void set_step_count(int t) { t_ = t; }
 
     // Gradient clipping
     void set_grad_clip_norm(float max_norm) { grad_clip_norm_ = max_norm; }

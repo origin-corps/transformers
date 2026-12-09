@@ -1,5 +1,6 @@
 #pragma once
 #include "quant/model.h"
+#include "quant/qckpt_format.h"
 #include "quant/transformer.h"
 #include "quant/moe_variants.h"
 #include "quant/distributed.h"
@@ -53,6 +54,12 @@ public:
                    KVCache* cache = nullptr) override;
     void load(const std::string& quant_path) override;
     void save(const std::string& quant_path) const override;
+    // .qckpt training checkpoint (D-63): native blocks + caller sections;
+    // MoE routing fields are verified against the member moe_config on
+    // load (loud mismatch by field name). See qckpt_format.h.
+    void save_qckpt(const std::string& path, Format fmt,
+                    const std::vector<QckptSection>& sections) const;
+    std::map<std::string, std::vector<uint8_t>> load_qckpt(const std::string& path);
     int64_t param_count() const override;
     int64_t vocab_size() const override;
     int64_t stored_param_count() const;
