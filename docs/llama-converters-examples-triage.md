@@ -323,6 +323,13 @@ vocab; Plamo2Model hybrid mamba/attention with jsonl vocab, norm shifts,
 per-layer head arrays; Plamo3Model jsonl vocab with tag eot, yarn-from-
 flat-keys rope params).
 
+Delivered in the converters wave 12 slice: 1 further spec (113 total,
+106 distinct wire architectures) — `mimo.py` MimoV2Model text class
+(fused qkv split at distinct v head dim, hybrid SWA pattern, attention
+sinks, expert stacking, MXFP4 expert repack, MTP remap with pinned
+hardcoded nextn=3; TP-sharded FP8 qkv fails loudly; VisionAudio Mmproj
+deferred, so `mimo.py` is partial below).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -361,6 +368,7 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `glm.py` | Glm4Model + GlmOCR (nextn), Glm4MoeModel + SolarOpenModel, Glm4MoeLiteModel (deepseek2 wire), GlmMoeDsaModel (glm-dsa wire) | Glm5Next (KDA linear attention + nope-only MLA) |
 | `hunyuan.py` | HunYuanModel (dense; dynamic rope), HunYuanMoEModel (stacking, shared_mlp) | HYV3Model, HunyuanVL vision/text classes |
 | `minimax.py` | MiniMaxText01Model + MiniMaxM1 (suppress tokens, residual scale), MiniMaxM2Model (w1/w2/w3 stacking) | MiniMaxM3Model, DSpark draft, M3 vision Mmproj |
+| `mimo.py` | MimoV2Model text (qkv split, SWA pattern, sinks, MXFP4 experts, MTP remap) | MiMoV2VisionAudio Mmproj; TP-sharded FP8 qkv loud-fails |
 
 Wave-3 deferred candidates evaluated and deliberately not converted
 (missing upstream semantics in this converter's current shape, each a
@@ -378,8 +386,8 @@ converter scope), and all remaining MmprojModel/vision/audio classes
 (vision field owns them).
 
 **Remaining**: of the 132 enumerated files below, 54 are whole-file
-done, 14 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **64 files are untouched** — each a
+done, 15 are partial (above, excluding llama.py/qwen.py which L8 already
+counted as delivered-partial), and **63 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
