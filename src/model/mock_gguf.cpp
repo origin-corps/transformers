@@ -248,8 +248,10 @@ std::vector<uint8_t> MockGgufWriter::build() const {
     for (const auto& t : tensors_) {
         put_str(out, t.name);
         int ndims = 1;
-        while (ndims < 4 && t.dims[static_cast<size_t>(ndims)] != 1) {
-            ++ndims;
+        for (int d = 1; d < 4; ++d) {
+            if (t.dims[static_cast<size_t>(d)] != 1) {
+                ndims = d + 1;
+            }
         }
         put_u32(out, static_cast<uint32_t>(ndims));
         for (int d = ndims - 1; d >= 0; --d) { // wire stores dims reversed
