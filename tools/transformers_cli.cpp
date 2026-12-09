@@ -980,6 +980,7 @@ static int cmd_chat_native(const std::vector<std::string>& args) {
     quant::SamplerConfig cfg;
     cfg.temperature = 0.7f; cfg.top_k = 40; cfg.top_p = 0.9f; cfg.repetition_penalty = 1.0f;
     uint64_t seed = 0; bool seed_set = false;
+    bool chat_template = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto next = [&](const char* name) -> std::string {
@@ -987,6 +988,7 @@ static int cmd_chat_native(const std::vector<std::string>& args) {
             return args[++i];
         };
         if (a == "--native") continue;
+        else if (a == "--chat-template") chat_template = true;
         else if (a == "-m" || a == "--model") model_path = next(a.c_str());
         else if (a == "--model-dir") model_dir = next(a.c_str());
         else if (a == "-n" || a == "--n-predict" || a == "--max-new") { n_predict = std::atoi(next(a.c_str()).c_str()); if (n_predict <= 0) n_predict = 1; }
@@ -994,7 +996,7 @@ static int cmd_chat_native(const std::vector<std::string>& args) {
         else if (a == "--top-k" || a == "--topk") cfg.top_k = std::atoi(next(a.c_str()).c_str());
         else if (a == "--top-p") cfg.top_p = std::strtof(next(a.c_str()).c_str(), nullptr);
         else if (a == "--seed") { seed = std::strtoull(next(a.c_str()).c_str(), nullptr, 10); seed_set = true; }
-        else if (a == "-h" || a == "--help") { std::printf("Usage: %s chat --native -m <model.quant> [--model-dir DIR --temp F --top-k N --top-p F -n N --seed N]\n", kCliName); return 0; }
+        else if (a == "-h" || a == "--help") { std::printf("Usage: %s chat --native -m <model.quant> [--chat-template --model-dir DIR --temp F --top-k N --top-p F -n N --seed N]\n", kCliName); return 0; }
         else if (model_path.empty() && !a.empty() && a[0] != '-') model_path = a;
         else { std::fprintf(stderr, "[transformers-cli] note: ignoring unknown chat arg '%s'\n", a.c_str()); }
     }
@@ -1023,18 +1025,35 @@ static int cmd_chat_native(const std::vector<std::string>& args) {
     cfg.reasoning_budget = quant::ReasoningBudget::Max;
     cfg.reasoning_max_tokens = n_predict;
     quant::Generator gen(&model, &tokenizer);
-    std::fprintf(stderr, "[transformers-cli] native chat: %s (vocab %d); lines are raw prompts, exit/quit/EOF ends\n",
-                 model_path.c_str(), tokenizer.vocab_size());
+    std::fprintf(stderr, "[transformers-cli] native chat: %s (vocab %d); %s, exit/quit/EOF ends\n",
+                 model_path.c_str(), tokenizer.vocab_size(),
+                 chat_template ? "lines go through the Qwen35 chat template" : "lines are raw prompts");
+    std::vector<quant::Qwen35Message> history;
     std::string line;
     std::printf("> "); std::fflush(stdout);
     while (std::getline(std::cin, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line == "exit" || line == "quit") break;
         if (line.empty()) { std::printf("> "); std::fflush(stdout); continue; }
-        quant::GenerationResult r;
-        try { r = gen.generate_full(line, cfg); }
-        catch (const std::exception& e) { std::fprintf(stderr, "Error during generation: %s\n", e.what()); return 1; }
-        std::cout << r.text << std::endl;
+        if (chat_template) {
+            history.push_back({"user", line, ""});
+            std::vector<int> ids;
+            std::vector<int> out_ids;
+            try {
+                ids = tokenizer.apply_chat_template(history, true);
+                out_ids = gen.generate_tokens(ids, cfg);
+            } catch (const std::exception& e) { std::fprintf(stderr, "Error during generation: %s\n", e.what()); return 1; }
+            std::vector<int> reply_ids;
+            if (out_ids.size() > ids.size()) reply_ids.assign(out_ids.begin() + (ptrdiff_t)ids.size(), out_ids.end());
+            const std::string reply = tokenizer.decode(reply_ids, true);
+            history.push_back({"assistant", reply, ""});
+            std::cout << reply << std::endl;
+        } else {
+            quant::GenerationResult r;
+            try { r = gen.generate_full(line, cfg); }
+            catch (const std::exception& e) { std::fprintf(stderr, "Error during generation: %s\n", e.what()); return 1; }
+            std::cout << r.text << std::endl;
+        }
         std::printf("> "); std::fflush(stdout);
     }
     return 0;
