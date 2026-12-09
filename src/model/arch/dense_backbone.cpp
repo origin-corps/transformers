@@ -228,7 +228,8 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                 q = build_rope(q, inp_pos, il, rope_base);
                 k = build_rope(k, inp_pos, il, rope_base);
             }
-            if (opt.qk_norm == FusionDenseArchOptions::QkNorm::kPerHeadAfterRope) {
+            if (opt.qk_norm == FusionDenseArchOptions::QkNorm::kPerHeadAfterRope &&
+                (!opt.qk_norm_rope_layers_only || rope_layer)) {
                 q = build_norm(q, layer.t("attn_q_norm"), layer.t("attn_q_norm_b"), opt.norm_type, il);
                 cb(q, "Qcur_normed", il);
                 k = build_norm(k, layer.t("attn_k_norm"), layer.t("attn_k_norm_b"), opt.norm_type, il);
@@ -250,7 +251,8 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                                                hp.f_attn_logit_softcapping,
                                                opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f,
                                                FusionTensor::absent(),
-                                               hp.swa_chunked(static_cast<uint32_t>(il)));
+                                               hp.swa_chunked(static_cast<uint32_t>(il)),
+                                               !opt.attn_temp_no_rope_layers_only || !rope_layer);
                 const int64_t n_tok_core = core.ne_dim(1);
                 FusionTensor gate = sigmoid(build_lora_mm(layer.t("wqkv_gate"), attn_normed));
                 cb(gate, "attn_gate", il);
@@ -269,7 +271,8 @@ FusionDenseBackboneGraph::FusionDenseBackboneGraph(const FusionArchModelBase& mo
                                  hp.f_attn_logit_softcapping,
                                  opt.attn_alibi ? hp.f_max_alibi_bias : 0.0f,
                                  FusionTensor::absent(),
-                                 hp.swa_chunked(static_cast<uint32_t>(il)));
+                                 hp.swa_chunked(static_cast<uint32_t>(il)),
+                                 !opt.attn_temp_no_rope_layers_only || !rope_layer);
             }
             cb(cur, "attn_out", il);
         }

@@ -185,6 +185,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/minicpm3.cpp
   src/model/arch/plamo2.cpp
   src/model/arch/grok.cpp
+  src/model/arch/llama4.cpp
   src/model/arch/hy_v3.cpp
   src/model/arch/domyn_edge.cpp
   src/model/arch/ricursive.cpp

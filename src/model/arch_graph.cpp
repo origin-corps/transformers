@@ -961,7 +961,8 @@ std::vector<float> bloom_alibi_slopes(int64_t n_head) {
 FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo_b, FusionTensor q, FusionTensor k,
                                                 FusionTensor v, float kq_scale, int /*il*/, bool use_cache,
                                                 FusionTensor attn_sinks, int64_t window, float logit_softcap,
-                                                float max_bias, FusionTensor attn_bias, bool chunked_swa) const {
+                                                float max_bias, FusionTensor attn_bias, bool chunked_swa,
+                                                bool attn_temp_enabled) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t iq = self->ensure_node(q).id;
     const int32_t ik = self->ensure_node(k).id;
@@ -1004,7 +1005,7 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     FusionArchNode& node = self->nodes_.at(static_cast<size_t>(core.id));
     node.fparams_ext[0] = eff_max_bias;    // max_bias (mirrors fparams[2])
     node.fparams_ext[1] = eff_softcap;     // logit_softcap (mirrors fparams[1])
-    node.fparams_ext[2] = hp.f_attn_temp_scale;
+    node.fparams_ext[2] = attn_temp_enabled ? hp.f_attn_temp_scale : 0.0f;
     node.fparams_ext[3] = hp.f_attn_temp_offset;
     node.fparams_ext[4] = static_cast<float>(hp.n_attn_temp_floor_scale);
     node.fparams_ext[5] = hp.attn_temp_pow ? 1.0f : 0.0f;
