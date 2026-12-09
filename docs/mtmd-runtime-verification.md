@@ -151,10 +151,12 @@ Last run on this host (union): `520 checks, 0 failures`,
 serialized through adapters/quant_wire.h (QUA1 + QW01 wire section), read back
 bitwise (metadata + every tensor), rebuilt from read-back bytes, and re-encoded
 with embeddings bitwise equal to the direct encode. Counted separately
-(QUANT_ROUNDTRIP=3) so SYNTHETIC_VERIFIED is not double-counted. The mtmd GGUF
-loader cannot yet consume .quant (gguf_init_from_reader requires GGUF magic;
-fusion_mtmd_model.cpp loads via gguf_init_from_file), so loader consumption is
-not claimed.
+(QUANT_ROUNDTRIP=3) so SYNTHETIC_VERIFIED is not double-counted. The mtmd
+loader also consumes native `.quant` mmproj files directly (QUA1 detect +
+MTMDQ1 manifest in `fusion_mtmd_model.cpp`, hf-vision slice): the QUANT_MLP
+harness case proves `.quant` embeddings bitwise identical to the GGUF path
+through the real loader. Union run after both slices: `753 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`.
 
 Last run on this host: `499 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=64 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
