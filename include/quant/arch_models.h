@@ -1056,6 +1056,14 @@ private:
     std::vector<bool> recurrent_; // per-layer gated-delta (true) vs full attention (false)
 };
 
+class FusionErgoModel final : public FusionArchModelBase {
+public:
+    FusionErgoModel() : FusionArchModelBase(QuantArch::Ergo) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionLfm2MoeModel final : public FusionArchModelBase {
 public:
     FusionLfm2MoeModel() : FusionArchModelBase(QuantArch::Lfm2moe) {}
