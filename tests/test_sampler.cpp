@@ -2,6 +2,11 @@
                 // assert() below out of the binary. Tests that rely on assert()
                 // were passing vacuously; this keeps them live in Release too.
 #include "quant/sampler.h"
+#include "quant/generator.h"
+#include "quant/model.h"
+#include "quant/qwen35_tokenizer.h"
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <cassert>
 #include <cmath>
@@ -114,6 +119,72 @@ void test_sample_dispatch() {
     }
 }
 
+// Native-.quant CLI path on a tiny model: tokenizer.json with NO BPE
+// merges must load (per-byte fallback ids), and generation must stop
+// cleanly at max_seq_len instead of throwing past the KV cache.
+void test_generator_context_bound() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "quant_first_ctx_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    {
+        std::ofstream f(dir / "tokenizer.json");
+        f << "{\"added_tokens\":[{\"id\":0,\"content\":\"<unk>\",\"special\":true}],"
+             "\"model\":{\"vocab\":{\"<unk>\":0,\"b\":1,\"c\":2,\"a\":3,\"d\":4,"
+             "\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"i\":9,\"j\":10,\"aa\":11},"
+             "\"merges\":[]}}";
+        assert(f.good());
+    }
+    quant::Qwen35Tokenizer tok;
+    assert(tok.load_from_dir(dir.string()));
+    assert(tok.vocab_size() == 12);
+    // No merges: each byte char maps through byte_chars_ ('a' -> id 3).
+    assert((tok.encode("aa") == std::vector<int>{3, 3}));
+
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 12;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 16;
+    quant::DenseModel model(cfg);
+    model.init_weights(42);
+
+    quant::Generator gen(&model, &tok);
+    quant::SamplerConfig scfg;
+    scfg.temperature = 0.0f; // greedy: deterministic
+    scfg.top_p = 0.9f;
+    scfg.top_k = 40;
+    scfg.max_tokens = 512;
+    scfg.reasoning_budget = quant::ReasoningBudget::Max;
+    scfg.reasoning_max_tokens = 512;
+
+    // Requested 512 >> remaining context (16 - 2 + 1 = 15 generated):
+    // must return cleanly, capped, flagged truncated.
+    auto res = gen.generate_full("aa", scfg);
+    assert(!res.token_ids.empty());
+    assert((int64_t)res.token_ids.size() <= cfg.max_seq_len + 1);
+    assert(res.truncated);
+    for (int id : res.token_ids) assert(id >= 0 && id < 12);
+
+    // Deterministic: greedy temp=0 repeats the same output.
+    auto res2 = gen.generate_full("aa", scfg);
+    // NOTE: Generator KV cache is reused across calls (init() resets it
+    // per generate_tokens), so the second run starts clean.
+    assert(res2.token_ids == res.token_ids);
+    assert(res2.text == res.text);
+
+    // Prompt alone longer than the context: clean empty, no throw.
+    auto res3 = gen.generate_full("aaaaaaaaaaaaaaaaaaaaaaaa", scfg);
+    assert(res3.token_ids.empty());
+
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     std::cout << "[Test] Running Sampler test..." << std::endl;
     test_greedy();
@@ -122,6 +193,7 @@ int main() {
     test_top_k_basic();
     test_top_p_basic();
     test_sample_dispatch();
+    test_generator_context_bound();
     std::cout << "Sampler test passed!" << std::endl;
     return 0;
 }

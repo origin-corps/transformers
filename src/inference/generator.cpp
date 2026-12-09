@@ -26,6 +26,14 @@ std::vector<int> Generator::generate_tokens(const std::vector<int>& input_ids,
     // + (seq_len-1)*vocab pointer underflow. Fail closed (empty out).
     if (input_ids.empty() || !model_) return {};
     int64_t seq_len = input_ids.size();
+    // Context bound: KV appends and RoPE positions are sized by
+    // max_seq_len. A prompt longer than the context would throw/OOB in
+    // prefill; a budget that runs past it throws mid-decode (uncaught
+    // here). Stop cleanly at the context instead: the last sampled
+    // token is never forwarded, so KV writes fit while
+    // seq_len + budget - 1 <= max_seq_len.
+    const int64_t max_seq = model_->config.max_seq_len;
+    if (max_seq > 0 && seq_len > max_seq) return {};
     int64_t B = 1;
     
     Tensor input_tensor(Shape{B, seq_len}, DType::F32);
@@ -53,8 +61,12 @@ std::vector<int> Generator::generate_tokens(const std::vector<int>& input_ids,
     std::vector<int> output_ids(input_ids);
     output_ids.push_back(next_token);
 
-    // L058: reasoning budget caps the decode loop.
-    const int budget = cfg.effective_max_tokens();
+    // L058: reasoning budget caps the decode loop; context caps it too.
+    int budget = cfg.effective_max_tokens();
+    if (max_seq > 0) {
+        const int64_t room = max_seq - seq_len + 1;
+        if (room < budget) budget = room > 0 ? (int)room : 0;
+    }
     // Decode loop
     for (int t = 0; t < budget - 1; t++) {
         Tensor single_input(Shape{B, 1}, DType::F32);
@@ -92,6 +104,12 @@ void Generator::generate_stream(const std::string& prompt, const SamplerConfig& 
     }
 
     int64_t seq_len = (int64_t)ids.size();
+    // Same context bound as generate_tokens (see there).
+    const int64_t max_seq = model_ ? model_->config.max_seq_len : 0;
+    if (max_seq > 0 && seq_len > max_seq) {
+        on_token("");
+        return;
+    }
     int64_t B = 1;
 
     Tensor input_tensor(Shape{B, seq_len}, DType::F32);
@@ -121,7 +139,11 @@ void Generator::generate_stream(const std::string& prompt, const SamplerConfig& 
 
     if (next_token == tokenizer_->eos_id()) return;
 
-    const int stream_budget = cfg.effective_max_tokens();
+    int stream_budget = cfg.effective_max_tokens();
+    if (max_seq > 0) {
+        const int64_t room = max_seq - seq_len + 1;
+        if (room < stream_budget) stream_budget = room > 0 ? (int)room : 0;
+    }
     for (int t = 0; t < stream_budget - 1; t++) {
         Tensor single_input(Shape{B, 1}, DType::F32);
         float fval = static_cast<float>(next_token);
@@ -155,6 +177,12 @@ GenerationResult Generator::generate_full(const std::string& prompt,
     int new_tokens = (int)output_ids.size() - (int)ids.size();
     result.tokens_per_sec = result.duration_sec > 0.0f ? (int)(new_tokens / result.duration_sec) : 0;
     result.truncated = new_tokens >= cfg.effective_max_tokens();
+    // Context-capped stop: output may reach max_seq_len+1 (last sampled
+    // token is never forwarded), which only the cap can produce early.
+    if (model_ && model_->config.max_seq_len > 0 &&
+        (int64_t)output_ids.size() > model_->config.max_seq_len) {
+        result.truncated = true;
+    }
     return result;
 }
 

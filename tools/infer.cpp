@@ -143,7 +143,13 @@ int main(int argc, char** argv) {
     cfg.top_p = 0.9f;
     cfg.max_tokens = 512;
 
-    auto result = gen.generate_full(prompt, cfg);
+    quant::GenerationResult result;
+    try {
+        result = gen.generate_full(prompt, cfg);
+    } catch (const std::exception& e) {
+        std::cerr << "Error during generation: " << e.what() << std::endl;
+        return 1;
+    }
     std::cout << result.text << std::endl;
     std::cerr << "Generated " << result.tokens_per_sec << " tok/s"
               << " (" << result.duration_sec << "s)"
