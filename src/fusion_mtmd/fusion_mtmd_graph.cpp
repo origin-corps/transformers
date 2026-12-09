@@ -607,8 +607,9 @@ quant_tensor_tensor * fusion_mtmd_graph::build_attn(
         v = quant_tensor_cont(ctx0, v);
 
         quant_tensor_tensor * kq = quant_tensor_mul_mat(ctx0, k, q);
-        // NOT-IMPLEMENTED-TRACKED[E-030]: this most likely requires QUANT_TENSOR_PREC_BF16, but will enable it later to avoid scope-creep
-        // quant_tensor_prec_set_acc(kq, QUANT_TENSOR_PREC_BF16);
+        // Allow BF16 accumulation where the backend supports it (permission
+        // only; F32 remains acceptable everywhere).
+        quant_tensor_prec_set_acc(kq, QUANT_TENSOR_PREC_BF16);
 
         kq = quant_tensor_soft_max_ext(ctx0, kq, kq_mask, kq_scale, 0.0f);
         if (sinks != nullptr) {
