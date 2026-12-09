@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 118, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 119, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 39, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 38, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -5169,6 +5169,57 @@ int main() {
                 check(graph->node_count(FusionOp::kL2Norm) == 2, "limite xsa l2 norm nodes");
                 check(graph->node_count(FusionOp::kScaleBias) == 1, "limite final sigmoid cap scale_bias");
                 check(graph->node_count(FusionOp::kSigmoid) == 5, "limite ve+attn gates + final sigmoid");
+            }
+        }
+
+        {
+            // eagle3: draft head — encoder fc fusion + decoder with inp_g input
+            MockGgufWriter w;
+            w.add_str("general.architecture", "eagle3");
+            w.add_str("general.name", "mock-eagle3");
+            w.add_u32("eagle3.context_length", 128);
+            w.add_u32("eagle3.embedding_length", 32);
+            w.add_u32("eagle3.block_count", 1);
+            w.add_u32("eagle3.feed_forward_length", 64);
+            w.add_u32("eagle3.attention.head_count", 4);
+            w.add_u32("eagle3.attention.head_count_kv", 2);
+            w.add_u32("eagle3.attention.key_length", 8);
+            w.add_u32("eagle3.attention.value_length", 8);
+            w.add_u32("eagle3.rope.dimension_count", 8);
+            w.add_f32("eagle3.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("eagle3.vocab_size", 50);
+            w.add_u32_array("eagle3.target_layers", {2, 5, 9});
+            w.add_u32("eagle3.target_hidden_size", 32);
+            w.add_bool("eagle3.norm_before_fc", true);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            w.add_tensor("fc.weight", {96, 32});
+            w.add_tensor("enc.output_norm", {96});
+            const std::string b = "blk.0.";
+            w.add_tensor(b + "attn_norm.weight", {32});
+            w.add_tensor(b + "attn_norm_2.weight", {32});
+            w.add_tensor(b + "attn_q.weight", {64, 32});
+            w.add_tensor(b + "attn_k.weight", {64, 16});
+            w.add_tensor(b + "attn_v.weight", {64, 16});
+            w.add_tensor(b + "attn_output.weight", {32, 32});
+            w.add_tensor(b + "ffn_norm.weight", {32});
+            w.add_tensor(b + "ffn_gate.weight", {32, 64});
+            w.add_tensor(b + "ffn_up.weight", {32, 64});
+            w.add_tensor(b + "ffn_down.weight", {64, 32});
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("eagle3 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "eagle3 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "eagle3 logits dims");
+                check(graph->t_embd.ne_dim(0) == 32, "eagle3 prenorm state dims");
+                check(graph->node_count(FusionOp::kAttn) == 1, "eagle3 attn nodes");
+                FusionArchCparams cp;
+                cp.encoder_graph = true;
+                auto enc = res.model->build_arch_graph(ub, cp);
+                check(enc->t_embd.ne_dim(0) == 32, "eagle3 encoder fc out dims");
+                check(enc->node_count(FusionOp::kMulMat) >= 1, "eagle3 encoder fc mulmat");
             }
         }
 

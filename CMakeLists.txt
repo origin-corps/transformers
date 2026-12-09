@@ -187,6 +187,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/plamo2.cpp
   src/model/arch/grok.cpp
   src/model/arch/limite.cpp
+  src/model/arch/eagle3.cpp
   src/model/arch/llama4.cpp
   src/model/arch/hy_v3.cpp
   src/model/arch/domyn_edge.cpp
