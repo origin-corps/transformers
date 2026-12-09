@@ -2338,7 +2338,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 98, "supported wire arch count is 98 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 102, "supported wire arch count is 102 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2359,7 +2359,8 @@ void test_supported_registry() {
               contains("gpt-oss") && contains("ergo") && contains("cohere2moe") && contains("chatglm") &&
               contains("mamba") && contains("mamba2") && contains("falcon-h1") && contains("step35") &&
               contains("deepseek") && contains("deepseek2") && contains("deepseek32") &&
-              contains("glm4") && contains("glm4moe") && contains("glm-dsa"),
+              contains("glm4") && contains("glm4moe") && contains("glm-dsa") &&
+              contains("hunyuan-dense") && contains("hunyuan-moe") && contains("minimax-01") && contains("minimax-m2"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -5701,6 +5702,149 @@ void test_glm_dsa() {
     check(kb != nullptr && kb->dimensions == std::vector<uint64_t>({2, 4, 2}), "glm-dsa k_b split dims");
 }
 
+void test_hunyuan() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"HunYuanDenseV1ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":32768,\"rms_norm_eps\":1e-5,"
+        "\"rope_parameters\":{\"rope_type\":\"dynamic\",\"rope_theta\":10000.0,\"alpha\":50},"
+        "\"tie_word_embeddings\":true}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.push_back({"model.layers.0.self_attn.query_layernorm.weight", {4}, seq(1300, 4)});
+    tensors.push_back({"model.layers.0.self_attn.key_layernorm.weight", {4}, seq(1400, 4)});
+    const auto dir = make_fixture_dir("fixture_hunyuan", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_hunyuan.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "hunyuan-dense"), "hunyuan-dense arch");
+    check(meta_is_u32(file, "hunyuan-dense.context_length", 262144), "hunyuan dynamic ctx 256k");
+    check(meta_is_u32(file, "hunyuan-dense.rope.scaling.original_context_length", 262144),
+          "hunyuan dynamic orig ctx");
+    check(meta_is_str(file, "hunyuan-dense.rope.scaling.type", "none"), "hunyuan scaling none");
+    check(file.find_metadata("hunyuan-dense.expert_count") == nullptr, "hunyuan-dense no expert count");
+    check(file.find_tensor("output.weight") == nullptr, "hunyuan tied lm_head dropped");
+    check(file.find_tensor("blk.0.attn_q_norm.weight") != nullptr, "hunyuan query_layernorm mapped");
+}
+
+void test_hunyuan_moe() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"HunYuanMoEV1ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"moe_intermediate_size\":[16],\"moe_topk\":[1],\"num_local_experts\":2,\"num_shared_expert\":[1]}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.erase(std::remove_if(tensors.begin(), tensors.end(),
+                                 [](const FixtureTensor& t) {
+                                     return t.name.find("mlp.") != std::string::npos;
+                                 }),
+                  tensors.end());
+    tensors.push_back({"model.layers.0.self_attn.query_layernorm.weight", {4}, seq(1300, 4)});
+    tensors.push_back({"model.layers.0.self_attn.key_layernorm.weight", {4}, seq(1400, 4)});
+    tensors.push_back({"model.layers.0.mlp.gate.wg.weight", {2, 8}, seq(450, 16)});
+    tensors.push_back({"model.layers.0.mlp.shared_mlp.gate_proj.weight", {16, 8}, seq(2500, 128)});
+    tensors.push_back({"model.layers.0.mlp.shared_mlp.up_proj.weight", {16, 8}, seq(2700, 128)});
+    tensors.push_back({"model.layers.0.mlp.shared_mlp.down_proj.weight", {8, 16}, seq(2600, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.gate_proj.weight", {16, 8}, seq(500, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.up_proj.weight", {16, 8}, seq(700, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.down_proj.weight", {8, 16}, seq(600, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.gate_proj.weight", {16, 8}, seq(1500, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.up_proj.weight", {16, 8}, seq(1700, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.down_proj.weight", {8, 16}, seq(1600, 128)});
+    const auto dir = make_fixture_dir("fixture_hunyuan_moe", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_hunyuan_moe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "hunyuan-moe"), "hunyuan-moe arch");
+    check(meta_is_u32(file, "hunyuan-moe.expert_feed_forward_length", 16), "hunyuan-moe expert ff");
+    check(meta_is_u32(file, "hunyuan-moe.expert_shared_feed_forward_length", 16), "hunyuan-moe shared ff");
+    check(meta_is_u32(file, "hunyuan-moe.expert_shared_count", 1), "hunyuan-moe shared count");
+    check(meta_is_u32(file, "hunyuan-moe.expert_used_count", 1), "hunyuan-moe used count");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "hunyuan-moe experts stacked");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "hunyuan-moe shared gate present");
+}
+
+void test_minimax() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"MiniMaxText01ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,\"rotary_dim\":4,"
+        "\"num_local_experts\":2,"
+        "\"layernorm_full_attention_alpha\":0.5,\"layernorm_linear_attention_alpha\":0.5,"
+        "\"layernorm_mlp_alpha\":0.5,\"layernorm_full_attention_beta\":1.0,"
+        "\"layernorm_linear_attention_beta\":1.0,\"layernorm_mlp_beta\":1.0}";
+    std::vector<FixtureTensor> tensors;
+    {
+        std::vector<float> embd = seq(100, 40);
+        embd.resize(6 * 8, 0.0f);  // vocab 5 from tokenizer + 1 zero row at id 5
+        for (size_t i = 0; i < 40; ++i) embd[i] = 100.0f + static_cast<float>(i);
+        tensors.push_back({"model.embed_tokens.weight", {6, 8}, embd});
+    }
+    tensors.push_back({"model.norm.weight", {8}, seq(1000, 8)});
+    tensors.push_back({"lm_head.weight", {5, 8}, seq(1100, 40)});
+    tensors.push_back({"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)});
+    tensors.push_back({"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)});
+    tensors.push_back({"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)});
+    tensors.push_back({"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)});
+    tensors.push_back({"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)});
+    tensors.push_back({"model.layers.0.self_attn.norm.weight", {8}, seq(810, 8)});
+    tensors.push_back({"model.layers.0.self_attn.output_gate.weight", {1, 8}, seq(820, 8)});
+    tensors.push_back({"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.gate.weight", {2, 8}, seq(450, 16)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.0.w1.weight", {16, 8}, seq(500, 128)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.0.w3.weight", {16, 8}, seq(700, 128)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.0.w2.weight", {8, 16}, seq(600, 128)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.1.w1.weight", {16, 8}, seq(1500, 128)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.1.w3.weight", {16, 8}, seq(1700, 128)});
+    tensors.push_back({"model.layers.0.block_sparse_moe.experts.1.w2.weight", {8, 16}, seq(1600, 128)});
+    const auto dir = make_fixture_dir("fixture_minimax01", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_minimax01.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "minimax-01"), "minimax-01 arch");
+    check(meta_is_f32(file, "minimax-01.residual_scale", 0.5f), "minimax residual scale alpha");
+    check(meta_is_u32(file, "minimax-01.rope.dimension_count", 4), "minimax rotary dim");
+    const auto* supp = file.find_metadata("tokenizer.ggml.suppress_tokens");
+    check(supp != nullptr && supp->array_value.size() == 1 && supp->array_value[0].unsigned_value == 5,
+          "minimax suppress zero-embedding token 5");
+    check(file.find_tensor("blk.0.attn_norm_2.weight") != nullptr, "minimax attn_norm_2 present");
+    check(file.find_tensor("blk.0.attn_gate.weight") != nullptr, "minimax attn_gate present");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "minimax experts stacked");
+
+    const std::string config2 =
+        "{\"architectures\":[\"MiniMaxM2ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,\"rotary_dim\":4,"
+        "\"num_local_experts\":2}";
+    std::vector<FixtureTensor> tensors2 = llama_like_tensors();
+    tensors2.push_back({"model.layers.0.self_attn.q_norm.weight", {4}, seq(1300, 4)});
+    tensors2.push_back({"model.layers.0.self_attn.k_norm.weight", {4}, seq(1400, 4)});
+    tensors2.push_back({"model.layers.0.block_sparse_moe.gate.weight", {2, 8}, seq(450, 16)});
+    tensors2.push_back({"model.layers.0.block_sparse_moe.e_score_correction", {2}, seq(470, 2)});
+    tensors2.push_back({"model.layers.0.block_sparse_moe.experts.0.w1.weight", {16, 8}, seq(500, 128)});
+    tensors2.push_back({"model.layers.0.block_sparse_moe.experts.0.w3.weight", {16, 8}, seq(700, 128)});
+    tensors2.push_back({"model.layers.0.block_sparse_moe.experts.0.w2.weight", {8, 16}, seq(600, 128)});
+    tensors2.push_back({"model.layers.0.block_sparse_moe.experts.1.w1.weight", {16, 8}, seq(1500, 128)});
+    tensors2.push_back({"model.layers.0.block_sparse_moe.experts.1.w3.weight", {16, 8}, seq(1700, 128)});
+    tensors2.push_back({"model.layers.0.block_sparse_moe.experts.1.w2.weight", {8, 16}, seq(1600, 128)});
+    const auto dir2 = make_fixture_dir("fixture_minimaxm2", config2, tensors2);
+    quant::adapters::ModelWireFile file2;
+    if (!convert_and_read(dir2, "fixture_minimaxm2.gguf", report, file2)) return;
+    check(meta_is_str(file2, "general.architecture", "minimax-m2"), "minimax-m2 arch");
+    check(meta_is_u32(file2, "minimax-m2.expert_feed_forward_length", 16), "minimax-m2 expert ff");
+    check(meta_is_u32(file2, "minimax-m2.rope.dimension_count", 4), "minimax-m2 rotary dim");
+    check(file2.find_tensor("blk.0.exp_probs_b") != nullptr, "minimax-m2 e_score_correction present");
+    const auto* gate2 = file2.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate2 != nullptr && gate2->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "minimax-m2 experts stacked");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -5956,6 +6100,9 @@ int main() {
     test_glm4();
     test_glm4moe();
     test_glm_dsa();
+    test_hunyuan();
+    test_hunyuan_moe();
+    test_minimax();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
