@@ -14,6 +14,8 @@
 #include "quant_tensor_alloc.h"
 #include "quant_tensor_backend.h"
 #include "quant_gguf.h"
+#include "fusion_mtmd_quant_manifest.h"
+#include "quant/quant_format.h"
 
 #include <algorithm>
 #include <cassert>
@@ -22,6 +24,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <unordered_set>
@@ -42,6 +45,12 @@ struct fusion_mtmd_model_loader {
 
     std::string fname;
 
+    // native .quant (QUA1) mmproj: manifest in the config blob synthesizes
+    // ctx_meta/ctx_gguf; payloads dequantize via QuantReader (no file offsets).
+    bool is_quant = false;
+    std::unique_ptr<quant::QuantReader> quant_reader;
+    std::map<std::string, fusion_mtmd_quant_manifest::TensorEntry> quant_tensors;
+
     size_t model_size = 0; // in bytes
 
     bool has_vision    = false;
@@ -60,17 +69,26 @@ struct fusion_mtmd_model_loader {
           progress_callback_user_data(progress_user_data) {
         struct quant_tensor_context * meta = nullptr;
 
-        struct gguf_init_params params = {
-            /*.no_alloc = */ true,
-            /*.ctx      = */ &meta,
-        };
+        // native .quant mmproj (QUA1 magic): manifest-synthesized GGUF view
+        {
+            std::ifstream probe(this->fname, std::ios::binary);
+            char magic[4] = {0, 0, 0, 0};
+            if (probe && probe.read(magic, 4) && std::memcmp(magic, "QUA1", 4) == 0) {
+                is_quant = true;
+            }
+        }
+        if (is_quant) {
+            init_quant(&meta);
+        } else {
+            struct gguf_init_params params = {
+                /*.no_alloc = */ true,
+                /*.ctx      = */ &meta,
+            };
 
-        // NOT-IMPLEMENTED-TRACKED[E-120]: mmproj loading is GGUF-only
-        // (gguf_init_from_file); there is no .quant projector loader, so
-        // .quant multimodal sidecars cannot load through this path.
-        ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
-        if (!ctx_gguf.get()) {
-            throw std::runtime_error(fusion_mtmd_format("%s: failed to load mmproj model from %s. Does this file exist?\n", __func__, fname));
+            ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
+            if (!ctx_gguf.get()) {
+                throw std::runtime_error(fusion_mtmd_format("%s: failed to load mmproj model from %s. Does this file exist?\n", __func__, fname));
+            }
         }
 
         ctx_meta.reset(meta);
@@ -121,6 +139,94 @@ struct fusion_mtmd_model_loader {
                 LOG_DBG("%s: tensor[%d]: n_dims = %d, name = %s, tensor_size=%zu, offset=%zu, shape:[%" PRIu64 ", %" PRIu64 ", %" PRIu64 ", %" PRIu64 "], type = %s\n",
                     __func__, i, quant_tensor_n_dims(cur), cur->name, tensor_size, offset, cur->ne[0], cur->ne[1], cur->ne[2], cur->ne[3], quant_tensor_type_name(type));
             }
+        }
+    }
+
+    // Synthesize ctx_meta (shaped F32/typed tensors) and ctx_gguf (KV view)
+    // from the .quant manifest so every GGUF-era get_* helper above works
+    // unchanged. Unsupported manifest shapes/types fail loud by tensor name.
+    void init_quant(struct quant_tensor_context ** meta_out) {
+        quant_reader = std::make_unique<quant::QuantReader>(fname);
+        if (!quant_reader->valid() || !quant_reader->verify_integrity()) {
+            throw std::runtime_error(fusion_mtmd_format("%s: invalid or corrupt .quant mmproj: %s\n", __func__, fname.c_str()));
+        }
+        fusion_mtmd_quant_manifest::Manifest man;
+        std::string err;
+        if (!fusion_mtmd_quant_manifest::parse(quant_reader->read_config(), man, err)) {
+            throw std::runtime_error(fusion_mtmd_format("%s: .quant mmproj manifest in %s: %s\n", __func__, fname.c_str(), err.c_str()));
+        }
+
+        struct quant_tensor_init_params iparams = {
+            /*.mem_size   =*/ (man.tensors.size() + 1) * quant_tensor_tensor_overhead(),
+            /*.mem_buffer =*/ nullptr,
+            /*.no_alloc   =*/ true,
+        };
+        struct quant_tensor_context * meta = quant_tensor_init(iparams);
+        *meta_out = meta;
+
+        ctx_gguf = gguf_context_ptr(gguf_init_empty());
+        if (!ctx_gguf) {
+            throw std::runtime_error(fusion_mtmd_format("%s: failed to init gguf view for .quant mmproj %s\n", __func__, fname.c_str()));
+        }
+        auto bad_kv = [&](const std::string & key, const char * what) {
+            throw std::runtime_error(fusion_mtmd_format("%s: .quant mmproj KV '%s': %s\n", __func__, key.c_str(), what));
+        };
+        for (const auto & kv : man.kvs) {
+            const uint8_t * b = kv.bytes.data();
+            auto need = [&](size_t n) { if (kv.bytes.size() < n) bad_kv(kv.key, "truncated payload"); };
+            switch (kv.type) {
+                case GGUF_TYPE_UINT8:  need(1); gguf_set_val_u8(ctx_gguf.get(), kv.key.c_str(), b[0]); break;
+                case GGUF_TYPE_INT8:   need(1); gguf_set_val_i8(ctx_gguf.get(), kv.key.c_str(), (int8_t) b[0]); break;
+                case GGUF_TYPE_UINT16: { uint16_t v; need(2); std::memcpy(&v, b, 2); gguf_set_val_u16(ctx_gguf.get(), kv.key.c_str(), v); } break;
+                case GGUF_TYPE_INT16:  { int16_t v;  need(2); std::memcpy(&v, b, 2); gguf_set_val_i16(ctx_gguf.get(), kv.key.c_str(), v); } break;
+                case GGUF_TYPE_UINT32: { uint32_t v; need(4); std::memcpy(&v, b, 4); gguf_set_val_u32(ctx_gguf.get(), kv.key.c_str(), v); } break;
+                case GGUF_TYPE_INT32:  { int32_t v;  need(4); std::memcpy(&v, b, 4); gguf_set_val_i32(ctx_gguf.get(), kv.key.c_str(), v); } break;
+                case GGUF_TYPE_FLOAT32: { float v;   need(4); std::memcpy(&v, b, 4); gguf_set_val_f32(ctx_gguf.get(), kv.key.c_str(), v); } break;
+                case GGUF_TYPE_BOOL:   need(1); gguf_set_val_bool(ctx_gguf.get(), kv.key.c_str(), b[0] != 0); break;
+                case GGUF_TYPE_STRING: {
+                    need(8);
+                    uint64_t len;
+                    std::memcpy(&len, b, 8);
+                    if (kv.bytes.size() < 8 + len) bad_kv(kv.key, "truncated string");
+                    gguf_set_val_str(ctx_gguf.get(), kv.key.c_str(), std::string((const char *) b + 8, (size_t) len).c_str());
+                } break;
+                case GGUF_TYPE_ARRAY: {
+                    need(9);
+                    const uint8_t elem_type = b[0];
+                    uint64_t count;
+                    std::memcpy(&count, b + 1, 8);
+                    if (elem_type == GGUF_TYPE_STRING || elem_type == GGUF_TYPE_ARRAY || elem_type >= GGUF_TYPE_COUNT) {
+                        bad_kv(kv.key, "unsupported array element type in native .quant mmproj (use the GGUF adapter bridge)");
+                    }
+                    gguf_set_arr_data(ctx_gguf.get(), kv.key.c_str(), (gguf_type) elem_type, b + 9, (size_t) count);
+                } break;
+                case GGUF_TYPE_UINT64: { uint64_t v; need(8); std::memcpy(&v, b, 8); gguf_set_val_u64(ctx_gguf.get(), kv.key.c_str(), v); } break;
+                case GGUF_TYPE_INT64:  { int64_t v;  need(8); std::memcpy(&v, b, 8); gguf_set_val_i64(ctx_gguf.get(), kv.key.c_str(), v); } break;
+                case GGUF_TYPE_FLOAT64: { double v;  need(8); std::memcpy(&v, b, 8); gguf_set_val_f64(ctx_gguf.get(), kv.key.c_str(), v); } break;
+                default: bad_kv(kv.key, "unknown gguf_type in .quant manifest");
+            }
+        }
+
+        for (const auto & t : man.tensors) {
+            uint32_t start = 0, count = 0;
+            if (!quant_reader->tensor_blocks(t.name, start, count)) {
+                throw std::runtime_error(fusion_mtmd_format("%s: .quant mmproj manifest tensor '%s' not present in tensor table of %s\n", __func__, t.name.c_str(), fname.c_str()));
+            }
+            quant_tensor_tensor * cur = nullptr;
+            const auto ty = (quant_tensor_type) t.type;
+            switch (t.ndims) {
+                case 1: cur = quant_tensor_new_tensor_1d(meta, ty, t.ne[0]); break;
+                case 2: cur = quant_tensor_new_tensor_2d(meta, ty, t.ne[0], t.ne[1]); break;
+                case 3: cur = quant_tensor_new_tensor_3d(meta, ty, t.ne[0], t.ne[1], t.ne[2]); break;
+                case 4: cur = quant_tensor_new_tensor_4d(meta, ty, t.ne[0], t.ne[1], t.ne[2], t.ne[3]); break;
+                default: throw std::runtime_error(fusion_mtmd_format("%s: .quant mmproj tensor '%s' has invalid ndims %d\n", __func__, t.name.c_str(), t.ndims));
+            }
+            if (!cur) {
+                throw std::runtime_error(fusion_mtmd_format("%s: .quant mmproj tensor '%s' could not be created\n", __func__, t.name.c_str()));
+            }
+            quant_tensor_set_name(cur, t.name.c_str());
+            gguf_add_tensor(ctx_gguf.get(), cur);
+            quant_tensors[t.name] = t;
         }
     }
 
@@ -1653,6 +1759,23 @@ struct fusion_mtmd_model_loader {
 
         auto get_vector = [&](const std::string & name) {
             std::vector<float> result;
+            if (is_quant) {
+                auto it_q = quant_tensors.find(name);
+                if (it_q == quant_tensors.end()) {
+                    return result;
+                }
+                if (it_q->second.type != QUANT_TENSOR_TYPE_F32) {
+                    throw std::runtime_error(fusion_mtmd_format("%s: %s must be %s, was %s\n", __func__,
+                                name.c_str(), quant_tensor_type_name(QUANT_TENSOR_TYPE_F32), quant_tensor_type_name((quant_tensor_type) it_q->second.type)));
+                }
+                quant::Tensor qt = quant_reader->read_tensor(name);
+                if (qt.numel() == 0) {
+                    throw std::runtime_error(fusion_mtmd_format("%s: tensor %s is empty\n", __func__, name.c_str()));
+                }
+                const float * src = (const float *) qt.data();
+                result.assign(src, src + qt.numel());
+                return result;
+            }
             auto it = tensor_offset.find(name);
             if (it == tensor_offset.end()) {
                 return result;
@@ -4513,7 +4636,31 @@ struct fusion_mtmd_model_loader {
             model.buf.reset(quant_tensor_backend_alloc_ctx_tensors_from_buft(model.ctx_data.get(), buft));
             quant_tensor_backend_buffer_set_usage(model.buf.get(), QUANT_TENSOR_BACKEND_BUFFER_USAGE_WEIGHTS);
             // read the weight from file
-            if (!no_alloc) {
+            if (!no_alloc && is_quant) {
+                // native .quant: dequantize each tensor flat-FP32 by name.
+                // Non-F32 targets are unsupported sections: fail loud by name.
+                size_t data_loaded = 0;
+                for (auto & t : tensors_to_load) {
+                    quant_tensor_tensor * cur = quant_tensor_get_tensor(model.ctx_data.get(), t->name);
+                    QUANT_TENSOR_ASSERT(cur && "tensor not found in ctx_data");
+                    if (cur->type != QUANT_TENSOR_TYPE_F32) {
+                        throw std::runtime_error(fusion_mtmd_format("%s: .quant mmproj tensor '%s' has type %s; native .quant load supports F32 tensors only (use the GGUF adapter bridge)\n", __func__, t->name, quant_tensor_type_name(cur->type)));
+                    }
+                    quant::Tensor qt = quant_reader->read_tensor(t->name);
+                    if (qt.numel() != quant_tensor_nelements(cur)) {
+                        throw std::runtime_error(fusion_mtmd_format("%s: .quant mmproj tensor '%s' decoded %lld weights, expected %lld\n", __func__, t->name, (long long) qt.numel(), (long long) quant_tensor_nelements(cur)));
+                    }
+                    quant_tensor_backend_tensor_set(cur, qt.data(), 0, quant_tensor_nbytes(cur));
+                    data_loaded += quant_tensor_nbytes(cur);
+                    if (progress_callback && total_data_size > 0) {
+                        const float progress = (float) data_loaded / (float) total_data_size;
+                        if (!progress_callback(progress, progress_callback_user_data)) {
+                            throw std::runtime_error(fusion_mtmd_format("%s: model loading cancelled by progress_callback\n", __func__));
+                        }
+                    }
+                }
+                LOG_DBG("%s: loaded %zu tensors from .quant %s\n", __func__, tensors_to_load.size(), fname.c_str());
+            } else if (!no_alloc) {
                 size_t data_loaded = 0;
                 for (auto & t : tensors_to_load) {
                     quant_tensor_tensor * cur = quant_tensor_get_tensor(model.ctx_data.get(), t->name);

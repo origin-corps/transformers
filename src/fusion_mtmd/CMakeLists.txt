@@ -87,6 +87,9 @@ target_link_libraries(fusion_mtmd PRIVATE
     fusion_mtmd_stb_image
     fusion_mtmd_miniaudio
     fusion_mtmd_subprocess
+    # Native .quant (QUA1) mmproj loading: QuantReader dequantizes projector
+    # tensors by name; GGUF stays the adapter bridge. Root-defined target.
+    quant_format
     # Text-glue backends (landed L1/L2): arch factory + executor, vocab
     # sessions, fusion_context seam. Defined in the root CMakeLists before
     # this directory is added, so no cycle arises.
@@ -145,7 +148,7 @@ add_executable(fusion_mtmd_runtime_verify
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_fusion_mtmd_runtime_verify.cpp)
 target_include_directories(fusion_mtmd_runtime_verify PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fusion_mtmd_runtime_verify PRIVATE fusion_mtmd)
+target_link_libraries(fusion_mtmd_runtime_verify PRIVATE fusion_mtmd quant_format)
 set_target_properties(fusion_mtmd_runtime_verify PROPERTIES CXX_STANDARD 20)
 add_test(NAME fusion_mtmd_runtime_verify COMMAND fusion_mtmd_runtime_verify)
 
