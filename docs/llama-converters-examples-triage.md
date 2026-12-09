@@ -352,8 +352,9 @@ gate, fused stacked gate_up split, DSA indexer, derived leading-dense
 with agreement assert; HY_V4_FLASH engram/per-layer tensors remain
 deferred in `hy_v4_flash.py`).
 
-Delivered in the converters wave 16 slice: 1 further spec (119 total,
-111 distinct wire architectures) — `bailingmoe3.py` BailingMoeV3Model
+Delivered in the converters wave 16 slice: 1 further spec (120 total
+live SpecId/push_back count, 111 distinct wire architectures) —
+`bailingmoe3.py` BailingMoeV3Model
 text class (hybrid KDA/MLA layers with branch-dependent f/g routing,
 conv views, expert stacking, NextN kept; BailingMoeV3VL vision classes
 deferred, file partial below).
