@@ -1802,7 +1802,11 @@ struct fusion_mtmd_tokenizer {
     using part = fusion_mtmd_internal_part;
     std::vector<part> parts;
     // these will be freed when fusion_mtmd_tokenizer finishes
-    std::vector<fusion_mtmd::bitmap> bm_from_lazy; // NOT-IMPLEMENTED-TRACKED[E-020] @ngxson : refactor, free bm_from_lazy progressively
+    // NOT-IMPLEMENTED-TRACKED[E-020]: bitmaps stay owned here until tokenize
+    // ends because expanded parts (incl. soundtrack pieces) reference them;
+    // progressive freeing needs a per-part consumption audit (soundtrack
+    // pieces outlive their part), blocked on that audit.
+    std::vector<fusion_mtmd::bitmap> bm_from_lazy;
     std::vector<const char *> text_from_lazy;
 
     // [LFM3_OMNI] the audio pieces of a video are joined back and encoded as one clip, each piece takes its rows
@@ -2386,8 +2390,10 @@ struct fusion_mtmd_tokenizer {
                 };
                 cur.entries.emplace_back(std::move(chunk));
             } else
-            // consider each mel_spec as a separate audio chunk
-            // NOT-IMPLEMENTED-TRACKED[E-024]: maybe support batching, but this may come with memory cost
+            // consider each mel_spec as a separate audio chunk (batching of
+            // same-size audio chunks is supported at the batch API,
+            // can_batch_with; merging here would change chunk identity in
+            // the slot media map for no token-count benefit)
             for (size_t i = 0; i < source->entries.size(); i++) {
                 fusion_mtmd_image_f32 mel_f32 = source->entries[i];
 

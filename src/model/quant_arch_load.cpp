@@ -142,12 +142,11 @@ bool decode_wire_scalar(Reader& r, uint32_t code, DecodedValue& out, std::string
     return true;
 }
 
-bool load_wire_section_manifest(const std::string& path, FusionFileManifest& out,
-                                QuantArchPayloads* payloads,
-                                std::string* error) {
-    std::ifstream in(path, std::ios::binary);
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
-                               std::istreambuf_iterator<char>());
+bool load_wire_section_manifest_from_bytes(const std::vector<uint8_t>& bytes,
+                                           const std::string& path,
+                                           FusionFileManifest& out,
+                                           QuantArchPayloads* payloads,
+                                           std::string* error) {
     if (bytes.size() < sizeof(QuantHeader) + 20) {
         return fail(error, "quant arch load: truncated .quant wire footer in '" + path + "'");
     }
@@ -762,7 +761,10 @@ bool load_quant_manifest_impl(const std::string& path, FusionFileManifest& out,
     // Converter .quant files carry the authoritative manifest in the
     // QW01 wire section (config blob is a TransformerConfig there).
     if ((reader.header().flags & QUANT_FLAG_WIRE_SECTION) != 0) {
-        return load_wire_section_manifest(path, out, payloads, error);
+        std::ifstream in(path, std::ios::binary);
+        std::vector<uint8_t> file_bytes((std::istreambuf_iterator<char>(in)),
+                                        std::istreambuf_iterator<char>());
+        return load_wire_section_manifest_from_bytes(file_bytes, path, out, payloads, error);
     }
 
     // FQM1 envelope files (server convention): metadata+tensors JSON
@@ -924,6 +926,62 @@ std::unordered_map<std::string, FusionExecutorInput> quant_arch_payload_inputs(
         inputs[name] = in;
     }
     return inputs;
+}
+
+bool load_quant_arch_manifest_from_bytes(const std::vector<uint8_t>& bytes,
+                                         FusionFileManifest& out,
+                                         std::string* error) {
+    const std::string label = "<bytes>";
+    if (bytes.size() < sizeof(QuantHeader)) {
+        return fail(error, "quant arch load: truncated .quant header in '" + label + "'");
+    }
+    QuantHeader hdr{};
+    std::memcpy(&hdr, bytes.data(), sizeof(QuantHeader));
+    if (std::memcmp(hdr.magic, "QUA1", 4) != 0) {
+        return fail(error, "quant arch load: bad magic in '" + label + "' (expected QUA1 .quant container)");
+    }
+    if (hdr.version != kQuantVersion) {
+        return fail(error, "quant arch load: unsupported .quant version " +
+                           std::to_string(hdr.version) + " in '" + label + "' (expected 1)");
+    }
+    if ((hdr.flags & QUANT_FLAG_WIRE_SECTION) != 0) {
+        return load_wire_section_manifest_from_bytes(bytes, label, out, nullptr, error);
+    }
+    // QMN1 carrier: the config blob directly follows the fixed header.
+    // The tensor-table cross-check needs a mapped file and is skipped on
+    // this path (same trust level as the GGUF mock-bytes path).
+    if (hdr.config_size == 0 ||
+        sizeof(QuantHeader) + static_cast<size_t>(hdr.config_size) > bytes.size()) {
+        return fail(error, "quant arch load: missing/truncated '.quant' config section in '" + label +
+                           "' (no QMN1 manifest)");
+    }
+    FusionFileManifest manifest;
+    if (!quant_manifest_deserialize(bytes.data() + sizeof(QuantHeader), hdr.config_size, manifest, error)) {
+        return false;
+    }
+    out = std::move(manifest);
+    return true;
+}
+
+ArchFactoryResult make_arch_model_from_quant_bytes(const std::vector<uint8_t>& bytes) {
+    ArchFactoryResult result;
+    FusionFileManifest manifest;
+    std::string error;
+    if (!load_quant_arch_manifest_from_bytes(bytes, manifest, &error)) {
+        result.error = error;
+        return result;
+    }
+    const FusionKvValue* arch_kv = manifest.find_kv("general.architecture");
+    if (arch_kv == nullptr || arch_kv->kind != FusionKvValue::Kind::kStr || arch_kv->str.empty()) {
+        result.error = "quant arch load: missing general.architecture in '<bytes>' manifest config";
+        return result;
+    }
+    const std::optional<QuantArch> arch = arch_from_wire_name(arch_kv->str);
+    if (!arch.has_value()) {
+        result.error = "quant arch load: unsupported architecture '" + arch_kv->str + "' in '<bytes>'";
+        return result;
+    }
+    return make_arch_model(*arch, manifest);
 }
 
 ArchFactoryResult make_arch_model_from_quant(const std::string& path) {

@@ -165,6 +165,10 @@ set_tests_properties(test_speculative_eagle3 PROPERTIES LABELS "core")
 add_quant_test_full(test_preset_env test_preset_env.cpp fusion-common ${_default_timeout})
 set_tests_properties(test_preset_env PROPERTIES LABELS "core")
 
+# engine marker round 8: docker manifest sidecar listing (E-011).
+add_quant_test_full(test_docker_cache_list test_docker_cache_list.cpp fusion-common ${_default_timeout})
+set_tests_properties(test_docker_cache_list PROPERTIES LABELS "core")
+
 # ggml-TODO completion slice (docs/ggml-todo-census.md): UE4M3 rounding /
 # validation, NVFP4 scale validation, vec_cvar_f32 tail widths.
 add_quant_test_full(test_ggmltodo_fixes test_ggmltodo_fixes.cpp quant-tensor quant-tensor-cpu ${_default_timeout})

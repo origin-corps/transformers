@@ -1146,6 +1146,16 @@ static void fusion_server_load_mtmd_bitmaps(
     }
 }
 
+size_t fusion_server_count_chat_tokens(fusion_mtmd_context * mctx, const fusion_model_vocab * vocab,
+                                       const fusion_common_chat_session & session, const fusion_server_json & prompt,
+                                       const std::vector<fusion_server_raw_buffer> & files,
+                                       const fusion_mtmd_helper_init_opt & init_opt) {
+    if (mctx != nullptr) {
+        return fusion_server_process_mtmd_chat_prompt(mctx, session, files, init_opt, true).size();
+    }
+    return fusion_server_tokenize_mixed(vocab, prompt, true, true).size();
+}
+
 fusion_server_tokens fusion_server_process_mtmd_chat_prompt(
         fusion_mtmd_context * mctx,
         const fusion_common_chat_session & session,

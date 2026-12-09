@@ -7,12 +7,16 @@
 
 #include <quant/arch_models.h>
 #include <quant/mock_gguf.h>
+#include <quant/quant_arch_load.h>
 
 #include <quant/arch_registry.h>
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 
 namespace {
@@ -151,6 +155,30 @@ int main() {
         check(manifest.tensors.count("blk.1.ffn_down.weight") == 1, "mock llama blk1 ffn_down");
         const auto dims = manifest.tensors.at("token_embd.weight");
         check(dims[0] == 32 && dims[1] == 50, "mock llama tok_embd dims survive wire round-trip");
+
+        // E-119: .quant (QUA1/QMN1) bytes enter through the same factory
+        // bytes entry point (magic-sniffed dispatch to the quant loader).
+        {
+            std::string qerr;
+            const std::string qpath = "test_arch_factory_quant_tmp.quant";
+            check(write_quant_arch_file(manifest, qpath, &qerr), "write .quant arch file for bytes test");
+            std::vector<uint8_t> qbytes;
+            {
+                std::ifstream in(qpath, std::ios::binary);
+                qbytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+            check(qbytes.size() > 4 && std::memcmp(qbytes.data(), "QUA1", 4) == 0, ".quant bytes carry QUA1 magic");
+            auto qres = make_arch_model_from_bytes(qbytes);
+            if (!qres.model) std::printf("quant-bytes factory error: %s\n", qres.error.c_str());
+            check(qres.model != nullptr, ".quant bytes factory creates model");
+            if (qres.model) {
+                check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "quant-bytes wire name llama");
+                check(qres.model->hparams().n_layer() == 2, "quant-bytes mock n_layer");
+            }
+            auto pres = make_arch_model_from_quant(qpath);
+            check(pres.model != nullptr, ".quant path factory creates model");
+            std::remove(qpath.c_str());
+        }
     }
 
     // SSM recurrent-size rules ported in hyperparams
