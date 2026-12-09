@@ -1605,7 +1605,7 @@ enum class SpecId {
     Cohere, Helium, GraniteHybrid,
     Dbrx, Chameleon, Grok, Nemotron,
     Deci, Jamba, Cohere2, Limite,
-    GptOss, Ergo, Cohere2Moe, ChatGlm,
+    GptOss, Ergo, Cohere2Moe, ChatGlm, VaultGemma,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -1748,8 +1748,11 @@ const std::vector<ArchSpec>& specs() {
             ArchSpec spec;
             spec.id = SpecId::Granite;
             spec.wire_arch = "granite";
-            spec.hf_archs = {"GraniteForCausalLM", "granite"};
+            spec.hf_archs = {"GraniteForCausalLM", "granite", "HyperCLOVAXForCausalLM", "hyperclovax"};
             spec.rules = llama_family_rules(false, false, false);
+            // HyperCLOVAX peri-layer post norms (absent in plain granite).
+            spec.rules.push_back({"model.layers.{bid}.post_norm1", "blk.{bid}.attn_post_norm"});
+            spec.rules.push_back({"model.layers.{bid}.post_norm2", "blk.{bid}.ffn_post_norm"});
             spec.tokenizer_model = "llama";
             spec.permute_qk = true;
             spec.gen_rope_freqs = true;
@@ -1773,6 +1776,20 @@ const std::vector<ArchSpec>& specs() {
             spec.id = SpecId::Gemma2;
             spec.wire_arch = "gemma2";
             spec.hf_archs = {"Gemma2ForCausalLM", "gemma2"};
+            spec.rules = llama_family_rules(true, false, false);
+            spec.tokenizer_model = "llama";
+            spec.generic_meta = false;
+            spec.norm_plus_one = true;
+            spec.skip_lm_head = true;
+            spec.spm_tokenizer = true;
+            out.push_back(std::move(spec));
+        }
+        {   // vaultgemma (gemma2 variant without post-attention/post-ffw
+            // norms; per-layer sliding pattern + query_pre_attn_scalar)
+            ArchSpec spec;
+            spec.id = SpecId::VaultGemma;
+            spec.wire_arch = "gemma2";
+            spec.hf_archs = {"VaultGemmaForCausalLM", "vaultgemma"};
             spec.rules = llama_family_rules(true, false, false);
             spec.tokenizer_model = "llama";
             spec.generic_meta = false;
@@ -4199,7 +4216,8 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             break;
         }
         case SpecId::Gemma:
-        case SpecId::Gemma2: {
+        case SpecId::Gemma2:
+        case SpecId::VaultGemma: {
             if (auto ctx = cfg.u64({"max_position_embeddings"})) meta_u32(file, arch_key(arch, ".context_length"), *ctx);
             if (geom.hidden) meta_u32(file, arch_key(arch, ".embedding_length"), *geom.hidden);
             if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
@@ -4212,10 +4230,25 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                 meta_u32(file, arch_key(arch, ".attention.value_length"), *geom.head_dim);
             }
             meta_bool(file, "tokenizer.ggml.add_space_prefix", false);
-            if (spec.id == SpecId::Gemma2) {
+            if (spec.id == SpecId::Gemma2 || spec.id == SpecId::VaultGemma) {
                 if (auto v = cfg.f64({"attn_logit_softcapping"})) meta_f32(file, arch_key(arch, ".attn_logit_softcapping"), *v);
                 if (auto v = cfg.f64({"final_logit_softcapping"})) meta_f32(file, arch_key(arch, ".final_logit_softcapping"), *v);
                 if (auto v = cfg.u64({"sliding_window"})) meta_u32(file, arch_key(arch, ".attention.sliding_window"), *v);
+            }
+            if (spec.id == SpecId::VaultGemma) {
+                if (auto v = cfg.f64({"query_pre_attn_scalar"}); v && *v > 0.0) {
+                    meta_f32(file, arch_key(arch, ".attention.scale"),
+                             1.0 / std::sqrt(*v));
+                }
+                const Json* layer_types = cfg.find("layer_types");
+                if (layer_types != nullptr && layer_types->type == Json::Type::Array) {
+                    std::vector<uint32_t> pattern;
+                    for (const Json& item : layer_types->array) {
+                        pattern.push_back(item.type == Json::Type::String && item.str == "sliding_attention" ? 1u : 0u);
+                    }
+                    file.metadata.emplace_back(arch_key(arch, ".attention.sliding_window_pattern"),
+                                               ModelWireValue::make_uint32_array(pattern));
+                }
             }
             break;
         }

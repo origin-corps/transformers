@@ -427,6 +427,31 @@ void test_arch_mapping() {
     check(cwm.hp.n_embd_head_k_ == 128 && cwm.hp.n_head_kv_ == 2, "cwm geometry");
     check(cwm.sliding_window && *cwm.sliding_window == 8192, "cwm sliding window recorded");
 
+    // GAP family: hyperclovax -> granite backbone (hparams-level; peri
+    // post norms have no FusionArchHyperparams slot, builder probes).
+    const auto hyperclovax = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "hyperclovax", "architectures": ["HyperCLOVAXForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
+        "max_position_embeddings": 2048, "rope_theta": 10000.0, "rms_norm_eps": 0.000001,
+        "tie_word_embeddings": false, "use_post_norm": true
+    })", "hyperclovax"));
+    check(hyperclovax.ok && hyperclovax.wire_arch == "granite", "hyperclovax (GAP) maps to granite");
+    check(hyperclovax.hp.n_head_kv_ == 4 && hyperclovax.hp.n_ff == 64, "hyperclovax geometry");
+
+    // GAP family: vaultgemma -> gemma2 backbone (hparams-level).
+    const auto vaultgemma = hf_config_to_arch_hparams(parse_ok(R"({
+        "model_type": "vaultgemma", "architectures": ["VaultGemmaForCausalLM"],
+        "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
+        "head_dim": 256, "max_position_embeddings": 8192, "rms_norm_eps": 0.000001,
+        "sliding_window": 4096, "query_pre_attn_scalar": 256
+    })", "vaultgemma"));
+    check(vaultgemma.ok && vaultgemma.wire_arch == "gemma2", "vaultgemma (GAP) maps to gemma2");
+    check(vaultgemma.hp.n_embd_head_k_ == 256 && vaultgemma.sliding_window &&
+              *vaultgemma.sliding_window == 4096,
+          "vaultgemma geometry + sliding recorded");
+
     // Negative: encoder-only and vision families must fail, not approximate.
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,
