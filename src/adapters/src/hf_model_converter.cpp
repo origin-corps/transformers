@@ -1614,7 +1614,7 @@ enum class SpecId {
     Mimo2, Zaya1,
     Sarashina2, Xing40, Dots3Note,
     HyV4, BailingMoe3,
-    Ministral3,
+    Ministral3, BioGpt,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -2745,6 +2745,29 @@ const std::vector<ArchSpec>& specs() {
             };
             spec.tokenizer_model = "llama";
             spec.permute_qk = true;
+            out.push_back(std::move(spec));
+        }
+        {   // biogpt (BioGptForCausalLM on the gpt2 wire; separate q/k/v
+            // fused on load like rugpt3xl; scaled word embedding via
+            // embedding_scale metadata)
+            ArchSpec spec;
+            spec.id = SpecId::BioGpt;
+            spec.wire_arch = "gpt2";
+            spec.hf_archs = {"BioGptForCausalLM", "biogpt"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.embed_positions", "position_embd"},
+                {"model.layer_norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.self_attn_layer_norm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.self_attn.qkv_proj", "blk.{bid}.attn_qkv"},
+                {"model.layers.{bid}.self_attn.out_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.final_layer_norm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.fc1", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.fc2", "blk.{bid}.ffn_down"},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.fuse_separate_qkv = true;
             out.push_back(std::move(spec));
         }
         {   // llada (dense diffusion LM; model.transformer.* names, q/k undo-permute)
@@ -5391,6 +5414,13 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             if (auto eps = cfg.f64({"layer_norm_epsilon"})) {
                 meta_f32(file, arch_key(arch, ".attention.layer_norm_epsilon"), *eps);
+            }
+            break;
+        }
+        case SpecId::BioGpt: {
+            if (cfg.boolean("scale_embedding").value_or(false) && geom.hidden) {
+                meta_f32(file, arch_key(arch, ".embedding_scale"),
+                         std::sqrt(static_cast<double>(*geom.hidden)));
             }
             break;
         }
