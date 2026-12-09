@@ -4994,6 +4994,164 @@ void case_music3_gen(fusion_mtmd_backends & backends) {
 }
 
 
+void case_voxcpm2_gen(fusion_mtmd_backends & backends) {
+    if (!want_case("VOXCPM2_GEN")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_VOXCPM2_GEN);
+    m.modality = FUSION_MTMD_MODALITY_GEN_AUDIO;
+    const int ne = 128; // voxcpm2 head_dim constant; tfm width
+    const int n_text = 32;
+    const int n_lat = 64;
+    m.hparams.n_embd = ne;
+    m.hparams.n_head = 1;
+    m.hparams.n_head_kv = 1;
+    m.hparams.n_layer = 1;
+    m.hparams.rope_theta = 10000.0f;
+    auto mktfm = [&](fusion_mtmd_layer & layer, const std::string & pfx) {
+        char buf[128];
+        auto nm = [&](const char * what) { std::snprintf(buf, sizeof(buf), "%s.%s", pfx.c_str(), what); return std::string(buf); };
+        layer.ln_1_w = s.make(nm("ln1.w").c_str(), FillKind::NormW, {ne});
+        layer.q_w = s.make(nm("q.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.k_w = s.make(nm("k.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.v_w = s.make(nm("v.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.o_w = s.make(nm("o.w").c_str(), FillKind::Mat, {ne, ne});
+        layer.ln_2_w = s.make(nm("ln2.w").c_str(), FillKind::NormW, {ne});
+        layer.ff_up_w = s.make(nm("ff_up.w").c_str(), FillKind::Mat, {ne, kFF});
+        layer.ff_gate_w = s.make(nm("ff_gate.w").c_str(), FillKind::Mat, {ne, kFF});
+        layer.ff_down_w = s.make(nm("ff_down.w").c_str(), FillKind::Mat, {kFF, ne});
+    };
+    {
+        auto & v = m.voxcpm2;
+        v.rope_factors = s.make("voxcpm2.rope_factors", FillKind::Mat, {128});
+        v.enc_special = s.make("voxcpm2.enc_special", FillKind::Mat, {ne, 1});
+        v.enc_in_w = s.make("voxcpm2.enc_in.w", FillKind::Mat, {n_lat, ne});
+        v.enc_in_b = s.make("voxcpm2.enc_in.b", FillKind::Bias, {ne});
+        v.enc_layers.resize(1);
+        mktfm(v.enc_layers[0], "voxcpm2.enc0");
+        v.enc_norm_w = s.make("voxcpm2.enc_norm.w", FillKind::NormW, {ne});
+        v.enc_to_lm_w = s.make("voxcpm2.enc_to_lm.w", FillKind::Mat, {ne, n_text});
+        v.enc_to_lm_b = s.make("voxcpm2.enc_to_lm.b", FillKind::Bias, {n_text});
+        v.dit_in_w = s.make("voxcpm2.dit_in.w", FillKind::Mat, {n_lat, ne});
+        v.dit_in_b = s.make("voxcpm2.dit_in.b", FillKind::Bias, {ne});
+        v.dit_cond_w = s.make("voxcpm2.dit_cond.w", FillKind::Mat, {n_lat, ne});
+        v.dit_cond_b = s.make("voxcpm2.dit_cond.b", FillKind::Bias, {ne});
+        v.dit_out_w = s.make("voxcpm2.dit_out.w", FillKind::Mat, {ne, n_lat});
+        v.dit_out_b = s.make("voxcpm2.dit_out.b", FillKind::Bias, {n_lat});
+        v.time0_w = s.make("voxcpm2.time0.w", FillKind::Mat, {ne, ne});
+        v.time0_b = s.make("voxcpm2.time0.b", FillKind::Bias, {ne});
+        v.time1_w = s.make("voxcpm2.time1.w", FillKind::Mat, {ne, ne});
+        v.time1_b = s.make("voxcpm2.time1.b", FillKind::Bias, {ne});
+        v.lm_to_dit_w = s.make("voxcpm2.lm_to_dit.w", FillKind::Mat, {n_text, ne});
+        v.lm_to_dit_b = s.make("voxcpm2.lm_to_dit.b", FillKind::Bias, {ne});
+        v.res_to_dit_w = s.make("voxcpm2.res_to_dit.w", FillKind::Mat, {n_text, ne});
+        v.res_to_dit_b = s.make("voxcpm2.res_to_dit.b", FillKind::Bias, {ne});
+        v.fsq_in_w = s.make("voxcpm2.fsq_in.w", FillKind::Mat, {n_text, n_text});
+        v.fsq_in_b = s.make("voxcpm2.fsq_in.b", FillKind::Bias, {n_text});
+        v.fsq_out_w = s.make("voxcpm2.fsq_out.w", FillKind::Mat, {n_text, n_text});
+        v.fsq_out_b = s.make("voxcpm2.fsq_out.b", FillKind::Bias, {n_text});
+        v.fusion_w = s.make("voxcpm2.fusion.w", FillKind::Mat, {2 * n_text, n_text});
+        v.fusion_b = s.make("voxcpm2.fusion.b", FillKind::Bias, {n_text});
+        v.stop_proj_w = s.make("voxcpm2.stop_proj.w", FillKind::Mat, {n_text, 8});
+        v.stop_proj_b = s.make("voxcpm2.stop_proj.b", FillKind::Bias, {8});
+        v.stop_head_w = s.make("voxcpm2.stop_head.w", FillKind::Mat, {8, 2});
+        v.dec_in_dw_w = s.make("voxcpm2.dec_in_dw.w", FillKind::Mat, {3, 1, n_lat});
+        v.dec_in_dw_b = s.make("voxcpm2.dec_in_dw.b", FillKind::Bias, {n_lat});
+        v.dec_in_w = s.make("voxcpm2.dec_in.w", FillKind::Mat, {1, n_lat, n_lat});
+        v.dec_in_b = s.make("voxcpm2.dec_in.b", FillKind::Bias, {n_lat});
+        v.dec.resize(2);
+        const int strides[2] = {32, 60}; // product 1920 = dec_ratio
+        for (int ib = 0; ib < 2; ib++) {
+            auto & blk = v.dec[ib];
+            const std::string pfx = "voxcpm2.dec" + std::to_string(ib);
+            blk.snake_alpha = s.make((pfx + ".sa").c_str(), FillKind::Bias, {n_lat});
+            blk.snake_beta  = s.make((pfx + ".sb").c_str(), FillKind::Bias, {n_lat});
+            blk.conv_w      = s.make((pfx + ".up.w").c_str(), FillKind::Mat, {2 * strides[ib], n_lat, n_lat});
+            blk.conv_b      = s.make((pfx + ".up.b").c_str(), FillKind::Bias, {n_lat});
+            blk.res.resize(3);
+            for (int ir = 0; ir < 3; ir++) {
+                auto & ru = blk.res[ir];
+                const std::string rpfx = pfx + ".res" + std::to_string(ir);
+                ru.act1_alpha = s.make((rpfx + ".s1a").c_str(), FillKind::Bias, {n_lat});
+                ru.act1_beta  = s.make((rpfx + ".s1b").c_str(), FillKind::Bias, {n_lat});
+                ru.conv1_w    = s.make((rpfx + ".c1.w").c_str(), FillKind::Mat, {7, 1, n_lat});
+                ru.conv1_b    = s.make((rpfx + ".c1.b").c_str(), FillKind::Bias, {n_lat});
+                ru.act2_alpha = s.make((rpfx + ".s2a").c_str(), FillKind::Bias, {n_lat});
+                ru.act2_beta  = s.make((rpfx + ".s2b").c_str(), FillKind::Bias, {n_lat});
+                ru.conv2_w    = s.make((rpfx + ".c2.w").c_str(), FillKind::Mat, {1, n_lat, n_lat});
+                ru.conv2_b    = s.make((rpfx + ".c2.b").c_str(), FillKind::Bias, {n_lat});
+            }
+            v.dec_sr_scale.push_back(s.make((pfx + ".sr_scale").c_str(), FillKind::NormW, {n_lat}));
+            v.dec_sr_bias.push_back(s.make((pfx + ".sr_bias").c_str(), FillKind::Bias, {n_lat}));
+        }
+        v.dec_post_alpha = s.make("voxcpm2.dec_post.a", FillKind::Bias, {n_lat});
+        v.dec_post_beta  = s.make("voxcpm2.dec_post.b", FillKind::Bias, {n_lat});
+        v.dec_out_w = s.make("voxcpm2.dec_out.w", FillKind::Mat, {1, n_lat, 1});
+        v.dec_out_b = s.make("voxcpm2.dec_out.b", FillKind::Bias, {1});
+    }
+    m.layers.resize(1);
+    mktfm(m.layers[0], "voxcpm2.dit0");
+    m.post_ln_w = s.make("voxcpm2.post_ln.w", FillKind::NormW, {ne});
+    s.finish(backends.backend_cpu);
+
+    const auto img = make_image(n_text, 1, true);
+    const char * label = "VOXCPM2_GEN";
+    fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+    fusion_mtmd_subcontext sub(m, backends, sp);
+    auto run_fresh = [&](const fusion_mtmd_image_f32 & im, std::vector<float> & out) {
+        fusion_mtmd_image_f32_batch batch; batch.is_audio = true; batch.entries.push_back(im);
+        out.assign((size_t) 2 * n_text, 0.0f);
+        fusion_mtmd_subctx_gen_state * gst = sub.gen_state_init(1234);
+        if (!gst) return false;
+        fusion_mtmd_subctx_encode_params params;
+        params.n_threads = 1; params.imgs = &batch; params.out_embd = nullptr; // RES_INP yields out_feats, not out_embd
+        params.out_feats = &out;
+        params.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_RES_INP;
+        params.gen_state = gst;
+        params.feats = nullptr; // text row: no input row
+        bool ok = sub.encode(&params);
+        delete gst;
+        return ok;
+    };
+    std::vector<float> out1, out2, out3;
+    bool ok1 = run_fresh(img, out1);
+    bool ok2 = run_fresh(img, out2);
+    std::printf("%s (synthetic weights, RES_INP text row):\n", label);
+    check(ok1 && ok2, "encode pass 1+2 (fresh gen_state) succeeded");
+    check((int) out1.size() == 2 * n_text, "output element count is 2*n_text (residual rows + hidden)");
+    check(all_finite(out1), "outputs are finite");
+    bool bitwise = out1.size() == out2.size() &&
+                   (out1.empty() || std::memcmp(out1.data(), out2.data(), out1.size() * sizeof(float)) == 0);
+    check(bitwise, "repeat encode is bitwise deterministic");
+    bool case_ok = ok1 && ok2 && all_finite(out1);
+    // text row: out = [fusion(h,0) ; h]; +0.5 on fusion_b shifts first block only
+    {
+        std::vector<float> vals;
+        read_tensor_f32(m.voxcpm2.fusion_b, vals);
+        for (auto & v : vals) v += 0.5f;
+        write_tensor_f32(m.voxcpm2.fusion_b, vals);
+        bool ok3 = run_fresh(img, out3);
+        check(ok3, "encode after perturbation succeeded");
+        bool pok = ok3 && out1.size() == out3.size();
+        float max_err = 0.0f;
+        if (pok) {
+            for (int i = 0; i < n_text; i++) {
+                max_err = std::max(max_err, std::fabs(out3[(size_t) i] - out1[(size_t) i] - 0.5f));
+            }
+            for (int i = n_text; i < 2 * n_text; i++) {
+                max_err = std::max(max_err, std::fabs(out3[(size_t) i] - out1[(size_t) i]));
+            }
+            pok = max_err < 1e-4f;
+        }
+        char pmsg[192];
+        std::snprintf(pmsg, sizeof(pmsg), "VOXCPM2_GEN: +0.5 on fusion bias shifts residual rows only (max err %.2g)", (double) max_err);
+        check(pok, pmsg);
+        case_ok = case_ok && ok3;
+    }
+    if (case_ok) g_synthetic_verified++;
+}
+
+
 } // namespace
 
 int main() {
@@ -5118,6 +5276,7 @@ int main() {
     case_pockettts_gen(backends);
     case_kokoro(backends);
     case_music3_gen(backends);
+    case_voxcpm2_gen(backends);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
     std::printf("  shared-scheduler unexpected reallocs: %d\n", (int) backends.n_reallocs_unexpected);
 
