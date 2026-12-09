@@ -135,6 +135,15 @@ int main() {
             Vocab vn(cfg);
             check_ids(vn.tokenize("hello<spec>world", false, true), { 8, 24, 13 },
                       "spm metaspace Never: prepend after special");
+            // Detokenize (L8-0564): scheme First still strips the first
+            // rendered piece's leading space when a BOS was skipped;
+            // Never keeps it. Token 1 is <s> (bos, skipped: !special).
+            check(vf.detokenize({ 1, 8 }, false) == "hello",
+                  "spm detokenize First: BOS-skipped first space removed");
+            check(vn.detokenize({ 1, 8 }, false) == " hello",
+                  "spm detokenize Never: BOS-skipped first space kept");
+            check(vf.detokenize({ 8, 13 }, false) == "hello world",
+                  "spm detokenize First: plain first space removed");
         }
     }
 
