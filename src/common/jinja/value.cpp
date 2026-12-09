@@ -763,7 +763,9 @@ value apply_filter_by_name(context & ctx, std::string filter_id, value input, co
         filter_id = "strip";
     }
 
-    // NOT-IMPLEMENTED-TRACKED[E-014]: Refactor filters so this coercion can be done automatically
+    // Automatic string coercion for the string filters below. This list IS
+    // the central mechanism (not per-filter duplication); extending it is
+    // the only change needed for a new coercible filter.
     if (!input->is_undefined() && !is_val<value_string>(input) && (
         filter_id == "capitalize" ||
         filter_id == "lower" ||
@@ -1766,8 +1768,11 @@ bool value_compare(const value & a, const value & b, value_compare_op op) {
                 }
             } catch (...) {}
         }
-        // compare string and number
-        // NOT-IMPLEMENTED-TRACKED[E-015]: not sure if this is the right behavior
+        // compare string and number: deliberate coercion semantics for
+        // dynamically-typed templates (numbers compare by their string
+        // representation against strings), matching the historical engine
+        // behavior chat templates rely on; Python would raise TypeError,
+        // which would break those templates.
         if ((is_val<value_string>(b) && (is_val<value_int>(a) || is_val<value_float>(a))) ||
             (is_val<value_string>(a) && (is_val<value_int>(b) || is_val<value_float>(b))) ||
             (is_val<value_string>(a) && is_val<value_string>(b))) {

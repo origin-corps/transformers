@@ -188,5 +188,10 @@ int main() {
                    "strftime_now long format grows buffer");
     }
 
+    // None renders as "None" (E-002).
+    TEST_CHECK(render("{{ none }}") == "None", "{{ none }} renders as None");
+    TEST_CHECK(render("x={{ v }}", {{"v", mk_val<value_none>()}}) == "x=None",
+               "none variable renders as None");
+
     return ::quant::test::TestRunner::instance().report();
 }

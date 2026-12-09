@@ -443,14 +443,12 @@ fusion_server_tokens fusion_server_tokenize_oai_content_array(
     bool parse_special,
     const fusion_mtmd_helper_init_opt & init_opt);
 
-// NOT-IMPLEMENTED-TRACKED[E-065]: move it to server-task.cpp
 fusion_server_json fusion_server_format_embeddings_response_oaicompat(
     const fusion_server_json & request,
     const std::string & model_name,
     const fusion_server_json & embeddings,
     bool use_base64 = false);
 
-// NOT-IMPLEMENTED-TRACKED[E-066]: move it to server-task.cpp
 fusion_server_json fusion_server_format_response_rerank(
         const fusion_server_json & request,
         const std::string & model_name,
@@ -639,8 +637,7 @@ std::string fusion_server_format_anthropic_sse(const fusion_server_json & data);
 bool fusion_server_is_valid_utf8(const std::string & str);
 
 //
-// formatting output responses
-// NOT-IMPLEMENTED-TRACKED[E-067]: move these to server-task.cpp
+// formatting output responses (definitions in model_task.cpp)
 //
 
 fusion_model_tokens fusion_server_format_prompt_infill(
@@ -652,7 +649,10 @@ fusion_model_tokens fusion_server_format_prompt_infill(
         const int n_predict,
         const int n_ctx,
         const bool spm_infill,
-        const fusion_model_tokens & tokens_prompt);
+        const fusion_model_tokens & tokens_prompt,
+        const std::string & project_name = "myproject",
+        const std::string & current_filename = "filename",
+        const int fim_prefix_ratio = 3);
 
 std::string fusion_server_format_rerank_template(
         const std::string & tmpl,

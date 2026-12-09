@@ -781,11 +781,12 @@ struct rethrown_exception : public std::exception {
 //////////////////////
 
 static void gather_string_parts_recursive(const value & val, value_string & parts, int depth = 0) {
-    // NOT-IMPLEMENTED-TRACKED[E-002]: probably allow print value_none as "None" string? currently this breaks some templates
+    // None renders as "None" (Jinja2/Python str(None)); previously it was
+    // silently dropped, which corrupted templates printing optional values.
     if (is_val<value_string>(val)) {
         const auto & str_val = cast_val<value_string>(val)->val_str;
         parts->val_str.append(str_val);
-    } else if (is_val<value_int>(val) || is_val<value_float>(val) || is_val<value_bool>(val)) {
+    } else if (is_val<value_int>(val) || is_val<value_float>(val) || is_val<value_bool>(val) || is_val<value_none>(val)) {
         std::string str_val = val->as_string().str();
         parts->val_str.append(str_val);
     } else if (is_val<value_array>(val) && depth >= FUSION_JINJA_RECURSIVE_LIMIT) {

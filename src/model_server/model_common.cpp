@@ -1793,97 +1793,7 @@ fusion_server_json fusion_server_oaicompat_chat_params_parse(
     return fusion_model_params;
 }
 
-fusion_server_json fusion_server_format_embeddings_response_oaicompat(
-        const fusion_server_json & request,
-        const std::string & model_name,
-        const fusion_server_json & embeddings,
-        bool use_base64) {
-    fusion_server_json data = fusion_server_json::array();
-    int32_t n_tokens = 0;
-    int i = 0;
-    for (const auto & elem : embeddings) {
-        fusion_server_json embedding_obj;
 
-        if (use_base64) {
-            const auto& vec = fusion_server_json_value(elem, "embedding", fusion_server_json::array()).get<std::vector<float>>();
-            const char* data_ptr = reinterpret_cast<const char*>(vec.data());
-            size_t data_size = vec.size() * sizeof(float);
-            embedding_obj = {
-                {"embedding", base64::encode(data_ptr, data_size)},
-                {"index", i++},
-                {"object", "embedding"},
-                {"encoding_format", "base64"}
-            };
-        } else {
-            embedding_obj = {
-                {"embedding", fusion_server_json_value(elem, "embedding", fusion_server_json::array())},
-                {"index", i++},
-                {"object", "embedding"}
-            };
-        }
-        data.push_back(embedding_obj);
-
-        n_tokens += fusion_server_json_value(elem, "tokens_evaluated", 0);
-    }
-
-    fusion_server_json res = fusion_server_json {
-        {"model", fusion_server_json_value(request, "model", model_name)},
-        {"object", "list"},
-        {"usage", fusion_server_json {
-            {"prompt_tokens", n_tokens},
-            {"total_tokens", n_tokens}
-        }},
-        {"data", data}
-    };
-
-    return res;
-}
-
-fusion_server_json fusion_server_format_response_rerank(
-        const fusion_server_json & request,
-        const std::string & model_name,
-        const fusion_server_json & ranks,
-        bool is_tei_format,
-        std::vector<std::string> & texts,
-        int top_n) {
-    int32_t n_tokens = 0;
-    bool return_text = is_tei_format && fusion_server_json_value(request, "return_text", false);
-    std::vector<fusion_server_json> elements; // Temporary vector to hold unsorted elements
-    std::string score_label = is_tei_format ? "score" : "relevance_score";
-    for (const auto & rank : ranks) {
-        int index = fusion_server_json_value(rank, "index", 0);
-        fusion_server_json elem = fusion_server_json{
-            {"index", index},
-            {score_label, fusion_server_json_value(rank, "score", 0.0)},
-        };
-        n_tokens += fusion_server_json_value(rank, "tokens_evaluated", 0);
-        if (return_text) {
-            elem["text"] = std::move(texts[index]);
-        }
-        elements.push_back(elem);
-    }
-
-    std::sort(elements.begin(), elements.end(), [score_label](const fusion_server_json& a, const fusion_server_json& b) {
-        return fusion_server_json_value(a, score_label, 0.0) > fusion_server_json_value(b, score_label, 0.0);
-    });
-
-    elements.resize(std::min(top_n, (int)elements.size()));
-    fusion_server_json results = elements;
-
-    if (is_tei_format) return results;
-
-    fusion_server_json res = fusion_server_json{
-        {"model", fusion_server_json_value(request, "model", model_name)},
-        {"object", "list"},
-        {"usage", fusion_server_json{
-            {"prompt_tokens", n_tokens},
-            {"total_tokens", n_tokens}
-        }},
-        {"results", results}
-    };
-
-    return res;
-}
 
 
 //
@@ -1947,7 +1857,11 @@ std::string fusion_server_safe_json_to_str(const fusion_server_json & data) {
     return fusion_common_json_dump_safe(data);
 }
 
-// NOT-IMPLEMENTED-TRACKED[E-059]: reuse fusion_model_detokenize
+// NOT-IMPLEMENTED-TRACKED[E-059]: cannot blindly reuse fusion_model_detokenize:
+// it renders via vocab.token_to_piece with a remove_special switch, while
+// fusion_common_token_to_piece (used here) honors the special-token unparse
+// flag callers rely on; unifying them needs a shim detokenize variant with
+// matching special-token semantics first.
 template <class Iter>
 static std::string fusion_server_tokens_to_str(const fusion_model_vocab * ctx, Iter begin, Iter end) {
     std::string ret;
@@ -2078,127 +1992,7 @@ bool fusion_server_is_valid_utf8(const std::string & str) {
     return true;
 }
 
-fusion_model_tokens fusion_server_format_prompt_infill(
-        const fusion_model_vocab * vocab,
-        const fusion_server_json & input_prefix,
-        const fusion_server_json & input_suffix,
-        const fusion_server_json & input_extra,
-        const int n_batch,
-        const int n_predict,
-        const int n_ctx,
-        const bool spm_infill,
-        const fusion_model_tokens & tokens_prompt
-    ) {
-    // NOT-IMPLEMENTED-TRACKED[E-060]: optimize this block by reducing memory allocations and movement
 
-    // use FIM repo-level pattern:
-    // ref: https://arxiv.org/pdf/2409.12186
-    //
-    // [FIM_REP]myproject
-    // [FIM_SEP]filename0
-    // extra chunk 0
-    // [FIM_SEP]filename1
-    // extra chunk 1
-    // ...
-    // [FIM_SEP]filename
-    // [FIM_PRE]prefix[FIM_SUF]suffix[FIM_MID]prompt
-    //
-    fusion_model_tokens extra_tokens;
-    extra_tokens.reserve(n_ctx);
-
-    auto tokens_prefix = fusion_server_tokenize_mixed(vocab, input_prefix, false, false);
-    auto tokens_suffix = fusion_server_tokenize_mixed(vocab, input_suffix, false, false);
-
-    if (fusion_model_vocab_fim_rep(vocab) != FUSION_MODEL_TOKEN_NULL) {
-        // NOT-IMPLEMENTED-TRACKED[E-061]: make project name an input
-        static const auto k_fim_repo = fusion_common_tokenize(vocab, "myproject\n", false, false);
-
-        extra_tokens.push_back(fusion_model_vocab_fim_rep(vocab));
-        extra_tokens.insert(extra_tokens.end(), k_fim_repo.begin(), k_fim_repo.end());
-    }
-    for (const auto & chunk : input_extra) {
-        // { "text": string, "filename": string }
-        const std::string text     = fusion_server_json_value(chunk, "text",     std::string());
-        const std::string filename = fusion_server_json_value(chunk, "filename", std::string("tmp"));
-
-        if (fusion_model_vocab_fim_sep(vocab) != FUSION_MODEL_TOKEN_NULL) {
-            const auto k_fim_file = fusion_common_tokenize(vocab, filename + "\n", false, false);
-
-            extra_tokens.insert(extra_tokens.end(), fusion_model_vocab_fim_sep(vocab));
-            extra_tokens.insert(extra_tokens.end(), k_fim_file.begin(), k_fim_file.end());
-        } else {
-            // chunk separator in binary form to avoid confusing the AI
-            static const char k_chunk_prefix_str[] = {0x0a, 0x0a, 0x2d, 0x2d, 0x2d, 0x20, 0x73, 0x6e, 0x69, 0x70, 0x70, 0x65, 0x74, 0x20, 0x2d, 0x2d, 0x2d, 0x0a, 0x0a, 0x00};
-            static const auto k_chunk_prefix_tokens = fusion_common_tokenize(vocab, k_chunk_prefix_str, false, false);
-
-            extra_tokens.insert(extra_tokens.end(), k_chunk_prefix_tokens.begin(), k_chunk_prefix_tokens.end());
-        }
-
-        const auto chunk_tokens = fusion_common_tokenize(vocab, text, false, false);
-        extra_tokens.insert(extra_tokens.end(), chunk_tokens.begin(), chunk_tokens.end());
-    }
-
-    if (fusion_model_vocab_fim_sep(vocab) != FUSION_MODEL_TOKEN_NULL) {
-        // NOT-IMPLEMENTED-TRACKED[E-062]: current filename
-        static const auto k_fim_file = fusion_common_tokenize(vocab, "filename\n", false, false);
-
-        extra_tokens.insert(extra_tokens.end(), fusion_model_vocab_fim_sep(vocab));
-        extra_tokens.insert(extra_tokens.end(), k_fim_file.begin(), k_fim_file.end());
-    }
-
-    // for now pick FIM context to fit in a batch (ratio prefix:suffix = 3:1, NOT-IMPLEMENTED-TRACKED[E-063]: configurable?)
-    const int n_prefix_take = std::min<int>(tokens_prefix.size(),                3*(n_batch/4));
-    const int n_suffix_take = std::min<int>(tokens_suffix.size(), std::max<int>(0, (n_batch/4) - (2 + tokens_prompt.size())));
-
-    FUSION_SRV_DBG("n_prefix_take = %d, n_suffix_take = %d, total = %d\n", n_prefix_take, n_suffix_take, (n_prefix_take + n_suffix_take));
-
-    // fill the rest of the context with extra chunks
-    const int n_extra_take = std::min<int>(std::max<int>(0, n_ctx - (n_batch) - 2*n_predict), extra_tokens.size());
-
-    tokens_prefix.erase(tokens_prefix.begin(), tokens_prefix.begin() + tokens_prefix.size() - n_prefix_take);
-    tokens_suffix.resize(n_suffix_take);
-
-    tokens_prefix.insert(tokens_prefix.begin(), fusion_model_vocab_fim_pre(vocab));
-    tokens_prefix.insert(tokens_prefix.end(),   tokens_prompt.begin(), tokens_prompt.end());
-    tokens_suffix.insert(tokens_suffix.begin(), fusion_model_vocab_fim_suf(vocab));
-
-    auto embd_inp = spm_infill ? tokens_suffix : tokens_prefix;
-    auto embd_end = spm_infill ? tokens_prefix : tokens_suffix;
-
-    if (fusion_model_vocab_get_add_bos(vocab)) {
-        embd_inp.insert(embd_inp.begin(), fusion_model_vocab_bos(vocab));
-    }
-
-    FUSION_SRV_DBG("extra: n_ctx = %d, n_extra_take = %d, n_extra = %d\n", n_ctx, n_extra_take, (int) extra_tokens.size());
-
-    // put the extra context before the FIM prefix
-    embd_inp.insert(embd_inp.begin(), extra_tokens.end() - n_extra_take, extra_tokens.end());
-
-    embd_inp.insert(embd_inp.end(), embd_end.begin(), embd_end.end());
-    embd_inp.push_back(fusion_model_vocab_fim_mid(vocab));
-
-    return embd_inp;
-}
-
-std::string fusion_server_format_rerank_template(
-        const std::string & tmpl,
-        const std::string & query,
-        const std::string & doc) {
-    std::string prompt;
-    prompt.reserve(tmpl.size());
-    for (size_t pos = 0; pos < tmpl.size();) {
-        if (tmpl.compare(pos, 7, "{query}") == 0) {
-            prompt += query;
-            pos += 7;
-        } else if (tmpl.compare(pos, 10, "{document}") == 0) {
-            prompt += doc;
-            pos += 10;
-        } else {
-            prompt += tmpl[pos++];
-        }
-    }
-    return prompt;
-}
 
 fusion_server_tokens fusion_server_format_prompt_rerank(
         const struct fusion_model * model,

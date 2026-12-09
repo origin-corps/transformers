@@ -343,8 +343,8 @@ void fusion_server_model_meta::fusion_server_update_args(fusion_common_preset_co
     preset.set_option(ctx_preset, "LLAMA_ARG_ALIAS", name);
     // the child output goes through the router to its terminal, so it follows the router colors
     preset.set_option(ctx_preset, "LLAMA_ARG_LOG_COLORS", fusion_common_log_get_colors(fusion_common_log_main()) ? "on" : "off");
-    // NOT-IMPLEMENTED-TRACKED[E-104]: maybe validate preset before rendering ?
-    // render args
+    // render args (to_args validates options: renders throw on arg-less
+    // options instead of invoking undefined behavior)
     args = preset.to_args(bin_path);
 
     // unified binary dispatches by subcommand, re-inject it right after the
@@ -2296,6 +2296,10 @@ void fusion_server_models_routes::fusion_server_init_routes() {
 
             if (meta.n_ctx_train > 0) {
                 model_info["context_length"] = meta.n_ctx_train;
+            }
+
+            if (!meta.progress.is_null()) {
+                model_info["progress"] = meta.progress;
             }
 
             if (models.sched->fusion_server_memory_enabled()) {
