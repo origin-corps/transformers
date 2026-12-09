@@ -65,6 +65,9 @@ struct fusion_mtmd_model_loader {
             /*.ctx      = */ &meta,
         };
 
+        // NOT-IMPLEMENTED-TRACKED[E-120]: mmproj loading is GGUF-only
+        // (gguf_init_from_file); there is no .quant projector loader, so
+        // .quant multimodal sidecars cannot load through this path.
         ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
         if (!ctx_gguf.get()) {
             throw std::runtime_error(fusion_mtmd_format("%s: failed to load mmproj model from %s. Does this file exist?\n", __func__, fname));

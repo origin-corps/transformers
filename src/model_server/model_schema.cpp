@@ -225,8 +225,6 @@ std::vector<std::unique_ptr<fusion_server_field>> fusion_server_make_model_cmpl_
             ctx.params.speculative.types = { fusion_common_speculative_type_from_name(data.at("speculative.type").get<std::string>()) };
         }));
 
-#if 0
-    // NOT-IMPLEMENTED-TRACKED[E-110]: enable per-request adjustment of the ngram lookup parameters.
     add((new fusion_server_field_num("speculative.ngram_size_n", params.speculative.ngram_simple.size_n))
         ->fusion_server_set_desc("Ngram size for lookup in ngram-based speculative decoding"));
 
@@ -235,7 +233,6 @@ std::vector<std::unique_ptr<fusion_server_field>> fusion_server_make_model_cmpl_
 
     add((new fusion_server_field_num("speculative.ngram_min_hits", params.speculative.ngram_simple.min_hits))
         ->fusion_server_set_desc("Minimum hits at ngram lookup for mgram to be proposed"));
-#endif
 
     add((new fusion_server_field_json("lora"))
         ->fusion_server_set_desc("A list of LoRA adapters to apply to this request. Each entry must have `id` and `scale` fields. Adapters not listed default to scale 0.0")

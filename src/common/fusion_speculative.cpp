@@ -161,6 +161,9 @@ struct gguf_reader {
 
 } // namespace
 
+// NOT-IMPLEMENTED-TRACKED[E-121]: draft auto-detection parses GGUF wire
+// layout only (hand-rolled gguf_reader); .quant draft models get no
+// auto-detection until a container-neutral reader exists.
 std::vector<fusion_speculative_type> fusion_speculative_types_from_gguf(const std::string & path) {
     gguf_reader r;
     r.in.open(path, std::ios::binary);
