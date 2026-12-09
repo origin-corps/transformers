@@ -252,6 +252,14 @@ HfArchMapping hf_config_to_arch_hparams(const HfPretrainedConfig& cfg) {
         {"vaultgemma", "gemma2", "vaultgemma gemma2 variant without post-attention/post-ffw norms (builder probes post-norm presence; query_pre_attn_scalar scale + sliding pattern via converter metadata)"},
         {"ministral3", "mistral3", "ministral3 dense decoder on the mistral3 backbone (yarn rope + llama4 temperature scaling + sliding pattern emitted as converter metadata)"},
         {"biogpt", "gpt2", "biogpt decoder on the gpt2 backbone (learned positions, fused qkv on load; embedding scale via converter metadata)"},
+        {"glm4_moe_lite", "deepseek2", "glm4_moe_lite (DeepseekV2 MLA lineage) on the deepseek2 backbone; converter spec landed in converters waves"},
+        {"solar_open", "glm4moe", "solar_open tensor-identical to GLM4_MOE on the glm4moe backbone (builder rope_mode caveat: see inventory row)"},
+        {"hunyuan_v1_dense", "hunyuan-dense", "hunyuan_v1_dense on the hunyuan-dense backbone (qk layernorm rules in converter spec)"},
+        {"hunyuan_v1_moe", "hunyuan-moe", "hunyuan_v1_moe on the hunyuan-moe backbone (uniform per-layer moe arrays required by spec)"},
+        {"youtu", "deepseek2", "youtu MLA dense decoder on the deepseek2 backbone (spec hf_archs alias)"},
+        {"glm_moe_dsa", "glm-dsa", "glm_moe_dsa on the glm-dsa wire (converter spec landed; builder pending - see inventory row)"},
+        {"mimo_v2_flash", "mimo2", "mimo_v2_flash on the mimo2 wire (converter spec landed; builder pending - see inventory row)"},
+        {"zaya", "zaya1", "zaya on the zaya1 wire (converter spec landed; builder pending - see inventory row)"},
     };
     const FamilyRule* rule = nullptr;
     for (const FamilyRule& candidate : kRules) {

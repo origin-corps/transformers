@@ -49,15 +49,15 @@ below and are not counted as mapped HF families.
 
 | Category | HF family dirs |
 |---|---:|
-| CONVERTER (wire has HF->wire converter spec) | 53 |
-| CATALOG-BUILDER (implemented builder, no converter spec) | 1 |
-| CATALOG-PENDING (catalog wire only) | 65 |
-| **Mapped subtotal** | **119** |
-| GAP-TEXT | 308 |
+| CONVERTER (wire has HF->wire converter spec) | 89 |
+| CATALOG-BUILDER (implemented builder, no converter spec) | 7 |
+| CATALOG-PENDING (catalog wire only) | 32 |
+| **Mapped subtotal** | **128** |
+| GAP-TEXT | 299 |
 | GAP-VISION/MM | 88 |
 | GAP-AUDIO | 36 |
 | GAP-SEQ2SEQ | 18 |
-| **GAP subtotal** | **450** |
+| **GAP subtotal** | **441** |
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
@@ -235,52 +235,52 @@ or llama.cpp-only families). They are **not** HF mappings:
 
 | HF family (`src/transformers/models/<dir>`) | Category | Fusion wire | Mapping basis |
 |---|---|---|---|
-| `beam` | CATALOG-PENDING | `beam` | dir norm == wire norm |
+| `beam` | CATALOG-BUILDER | `beam` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
 | `bert` | CATALOG-PENDING | `bert` | dir norm == wire norm |
 | `chameleon` | CATALOG-PENDING | `chameleon` | dir norm == wire norm |
 | `clip` | CATALOG-PENDING | `clip` | dir norm == wire norm |
-| `cohere2` | CATALOG-PENDING | `cohere2` | dir norm == wire norm |
-| `cohere2_moe` | CATALOG-PENDING | `cohere2moe` | dir norm == wire norm |
-| `dbrx` | CATALOG-PENDING | `dbrx` | dir norm == wire norm |
-| `deepseek_v2` | CATALOG-PENDING | `deepseek2` | documented alias |
-| `deepseek_v3` | CATALOG-PENDING | `deepseek2` | documented alias |
-| `deepseek_v32` | CATALOG-PENDING | `deepseek32` | documented alias |
+| `cohere2` | CONVERTER | `cohere2` | converter spec landed; builder implemented |
+| `cohere2_moe` | CONVERTER | `cohere2moe` | converter spec landed; builder implemented |
+| `dbrx` | CONVERTER | `dbrx` | converter spec landed; builder implemented |
+| `deepseek_v2` | CONVERTER | `deepseek2` | converter spec landed (deepseek2 wire); builder implemented |
+| `deepseek_v3` | CONVERTER | `deepseek2` | converter spec landed (deepseek2 wire, DeepseekV3ForCausalLM alias); builder implemented |
+| `deepseek_v32` | CONVERTER | `deepseek32` | converter spec landed (deepseek32 wire); builder pending |
 | `dots3_note` | CATALOG-PENDING | `dots3note` | dir norm == wire norm |
-| `ergo` | CATALOG-PENDING | `ergo` | dir norm == wire norm |
-| `ernie4_5` | CATALOG-PENDING | `ernie4_5` | dir norm == wire norm |
-| `ernie4_5_moe` | CATALOG-PENDING | `ernie4_5-moe` | dir norm == wire norm |
+| `ergo` | CONVERTER | `ergo` | converter spec landed; builder implemented |
+| `ernie4_5` | CONVERTER | `ernie4_5` | converter spec landed; builder implemented |
+| `ernie4_5_moe` | CONVERTER | `ernie4_5-moe` | converter spec landed; builder implemented |
 | `eurobert` | CATALOG-PENDING | `eurobert` | dir norm == wire norm |
-| `exaone4` | CATALOG-PENDING | `exaone4` | dir norm == wire norm |
-| `exaone_moe` | CATALOG-PENDING | `exaone-moe` | dir norm == wire norm |
-| `falcon_h1` | CATALOG-PENDING | `falcon-h1` | dir norm == wire norm |
+| `exaone4` | CONVERTER | `exaone4` | converter spec landed; builder implemented |
+| `exaone_moe` | CONVERTER | `exaone-moe` | converter spec landed; builder implemented |
+| `falcon_h1` | CONVERTER | `falcon-h1` | converter spec landed; builder implemented |
 | `gemma3n` | CATALOG-PENDING | `gemma3n` | dir norm == wire norm |
 | `gemma4` | CATALOG-PENDING | `gemma4` | dir norm == wire norm |
 | `gemma4_assistant` | CATALOG-PENDING | `gemma4-assistant` | dir norm == wire norm |
-| `glm4` | CATALOG-PENDING | `glm4` | dir norm == wire norm |
-| `glm4_moe` | CATALOG-PENDING | `glm4moe` | dir norm == wire norm |
+| `glm4` | CONVERTER | `glm4` | converter spec landed; builder implemented |
+| `glm4_moe` | CONVERTER | `glm4moe` | converter spec landed; builder implemented |
 | `glm5_next` | CATALOG-PENDING | `glm5-next` | dir norm == wire norm |
-| `gpt_oss` | CATALOG-PENDING | `gpt-oss` | dir norm == wire norm |
+| `gpt_oss` | CONVERTER | `gpt-oss` | converter spec landed; builder implemented |
 | `gptj` | CATALOG-PENDING | `gptj` | dir norm == wire norm |
-| `hrm_text` | CATALOG-PENDING | `hrm_text` | dir norm == wire norm |
+| `hrm_text` | CONVERTER | `hrm_text` | converter spec landed; builder pending |
 | `hunyuan_vl` | CATALOG-PENDING | `hunyuan_vl` | dir norm == wire norm |
-| `hy_v3` | CATALOG-PENDING | `hy_v3` | dir norm == wire norm |
-| `hy_v4` | CATALOG-PENDING | `hy_v4` | dir norm == wire norm |
+| `hy_v3` | CATALOG-BUILDER | `hy_v3` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
+| `hy_v4` | CONVERTER | `hy_v4` | converter spec landed; builder pending |
 | `inkling2` | CATALOG-PENDING | `inkling2` | dir norm == wire norm |
 | `inkling2_loop` | CATALOG-PENDING | `inkling2_loop` | dir norm == wire norm |
-| `jais2` | CATALOG-PENDING | `jais2` | dir norm == wire norm |
-| `jamba` | CATALOG-PENDING | `jamba` | dir norm == wire norm |
+| `jais2` | CONVERTER | `jais2` | converter spec landed; builder implemented |
+| `jamba` | CONVERTER | `jamba` | converter spec landed; builder implemented |
 | `kimi_linear` | CATALOG-PENDING | `kimi-linear` | dir norm == wire norm |
-| `laguna` | CATALOG-PENDING | `laguna` | dir norm == wire norm |
-| `lfm2` | CATALOG-PENDING | `lfm2` | dir norm == wire norm |
-| `lfm2_moe` | CATALOG-PENDING | `lfm2moe` | dir norm == wire norm |
-| `lfm3` | CATALOG-PENDING | `lfm3` | dir norm == wire norm |
+| `laguna` | CONVERTER | `laguna` | converter spec landed; builder implemented |
+| `lfm2` | CATALOG-BUILDER | `lfm2` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
+| `lfm2_moe` | CATALOG-BUILDER | `lfm2moe` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
+| `lfm3` | CATALOG-BUILDER | `lfm3` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
 | `llama4` | CATALOG-PENDING | `llama4` | dir norm == wire norm |
-| `mamba` | CATALOG-PENDING | `mamba` | dir norm == wire norm |
-| `mamba2` | CATALOG-PENDING | `mamba2` | dir norm == wire norm |
-| `mellum` | CATALOG-PENDING | `mellum` | dir norm == wire norm |
-| `minicpm3` | CATALOG-PENDING | `minicpm3` | dir norm == wire norm |
-| `minicpm5_moe` | CATALOG-PENDING | `minicpm5_moe` | dir norm == wire norm |
-| `minimax_m2` | CATALOG-PENDING | `minimax-m2` | dir norm == wire norm |
+| `mamba` | CONVERTER | `mamba` | converter spec landed; builder implemented |
+| `mamba2` | CONVERTER | `mamba2` | converter spec landed; builder implemented |
+| `mellum` | CONVERTER | `mellum` | converter spec landed; builder implemented |
+| `minicpm3` | CONVERTER | `minicpm3` | converter spec landed; builder implemented |
+| `minicpm5_moe` | CONVERTER | `minicpm5_moe` | converter spec landed (class alias MiniCPM5MoeForCausalLM fixed this wave); builder implemented |
+| `minimax_m2` | CONVERTER | `minimax-m2` | converter spec landed; builder implemented |
 | `mistral3` | CATALOG-PENDING | `mistral3` | dir norm == wire norm |
 | `mistral4` | CATALOG-PENDING | `mistral4` | dir norm == wire norm |
 | `mistral_large4` | CATALOG-PENDING | `mistral-large4` | dir norm == wire norm |
@@ -288,8 +288,8 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `moshi` | CATALOG-PENDING | `moshi` | dir norm == wire norm |
 | `muse_glimmer` | CATALOG-PENDING | `muse-glimmer` | dir norm == wire norm |
 | `muse_spark` | CATALOG-PENDING | `muse-spark` | dir norm == wire norm |
-| `nemotron` | CATALOG-PENDING | `nemotron` | dir norm == wire norm |
-| `nemotron_h` | CATALOG-PENDING | `nemotron_h` | dir norm == wire norm |
+| `nemotron` | CONVERTER | `nemotron` | converter spec landed; builder implemented |
+| `nemotron_h` | CATALOG-BUILDER | `nemotron_h` | builder implemented; converter spec not yet landed (named follow-up for converters agent) |
 | `nomic_bert` | CATALOG-PENDING | `nomic-bert` | dir norm == wire norm |
 | `pocket_tts` | CATALOG-PENDING | `pockettts` | dir norm == wire norm |
 | `qwen2_vl` | CATALOG-PENDING | `qwen2vl` | dir norm == wire norm |
@@ -384,7 +384,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `esmfold2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `evolla` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `exaone4_5` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `falcon_mamba` | GAP-TEXT | `-` | proven blocker (rechecked at 4470d75): FalconMambaMixer applies `dt_layernorm` to the time step *before* `dt_proj` (custom `(dt_proj(x)-bias)` discretization) vs standard Mamba in the implemented `mamba` builder, and carries a `dt_layernorm` tensor the builder has no slot for; no falcon dt path exists in executor/mamba_base |
+| `falcon_mamba` | CONVERTER | `mamba` | converter `FalconMambaForCausalLM` on mamba spec (dt_layernorm -> ssm_dt_norm, ssm.dt_b_c_rms metadata); mamba builder implemented with dt/b/c RMS support; hf_config N/A (SSM config has no attention-head fields) |
 | `flaubert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `flava` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `flex_olmo` | GAP-TEXT | `-` | proven blocker: post-norm decoder (only `post_attention_layernorm`/`post_feedforward_layernorm`, no input norm) with full-width qk norms on projections and fused `experts.gate_up_proj`; `olmoe` builder is pre-norm with separate expert tensors - norm placement differs semantically |
@@ -398,10 +398,10 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `git` | GAP-TEXT | `-` | proven blocker: vision-language GIT (vision encoder + causal decoder conditioned on image features); whole dir is multimodal, text tower alone is not the family |
 | `glm` | CONVERTER | `chatglm` | modern HF `glm` modeling (`model.*` names, separate q/k/v+bias, fused `gate_up_proj`) rules merged into the ChatGlm converter spec on wire `chatglm` (disjoint from legacy ChatGLM names); metadata fallbacks for `max_position_embeddings`/`rms_norm_eps`/`rope_theta`; hf_config `glm`->chatglm (partial rotary 0.5) |
 | `glm46v` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `glm4_moe_lite` | GAP-TEXT | `-` | proven blocker: MLA attention (`q_a/q_b/kv_a_with_mqa`, `qk_nope/qk_rope` split dims, `v_head_dim`) in the DeepSeekV2 lineage (pinned llama.cpp `Glm4MoeLiteModel(DeepseekV2Model)` -> DEEPSEEK2), not the standard-attention `glm4moe` builder |
+| `glm4_moe_lite` | CONVERTER | `deepseek2` | converter `Glm4MoeLiteForCausalLM` spec landed (DeepseekV2 MLA lineage, wire deepseek2, NextN kept); deepseek2 builder implemented; hf_config `glm4_moe_lite`->deepseek2 |
 | `glm4v` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glm4v_moe` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `glm_moe_dsa` | GAP-TEXT | `-` | proven blocker: converter spec exists (`GlmMoeDsaForCausalLM` -> wire `glm-dsa`, DeepseekV32 MLA + DSA indexer) but no `glm-dsa` builder is registered in the factory at tip; needs archs-agent builder (executor lightning-indexer groundwork landed, builder not yet) |
+| `glm_moe_dsa` | CONVERTER | `glm-dsa` | converter `GlmMoeDsaForCausalLM` spec landed (DeepseekV32 MLA + DSA indexer, wire glm-dsa); builder pending (no factory registration at tip) - archs agent named follow-up; hf_config `glm_moe_dsa`->glm-dsa |
 | `glm_ocr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glmasr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glmga` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -420,8 +420,8 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `herbert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `hgnet_v2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `hiera` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `hunyuan_v1_dense` | GAP-TEXT | `-` | proven blocker (rechecked at 4470d75, rope_mode still unset): `hunyuan-dense` builder exists but records `rope_mode=0` (interleaved) + notes rope sections/scaling not recorded, while HF `rotate_half` is half-split with per-head query/key layernorms after rope (pinned llama.cpp conversion does not permute); qk-norm/rope layout equivalence not established |
-| `hunyuan_v1_moe` | GAP-TEXT | `-` | proven blocker: same qk-norm/rope layout issue as `hunyuan_v1_dense`, plus per-layer `moe_topk`/`num_experts` list variants and linear/dynamic rope validation; `hunyuan-moe` builder is standard-rope only |
+| `hunyuan_v1_dense` | CONVERTER | `hunyuan-dense` | converter `HunYuanDenseV1ForCausalLM` spec landed (llama names + q/k layernorms, dynamic rope); hunyuan-dense builder implemented; hf_config `hunyuan_v1_dense`->hunyuan-dense |
+| `hunyuan_v1_moe` | CONVERTER | `hunyuan-moe` | converter `HunYuanMoEV1ForCausalLM` spec landed (routed+shared experts, wg router, uniform per-layer arrays); hunyuan-moe builder implemented; hf_config `hunyuan_v1_moe`->hunyuan-moe |
 | `hyperclovax` | CONVERTER | `granite` | converter `HyperCLOVAXForCausalLM` on `granite` (peri-layer `post_norm1`/`post_norm2` rules; granite builder probes post-norm presence additively); granite scales metadata reused; hf_config `hyperclovax`->granite |
 | `ibert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `ijepa` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -454,7 +454,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `megatron_bert` | GAP-TEXT | `-` | proven blocker: encoder-only Megatron-BERT (MLM), not a causal decoder |
 | `mgp_str` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mimi` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `mimo_v2_flash` | GAP-TEXT | `-` | proven blocker: pinned wire is MIMO2 (not implemented in Fusion); TP-sharded fused `qkv_proj` with block-scale dequant in pinned conversion, fused `gate_up` experts, and three trained MTP layers (`model.mtp.layers.*`) |
+| `mimo_v2_flash` | CONVERTER | `mimo2` | converter `MiMoV2FlashForCausalLM` spec landed (hybrid SWA, sinks, routed experts, MTP remap from model.mtp.*); mimo2 builder pending; hf_config `mimo_v2_flash`->mimo2 |
 | `minicpm_ocr` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minicpmv4_6` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minicpmv4_7` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -571,7 +571,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `shieldgemma2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `slanet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `slanext` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `solar_open` | GAP-TEXT | `-` | proven blocker (rechecked at 4470d75, rope_mode still unset in glm4moe builder): llama.cpp `SolarOpenModel(Glm4MoeModel)` tensor-identical to GLM4_MOE, but Fusion `glm4moe` builder records `rope_mode=0` (interleaved) vs pinned GLM4_MOE NEOX rope + no-permute conversion, and excludes rope dimension sections / NextN-MTP trunk layers; needs builder rope-mode/sections fix first |
+| `solar_open` | CONVERTER | `glm4moe` | converter `SolarOpenForCausalLM` on glm4moe spec (tensor-identical to GLM4_MOE); builder caveat: glm4moe builder rope_mode still interleaved vs GLM4_MOE NEOX + sections/MTP excluded - conversion correct, builder numerics pending arch fix |
 | `splinter` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `squeezebert` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `step3p7` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -622,10 +622,10 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `xlstm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `xmod` | GAP-TEXT | `-` | proven blocker: encoder-only mBERT-family with language embeddings, not a causal decoder |
 | `yoso` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `youtu` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `youtu` | CONVERTER | `deepseek2` | converter `YoutuForCausalLM` alias on deepseek2 spec (MLA latent attention); deepseek2 builder implemented; hf_config `youtu`->deepseek2 |
 | `zamba` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `zamba2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `zaya` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `zaya` | CONVERTER | `zaya1` | converter `ZayaForCausalLM` spec landed (CCA qkv sub-projections, conv permute, residual-scale folding, router MLP); zaya1 builder pending; hf_config `zaya`->zaya1 |
 | `zoedepth` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 
 ### GAP-VISION/MM
