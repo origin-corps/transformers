@@ -154,8 +154,39 @@ Last run on this host (hf-vision on integrator `d56c944` +4):
 Last run on this host (batch 3 on integrator `698df31`):
 `670 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=87 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+Last run on this host (quant-first slice on feat tip `b85d665`):
+`704 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=90 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 plus `fusion_mtmd_media_smoke`, `fusion_mtmd_text_glue` and the new
 `fusion_mtmd_cli_smoke` passing.
+
+## Native `.quant` mmproj loading (quant-first slice)
+
+`fusion_mtmd_model_load` (and therefore `fusion_mtmd_init_from_file`)
+accepts a native QUA1 `.quant` projector/vision file directly; GGUF
+remains the adapter bridge for files without a manifest. A QUA1 tensor
+table is flat (names + blocks, no shapes/KV), so shapes and `clip.*`
+hparams travel in the header **config blob** as an `MTMDQ1` manifest
+(`src/fusion_mtmd/fusion_mtmd_quant_manifest.h`): gguf_type-tagged KV
+entries replayed into a synthesized gguf context, plus tensor entries
+(name, ndims, dims, quant_tensor_type). Tensor payloads dequantize by
+name via `QuantReader`; every GGUF-era `get_*` helper then works
+unchanged. Honest limits:
+
+- Only F32 tensors load natively; a non-F32 manifest tensor fails loud
+  by tensor name ("use the GGUF adapter bridge").
+- Owned-text sections are unsupported on `.quant` and fail loud by
+  section name: yue2 NAR, voxcpm2 residual LM, tiny-voca
+  prosody/acoustic stacks (their loaders read raw GGUF offsets).
+- Corrupt/missing manifest entries fail loud by name (verified in the
+  harness); `verify_integrity()` (D-45 SHA256 tag) is enforced.
+- Bitwise equality vs GGUF is claimed only for lossless (Q32) storage;
+  low-bit `.quant` payloads dequantize to different values by design.
+
+Harness proof (`QUANT_MLP` case): the same synthetic MLP projector
+written as GGUF and as `.quant` loads through both paths and produces
+**bitwise-identical embeddings**; loud-fail subchecks cover a manifest
+tensor missing from the tensor table and a corrupt manifest magic.
 
 ## Per-file synthetic-vs-real table (all 73 projector files)
 

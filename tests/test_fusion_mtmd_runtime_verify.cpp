@@ -38,6 +38,10 @@
 #include "fusion_mtmd_model.h"
 #include "fusion_mtmd_subcontext.h"
 #include "models/fusion_mtmd_models.h" // graph classes (soprano decode_spectrum)
+#include "fusion_mtmd_quant_manifest.h" // native .quant mmproj manifest
+#include "quant/quant_format.h"          // QuantWriter (test .quant files)
+#include "quant/block_codec.h"           // quantize_block_all (Q32 blocks)
+#include "quant_gguf.h"                  // gguf write API (reference GGUF file)
 
 #include "quant_tensor.h"
 #include "quant_tensor_backend.h"
@@ -47,7 +51,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -1772,6 +1779,267 @@ void case_yue2_gen(fusion_mtmd_backends & backends) {
     check(!wav1.empty() && all_finite(wav1) && wav1 == wav2, "YUE2_GEN: GEN_WAV audio finite + deterministic");
     if (!wav1.empty() && all_finite(wav1)) {
         g_synthetic_verified++;
+    }
+}
+
+// Native .quant mmproj load: same synthetic MLP projector serialized to a
+// real GGUF file and a real .quant (QUA1) file (Q32 blocks = lossless, so
+// embeddings must be bitwise identical). GGUF is the adapter bridge here;
+// .quant is the native path under test.
+void case_quant_mlp_bitwise(fusion_mtmd_backends & backends) {
+    if (!want_case("QUANT_MLP")) return;
+    SynthModel s;
+    s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_MLP);
+    m.hparams.n_layer = 2; // loader loads blk.0+blk.1; graph runs [0, n_layer)
+    m.layers.resize(2);
+    std::vector<quant_tensor_tensor *> file_tensors;
+    auto F = [&](fusion_mtmd_layer & L, int i) {
+        char b[64];
+        auto nm = [&](const char * w) { std::snprintf(b, sizeof(b), "v.blk.%d.%s", i, w); return std::string(b); };
+        L.ln_1_w = s.make(nm("ln1.weight").c_str(), FillKind::NormW, {kEmbd});
+        L.ln_1_b = s.make(nm("ln1.bias").c_str(), FillKind::Bias, {kEmbd});
+        L.q_w    = s.make(nm("attn_q.weight").c_str(), FillKind::Mat, {kEmbd, kEmbd});
+        L.k_w    = s.make(nm("attn_k.weight").c_str(), FillKind::Mat, {kEmbd, kEmbd});
+        L.v_w    = s.make(nm("attn_v.weight").c_str(), FillKind::Mat, {kEmbd, kEmbd});
+        L.o_w    = s.make(nm("attn_out.weight").c_str(), FillKind::Mat, {kEmbd, kEmbd});
+        L.o_b    = s.make(nm("attn_out.bias").c_str(), FillKind::Bias, {kEmbd});
+        L.ln_2_w = s.make(nm("ln2.weight").c_str(), FillKind::NormW, {kEmbd});
+        L.ln_2_b = s.make(nm("ln2.bias").c_str(), FillKind::Bias, {kEmbd});
+        L.ff_up_w   = s.make(nm("ffn_up.weight").c_str(), FillKind::Mat, {kEmbd, kFF});
+        L.ff_down_w = s.make(nm("ffn_down.weight").c_str(), FillKind::Mat, {kFF, kEmbd});
+        file_tensors.insert(file_tensors.end(), {L.ln_1_w, L.ln_1_b, L.q_w, L.k_w, L.v_w, L.o_w, L.o_b, L.ln_2_w, L.ln_2_b, L.ff_up_w, L.ff_down_w});
+    };
+    F(m.layers[0], 0);
+    F(m.layers[1], 1);
+    m.patch_embeddings_0 = s.make("v.patch_embd.weight", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.position_embeddings = s.make("v.position_embd.weight", FillKind::Pos, {kEmbd, 16});
+    m.mm_0_w = s.make("mm.0.weight", FillKind::Mat, {kEmbd, kFF});
+    m.mm_0_b = s.make("mm.0.bias", FillKind::Bias, {kFF});
+    m.mm_2_w = s.make("mm.2.weight", FillKind::Mat, {kFF, kText});
+    m.mm_2_b = s.make("mm.2.bias", FillKind::Bias, {kText});
+    file_tensors.insert(file_tensors.end(), {m.patch_embeddings_0, m.position_embeddings, m.mm_0_w, m.mm_0_b, m.mm_2_w, m.mm_2_b});
+    s.finish(backends.backend_cpu);
+
+    const auto dir = std::filesystem::temp_directory_path();
+    const std::string gguf_path = (dir / "fusion_mtmd_synth_mlp.gguf").string();
+    const std::string quant_path = (dir / "fusion_mtmd_synth_mlp.quant").string();
+
+    auto set_kv = [&](gguf_context * g) {
+        gguf_set_val_str(g, "general.name", "synth-mlp");
+        gguf_set_val_str(g, "general.description", "synthetic runtime-verify mmproj");
+        gguf_set_val_bool(g, "clip.has_vision_encoder", true);
+        gguf_set_val_str(g, "clip.projector_type", "mlp");
+        gguf_set_val_bool(g, "clip.use_gelu", true);
+        gguf_set_val_u32(g, "clip.vision.embedding_length", kEmbd);
+        gguf_set_val_u32(g, "clip.vision.attention.head_count", kHead);
+        gguf_set_val_u32(g, "clip.vision.attention.head_count_kv", kHead);
+        gguf_set_val_u32(g, "clip.vision.feed_forward_length", kFF);
+        gguf_set_val_u32(g, "clip.vision.block_count", 2);
+        gguf_set_val_u32(g, "clip.vision.projection_dim", kText);
+        gguf_set_val_f32(g, "clip.vision.attention.layer_norm_epsilon", 1e-6f);
+        gguf_set_val_u32(g, "clip.vision.image_size", 256);
+        gguf_set_val_u32(g, "clip.vision.patch_size", kPatch);
+        const float mean[3] = {0, 0, 0};
+        const float stdv[3] = {1, 1, 1};
+        gguf_set_arr_data(g, "clip.vision.image_mean", GGUF_TYPE_FLOAT32, mean, 3);
+        gguf_set_arr_data(g, "clip.vision.image_std", GGUF_TYPE_FLOAT32, stdv, 3);
+    };
+
+    // --- reference GGUF file ---
+    {
+        gguf_context * g = gguf_init_empty();
+        set_kv(g);
+        for (auto * t : file_tensors) {
+            gguf_add_tensor(g, t);
+        }
+        const bool ok_file = gguf_write_to_file(g, gguf_path.c_str(), false);
+        gguf_free(g);
+        check(ok_file, "QUANT_MLP: reference GGUF written");
+    }
+
+    // --- native .quant file (manifest + Q32 blocks) ---
+    auto manifest_kvs = [&]() {
+        using fusion_mtmd_quant_manifest::KvEntry;
+        std::vector<KvEntry> kvs;
+        auto bytes_of = [](const void * p, size_t n) { return std::vector<uint8_t>((const uint8_t *) p, (const uint8_t *) p + n); };
+        auto add_str = [&](const char * k, const char * v) {
+            KvEntry e; e.key = k; e.type = GGUF_TYPE_STRING;
+            const uint64_t len = std::strlen(v);
+            e.bytes.resize(8);
+            std::memcpy(e.bytes.data(), &len, 8);
+            e.bytes.insert(e.bytes.end(), v, v + len);
+            kvs.push_back(std::move(e));
+        };
+        auto add_u32 = [&](const char * k, uint32_t v) { KvEntry e; e.key = k; e.type = GGUF_TYPE_UINT32; e.bytes = bytes_of(&v, 4); kvs.push_back(std::move(e)); };
+        auto add_f32 = [&](const char * k, float v) { KvEntry e; e.key = k; e.type = GGUF_TYPE_FLOAT32; e.bytes = bytes_of(&v, 4); kvs.push_back(std::move(e)); };
+        auto add_bool = [&](const char * k, bool v) { KvEntry e; e.key = k; e.type = GGUF_TYPE_BOOL; e.bytes = {(uint8_t) (v ? 1 : 0)}; kvs.push_back(std::move(e)); };
+        auto add_arr_f32 = [&](const char * k, const float * v, size_t n) {
+            KvEntry e; e.key = k; e.type = GGUF_TYPE_ARRAY;
+            e.bytes.push_back(GGUF_TYPE_FLOAT32);
+            const uint64_t cnt = n;
+            const uint8_t * cb = (const uint8_t *) &cnt;
+            e.bytes.insert(e.bytes.end(), cb, cb + 8);
+            e.bytes.insert(e.bytes.end(), (const uint8_t *) v, (const uint8_t *) v + n * 4);
+            kvs.push_back(std::move(e));
+        };
+        add_str("general.name", "synth-mlp");
+        add_str("general.description", "synthetic runtime-verify mmproj");
+        add_bool("clip.has_vision_encoder", true);
+        add_str("clip.projector_type", "mlp");
+        add_bool("clip.use_gelu", true);
+        add_u32("clip.vision.embedding_length", kEmbd);
+        add_u32("clip.vision.attention.head_count", kHead);
+        add_u32("clip.vision.attention.head_count_kv", kHead);
+        add_u32("clip.vision.feed_forward_length", kFF);
+        add_u32("clip.vision.block_count", 2);
+        add_u32("clip.vision.projection_dim", kText);
+        add_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f);
+        add_u32("clip.vision.image_size", 256);
+        add_u32("clip.vision.patch_size", kPatch);
+        const float mean[3] = {0, 0, 0};
+        const float stdv[3] = {1, 1, 1};
+        add_arr_f32("clip.vision.image_mean", mean, 3);
+        add_arr_f32("clip.vision.image_std", stdv, 3);
+        return kvs;
+    };
+
+    auto write_quant = [&](const std::string & path, const std::vector<uint8_t> & manifest_blob,
+                           const std::vector<fusion_mtmd_quant_manifest::TensorEntry> & extra_manifest_tensors) {
+        using namespace quant;
+        QuantWriter w(path);
+        QuantHeader hdr{};
+        std::memcpy(hdr.magic, "QUA1", 4);
+        hdr.version = 1;
+        hdr.flags = 0;
+        hdr.config_size = (uint32_t) manifest_blob.size();
+        w.write_header(hdr, manifest_blob.data());
+
+        const int bs = 256;
+        std::vector<FormatBlockEntry> ft;
+        std::vector<TensorEntry> te;
+        std::vector<std::string> names;
+        std::vector<BlockData> blocks;
+        uint32_t block_id = 0;
+        bool ok_w = true;
+        for (auto * t : file_tensors) {
+            std::vector<float> vals;
+            read_tensor_f32(t, vals);
+            names.push_back(quant_tensor_get_name(t));
+            const uint32_t start = block_id;
+            const int nblocks = (int) ((vals.size() + bs - 1) / bs);
+            for (int b = 0; b < nblocks; b++) {
+                const int n = (int) std::min<size_t>((size_t) bs, vals.size() - (size_t) b * bs);
+                BlockData bd;
+                bd.format = Format::Q_32;
+                bd.num_weights = (uint32_t) n;
+                ok_w = ok_w && quantize_block_all(Format::Q_32, vals.data() + (size_t) b * bs, n, bd.indices, bd.codebook);
+                FormatBlockEntry fe;
+                fe.block_id = block_id++;
+                fe.format = (uint8_t) Format::Q_32;
+                fe.cb_bytes = (uint32_t) bd.codebook.size();
+                ft.push_back(fe);
+                blocks.push_back(std::move(bd));
+            }
+            TensorEntry e;
+            e.name_len = (uint16_t) names.back().size();
+            e.block_start = start;
+            e.num_blocks = (uint32_t) nblocks;
+            te.push_back(e);
+        }
+        (void) extra_manifest_tensors;
+        w.write_format_table(ft);
+        w.write_tensor_table(te, names);
+        for (auto & blk : blocks) {
+            w.write_block(blk);
+        }
+        w.close();
+        return ok_w;
+    };
+
+    fusion_mtmd_quant_manifest::Manifest man;
+    man.kvs = manifest_kvs();
+    for (auto * t : file_tensors) {
+        fusion_mtmd_quant_manifest::TensorEntry e;
+        e.name = quant_tensor_get_name(t);
+        e.type = (uint32_t) t->type;
+        e.ndims = (int) quant_tensor_n_dims(t);
+        for (int d = 0; d < 4; d++) {
+            e.ne[d] = t->ne[d];
+        }
+        man.tensors.push_back(std::move(e));
+    }
+    check(write_quant(quant_path, fusion_mtmd_quant_manifest::serialize(man), {}), "QUANT_MLP: native .quant written");
+
+    // --- load both and compare embeddings bitwise ---
+    {
+        auto buft = quant_tensor_backend_get_default_buffer_type(backends.backend_cpu);
+        fusion_mtmd_model_params lp{};
+        auto models_g = fusion_mtmd_model_load(gguf_path.c_str(), lp, buft);
+        auto models_q = fusion_mtmd_model_load(quant_path.c_str(), lp, buft);
+        check(models_g.v != nullptr && models_q.v != nullptr, "QUANT_MLP: both GGUF and .quant models loaded");
+        if (models_g.v && models_q.v) {
+            std::printf("QUANT_MLP (.quant native load vs GGUF bridge, synthetic weights):\n");
+            check(models_q.v->proj_type == FUSION_MTMD_PROJECTOR_TYPE_MLP, "QUANT_MLP: .quant projector type is MLP");
+            fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+            fusion_mtmd_subcontext sub_g(*models_g.v, backends, sp);
+            fusion_mtmd_subcontext sub_q(*models_q.v, backends, sp);
+            const auto img = make_image(kImg, kImg, false);
+            const int tokens = models_g.v->n_output_tokens(&img);
+            check(models_q.v->n_output_tokens(&img) == tokens, "QUANT_MLP: n_output_tokens agree");
+            auto rg = run_encode(sub_g, *models_g.v, img, false, tokens);
+            auto rq = run_encode(sub_q, *models_q.v, img, false, tokens);
+            check(rg.ok && rq.ok, "QUANT_MLP: both encodes succeeded");
+            check(all_finite(rq.out), "QUANT_MLP: .quant outputs finite");
+            const bool bitwise = rg.out.size() == rq.out.size() &&
+                                 (rg.out.empty() || std::memcmp(rg.out.data(), rq.out.data(), rg.out.size() * sizeof(float)) == 0);
+            check(bitwise, "QUANT_MLP: .quant embeddings bitwise identical to GGUF path");
+            // MLP type is already counted by case_mlp; do not double-count.
+        }
+
+        // loud-fail: manifest tensor missing from the .quant tensor table
+        {
+            auto man_bad = man;
+            fusion_mtmd_quant_manifest::TensorEntry ghost;
+            ghost.name = "v.does_not_exist.weight";
+            ghost.type = QUANT_TENSOR_TYPE_F32;
+            ghost.ndims = 1;
+            ghost.ne[0] = 4;
+            man_bad.tensors.push_back(ghost);
+            const std::string bad_path = (dir / "fusion_mtmd_synth_mlp_missing.quant").string();
+            check(write_quant(bad_path, fusion_mtmd_quant_manifest::serialize(man_bad), {}), "QUANT_MLP: missing-tensor .quant written");
+            bool threw_named = false;
+            try {
+                auto bad = fusion_mtmd_model_load(bad_path.c_str(), lp, buft);
+                (void) bad;
+            } catch (const std::exception & e) {
+                threw_named = std::string(e.what()).find("v.does_not_exist.weight") != std::string::npos;
+            }
+            check(threw_named, "QUANT_MLP: missing manifest tensor fails loud by name");
+            std::error_code ec;
+            std::filesystem::remove(bad_path, ec);
+        }
+        // loud-fail: corrupt manifest magic
+        {
+            const std::string bad_path = (dir / "fusion_mtmd_synth_mlp_badman.quant").string();
+            check(write_quant(bad_path, {'X', 'X', 'X', 'X'}, {}), "QUANT_MLP: corrupt-manifest .quant written");
+            bool threw_named = false;
+            try {
+                auto bad = fusion_mtmd_model_load(bad_path.c_str(), lp, buft);
+                (void) bad;
+            } catch (const std::exception & e) {
+                threw_named = std::string(e.what()).find("manifest") != std::string::npos;
+            }
+            check(threw_named, "QUANT_MLP: corrupt manifest fails loud by name");
+            std::error_code ec;
+            std::filesystem::remove(bad_path, ec);
+        }
+    }
+    {
+        std::error_code ec;
+        std::filesystem::remove(gguf_path, ec);
+        std::filesystem::remove(quant_path, ec);
     }
 }
 
@@ -5415,6 +5683,7 @@ int main() {
     case_tiny_voca_gen(backends);
     case_soprano_gen(backends);
     case_yue2_gen(backends);
+    case_quant_mlp_bitwise(backends);
     case_muse_spark_audio(backends);
     case_vibevoice_asr(backends);
     case_mimo_audio(backends);
