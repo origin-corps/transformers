@@ -62,8 +62,8 @@ below and are not counted as mapped HF families.
 | **Total dirs** | **570** |
 
 Wire-level (distinct from dir-level): 88 unique converter wires (of 95
-spec blocks; `llama` carries mistral/internlm3/mixtral specs); 97
-implemented-builder wires; 99
+spec blocks; `llama` carries mistral/internlm3/mixtral specs); 106
+implemented archs in the registry (`test_arch_models` count); 99
 distinct catalog wires are matched by at least one HF directory.
 
 ## Implemented this wave (spec extraction -> C++20)
