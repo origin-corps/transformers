@@ -352,6 +352,72 @@ remainder still tagged). Tests run `-j1`: new `test_preset_env`,
 `fusion_mtmd_runtime_verify` (538), `fusion_mtmd_media_smoke` — all pass.
 Never built/ran: `test_grammar*`, `test_fusion_seams`. No push/PR.
 
+## Round 4 (rebase onto `8c93ba2`; tracked 94 -> 78, bare 0 -> 0)
+
+Branch reset onto integrator tip `8c93ba2` (round-3 integrated there; old
+tip kept as local `slice/ggml-todos-pre-8c93-backup`). Live rescan at tip:
+bare 0, tracked 94. After: bare 0, tracked 78 (16 resolved).
+
+Implemented (12) — tags removed:
+
+- **E-002** `gather_string_parts_recursive` renders `value_none` as `"None"`
+  (`include/fusion/common/jinja/runtime.h`); previously dropped silently.
+  Proof: `tests/test_jinja_fixes.cpp` (38 checks).
+- **E-008/E-009** console tab-completion displays all candidates on their
+  own line before applying the first, and moves the cursor to the
+  candidate byte position for a single exact match
+  (`src/common/fusion_console.cpp`). Proof: build (interactive path).
+- **E-025** Qwen3TTS generation defaults moved to hparams
+  (`gen_temp`/`gen_top_k`/`gen_top_p`, loader sets 0.9/50/1.0; gen switch
+  reads hparams like LFM3A). Proof: mtmd runtime verify.
+- **E-061/E-062/E-063** FIM infill formatting inputs: project name,
+  current filename, and prefix:suffix ratio are parameters of
+  `fusion_server_format_prompt_infill` (defaults preserve prior behavior);
+  the infill handler passes optional `fim_project_name` /
+  `fim_current_filename` / `fim_prefix_ratio` request fields.
+- **E-071** `try_clear_idle_slots()` now purges the idle slot with the
+  longest retained prompt (most KV freed per purge) instead of the first.
+- **E-076** indentation scan resumes from a per-slot cache
+  (`indent_scan_*`) instead of recounting the line prefix every token.
+- **E-104** `fusion_preset::to_args()` validates: arg-less options throw
+  (previously `args.back()` UB); preset-only options still skip. Proof:
+  `tests/test_preset_env.cpp` (9 checks).
+- **E-108** loading progress is now emitted: child sends
+  `{stages, current, value}` -> router stores `meta.progress` -> `/models`
+  `model_info["progress"]` when non-null (`model_models.cpp`).
+- **E-065/E-066/E-067** definitions of the four response-format functions
+  (embeddings oaicompat, rerank response, infill prompt, rerank template)
+  moved from `model_common.cpp` to `model_task.cpp`; declarations unchanged.
+
+Removed-justified (2) — deliberate semantics documented in code:
+
+- **E-014** the string-coercion filter list in `apply_filter_by_name` IS
+  the central automatic mechanism; comment now states the contract
+  (`src/common/jinja/value.cpp`).
+- **E-015** string/number comparisons deliberately coerce numbers by
+  string representation (templates rely on it; Python would raise);
+  comment now states the semantics.
+
+Tightened loud markers (still tracked, blocker evidence added):
+
+- **E-041** `rope_theta` stays hardcoded 1e6: no GGUF key for
+  `code_predictor_config.rope_theta` is read anywhere in the loader (only
+  audio-rope dims keys exist); per-checkpoint override needs a new GGUF
+  key + converter support (`fusion_mtmd_model.cpp`).
+- **E-059** cannot blindly reuse `fusion_model_detokenize`: it renders via
+  `vocab.token_to_piece` with a remove-special switch, while
+  `fusion_common_token_to_piece` honors the special-token unparse flag;
+  needs a shim detokenize variant with matching semantics first
+  (`model_common.cpp`).
+
+Round-4 counts (live grep): bare **0 -> 0**; tracked **94 -> 78**.
+Tests `-j1`: `test_jinja_fixes` (38), `test_preset_env` (9),
+`test_model_schema_specfields` (10), `test_server_base64_tokens` (10),
+`fusion_mtmd_runtime_verify` (670 checks), `fusion_mtmd_media_smoke` —
+all pass; full build clean. Never built/ran: `test_grammar*`,
+`test_fusion_seams`. No push/PR. Session report filed outside the branch
+(`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
+
 ## Round 3 (rebase onto `698df31`; tracked 104 -> 94, bare 0 -> 0)
 
 Branch reset onto integrator tip `698df31` (round-2 already integrated
