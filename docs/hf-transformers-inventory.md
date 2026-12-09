@@ -6,7 +6,7 @@ submodule). This register enumerates every modeling family directory in
 the pinned reference checkout and maps it against Fusion's arch catalog
 (186 entries in `include/quant/arch_catalog.h`, incl. the `Unknown`
 sentinel) and the HF converter specs in
-`src/adapters/src/hf_model_converter.cpp` (87 spec blocks, **80 unique
+`src/adapters/src/hf_model_converter.cpp` (95 spec blocks, **88 unique
 wire architectures**).
 
 ## Provenance / pin evidence
@@ -49,20 +49,20 @@ below and are not counted as mapped HF families.
 
 | Category | HF family dirs |
 |---|---:|
-| CONVERTER (wire has HF->wire converter spec) | 46 |
+| CONVERTER (wire has HF->wire converter spec) | 48 |
 | CATALOG-BUILDER (implemented builder, no converter spec) | 1 |
 | CATALOG-PENDING (catalog wire only) | 65 |
-| **Mapped subtotal** | **112** |
-| GAP-TEXT | 315 |
+| **Mapped subtotal** | **114** |
+| GAP-TEXT | 313 |
 | GAP-VISION/MM | 88 |
 | GAP-AUDIO | 36 |
 | GAP-SEQ2SEQ | 18 |
-| **GAP subtotal** | **457** |
+| **GAP subtotal** | **455** |
 | META (`auto` boilerplate) | 1 |
 | **Total dirs** | **570** |
 
-Wire-level (distinct from dir-level): 80 unique converter wires (of 87
-spec blocks; `llama` carries mistral/internlm3/mixtral specs); 87
+Wire-level (distinct from dir-level): 88 unique converter wires (of 95
+spec blocks; `llama` carries mistral/internlm3/mixtral specs); 91
 implemented-builder wires; 99
 distinct catalog wires are matched by at least one HF directory.
 
@@ -296,7 +296,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `axk1` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `axk2` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `bailing_hybrid` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `bamba` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `bamba` | CONVERTER | `granitehybrid` | converter `BambaForCausalLM` shares the GraniteHybrid conversion (pinned llama.cpp `GraniteHybridModel` registers both); dense `feed_forward.*` MLP + `pre_ff_layernorm` + `final_layernorm` rules added; recurrent pattern from `layers_block_type` (`linear_attention`/`full_attention`); hf_config `bamba`->granitehybrid |
 | `bert_generation` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `bert_japanese` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `bertweet` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -382,7 +382,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `gemma4_unified` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `gemma4_unified_assistant` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `git` | GAP-TEXT | `-` | no catalog wire / no converter spec |
-| `glm` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `glm` | CONVERTER | `chatglm` | modern HF `glm` modeling (`model.*` names, separate q/k/v+bias, fused `gate_up_proj`) rules merged into the ChatGlm converter spec on wire `chatglm` (disjoint from legacy ChatGLM names); metadata fallbacks for `max_position_embeddings`/`rms_norm_eps`/`rope_theta`; hf_config `glm`->chatglm (partial rotary 0.5) |
 | `glm46v` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `glm4_moe_lite` | GAP-TEXT | `-` | proven blocker: MLA attention (`q_a/q_b/kv_a_with_mqa`, `qk_nope/qk_rope` split dims, `v_head_dim`) in the DeepSeekV2 lineage (pinned llama.cpp `Glm4MoeLiteModel(DeepseekV2Model)` -> DEEPSEEK2), not the standard-attention `glm4moe` builder |
 | `glm4v` | GAP-TEXT | `-` | no catalog wire / no converter spec |
@@ -446,7 +446,7 @@ or llama.cpp-only families). They are **not** HF mappings:
 | `minicpmv4_7` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `minimax` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `ministral` | CONVERTER | `qwen2` | converter `MinistralForCausalLM` + `MinistralModel` aliases on `qwen2`; qwen2 dense llama layout; sliding window / `layer_types` recorded but no Fusion SWA slot; no attention bias in HF checkpoints |
-| `ministral3` | GAP-TEXT | `-` | no catalog wire / no converter spec |
+| `ministral3` | GAP-TEXT | `-` | proven blocker: `mistral3` builder exists but explicitly fails loudly on attention temperature scaling; HF applies llama4 scaling (default `llama_4_scaling_beta=0.1`, yarn rope) with no Fusion IR slot - needs arch-agent temperature-scale support before mapping (pinned llama.cpp emits `attn_temperature_scale` metadata) |
 | `mlcd` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mllama` | GAP-TEXT | `-` | no catalog wire / no converter spec |
 | `mluke` | GAP-TEXT | `-` | no catalog wire / no converter spec |
