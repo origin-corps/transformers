@@ -7,8 +7,10 @@
 #include "adapters/hf_model_converter.h"
 #include "adapters/model_wire.h"
 #include "adapters/quant_wire.h"
+#include "quant/arch_model.h"
 #include "quant/model.h"
 #include "quant/moe_model.h"
+#include "quant/quant_arch_load.h"
 #include "quant/quant_format.h"
 
 #include <cmath>
@@ -653,6 +655,250 @@ void test_moe_e2e_qwen2moe() {
     check(same, "MoEModel .quant logits bitwise equal wire-path logits");
 }
 
+void test_mixtral_e2e() {
+    std::vector<RawFixture> tensors;
+    tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 8}, seqf(100, 40)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.weight", {8, 8}, seqf(0, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.weight", {4, 8}, seqf(200, 32)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.weight", {4, 8}, seqf(300, 32)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.weight", {8, 8}, seqf(400, 64)));
+    tensors.push_back(raw_f32("model.layers.0.block_sparse_moe.gate.weight", {2, 8}, seqf(450, 16)));
+    tensors.push_back(raw_f32("model.layers.0.block_sparse_moe.experts.0.w1.weight", {8, 8}, seqf(500, 64)));
+    tensors.push_back(raw_f32("model.layers.0.block_sparse_moe.experts.1.w1.weight", {8, 8}, seqf(600, 64)));
+    tensors.push_back(raw_f32("model.layers.0.block_sparse_moe.experts.0.w2.weight", {8, 8}, seqf(700, 64)));
+    tensors.push_back(raw_f32("model.layers.0.block_sparse_moe.experts.1.w2.weight", {8, 8}, seqf(800, 64)));
+    tensors.push_back(raw_f32("model.layers.0.block_sparse_moe.experts.0.w3.weight", {8, 8}, seqf(900, 64)));
+    tensors.push_back(raw_f32("model.layers.0.block_sparse_moe.experts.1.w3.weight", {8, 8}, seqf(1000, 64)));
+    tensors.push_back(raw_f32("model.layers.0.input_layernorm.weight", {8}, seqf(1200, 8)));
+    tensors.push_back(raw_f32("model.layers.0.post_attention_layernorm.weight", {8}, seqf(1300, 8)));
+    tensors.push_back(raw_f32("model.norm.weight", {8}, seqf(1400, 8)));
+    tensors.push_back(raw_f32("lm_head.weight", {5, 8}, seqf(1500, 40)));
+    const auto dir = make_hf_case(
+        "fixture_quant_wire_mixtral",
+        "{\"architectures\":[\"MixtralForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"num_local_experts\":2,\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5}",
+        tensors);
+    HfConversionOptions options;
+    HfConversionReport rep_gguf, rep_quant;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_mixtral_bridge.gguf", options, rep_gguf);
+    check(rep_gguf.ok, "Mixtral HF -> GGUF: " +
+                           (rep_gguf.errors.empty() ? std::string{} : rep_gguf.errors.front()));
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_mixtral_native.quant", options, rep_quant);
+    check(rep_quant.ok, "Mixtral HF -> .quant: " +
+                            (rep_quant.errors.empty() ? std::string{} : rep_quant.errors.front()));
+    if (!rep_gguf.ok || !rep_quant.ok) return;
+
+    ModelWireFile from_gguf;
+    ModelWireIoResult io;
+    read_model_wire_file("fixture_mixtral_bridge.gguf", from_gguf, io);
+    check(io.ok, "Mixtral bridge readable: " + io.error);
+    check(quant_wire_unmirrored_message("fixture_mixtral_native.quant").empty(),
+          "Mixtral .quant fully native-mirrored");
+
+    quant::TransformerConfig cfg;
+    cfg.vocab_size = 5;
+    cfg.hidden_size = 8;
+    cfg.num_layers = 1;
+    cfg.num_heads = 2;
+    cfg.num_kv_heads = 1;
+    cfg.head_dim = 4;
+    cfg.ffn_hidden_size = 16;
+    cfg.max_seq_len = 128;
+    quant::moe::MoEAllConfig moe_cfg;
+    moe_cfg.num_experts = 2;
+    moe_cfg.top_k = 2;
+    moe_cfg.expert_hidden_size = 8;
+    moe_cfg.use_shared_expert = false;
+    moe_cfg.num_shared_experts = 0;
+
+    quant::MoEModel moe_quant(cfg, moe_cfg);
+    bool loaded = false;
+    try {
+        moe_quant.load("fixture_mixtral_native.quant");
+        loaded = true;
+    } catch (const std::exception& e) {
+        check(false, std::string("Mixtral MoEModel::load(.quant) succeeds: ") + e.what());
+    }
+    if (!loaded) return;
+
+    quant::MoEModel moe_wire(cfg, moe_cfg);
+    auto copy_into = [&](quant::Tensor& dst, const ModelWireTensor* src, size_t float_off) {
+        const auto vals = read_wire_f32(*src);
+        std::memcpy(dst.data<float>(), vals.data() + float_off,
+                    static_cast<size_t>(dst.numel()) * sizeof(float));
+    };
+    copy_into(moe_wire.tok_embeddings->weight, from_gguf.find_tensor("token_embd.weight"), 0);
+    copy_into(moe_wire.norm->weight, from_gguf.find_tensor("output_norm.weight"), 0);
+    copy_into(moe_wire.lm_head->weight, from_gguf.find_tensor("output.weight"), 0);
+    auto& blk = moe_wire.layers[0];
+    copy_into(blk.attention_norm.weight, from_gguf.find_tensor("blk.0.attn_norm.weight"), 0);
+    copy_into(blk.ffn_norm.weight, from_gguf.find_tensor("blk.0.ffn_norm.weight"), 0);
+    copy_into(blk.attention.q_proj.weight, from_gguf.find_tensor("blk.0.attn_q.weight"), 0);
+    copy_into(blk.attention.k_proj.weight, from_gguf.find_tensor("blk.0.attn_k.weight"), 0);
+    copy_into(blk.attention.v_proj.weight, from_gguf.find_tensor("blk.0.attn_v.weight"), 0);
+    copy_into(blk.attention.o_proj.weight, from_gguf.find_tensor("blk.0.attn_output.weight"), 0);
+    copy_into(blk.moe->router_weight.weight, from_gguf.find_tensor("blk.0.ffn_gate_inp.weight"), 0);
+    const ModelWireTensor* gate_exps = from_gguf.find_tensor("blk.0.ffn_gate_exps.weight");
+    const ModelWireTensor* up_exps = from_gguf.find_tensor("blk.0.ffn_up_exps.weight");
+    const ModelWireTensor* down_exps = from_gguf.find_tensor("blk.0.ffn_down_exps.weight");
+    for (uint64_t e = 0; e < 2; ++e) {
+        copy_into(blk.moe->experts[e].gate_proj.weight, gate_exps, static_cast<size_t>(e * 64));
+        copy_into(blk.moe->experts[e].up_proj.weight, up_exps, static_cast<size_t>(e * 64));
+        copy_into(blk.moe->experts[e].down_proj.weight, down_exps, static_cast<size_t>(e * 64));
+    }
+
+    quant::Tensor ids(quant::Shape{1, 2});
+    quant::Tensor pos(quant::Shape{1, 2});
+    ids.data<float>()[0] = 3.0f;
+    ids.data<float>()[1] = 4.0f;
+    pos.data<float>()[0] = 0.0f;
+    pos.data<float>()[1] = 1.0f;
+    const quant::Tensor logits_q = moe_quant.forward(ids, pos, nullptr);
+    const quant::Tensor logits_w = moe_wire.forward(ids, pos, nullptr);
+    bool same = logits_q.numel() == logits_w.numel() && logits_q.numel() > 0;
+    for (int64_t i = 0; i < logits_q.numel() && same; ++i)
+        same = std::memcmp(&logits_q.data<float>()[i], &logits_w.data<float>()[i],
+                           sizeof(float)) == 0;
+    check(same, "Mixtral MoEModel .quant logits bitwise equal wire-path logits");
+}
+
+void test_gemma_loudfail_and_generic() {
+    std::vector<RawFixture> tensors;
+    tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 8}, seqf(100, 40)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.weight", {8, 8}, seqf(0, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.weight", {8, 8}, seqf(200, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.weight", {8, 8}, seqf(300, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.weight", {8, 8}, seqf(400, 64)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate_proj.weight", {16, 8}, seqf(500, 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.down_proj.weight", {8, 16}, seqf(600, 128)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.up_proj.weight", {16, 8}, seqf(700, 128)));
+    tensors.push_back(raw_f32("model.layers.0.input_layernorm.weight", {8}, seqf(800, 8)));
+    tensors.push_back(raw_f32("model.layers.0.post_attention_layernorm.weight", {8}, seqf(810, 8)));
+    tensors.push_back(raw_f32("model.layers.0.pre_feedforward_layernorm.weight", {8}, seqf(820, 8)));
+    tensors.push_back(raw_f32("model.layers.0.post_feedforward_layernorm.weight", {8}, seqf(830, 8)));
+    tensors.push_back(raw_f32("model.norm.weight", {8}, seqf(1000, 8)));
+    const auto dir = make_hf_case(
+        "fixture_quant_wire_gemma2",
+        "{\"architectures\":[\"Gemma2ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":8192,\"rms_norm_eps\":1e-6,\"head_dim\":4,"
+        "\"sliding_window\":4096,\"attn_logit_softcapping\":50.0,\"final_logit_softcapping\":30.0}",
+        tensors);
+    HfConversionOptions options;
+    HfConversionReport rep;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_gemma2_native.quant", options, rep);
+    check(rep.ok, "Gemma2 HF -> .quant conversion succeeds (wire path): " +
+                      (rep.errors.empty() ? std::string{} : rep.errors.front()));
+    if (!rep.ok) return;
+
+    // No DenseModel aliases for gemma (softcap/sliding-window semantics the
+    // native class cannot reproduce): native load must fail loudly by name.
+    quant::QuantReader native("fixture_gemma2_native.quant");
+    check(native.valid(), "Gemma2 .quant native-valid");
+    bool has_alias = false;
+    for (const std::string& n : native.tensor_names())
+        has_alias = has_alias || n == "tok_embeddings.weight";
+    check(!has_alias, "Gemma2 .quant carries no DenseModel aliases");
+    bool threw = false;
+    std::string what;
+    try {
+        quant::DenseModel dense;
+        dense.load("fixture_gemma2_native.quant");
+    } catch (const std::exception& e) {
+        threw = true;
+        what = e.what();
+    }
+    check(threw && what.find("tok_embeddings.weight") != std::string::npos,
+          "Gemma2 DenseModel::load fails loud naming missing tensor: " + what);
+
+    const std::string msg = quant_wire_unmirrored_message("fixture_gemma2_native.quant");
+    check(msg.find("gemma2") != std::string::npos && msg.find("native") != std::string::npos,
+          "Gemma2 unmirrored message names arch+reason: " + msg);
+
+    // Generic arch loader (executor path) consumes the wire section.
+    quant::FusionFileManifest manifest;
+    std::string err;
+    check(quant::load_quant_arch_manifest("fixture_gemma2_native.quant", manifest, &err),
+          "Gemma2 .quant generic arch manifest loads: " + err);
+    const quant::FusionKvValue* arch_kv = manifest.find_kv("general.architecture");
+    check(arch_kv != nullptr && arch_kv->kind == quant::FusionKvValue::Kind::kStr &&
+              arch_kv->str == "gemma2",
+          "Gemma2 manifest architecture == gemma2");
+
+    // Boot peek helper (runtime coordination point).
+    std::string peek_arch;
+    uint32_t peek_ctx = 0;
+    bool peek_tmpl = true;
+    check(quant_wire_peek_info("fixture_gemma2_native.quant", peek_arch, peek_ctx, peek_tmpl),
+          "Gemma2 .quant peek succeeds");
+    check(peek_arch == "gemma2" && peek_ctx == 8192,
+          "Gemma2 peek arch/context: " + peek_arch + "/" + std::to_string(peek_ctx));
+}
+
+void test_qwen3moe_no_alias_loudfail() {
+    std::vector<RawFixture> tensors;
+    tensors.push_back(raw_f32("model.embed_tokens.weight", {5, 8}, seqf(100, 40)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_proj.weight", {8, 8}, seqf(0, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_proj.weight", {4, 8}, seqf(200, 32)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.v_proj.weight", {4, 8}, seqf(300, 32)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.o_proj.weight", {8, 8}, seqf(400, 64)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.q_norm.weight", {4}, seqf(450, 4)));
+    tensors.push_back(raw_f32("model.layers.0.self_attn.k_norm.weight", {4}, seqf(460, 4)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.gate.weight", {2, 8}, seqf(470, 16)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.experts.gate_up_proj.weight", {2, 16, 8}, seqf(0, 256)));
+    tensors.push_back(raw_f32("model.layers.0.mlp.experts.down_proj.weight", {2, 8, 8}, seqf(1000, 128)));
+    tensors.push_back(raw_f32("model.layers.0.input_layernorm.weight", {8}, seqf(1400, 8)));
+    tensors.push_back(raw_f32("model.layers.0.post_attention_layernorm.weight", {8}, seqf(1500, 8)));
+    tensors.push_back(raw_f32("model.norm.weight", {8}, seqf(1600, 8)));
+    tensors.push_back(raw_f32("lm_head.weight", {5, 8}, seqf(1700, 40)));
+    const auto dir = make_hf_case(
+        "fixture_quant_wire_qwen3moe",
+        "{\"architectures\":[\"Qwen3MoeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":256,\"rms_norm_eps\":1e-5,"
+        "\"num_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":8}",
+        tensors);
+    HfConversionOptions options;
+    HfConversionReport rep;
+    convert_hf_dir_to_model_wire(dir.string(), "fixture_qwen3moe_native.quant", options, rep);
+    check(rep.ok, "Qwen3MoE HF -> .quant conversion succeeds (wire path): " +
+                      (rep.errors.empty() ? std::string{} : rep.errors.front()));
+    if (!rep.ok) return;
+    quant::QuantReader native("fixture_qwen3moe_native.quant");
+    bool has_alias = false;
+    for (const std::string& n : native.tensor_names())
+        has_alias = has_alias || n == "tok_embeddings.weight";
+    check(!has_alias, "Qwen3MoE (QK-norm) carries no DenseModel/MoEModel aliases");
+    const std::string msg = quant_wire_unmirrored_message("fixture_qwen3moe_native.quant");
+    check(msg.find("QK-norm") != std::string::npos,
+          "Qwen3MoE unmirrored message names QK-norm reason: " + msg);
+}
+
+void test_uneven_stack_loudfail() {
+    ModelWireFile f;
+    f.metadata.emplace_back("general.architecture", ModelWireValue::make_string("qwen2moe"));
+    f.metadata.emplace_back("qwen2moe.expert_count", ModelWireValue::make_uint32(2));
+    f.tensors.push_back(make_tensor("blk.0.ffn_gate_exps.weight", {8, 8, 3}, 0,
+                                    f32_bytes(f32_seq(0.0f, 192))));
+    ModelWireIoResult io;
+    write_quant_wire_file("fixture_wire_uneven.quant", f, io);
+    check(!io.ok, "uneven stacked experts write fails");
+    check(io.error.find("blk.0.ffn_gate_exps.weight") != std::string::npos &&
+              io.error.find("expert_count") != std::string::npos,
+          "uneven stack error names tensor+expert_count: " + io.error);
+}
+
+void test_peek_llama() {
+    std::string arch;
+    uint32_t ctx = 0;
+    bool tmpl = true;
+    check(quant_wire_peek_info("fixture_hf_native.quant", arch, ctx, tmpl),
+          "llama .quant peek succeeds");
+    check(arch == "llama" && ctx == 128,
+          "llama peek arch/context: " + arch + "/" + std::to_string(ctx));
+}
+
 void test_loud_failures() {
     ModelWireIoResult io;
     auto expect_write_fail = [&](ModelWireFile f, const char* needle, const char* what) {
@@ -762,6 +1008,11 @@ int main() {
     test_hf_gptq_to_quant();
     test_unmirrored_message();
     test_moe_e2e_qwen2moe();
+    test_mixtral_e2e();
+    test_gemma_loudfail_and_generic();
+    test_qwen3moe_no_alias_loudfail();
+    test_uneven_stack_loudfail();
+    test_peek_llama();
     test_loud_failures();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

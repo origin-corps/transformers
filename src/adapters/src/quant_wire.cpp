@@ -295,6 +295,35 @@ bool validate_wire_file(const ModelWireFile& file, std::string& error) {
             return false;
         }
     }
+    // Stacked-expert geometry must agree with declared expert_count when
+    // present (uneven stacks fail loud by name instead of slicing wrong).
+    {
+        const ModelWireValue* arch_v = file.find_metadata("general.architecture");
+        const std::string arch = arch_v != nullptr ? arch_v->as_string().value_or("") : "";
+        if (!arch.empty()) {
+            if (const ModelWireValue* ec = file.find_metadata(arch + ".expert_count")) {
+                std::optional<uint64_t> want;
+                if (auto u = ec->as_unsigned()) want = *u;
+                else if (auto s = ec->as_signed()) want = static_cast<uint64_t>(*s);
+                if (want.has_value()) {
+                    for (const ModelWireTensor& t : file.tensors) {
+                        const bool stacked =
+                            t.dimensions.size() == 3 &&
+                            (t.name.find(".ffn_gate_exps.weight") != std::string::npos ||
+                             t.name.find(".ffn_up_exps.weight") != std::string::npos ||
+                             t.name.find(".ffn_down_exps.weight") != std::string::npos);
+                        if (stacked && t.dimensions.back() != *want) {
+                            error = "stacked expert tensor '" + t.name + "' has " +
+                                    std::to_string(t.dimensions.back()) +
+                                    " experts but metadata " + arch +
+                                    ".expert_count declares " + std::to_string(*want);
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
     std::set<std::string> names;
     for (const ModelWireTensor& tensor : file.tensors) {
         if (tensor.name.empty() || tensor.name.find('\0') != std::string::npos) {
@@ -375,6 +404,33 @@ TransformerConfig wire_config_blob(const ModelWireFile& file) {
         }
     }
     return cfg;
+}
+
+// Native-class eligibility for dense aliases: only archs whose semantics
+// DenseModel/MoEModel reproduce EXACTLY (proven families: llama dense +
+// llama-wire-arch MoE such as mixtral, and qwen2moe). QK-norm archs
+// (qwen3moe/qwen3: attn_q_norm/attn_k_norm tensors) are excluded because
+// the native classes have no QK norm — aliasing them would load silently
+// wrong logits. Everything else stays wire-section-only for native load
+// (generic arch loader still consumes it) and fails loud there.
+bool native_alias_eligible(const ModelWireFile& file, std::string& reason) {
+    const ModelWireValue* arch_v = file.find_metadata("general.architecture");
+    const std::string arch = arch_v != nullptr ? arch_v->as_string().value_or("") : "";
+    for (const ModelWireTensor& t : file.tensors) {
+        if (t.name.find("attn_q_norm") != std::string::npos ||
+            t.name.find("attn_k_norm") != std::string::npos) {
+            reason = "architecture '" + arch +
+                     "' carries QK-norm tensors (attn_q_norm/attn_k_norm) which "
+                     "DenseModel/MoEModel cannot represent";
+            return false;
+        }
+    }
+    if (arch != "llama" && arch != "qwen2moe") {
+        reason = "architecture '" + arch +
+                 "' has no exact DenseModel/MoEModel mapping (allowlist: llama, qwen2moe)";
+        return false;
+    }
+    return true;
 }
 
 // DenseModel/MoEModel alias for one llama-family wire tensor name
@@ -462,6 +518,15 @@ std::string quant_wire_unmirrored_message(const std::string& path) {
     ModelWireIoResult io;
     read_quant_wire_file(path, wire, io);
     if (!io.ok) return "cannot read wire section of '" + path + "': " + io.error;
+    {
+        std::string reason;
+        if (!native_alias_eligible(wire, reason)) {
+            return "no exact native DenseModel/MoEModel mapping for '" + path +
+                   "': " + reason +
+                   "; tensors exist only in the wire section for native load "
+                   "(generic arch loader still applies)";
+        }
+    }
     auto ends_with = [](const std::string& s, const char* suffix) {
         const size_t n = std::strlen(suffix);
         return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
@@ -493,6 +558,81 @@ std::string quant_wire_unmirrored_message(const std::string& path) {
         }
     }
     return "";
+}
+
+bool quant_wire_peek_info(const std::string& path, std::string& arch_out,
+                          uint32_t& context_out, bool& has_chat_template_out) {
+    arch_out.clear();
+    context_out = 0;
+    has_chat_template_out = false;
+    std::vector<uint8_t> bytes;
+    if (!read_whole_file(path, bytes)) return false;
+    if (bytes.size() < sizeof(QuantHeader) + kFooterBytes) return false;
+    if (std::memcmp(bytes.data(), "QUA1", 4) != 0) return false;
+    const uint32_t flags = le_u32(bytes.data() + 8);
+    if ((flags & QUANT_FLAG_WIRE_SECTION) == 0) return false;
+    uint64_t payload_end = bytes.size();
+    if ((flags & QUANT_FLAG_SHA256_TAG) != 0) {
+        if (payload_end < QUANT_SHA256_TAG_BYTES) return false;
+        payload_end -= QUANT_SHA256_TAG_BYTES;
+    }
+    if (payload_end < kFooterBytes + sizeof(QuantHeader)) return false;
+    const uint8_t* footer = bytes.data() + (payload_end - kFooterBytes);
+    if (std::memcmp(footer, kFooterMagic, 4) != 0) return false;
+    const uint64_t section_offset = le_u64(footer + 4);
+    const uint64_t section_len = le_u64(footer + 12);
+    if (section_offset > payload_end - kFooterBytes ||
+        section_len > payload_end - kFooterBytes - section_offset ||
+        section_len < 32) {
+        return false;
+    }
+    const uint8_t* section = bytes.data() + section_offset;
+    if (std::memcmp(section, kSectionMagic, 4) != 0) return false;
+    SectionCursor c{section, static_cast<size_t>(section_len), 0};
+    c.pos = 4;
+    uint32_t section_version = 0, wire_version = 0, alignment = 0;
+    uint64_t meta_count = 0, tensor_count = 0;
+    if (!c.take_u32(section_version) || !c.take_u32(wire_version) || !c.take_u32(alignment) ||
+        !c.take_u64(meta_count) || !c.take_u64(tensor_count)) {
+        return false;
+    }
+    if (section_version != kSectionVersion) return false;
+    if (meta_count > c.remaining() / 12) return false;
+    std::optional<uint64_t> context;
+    std::optional<uint64_t> arch_context;
+    for (uint64_t i = 0; i < meta_count; ++i) {
+        std::string key;
+        uint32_t code = 0;
+        if (!c.take_string(key) || !c.take_u32(code)) return false;
+        if (code > static_cast<uint32_t>(ModelWireValueType::Float64)) return false;
+        ModelWireValue value;
+        std::string err;
+        if (!value_from_section(c, static_cast<ModelWireValueType>(code), value, err))
+            return false;
+        if (key == "general.architecture") {
+            arch_out = value.as_string().value_or("");
+        } else if (key == "tokenizer.chat_template") {
+            has_chat_template_out = true;
+        }
+        const bool is_context_key =
+            key.size() >= 15 && key.compare(key.size() - 15, 15, ".context_length") == 0;
+        if (is_context_key) {
+            std::optional<uint64_t> v;
+            if (auto u = value.as_unsigned()) v = *u;
+            else if (auto s = value.as_signed()) v = static_cast<uint64_t>(*s);
+            if (v.has_value()) {
+                if (!arch_out.empty() &&
+                    key == arch_out + ".context_length") {
+                    arch_context = *v;
+                } else if (!context.has_value()) {
+                    context = *v;
+                }
+            }
+        }
+    }
+    const auto chosen = arch_context.has_value() ? arch_context : context;
+    if (chosen.has_value()) context_out = static_cast<uint32_t>(*chosen);
+    return true;
 }
 
 void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
@@ -563,8 +703,10 @@ void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
         const size_t n = std::strlen(suffix);
         return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
     };
-    auto stacked_expert_kind = [&ends_with](const ModelWireTensor& t) -> const char* {
-        if (t.dimensions.size() != 3) return nullptr;
+    std::string alias_skip_reason;
+    const bool alias_eligible = native_alias_eligible(file, alias_skip_reason);
+    auto stacked_expert_kind = [&ends_with, alias_eligible](const ModelWireTensor& t) -> const char* {
+        if (!alias_eligible || t.dimensions.size() != 3) return nullptr;
         if (ends_with(t.name, ".ffn_gate_exps.weight")) return "gate_proj";
         if (ends_with(t.name, ".ffn_up_exps.weight")) return "up_proj";
         if (ends_with(t.name, ".ffn_down_exps.weight")) return "down_proj";
@@ -606,8 +748,10 @@ void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
         tensor_table.push_back(entry);
         tensor_names.push_back(tensor.name);
     }
-    // DenseModel/MoEModel aliases (name-based), sharing mirrored blocks.
+    // DenseModel/MoEModel aliases (name-based, eligibility-gated above),
+    // sharing mirrored blocks.
     for (const ModelWireTensor& tensor : file.tensors) {
+        if (!alias_eligible) break;
         const auto it = mirrored.find(tensor.name);
         if (it == mirrored.end()) continue;
         const std::string alias = dense_alias_for(tensor.name);
@@ -619,7 +763,7 @@ void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
         tensor_names.push_back(alias);
     }
     // Tied embeddings: lm_head aliases token_embd when output is absent.
-    if (file.find_tensor("output.weight") == nullptr) {
+    if (alias_eligible && file.find_tensor("output.weight") == nullptr) {
         const auto it = mirrored.find("token_embd.weight");
         if (it != mirrored.end()) {
             TensorEntry entry{};
