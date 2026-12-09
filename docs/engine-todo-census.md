@@ -418,6 +418,56 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Round 5 (rebase onto `2c229b9`; tracked 78 -> 71, bare 0 -> 0)
+
+Branch reset onto `2c229b9` (round-4 integrated there; mtmd-47 types since
+verified — runtime verify at this tip: 692 checks / 90 synthetic; live
+mtmd markers were re-checked before touching). Live rescan at tip:
+bare 0, tracked 78. After: bare 0, tracked 71 (7 implemented).
+
+Implemented (7) — tags removed:
+
+- **E-017** audio chunks of identical size now batch: `can_batch_with`
+  (audio: equal `n_tokens`, equal per-entry mel shapes, source/track
+  excluded) + batch-encode sums `n_tokens` over merged entries
+  (`fusion_mtmd.cpp`; the sum is required because the merged chunk's
+  scalar `n_tokens` otherwise undersizes the output).
+- **E-018** mtmd encode timings: context records last/total encode ms +
+  call count, logged under `print_timings` from
+  `fusion_mtmd_encode_chunk` and `fusion_mtmd_batch_encode`.
+- **E-032** attention mask unified: `build_vit_opts::attn_mask` +
+  `attn_mask_layers` replaced by one `attn_mask_for_layer(il)` callback;
+  all four setters migrated (mimo-audio, muse-glimmer, music3-gen,
+  deepseekocr2).
+- **E-033** `kq_scale` moved to `fusion_mtmd_hparams` (0 = derive
+  1/sqrt(d_head) in the graph ctor); gemma4v's post-construction override
+  became the loader-set `hparams.kq_scale = 1.0f`.
+- **E-078/E-079** `lora_adapters` is a dedicated server-context member,
+  seeded from `params_base.lora_adapters` at load; GET/SET_LORA and
+  `construct_lora_list` use it (base params no longer mutated at runtime).
+- **E-096** sampled-token probability is set at the result sites via new
+  `fusion_server_token_prob()`; `populate_token_probs` now only fills the
+  top-probs list (precomputed candidate list passed through, no double
+  softmax). Both non-spec and speculative sites migrated.
+
+Cross-checks (operator-ordered): E-077/E-083/E-093/E-090/E-091/E-094/E-072
+re-inspected against live code — none is safely implementable today; each
+marker was tightened with the exact blocker (stubbed
+`fusion_model_n_rs_seq()` returning 0 in `model_shim_runtime.cpp`;
+state-save API returning no covered-range; no batch token-removal API;
+no processed-count error surface; bool-only speculative-process result;
+aLoRA keep-last vs reject product decision). Likewise tightened: E-016
+(tokenize/graph padding agreement), E-023 (placeholder entry fabrication
+audit), E-038 (upstream pixtral config not vendored), E-052 (no SIGLU op
+in quant_tensor_glu enum). All remain loud at their sites.
+
+Round-5 counts (live grep): bare **0 -> 0**; tracked **78 -> 71**.
+Tests `-j1`: `test_jinja_fixes` (38), `test_preset_env` (9),
+`test_model_schema_specfields` (10), `test_server_base64_tokens` (10),
+`test_kv_server_lifecycle` (41 checks), `fusion_mtmd_runtime_verify`
+(692 checks), `fusion_mtmd_media_smoke` — all pass; full build clean.
+Never built/ran: `test_grammar*`, `test_fusion_seams`. No push/PR.
+
 ## Round 3 (rebase onto `698df31`; tracked 104 -> 94, bare 0 -> 0)
 
 Branch reset onto integrator tip `698df31` (round-2 already integrated
