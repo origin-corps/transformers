@@ -165,6 +165,9 @@ struct FusionArchCparams {
     // cparams so a runtime context can flip causality per batch (media
     // chunks) without mutating shared model hyperparameters.
     int32_t causal_attn = -1;
+    // Encoder-graph selection for two-phase archs (EAGLE3 feature
+    // fusion). Default false = decoder graph (all existing builders).
+    bool encoder_graph = false;
 };
 
 enum class FusionNormType : int32_t { kRms = 0, kLayer, kGroup };

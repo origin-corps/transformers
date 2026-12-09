@@ -616,6 +616,27 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+class FusionEagle3Model final : public FusionArchModelBase {
+public:
+    FusionEagle3Model() : FusionArchModelBase(QuantArch::Eagle3) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+    const FusionTensor& fc() const { return fc_; }
+    const FusionTensor& output_norm_enc() const { return output_norm_enc_; }
+    int64_t n_embd_inp_enc() const { return n_embd_inp_enc_; }
+    bool norm_before_residual() const { return norm_before_residual_; }
+    bool norm_before_fc() const { return norm_before_fc_; }
+
+private:
+    FusionTensor fc_;              // target-feature fusion projection ("fc.weight")
+    FusionTensor output_norm_enc_; // optional pre-fc norm ("enc.output_norm")
+    int64_t n_embd_inp_enc_ = 0;   // 3 * target_hidden_size
+    std::vector<uint32_t> target_layer_ids_;
+    bool norm_before_residual_ = false;
+    bool norm_before_fc_ = false;
+};
+
 class FusionLimiteModel final : public FusionArchModelBase {
 public:
     FusionLimiteModel() : FusionArchModelBase(QuantArch::Limite) {}

@@ -4038,6 +4038,163 @@ int main() {
     }
 
 
+    // Eagle3 numeric check: draft decoder layer with inp_g input; KV
+    // cache threaded; two steps equal one-shot bitwise.
+    {
+        namespace Q = quant;
+        std::printf("case eagle3_two_step_vs_oneshot ...\n");
+        constexpr int64_t n_embd_e = 32;
+        constexpr int64_t n_vocab_e = 50;
+        constexpr int64_t n_ff_e = 64;
+        constexpr int64_t n_enc_e = 96; // 3 * target_hidden 32
+
+        Q::FusionFileManifest fm;
+        const std::string a = "eagle3";
+        auto put_u32 = [&](const std::string & k, uint32_t v) { fm.kv[k] = Q::FusionKvValue::make_u32(v); };
+        auto put_f32 = [&](const std::string & k, float v) { fm.kv[k] = Q::FusionKvValue::make_f32(v); };
+        auto put_str = [&](const std::string & k, const std::string & v) { fm.kv[k] = Q::FusionKvValue::make_str(v); };
+        fm.kv[a + ".target_layers"] = [] {
+            Q::FusionKvValue v; v.kind = Q::FusionKvValue::Kind::kArrU32; v.arr_u32 = {2, 5, 9}; return v;
+        }();
+        put_str("general.architecture", a);
+        put_str("general.name", "numeric-eagle3");
+        put_u32(a + ".context_length", 128);
+        put_u32(a + ".embedding_length", n_embd_e);
+        put_u32(a + ".block_count", 1);
+        put_u32(a + ".feed_forward_length", n_ff_e);
+        put_u32(a + ".attention.head_count", 4);
+        put_u32(a + ".attention.head_count_kv", 2);
+        put_u32(a + ".attention.key_length", 8);
+        put_u32(a + ".attention.value_length", 8);
+        put_u32(a + ".vocab_size", n_vocab_e);
+        put_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+        put_u32(a + ".target_hidden_size", 32);
+
+        auto tensor = [&](const std::string & n, std::array<int64_t, 4> d) { fm.tensors[n] = d; };
+        tensor("token_embd.weight", {n_embd_e, n_vocab_e, 1, 1});
+        tensor("output_norm.weight", {n_embd_e, 1, 1, 1});
+        tensor("output.weight", {n_embd_e, n_vocab_e, 1, 1});
+        tensor("fc.weight", {n_enc_e, n_embd_e, 1, 1});
+        tensor("blk.0.attn_norm.weight", {n_embd_e, 1, 1, 1});
+        tensor("blk.0.attn_norm_2.weight", {n_embd_e, 1, 1, 1});
+        tensor("blk.0.attn_q.weight", {2 * n_embd_e, 8 * 4, 1, 1});
+        tensor("blk.0.attn_k.weight", {2 * n_embd_e, 8 * 2, 1, 1});
+        tensor("blk.0.attn_v.weight", {2 * n_embd_e, 8 * 2, 1, 1});
+        tensor("blk.0.attn_output.weight", {8 * 4, n_embd_e, 1, 1});
+        tensor("blk.0.ffn_norm.weight", {n_embd_e, 1, 1, 1});
+        tensor("blk.0.ffn_gate.weight", {n_embd_e, n_ff_e, 1, 1});
+        tensor("blk.0.ffn_up.weight", {n_embd_e, n_ff_e, 1, 1});
+        tensor("blk.0.ffn_down.weight", {n_ff_e, n_embd_e, 1, 1});
+
+        auto res = Q::make_arch_model(Q::QuantArch::Eagle3, fm);
+        if (!res.model) {
+            std::printf("FAIL eagle3 model load: %s\n", res.error.c_str());
+            ++failures;
+        } else {
+            std::unordered_map<std::string, std::vector<float>> weights;
+            auto add_weight = [&](const std::string & name, size_t n, float scale, int seed, float constant = 0.0f) {
+                auto & v = weights[name];
+                v.assign(n, constant);
+                if (constant == 0.0f) {
+                    for (size_t i = 0; i < v.size(); ++i) {
+                        v[i] = scale * std::sin(0.7f * static_cast<float>(i + 1) + static_cast<float>(seed));
+                    }
+                }
+            };
+            add_weight("token_embd.weight", static_cast<size_t>(n_embd_e * n_vocab_e), 0.1f, 1);
+            add_weight("output.weight", static_cast<size_t>(n_embd_e * n_vocab_e), 0.1f, 2);
+            add_weight("output_norm.weight", static_cast<size_t>(n_embd_e), 0.0f, 0, 1.0f);
+            add_weight("fc.weight", static_cast<size_t>(n_enc_e * n_embd_e), 0.1f, 3);
+            add_weight("blk.0.attn_norm.weight", static_cast<size_t>(n_embd_e), 0.0f, 0, 1.0f);
+            add_weight("blk.0.attn_norm_2.weight", static_cast<size_t>(n_embd_e), 0.0f, 0, 1.0f);
+            add_weight("blk.0.attn_q.weight", static_cast<size_t>(2 * n_embd_e * 8 * 4), 0.1f, 4);
+            add_weight("blk.0.attn_k.weight", static_cast<size_t>(2 * n_embd_e * 8 * 2), 0.1f, 5);
+            add_weight("blk.0.attn_v.weight", static_cast<size_t>(2 * n_embd_e * 8 * 2), 0.1f, 6);
+            add_weight("blk.0.attn_output.weight", static_cast<size_t>(8 * 4 * n_embd_e), 0.1f, 7);
+            add_weight("blk.0.ffn_norm.weight", static_cast<size_t>(n_embd_e), 0.0f, 0, 1.0f);
+            add_weight("blk.0.ffn_gate.weight", static_cast<size_t>(n_embd_e * n_ff_e), 0.1f, 8);
+            add_weight("blk.0.ffn_up.weight", static_cast<size_t>(n_embd_e * n_ff_e), 0.1f, 9);
+            add_weight("blk.0.ffn_down.weight", static_cast<size_t>(n_ff_e * n_embd_e), 0.1f, 10);
+
+            auto base_inputs = [&]() {
+                Inputs in;
+                for (const auto & [name, v] : weights) {
+                    in[name] = Q::FusionExecutorInput{v.data(), static_cast<int64_t>(v.size())};
+                }
+                return in;
+            };
+            std::vector<float> g_data(static_cast<size_t>(2 * n_embd_e));
+            for (size_t i = 0; i < g_data.size(); ++i) {
+                g_data[i] = 0.1f * std::sin(0.9f * static_cast<float>(i + 1));
+            }
+
+            std::vector<float> oneshot;
+            {
+                std::vector<float> tokens = {0.0f, 1.0f};
+                std::vector<float> pos = {0.0f, 1.0f};
+                auto in = base_inputs();
+                in["inp_tokens"] = Q::FusionExecutorInput{tokens.data(), 2};
+                in["inp_pos"] = Q::FusionExecutorInput{pos.data(), 2};
+                in["inp_g"] = Q::FusionExecutorInput{g_data.data(), static_cast<int64_t>(g_data.size())};
+                Q::FusionExecutor exec;
+                std::string error;
+                if (!exec.run(*res.model->build_arch_graph(Q::FusionUbatch{2, 2, 1}, {}), in, oneshot, &error)) {
+                    std::printf("FAIL eagle3 one-shot: %s\n", error.c_str());
+                    ++failures;
+                }
+            }
+            if (!oneshot.empty()) {
+                std::vector<float> stepped;
+                Q::FusionKvCache kv;
+                Q::FusionExecutor exec;
+                bool ok = true;
+                for (int step = 0; step < 2; ++step) {
+                    const float token = step == 0 ? 0.0f : 1.0f;
+                    const float pos_v = step == 0 ? 0.0f : 1.0f;
+                    auto in = base_inputs();
+                    in["inp_tokens"] = Q::FusionExecutorInput{&token, 1};
+                    in["inp_pos"] = Q::FusionExecutorInput{&pos_v, 1};
+                    in["inp_g"] = Q::FusionExecutorInput{g_data.data() + static_cast<size_t>(step) * n_embd_e, n_embd_e};
+                    Q::FusionExecutorRunOptions opts;
+                    opts.kv_in = &kv;
+                    opts.kv_out = &kv;
+                    std::vector<float> logits;
+                    std::string error;
+                    if (!exec.run(*res.model->build_arch_graph(Q::FusionUbatch{1, 1, 1}, {}), in, logits, &error, nullptr, opts)) {
+                        std::printf("FAIL eagle3 step %d: %s\n", step, error.c_str());
+                        ++failures;
+                        ok = false;
+                        break;
+                    }
+                    stepped.insert(stepped.end(), logits.begin(), logits.end());
+                }
+                if (ok) {
+                    if (oneshot.size() != stepped.size()) {
+                        std::printf("FAIL eagle3_two_step_vs_oneshot: size got=%zu want=%zu\n", stepped.size(), oneshot.size());
+                        ++failures;
+                    } else {
+                        size_t mismatches = 0;
+                        double max_diff = 0.0;
+                        for (size_t i = 0; i < oneshot.size(); ++i) {
+                            if (oneshot[i] != stepped[i]) {
+                                ++mismatches;
+                                double d = std::abs(static_cast<double>(oneshot[i]) - static_cast<double>(stepped[i]));
+                                if (d > max_diff) max_diff = d;
+                            }
+                        }
+                        if (mismatches != 0) {
+                            std::printf("FAIL eagle3_two_step_vs_oneshot: %zu/%zu mismatches max_diff=%g\n", mismatches,
+                                        oneshot.size(), max_diff);
+                            ++failures;
+                        } else {
+                            std::printf("ok: eagle3_two_step_vs_oneshot (%zu values bitwise)\n", oneshot.size());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Bailingmoe3 numeric check: single KDA layer + dense FFN; conv and
     // SSM recurrent states fed back; two steps equal one-shot bitwise.
     {
