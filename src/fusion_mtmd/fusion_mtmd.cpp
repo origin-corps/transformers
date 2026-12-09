@@ -740,6 +740,13 @@ static fusion_mtmd_text_model * fusion_mtmd_owned_text_load(const char * fname, 
     return model;
 }
 
+// Native .quant (QUA1) mmproj detection by magic (extension-independent).
+static bool fusion_mtmd_file_is_quant(const char * fname) {
+    std::ifstream f(fname, std::ios::binary);
+    char magic[4] = {0, 0, 0, 0};
+    return f && f.read(magic, 4) && std::memcmp(magic, "QUA1", 4) == 0;
+}
+
 // yue2: the NAR layers are a qwen3 text model
 static fusion_mtmd_text_model * fusion_mtmd_yue2_nar_load(const char * fname, quant_tensor_backend_dev_t device, const fusion_mtmd_hparams & hparams) {
     const fusion_mtmd_text_arch arch = FUSION_MTMD_TEXT_ARCH_QWEN3;
@@ -1015,14 +1022,23 @@ struct fusion_mtmd_context {
             ctx_gen_a = std::make_unique<fusion_mtmd_subcontext>(*models.gen_a, *backends, sctx_params);
         }
         if (models.gen_a && models.gen_a->proj_type == FUSION_MTMD_PROJECTOR_TYPE_YUE2_GEN && !no_alloc) {
+            if (fusion_mtmd_file_is_quant(mmproj_fname)) {
+                throw std::runtime_error("fusion_mtmd: native .quant mmproj does not support the yue2 NAR owned-text section; use the GGUF adapter bridge for this file");
+            }
             yue2_nar.reset(fusion_mtmd_yue2_nar_load(mmproj_fname, device, models.gen_a->hparams));
             yue2_flash_attn = ctx_params.flash_attn_type;
         }
         if (models.gen_a && models.gen_a->proj_type == FUSION_MTMD_PROJECTOR_TYPE_VOXCPM2_GEN && !no_alloc) {
+            if (fusion_mtmd_file_is_quant(mmproj_fname)) {
+                throw std::runtime_error("fusion_mtmd: native .quant mmproj does not support the voxcpm2 residual-LM owned-text section; use the GGUF adapter bridge for this file");
+            }
             voxcpm2_res.reset(fusion_mtmd_voxcpm2_res_load(mmproj_fname, device, models.gen_a->hparams));
             voxcpm2_flash_attn = ctx_params.flash_attn_type;
         }
         if (models.gen_a && models.gen_a->proj_type == FUSION_MTMD_PROJECTOR_TYPE_TINY_VOCA && !no_alloc) {
+            if (fusion_mtmd_file_is_quant(mmproj_fname)) {
+                throw std::runtime_error("fusion_mtmd: native .quant mmproj does not support the tiny-voca prosody/acoustic owned-text sections; use the GGUF adapter bridge for this file");
+            }
             using g = fusion_mtmd_graph_tiny_voca;
             const auto & hp = models.gen_a->hparams;
             tiny_voca_prosody .reset(fusion_mtmd_tiny_voca_stack_load(mmproj_fname, device, hp, "a.gen.prosody.",  g::n_prosody_layer));
