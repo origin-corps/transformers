@@ -28,7 +28,7 @@ namespace quant {
 // mock_gguf.h as FusionArchLoader.
 
 struct FusionKvValue {
-    enum class Kind : int32_t { kU32, kI32, kU64, kI64, kF32, kF64, kBool, kStr, kArrU32, kArrF32, kArrStr };
+    enum class Kind : int32_t { kU32, kI32, kU64, kI64, kF32, kF64, kBool, kStr, kArrU32, kArrF32, kArrStr, kArrI32 };
     Kind kind = Kind::kU32;
     uint64_t u64 = 0;
     int64_t i64 = 0;
@@ -36,6 +36,7 @@ struct FusionKvValue {
     bool boolean = false;
     std::string str;
     std::vector<uint32_t> arr_u32;
+    std::vector<int32_t> arr_i32;
     std::vector<float> arr_f32;
     std::vector<std::string> arr_str;
 
@@ -75,6 +76,9 @@ struct FusionArchLoader {
     bool get_u32_arr(const std::string& suffix, std::vector<uint32_t>& out, bool required = true) const;
     bool get_i32(const std::string& suffix, int32_t& out, bool required = true) const;
     bool get_f32(const std::string& suffix, float& out, bool required = true) const;
+    bool get_f32_arr(const std::string& suffix, std::vector<float>& out, bool required = true) const;
+    // int32 array (uint32 arrays bitcast per element; taps are small/-1).
+    bool get_i32_arr(const std::string& suffix, std::vector<int32_t>& out, bool required = true) const;
     bool get_bool(const std::string& suffix, bool& out, bool required = true) const;
     bool get_str(const std::string& suffix, std::string& out, bool required = true) const;
     // general.* metadata (no arch prefix)
@@ -155,6 +159,13 @@ struct FusionArchHyperparams {
     float kda_gate_lower_bound = 0.0f; // KDA/Bailingmoe3 gate lower bound (additive)
     float f_post_norm_eps = 0.0f;      // MuseSpark weightless post norms (additive)
     float f_attn_value_scale = 0.0f;   // MiMo2 attention output value scale (additive; 0 = unset)
+    // Limite (additive): XSA epsilon, MUDD cross-layer taps, final
+    // logit sigmoid capping {scale, shift, temperature} (0 = unset).
+    float f_xsa_eps = 0.0f;
+    uint32_t n_mudd_taps = 0;
+    uint32_t n_mudd_ff = 0;
+    std::vector<int32_t> mudd_tap_idx;
+    std::array<float, 3> final_logit_sigmoid_capping{0.0f, 0.0f, 0.0f};
     // GroveMoE chunk-expert routing (additive; 0 = unused by other archs)
     float expert_group_scale = 0.0f;
     uint32_t n_group_experts = 0;

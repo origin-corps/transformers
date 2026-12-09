@@ -137,6 +137,9 @@ struct Reader {
                 v.kind = FusionKvValue::Kind::kArrU32;
                 if (elem == kWireU32) {
                     for (uint64_t i = 0; i < n; ++i) v.arr_u32.push_back(u32());
+                } else if (elem == kWireI32) {
+                    v.kind = FusionKvValue::Kind::kArrI32;
+                    for (uint64_t i = 0; i < n; ++i) v.arr_i32.push_back(static_cast<int32_t>(u32()));
                 } else if (elem == kWireBool) {
                     need(static_cast<size_t>(n));
                     for (uint64_t i = 0; i < n; ++i) { v.arr_u32.push_back(p[0] != 0 ? 1u : 0u); p += 1; }
@@ -202,6 +205,10 @@ void put_kv(std::vector<uint8_t>& out, const std::string& key, const FusionKvVal
             put_u32(out, kWireArray); put_u32(out, kWireF32); put_u64(out, v.arr_f32.size());
             for (float x : v.arr_f32) put_f32(out, x);
             break;
+        case FusionKvValue::Kind::kArrI32:
+            put_u32(out, kWireArray); put_u32(out, kWireI32); put_u64(out, v.arr_i32.size());
+            for (int32_t x : v.arr_i32) put_u32(out, static_cast<uint32_t>(x));
+            break;
         case FusionKvValue::Kind::kArrStr:
             put_u32(out, kWireArray); put_u32(out, kWireStr); put_u64(out, v.arr_str.size());
             for (const auto& s : v.arr_str) put_str(out, s);
@@ -223,6 +230,18 @@ void MockGgufWriter::add_u32_array(const std::string& key, const std::vector<uin
     FusionKvValue v;
     v.kind = FusionKvValue::Kind::kArrU32;
     v.arr_u32 = values;
+    kv_.push_back({key, v});
+}
+void MockGgufWriter::add_i32_array(const std::string& key, const std::vector<int32_t>& values) {
+    FusionKvValue v;
+    v.kind = FusionKvValue::Kind::kArrI32;
+    v.arr_i32 = values;
+    kv_.push_back({key, v});
+}
+void MockGgufWriter::add_f32_array(const std::string& key, const std::vector<float>& values) {
+    FusionKvValue v;
+    v.kind = FusionKvValue::Kind::kArrF32;
+    v.arr_f32 = values;
     kv_.push_back({key, v});
 }
 void MockGgufWriter::add_tensor(const std::string& name, std::array<int64_t, 4> dims, ArchElemType type) {

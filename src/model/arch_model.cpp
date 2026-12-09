@@ -114,6 +114,37 @@ bool FusionArchLoader::get_i32(const std::string& suffix, int32_t& out, bool req
 bool FusionArchLoader::get_f32(const std::string& suffix, float& out, bool required) const {
     return read_f32(file, key(suffix), out, required);
 }
+bool FusionArchLoader::get_f32_arr(const std::string& suffix, std::vector<float>& out, bool required) const {
+    const FusionKvValue* v = require_kv(file, key(suffix), required);
+    if (v == nullptr) return false;
+    if (v->kind == FusionKvValue::Kind::kArrF32) {
+        out = v->arr_f32;
+        return true;
+    }
+    if (v->kind == FusionKvValue::Kind::kF32 || v->kind == FusionKvValue::Kind::kF64) {
+        out.assign(1, static_cast<float>(v->f64));
+        return true;
+    }
+    fail("metadata key is not a float32 array: " + key(suffix));
+}
+bool FusionArchLoader::get_i32_arr(const std::string& suffix, std::vector<int32_t>& out, bool required) const {
+    const FusionKvValue* v = require_kv(file, key(suffix), required);
+    if (v == nullptr) return false;
+    if (v->kind == FusionKvValue::Kind::kArrI32) {
+        out = v->arr_i32;
+        return true;
+    }
+    if (v->kind == FusionKvValue::Kind::kArrU32) {
+        out.clear();
+        for (uint32_t x : v->arr_u32) out.push_back(static_cast<int32_t>(x));
+        return true;
+    }
+    if (v->kind == FusionKvValue::Kind::kI32) {
+        out.assign(1, static_cast<int32_t>(v->i64));
+        return true;
+    }
+    fail("metadata key is not an int32 array: " + key(suffix));
+}
 bool FusionArchLoader::get_bool(const std::string& suffix, bool& out, bool required) const {
     const FusionKvValue* v = require_kv(file, key(suffix), required);
     if (v == nullptr) return false;
