@@ -336,6 +336,15 @@ Delivered in the converters wave 13 slice: 1 further spec (114 total,
 hs/resid weights+bias, token_embd vocab crop, conv squeeze, grouped-conv
 permute, balancing biases, gemma4 tokenizer export).
 
+Delivered in the converters wave 14 slice: 3 further specs (117 total,
+109 distinct wire architectures) — `sarashina2.py` text class (wire
+`llama`, `llm.` strip + `norm.` drop; vision class deferred, file
+partial), `xing.py` Xing4_0Model whole file (DeepseekV2 MLA base + mHC
+tensors + NextN kept + SPM vocab + hyper-connection metadata), and
+`dots3.py` Dots3NoteModel text class (per-kind SWA MLA geometry, lora
+rescale folding, DSA indexer, MTP embed remap; Mmproj deferred, file
+partial).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -348,7 +357,7 @@ tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `talkie.py`, `jais.py`, `mellum.py`, `grovemoe.py`, `k2_horizon.py`,
 `laguna.py`, `bailingmoe.py`, `dbrx.py`, `chameleon.py`, `grok.py`,
 `deci.py`, `jamba.py`, `limite.py`, `gpt_oss.py`, `ergo.py`,
-`chatglm.py`, `mamba.py`, `falcon_h1.py`, `plamo.py`, `zaya1.py` — 55 files.
+`chatglm.py`, `mamba.py`, `falcon_h1.py`, `plamo.py`, `zaya1.py`, `xing.py` — 56 files.
 Sentencepiece-tokenizer architectures among these (baichuan, bitnet,
 orion, internlm2/3, apertus, pangu-embedded, gemma-family and phi-family
 specs in partial files, ernie, arctic, minicpm3) now also convert from a
@@ -375,6 +384,8 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `hunyuan.py` | HunYuanModel (dense; dynamic rope), HunYuanMoEModel (stacking, shared_mlp) | HYV3Model, HunyuanVL vision/text classes |
 | `minimax.py` | MiniMaxText01Model + MiniMaxM1 (suppress tokens, residual scale), MiniMaxM2Model (w1/w2/w3 stacking) | MiniMaxM3Model, DSpark draft, M3 vision Mmproj |
 | `mimo.py` | MimoV2Model text (qkv split, SWA pattern, sinks, MXFP4 experts, MTP remap) | MiMoV2VisionAudio Mmproj; TP-sharded FP8 qkv loud-fails |
+| `sarashina2.py` | Sarashina2VLTextModel (llm. strip, norm. drop, wire llama) | Sarashina2VLVision Mmproj |
+| `dots3.py` | Dots3NoteModel text (SWA MLA geometry, lora rescale, indexer, MTP embed remap) | Dots3NoteMmproj |
 
 Wave-3 deferred candidates evaluated and deliberately not converted
 (missing upstream semantics in this converter's current shape, each a
@@ -391,9 +402,9 @@ classes (non-causal architectures outside the causal TextModel
 converter scope), and all remaining MmprojModel/vision/audio classes
 (vision field owns them).
 
-**Remaining**: of the 132 enumerated files below, 55 are whole-file
-done, 15 are partial (above, excluding llama.py/qwen.py which L8 already
-counted as delivered-partial), and **62 files are untouched** — each a
+**Remaining**: of the 132 enumerated files below, 56 are whole-file
+done, 17 are partial (above, excluding llama.py/qwen.py which L8 already
+counted as delivered-partial), and **59 files are untouched** — each a
 tracked follow-up, one architecture (or one file group) per future
 slice, never partially merged. Exact enumeration (132 files under
 pinned conversion/, excluding llama.py, qwen.py and __init__.py):
