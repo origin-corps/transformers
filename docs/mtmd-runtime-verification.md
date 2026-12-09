@@ -185,6 +185,9 @@ Last run on this host (quant-first batch 2 on integrator `3534208`):
 Last run on this host (quant-first batch 3 on integrator `98036ea`):
 `827 checks, 0 failures`,
 `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+Last run on this host (quant-first batch 4 on integrator `dd78451`):
+`963 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 plus `fusion_mtmd_media_smoke`, `fusion_mtmd_text_glue` and the new
 `fusion_mtmd_cli_smoke` passing.
 
@@ -549,3 +552,53 @@ Last run (mtmd-47, `slice/mtmd-47`): `fusion_mtmd_runtime_verify`
 REAL_WEIGHT_VERIFIED=0`); full `fusion_mtmd*` CTest set to re-run
 3x per mtmd-47 gate. No grammar tests were run, and `test_fusion_seams`
 was not run (per wave rules). `REAL_WEIGHT_VERIFIED=0`.
+
+## File-level `.quant` loader proof disposition (quant-first batches 1-4)
+
+Loader-path cases (`fusion_mtmd_model_load` on real `.quant` files,
+bitwise vs GGUF twins; types already counted in-memory, never
+double-counted): MLP, MLP_NORM, GEMMA3, QWEN2VL, JANUS_PRO, COHERE2V,
+PHI4, IDEFICS3, INTERNVL, NEMOTRON_V2_VL, META4, LFM2, D1OMNI_V,
+KIMIVL, PADDLEOCR, KIMIK25, KIMIK31, DOTS_OCR, DOTS3NOTE_V, MINICPMV,
+MINICPMV4_6, DEEPSEEKOCR, GRANITE4_VISION (23 types).
+Loud-fail asserts (named): F16 + BF16 non-F32 tensors; tiny-voca,
+yue2 (NAR) and voxcpm2 (residual-LM) owned-text sections.
+
+Remaining harness types without a file-level proof, by exact blocker:
+
+- Gen-contract talkers (codes/audio out via text backbone; owned-text
+  or pipeline entry required, not the embedding loader path):
+  QWEN3TTS_GEN, POCKETTTS_GEN, MOSHI_GEN, LFM3A_GEN, DRAMA3_GEN,
+  FISH_S2_GEN, ZONOS3_GEN, MUSIC3_GEN, CHATTERBOX (gen), KOKORO
+  (staged io), VOXCPM2_GEN (loader path proven by QUANTLOAD cases;
+  owned-text section asserted in QUANT_LOUD_FAIL).
+- Streaming-state encoders (enc_state slots required at encode;
+  loader tensors themselves are plain): VOXTRAL_RT,
+  NEMOTRON_TRANSCRIBE, MOSHI, LFM3A.
+- Bespoke per-family file provisioning not yet written (loader path
+  shared; missing piece named): QWEN25VL/QWEN3VL (wa_pattern +
+  deepstack tensors), QWEN3A/DOTS3NOTE_A (conv-stem KV sets),
+  PIXTRAL/LIGHTONOCR (mm_patch_merger head), GLM4V/GLM5V/LING3VL/
+  EXAONE4_5 (window-attn index arrays + positions), MAGEVL
+  (rope_factors check), SENSENOVA_U1 (projection_dim head),
+  STEP3VL (conv downsamplers), INKLING2V (CLS tensors),
+  GEMMA4V/GEMMA4UV (patch-norm stacks), DEEPSEEK4V/DEEPSEEK41V
+  (sentinel rows), HY_V4_FLASH (newline rows), KIMIK25-class done,
+  MINIMAX_M3 (merger fc1/fc2 + rope theta KV), MUSE_GLIMMER
+  (sparse_factor KV + perm inputs are subcontext-side),
+  YOUTUVL (wa_layer_indexes KV), LFM3VL (conv-layer tensors in
+  addition to attention layers), MIMOVL (wa_pattern_mode KV +
+  attn_sinks), GEMMA3NV (MobileNetV5 block arrays), YASA2
+  (ConvNeXt stage arrays), MINICPMV4_7/MINICPM_OCR_1_0 (ViT-merger
+  tensors at n_merge=4 + insert_layer_id), DEEPSEEKOCR2 (768px
+  query tensors), COGVLM (gate/h-to-4h head), audio:
+  whisper family heads (ULTRAVOX/QWEN2A/MUSIC_FLAMINGO/HIGGS_AUDIO/
+  MERALION/GLMA), CONFORMER/PARAKEET (pre-encode conv arrays),
+  GEMMA4A (SSCP streaming conformer), GRANITE_SPEECH (qformer
+  cross-attn), GEMMA4UA (unified embedder), MUSE_SPARK_AUDIO /
+  VIBEVOICE_ASR / MIMO_AUDIO (audio-pyramid hparams arrays;
+  loader section exists, file provisioning unwritten),
+  speaker encoders FISH_S2_SPKENC/CHATTERBOX_SPKENC/ZONOS3_SPKENC
+  (codec/CAMPPlus/MECT tensor maps; QWEN3TTS/POCKETTTS/VOXCPM2
+  spkenc proven in-memory only).
+
