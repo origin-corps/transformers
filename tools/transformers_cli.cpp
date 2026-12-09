@@ -22,10 +22,12 @@
 //   * `convert` any->any routes through `.quant` canonical hub; output is
 //     dequantized FP32 / re-quantized => LOSSY, NOT bit-exact; `.quant` stores
 //     no original shape => FLAT [numel]; no model metadata; honest.
-//     Exception: a supported llama-arch GGUF converted to `.quant` with no
-//     `--bpw` target takes the native model path (runtime loader +
-//     DenseModel config/named tensors), so `run` can load it directly;
-//     PrismML-Hadamard GGUFs and `--bpw` targets stay on the hub path.
+//     Exception: a supported llama-arch GGUF converted to `.quant`
+//     takes the native model path (runtime loader + DenseModel
+//     config/named tensors), so `run` can load it directly; `--bpw`
+//     picks the largest native single format at/under target.
+//     PrismML-Hadamard GGUFs stay on the hub path (loud refusal
+//     under `--bpw`).
 //   * `quantize` re-quantizes; LOSSY. `serve/server` wraps `quant_server`
 //     (and `quant_serve`); NOT "fusion-server". `finetune/train` wraps
 //     `quant_finetune`/`quant_train`; NOT Inferno.
@@ -717,8 +719,13 @@ static int cmd_convert(const std::vector<std::string>& args) {
             opt.bridge.format = f; opt.bridge.target_bpw = 0.0f;
         }
         else if (a == "--bpw" && i + 1 < args.size()) {
-            float v = std::strtof(args[++i].c_str(), nullptr);
-            if (!(v >= 0.0f) || v > 32.0f) { std::fprintf(stderr, "Error: --bpw needs 0..32\n"); return 2; }
+            const std::string& sval = args[++i];
+            char* end = nullptr;
+            float v = std::strtof(sval.c_str(), &end);
+            if (end == sval.c_str() || *end != '\0' || !(v >= 0.0f) || v > 32.0f) {
+                std::fprintf(stderr, "Error: --bpw needs a number in [0,32], got '%s'\n", sval.c_str());
+                return 2;
+            }
             opt.bridge.target_bpw = v;
         }
         else if (a == "--block-size" && i + 1 < args.size()) {
@@ -741,13 +748,20 @@ static int cmd_convert(const std::vector<std::string>& args) {
                 input.c_str(), quant::adapters::convert_format_name(in_fmt),
                 output.c_str(), quant::adapters::convert_format_name(out_fmt));
 
-    // Native model path: a supported llama GGUF -> `.quant` with no BPW
-    // target must stay runnable by `run` (config + DenseModel tensor
-    // names), which the flat hub writer cannot express. PrismML
-    // Hadamard GGUFs need the hub reader's un-rotation, so they (and
-    // --bpw targets, which need per-block planning) stay on the hub.
+    // Native model path: a supported llama GGUF -> `.quant` must stay
+    // runnable by `run` (config + DenseModel tensor names), which the
+    // flat hub writer cannot express. With no BPW target the format is
+    // honored verbatim; with `--bpw` the largest native single format
+    // (Q_2/Q_4/Q_8/Q_32, the set save_quantized encodes) at or under
+    // the target is chosen and named in the success line. PrismML
+    // Hadamard GGUFs need the hub reader's un-rotation: loud refusal
+    // by name under `--bpw`, hub fallback otherwise. Unsupported
+    // GGML types/architectures loud-fail by name under `--bpw` (no
+    // silent flat fallback); without `--bpw` the hub fallback and its
+    // note are preserved.
     if (out_fmt == quant::adapters::ConvertFormat::QUANT &&
-        quant::adapters::model_file_is_gguf(input) && opt.bridge.target_bpw == 0.0f) {
+        quant::adapters::model_file_is_gguf(input)) {
+        const bool bpw_native = opt.bridge.target_bpw > 0.0f;
         bool hadamard = false;
         {
             std::ifstream hf(input, std::ios::binary);
@@ -756,18 +770,63 @@ static int cmd_convert(const std::vector<std::string>& args) {
             head.resize((size_t)hf.gcount());
             hadamard = head.find("prism.hadamard") != std::string::npos;
         }
+        if (hadamard && bpw_native) {
+            std::fprintf(stderr,
+                "[transformers-cli] Error: PrismML hadamard GGUF (prism.hadamard.*): native `--bpw` "
+                "convert unsupported (runtime loader does not un-rotate); use hub convert without "
+                "--bpw, or `convert --no-hadamard-unrotate` with the hub path.\n");
+            return 1;
+        }
         if (!hadamard) {
+            quant::Format chosen = opt.bridge.format;
+            bool pick_ok = true;
+            std::string pick_err;
+            if (bpw_native) {
+                // Largest save_quantized-supported format at/under target.
+                const quant::Format cands[] = {quant::Format::Q_32, quant::Format::Q_8,
+                                               quant::Format::Q_4, quant::Format::Q_2};
+                pick_ok = false;
+                for (quant::Format c : cands) {
+                    if (quant::format_bpw(c) <= opt.bridge.target_bpw + 1e-6f) {
+                        chosen = c;
+                        pick_ok = true;
+                        break;
+                    }
+                }
+                if (!pick_ok) {
+                    pick_err = "--bpw below smallest native format Q_2 (2.00 BPW) supported by "
+                               "save_quantized; use hub convert for planned/mixed formats";
+                }
+            }
+            if (!pick_ok) {
+                std::fprintf(stderr, "[transformers-cli] Error: %s (--bpw %g)\n",
+                             pick_err.c_str(), (double)opt.bridge.target_bpw);
+                return 1;
+            }
             quant::DenseModel model;
             std::string err;
             if (quant::adapters::load_dense_from_gguf(input, model, err)) {
                 try {
-                    model.save_quantized(output, opt.bridge.format);
-                    std::printf("Success: %s -> %s (native model `.quant`: config + named tensors; `run` loads it directly; tokenizer.json sibling still required)\n",
-                                input.c_str(), output.c_str());
+                    model.save_quantized(output, chosen);
+                    if (bpw_native) {
+                        std::printf("Success: %s -> %s (native model `.quant`: config + named tensors, format %s at %.2f BPW for --bpw %g; `run` loads it directly; tokenizer.json sibling still required)\n",
+                                    input.c_str(), output.c_str(), quant::format_name(chosen),
+                                    (double)quant::format_bpw(chosen), (double)opt.bridge.target_bpw);
+                    } else {
+                        std::printf("Success: %s -> %s (native model `.quant`: config + named tensors; `run` loads it directly; tokenizer.json sibling still required)\n",
+                                    input.c_str(), output.c_str());
+                    }
                     return 0;
                 } catch (const std::exception& e) {
+                    if (bpw_native) {
+                        std::fprintf(stderr, "[transformers-cli] Error: native model convert failed: %s\n", e.what());
+                        return 1;
+                    }
                     std::fprintf(stderr, "[transformers-cli] native model convert failed (%s); falling back to hub convert\n", e.what());
                 }
+            } else if (bpw_native) {
+                std::fprintf(stderr, "[transformers-cli] Error: native model convert unavailable: %s\n", err.c_str());
+                return 1;
             } else {
                 std::fprintf(stderr, "[transformers-cli] native model convert unavailable (%s); falling back to hub convert (flat, not runnable by `run`)\n", err.c_str());
             }
