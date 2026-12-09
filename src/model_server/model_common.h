@@ -368,6 +368,13 @@ fusion_server_tokens fusion_server_process_mtmd_chat_prompt(
 // decode one media url (http/file/data-uri) into out_files; throws on failure
 void fusion_server_handle_media(std::vector<fusion_server_raw_buffer> & out_files, const std::string & url, const std::string & media_path, bool allow_private_urls);
 
+// count the tokens of a chat prompt (placeholder media when mctx is set;
+// plain mixed tokenization otherwise) - shared by the count-token endpoints
+size_t fusion_server_count_chat_tokens(fusion_mtmd_context * mctx, const fusion_model_vocab * vocab,
+                                       const fusion_common_chat_session & session, const fusion_server_json & prompt,
+                                       const std::vector<fusion_server_raw_buffer> & files,
+                                       const fusion_mtmd_helper_init_opt & init_opt);
+
 /**
  * break the input "prompt" object into multiple prompt if needed, then tokenize them
  * this supports these cases:

@@ -80,6 +80,16 @@ bool load_quant_arch_manifest(const std::string& path,
                               FusionFileManifest& out,
                               std::string* error);
 
+// In-memory variant of load_quant_arch_manifest (QMN1 config blob or QW01
+// wire section, dispatched by header flags). No tensor-table cross-check
+// (same trust level as the GGUF mock-bytes path).
+bool load_quant_arch_manifest_from_bytes(const std::vector<uint8_t>& bytes,
+                                         FusionFileManifest& out,
+                                         std::string* error);
+
+// Factory: in-memory QUA1 bytes -> loaded arch model.
+ArchFactoryResult make_arch_model_from_quant_bytes(const std::vector<uint8_t>& bytes);
+
 // Factory: .quant path -> loaded arch model (resolves
 // general.architecture from the manifest config section).
 ArchFactoryResult make_arch_model_from_quant(const std::string& path);
