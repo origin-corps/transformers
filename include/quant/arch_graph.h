@@ -164,7 +164,7 @@ struct FusionArchCparams {
 };
 
 enum class FusionNormType : int32_t { kRms = 0, kLayer, kGroup };
-enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone, kReluSqr, kLimitedSwiglu, kXielu };
+enum class FusionFfnAct : int32_t { kSilu = 0, kGelu, kRelu, kSigmoid, kNone, kReluSqr, kLimitedSwiglu, kXielu, kSwigluClamp };
 enum class FusionGatingFunc : int32_t { kSoftmax = 0, kSigmoid, kNone, kSoftmaxWeight, kSqrtSoftplus };
 
 // Recurrent (state-space / linear-attention) state storage handed to the
@@ -316,7 +316,8 @@ public:
                                FusionTensor down_exps_b = FusionTensor::absent(),
                                FusionTensor precomp_probs = FusionTensor::absent(),
                                bool weights_before_ffn = false, // llama4 ordering
-                               float chunk_remap_divisor = 0.0f) const; // grovemoe chunk id remap (recorded in fparams[1])
+                               float chunk_remap_divisor = 0.0f, // grovemoe chunk id remap (recorded in fparams[1])
+                               float swiglu_clamp_limit = 0.0f) const; // kSwigluClamp limit (recorded in fparams[2])
     struct Qkv {
         FusionTensor q;
         FusionTensor k;
