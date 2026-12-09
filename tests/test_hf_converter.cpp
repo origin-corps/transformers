@@ -2420,7 +2420,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 112, "supported wire arch count is 112 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 116, "supported wire arch count is 116 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2444,7 +2444,8 @@ void test_supported_registry() {
               contains("glm4") && contains("glm4moe") && contains("glm-dsa") &&
               contains("hunyuan-dense") && contains("hunyuan-moe") && contains("minimax-01") && contains("minimax-m2") &&
               contains("plamo") && contains("plamo2") && contains("plamo3") && contains("mimo2") && contains("zaya1") &&
-              contains("xing4_0") && contains("dots3note") && contains("hy_v4") && contains("bailingmoe3"),
+              contains("xing4_0") && contains("dots3note") && contains("hy_v4") && contains("bailingmoe3") &&
+              contains("beam") && contains("llama4") && contains("qwen3next") && contains("clover_moe"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -6587,6 +6588,255 @@ void test_bailingmoe3() {
     check(file.find_tensor("blk.2.nextn.eh_proj.weight") != nullptr, "bailingmoe3 nextn eh_proj present");
 }
 
+void test_beam() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"BeamForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":1,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"rope_parameters\":{\"full_attention\":null,\"sliding_attention\":{\"rope_theta\":10000.0}},"
+        "\"layer_types\":[\"sliding_attention\",\"full_attention\"],"
+        "\"mlp_layer_types\":[\"dense\",\"sparse\"],\"sliding_window\":128,"
+        "\"moe_intermediate_size\":8,\"num_experts\":2,\"routed_scaling_factor\":1.5}";
+    const fs::path dir = "fixture_beam";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    write_text(dir / "config.json", config);
+    write_text(dir / "tokenizer.json",
+               "{\"model\":{\"vocab\":{\"<unk>\":0,\"a\":1,\"b\":2,\"ab\":3,\"<eos>\":4},"
+               "\"merges\":[[\"a\",\"b\"]]},"
+               "\"added_tokens\":[{\"content\":\"<|return|>\",\"id\":5,\"special\":true}]}");
+    write_text(dir / "tokenizer_config.json", "{\"bos_token\":\"<unk>\",\"eos_token\":\"<eos>\"}");
+    auto layer = [](uint64_t bid, bool sparse) {
+        std::vector<FixtureTensor> out = {
+            {"model.layers." + std::to_string(bid) + ".input_layernorm.weight", {4}, seq(800 + bid * 100, 4)},
+            {"model.layers." + std::to_string(bid) + ".self_attn.q_proj.weight", {4, 4}, seq(bid * 1000, 16)},
+            {"model.layers." + std::to_string(bid) + ".self_attn.k_proj.weight", {4, 4}, seq(200 + bid * 1000, 16)},
+            {"model.layers." + std::to_string(bid) + ".self_attn.v_proj.weight", {4, 4}, seq(300 + bid * 1000, 16)},
+            {"model.layers." + std::to_string(bid) + ".self_attn.o_proj.weight", {4, 4}, seq(400 + bid * 1000, 16)},
+            {"model.layers." + std::to_string(bid) + ".self_attn.q_norm.weight", {4}, seq(1300 + bid * 100, 4)},
+            {"model.layers." + std::to_string(bid) + ".self_attn.k_norm.weight", {4}, seq(1400 + bid * 100, 4)},
+            {"model.layers." + std::to_string(bid) + ".self_attn.gate_bias", {1}, {0.25f}},
+            {"model.layers." + std::to_string(bid) + ".self_attn.gate_proj.weight", {4, 4}, seq(500 + bid * 1000, 16)},
+            {"model.layers." + std::to_string(bid) + ".post_attention_layernorm.weight", {4}, seq(900 + bid * 100, 4)},
+            {"model.layers." + std::to_string(bid) + ".pre_feedforward_layernorm.weight", {4}, seq(910 + bid * 100, 4)},
+            {"model.layers." + std::to_string(bid) + ".post_feedforward_layernorm.weight", {4}, seq(920 + bid * 100, 4)},
+        };
+        if (!sparse) {
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.gate_proj.weight", {8, 4}, seq(600 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.up_proj.weight", {8, 4}, seq(700 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.down_proj.weight", {4, 8}, seq(800 + bid * 1000, 32)});
+        } else {
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.gate.weight", {2, 4}, seq(450 + bid * 100, 8)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.gate.e_score_correction.bias", {2}, seq(460 + bid * 100, 2)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.0.gate_proj.weight", {8, 4}, seq(2000 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.0.up_proj.weight", {8, 4}, seq(2100 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.0.down_proj.weight", {4, 8}, seq(2200 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.1.gate_proj.weight", {8, 4}, seq(2300 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.1.up_proj.weight", {8, 4}, seq(2400 + bid * 1000, 32)});
+            out.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.1.down_proj.weight", {4, 8}, seq(2500 + bid * 1000, 32)});
+        }
+        return out;
+    };
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 4}, seq(100, 20)},
+        {"model.norm.weight", {4}, seq(1000, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+    };
+    for (auto& t : layer(0, false)) tensors.push_back(std::move(t));
+    for (auto& t : layer(1, true)) tensors.push_back(std::move(t));
+    write_safetensors(dir / "model.safetensors", tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_beam.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "beam"), "beam arch");
+    check(meta_is_u32(file, "beam.leading_dense_block_count", 1), "beam leading dense");
+    check(meta_is_f32(file, "beam.attention.temperature_scale", 0.1f), "beam temperature scale NoPE");
+    check(meta_is_u32(file, "beam.attention.temperature_length", 2048), "beam temperature length");
+    check(meta_is_u32(file, "tokenizer.ggml.eot_token_id", 5), "beam eot <|return|>");
+    check(meta_is_u32(file, "beam.expert_gating_func", 2), "beam sigmoid gating");
+    const auto* pattern = file.find_metadata("beam.attention.sliding_window_pattern");
+    check(pattern != nullptr && pattern->array_value.size() == 2 && pattern->array_value[0].bool_value &&
+              !pattern->array_value[1].bool_value,
+          "beam sliding pattern");
+    check(file.find_tensor("blk.0.attn_gate.weight") != nullptr, "beam attn_gate present");
+    check(file.find_tensor("blk.0.attn_gate.bias") != nullptr, "beam gate_bias renamed to gate_proj.bias");
+    check(file.find_tensor("blk.1.exp_probs_b.bias") != nullptr, "beam e_score_correction present");
+    const auto* gate_exps = file.find_tensor("blk.1.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({4, 8, 2}),
+          "beam experts stacked");
+}
+
+void test_llama4() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Llama4ForConditionalGeneration\"],\"hidden_size\":8,"
+        "\"intermediate_size\":16,\"intermediate_size_mlp\":16,\"interleave_moe_layer_step\":2,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"layer_types\":[\"sliding_attention\"]}";
+    std::vector<FixtureTensor> tensors = llama_like_tensors();
+    tensors.push_back({"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)});
+    tensors.push_back({"model.layers.0.mlp.shared_experts.gate_proj.weight", {16, 8}, seq(2500, 128)});
+    tensors.push_back({"model.layers.0.mlp.shared_experts.up_proj.weight", {16, 8}, seq(2700, 128)});
+    tensors.push_back({"model.layers.0.mlp.shared_experts.down_proj", {8, 16}, seq(2600, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.gate_up_proj", {8, 16}, seq(0, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.0.down_proj.weight", {8, 16}, seq(600, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.gate_up_proj", {8, 16}, seq(1000, 128)});
+    tensors.push_back({"model.layers.0.mlp.experts.1.down_proj.weight", {8, 16}, seq(1600, 128)});
+    // Remove dense gate/up/down from llama_like (MoE layer instead).
+    tensors.erase(std::remove_if(tensors.begin(), tensors.end(),
+                                 [](const FixtureTensor& t) {
+                                     return t.name.find(".mlp.gate_proj") != std::string::npos ||
+                                            t.name.find(".mlp.up_proj") != std::string::npos ||
+                                            t.name.find(".mlp.down_proj") != std::string::npos;
+                                 }),
+                  tensors.end());
+    const auto dir = make_fixture_dir("fixture_llama4", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_llama4.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "llama4"), "llama4 arch");
+    check(meta_is_u32(file, "llama4.interleave_moe_layer_step", 2), "llama4 interleave step");
+    check(meta_is_u32(file, "llama4.expert_feed_forward_length", 16), "llama4 expert ff = intermediate_size");
+    check(meta_is_u32(file, "llama4.feed_forward_length", 16), "llama4 ff length = intermediate_size_mlp");
+    const auto* gate = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate != nullptr && gate->dimensions == std::vector<uint64_t>({8, 8, 2}),
+          "llama4 gate_up split+transpose gate dims");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "llama4 shared gate present");
+    const auto* down = file.find_tensor("blk.0.ffn_down_exps.weight");
+    check(down != nullptr && down->dimensions == std::vector<uint64_t>({16, 8, 2}),
+          "llama4 down stacked dims (transposed inputs)");
+}
+
+void test_qwen3next() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Qwen3NextForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"layer_types\":[\"linear_attention\",\"full_attention\"],"
+        "\"linear_conv_kernel_dim\":4,\"linear_key_head_dim\":2,\"linear_value_head_dim\":4,"
+        "\"linear_num_key_heads\":1,\"linear_num_value_heads\":2,"
+        "\"moe_intermediate_size\":16,\"num_experts\":2}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+    };
+    auto add_layer = [&tensors](uint64_t bid, bool linear) {
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".input_layernorm.weight", {8}, seq(800 + bid * 100, 8)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".post_attention_layernorm.weight", {8}, seq(900 + bid * 100, 8)});
+        if (linear) {
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".linear_attn.in_proj_qkvz.weight", {20, 8}, seq(bid * 1000, 160)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".linear_attn.conv1d.weight", {12, 1, 4}, seq(200 + bid * 1000, 48)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".linear_attn.dt_proj.weight", {8, 8}, seq(300 + bid * 1000, 64)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".linear_attn.A_log", {2}, {0.0f, 0.0f}});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".linear_attn.norm.weight", {8}, seq(400 + bid * 100, 8)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".linear_attn.out_proj.weight", {8, 8}, seq(500 + bid * 1000, 64)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".linear_attn.in_proj_ba.weight", {4, 8}, seq(600 + bid * 1000, 32)});
+        } else {
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".self_attn.q_proj.weight", {8, 8}, seq(bid * 1000, 64)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".self_attn.k_proj.weight", {4, 8}, seq(200 + bid * 1000, 32)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".self_attn.v_proj.weight", {4, 8}, seq(300 + bid * 1000, 32)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".self_attn.o_proj.weight", {8, 8}, seq(400 + bid * 1000, 64)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".self_attn.q_norm.weight", {4}, seq(1300 + bid * 100, 4)});
+            tensors.push_back({"model.layers." + std::to_string(bid) + ".self_attn.k_norm.weight", {4}, seq(1400 + bid * 100, 4)});
+        }
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.gate.weight", {2, 8}, seq(450 + bid * 100, 16)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.0.gate_proj.weight", {16, 8}, seq(2000 + bid * 1000, 128)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.0.up_proj.weight", {16, 8}, seq(2100 + bid * 1000, 128)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.0.down_proj.weight", {8, 16}, seq(2200 + bid * 1000, 128)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.1.gate_proj.weight", {16, 8}, seq(2300 + bid * 1000, 128)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.1.up_proj.weight", {16, 8}, seq(2400 + bid * 1000, 128)});
+        tensors.push_back({"model.layers." + std::to_string(bid) + ".mlp.experts.1.down_proj.weight", {8, 16}, seq(2500 + bid * 1000, 128)});
+    };
+    add_layer(0, true);
+    add_layer(1, false);
+    const auto dir = make_fixture_dir("fixture_qwen3next", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_qwen3next.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "qwen3next"), "qwen3next arch");
+    check(meta_is_u32(file, "qwen3next.ssm.conv_kernel", 4), "qwen3next conv kernel");
+    check(meta_is_u32(file, "qwen3next.ssm.state_size", 2), "qwen3next state size = key head dim");
+    check(meta_is_u32(file, "qwen3next.full_attention_interval", 4), "qwen3next full attn interval default");
+    const auto* recurrent = file.find_metadata("qwen3next.attention.recurrent_layers");
+    check(recurrent != nullptr && recurrent->array_value.size() == 2 && recurrent->array_value[0].bool_value &&
+              !recurrent->array_value[1].bool_value,
+          "qwen3next recurrent layers [true,false]");
+    const auto* qkv = file.find_tensor("blk.0.attn_qkv.weight");
+    check(qkv != nullptr && qkv->dimensions == std::vector<uint64_t>({8, 12}), "qwen3next qkvz split qkv dims");
+    check(file.find_tensor("blk.0.attn_gate.weight") != nullptr, "qwen3next qkvz split gate present");
+    check(file.find_tensor("blk.0.ssm_ba.weight") != nullptr, "qwen3next in_proj_ba present");
+    const auto* in_norm = file.find_tensor("blk.0.attn_norm.weight");
+    check(in_norm != nullptr && read_f32(*in_norm)[0] == 801.0f, "qwen3next norm+1 shift");
+    const auto* lin_norm = file.find_tensor("blk.0.ssm_norm.weight");
+    check(lin_norm != nullptr && read_f32(*lin_norm)[0] == 400.0f, "qwen3next linear_attn norm NOT shifted");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "qwen3next experts stacked");
+}
+
+void test_clover_moe() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"CloverMoeModelLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"layer_types\":[\"linear_attention\"],\"full_attention_interval\":4,"
+        "\"linear_conv_kernel_dim\":4,\"linear_key_head_dim\":2,\"linear_value_head_dim\":2,"
+        "\"linear_num_key_heads\":1,\"linear_num_value_heads\":2,"
+        "\"moe_intermediate_size\":16,\"num_experts\":2,\"num_shared_experts\":1}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.linear_attn.in_proj_qkv.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.linear_attn.in_proj_z.weight", {4, 8}, seq(100, 32)},
+        {"model.layers.0.linear_attn.conv1d.weight", {8, 1, 4}, seq(200, 32)},
+        {"model.layers.0.linear_attn.dt_proj.weight", {2, 8}, seq(300, 16)},
+        {"model.layers.0.linear_attn.A_log", {2}, {0.0f, 0.0f}},
+        {"model.layers.0.linear_attn.norm.weight", {8}, seq(400, 8)},
+        {"model.layers.0.linear_attn.out_proj.weight", {8, 4}, seq(500, 32)},
+        {"model.layers.0.linear_attn.in_proj_a.weight", {2, 8}, seq(600, 16)},
+        {"model.layers.0.linear_attn.in_proj_b.weight", {2, 8}, seq(700, 16)},
+        {"model.layers.0.linear_attn.conv_right_weight", {8, 4}, seq(800, 32)},
+        {"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)},
+        {"model.layers.0.mlp.experts.0.gate_proj.weight", {16, 8}, seq(2000, 128)},
+        {"model.layers.0.mlp.experts.0.up_proj.weight", {16, 8}, seq(2100, 128)},
+        {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 16}, seq(2200, 128)},
+        {"model.layers.0.mlp.experts.1.gate_proj.weight", {16, 8}, seq(2300, 128)},
+        {"model.layers.0.mlp.experts.1.up_proj.weight", {16, 8}, seq(2400, 128)},
+        {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 16}, seq(2500, 128)},
+    };
+    const auto dir = make_fixture_dir("fixture_clover", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_clover.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "clover_moe"), "clover_moe arch");
+    check(meta_is_u32(file, "clover_moe.expert_shared_count", 1), "clover shared count");
+    bool bd_dropped = false;
+    for (const std::string& s : report.skipped_tensors) {
+        bd_dropped = bd_dropped || s.find("conv_right_weight") != std::string::npos;
+    }
+    check(bd_dropped, "clover conv_right_weight dropped recorded");
+    const auto* qkv = file.find_tensor("blk.0.attn_qkv.weight");
+    check(qkv != nullptr, "clover qkv present");
+    if (qkv != nullptr) {
+        // V rows (rows 4..7: heads grouped [k0v0,k0v1] single k) tiled identical for 1 k-head.
+        check(rows_match(read_f32(*qkv), 8, 4, seq(32, 8)), "clover qkv v rows preserved (1 k-head)");
+    }
+    check(file.find_tensor("blk.0.ssm_alpha.weight") != nullptr, "clover in_proj_a -> ssm_alpha");
+    check(file.find_tensor("blk.0.ssm_beta.weight") != nullptr, "clover in_proj_b -> ssm_beta");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "clover experts stacked");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -6857,6 +7107,10 @@ int main() {
     test_dots3note();
     test_hy_v4();
     test_bailingmoe3();
+    test_beam();
+    test_llama4();
+    test_qwen3next();
+    test_clover_moe();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
