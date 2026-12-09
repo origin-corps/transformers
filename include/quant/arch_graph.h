@@ -89,6 +89,7 @@ enum class FusionOp : int32_t {
     kDiv,
     kGelu,
     kXielu,
+    kSwigluClamp,
     kSoftplus,
     kSqrt,
 };
@@ -281,6 +282,8 @@ public:
     FusionTensor rwkv_wkv7(FusionTensor r, FusionTensor w, FusionTensor k, FusionTensor v,
                            FusionTensor kk, FusionTensor ka, FusionTensor s) const;
     FusionTensor swiglu_split(FusionTensor gate, FusionTensor value) const;
+    // SwiGLU with clamped gate/value inputs; limit recorded in fparams[0].
+    FusionTensor swiglu_clamp(FusionTensor gate, FusionTensor value, float limit) const;
 
     // record a side-effect copy (state write-back) in the forward program
     void build_forward_expand(FusionTensor t) const;

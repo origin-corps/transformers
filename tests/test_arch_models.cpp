@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 94, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 96, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 63, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 61, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -3707,6 +3707,132 @@ int main() {
                     if (n.label.find("ffn_norm_exps") != std::string::npos) ++moe_norms;
                 }
                 check(moe_norms == 2, "arctic moe input norms");
+            }
+        }
+
+        {
+            // domynedge: per-layer SWA head/rope geometry + weightless Q norm
+            MockGgufWriter w;
+            w.add_str("general.architecture", "domynedge");
+            w.add_str("general.name", "mock-domynedge");
+            w.add_u32("domynedge.context_length", 128);
+            w.add_u32("domynedge.embedding_length", 32);
+            w.add_u32("domynedge.block_count", 4);
+            w.add_u32("domynedge.feed_forward_length", 64);
+            w.add_u32("domynedge.attention.head_count", 4);
+            w.add_u32("domynedge.attention.head_count_kv", 2);
+            w.add_u32("domynedge.attention.key_length", 8);
+            w.add_u32("domynedge.attention.value_length", 8);
+            w.add_u32("domynedge.rope.dimension_count", 8);
+            w.add_f32("domynedge.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("domynedge.vocab_size", 50);
+            w.add_u32("domynedge.attention.sliding_window", 16);
+            w.add_u32("domynedge.rope.dimension_count_swa", 2);
+            w.add_u32("domynedge.attention.key_length_swa", 4);
+            w.add_u32("domynedge.attention.value_length_swa", 4);
+            w.add_u32_array("domynedge.attention.sliding_window_pattern", {1, 0, 1, 0});
+            w.add_u32_array("domynedge.attention.rope_pattern", {1, 0, 1, 0});
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 4; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                const int64_t hk = (i % 2 == 0) ? 4 : 8;
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_post_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, hk * 4});
+                w.add_tensor(b + "attn_k.weight", {32, hk * 2});
+                w.add_tensor(b + "attn_v.weight", {32, hk * 2});
+                w.add_tensor(b + "attn_output.weight", {hk * 4, 32});
+                w.add_tensor(b + "attn_k_norm.weight", {hk});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_post_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("domynedge error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "domynedge factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "domynedge logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 4, "domynedge attn nodes");
+                int swa = 0, full = 0, rope_nodes = 0;
+                bool rope_dims_ok = true;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kAttn) {
+                        if (n.iparams[0] == 16) ++swa; else ++full;
+                    }
+                    if (n.op == FusionOp::kRope) {
+                        ++rope_nodes;
+                        if (n.iparams[0] != 2) rope_dims_ok = false;
+                    }
+                }
+                check(swa == 2 && full == 2, "domynedge per-layer windows");
+                check(rope_nodes == 4 && rope_dims_ok, "domynedge SWA rope dims on SWA layers only");
+            }
+        }
+        {
+            // ricursive: SWA-only rope, attn gate + value residual, clamp
+            MockGgufWriter w;
+            w.add_str("general.architecture", "ricursive");
+            w.add_str("general.name", "mock-ricursive");
+            w.add_u32("ricursive.context_length", 128);
+            w.add_u32("ricursive.embedding_length", 32);
+            w.add_u32("ricursive.block_count", 5);
+            w.add_u32("ricursive.feed_forward_length", 64);
+            w.add_u32("ricursive.attention.head_count", 4);
+            w.add_u32("ricursive.attention.head_count_kv", 2);
+            w.add_u32("ricursive.attention.key_length", 8);
+            w.add_u32("ricursive.attention.value_length", 8);
+            w.add_u32("ricursive.rope.dimension_count", 8);
+            w.add_f32("ricursive.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("ricursive.vocab_size", 50);
+            w.add_u32("ricursive.attention.sliding_window", 32);
+            w.add_f32("ricursive.swiglu_clamp", 2.0f);
+            w.add_u32_array("ricursive.attention.sliding_window_pattern", {1, 1, 1, 1, 0});
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 5; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_q_norm.weight", {8});
+                w.add_tensor(b + "attn_k_norm.weight", {8});
+                w.add_tensor(b + "attn_gate.weight", {32, 32});
+                w.add_tensor(b + "attn_vres_lambda.weight", {1});
+                w.add_tensor(b + "attn_post_norm.weight", {32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+                w.add_tensor(b + "ffn_post_norm.weight", {32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("ricursive error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "ricursive factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "ricursive logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 5, "ricursive attn nodes");
+                check(graph->node_count(FusionOp::kRope) == 8, "ricursive rope only on SWA layers");
+                check(graph->node_count(FusionOp::kSwigluClamp) == 5, "ricursive swiglu clamp nodes");
+                int gates = 0, vres = 0, swa = 0;
+                bool clamp_ok = true;
+                for (const auto& n : graph->nodes()) {
+                    if (n.label.find("attn_gate@") != std::string::npos) ++gates;
+                    if (n.label.find("vres_in@") != std::string::npos) ++vres;
+                    if (n.op == FusionOp::kAttn && n.iparams[0] == 32) ++swa;
+                    if (n.op == FusionOp::kSwigluClamp && n.fparams[0] != 2.0f) clamp_ok = false;
+                }
+                check(gates == 5, "ricursive attn gate per layer");
+                check(vres == 5, "ricursive value residual per layer");
+                check(swa == 4 && clamp_ok, "ricursive windows + clamp limit");
             }
         }
 
