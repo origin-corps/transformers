@@ -438,6 +438,9 @@ uint32_t fusion_model_n_batch(const fusion_model_context * ctx);
 uint32_t fusion_model_n_ubatch(const fusion_model_context * ctx);
 uint32_t fusion_model_n_rs_seq(const fusion_model_context * ctx);
 const fusion_model * fusion_model_get_model(const fusion_model_context * ctx);
+// Load path of the model file ("" when unknown); used by the MTMD
+// shim boundary to construct the real-lib text model.
+const char * fusion_model_model_path(const fusion_model * model);
 float * fusion_model_get_logits_ith(fusion_model_context * ctx, int32_t i);
 float * fusion_model_get_embeddings_ith(fusion_model_context * ctx, int32_t i);
 float * fusion_model_get_embeddings_seq(fusion_model_context * ctx, fusion_model_seq_id seq_id);

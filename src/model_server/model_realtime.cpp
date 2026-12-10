@@ -1070,7 +1070,13 @@ fusion_server_realtime_slot::fusion_server_realtime_slot(fusion_model_context * 
     : ctx(ctx), model(fusion_model_get_model(ctx)), vocab(fusion_model_model_get_vocab(fusion_model_get_model(ctx))), mctx(mctx), seq_id(seq_id),
       n_ctx(n_ctx), sampling(sampling), queue_results(queue_results), id_task(id_task) {
     if (fusion_mtmd_gen_audio_get_info(mctx).type != FUSION_MTMD_GEN_AUDIO_TYPE_NONE) {
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
         gen.init(ctx, mctx);
+#else
+        // Gen-audio init stays a loud shim stub in the real build;
+        // skip (is_supported-equivalent checks fail downstream).
+        (void) ctx;
+#endif
     }
     duplex = fusion_mtmd_helper_get_capabilities(model, mctx).audio_duplex;
 }
@@ -1199,7 +1205,14 @@ bool fusion_server_realtime_slot::fusion_server_response_start(const fusion_serv
         }
         // the pipeline may bias some text tokens, e.g. the switch to audio of a text-only response
         for (const auto & b : gen.logit_bias()) {
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
             sparams.logit_bias.push_back(b);
+#else
+            fusion_model_logit_bias lb;
+            lb.token = (fusion_model_token) b.token;
+            lb.bias = b.bias;
+            sparams.logit_bias.push_back(lb);
+#endif
         }
         int32_t ret;
         while ((ret = gen.step_prompt(fusion_model_n_batch(ctx))) > 0) {

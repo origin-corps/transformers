@@ -28,6 +28,8 @@
 
 #include "quant/fusion_mtmd_text.h"
 
+#include "adapters/model_wire.h"
+#include "adapters/quant_wire.h"
 #include "context/fusion_context.h"
 #include "quant/arch_executor.h"
 #include "quant/arch_model.h"
@@ -312,6 +314,8 @@ std::unique_ptr<fusion_mtmd_text_model> finish_model(
         std::unordered_map<std::string, std::vector<float>> weights_f32,
         std::unordered_map<std::string, std::vector<int32_t>> weights_i32) {
     if (!arch || !vocab_obj) {
+        std::fprintf(stderr, "fusion_mtmd_text_model_load: finish_model arch=%p vocab=%p (load_arch/build_vocab failed)\n",
+                     (void *) arch.get(), (void *) vocab_obj.get());
         return nullptr;
     }
     auto check_tensor = [&](const quant::FusionTensor & t) {
@@ -333,12 +337,16 @@ std::unique_ptr<fusion_mtmd_text_model> finish_model(
         !check_tensor(arch->output_norm()) || !check_tensor(arch->output_b()) ||
         !check_tensor(arch->cls_out()) || !check_tensor(arch->dense_2_out()) ||
         !check_tensor(arch->dense_2_out_b())) {
+        std::fprintf(stderr, "fusion_mtmd_text_model_load: finish_model missing required output tensor (tok_embd=%d output=%d norm=%d)\n",
+                     (int) arch->tok_embd().present, (int) arch->output().present, (int) arch->output_norm().present);
         return nullptr;
     }
     for (const auto & layer : arch->layers()) {
         for (const auto & [role, t] : layer.tensors) {
             (void) role;
             if (!check_tensor(t)) {
+                std::fprintf(stderr, "fusion_mtmd_text_model_load: finish_model missing layer tensor '%s' type=%d present=%d\n",
+                             t.name.c_str(), (int) t.type, (int) t.present);
                 return nullptr;
             }
         }
@@ -380,15 +388,160 @@ std::unique_ptr<fusion_mtmd_text_model> finish_model(
     return model;
 }
 
+fusion_mtmd_text_model * load_from_quant_wire_file(const char * path) {
+    // Converter-written .quant (QUA1 + QW01 wire section): the wire
+    // section carries the full ModelWireFile (metadata + tensor
+    // bytes + type codes), so the same manifest/capture/decode tail
+    // as the GGUF path applies. FQM1-envelope text models are NOT
+    // accepted here (server shim loader covers them for text-only
+    // serving); bare flat .quant loud-fails by name below.
+    quant::adapters::ModelWireFile wire;
+    quant::adapters::ModelWireIoResult io;
+    quant::adapters::read_model_wire_file(path, wire, io);
+    if (!io.ok) {
+        std::fprintf(stderr, "fusion_mtmd_text_model_load_from_file: '%s': QW01 wire read failed: %s\n", path, io.error.c_str());
+        return nullptr;
+    }
+    quant::FusionFileManifest man;
+    quant::MetadataCapture cap;
+    using T = quant::adapters::ModelWireValueType;
+    using KV = quant::FusionKvValue;
+    for (const auto & [key, value] : wire.metadata) {
+        switch (value.type) {
+            case T::UInt8: case T::UInt16: case T::UInt32:
+                man.kv[key] = KV::make_u32(static_cast<uint32_t>(value.unsigned_value));
+                cap.set_u32(key, static_cast<uint32_t>(value.unsigned_value));
+                break;
+            case T::Int8: case T::Int16: case T::Int32:
+                man.kv[key] = KV::make_i32(static_cast<int32_t>(value.signed_value));
+                cap.set_i64(key, value.signed_value);
+                break;
+            case T::UInt64:
+                man.kv[key] = KV::make_u64(value.unsigned_value);
+                cap.set(key, quant::MetadataEntry::make_u64(value.unsigned_value));
+                break;
+            case T::Int64:
+                man.kv[key] = KV::make_i64(value.signed_value);
+                cap.set_i64(key, value.signed_value);
+                break;
+            case T::Float32:
+                man.kv[key] = KV::make_f32(static_cast<float>(value.float_value));
+                cap.set_f32(key, static_cast<float>(value.float_value));
+                break;
+            case T::Float64:
+                man.kv[key] = KV::make_f64(value.float_value);
+                cap.set(key, quant::MetadataEntry::make_f64(value.float_value));
+                break;
+            case T::Bool:
+                man.kv[key] = KV::make_bool(value.bool_value);
+                cap.set_bool(key, value.bool_value);
+                break;
+            case T::String:
+                man.kv[key] = KV::make_str(value.string_value);
+                cap.set_string(key, value.string_value);
+                break;
+            case T::Array: {
+                const T elem = value.element_type;
+                if (elem == T::String) {
+                    KV v;
+                    v.kind = KV::Kind::kArrStr;
+                    std::vector<std::string> strs;
+                    for (const auto & e : value.array_value) {
+                        auto s = e.as_string();
+                        if (!s) return nullptr;
+                        v.arr_str.push_back(*s);
+                        strs.push_back(std::move(*s));
+                    }
+                    man.kv[key] = std::move(v);
+                    cap.set_string_array(key, std::move(strs));
+                } else if (elem == T::Float32 || elem == T::Float64) {
+                    KV v;
+                    v.kind = KV::Kind::kArrF32;
+                    std::vector<float> vals;
+                    for (const auto & e : value.array_value) {
+                        v.arr_f32.push_back(static_cast<float>(e.float_value));
+                        vals.push_back(static_cast<float>(e.float_value));
+                    }
+                    man.kv[key] = std::move(v);
+                    cap.set_f32_array(key, std::move(vals));
+                } else if (elem == T::Int32 || elem == T::Int16 || elem == T::Int8) {
+                    std::vector<int32_t> vals;
+                    KV v;
+                    v.kind = KV::Kind::kArrU32;
+                    for (const auto & e : value.array_value) {
+                        vals.push_back(static_cast<int32_t>(e.signed_value));
+                        if (e.signed_value < 0) return nullptr;
+                        v.arr_u32.push_back(static_cast<uint32_t>(e.signed_value));
+                    }
+                    man.kv[key] = std::move(v);
+                    cap.set(key, quant::MetadataEntry::make_i32_array(std::move(vals)));
+                } else if (elem == T::UInt32 || elem == T::UInt16 || elem == T::UInt64) {
+                    KV v;
+                    v.kind = KV::Kind::kArrU32;
+                    std::vector<int32_t> vals;
+                    for (const auto & e : value.array_value) {
+                        v.arr_u32.push_back(static_cast<uint32_t>(e.unsigned_value));
+                        if (e.unsigned_value > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) return nullptr;
+                        vals.push_back(static_cast<int32_t>(e.unsigned_value));
+                    }
+                    man.kv[key] = std::move(v);
+                    cap.set(key, quant::MetadataEntry::make_i32_array(std::move(vals)));
+                }
+                break;
+            }
+        }
+    }
+    std::unordered_map<std::string, std::vector<float>> weights_f32;
+    std::unordered_map<std::string, std::vector<int32_t>> weights_i32;
+    for (const auto & tensor : wire.tensors) {
+        auto elems_opt = tensor.element_count();
+        if (!elems_opt) return nullptr;
+        const uint64_t elems = *elems_opt;
+        // Fusion-order dims (wire list reversed), padded to 4.
+        std::array<int64_t, 4> ne{1, 1, 1, 1};
+        const size_t nd = tensor.dimensions.size();
+        if (nd > 4) return nullptr;
+        for (size_t i = 0; i < nd; ++i) {
+            ne[i] = static_cast<int64_t>(tensor.dimensions[nd - 1 - i]);
+        }
+        man.tensors[tensor.name] = ne;
+        man.tensor_types[tensor.name] = arch_type_decoded_from_wire(tensor.data_type);
+        std::vector<float> f32_data;
+        std::vector<int32_t> i32_data;
+        bool is_i32 = false;
+        std::string decode_error;
+        if (!quant::dequantize_wire_tensor(tensor.data_type, elems, tensor.bytes.data(), tensor.bytes.size(),
+                                           f32_data, i32_data, is_i32, decode_error)) {
+            std::fprintf(stderr, "fusion_mtmd_text_model_load_from_file: '%s' tensor '%s': %s\n",
+                         path, tensor.name.c_str(), decode_error.c_str());
+            return nullptr;
+        }
+        if (is_i32) {
+            weights_i32.emplace(tensor.name, std::move(i32_data));
+        } else {
+            weights_f32.emplace(tensor.name, std::move(f32_data));
+        }
+    }
+    auto arch = load_arch(man);
+    auto vocab_obj = build_vocab(cap);
+    auto model = finish_model(std::move(arch), std::move(vocab_obj), cap,
+                              std::move(weights_f32), std::move(weights_i32));
+    return model.release();
+}
+
 fusion_mtmd_text_model * load_from_gguf_file(const char * path) {
-    // Native .quant text models are NOT accepted here (audio/mmproj .quant
-    // lives in fusion_mtmd_hf_audio_seq2seq); fail loudly by name instead
-    // of the generic GGUF parse failure.
+    // Native .quant text models: converter-written QW01 wire files
+    // load via load_from_quant_wire_file; bare flat/FQM1 .quant fail
+    // loudly by name (audio/mmproj .quant lives in
+    // fusion_mtmd_hf_audio_seq2seq).
     {
         std::ifstream probe(path, std::ios::binary);
         char magic[4] = {0, 0, 0, 0};
         if (probe && (probe.read(magic, 4), probe.gcount() == 4) && std::memcmp(magic, "QUA1", 4) == 0) {
-            std::fprintf(stderr, "fusion_mtmd_text_model_load_from_file: '%s' is a native .quant file (QUA1); text-model .quant loading is not supported here (audio .quant mmproj loads via fusion_mtmd_init_from_file)\n", path);
+            if (quant::adapters::quant_file_has_wire_section(path)) {
+                return load_from_quant_wire_file(path);
+            }
+            std::fprintf(stderr, "fusion_mtmd_text_model_load_from_file: '%s' is a native .quant file (QUA1) without a QW01 wire section; text-model .quant loading requires the converter wire section (missing op: .quant QW01 text load; FQM1-envelope text models are served by the server shim, not this glue)\n", path);
             return nullptr;
         }
     }
