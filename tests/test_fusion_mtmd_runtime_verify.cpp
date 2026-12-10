@@ -10829,6 +10829,122 @@ void case_quant_load_moshi(fusion_mtmd_backends & backends) {
 }
 
 
+void case_quant_load_pixtral_family(fusion_mtmd_backends & backends, fusion_mtmd_projector_type proj, const char * label, const char * proj_name, bool with_img_break) {
+    if (!want_case(label)) return;
+    auto run_enc = [&](fusion_mtmd_model & m, const fusion_mtmd_image_f32 & img, std::vector<float> & out) {
+        fusion_mtmd_subctx_params sp{FUSION_MTMD_FLASH_ATTN_TYPE_DISABLED, false};
+        fusion_mtmd_subcontext sub(m, backends, sp);
+        const int tokens = m.n_output_tokens(&img);
+        auto r = run_encode(sub, m, img, false, tokens);
+        out = r.out;
+        return r.ok;
+    };
+    SynthModel sa;
+    sa.init_ctx();
+    auto & m = sa.model;
+    base_hparams(m, proj);
+    m.hparams.rope_theta = 10000.0f;
+    m.layers.resize(1);
+    std::vector<quant_tensor_tensor *> ft;
+    auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+        auto * t = sa.make(name.c_str(), k, dims);
+        ft.push_back(t);
+        return t;
+    };
+    {
+        auto & L = m.layers[0];
+        L.ln_1_w = mk("v.blk.0.ln1.weight", FillKind::NormW, {kEmbd});
+        L.ln_1_b = mk("v.blk.0.ln1.bias", FillKind::Bias, {kEmbd});
+        L.q_w = mk("v.blk.0.attn_q.weight", FillKind::Mat, {kEmbd, kEmbd});
+        L.k_w = mk("v.blk.0.attn_k.weight", FillKind::Mat, {kEmbd, kEmbd});
+        L.v_w = mk("v.blk.0.attn_v.weight", FillKind::Mat, {kEmbd, kEmbd});
+        L.o_w = mk("v.blk.0.attn_out.weight", FillKind::Mat, {kEmbd, kEmbd});
+        L.o_b = mk("v.blk.0.attn_out.bias", FillKind::Bias, {kEmbd});
+        L.ln_2_w = mk("v.blk.0.ln2.weight", FillKind::NormW, {kEmbd});
+        L.ln_2_b = mk("v.blk.0.ln2.bias", FillKind::Bias, {kEmbd});
+        L.ff_up_w = mk("v.blk.0.ffn_up.weight", FillKind::Mat, {kEmbd, kFF});
+        L.ff_down_w = mk("v.blk.0.ffn_down.weight", FillKind::Mat, {kFF, kEmbd});
+    }
+    m.patch_embeddings_0 = mk("v.patch_embd.weight", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.position_embeddings = mk("v.position_embd.weight", FillKind::Pos, {kEmbd, 16});
+    if (with_img_break) {
+        m.token_embd_img_break = mk("v.token_embd.img_break", FillKind::Bias, {1});
+    }
+    m.mm_input_norm_w = mk("mm.input_norm.weight", FillKind::NormW, {kEmbd});
+    m.mm_patch_merger_w = mk("mm.patch_merger.weight", FillKind::Mat, {kEmbd * 4, kEmbd});
+    m.mm_1_w = mk("mm.1.weight", FillKind::Mat, {kEmbd, kFF});
+    m.mm_1_b = mk("mm.1.bias", FillKind::Bias, {kFF});
+    m.mm_2_w = mk("mm.2.weight", FillKind::Mat, {kFF, kText});
+    m.mm_2_b = mk("mm.2.bias", FillKind::Bias, {kText});
+    sa.finish(backends.backend_cpu);
+
+    const auto img = make_image(kImg, kImg, false);
+    std::vector<float> out_direct;
+    bool ok_direct = run_enc(m, img, out_direct);
+
+    const float mean[3] = {0, 0, 0};
+    const float stdv[3] = {1, 1, 1};
+    auto man = quant_manifest_of({
+        quant_kv_str("general.name", "synth-pixtral-family"),
+        quant_kv_bool("clip.has_vision_encoder", true),
+        quant_kv_str("clip.projector_type", proj_name),
+        quant_kv_bool("clip.use_gelu", true),
+        quant_kv_u32("clip.vision.embedding_length", kEmbd),
+        quant_kv_u32("clip.vision.attention.head_count", kHead),
+        quant_kv_u32("clip.vision.attention.head_count_kv", kHead),
+        quant_kv_u32("clip.vision.feed_forward_length", kFF),
+        quant_kv_u32("clip.vision.block_count", 1),
+        quant_kv_u32("clip.vision.projection_dim", kText),
+        quant_kv_f32("clip.vision.attention.layer_norm_epsilon", 1e-6f),
+        quant_kv_u32("clip.vision.image_size", kImg),
+        quant_kv_u32("clip.vision.patch_size", kPatch),
+        quant_kv_u32("clip.vision.spatial_merge_size", 2),
+        quant_kv_arr_f32("clip.vision.image_mean", mean, 3),
+        quant_kv_arr_f32("clip.vision.image_std", stdv, 3),
+    }, ft);
+    char msg[256];
+    const auto dir = std::filesystem::temp_directory_path();
+    const std::string gguf_path = (dir / ("fusion_mtmd_synth_" + std::string(label) + ".gguf")).string();
+    const std::string quant_path = (dir / ("fusion_mtmd_synth_" + std::string(label) + ".quant")).string();
+    std::snprintf(msg, sizeof(msg), "%s: reference GGUF written", label);
+    check(quant_write_gguf_twin(gguf_path, man, ft), msg);
+    std::snprintf(msg, sizeof(msg), "%s: native .quant written", label);
+    check(quant_write_synth_file(quant_path, fusion_mtmd_quant_manifest::serialize(man), ft), msg);
+    auto buft = quant_tensor_backend_get_default_buffer_type(backends.backend_cpu);
+    bool loaded_ok = false;
+    bool eq_q = false, eq_g = false;
+    try {
+        fusion_mtmd_model_params lp{};
+        auto models_g = fusion_mtmd_model_load(gguf_path.c_str(), lp, buft);
+        auto models_q = fusion_mtmd_model_load(quant_path.c_str(), lp, buft);
+        if (models_g.v && models_q.v) {
+            models_g.v->max_nodes = 8192;
+            models_q.v->max_nodes = 8192;
+            std::vector<float> out_g, out_q;
+            bool ok_g2 = run_enc(*models_g.v, img, out_g);
+            bool ok_q2 = run_enc(*models_q.v, img, out_q);
+            loaded_ok = ok_g2 && ok_q2;
+            eq_g = ok_g2 && out_g == out_direct;
+            eq_q = ok_q2 && out_q == out_direct;
+        }
+    } catch (const std::exception & ex) {
+        std::printf("    load failed for %s: %s\n", label, ex.what());
+    }
+    std::snprintf(msg, sizeof(msg), "%s: direct synth encode succeeded (finite)", label);
+    check(ok_direct && all_finite(out_direct), msg);
+    std::snprintf(msg, sizeof(msg), "%s: loaded .quant+GGUF encodes succeeded", label);
+    check(loaded_ok, msg);
+    std::snprintf(msg, sizeof(msg), "%s: .quant-loaded embeddings bitwise equal to direct synth", label);
+    check(eq_q, msg);
+    std::snprintf(msg, sizeof(msg), "%s: GGUF-twin embeddings bitwise equal to direct synth", label);
+    check(eq_g, msg);
+    if (loaded_ok && eq_q && eq_g) g_quant_load++;
+    std::error_code ec;
+    std::filesystem::remove(gguf_path, ec);
+    std::filesystem::remove(quant_path, ec);
+}
+
+
 } // namespace
 
 int main() {
@@ -10998,6 +11114,8 @@ int main() {
     case_quant_load_lfm3a(backends);
     case_quant_load_nemotron(backends);
     case_quant_load_moshi(backends);
+    case_quant_load_pixtral_family(backends, FUSION_MTMD_PROJECTOR_TYPE_PIXTRAL, "QUANTLOAD_PIXTRAL", "pixtral", true);
+    case_quant_load_pixtral_family(backends, FUSION_MTMD_PROJECTOR_TYPE_LIGHTONOCR, "QUANTLOAD_LIGHTONOCR", "lightonocr", false);
     std::printf("  .quant file-load types: %d\n", g_quant_load);
     std::printf("  .quant round-trip types: %d\n", g_quant_roundtrip);
     std::printf("  executed synthetic graphs: %d types\n", g_synthetic_verified);
