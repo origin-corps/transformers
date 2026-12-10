@@ -2504,7 +2504,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 126, "supported wire arch count is 126 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 128, "supported wire arch count is 128 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2533,7 +2533,7 @@ void test_supported_registry() {
               contains("metis16") && contains("raon1") && contains("kimi-linear") &&
               contains("lfm2") && contains("lfm2moe") && contains("lfm3") &&
               contains("granitehybrid") && contains("graniteswitch") && contains("nemotron_h") &&
-              contains("minimax-m3"),
+              contains("minimax-m3") && contains("qwen35") && contains("qwen35moe"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -7654,6 +7654,166 @@ void test_mistral_moe() {
           "mistralmoe experts stacked");
 }
 
+void test_qwen35() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Qwen3_5ForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"layer_types\":[\"linear_attention\",\"full_attention\"],"
+        "\"linear_conv_kernel_dim\":4,\"linear_key_head_dim\":2,\"linear_value_head_dim\":2,"
+        "\"linear_num_key_heads\":2,\"linear_num_value_heads\":4,"
+        "\"mtp_num_hidden_layers\":1}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.linear_attn.in_proj_qkv.weight", {16, 8}, seq(0, 128)},
+        {"model.layers.0.linear_attn.in_proj_z.weight", {8, 8}, seq(1000, 64)},
+        {"model.layers.0.linear_attn.conv1d.weight", {16, 1, 4}, seq(200, 64)},
+        {"model.layers.0.linear_attn.dt_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.0.linear_attn.A_log", {4}, {0.0f, 0.0f, 0.0f, 0.0f}},
+        {"model.layers.0.linear_attn.norm.weight", {8}, seq(400, 8)},
+        {"model.layers.0.linear_attn.out_proj.weight", {8, 8}, seq(500, 64)},
+        {"model.layers.0.linear_attn.in_proj_a.weight", {4, 8}, seq(600, 32)},
+        {"model.layers.0.linear_attn.in_proj_b.weight", {4, 8}, seq(700, 32)},
+        {"model.layers.0.mlp.gate_proj.weight", {16, 8}, seq(2000, 128)},
+        {"model.layers.0.mlp.up_proj.weight", {16, 8}, seq(2100, 128)},
+        {"model.layers.0.mlp.down_proj.weight", {8, 16}, seq(2200, 128)},
+        {"model.layers.1.input_layernorm.weight", {8}, seq(1800, 8)},
+        {"model.layers.1.post_attention_layernorm.weight", {8}, seq(1900, 8)},
+        {"model.layers.1.self_attn.q_proj.weight", {8, 8}, seq(3000, 64)},
+        {"model.layers.1.self_attn.k_proj.weight", {4, 8}, seq(3100, 32)},
+        {"model.layers.1.self_attn.v_proj.weight", {4, 8}, seq(3200, 32)},
+        {"model.layers.1.self_attn.o_proj.weight", {8, 8}, seq(3300, 64)},
+        {"model.layers.1.self_attn.q_norm.weight", {4}, seq(3400, 4)},
+        {"model.layers.1.self_attn.k_norm.weight", {4}, seq(3500, 4)},
+        {"model.layers.1.mlp.gate_proj.weight", {16, 8}, seq(3600, 128)},
+        {"model.layers.1.mlp.up_proj.weight", {16, 8}, seq(3700, 128)},
+        {"model.layers.1.mlp.down_proj.weight", {8, 16}, seq(3800, 128)},
+        {"mtp.fc.weight", {8, 16}, seq(4000, 128)},
+        {"mtp.pre_fc_norm_embedding.weight", {8}, seq(4100, 8)},
+        {"mtp.pre_fc_norm_hidden.weight", {8}, seq(4200, 8)},
+        {"mtp.norm.weight", {8}, seq(4300, 8)},
+        {"mtp.layers.0.input_layernorm.weight", {8}, seq(4400, 8)},
+        {"mtp.layers.0.post_attention_layernorm.weight", {8}, seq(4500, 8)},
+        {"mtp.layers.0.self_attn.q_proj.weight", {8, 8}, seq(5000, 64)},
+        {"mtp.layers.0.self_attn.k_proj.weight", {4, 8}, seq(5100, 32)},
+        {"mtp.layers.0.self_attn.v_proj.weight", {4, 8}, seq(5200, 32)},
+        {"mtp.layers.0.self_attn.o_proj.weight", {8, 8}, seq(5300, 64)},
+        {"mtp.layers.0.self_attn.q_norm.weight", {4}, seq(5400, 4)},
+        {"mtp.layers.0.self_attn.k_norm.weight", {4}, seq(5500, 4)},
+        {"mtp.layers.0.mlp.gate_proj.weight", {16, 8}, seq(6000, 128)},
+        {"mtp.layers.0.mlp.up_proj.weight", {16, 8}, seq(6100, 128)},
+        {"mtp.layers.0.mlp.down_proj.weight", {8, 16}, seq(6200, 128)},
+    };
+    const auto dir = make_fixture_dir("fixture_qwen35", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_qwen35.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "qwen35"), "qwen35 arch");
+    check(meta_is_u32(file, "qwen35.nextn_predict_layers", 1), "qwen35 nextn layers");
+    const auto* sections = file.find_metadata("qwen35.rope.dimension_sections");
+    check(sections != nullptr && sections->array_value.size() == 4 &&
+              sections->array_value[0].unsigned_value == 11 &&
+              sections->array_value[1].unsigned_value == 11 &&
+              sections->array_value[2].unsigned_value == 10 &&
+              sections->array_value[3].unsigned_value == 0,
+          "qwen35 default mrope sections");
+    const auto* recurrent = file.find_metadata("qwen35.attention.recurrent_layers");
+    check(recurrent != nullptr && recurrent->array_value.size() == 3 &&
+              recurrent->array_value[0].bool_value && !recurrent->array_value[1].bool_value &&
+              !recurrent->array_value[2].bool_value,
+          "qwen35 recurrent layers incl mtp pad");
+    const auto* gate = file.find_tensor("blk.0.attn_qkv_gate.weight");
+    check(gate != nullptr && gate->dimensions == std::vector<uint64_t>({8, 24}),
+          "qwen35 shared merge qkv_gate dims");
+    if (gate != nullptr) {
+        const auto vals = read_f32(*gate);
+        check(vals.size() == 192 && vals[64] == 64.0f && vals[80] == 96.0f && vals[96] == 80.0f &&
+                  vals[128] == 1000.0f,
+              "qwen35 V-head tiled reorder in merged gate");
+    }
+    const auto* ba = file.find_tensor("blk.0.ssm_beta_alpha.weight");
+    check(ba != nullptr && ba->dimensions == std::vector<uint64_t>({8, 8}),
+          "qwen35 shared merge beta_alpha dims");
+    if (ba != nullptr) {
+        const auto vals = read_f32(*ba);
+        check(vals.size() == 64 && vals[0] == 700.0f && vals[8] == 716.0f && vals[16] == 708.0f &&
+                  vals[24] == 724.0f,
+              "qwen35 beta reorder before merge");
+        check(vals[32] == 600.0f && vals[40] == 616.0f, "qwen35 alpha reorder before merge");
+    }
+    const auto* a_log = file.find_tensor("blk.0.ssm_a");
+    check(a_log != nullptr && read_f32(*a_log)[0] == -1.0f, "qwen35 A_log -exp");
+    check(file.find_tensor("blk.2.nextn.eh_proj.weight") != nullptr, "qwen35 mtp fc remapped");
+    check(file.find_tensor("blk.2.nextn.enorm.weight") != nullptr, "qwen35 mtp enorm remapped");
+    check(file.find_tensor("blk.2.attn_q.weight") != nullptr, "qwen35 mtp layer remapped");
+    check(file.find_tensor("blk.2.ffn_gate.weight") != nullptr, "qwen35 mtp dense mlp");
+    check(file.find_tensor("blk.1.ffn_gate.weight") != nullptr, "qwen35 dense ff gate");
+    check(file.find_tensor("blk.0.ffn_norm.weight") != nullptr, "qwen35 ffn_norm name");
+}
+
+void test_qwen35_moe() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"Qwen3_5MoeForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"layer_types\":[\"linear_attention\"],\"full_attention_interval\":4,"
+        "\"linear_conv_kernel_dim\":4,\"linear_key_head_dim\":2,\"linear_value_head_dim\":2,"
+        "\"linear_num_key_heads\":2,\"linear_num_value_heads\":4,"
+        "\"moe_intermediate_size\":16,\"num_experts\":2,\"num_shared_experts\":1}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.linear_attn.in_proj_qkv.weight", {16, 8}, seq(0, 128)},
+        {"model.layers.0.linear_attn.in_proj_z.weight", {8, 8}, seq(1000, 64)},
+        {"model.layers.0.linear_attn.conv1d.weight", {16, 1, 4}, seq(200, 64)},
+        {"model.layers.0.linear_attn.dt_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.0.linear_attn.A_log", {4}, {0.0f, 0.0f, 0.0f, 0.0f}},
+        {"model.layers.0.linear_attn.norm.weight", {8}, seq(400, 8)},
+        {"model.layers.0.linear_attn.out_proj.weight", {8, 8}, seq(500, 64)},
+        {"model.layers.0.linear_attn.in_proj_a.weight", {4, 8}, seq(600, 32)},
+        {"model.layers.0.linear_attn.in_proj_b.weight", {4, 8}, seq(700, 32)},
+        {"model.layers.0.mlp.gate.weight", {2, 8}, seq(450, 16)},
+        {"model.layers.0.mlp.experts.0.gate_proj.weight", {16, 8}, seq(2000, 128)},
+        {"model.layers.0.mlp.experts.0.up_proj.weight", {16, 8}, seq(2100, 128)},
+        {"model.layers.0.mlp.experts.0.down_proj.weight", {8, 16}, seq(2200, 128)},
+        {"model.layers.0.mlp.experts.1.gate_proj.weight", {16, 8}, seq(2300, 128)},
+        {"model.layers.0.mlp.experts.1.up_proj.weight", {16, 8}, seq(2400, 128)},
+        {"model.layers.0.mlp.experts.1.down_proj.weight", {8, 16}, seq(2500, 128)},
+        {"model.layers.0.mlp.shared_expert.gate_proj.weight", {16, 8}, seq(2600, 128)},
+        {"model.layers.0.mlp.shared_expert.up_proj.weight", {16, 8}, seq(2700, 128)},
+        {"model.layers.0.mlp.shared_expert.down_proj.weight", {8, 16}, seq(2800, 128)},
+    };
+    const auto dir = make_fixture_dir("fixture_qwen35moe", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_qwen35moe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "qwen35moe"), "qwen35moe arch");
+    const auto* qkv = file.find_tensor("blk.0.attn_qkv.weight");
+    check(qkv != nullptr && qkv->dimensions == std::vector<uint64_t>({8, 16}),
+          "qwen35moe qkv separate (no merge)");
+    check(file.find_tensor("blk.0.attn_gate.weight") != nullptr, "qwen35moe gate separate");
+    check(file.find_tensor("blk.0.attn_qkv_gate.weight") == nullptr, "qwen35moe no merged gate");
+    check(file.find_tensor("blk.0.ssm_beta.weight") != nullptr, "qwen35moe beta separate");
+    check(file.find_tensor("blk.0.ssm_alpha.weight") != nullptr, "qwen35moe alpha separate");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "qwen35moe experts stacked");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "qwen35moe shared expert");
+    const auto* sections = file.find_metadata("qwen35moe.rope.dimension_sections");
+    check(sections != nullptr && sections->array_value.size() == 4 &&
+              sections->array_value[0].unsigned_value == 11,
+          "qwen35moe default mrope sections");
+}
+
 void test_minimax_m3() {
     namespace fs = std::filesystem;
     const std::string config =
@@ -8004,6 +8164,8 @@ int main() {
     test_nemotron_h_moe();
     test_minimax_m3();
     test_mistral_moe();
+    test_qwen35();
+    test_qwen35_moe();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
