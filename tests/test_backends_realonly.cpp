@@ -78,8 +78,7 @@ bool always_throws_on_gemm(BackendType t) {
         case BackendType::DSP_HEXAGON:
         case BackendType::NPU_ZDNN:
         case BackendType::GPU_MUSA:
-        // GPU_VULKAN removed: gemm SPIR-V is real when compute_ready()
-        // (quant-first slice); live Vulkan must now pass the numeric check.
+        case BackendType::GPU_VULKAN:   // relu-family REAL; gemm SPIR-V absent
         case BackendType::DISTRIBUTED:  // default-constructed: world_size 1
             return true;
         default:

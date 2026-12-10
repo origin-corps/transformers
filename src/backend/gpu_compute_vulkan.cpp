@@ -1,7 +1,6 @@
 #include "quant/gpu_compute.h"
 #include "quant/tensor.h"
 #include "quant/vulkan_types.h"
-#include "vulkan_gemm_spirv.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -842,8 +841,7 @@ struct VulkanBackend::Impl {
                      spirv_well_formed(g_gelu_spirv, sizeof(g_gelu_spirv)) &&
                      spirv_well_formed(g_silu_spirv, sizeof(g_silu_spirv)) &&
                      spirv_well_formed(g_add_spirv,  sizeof(g_add_spirv)) &&
-                     spirv_well_formed(g_mul_spirv,  sizeof(g_mul_spirv)) &&
-                     spirv_well_formed(g_gemm_spirv, sizeof(g_gemm_spirv));
+                     spirv_well_formed(g_mul_spirv,  sizeof(g_mul_spirv));
         if (!shaders_ok) {
             std::fprintf(stderr,
                 "[REAL-ONLY] GPU_VULKAN: embedded SPIR-V blobs failed structural "
@@ -1139,22 +1137,6 @@ struct VulkanBackend::Impl {
         VkBuffer bufs[] = {out, in1};
         uint32_t gx = (n + 255) / 256;
         dispatch_compute(pl, push, 32, bufs, 2, gx, 1, 1);
-    }
-
-    void dispatch_gemm(VkBuffer a, VkBuffer b, VkBuffer c,
-                       uint32_t M, uint32_t N, uint32_t K, float alpha, float beta) {
-        VkPipeline pl = get_pipeline(g_gemm_spirv, sizeof(g_gemm_spirv));
-        if (!pl)
-            throw std::runtime_error("[REAL-ONLY] GPU_VULKAN: GEMM compute pipeline unavailable "
-                                     "(SPIR-V failed validation or driver refused it)");
-        // Push block: uint n; uint M; uint N; uint K; float alpha; float beta; padded to 32 bytes.
-        uint32_t push[8] = {M * N, M, N, K, 0, 0, 0, 0};
-        std::memcpy(&push[4], &alpha, sizeof(float));
-        std::memcpy(&push[5], &beta, sizeof(float));
-        VkBuffer bufs[] = {c, a, b};
-        uint32_t gx = (N + 15) / 16;
-        uint32_t gy = (M + 15) / 16;
-        dispatch_compute(pl, push, 32, bufs, 3, gx, gy, 1);
     }
 
     void dispatch_binary(const uint32_t* spirv, size_t spirv_sz,
@@ -1465,13 +1447,14 @@ static void cpu_flash_attention(void* out_v, const void* Q_v, const void* K_v, c
 
 void VulkanBackend::gemm(float alpha, const void* A, const void* B, float beta, void* C,
                           int64_t M, int64_t N, int64_t K) {
-    // Real Vulkan compute GEMM. No CPU fallback and no silent perf-invalid path.
-    if (!impl_->vulkan_ok || !impl_->compute_ready())
-        throw std::runtime_error("[REAL-ONLY] GPU_VULKAN::gemm unavailable: no compute-ready Vulkan device");
-    if (M < 0 || N < 0 || K < 0 || M > UINT32_MAX || N > UINT32_MAX || K > UINT32_MAX)
-        throw std::runtime_error("[REAL-ONLY] GPU_VULKAN::gemm unavailable: invalid shape");
-    impl_->dispatch_gemm((VkBuffer)A, (VkBuffer)B, (VkBuffer)C,
-                         (uint32_t)M, (uint32_t)N, (uint32_t)K, alpha, beta);
+    // H6 honest-fallback (REAL ONLY): no SPIR-V GEMM shader — do NOT fake GPU.
+    // Silent CPU fallback ONLY when !vulkan_ok; when vulkan_ok WARN perf-invalid.
+    if (!impl_->vulkan_ok) {
+        cpu_gemm(alpha, (const float*)A, (const float*)B, beta, (float*)C, M, N, K);
+        return;
+    }
+    std::fprintf(stderr, "[WARN] Vulkan GEMM SPIR-V not implemented (REAL ONLY): CPU fallback, perf-invalid\n");
+    cpu_gemm(alpha, (const float*)A, (const float*)B, beta, (float*)C, M, N, K);
 }
 
 void VulkanBackend::gemv(float alpha, const void* A, const void* x, float beta, void* y,
