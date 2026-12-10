@@ -53,7 +53,7 @@ struct fusion_server_realtime_op {
 // the controls run in order; the sequence is decoded by its own calls, not in the shared batch
 struct fusion_server_realtime_slot {
     fusion_server_realtime_slot(fusion_model_context * ctx, fusion_mtmd_context * mctx, fusion_model_seq_id seq_id, int32_t n_ctx,
-                         const fusion_common_params_sampling & sampling, fusion_server_response & queue_results, int id_task, int index);
+                         const fusion_common_params_sampling & sampling, fusion_server_response & queue_results, int id_task);
 
     void push(fusion_server_realtime_op && op);
     void fusion_server_cancel(); // stops the response being generated
@@ -77,7 +77,6 @@ private:
     fusion_common_params_sampling sampling;
     fusion_server_response &      queue_results;
     int                    id_task;
-    int                    index;
 
     std::deque<fusion_server_realtime_op> ops;
     fusion_model_pos   n_past     = 0;     // positions of the conversation in the sequence
