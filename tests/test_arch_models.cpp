@@ -494,11 +494,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 123, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 124, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 34, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 33, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -5953,6 +5953,53 @@ int main() {
                     if (n.op == FusionOp::kRope && n.inputs.size() > 2) ++rope_with_freqs;
                 }
                 check(rope_with_freqs == 0, "pangu-embedded rope ignores rope_freqs tensor");
+            }
+        }
+
+        {
+            // hrm_text: lps=2, h_cycles=2, l_cycles=1 -> 8 cache slots,
+            // only 4 physical blocks (2 low + 2 high) in the file; the
+            // graph runs 4 stacks x 2 layers = 8 attention layers.
+            MockGgufWriter w;
+            w.add_str("general.architecture", "hrm_text");
+            w.add_str("general.name", "mock-hrm-text");
+            w.add_u32("hrm_text.context_length", 128);
+            w.add_u32("hrm_text.embedding_length", 32);
+            w.add_u32("hrm_text.block_count", 8);
+            w.add_u32("hrm_text.feed_forward_length", 32);
+            w.add_u32("hrm_text.attention.head_count", 4);
+            w.add_u32("hrm_text.attention.head_count_kv", 2);
+            w.add_u32("hrm_text.attention.key_length", 8);
+            w.add_u32("hrm_text.attention.value_length", 8);
+            w.add_u32("hrm_text.rope.dimension_count", 8);
+            w.add_f32("hrm_text.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("hrm_text.vocab_size", 50);
+            w.add_u32("hrm_text.hrm.layers_per_stack", 2);
+            w.add_u32("hrm_text.hrm.h_cycles", 2);
+            w.add_u32("hrm_text.hrm.l_cycles", 1);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output.weight", {32, 50});
+            w.add_tensor("hrm.z_l_init", {32});
+            for (int i = 0; i < 4; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_gate.weight", {32, 32});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 32});
+                w.add_tensor(b + "ffn_up.weight", {32, 32});
+                w.add_tensor(b + "ffn_down.weight", {32, 32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("hrm_text error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "hrm_text factory");
+            if (res.model) {
+                check(res.model->hparams().n_hrm_layers_per_stack == 2, "hrm_text layers per stack");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "hrm_text logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 8, "hrm_text stack layer invocations");
+                check(graph->node_count(FusionOp::kSigmoid) == 8, "hrm_text attn gates");
             }
         }
 
