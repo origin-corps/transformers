@@ -37,8 +37,11 @@
 // first unsupported section.
 //
 // Known sections: "optimizer.adamw" (QOPT payload, see below),
-// "trainer.meta" (opaque caller bytes; DenseModel/MoEModel save helpers do
-// not interpret it beyond round-tripping).
+// "trainer.meta" (opaque caller bytes), "native.store" (NativeQuantTrainer
+// flat store: per-block formats + uint8 indices + block scales + trained
+// Q4/Q8 codebooks + per-block Adam m/v + step), "native.state" (frozen
+// flags + sensitivity + step counters). DenseModel/MoEModel save helpers do
+// not interpret trainer.meta/native.* beyond round-tripping.
 // ============================================================================
 #include "quant/quant_format.h"
 #include "quant/tensor.h"
@@ -166,6 +169,45 @@ bool qckpt_serialize_optimizer(const QckptOptimizerState& state,
                                std::vector<uint8_t>& out, std::string& error);
 bool qckpt_parse_optimizer(const uint8_t* data, size_t size,
                            QckptOptimizerState& out, std::string& error);
+
+// ---- native.store / native.state payloads (NativeQuantTrainer) --------------
+// "native.store" (NQST v1): "NQST" | u32 ver=1 | u64 total_params |
+// u64 block_size | u64 num_blocks | formats[num_blocks] u8 |
+// indices[total_params] u8 | block_scales[num_blocks] f32 |
+// scale_m[num_blocks] f32 | scale_v[num_blocks] f32 |
+// q4_codebook[16] f32 | q8_codebook[256] f32.
+// Indices are the TRAINED-time native codes (load copies them verbatim into
+// the store; no re-quantization, no FP master copy — D-62 binding).
+// "native.state" (NQSS v1): "NQSS" | u32 ver=1 | u64 step | u64 sens_step |
+// f64 best_eval_loss | frozen[total_params] u8 | sensitivity[total_params] f32.
+struct QckptNativeStore {
+    uint64_t total_params = 0;
+    uint64_t block_size = 0;
+    uint64_t num_blocks = 0;
+    std::vector<uint8_t> formats;      // [num_blocks] NativeFormat values
+    std::vector<uint8_t> indices;      // [total_params]
+    std::vector<float> block_scales;   // [num_blocks]
+    std::vector<float> scale_m;        // [num_blocks]
+    std::vector<float> scale_v;        // [num_blocks]
+    std::vector<float> q4_codebook;    // [16]
+    std::vector<float> q8_codebook;    // [256]
+};
+struct QckptNativeState {
+    uint64_t step = 0;
+    uint64_t sens_step = 0;
+    double best_eval_loss = 0.0;
+    std::vector<uint8_t> frozen;       // [total_params]
+    std::vector<float> sensitivity;    // [total_params]
+};
+
+bool qckpt_serialize_native_store(const QckptNativeStore& s,
+                                  std::vector<uint8_t>& out, std::string& error);
+bool qckpt_parse_native_store(const uint8_t* data, size_t size,
+                              QckptNativeStore& out, std::string& error);
+bool qckpt_serialize_native_state(const QckptNativeState& s,
+                                  std::vector<uint8_t>& out, std::string& error);
+bool qckpt_parse_native_state(const uint8_t* data, size_t size,
+                              QckptNativeState& out, std::string& error);
 
 // AdamW bridge (implemented in src/trainer/qckpt_optimizer_bridge.cpp to
 // keep quant_format free of trainer dependencies). `names` maps every
