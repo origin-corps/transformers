@@ -432,7 +432,7 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `granite.py` | Granite dense, GraniteSWA (incl. sinks), GraniteMoe, GraniteMoeSWA, GraniteHybrid/Bamba, GraniteSwitch | Granite speech + Granite4 vision mmproj |
 | `exaone.py` | Exaone (v1), Exaone4, ExaoneMoE (incl. MTP remapping) | Exaone4.5 vision |
 | `minicpm.py` | MiniCPM dense, MiniCPM3, MiniCPM5MoE | MiniCPM-V 4.6/4.7 + OCR text towers (Qwen3.5 linear attention) and all MiniCPM vision mmproj classes |
-| `mistral.py` | dense MistralForCausalLM via the llama wire arch | mistral-format consolidated checkpoints, MistralMoe (deepseek2 arch) |
+| `mistral.py` | dense MistralForCausalLM via the llama wire arch; MistralMoe HF-format (deepseek2 wire, MLA/MoE tensors, mistral renames + yarn metadata) | mistral-format consolidated checkpoints (`params.json`/`consolidated.*` shards: checkpoint reader has no consolidated shard loading — exact blocker) |
 | `ernie.py` | Ernie4.5 dense, Ernie4.5-MoE (text; SPM vocab, fused qkv/up_gate splits) | PaddleOCR text+vision classes |
 | `nemotron.py` | NemotronModel (layernorm1p norm shift; partial RoPE `rope.dimension_count`; linear/none rope scaling; `layer_norm_epsilon`; `vocab_size`; sentencepiece `pad`=0/`unknown`=1 + GPT2 vocab selection) + NemotronH/NemotronH-MoE (backbone rules, SSM transforms, MTP remap) | NemotronHPuzzle, NemotronTranscribe, NemotronNanoV2VL/NemotronOmni vision+audio, LiLiCorr draft, SPM-style BPE `<0xXX>` byte retype |
 | `command_r.py` | CommandR2Model/Cohere (integrator) + Cohere2 dense (zero-bias loud drop; tied lm_head; logit_scale/sliding_window/vocab/rope-dim; rope scaling none) + Cohere2Moe (expert stacking; shared experts; leading-dense; sliding pattern; nextn block count) | Cohere2Vision Mmproj |
@@ -483,8 +483,8 @@ K3 (no arch builder); `glm.py` Glm5Next (no glm5 arch builder);
 classes done in wave 21; those classes are category-(a) vision/audio);
 `granite.py` speech/Granite4 vision (category-(a));
 `llama.py` Eagle3/FP8/NVFP4 paths; `qwen.py` Qwen3_5 M-RoPE/shared-merge
-remainders; `minimax.py` MiniMaxM3 deltas; `mistral.py` MistralMoe
-(consolidated-checkpoint handling); `vllm_d3.py`/`vllm_decision2.py`/
+remainders; `mistral.py` consolidated-checkpoint handling only
+(HF-format MistralMoe done); `vllm_d3.py`/`vllm_decision2.py`/
 `pplx_decider.py`/`lev.py`/`inkling2.py` (decision/draft-head wire
 families outside the causal text family).
 
