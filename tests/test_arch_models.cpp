@@ -494,11 +494,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 120, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 121, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 37, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 36, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -5748,6 +5748,88 @@ int main() {
                 }
                 check(swa == 2, "dots3note sliding windows on SWA layers");
                 check(gated == 4, "dots3note head-wise gate per layer");
+            }
+        }
+
+        {
+            // zaya1: CCA block (conv state + grouped conv + delayed v)
+            // plus router-MLP MoE with skip-class keep mask per layer.
+            MockGgufWriter w;
+            w.add_str("general.architecture", "zaya1");
+            w.add_str("general.name", "mock-zaya1");
+            w.add_u32("zaya1.context_length", 128);
+            w.add_u32("zaya1.embedding_length", 32);
+            w.add_u32("zaya1.block_count", 2);
+            w.add_u32("zaya1.feed_forward_length", 64);
+            w.add_u32("zaya1.attention.head_count", 4);
+            w.add_u32("zaya1.attention.head_count_kv", 2);
+            w.add_u32("zaya1.attention.key_length", 8);
+            w.add_u32("zaya1.attention.value_length", 8);
+            w.add_u32("zaya1.rope.dimension_count", 8);
+            w.add_f32("zaya1.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("zaya1.vocab_size", 50);
+            w.add_u32("zaya1.ssm.conv_kernel", 2);
+            w.add_u32("zaya1.router_hidden_size", 8);
+            w.add_u32("zaya1.expert_count", 4);
+            w.add_u32("zaya1.expert_used_count", 1);
+            w.add_u32("zaya1.expert_feed_forward_length", 16);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("res_scale_in.weight", {32});
+            w.add_tensor("res_scale_in.bias", {32});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "ssm_conv1d.weight", {2, 48});
+                w.add_tensor(b + "ssm_conv1d.bias", {48});
+                w.add_tensor(b + "cca_conv_grp.weight", {8, 8, 6, 2});
+                w.add_tensor(b + "cca_conv_grp.bias", {48});
+                w.add_tensor(b + "cca_temp.weight", {2});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_res_scale_hs.weight", {32});
+                w.add_tensor(b + "attn_resid_scale.weight", {32});
+                w.add_tensor(b + "attn_resid_scale.bias", {32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate_inp.weight", {32, 8});
+                w.add_tensor(b + "ffn_gate_inp.bias", {8});
+                if (i >= 1) {
+                    w.add_tensor(b + "ffn_router_eda.weight", {8});
+                }
+                w.add_tensor(b + "ffn_router_norm.weight", {8});
+                w.add_tensor(b + "ffn_router_fc1.weight", {8, 8});
+                w.add_tensor(b + "ffn_router_fc1.bias", {8});
+                w.add_tensor(b + "ffn_router_fc2.weight", {8, 8});
+                w.add_tensor(b + "ffn_router_fc2.bias", {8});
+                w.add_tensor(b + "ffn_router_out.weight", {8, 5});
+                w.add_tensor(b + "exp_probs_b.bias", {5});
+                w.add_tensor(b + "ffn_gate_up_exps.weight", {32, 32, 4});
+                w.add_tensor(b + "ffn_down_exps.weight", {16, 32, 4});
+                w.add_tensor(b + "ffn_res_scale_hs.weight", {32});
+                w.add_tensor(b + "ffn_resid_scale.weight", {32});
+                w.add_tensor(b + "ffn_resid_scale.bias", {32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("zaya1 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "zaya1 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(FusionUbatch{2, 2, 1}, {});
+                check(graph->t_logits.ne_dim(0) == 50, "zaya1 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "zaya1 attn nodes");
+                check(graph->node_count(FusionOp::kSsmConv) == 2, "zaya1 depthwise conv per layer");
+                check(graph->node_count(FusionOp::kGeluErf) == 4, "zaya1 router gelu_erf per layer");
+                check(graph->node_count(FusionOp::kArgsortTopK) == 2, "zaya1 router argsort per layer");
+                check(graph->node_count(FusionOp::kStep) == 2, "zaya1 keep-mask step per layer");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "zaya1 moe layers");
+                int explicit_ids = 0, grouped_taps = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kMulMatId && n.fparams_ext[3] > 0.5f) ++explicit_ids;
+                    if (n.label.find("attn_output@") != std::string::npos) ++grouped_taps;
+                }
+                check(explicit_ids == 2, "zaya1 moe uses explicit expert ids");
             }
         }
 
