@@ -1642,7 +1642,7 @@ enum class SpecId {
     KimiLinear,
     Lfm2, Lfm2Moe, Lfm3,
     GraniteSwitch,
-    NemotronH, MinimaxM3,
+    NemotronH, MinimaxM3, MistralMoe,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -5266,6 +5266,49 @@ const std::vector<ArchSpec>& specs() {
             };
             spec.tokenizer_model = "gpt2";
             spec.norm_plus_one = true;
+            out.push_back(std::move(spec));
+        }
+        {   // mistralmoe (MistralMoeModel: DeepseekV2 MLA base with mistral
+            // consolidated tensor renames; wire arch deepseek2)
+            ArchSpec spec;
+            spec.id = SpecId::MistralMoe;
+            spec.wire_arch = "deepseek2";
+            spec.hf_archs = {"MistralMoeForCausalLM", "mistral_moe"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+                {"model.layers.{bid}.self_attn.q_a_proj", "blk.{bid}.attn_q_a"},
+                {"model.layers.{bid}.self_attn.q_b_proj", "blk.{bid}.attn_q_b"},
+                {"model.layers.{bid}.self_attn.kv_a_proj_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"model.layers.{bid}.self_attn.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.wkv_b", "blk.{bid}.attn_kv_b"},
+                {"model.layers.{bid}.self_attn.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"model.layers.{bid}.self_attn.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"model.layers.{bid}.self_attn.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.self_attn.q_a_layernorm", "blk.{bid}.attn_q_a_norm"},
+                {"model.layers.{bid}.self_attn.kv_a_layernorm", "blk.{bid}.attn_kv_a_norm"},
+                {"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"},
+                {"model.layers.{bid}.mlp.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+                {"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"},
+                {"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"},
+                {"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"},
+                {"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"},
+            };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
         }
 
@@ -8918,6 +8961,88 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             meta_u32(file, arch_key(arch, ".leading_dense_block_count"), n_dense);
             break;
         }
+        case SpecId::MistralMoe: {
+            // DeepseekV2Model metadata (mistral-format keys remapped in
+            // validation) + mistral yarn/temp extras.
+            meta_u32(file, arch_key(arch, ".attention.head_count_kv"), 1);
+            meta_f32(file, arch_key(arch, ".attention.layer_norm_rms_epsilon"),
+                     cfg.f64({"rms_norm_eps", "norm_eps"}).value_or(1e-6));
+            uint64_t leading_dense = 0;
+            if (const Json* moe = cfg.find("moe");
+                moe != nullptr && moe->type == Json::Type::Object) {
+                if (auto v = obj_u64(moe, {"first_k_dense_replace"})) leading_dense = *v;
+            } else if (auto v = cfg.u64({"first_k_dense_replace"})) {
+                leading_dense = *v;
+            }
+            meta_u32(file, arch_key(arch, ".leading_dense_block_count"), leading_dense);
+            if (auto v = cfg.u64({"vocab_size"})) meta_u32(file, arch_key(arch, ".vocab_size"), *v);
+            const uint64_t kv_lora = cfg.u64({"kv_lora_rank"}).value_or(512);
+            const uint64_t rope_dim = cfg.u64({"qk_rope_head_dim"}).value_or(0);
+            const uint64_t nope_dim = cfg.u64({"qk_nope_head_dim"}).value_or(0);
+            const uint64_t v_dim = cfg.u64({"v_head_dim"}).value_or(0);
+            meta_u32(file, arch_key(arch, ".attention.kv_lora_rank"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length"), kv_lora + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length"), kv_lora);
+            meta_u32(file, arch_key(arch, ".attention.key_length_mla"), nope_dim + rope_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length_mla"), v_dim);
+            uint64_t moe_inter = cfg.u64({"moe_intermediate_size"}).value_or(0);
+            if (moe_inter == 0) {
+                if (const Json* moe = cfg.find("moe")) {
+                    moe_inter = obj_u64(moe, {"expert_hidden_dim"}).value_or(0);
+                }
+            }
+            if (moe_inter != 0) meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), moe_inter);
+            uint64_t n_routed = cfg.u64({"n_routed_experts"}).value_or(0);
+            if (n_routed == 0) {
+                if (const Json* moe = cfg.find("moe")) {
+                    n_routed = obj_u64(moe, {"num_experts"}).value_or(0);
+                }
+            }
+            if (n_routed != 0) meta_u32(file, arch_key(arch, ".expert_count"), n_routed);
+            meta_u32(file, arch_key(arch, ".expert_shared_count"),
+                     cfg.u64({"n_shared_experts"}).value_or(0));
+            double scale = cfg.f64({"routed_scaling_factor"}).value_or(0.0);
+            if (scale == 0.0) {
+                if (const Json* moe = cfg.find("moe")) {
+                    scale = obj_f64(moe, {"routed_scale"}).value_or(0.0);
+                }
+            }
+            if (scale != 0.0) meta_f32(file, arch_key(arch, ".expert_weights_scale"), scale);
+            if (rope_dim != 0) meta_u32(file, arch_key(arch, ".rope.dimension_count"), rope_dim);
+            if (const Json* yarn = cfg.find("yarn");
+                yarn != nullptr && yarn->type == Json::Type::Object) {
+                meta_str(file, arch_key(arch, ".rope.scaling.type"), "yarn");
+                if (auto v = obj_f64(yarn, {"factor"})) {
+                    meta_f32(file, arch_key(arch, ".rope.scaling.factor"), *v);
+                }
+                if (auto v = obj_f64(yarn, {"beta"})) {
+                    meta_f32(file, arch_key(arch, ".rope.scaling.yarn_beta_fast"), *v);
+                }
+                if (auto v = obj_f64(yarn, {"alpha"})) {
+                    meta_f32(file, arch_key(arch, ".rope.scaling.yarn_beta_slow"), *v);
+                }
+                const bool apply_scale = [&yarn] {
+                    const Json* v = yarn->find("apply_scale");
+                    return v != nullptr && v->type == Json::Type::Bool && v->boolean;
+                }();
+                meta_f32(file, arch_key(arch, ".rope.scaling.yarn_log_multiplier"),
+                         apply_scale ? 0.0 : 1.0);
+                if (auto v = obj_u64(yarn, {"original_max_position_embeddings"})) {
+                    meta_u32(file, arch_key(arch, ".rope.scaling.original_context_length"), *v);
+                    meta_u32(file, arch_key(arch, ".attention.temperature_length"), *v);
+                }
+                // Pinned MistralMoe also writes yarn_log_mul(0.1) after the
+                // mistral-config 1.0/0.0 value (writer overwrite semantics).
+                meta_f32(file, arch_key(arch, ".rope.scaling.yarn_log_multiplier"), 0.1);
+            }
+            if (const Json* l4 = cfg.find("llama_4_scaling");
+                l4 != nullptr && l4->type == Json::Type::Object) {
+                if (auto v = obj_f64(l4, {"beta"})) {
+                    meta_f32(file, arch_key(arch, ".attention.temperature_scale"), *v);
+                }
+            }
+            break;
+        }
         default:
             break;
     }
@@ -9901,6 +10026,18 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             !cfg.u64({"n_shared_experts"}) || !cfg.f64({"routed_scaling_factor"}) ||
             !cfg.u64({"moe_layer_freq"}) && cfg.find("moe_layer_freq") == nullptr) {
             fail("minimax-m3: config.json missing required sparse-attention/shared-expert fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::MistralMoe) {
+        // Pinned MistralMoeModel DeepseekV2 metadata requirements.
+        const Json* moe = cfg.find("moe");
+        const bool has_moe_keys = moe != nullptr && moe->type == Json::Type::Object &&
+                                  obj_u64(moe, {"num_experts"}).has_value();
+        if (!cfg.u64({"vocab_size"}) || !cfg.u64({"kv_lora_rank"}) || !cfg.u64({"qk_rope_head_dim"}) ||
+            !cfg.u64({"qk_nope_head_dim"}) || !cfg.u64({"v_head_dim"}) ||
+            (!cfg.u64({"n_routed_experts"}) && !has_moe_keys)) {
+            fail("mistralmoe: config.json missing required MLA/MoE fields");
             return;
         }
     }
@@ -11323,6 +11460,31 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             // Wire arch selection happens via config.architectures override
             // in find_spec_by_hf (nemotron_h_moe has no spec; the nemotron_h
             // spec's experts/rules cover both — metadata distinguishes).
+        }
+    }
+
+    // MistralMoe renames (pinned filter_tensors): qscale/wkv_b/experts names
+    // rewritten to deepseek2 shapes before mapping.
+    if (spec->id == SpecId::MistralMoe) {
+        for (SourceTensor& tensor : source_tensors) {
+            std::string& n = tensor.name;
+            if (ends_with(n, ".qscale_act")) {
+                n = n.substr(0, n.size() - 11) + ".input_scale";
+            } else if (ends_with(n, ".qscale_weight")) {
+                n = n.substr(0, n.size() - 14) + ".weight_scale";
+            }
+            if (n.find(".wkv_b.") != std::string::npos) {
+                n = replace_all_bytes(n, ".wkv_b.", ".kv_b_proj.");
+            }
+            if (n.find(".experts.") != std::string::npos) {
+                if (n.find(".mlp.experts.") == std::string::npos) {
+                    n = replace_all_bytes(n, ".experts.", ".mlp.experts.");
+                }
+                n = replace_all_bytes(n, ".w1.", ".gate_proj.");
+                n = replace_all_bytes(n, ".w2.", ".down_proj.");
+                n = replace_all_bytes(n, ".w3.", ".up_proj.");
+                if (!starts_with(n, "model.")) n = "model." + n;
+            }
         }
     }
 
@@ -13221,7 +13383,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                     spec->id == SpecId::GlmDsa || spec->id == SpecId::Glm4MoeLite ||
                     spec->id == SpecId::Xing40 || spec->id == SpecId::Dots3Note ||
                     spec->id == SpecId::Raon1Mini || spec->id == SpecId::HyV4 ||
-                    spec->id == SpecId::KimiLinear) &&
+                    spec->id == SpecId::KimiLinear || spec->id == SpecId::MistralMoe) &&
                    name.find(".self_attn.kv_b_proj.weight") != std::string::npos) {
             // Pinned DeepseekV2Model: fused kv_b_proj split into k_b
             // (transposed per head) and v_b along the head-dim axis.
