@@ -594,7 +594,7 @@ std::filesystem::path fs_get_config_directory() {
 }
 
 std::filesystem::path fs_get_cache_file(const std::string & filename) {
-    FUSION_ASSERT(filename.find(DIRECTORY_SEPARATOR) == std::string::npos);
+    FUSION_ASSERT(filename.find('/') == std::string::npos && filename.find('\\') == std::string::npos);
     const std::filesystem::path cache_directory = fs_get_cache_directory();
     std::error_code ec;
     fusion_create_directories(cache_directory, ec);
