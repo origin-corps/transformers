@@ -104,9 +104,17 @@ void fill_tensor(std::vector<float>& w, Dist d, double sigma) {
     std::exit(1);
 }
 
-void require(bool cond, const std::string& msg) {
-    if (!cond) die(msg);
-}
+// Build diagnostic strings only on failure. FUZZ_REQUIRE is used in the
+// per-element/per-format hot loops below; eagerly concatenating `ctx` and
+// `std::to_string(i)` on every successful check caused hundreds of millions
+// of avoidable allocations in sanitizer builds, stretching this test past
+// its 900-second timeout without finding a codec defect.
+#define FUZZ_REQUIRE(condition, ...) \
+    do { \
+        if (!(condition)) { \
+            die(__VA_ARGS__); \
+        } \
+    } while (false)
 
 // ---- per-format NMSE caps ---------------------------------------------------
 // NMSE := MSE / E[w^2] of one roundtripped tensor; cap must hold for every
@@ -128,6 +136,7 @@ const CapRow kCaps[] = {
                                                      // keeps ~5% headroom; broken codecs (2x scale -> 4+, NaN)
                                                      // still trip it by orders of magnitude.
     { quant::Format::Q_4,              0.60, false },
+    { quant::Format::Q_5,              0.30, false },
     { quant::Format::Q_6,              0.20, false },  // quantile table puts levels near 0
     { quant::Format::Q_8,              0.08, false },  // step^2/4 bound: (A/rms)^2/255^2 << cap
     { quant::Format::Q_12,             0.05, false },
@@ -154,42 +163,69 @@ const CapRow kCaps[] = {
     // search-depth knobs, not layout changes), so they inherit plain caps.
     { quant::Format::Q_1_K_L,          3.00, false },
     { quant::Format::Q_1_K_M,          3.00, false },
+    { quant::Format::Q_1_K_H,          3.00, false },
     { quant::Format::Q_2_K_L,          1.50, false },
     { quant::Format::Q_2_K_M,          1.50, false },
+    { quant::Format::Q_2_K_H,          1.50, false },
     { quant::Format::Q_3_K_L,          1.00, false },  // same encoder as Q3 (search-depth knobs only)
     { quant::Format::Q_3_K_M,          1.00, false },
+    { quant::Format::Q_3_K_H,          1.00, false },
     { quant::Format::Q_4_K_L,          0.60, false },
     { quant::Format::Q_4_K_M,          0.60, false },
+    { quant::Format::Q_4_K_H,          0.60, false },
     { quant::Format::Q_6_K_L,          0.20, false },
     { quant::Format::Q_6_K_M,          0.20, false },
+    { quant::Format::Q_6_K_H,          0.20, false },
     { quant::Format::Q_8_K_L,          0.08, false },
     { quant::Format::Q_8_K_M,          0.08, false },
+    { quant::Format::Q_8_K_H,          0.08, false },
     { quant::Format::Q_12_K_L,         0.05, false },
     { quant::Format::Q_12_K_M,         0.05, false },
+    { quant::Format::Q_12_K_H,         0.05, false },
     { quant::Format::Q_16_K_L,         1e-5, false },
     { quant::Format::Q_16_K_M,         1e-5, false },
+    { quant::Format::Q_16_K_H,         1e-5, false },
     { quant::Format::Q_24_K_L,         1e-7, false },
     { quant::Format::Q_24_K_M,         1e-7, false },
+    { quant::Format::Q_24_K_H,         1e-7, false },
     // K_G variants — same wire as the GRP twins (see block_codec dispatch)
     { quant::Format::Q_G_1_K_L,      3.00, false },
     { quant::Format::Q_G_1_K_M,      3.00, false },
+    { quant::Format::Q_G_1_K_H,      3.00, false },
     { quant::Format::Q_G_2_K_L,      1.60, false },
     { quant::Format::Q_G_2_K_M,      1.60, false },
+    { quant::Format::Q_G_2_K_H,      1.60, false },
     { quant::Format::Q_G_3_K_L,      1.00, false },  // D-22a alias of Q_3; see base row
     { quant::Format::Q_G_3_K_M,      1.00, false },
+    { quant::Format::Q_G_3_K_H,      1.00, false },
     { quant::Format::Q_G_4_K_L,      0.60, false },
     { quant::Format::Q_G_4_K_M,      0.60, false },
+    { quant::Format::Q_G_4_K_H,      0.60, false },
     { quant::Format::Q_G_6_K_L,      0.25, false },
     { quant::Format::Q_G_6_K_M,      0.25, false },
+    { quant::Format::Q_G_6_K_H,      0.25, false },
     { quant::Format::Q_G_8_K_L,      0.10, false },
     { quant::Format::Q_G_8_K_M,      0.10, false },
+    { quant::Format::Q_G_8_K_H,      0.10, false },
     { quant::Format::Q_G_12_K_L,     0.08, false },
     { quant::Format::Q_G_12_K_M,     0.08, false },
+    { quant::Format::Q_G_12_K_H,     0.08, false },
     { quant::Format::Q_G_16_K_L,     0.08, false },
     { quant::Format::Q_G_16_K_M,     0.08, false },
+    { quant::Format::Q_G_16_K_H,     0.08, false },
     { quant::Format::Q_G_24_K_L,     0.08, false },
     { quant::Format::Q_G_24_K_M,     0.08, false },
-    // QUAD_MIX plain — dominant tier governs; GRP caps are conservative here
+    { quant::Format::Q_G_24_K_H,     0.08, false },
+    // Q_5 K tiers (D-34 + D-36; T-KS3): K_L/K_M/K_H refine strictly.
+    { quant::Format::Q_5_K_L,    0.30, false },
+    { quant::Format::Q_5_K_M,    0.30, false },
+    { quant::Format::Q_5_K_H,    0.30, false },
+    { quant::Format::Q_G_5,      0.30, false },
+    { quant::Format::Q_G_5_K_L,  0.30, false },
+    // Q_F8 (D-39): native FP8; raw FP8 per weight. E4M3 3-bit mantissa is
+    // tighter than E5M2 2-bit mantissa; both well under Q_8.
+    { quant::Format::Q_F8_E4M3,  0.03, false },
+    { quant::Format::Q_F8_E5M2,  0.10, false },    // QUAD_MIX plain — dominant tier governs; GRP caps are conservative here
     { quant::Format::Q_MX_3_K_M,          4.00, false },
     { quant::Format::Q_MX_4_K_M,          4.00, false },
     { quant::Format::Q_MX_6_K_M,          2.00, false },
@@ -197,6 +233,51 @@ const CapRow kCaps[] = {
     { quant::Format::Q_MX_12_K_M,         2.00, false },
     { quant::Format::Q_MX_16_K_M,         2.00, false },
     { quant::Format::Q_MX_24_K_M,         2.00, false },
+    // K-shift MX full grid (D-38; T-KS3): honest uniform-K-tier wire; T-KS4 mixed pending; no dominance.
+    { quant::Format::Q_MX_3_0, 4.00, false },
+    { quant::Format::Q_MX_3_K_L, 4.00, false },
+    { quant::Format::Q_MX_3_K_H, 4.00, false },
+    { quant::Format::Q_MX_4_0, 2.00, false },
+    { quant::Format::Q_MX_4_K_L, 2.00, false },
+    { quant::Format::Q_MX_4_K_H, 2.00, false },
+    { quant::Format::Q_MX_6_0, 2.00, false },
+    { quant::Format::Q_MX_6_K_L, 2.00, false },
+    { quant::Format::Q_MX_6_K_H, 2.00, false },
+    { quant::Format::Q_MX_8_0, 2.00, false },
+    { quant::Format::Q_MX_8_K_L, 2.00, false },
+    { quant::Format::Q_MX_8_K_H, 2.00, false },
+    { quant::Format::Q_MX_12_0, 2.00, false },
+    { quant::Format::Q_MX_12_K_L, 2.00, false },
+    { quant::Format::Q_MX_12_K_H, 2.00, false },
+    { quant::Format::Q_MX_16_0, 2.00, false },
+    { quant::Format::Q_MX_16_K_L, 2.00, false },
+    { quant::Format::Q_MX_16_K_H, 2.00, false },
+    { quant::Format::Q_MX_24_0, 2.00, false },
+    { quant::Format::Q_MX_24_K_L, 2.00, false },
+    { quant::Format::Q_MX_24_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_3_0, 4.00, false },
+    { quant::Format::Q_G_MX_3_K_L, 4.00, false },
+    { quant::Format::Q_G_MX_3_K_H, 4.00, false },
+    { quant::Format::Q_G_MX_4_0, 2.00, false },
+    { quant::Format::Q_G_MX_4_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_4_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_6_0, 2.00, false },
+    { quant::Format::Q_G_MX_6_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_6_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_8_0, 2.00, false },
+    { quant::Format::Q_G_MX_8_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_8_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_12_0, 2.00, false },
+    { quant::Format::Q_G_MX_12_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_12_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_16_0, 2.00, false },
+    { quant::Format::Q_G_MX_16_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_16_K_H, 2.00, false },
+    { quant::Format::Q_G_MX_24_0, 2.00, false },
+    { quant::Format::Q_G_MX_24_K_L, 2.00, false },
+    { quant::Format::Q_G_MX_24_K_H, 2.00, false },
+    // Q_MX_1_K_H (D-40, 1.75; T-KS3): honest 1.75 wire.
+    { quant::Format::Q_MX_1_K_H, 4.00, false },
     // QUAD_MIX GRP — dominant tier governs the cap
     { quant::Format::Q_G_MX_3_K_M,      4.00, false },  // 92% sign tier
     { quant::Format::Q_G_MX_4_K_M,      4.00, false },  // 58.5% sign tier
@@ -214,15 +295,15 @@ const CapRow& cap_for(quant::Format f) {
         std::to_string((int)f));
 }
 
-// Enumerate every LIVE codec format (Operation Clean ladder: 69 live ids
-// inside a 105-slot id space; the 36 retired ids are not encodable).
+// Enumerate every LIVE codec format (live ladder: 138 valid ids inside a
+// 180-slot id space; retired/quarantined ids are not encodable).
 std::vector<quant::Format> supported_formats() {
     std::vector<quant::Format> out;
     out.reserve((size_t)quant::FORMAT_COUNT);
     for (int v = 0; v < quant::FORMAT_ID_SLOTS; ++v) {
         const auto f = static_cast<quant::Format>(v);
         if (!quant::format_is_valid(f)) continue;   // retired ids are not encodable
-        require(quant::format_bpw(f) > 0.0f,
+        FUZZ_REQUIRE(quant::format_bpw(f) > 0.0f,
                 std::string("registry gap: format_bpw==0 for id ") + std::to_string(v));
         out.push_back(f);
     }
@@ -237,30 +318,31 @@ void roundtrip(quant::Format fmt, const std::vector<float>& w,
                double& mse, double& energy, const std::string& ctx) {
     const int n = (int)w.size();
 
-    require(quant::quantize_block_all(fmt, w.data(), n, idx, cb),
+    FUZZ_REQUIRE(quant::quantize_block_all(fmt, w.data(), n, idx, cb),
             ctx + ": quantize_block_all returned false");
-    require(!idx.empty() || !cb.empty(),
+    FUZZ_REQUIRE(!idx.empty() || !cb.empty(),
             ctx + ": encoder produced empty payload");
     // Budget contract (include/quant/block_codec.h): the stored payload never
     // exceeds ceil(claimed_bpw * n / 8) bytes — for FULL blocks and for tail
     // blocks alike. The former "+1 container-alignment byte" allowance was
-    // removed by Operation Clean task S3: after the L2 codec rewire every one
-    // of the 69 live formats fits the strict budget (measured: 0/1794
-    // format x size combinations over budget), so the allowance only hid
+    // removed by Operation Clean task S3: after the L2 codec rewire every
+    // live format fits the strict budget (at rewire time 69 were live;
+    // measured: 0/1794 format x size combinations over budget; this test
+    // re-checks it for every live format today), so the allowance only hid
     // regressions. Any overrun now FAILS instead of passing.
     const size_t claimed = quant::block_claimed_bytes(fmt, (uint32_t)n);
-    require(idx.size() + cb.size() <= claimed,
+    FUZZ_REQUIRE(idx.size() + cb.size() <= claimed,
             ctx + ": payload " + std::to_string((unsigned long long)(idx.size() + cb.size())) +
             " B exceeds claimed budget " + std::to_string((unsigned long long)claimed) + " B");
 
     dec.assign((size_t)n, 0.0f);
     quant::dequantize_block_all(fmt, idx.data(), idx.size(), cb.data(),
                                 cb.size(), (uint32_t)n, dec.data());
-    require(dec.size() == (size_t)n, ctx + ": decode dimension mismatch");
+    FUZZ_REQUIRE(dec.size() == (size_t)n, ctx + ": decode dimension mismatch");
 
     double se = 0.0, en = 0.0;
     for (int i = 0; i < n; ++i) {
-        require(std::isfinite(dec[(size_t)i]),
+        FUZZ_REQUIRE(std::isfinite(dec[(size_t)i]),
                 ctx + ": non-finite decoded output at [" + std::to_string(i) + "]");
         const double diff = (double)dec[(size_t)i] - (double)w[(size_t)i];
         se += diff * diff;
@@ -271,7 +353,7 @@ void roundtrip(quant::Format fmt, const std::vector<float>& w,
 
     if (cap_for(fmt).exact) {
         for (int i = 0; i < n; ++i)
-            require(dec[(size_t)i] == w[(size_t)i],
+            FUZZ_REQUIRE(dec[(size_t)i] == w[(size_t)i],
                     ctx + ": Q32 roundtrip not bit-exact at [" + std::to_string(i) + "]");
     }
 }
@@ -304,7 +386,7 @@ int main() {
     std::printf("=========================================\n");
 
     const std::vector<quant::Format> formats = supported_formats();
-    require((int)formats.size() == kFormats,
+    FUZZ_REQUIRE((int)formats.size() == kFormats,
 "expected kFormats live formats, got " + std::to_string(formats.size()));
 std::printf("%d live formats in a %d-slot id space (36 retired)\n",
                 kFormats, quant::FORMAT_ID_SLOTS);
@@ -336,12 +418,12 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
                       std::string("tensor#") + std::to_string(t) + "/" +
                       dist_name(d) + "/" + quant::format_name(f));
 
-            require(energy > 1e-30,
+            FUZZ_REQUIRE(energy > 1e-30,
                     "generator produced zero-energy tensor (bug in test)");
             const double nmse = mse / energy;
             const CapRow& cr = cap_for(f);
             if (!cr.exact) {
-                require(nmse <= cr.cap,
+                FUZZ_REQUIRE(nmse <= cr.cap,
                         std::string(quant::format_name(f)) + " NMSE " +
                         std::to_string(nmse) + " exceeds bound " +
                         std::to_string(cr.cap) + " on tensor #" +
@@ -376,7 +458,7 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
                 const double nmse = mse / energy;
                 const CapRow& cr = cap_for(f);
                 if (!cr.exact) {
-                    require(nmse <= cr.cap,
+                    FUZZ_REQUIRE(nmse <= cr.cap,
                             std::string(quant::format_name(f)) +
                             " NMSE exceeds bound on multiblock/" +
                             dist_name(dists[k]));
@@ -456,7 +538,7 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
     auto gauss_mean = [&](quant::Format f) -> double {
         for (int i = 0; i < kFormats; ++i)
             if (formats[(size_t)i] == f) {
-                require(st[(size_t)i].gauss_cnt > 0, "empty gaussian slice");
+                FUZZ_REQUIRE(st[(size_t)i].gauss_cnt > 0, "empty gaussian slice");
                 return st[(size_t)i].gauss_sum / (double)st[(size_t)i].gauss_cnt;
             }
         die("format missing from registry");
@@ -465,11 +547,11 @@ std::printf("%d live formats in a %d-slot id space (36 retired)\n",
     const double m_q3     = gauss_mean(quant::Format::Q_3);
     const double m_q3_grp = gauss_mean(quant::Format::Q_G_3);
     const double m_q4_grp = gauss_mean(quant::Format::Q_G_4);
-    require(m_q3_grp <= m_q3 * 1.13 + 1e-15,   // GRP@3.5 within +0.5 dB of Q3@3.0
+    FUZZ_REQUIRE(m_q3_grp <= m_q3 * 1.13 + 1e-15,   // GRP@3.5 within +0.5 dB of Q3@3.0
             "QG3 mean NMSE regressed vs plain Q3 on gaussian slice");
-    require(m_q4_grp < m_q3_grp,               // more bits -> better (strict)
+    FUZZ_REQUIRE(m_q4_grp < m_q3_grp,               // more bits -> better (strict)
             "QG4 does not beat QG3 on gaussian slice");
-    require(m_q3_grp < m_q2_grp,               // fewer bits -> worse (strict)
+    FUZZ_REQUIRE(m_q3_grp < m_q2_grp,               // fewer bits -> worse (strict)
             "QG2 is not worse than QG3 on gaussian slice");
     std::printf("hierarchy (gaussian sigma=0.1 mean NMSE): "
                 "QG2=%.3g > QG3=%.3g > QG4=%.3g; Q3=%.3g\n",
