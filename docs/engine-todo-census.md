@@ -418,6 +418,26 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Round 12 (tracked 56 -> 55, bare 0 -> 0; digit-grouping pin)
+
+Verified (1) — semantics pinned by test:
+
+- **E-118**: `unicode_regex_split_custom_afmoe`
+  (`\d{1,3}(?=(?:\d{3})*\b)`) pinned in `tests/test_text_unicode.cpp`:
+  pure digits group 3-from-right (`1234567 -> 1|234|567`); in mixed text
+  the leading partial group merges with the preceding non-digit run
+  (`abc1234567xyz -> abc1|234|567|xyz`, the regex's actual behavior).
+  Marker replaced by the pin reference.
+
+Tightened (still tracked, exact blockers): E-010 (continuation-line input
+mode absent), E-105 (Fusion Chat router-props contract undefined),
+E-115 (coordinated res_type rename).
+
+Round-12 counts (live grep): bare **0 -> 0**; tracked **56 -> 55**.
+Tests `-j1`: `test_text_unicode` (exit 0), `test_arch_models` (all checks
+passed), `test_kv_server_lifecycle` (41 checks) — pass. Never built/ran:
+`test_grammar*`, `test_fusion_seams`. No push/PR.
+
 ## Round 11 (tracked 58 -> 56, bare 0 -> 0; task/result index removal)
 
 Implemented (2) — fields removed, reader owns batch positions:
