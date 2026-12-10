@@ -429,11 +429,11 @@ Implemented (1):
   `reserve_compute_meta` clear the set. Scheduler layout growth for
   genuinely bigger graphs is unchanged.
 
-Count note: 55 -> 53 at park/commit time measured by live grep; E-047
-implemented (−1). The second −1 was the E-048 reference fragment inside
-the E-047 comment block (removed with that block; E-048's own marker at
-its sched_reserve site remains tracked — verify on resume). E-081
-remains tracked (tightened only).
+Count note (corrected on resume onto `d1145e6`): E-048 marker verified
+intact at its sched_reserve site (subcontext.cpp:124). Live recount
+after replaying rounds 11-13 onto `d1145e6`: bare 0, tracked 61 (tip
+carried additional upstream tracked items beyond the parked branch's
+54). E-081 remains tracked (tightened only).
 
 Tightened (still tracked, exact blockers): E-042 (merged loader table
 needed), E-043 (proj-type metadata key from converter), E-044 (Gemma3N
