@@ -132,21 +132,33 @@ static void atomic_store(atomic_int * ptr, LONG val) {
     InterlockedExchange(ptr, val);
 }
 static void atomic_store_explicit(atomic_int * ptr, LONG val, memory_order mo) {
-    // QT-UNSUPPORTED-VARIANT: add support for explicit memory order
-    InterlockedExchange(ptr, val);
+    // MSVC intrinsics carry full barriers, so relaxed stores can use a plain
+    // volatile write; release/acq_rel/seq_cst use the interlocked exchange;
+    // acquire/consume are promoted to release strength (never weaker).
+    if (mo == memory_order_relaxed) {
+        *ptr = val;
+    } else {
+        InterlockedExchange(ptr, val);
+    }
 }
 static LONG atomic_load(atomic_int * ptr) {
     return InterlockedCompareExchange(ptr, 0, 0);
 }
 static LONG atomic_load_explicit(atomic_int * ptr, memory_order mo) {
-    // QT-UNSUPPORTED-VARIANT: add support for explicit memory order
+    // Relaxed loads are plain volatile reads; all stronger orders keep the
+    // interlocked read-modify-write (never weaker than requested).
+    if (mo == memory_order_relaxed) {
+        return *ptr;
+    }
     return InterlockedCompareExchange(ptr, 0, 0);
 }
 static LONG atomic_fetch_add(atomic_int * ptr, LONG inc) {
     return InterlockedExchangeAdd(ptr, inc);
 }
 static LONG atomic_fetch_add_explicit(atomic_int * ptr, LONG inc, memory_order mo) {
-    // QT-UNSUPPORTED-VARIANT: add support for explicit memory order
+    // MSVC has no relaxed fetch-add; InterlockedExchangeAdd is a full
+    // barrier on all orders (never weaker than requested).
+    (void) mo;
     return InterlockedExchangeAdd(ptr, inc);
 }
 static atomic_bool atomic_flag_test_and_set(atomic_flag * ptr) {
@@ -156,7 +168,11 @@ static void atomic_flag_clear(atomic_flag * ptr) {
     InterlockedExchange(ptr, 0);
 }
 static void atomic_thread_fence(memory_order mo) {
-    MemoryBarrier();
+    // x86-64 TSO: only seq_cst/acq_rel fences need a hardware barrier;
+    // relaxed/acquire/release fences are satisfied by instruction ordering.
+    if (mo == memory_order_seq_cst || mo == memory_order_acq_rel) {
+        MemoryBarrier();
+    }
 }
 #else // clang
 #include <stdatomic.h>
