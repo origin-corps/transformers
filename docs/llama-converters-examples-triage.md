@@ -427,7 +427,7 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 
 | File | Done | Deferred in that file |
 |---|---|---|
-| `llama.py` | LlamaModel (llama, dense Mistral, Mixtral incl. expert stacking), Arcee, SmolLM3, LlamaEmbedNemotron | Llama4, Eagle3 draft handling (exact blocker: no `eagle3` arch builder at integrator tip in `src/model/arch` — builder exists only on unintegrated `slice/archs-w4a`/`archs-w4b`; pinned conversion also requires `--target-model-dir` for target config + tokenizer, and `HfConversionOptions` takes a single input dir), FP8/NVFP4 repack paths |
+| `llama.py` | LlamaModel (llama, dense Mistral, Mixtral incl. expert stacking), Arcee, SmolLM3, LlamaEmbedNemotron | Llama4, Eagle3 draft handling (exact blocker: no `eagle3` arch builder at integrator tip in `src/model/arch` — builder exists only on unintegrated `slice/archs-w4a`/`archs-w4b`; pinned conversion also requires `--target-model-dir` for target config + tokenizer, and `HfConversionOptions` takes a single input dir); FP8 checkpoints go through the existing fp8 checkpoint adapter; NVFP4 compressed-tensors repack is an exact blocker (no adapter repack machinery; see category-(c)) |
 | `qwen.py` | Qwen, Qwen2, Qwen2Moe, Qwen3, Qwen3Moe, Qwen3Next, Qwen3.5 dense+MoE (V-head tiled reorder, shared-input merges, MTP remap, default mrope sections) | Qwen VL vision, DFlash draft, RND1 bidirectional, MiniCPM-OCR/OpenJev decision heads (classifier/decision metadata family), Qwen3.5 sentence-transformers pooling checkpoints (loud-fail by name) |
 | `gemma.py` | Gemma, Gemma2, Gemma3 text | Gemma3 vision/mmproj, Gemma3n, Gemma4 family, EmbeddingGemma |
 | `phi.py` | Phi2, Phi3, PhiMoE | Phi4 vision mmproj |
@@ -475,19 +475,27 @@ Cohere2Vision, plus `chatterbox.py`, `cogvlm.py`, `dotsocr.py`,
 `bert.py` (BertModel), `t5.py` (T5Model encoder-decoder) — no causal
 Fusion wire exists in this converter; documented, not half-built.
 
-(c) Text-causal classes with exact proven blockers (arch-side evidence
-at tip `3534208`): `deepseek41.py` DeepseekV41 + DeepseekV4/DSpark in
-`deepseek.py` (catalog enums exist; no `deepseek4*.cpp` arch builder
-at tip — compressed-attention semantics unbuilt); `hy_v4_flash.py`
-engram/per-layer families (no arch builder); `kimi_k3.py` latent-MoE
-K3 (no arch builder); `glm.py` Glm5Next (no glm5 arch builder);
+(c) Text-causal classes with exact proven blockers (re-verified at
+slice base `d1145e6` + `slice/archs-w4a`/`archs-w4b`): `deepseek41.py`
+DeepseekV41 + DeepseekV4/DSpark in `deepseek.py` (catalog `Deepseek4`/
+`Deepseek41` + wire names exist; no `deepseek4*.cpp` arch builder on
+any branch — compressed-attention semantics unbuilt); `hy_v4_flash.py`
+engram/per-layer families (catalog `HyV4Flash` exists; no builder);
+`kimi_k3.py` latent-MoE K3 (`KimiK3` exists; no builder);
+`glm.py` Glm5Next KDA/nope-MLA (`Glm5Next` exists; no glm5 builder);
 `lfm2.py`/`lfm3.py` remaining ColBERT/OMNI/VL/audio variants (text
 classes done in wave 21; those classes are category-(a) vision/audio);
 `granite.py` speech/Granite4 vision (category-(a));
-`llama.py` Eagle3 (exact blocker in row above)/NVFP4 paths; `mistral.py` consolidated-checkpoint handling only
-(HF-format MistralMoe done); `vllm_d3.py`/`vllm_decision2.py`/
-`pplx_decider.py`/`lev.py`/`inkling2.py` (decision/draft-head wire
-families outside the causal text family).
+`llama.py` Eagle3 (exact blocker in row above); NVFP4
+compressed-tensors checkpoints (checkpoint adapter rejects
+`quant_method: compressed-tensors` — no `_nvfp4_pack` equivalent in
+`src/adapters`; wire type 40 exists but repack/sidecar machinery
+absent; FP8 adapter path exists); `mistral.py` consolidated-checkpoint
+handling only (`params.json` + `consolidated.*` shard loading absent
+from checkpoint reader; HF-format MistralMoe done);
+`vllm_d3.py`/`vllm_decision2.py`/`pplx_decider.py`/`lev.py`/
+`inkling2.py` (decision/draft-head wire families outside the causal
+text family).
 
 **Remaining**: of the 132 enumerated files below, 62 are whole-file
 done, 20 are partial (above, excluding llama.py/qwen.py which L8 already
