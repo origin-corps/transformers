@@ -92,6 +92,10 @@ using FusionStateMap = std::unordered_map<std::string, FusionStateTensor>;
 // ([head_dim, n_head_kv, n_tokens], ne0 fastest), F32 elements.
 struct FusionKvLayerState {
     int64_t head_dim = 0;
+    // Value head dim when it differs from head_dim (absorbed-form MLA:
+    // K carries the rope-augmented width, V the latent width).
+    // 0 = same as head_dim (all equal-width layers).
+    int64_t head_dim_v = 0;
     int64_t n_head_kv = 0;
     int64_t n_tokens = 0;
     std::vector<float> k;
