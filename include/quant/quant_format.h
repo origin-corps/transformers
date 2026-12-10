@@ -40,22 +40,6 @@ struct BlockData {
     uint32_t num_weights;
 };
 
-// D-45 (.quant SHA256 tag): header `flags` bit indicating a 32-byte SHA256
-// trailer at EOF. Trailer = SHA256( QUANT_CONTRACT_GENERATION (u32 LE) ||
-// payload bytes ), where payload = every byte after the header + config
-// (format table + tensor table + blocks + dedup blobs). Legacy tag-less files
-// (bit clear) auto-detect and read unchanged.
-constexpr uint32_t QUANT_FLAG_SHA256_TAG = 1u << 0;
-// Additive wire section (adapters/quant_wire): a trailing ModelWireFile
-// section (bitwise tensors + all metadata) appended after the native blocks,
-// inside the SHA256 payload. Legacy readers ignore trailing bytes after the
-// last block; new readers require this bit. See adapters/quant_wire.h.
-constexpr uint32_t QUANT_FLAG_WIRE_SECTION = 1u << 1;
-// "format-contract generation" hashed into the D-45 tag; bump on any wire
-// format-contract change (FORMAT_COUNT / id-layout / codec contract).
-constexpr uint32_t QUANT_CONTRACT_GENERATION = 1u;
-constexpr size_t QUANT_SHA256_TAG_BYTES = 32;
-
 class QuantWriter {
 public:
     explicit QuantWriter(const std::string& path);
@@ -75,10 +59,6 @@ private:
     std::ofstream file_;
     struct BlobIndex { size_t offset; size_t size; };
     std::unordered_map<std::string, BlobIndex> blob_index_; // hex_sha256 -> {offset, size}
-    // D-45: path for read-back, payload start (after header+config), written flags.
-    std::string path_;
-    size_t payload_start_ = 0;
-    uint32_t flags_ = 0;
 };
 
 class QuantReader {
@@ -151,14 +131,6 @@ public:
     // flips true only after the whole header walk succeeds.
     bool valid() const { return valid_; }
 
-    // D-45 (.quant SHA256 tag): verify payload integrity. Legacy tag-less
-    // files (QUANT_FLAG_SHA256_TAG clear) auto-detect and return true.
-    // Returns false on hash mismatch / truncation (fail closed).
-    bool verify_integrity() const;
-
-    // True when a D-45 SHA256 trailer is present.
-    bool has_sha256_tag() const { return (header_.flags & QUANT_FLAG_SHA256_TAG) != 0; }
-
     // Get format info for a tensor
     std::vector<Format> tensor_formats(const std::string& name) const;
 
@@ -188,10 +160,6 @@ private:
 struct SHA256Hash {
     uint8_t bytes[32];
 };
-
-// One-shot SHA-256 over a contiguous buffer (shared with the .qckpt
-// container in qckpt_format.h; same pure-C++ implementation as the D-45 tag).
-SHA256Hash sha256_of(const uint8_t* data, size_t len);
 
 struct IdxTensorEntry {
     std::string name;

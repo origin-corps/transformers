@@ -116,11 +116,6 @@ SHA256Hash sha256(const uint8_t* data, size_t len) {
 
 } // namespace
 
-SHA256Hash sha256_of(const uint8_t* data, size_t len) {
-    if (data == nullptr && len > 0) return sha256(reinterpret_cast<const uint8_t*>(""), 0);
-    return sha256(data, len);
-}
-
 #if defined(_WIN32)
 class MappedFile {
 public:
@@ -223,7 +218,7 @@ private:
 // ===========================================================================
 
 QuantWriter::QuantWriter(const std::string& path)
-    : file_(path, std::ios::binary), path_(path) {}
+    : file_(path, std::ios::binary) {}
 
 QuantWriter::~QuantWriter() {
     if (file_.is_open()) close();
@@ -238,10 +233,6 @@ void QuantWriter::write_header(const QuantHeader& hdr, const uint8_t* config_dat
     if (config_data && hdr.config_size > 0) {
         file_.write((const char*)config_data, hdr.config_size);
     }
-    // D-45: remember payload start + written flags for the SHA256 trailer.
-    flags_ = hdr.flags;
-    file_.flush();
-    payload_start_ = (size_t)file_.tellp();
 }
 
 void QuantWriter::write_format_table(const std::vector<FormatBlockEntry>& entries) {
@@ -334,49 +325,9 @@ void QuantWriter::write_tensor_table(const std::vector<TensorEntry>& entries,
 }
 
 void QuantWriter::close() {
-    if (!file_.is_open()) return;
-    // D-45 (.quant SHA256 tag): append SHA256( contract-gen || payload ) at
-    // EOF and set QUANT_FLAG_SHA256_TAG. Pure C++ SHA-256 (no external dep).
-    file_.flush();
-    const std::streampos end_pos = file_.tellp();
-    file_.close();
-    if (end_pos < 0) return;
-
-    const size_t end = (size_t)end_pos;
-    const size_t payload_start = payload_start_;
-    const size_t payload_len = end >= payload_start ? (end - payload_start) : 0;
-
-    std::vector<uint8_t> payload(payload_len);
-    if (payload_len > 0) {
-        std::ifstream in(path_, std::ios::binary);
-        if (!in) return;   // cannot read back; leave legacy tag-less file
-        in.seekg((std::streamoff)payload_start);
-        in.read((char*)payload.data(), (std::streamsize)payload_len);
-        if ((size_t)in.gcount() != payload_len) return;
+    if (file_.is_open()) {
+        file_.close();
     }
-
-    SHA256Ctx c;
-    sha256_init(c);
-    uint8_t gen[4] = {
-        (uint8_t)(QUANT_CONTRACT_GENERATION & 0xff),
-        (uint8_t)((QUANT_CONTRACT_GENERATION >> 8) & 0xff),
-        (uint8_t)((QUANT_CONTRACT_GENERATION >> 16) & 0xff),
-        (uint8_t)((QUANT_CONTRACT_GENERATION >> 24) & 0xff)
-    };
-    sha256_update(c, gen, 4);
-    if (payload_len > 0) sha256_update(c, payload.data(), payload_len);
-    uint8_t tag[QUANT_SHA256_TAG_BYTES];
-    sha256_final(c, tag);
-
-    std::fstream io(path_, std::ios::in | std::ios::out | std::ios::binary);
-    if (!io) return;
-    io.seekp((std::streamoff)end);
-    io.write((const char*)tag, (std::streamsize)QUANT_SHA256_TAG_BYTES);
-    // set D-45 flag bit (offset 8 = after magic[4] + version[4])
-    uint32_t flags = flags_ | QUANT_FLAG_SHA256_TAG;
-    io.seekp(8);
-    io.write((const char*)&flags, sizeof(flags));
-    io.close();
 }
 
 // ===========================================================================
@@ -402,13 +353,8 @@ QuantReader::QuantReader(const std::string& path)
 
     if (memcmp(header_.magic, "QUA1", 4) != 0) return;
 
-    // D-45: effective payload size excludes the 32-byte SHA256 trailer when tagged.
-    size_t eff_size = file_size_;
-    if ((header_.flags & QUANT_FLAG_SHA256_TAG) && eff_size >= QUANT_SHA256_TAG_BYTES)
-        eff_size -= QUANT_SHA256_TAG_BYTES;
-
     format_table_offset_ = sizeof(QuantHeader) + header_.config_size;
-    if (format_table_offset_ + sizeof(uint32_t) > eff_size) return;
+    if (format_table_offset_ + sizeof(uint32_t) > file_size_) return;
 
     const uint8_t* p = data_ + format_table_offset_;
     memcpy(&num_format_blocks_, p, sizeof(num_format_blocks_)); p += sizeof(uint32_t);
@@ -419,7 +365,7 @@ QuantReader::QuantReader(const std::string& path)
     // count field. A corrupt huge count otherwise drives an OOB memcpy walk
     // below (crash) and a 36 GB-scale resize (OOM). Fail-closed: invalid.
     {
-        const uint8_t* file_end = data_ + eff_size;
+        const uint8_t* file_end = data_ + file_size_;
         size_t ft_avail = (size_t)((file_end > p) ? (file_end - p) : 0);
         size_t max_blocks = ft_avail / sizeof(FormatBlockEntry);
         if ((size_t)num_format_blocks_ > max_blocks) return;
@@ -428,19 +374,16 @@ QuantReader::QuantReader(const std::string& path)
     size_t ft_bytes = sizeof(uint32_t) + (size_t)num_format_blocks_ * sizeof(FormatBlockEntry);
     tensor_table_offset_ = format_table_offset_ + ft_bytes;
 
-    if (tensor_table_offset_ + sizeof(uint32_t) > eff_size) return;
+    if (tensor_table_offset_ + sizeof(uint32_t) > file_size_) return;
     p = data_ + tensor_table_offset_;
     memcpy(&num_tensors_, p, sizeof(num_tensors_)); p += sizeof(uint32_t);
 
     const uint8_t* tt_start = p;
-    const uint8_t* tt_end = data_ + eff_size;
+    const uint8_t* tt_end = data_ + file_size_;
     for (uint32_t i = 0; i < num_tensors_; i++) {
-        // Truncated tensor table: the file is corrupt, not "fewer
-        // tensors". Fail closed (invalid) instead of walking blocks at
-        // a mid-table offset.
-        if (tt_start + sizeof(uint16_t) > tt_end) return;
+        if (tt_start + sizeof(uint16_t) > tt_end) { num_tensors_ = i; break; }
         uint16_t name_len; memcpy(&name_len, tt_start, sizeof(name_len)); tt_start += sizeof(name_len);
-        if (tt_start + name_len + sizeof(uint32_t) + sizeof(uint32_t) > tt_end) return;
+        if (tt_start + name_len + sizeof(uint32_t) + sizeof(uint32_t) > tt_end) { num_tensors_ = i; break; }
         tt_start += name_len;
         tt_start += sizeof(uint32_t) + sizeof(uint32_t);
     }
@@ -457,51 +400,18 @@ QuantReader::QuantReader(const std::string& path)
 
     block_offsets_.resize(num_format_blocks_);
     size_t off = data_offset_;
-    const uint8_t* end = data_ + eff_size;
+    const uint8_t* end = data_ + file_size_;
     for (uint32_t i = 0; i < num_format_blocks_; i++) {
         block_offsets_[i] = off;
         const uint8_t* q = data_ + off;
-        // Truncated block payload: fail closed. Previously this broke
-        // out and still set valid_=true, so tail-truncated files
-        // loaded with zero/garbage weights and generated silently.
-        if (q + sizeof(uint32_t) * 2 > end) return;
+        if (q + sizeof(uint32_t) * 2 > end) break;
         uint32_t nw; memcpy(&nw, q, sizeof(nw));
         uint32_t cb; memcpy(&cb, q + sizeof(nw), sizeof(cb));
-        if (q + sizeof(nw) + sizeof(cb) + cb + sizeof(uint32_t) > end) return;
+        if (q + sizeof(nw) + sizeof(cb) + cb + sizeof(uint32_t) > end) break;
         uint32_t idx; memcpy(&idx, q + sizeof(nw) + sizeof(cb) + cb, sizeof(idx));
-        if (q + sizeof(nw) + sizeof(cb) + cb + sizeof(idx) + idx > end) return;
         off += sizeof(nw) + sizeof(cb) + cb + sizeof(idx) + idx;
     }
     valid_ = true; // P0: whole header walk succeeded — file is valid
-}
-
-bool QuantReader::verify_integrity() const {
-    if (!valid_ || !data_) return false;
-    // Legacy tag-less files auto-detect: nothing to verify.
-    if (!has_sha256_tag()) return true;
-    if (file_size_ < format_table_offset_ + QUANT_SHA256_TAG_BYTES) return false;
-    const size_t payload_end = file_size_ - QUANT_SHA256_TAG_BYTES;
-    if (payload_end < format_table_offset_) return false;
-    const size_t payload_len = payload_end - format_table_offset_;
-    const uint8_t* payload = data_ + format_table_offset_;
-    const uint8_t* tag = data_ + payload_end;
-
-    SHA256Ctx c;
-    sha256_init(c);
-    uint8_t gen[4] = {
-        (uint8_t)(QUANT_CONTRACT_GENERATION & 0xff),
-        (uint8_t)((QUANT_CONTRACT_GENERATION >> 8) & 0xff),
-        (uint8_t)((QUANT_CONTRACT_GENERATION >> 16) & 0xff),
-        (uint8_t)((QUANT_CONTRACT_GENERATION >> 24) & 0xff)
-    };
-    sha256_update(c, gen, 4);
-    if (payload_len > 0) sha256_update(c, payload, payload_len);
-    uint8_t computed[QUANT_SHA256_TAG_BYTES];
-    sha256_final(c, computed);
-    // constant-time-ish compare (fail closed)
-    uint8_t diff = 0;
-    for (size_t i = 0; i < QUANT_SHA256_TAG_BYTES; ++i) diff |= (uint8_t)(computed[i] ^ tag[i]);
-    return diff == 0;
 }
 
 QuantReader::~QuantReader() = default; // P0: mapped_file_ is unique_ptr now
