@@ -124,6 +124,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Deepseek2:
         case QuantArch::GlmDsa:
         case QuantArch::Deepseek32:
+        case QuantArch::Dots3note:
         case QuantArch::Dream:
         case QuantArch::Flint:
         case QuantArch::Kolibri1:
@@ -306,6 +307,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Deepseek2:
             case QuantArch::GlmDsa:
             case QuantArch::Deepseek32:
+            case QuantArch::Dots3note:
             case QuantArch::Dream:
             case QuantArch::Flint:
             case QuantArch::Kolibri1:
@@ -455,6 +457,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Lfm3: return std::make_unique<FusionLfm3Model>();
         case QuantArch::MaionCoder: return std::make_unique<FusionMaionCoderModel>();
         case QuantArch::GlmDsa: return std::make_unique<FusionGlmDsaModel>();
+        case QuantArch::Dots3note: return std::make_unique<FusionDots3noteModel>();
         case QuantArch::Deepseek32: return std::make_unique<FusionDeepseek32Model>();
         case QuantArch::Deepseek2: return std::make_unique<FusionDeepseek2Model>();
         case QuantArch::Dream: return std::make_unique<FusionDreamModel>();
