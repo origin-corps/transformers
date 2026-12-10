@@ -1,0 +1,59 @@
+{
+  "version": 4,
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_CXX_STANDARD": "20",
+        "QUANT_BUILD_TESTS": "ON",
+        "QUANT_BUILD_BENCHMARKS": "ON",
+        "QUANT_BUILD_TOOLS": "ON"
+      }
+    },
+    { "name": "debug", "hidden": true, "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" } },
+    { "name": "release", "hidden": true, "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } },
+    { "name": "reldbg", "hidden": true, "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
+    { "name": "cpu", "hidden": true, "cacheVariables": { "QUANT_CUDA": "OFF", "QUANT_VULKAN": "OFF" } },
+    { "name": "vulkan", "hidden": true, "cacheVariables": { "QUANT_VULKAN": "ON" } },
+    { "name": "cuda", "hidden": true, "cacheVariables": { "QUANT_CUDA": "ON" } },
+    { "name": "sanitize", "hidden": true, "cacheVariables": { "QUANT_SANITIZE": "ON" } },
+
+    { "name": "x64-linux-clang-debug", "inherits": ["base", "debug", "cpu"], "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } },
+    { "name": "x64-linux-clang-release", "inherits": ["base", "release", "cpu"], "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } },
+    { "name": "x64-linux-clang-reldbg", "inherits": ["base", "reldbg", "cpu"], "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } },
+    { "name": "x64-linux-clang-sanitize", "inherits": ["base", "debug", "cpu", "sanitize"], "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } },
+
+    { "name": "x64-linux-gcc-debug", "inherits": ["base", "debug", "cpu"], "cacheVariables": { "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++" } },
+    { "name": "x64-linux-gcc-release", "inherits": ["base", "release", "cpu"], "cacheVariables": { "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++" } },
+    { "name": "x64-linux-gcc-reldbg", "inherits": ["base", "reldbg", "cpu"], "cacheVariables": { "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++" } },
+
+    { "name": "x64-linux-clang-vulkan-debug", "inherits": ["base", "debug", "vulkan"], "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } },
+    { "name": "x64-linux-clang-vulkan-release", "inherits": ["base", "release", "vulkan"], "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } },
+    { "name": "x64-linux-clang-cuda-debug", "inherits": ["base", "debug", "cuda"], "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } },
+    { "name": "x64-linux-clang-cuda-release", "inherits": ["base", "release", "cuda"], "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } },
+
+    { "name": "x64-windows-msvc-debug", "inherits": ["base", "debug", "cpu"] },
+    { "name": "x64-windows-msvc-release", "inherits": ["base", "release", "cpu"] },
+    { "name": "x64-windows-clang-cl-debug", "inherits": ["base", "debug", "cpu"], "cacheVariables": { "CMAKE_C_COMPILER": "clang-cl", "CMAKE_CXX_COMPILER": "clang-cl" } },
+    { "name": "x64-windows-clang-cl-release", "inherits": ["base", "release", "cpu"], "cacheVariables": { "CMAKE_C_COMPILER": "clang-cl", "CMAKE_CXX_COMPILER": "clang-cl" } },
+
+    { "name": "arm64-apple-clang-debug", "inherits": ["base", "debug", "cpu"], "architecture": { "value": "arm64", "strategy": "external" }, "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } },
+    { "name": "arm64-apple-clang-release", "inherits": ["base", "release", "cpu"], "architecture": { "value": "arm64", "strategy": "external" }, "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" } }
+  ],
+  "buildPresets": [
+    { "name": "x64-linux-clang-release", "configurePreset": "x64-linux-clang-release", "jobs": 4 },
+    { "name": "x64-linux-clang-debug", "configurePreset": "x64-linux-clang-debug", "jobs": 4 }
+  ],
+  "testPresets": [
+    {
+      "name": "x64-linux-clang-release",
+      "configurePreset": "x64-linux-clang-release",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    }
+  ]
+}

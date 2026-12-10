@@ -1,0 +1,36 @@
+name: Gate ALL GREEN
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  gate-all-green:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Fusion superproject
+        uses: actions/checkout@v4
+        with:
+          repository: origin-labs-ai/fusion
+          path: fusion
+      - name: Checkout Transformers-Fusion
+        uses: actions/checkout@v4
+        with:
+          repository: origin-labs-ai/transformers
+          path: fusion/transformers
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Regenerate dashboard; require Gate ALL GREEN
+        # No-skip: not fake-green. Local run must print Gate: ALL GREEN.
+        run: |
+          cd fusion
+          python .plan/telemetry/gen_dashboard.py | tee /tmp/gate.txt
+          grep -q 'Gate: ALL GREEN' /tmp/gate.txt

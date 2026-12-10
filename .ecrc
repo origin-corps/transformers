@@ -1,0 +1,13 @@
+{
+  "Exclude": [
+    "^\\.gitmodules$",
+    "^test_adapter.*$",
+    "^build/",
+    "^build-.*/",
+    "^\\.ztmp/",
+    "^_ref/"
+  ],
+  "Disable": {
+    "IndentSize": true
+  }
+}
