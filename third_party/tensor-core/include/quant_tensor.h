@@ -2353,6 +2353,12 @@ extern "C" {
             struct quant_tensor_tensor  * sx,
             struct quant_tensor_tensor  * c);
 
+    // Tap dilation for quant_tensor_ssm_conv (default 1); requires the
+    // dilated span (d_conv-1)*dilation+1 <= sx length seen at build time.
+    QUANT_TENSOR_API void quant_tensor_ssm_conv_set_dilation(
+            struct quant_tensor_tensor  * a,
+            int32_t               dilation);
+
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_ssm_scan(
             struct quant_tensor_context * ctx,
             struct quant_tensor_tensor  * s,
