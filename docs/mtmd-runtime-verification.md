@@ -195,6 +195,12 @@ Last run on this host (mtmd-47 on `4e1b272` + LFM3A_GEN file-load fix):
 `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 `.quant file-load types: 21`, `.quant round-trip types: 3` (3 consecutive
 identical full runs).
+Last run on this host (mtmd-47, remaining gen talkers QWEN3TTS_GEN,
+POCKETTTS_GEN, MOSHI_GEN, ZONOS3_GEN file-load added):
+`1076 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+`.quant file-load types: 25`, `.quant round-trip types: 3` (3 consecutive
+identical full runs).
 
 ## Native `.quant` mmproj loading (quant-first slice)
 
@@ -570,20 +576,21 @@ file-load cases VOXCPM2_GEN, KOKORO, MUSIC3_GEN, CHATTERBOX_GEN,
 QWEN2A, VIBEVOICE_ASR, SOPRANO, TINY_VOCA, YUE2_GEN (QUANTLOAD_*),
 and the full whisper family VOXTRAL, ULTRAVOX, MUSIC_FLAMINGO,
 HIGGS_AUDIO, MERALION, GLMA, QWEN3A, VOXTRAL_RT, MIMO_AUDIO,
-plus gen talkers FISH_S2_GEN, DRAMA3_GEN, LFM3A_GEN
-(QUANTLOAD types total 21; QUANT_ROUNDTRIP=3 separate).
+plus gen talkers FISH_S2_GEN, DRAMA3_GEN, LFM3A_GEN, QWEN3TTS_GEN,
+POCKETTTS_GEN, MOSHI_GEN, ZONOS3_GEN
+(QUANTLOAD types total 25; QUANT_ROUNDTRIP=3 separate).
 Loud-fail asserts (named): F16 + BF16 non-F32 tensors; tiny-voca,
 yue2 (NAR) and voxcpm2 (residual-LM) owned-text sections.
 
 Remaining harness types without a file-level proof, by exact blocker:
 
-- Gen-contract talkers without file-load cases (codes/audio built by
-  the proven in-memory gen cases; loader tensor sets are the same
-  wire names, file provisioning unwritten for this slice):
-  QWEN3TTS_GEN, POCKETTTS_GEN, MOSHI_GEN, ZONOS3_GEN.
-  (MUSIC3_GEN, CHATTERBOX_GEN, KOKORO, VOXCPM2_GEN, FISH_S2_GEN,
-  DRAMA3_GEN and LFM3A_GEN file-load proven by QUANTLOAD cases above;
-  owned-text sections asserted loud in QUANT_LOUD_FAIL.)
+- Gen-contract talkers without file-load cases: none. All 11
+  gen-contract talkers (VOXCPM2_GEN, KOKORO, MUSIC3_GEN,
+  CHATTERBOX_GEN, FISH_S2_GEN, DRAMA3_GEN, LFM3A_GEN, QWEN3TTS_GEN,
+  POCKETTTS_GEN, MOSHI_GEN, ZONOS3_GEN) are file-load proven by
+  QUANTLOAD cases above (owned-text sections asserted loud in
+  QUANT_LOUD_FAIL). POCKETTTS here is the flow talker only;
+  the pockettts-seanet builder remains proven-blocked by name.
 - Streaming-state encoders without file-load cases (enc_state slots
   required at encode; loader tensors themselves are plain):
   NEMOTRON_TRANSCRIBE, MOSHI, LFM3A. (VOXTRAL_RT proven by
