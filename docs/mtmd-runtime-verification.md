@@ -212,6 +212,11 @@ Last run on this host (mtmd-47, PIXTRAL + LIGHTONOCR file-load added):
 `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 `.quant file-load types: 30`, `.quant round-trip types: 3` (3 consecutive
 identical full runs).
+Last run on this host (mtmd-47, all six speaker encoders file-load added):
+`1133 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+`.quant file-load types: 36`, `.quant round-trip types: 3` (3 consecutive
+identical full runs).
 
 ## Native `.quant` mmproj loading (quant-first slice)
 
@@ -589,8 +594,10 @@ and the full whisper family VOXTRAL, ULTRAVOX, MUSIC_FLAMINGO,
 HIGGS_AUDIO, MERALION, GLMA, QWEN3A, VOXTRAL_RT, MIMO_AUDIO,
 plus gen talkers FISH_S2_GEN, DRAMA3_GEN, LFM3A_GEN, QWEN3TTS_GEN,
 POCKETTTS_GEN, MOSHI_GEN, ZONOS3_GEN, plus streaming encoders
-LFM3A, NEMOTRON_TRANSCRIBE, MOSHI, PIXTRAL, LIGHTONOCR
-(QUANTLOAD types total 30; QUANT_ROUNDTRIP=3 separate).
+LFM3A, NEMOTRON_TRANSCRIBE, MOSHI, PIXTRAL, LIGHTONOCR, plus all six
+speaker encoders POCKETTTS_SPKENC, QWEN3TTS_SPKENC, VOXCPM2_SPKENC,
+FISH_S2_SPKENC, CHATTERBOX_SPKENC, ZONOS3_SPKENC
+(QUANTLOAD types total 36; QUANT_ROUNDTRIP=3 separate).
 Loud-fail asserts (named): F16 + BF16 non-F32 tensors; tiny-voca,
 yue2 (NAR) and voxcpm2 (residual-LM) owned-text sections.
 
@@ -623,8 +630,7 @@ Remaining harness types without a file-level proof, by exact blocker:
   (ConvNeXt stage arrays), MINICPMV4_7/MINICPM_OCR_1_0 (ViT-merger
   tensors at n_merge=4 + insert_layer_id), DEEPSEEKOCR2 (768px
   query tensors), COGVLM (gate/h-to-4h head), audio:
-  whisper family heads (ULTRAVOX/QWEN2A/MUSIC_FLAMINGO/HIGGS_AUDIO/
-  MERALION/GLMA), CONFORMER/PARAKEET (pre-encode conv arrays),
+  CONFORMER/PARAKEET (pre-encode conv arrays),
   GEMMA4A (SSCP streaming conformer), GRANITE_SPEECH (qformer
   cross-attn), GEMMA4UA (unified embedder), MUSE_SPARK_AUDIO /
   VIBEVOICE_ASR / MIMO_AUDIO (audio-pyramid hparams arrays;
@@ -632,3 +638,10 @@ Remaining harness types without a file-level proof, by exact blocker:
   speaker encoders FISH_S2_SPKENC/CHATTERBOX_SPKENC/ZONOS3_SPKENC
   (codec/CAMPPlus/MECT tensor maps; QWEN3TTS/POCKETTTS/VOXCPM2
   spkenc proven in-memory only).
+  cross-attn), GEMMA4UA (unified embedder), MUSE_SPARK_AUDIO
+  (audio-pyramid hparams arrays; loader section exists, file
+  provisioning unwritten).
+- Speaker encoders without file-load cases: none. All six
+  (POCKETTTS/QWEN3TTS/VOXCPM2/FISH_S2/CHATTERBOX/ZONOS3 SPKENC)
+  are file-load proven by QUANTLOAD cases above.
+
