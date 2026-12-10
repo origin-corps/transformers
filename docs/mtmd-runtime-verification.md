@@ -190,6 +190,11 @@ Last run on this host (quant-first batch 4 on integrator `dd78451`):
 `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 plus `fusion_mtmd_media_smoke`, `fusion_mtmd_text_glue` and the new
 `fusion_mtmd_cli_smoke` passing.
+Last run on this host (mtmd-47 on `4e1b272` + LFM3A_GEN file-load fix):
+`1056 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+`.quant file-load types: 21`, `.quant round-trip types: 3` (3 consecutive
+identical full runs).
 
 ## Native `.quant` mmproj loading (quant-first slice)
 
@@ -564,8 +569,9 @@ MINICPMV4_6, DEEPSEEKOCR, GRANITE4_VISION (23 types), plus Pass H
 file-load cases VOXCPM2_GEN, KOKORO, MUSIC3_GEN, CHATTERBOX_GEN,
 QWEN2A, VIBEVOICE_ASR, SOPRANO, TINY_VOCA, YUE2_GEN (QUANTLOAD_*),
 and the full whisper family VOXTRAL, ULTRAVOX, MUSIC_FLAMINGO,
-HIGGS_AUDIO, MERALION, GLMA, QWEN3A, VOXTRAL_RT, MIMO_AUDIO
-(QUANTLOAD types total 18; QUANT_ROUNDTRIP=3 separate).
+HIGGS_AUDIO, MERALION, GLMA, QWEN3A, VOXTRAL_RT, MIMO_AUDIO,
+plus gen talkers FISH_S2_GEN, DRAMA3_GEN, LFM3A_GEN
+(QUANTLOAD types total 21; QUANT_ROUNDTRIP=3 separate).
 Loud-fail asserts (named): F16 + BF16 non-F32 tensors; tiny-voca,
 yue2 (NAR) and voxcpm2 (residual-LM) owned-text sections.
 
@@ -574,10 +580,10 @@ Remaining harness types without a file-level proof, by exact blocker:
 - Gen-contract talkers without file-load cases (codes/audio built by
   the proven in-memory gen cases; loader tensor sets are the same
   wire names, file provisioning unwritten for this slice):
-  QWEN3TTS_GEN, POCKETTTS_GEN, MOSHI_GEN, LFM3A_GEN, DRAMA3_GEN,
-  FISH_S2_GEN, ZONOS3_GEN. (MUSIC3_GEN, CHATTERBOX_GEN, KOKORO and
-  VOXCPM2_GEN file-load proven by QUANTLOAD cases above; owned-text
-  sections asserted loud in QUANT_LOUD_FAIL.)
+  QWEN3TTS_GEN, POCKETTTS_GEN, MOSHI_GEN, ZONOS3_GEN.
+  (MUSIC3_GEN, CHATTERBOX_GEN, KOKORO, VOXCPM2_GEN, FISH_S2_GEN,
+  DRAMA3_GEN and LFM3A_GEN file-load proven by QUANTLOAD cases above;
+  owned-text sections asserted loud in QUANT_LOUD_FAIL.)
 - Streaming-state encoders without file-load cases (enc_state slots
   required at encode; loader tensors themselves are plain):
   NEMOTRON_TRANSCRIBE, MOSHI, LFM3A. (VOXTRAL_RT proven by
