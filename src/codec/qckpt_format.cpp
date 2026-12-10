@@ -685,4 +685,166 @@ bool qckpt_parse_optimizer(const uint8_t* data, size_t size,
     return true;
 }
 
+// ---- native.store / native.state section codecs -----------------------------
+
+namespace {
+
+void put_f32s(std::vector<uint8_t>& out, const float* data, size_t n) {
+    if (n == 0) return;
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(data);
+    out.insert(out.end(), b, b + n * sizeof(float));
+}
+
+bool take_f32_array(Cursor& c, std::vector<float>& out, uint64_t n,
+                    const char* section, const char* what) {
+    if (n > c.remaining() / sizeof(float)) {
+        return false;
+    }
+    out.assign(n, 0.0f);
+    if (n > 0) std::memcpy(out.data(), c.data + c.pos, static_cast<size_t>(n) * sizeof(float));
+    c.pos += static_cast<size_t>(n) * sizeof(float);
+    (void)section;
+    (void)what;
+    return true;
+}
+
+bool take_u8_array(Cursor& c, std::vector<uint8_t>& out, uint64_t n) {
+    if (n > c.remaining()) return false;
+    out.assign(c.data + c.pos, c.data + c.pos + static_cast<size_t>(n));
+    c.pos += static_cast<size_t>(n);
+    return true;
+}
+
+} // namespace
+
+bool qckpt_serialize_native_store(const QckptNativeStore& s,
+                                  std::vector<uint8_t>& out, std::string& error) {
+    if (s.block_size == 0) {
+        error = "qckpt native.store: block_size must be positive";
+        return false;
+    }
+    const uint64_t want_blocks = (s.total_params + s.block_size - 1) / s.block_size;
+    if (s.num_blocks != want_blocks || s.formats.size() != want_blocks ||
+        s.indices.size() != s.total_params || s.block_scales.size() != want_blocks ||
+        s.scale_m.size() != want_blocks || s.scale_v.size() != want_blocks ||
+        s.q4_codebook.size() != 16 || s.q8_codebook.size() != 256) {
+        error = "qckpt native.store: inconsistent field sizes";
+        return false;
+    }
+    out.clear();
+    out.insert(out.end(), {'N', 'Q', 'S', 'T'});
+    put_u32(out, 1);
+    put_u64(out, s.total_params);
+    put_u64(out, s.block_size);
+    put_u64(out, s.num_blocks);
+    out.insert(out.end(), s.formats.begin(), s.formats.end());
+    out.insert(out.end(), s.indices.begin(), s.indices.end());
+    put_f32s(out, s.block_scales.data(), s.block_scales.size());
+    put_f32s(out, s.scale_m.data(), s.scale_m.size());
+    put_f32s(out, s.scale_v.data(), s.scale_v.size());
+    put_f32s(out, s.q4_codebook.data(), s.q4_codebook.size());
+    put_f32s(out, s.q8_codebook.data(), s.q8_codebook.size());
+    return true;
+}
+
+bool qckpt_parse_native_store(const uint8_t* data, size_t size,
+                              QckptNativeStore& out, std::string& error) {
+    out = QckptNativeStore{};
+    Cursor c{data, size, 0};
+    if (size < 36 || std::memcmp(data, "NQST", 4) != 0) {
+        error = "qckpt native.store section: bad magic (expected NQST)";
+        return false;
+    }
+    c.pos = 4;
+    uint32_t version = 0;
+    if (!c.take_u32(version) || !c.take_u64(out.total_params) ||
+        !c.take_u64(out.block_size) || !c.take_u64(out.num_blocks)) {
+        error = "qckpt native.store section: truncated header";
+        return false;
+    }
+    if (version != 1) {
+        error = "qckpt native.store section: unsupported version " + std::to_string(version);
+        return false;
+    }
+    if (out.block_size == 0) {
+        error = "qckpt native.store section: block_size must be positive";
+        return false;
+    }
+    const uint64_t want_blocks = (out.total_params + out.block_size - 1) / out.block_size;
+    if (out.num_blocks != want_blocks) {
+        error = "qckpt native.store section: num_blocks disagrees with total_params/block_size";
+        return false;
+    }
+    if (!take_u8_array(c, out.formats, out.num_blocks) ||
+        !take_u8_array(c, out.indices, out.total_params) ||
+        !take_f32_array(c, out.block_scales, out.num_blocks, "native.store", "block_scales") ||
+        !take_f32_array(c, out.scale_m, out.num_blocks, "native.store", "scale_m") ||
+        !take_f32_array(c, out.scale_v, out.num_blocks, "native.store", "scale_v") ||
+        !take_f32_array(c, out.q4_codebook, 16, "native.store", "q4_codebook") ||
+        !take_f32_array(c, out.q8_codebook, 256, "native.store", "q8_codebook")) {
+        error = "qckpt native.store section: truncated payload";
+        return false;
+    }
+    if (c.pos != c.size) {
+        error = "qckpt native.store section: trailing bytes";
+        return false;
+    }
+    return true;
+}
+
+bool qckpt_serialize_native_state(const QckptNativeState& s,
+                                  std::vector<uint8_t>& out, std::string& error) {
+    if (s.frozen.size() != s.sensitivity.size()) {
+        error = "qckpt native.state: frozen/sensitivity size mismatch";
+        return false;
+    }
+    out.clear();
+    out.insert(out.end(), {'N', 'Q', 'S', 'S'});
+    put_u32(out, 1);
+    put_u64(out, s.step);
+    put_u64(out, s.sens_step);
+    {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &s.best_eval_loss, 8);
+        put_u64(out, bits);
+    }
+    put_u64(out, static_cast<uint64_t>(s.frozen.size()));
+    out.insert(out.end(), s.frozen.begin(), s.frozen.end());
+    put_f32s(out, s.sensitivity.data(), s.sensitivity.size());
+    return true;
+}
+
+bool qckpt_parse_native_state(const uint8_t* data, size_t size,
+                              QckptNativeState& out, std::string& error) {
+    out = QckptNativeState{};
+    Cursor c{data, size, 0};
+    if (size < 44 || std::memcmp(data, "NQSS", 4) != 0) {
+        error = "qckpt native.state section: bad magic (expected NQSS)";
+        return false;
+    }
+    c.pos = 4;
+    uint32_t version = 0;
+    uint64_t loss_bits = 0, n = 0;
+    if (!c.take_u32(version) || !c.take_u64(out.step) || !c.take_u64(out.sens_step) ||
+        !c.take_u64(loss_bits) || !c.take_u64(n)) {
+        error = "qckpt native.state section: truncated header";
+        return false;
+    }
+    if (version != 1) {
+        error = "qckpt native.state section: unsupported version " + std::to_string(version);
+        return false;
+    }
+    std::memcpy(&out.best_eval_loss, &loss_bits, 8);
+    if (!take_u8_array(c, out.frozen, n) ||
+        !take_f32_array(c, out.sensitivity, n, "native.state", "sensitivity")) {
+        error = "qckpt native.state section: truncated payload";
+        return false;
+    }
+    if (c.pos != c.size) {
+        error = "qckpt native.state section: trailing bytes";
+        return false;
+    }
+    return true;
+}
+
 } // namespace quant

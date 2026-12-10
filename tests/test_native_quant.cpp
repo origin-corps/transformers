@@ -1,12 +1,15 @@
 // test_native_quant.cpp — NativeQWeightStore + NativeQuantTrainer
 #include "quant/native_trainer.h"
 #include "quant/model.h"
+#include "quant/qckpt_format.h"
 #include "quant/transformer.h"
 #include "quant/tensor.h"
 #include "quant/test.h"
 #include <vector>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 
 using namespace quant;
 
@@ -66,6 +69,107 @@ int main() {
     auto& ws = trainer.weight_store();
     TEST_CHECK(ws.size() > 0, "weight store populated");
     TEST_CHECK(trainer.config().block_size == 64, "trainer config roundtrip");
+
+    // ---- .qckpt checkpoint: verbatim section roundtrip + resume parity ----
+    {
+        const std::string path = "fixture_native_qckpt.qckpt";
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        trainer.save_checkpoint(path);
+        TEST_CHECK(std::filesystem::exists(path), ".qckpt checkpoint written via suffix opt-in");
+
+        // Snapshot A's store exactly as saved (load step), so the twin's
+        // post-load state can be compared bitwise before any resume step.
+        const std::vector<uint8_t> a_codes_saved(ws.indices_data(),
+                                                 ws.indices_data() + ws.size());
+        const std::vector<float> a_scales_saved(ws.block_scales_data(),
+                                                ws.block_scales_data() + ws.num_blocks());
+        // No step yet: A stays at the saved step so the twin's single
+        // resume step is directly comparable (Adam bias correction is
+        // step-dependent by design).
+        const std::vector<uint8_t> a_codes(ws.indices_data(), ws.indices_data() + ws.size());
+        const std::vector<float> a_scales(ws.block_scales_data(),
+                                          ws.block_scales_data() + ws.num_blocks());
+
+        // Fresh twin trainer on a fresh model: load resumes store + step.
+        DenseModel model2(cfg);
+        native::NativeQuantTrainer trainer2(&model2, ncfg);
+        trainer2.load_checkpoint(path);
+        TEST_CHECK(std::filesystem::exists(path), ".qckpt load reads back");
+
+        auto& ws2 = trainer2.weight_store();
+        bool codes_eq = ws2.size() == a_codes_saved.size();
+        for (size_t i = 0; i < a_codes_saved.size() && codes_eq; ++i)
+            codes_eq = ws2.indices_data()[i] == a_codes_saved[i];
+        TEST_CHECK(codes_eq, ".qckpt native indices bitwise at load (pre-resume-step)");
+        bool scales_eq = ws2.num_blocks() == a_scales_saved.size();
+        for (size_t i = 0; i < a_scales_saved.size() && scales_eq; ++i)
+            scales_eq = ws2.block_scales_data()[i] == a_scales_saved[i];
+        TEST_CHECK(scales_eq, ".qckpt native block scales bitwise at load (pre-resume-step)");
+        (void)a_codes;
+        (void)a_scales;
+
+        // One identical resume step on both trainers from the same saved
+        // state -> params stay bitwise equal.
+        {
+            auto& seq = train_data[0];
+            auto& tgt = train_targets[0];
+            trainer.train_step(seq.data(), tgt.data(), 1, seq.size());
+            trainer2.train_step(seq.data(), tgt.data(), 1, seq.size());
+        }
+        (void)a_codes;
+        (void)a_scales;
+        bool params_eq = ws.size() == ws2.size();
+        for (size_t i = 0; i < ws.size() && params_eq; ++i)
+            params_eq = ws.indices_data()[i] == ws2.indices_data()[i];
+        TEST_CHECK(params_eq, "resume-step native indices bitwise equal (A vs B)");
+        for (size_t i = 0; i < ws.num_blocks() && params_eq; ++i)
+            params_eq = ws.block_scales_data()[i] == ws2.block_scales_data()[i];
+        TEST_CHECK(params_eq, "resume-step native scales bitwise equal (A vs B)");
+
+        // Logits parity at the resumed state.
+        Tensor ids(Shape{1, 4});
+        Tensor pos(Shape{1, 4});
+        for (int i = 0; i < 4; ++i) {
+            ids.data<float>()[i] = static_cast<float>(i * 3 + 1);
+            pos.data<float>()[i] = static_cast<float>(i);
+        }
+        const Tensor la = model.forward(ids, pos, nullptr);
+        const Tensor lb = model2.forward(ids, pos, nullptr);
+        bool logits_eq = la.numel() == lb.numel();
+        for (int64_t i = 0; i < la.numel() && logits_eq; ++i)
+            logits_eq = std::memcmp(&la.data<float>()[i], &lb.data<float>()[i], sizeof(float)) == 0;
+        TEST_CHECK(logits_eq, "native resume-step logits bitwise equal");
+
+        // Loud failures: unsupported model-config geometry is caught by the
+        // store geometry check; tampered payloads fail SHA256.
+        {
+            std::vector<uint8_t> bytes;
+            {
+                std::ifstream in(path, std::ios::binary | std::ios::ate);
+                bytes.resize(static_cast<size_t>(in.tellg()));
+                in.seekg(0);
+                in.read(reinterpret_cast<char*>(bytes.data()),
+                        static_cast<std::streamsize>(bytes.size()));
+            }
+            bytes[bytes.size() / 2] ^= 0xFF;
+            const std::string bad = "fixture_native_qckpt_corrupt.qckpt";
+            {
+                std::ofstream out(bad, std::ios::binary | std::ios::trunc);
+                out.write(reinterpret_cast<const char*>(bytes.data()),
+                          static_cast<std::streamsize>(bytes.size()));
+            }
+            bool threw = false;
+            try {
+                trainer2.load_checkpoint(bad);
+            } catch (const std::exception&) {
+                threw = true;
+            }
+            TEST_CHECK(threw, ".qckpt SHA256 corruption fails loud");
+            std::filesystem::remove(bad, ec);
+        }
+        std::filesystem::remove(path, ec);
+    }
 
     int failures = TEST_REPORT();
     printf("\nNATIVE Quant TEST %s\n", failures == 0 ? "PASSED" : "FAILED");

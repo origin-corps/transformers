@@ -58,9 +58,13 @@ and copies moments by param name (unknown name or numel mismatch = loud).
 - `Trainer` (trainer_core): `.qckpt` suffix opts in — DenseModel only
   (other model types throw by name); optimizer section uses `param.{i}`
   index names in `model_params_` order; no `.opt` sidecar is written.
-  `NativeQuantTrainer` keeps its own legacy binary checkpoint (its
-  NativeFormat block store has no 138-format mapping — named follow-up,
-  not silently converted).
+  `NativeQuantTrainer`: `.qckpt` suffix opt-in implemented
+  (`native.store`/`native.state` sections carry the flat NativeQWeightStore
+  verbatim — trained codes, per-block scales, scale Adam m/v, trained
+  codebooks, frozen flags, sensitivity, step counters — plus dequantized
+  Q_32 mirror blocks last and an `optimizer.adamw` `native.scale` mirror
+  entry cross-checked on load; no FP master copy is ever made). Legacy
+  suffixes keep the original binary format unchanged.
 
 ## Non-goals / gaps
 

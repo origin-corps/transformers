@@ -1,4 +1,5 @@
 #include "quant/native_trainer.h"
+#include "quant/qckpt_format.h"
 #include "quant/tensor.h"
 #include "quant/optimizer.h"
 #include "quant/autograd.h"
@@ -278,7 +279,127 @@ double NativeQuantTrainer::evaluate(const std::vector<std::vector<float>>& eval_
     return total / (double)std::max((size_t)1, eval_data.size());
 }
 
+namespace {
+
+bool ends_with_qckpt_path(const std::string& path) {
+    return path.size() >= 6 && path.compare(path.size() - 6, 6, ".qckpt") == 0;
+}
+
+} // namespace
+
 void NativeQuantTrainer::save_checkpoint(const std::string& path) {
+    if (ends_with_qckpt_path(path)) {
+        // .qckpt (D-63): native store sections are authoritative and
+        // verbatim (trained codes, never re-quantized from an FP copy);
+        // dequantized Q_32 mirror blocks under model param names come last
+        // so generic .qckpt readers and DenseModel-style loads still work.
+        QckptNativeStore store;
+        store.total_params = total_params_;
+        store.block_size = cfg_.block_size;
+        store.num_blocks = weight_store_->num_blocks();
+        const NativeFormat* fmts = weight_store_->formats_data();
+        store.formats.assign(reinterpret_cast<const uint8_t*>(fmts),
+                             reinterpret_cast<const uint8_t*>(fmts) + store.num_blocks);
+        store.indices.assign(weight_store_->indices_data(),
+                             weight_store_->indices_data() + total_params_);
+        store.block_scales.assign(weight_store_->block_scales_data(),
+                                  weight_store_->block_scales_data() + store.num_blocks);
+        store.scale_m.assign(scale_m_.get(), scale_m_.get() + store.num_blocks);
+        store.scale_v.assign(scale_v_.get(), scale_v_.get() + store.num_blocks);
+        const float* q4 = NativeQWeightStore::global_quant4_codebook().data();
+        const float* q8 = NativeQWeightStore::global_codebook().data();
+        store.q4_codebook.assign(q4, q4 + 16);
+        store.q8_codebook.assign(q8, q8 + 256);
+        std::vector<uint8_t> store_bytes, state_bytes;
+        std::string error;
+        if (!qckpt_serialize_native_store(store, store_bytes, error))
+            throw std::runtime_error("NativeQuantTrainer::save_checkpoint: " + error);
+
+        QckptNativeState nstate;
+        nstate.step = step_;
+        nstate.sens_step = sens_step_;
+        nstate.best_eval_loss = best_eval_loss_;
+        const bool* frozen_src = weight_store_->frozen_data();
+        nstate.frozen.assign(reinterpret_cast<const uint8_t*>(frozen_src),
+                             reinterpret_cast<const uint8_t*>(frozen_src) + total_params_);
+        nstate.sensitivity.assign(sensitivity_.get(), sensitivity_.get() + total_params_);
+        if (!qckpt_serialize_native_state(nstate, state_bytes, error))
+            throw std::runtime_error("NativeQuantTrainer::save_checkpoint: " + error);
+
+        std::vector<std::pair<std::string, Tensor>> named;
+        {
+            // Dequantized mirror under native .quant tensor names (same
+            // collection DenseModel::save_qckpt uses, built inline here:
+            // collect_named_tensors is file-local to model.cpp).
+            auto& dm = *model_;
+            auto add = [&](const std::string& name, const Tensor& t) {
+                if (t.numel() > 0) named.emplace_back(name, t.clone());
+            };
+            add("tok_embeddings.weight", dm.tok_embeddings->weight);
+            for (size_t i = 0; i < dm.layers.size(); ++i) {
+                auto& l = *dm.layers[i];
+                const std::string p = "layers." + std::to_string(i) + ".";
+                add(p + "attention_norm.weight", l.attention_norm.weight);
+                add(p + "ffn_norm.weight", l.ffn_norm.weight);
+                add(p + "attention.q_proj.weight", l.attention.q_proj.weight);
+                if (l.attention.q_proj.bias.numel() > 0)
+                    add(p + "attention.q_proj.bias", l.attention.q_proj.bias);
+                add(p + "attention.k_proj.weight", l.attention.k_proj.weight);
+                if (l.attention.k_proj.bias.numel() > 0)
+                    add(p + "attention.k_proj.bias", l.attention.k_proj.bias);
+                add(p + "attention.v_proj.weight", l.attention.v_proj.weight);
+                if (l.attention.v_proj.bias.numel() > 0)
+                    add(p + "attention.v_proj.bias", l.attention.v_proj.bias);
+                add(p + "attention.o_proj.weight", l.attention.o_proj.weight);
+                if (l.attention.o_proj.bias.numel() > 0)
+                    add(p + "attention.o_proj.bias", l.attention.o_proj.bias);
+                if (l.attention.q_norm)
+                    add(p + "attention.q_norm.weight", l.attention.q_norm->weight);
+                if (l.attention.k_norm)
+                    add(p + "attention.k_norm.weight", l.attention.k_norm->weight);
+                add(p + "ffn.gate_proj.weight", l.ffn.gate_proj.weight);
+                add(p + "ffn.up_proj.weight", l.ffn.up_proj.weight);
+                add(p + "ffn.down_proj.weight", l.ffn.down_proj.weight);
+            }
+            add("norm.weight", dm.norm->weight);
+            add("lm_head.weight", dm.lm_head->weight);
+            if (dm.lm_head->bias.numel() > 0) add("lm_head.bias", dm.lm_head->bias);
+        }
+        QckptHeader hdr{};
+        std::memcpy(hdr.magic, "QCK1", 4);
+        hdr.version = QCKPT_VERSION;
+        hdr.flags = 0;
+        hdr.num_tensors = static_cast<uint32_t>(named.size());
+        hdr.num_sections = 3; // native.store + native.state + optimizer.adamw
+        hdr.config_size = static_cast<uint32_t>(sizeof(TransformerConfig));
+        QckptWriter writer(path);
+        writer.write_header(hdr, reinterpret_cast<const uint8_t*>(&model_->config));
+        if (!qckpt_encode_tensors_into(writer, named, Format::Q_32, error))
+            throw std::runtime_error("NativeQuantTrainer::save_checkpoint: " + error);
+        QckptOptimizerState ostate;
+        ostate.step = step_;
+        ostate.lr = cfg_.lr_scale;
+        ostate.weight_decay = cfg_.weight_decay;
+        {
+            QckptOptimizerEntry e;
+            e.name = "native.scale";
+            e.m = Tensor(Shape{static_cast<int64_t>(store.num_blocks)}, DType::F32);
+            e.v = Tensor(Shape{static_cast<int64_t>(store.num_blocks)}, DType::F32);
+            std::memcpy(e.m.data<float>(), scale_m_.get(),
+                        store.num_blocks * sizeof(float));
+            std::memcpy(e.v.data<float>(), scale_v_.get(),
+                        store.num_blocks * sizeof(float));
+            ostate.entries.push_back(std::move(e));
+        }
+        std::vector<uint8_t> opt_bytes;
+        if (!qckpt_serialize_optimizer(ostate, opt_bytes, error))
+            throw std::runtime_error("NativeQuantTrainer::save_checkpoint: " + error);
+        writer.write_sections({{"native.store", std::move(store_bytes)},
+                               {"native.state", std::move(state_bytes)},
+                               {"optimizer.adamw", std::move(opt_bytes)}});
+        writer.close();
+        return;
+    }
     std::ofstream f(path, std::ios::binary);
     if (!f) { throw std::runtime_error("Cannot write " + path); }
     uint32_t magic = 0x4F494C4E;
@@ -304,6 +425,96 @@ void NativeQuantTrainer::save_checkpoint(const std::string& path) {
 }
 
 void NativeQuantTrainer::load_checkpoint(const std::string& path) {
+    if (ends_with_qckpt_path(path)) {
+        QckptReader reader(path);
+        if (!reader.valid())
+            throw std::runtime_error("NativeQuantTrainer::load_checkpoint: cannot open valid "
+                                     ".qckpt: " +
+                                     reader.error());
+        if (!reader.verify_integrity())
+            throw std::runtime_error(
+                "NativeQuantTrainer::load_checkpoint: .qckpt SHA256 integrity check failed: " +
+                path);
+        const auto sections = reader.sections();
+        std::string error;
+        if (!qckpt_require_sections(
+                sections, {"native.store", "native.state", "optimizer.adamw", "trainer.meta"},
+                error))
+            throw std::runtime_error("NativeQuantTrainer::load_checkpoint: " + error);
+        const auto store_it = sections.find("native.store");
+        if (store_it == sections.end())
+            throw std::runtime_error(
+                "NativeQuantTrainer::load_checkpoint: missing required section "
+                "'native.store' in " +
+                path);
+        QckptNativeStore store;
+        if (!qckpt_parse_native_store(store_it->second.data(), store_it->second.size(), store,
+                                      error))
+            throw std::runtime_error("NativeQuantTrainer::load_checkpoint: " + error);
+        if (store.total_params != total_params_ || store.block_size != cfg_.block_size ||
+            store.num_blocks != weight_store_->num_blocks()) {
+            throw std::runtime_error(
+                "NativeQuantTrainer::load_checkpoint: store geometry mismatch "
+                "(file total=" +
+                std::to_string(store.total_params) + " bs=" + std::to_string(store.block_size) +
+                " blocks=" + std::to_string(store.num_blocks) + "; trainer total=" +
+                std::to_string(total_params_) + " bs=" + std::to_string(cfg_.block_size) +
+                " blocks=" + std::to_string(weight_store_->num_blocks()) + ")");
+        }
+        // Verbatim restore: trained codes/scales/codebooks copied as-is.
+        std::memcpy(weight_store_->formats_data_mut(), store.formats.data(), store.num_blocks);
+        std::memcpy(weight_store_->indices_data(), store.indices.data(), total_params_);
+        std::memcpy(weight_store_->block_scales_data(), store.block_scales.data(),
+                    store.num_blocks * sizeof(float));
+        std::memcpy(scale_m_.get(), store.scale_m.data(), store.num_blocks * sizeof(float));
+        std::memcpy(scale_v_.get(), store.scale_v.data(), store.num_blocks * sizeof(float));
+        weight_store_->set_global_codebooks(store.q4_codebook.data(),
+                                            store.q8_codebook.data());
+
+        const auto state_it = sections.find("native.state");
+        if (state_it == sections.end())
+            throw std::runtime_error(
+                "NativeQuantTrainer::load_checkpoint: missing required section "
+                "'native.state' in " +
+                path);
+        QckptNativeState nstate;
+        if (!qckpt_parse_native_state(state_it->second.data(), state_it->second.size(), nstate,
+                                      error))
+            throw std::runtime_error("NativeQuantTrainer::load_checkpoint: " + error);
+        if (nstate.frozen.size() != total_params_ ||
+            nstate.sensitivity.size() != total_params_)
+            throw std::runtime_error(
+                "NativeQuantTrainer::load_checkpoint: native.state size mismatch");
+        std::memcpy(weight_store_->frozen_data_mut(), nstate.frozen.data(), total_params_);
+        std::memcpy(sensitivity_.get(), nstate.sensitivity.data(),
+                    total_params_ * sizeof(float));
+        step_ = static_cast<size_t>(nstate.step);
+        sens_step_ = static_cast<size_t>(nstate.sens_step);
+        best_eval_loss_ = nstate.best_eval_loss;
+
+        // adamw mirror cross-check (loud on disagreement, never silent).
+        const auto opt_it = sections.find("optimizer.adamw");
+        if (opt_it != sections.end()) {
+            QckptOptimizerState ostate;
+            if (!qckpt_parse_optimizer(opt_it->second.data(), opt_it->second.size(), ostate,
+                                       error))
+                throw std::runtime_error("NativeQuantTrainer::load_checkpoint: " + error);
+            const bool mirror_ok =
+                ostate.entries.size() == 1 && ostate.entries[0].name == "native.scale" &&
+                ostate.step == nstate.step &&
+                ostate.entries[0].m.data<float>() != nullptr &&
+                ostate.entries[0].m.numel() == static_cast<int64_t>(store.num_blocks) &&
+                std::memcmp(ostate.entries[0].m.data<float>(), store.scale_m.data(),
+                            store.num_blocks * sizeof(float)) == 0;
+            if (!mirror_ok) {
+                throw std::runtime_error(
+                    "NativeQuantTrainer::load_checkpoint: optimizer.adamw mirror disagrees "
+                    "with native.store");
+            }
+        }
+        push_weights_to_model();
+        return;
+    }
     std::ifstream f(path, std::ios::binary);
     if (!f) { throw std::runtime_error("Cannot read " + path); }
     uint32_t magic, version;
