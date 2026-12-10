@@ -1414,7 +1414,9 @@ void fusion_server_handle_media(
 
     if (fusion_common_string_starts_with(url, "http")) {
         // download remote image
-        // NOT-IMPLEMENTED-TRACKED[E-057] @ngxson : maybe make these params configurable
+        // NOT-IMPLEMENTED-TRACKED[E-057]: the 10MB/10s limits are hard-coded;
+        // making them configurable needs server params plumbing (no such
+        // fields exist in fusion_common_params today).
         fusion_common_remote_params params;
         params.max_size = 1024 * 1024 * 10; // 10MB
         params.timeout  = 10; // seconds
