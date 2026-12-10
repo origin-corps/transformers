@@ -9631,7 +9631,7 @@ void case_quant_load_lfm3gen(fusion_mtmd_backends & backends) {
             layer.v_w = mk(base + ".attn_v.weight", FillKind::Mat, {ne, ne});
             layer.q_norm = mk(base + ".attn_q_norm.weight", FillKind::NormW, {ne / kHead});
             layer.k_norm = mk(base + ".attn_k_norm.weight", FillKind::NormW, {ne / kHead});
-            layer.attn_gate_w = mk(base + ".attn_gate.weight", FillKind::Mat, {ne, ne});
+            layer.attn_gate_w = mk(base + ".attn_gate.weight", FillKind::Mat, {ne, kHead});
             layer.o_w = mk(base + ".attn_out.weight", FillKind::Mat, {ne, ne});
             layer.ln_2_w = mk(base + ".ln2.weight", FillKind::NormW, {ne});
             layer.ff_post_norm_w = mk(base + ".ffn_post_norm.weight", FillKind::NormW, {ne});
@@ -9683,7 +9683,7 @@ void case_quant_load_lfm3gen(fusion_mtmd_backends & backends) {
         if (!gst) return false;
         std::vector<float> feats((size_t) n_out);
         { FillRng rng(271); for (auto & v : feats) v = rng.next(0.5f); }
-        std::vector<int32_t> known = {1, 2};
+        std::vector<int32_t> known = {-1, 2};
         fusion_mtmd_subctx_encode_params params;
         params.n_threads = 1; params.imgs = &batch; params.out_embd = &out;
         params.gen_process = FUSION_MTMD_SUBCTX_GEN_PROCESS_GEN_CODE;
