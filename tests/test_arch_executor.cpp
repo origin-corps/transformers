@@ -3576,6 +3576,64 @@ int main() {
         }
     }
 
+    // ---- step: 1 where x >= 0 else 0 ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 4, 1, 1);
+        graph.t_logits = graph.step(x);
+        const float xv[4] = {-1.0f, 0.0f, 0.5f, -0.001f};
+        Inputs inputs;
+        inputs["x"] = {xv, 4};
+        std::vector<float> out;
+        if (run_case("step", graph, inputs, out)) {
+            // ggml step: x > 0 ? 1 : 0 (0 itself maps to 0)
+            check_vec("step_values", out, {0, 0, 1, 0}, 1e-6);
+        }
+    }
+
+    // ---- MoE explicit expert ids: selection overrides probs argmax ----
+    // Probs logits [0,10,20] over 3 classes (2 real experts + skip);
+    // argsort ids pick expert 1 although class 2 has the top prob.
+    // Expert1 = identity gate/up/down, expert0 = 0.
+    // y = softmax(logits)[1] * silu([1,2]) * [1,2] (elementwise).
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1);
+        auto logits3 = graph.input_tensor("logits3", 3, 1);
+        auto scores = graph.input_tensor("scores", 3, 1);
+        auto ids = graph.argsort_top_k(scores, 1);
+        auto up = graph.input_tensor("upe", 2, 2, 2);
+        auto gate = graph.input_tensor("gatee", 2, 2, 2);
+        auto down = graph.input_tensor("downe", 2, 2, 2);
+        const auto absent = quant::FusionTensor::absent();
+        graph.t_logits = graph.build_moe_ffn(x, absent, up, gate, down, absent,
+                                             3, 1, quant::FusionFfnAct::kSilu, false, 1.0f,
+                                             quant::FusionGatingFunc::kSoftmax, 0,
+                                             absent, absent, absent, logits3,
+                                             false, 0.0f, 0.0f, absent, 0.0f, 0.0f,
+                                             0.0f, 0.0f, 0.0f, ids);
+        const float xd[2] = {1, 2};
+        const float lg[3] = {0, 10, 20};
+        const float sc[3] = {0, 5, 0};
+        const float e0_ident[8] = {0, 0, 0, 0, 1, 0, 0, 1}; // expert1 identity
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["logits3"] = {lg, 3};
+        inputs["scores"] = {sc, 3};
+        inputs["upe"] = {e0_ident, 8};
+        inputs["gatee"] = {e0_ident, 8};
+        inputs["downe"] = {e0_ident, 8};
+        std::vector<float> out;
+        if (run_case("mul_mat_id_explicit_ids", graph, inputs, out)) {
+            const double w = std::exp(10.0) / (1.0 + std::exp(10.0) + std::exp(20.0));
+            const double s1 = 1.0 / (1.0 + std::exp(-1.0));
+            const double s2 = 2.0 / (1.0 + std::exp(-2.0));
+            check_vec("mul_mat_id_explicit_ids", out, {w * s1, w * s2 * 2.0}, 1e-6);
+        }
+    }
+
     // ---- hyper-connection sinkhorn: independent recomputation ----
     {
         StubModel model;

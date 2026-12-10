@@ -488,6 +488,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             case FusionOp::kExp: { auto * a = in(0); if (ok) result = quant_tensor_exp(ctx, a); break; }
             case FusionOp::kScale: { auto * a = in(0); if (ok) result = quant_tensor_scale(ctx, a, node.fparams[0]); break; }
             case FusionOp::kScaleBias: { auto * a = in(0); if (ok) result = quant_tensor_scale_bias(ctx, a, node.fparams[0], node.fparams[1]); break; }
+            case FusionOp::kStep: { auto * a = in(0); if (ok) result = quant_tensor_step(ctx, a); break; }
             case FusionOp::kFill: { auto * a = in(0); if (ok) result = quant_tensor_fill(ctx, a, node.fparams[0]); break; }
             case FusionOp::kPoolMax1d: {
                 auto * a = in(0);
@@ -1388,10 +1389,19 @@ case FusionOp::kMulMatId: {
                 // (iparams[5]: bit0 gate, bit1 up, bit2 down, in that order).
                 const int64_t bias_mask = node.iparams[5];
                 const int64_t bias_count = ((bias_mask & 1) != 0) + ((bias_mask & 2) != 0) + ((bias_mask & 4) != 0);
+                // fparams_ext[3]: caller-selected expert ids appended as
+                // the last input (after post_exp_norm when present).
+                const bool has_explicit_ids = node.fparams_ext[3] > 0.5f;
                 const bool gated_has_post_norm =
-                    node.inputs.size() == 5 + static_cast<size_t>(bias_count) + 1;
+                    node.inputs.size() == 5 + static_cast<size_t>(bias_count) +
+                        (has_explicit_ids ? 2 : 1);
+                const bool gated_has_ids = has_explicit_ids &&
+                    node.inputs.size() == 5 + static_cast<size_t>(bias_count) +
+                        (gated_has_post_norm ? 1 : 0) + 1;
                 if (node.inputs.size() < 5 ||
-                    (node.inputs.size() != 5 + static_cast<size_t>(bias_count) && !gated_has_post_norm)) {
+                    (has_explicit_ids && !gated_has_ids) ||
+                    (!has_explicit_ids && node.inputs.size() != 5 + static_cast<size_t>(bias_count) &&
+                     !gated_has_post_norm)) {
                     return bad_inputs();
                 }
                 auto * up_exp = in(0);
@@ -1421,7 +1431,9 @@ case FusionOp::kMulMatId: {
                 const int64_t probs_width =
                     chunk_remap ? n_expert * static_cast<int64_t>(node.fparams[1] + 0.5f) : n_expert;
                 if (n_expert <= 0 || n_used <= 0 || n_used > n_expert || pd.ne_dim(0) != probs_width ||
-                    pd.n_elements() != probs_width * tokens || upd.ne_dim(2) != n_expert ||
+                    pd.n_elements() != probs_width * tokens ||
+                    (has_explicit_ids ? upd.ne_dim(2) < 1 : upd.ne_dim(2) != n_expert) ||
+                    (has_explicit_ids && chunk_remap) ||
                     upd.ne_dim(0) != xd.ne_dim(0) || gated.ne_dim(0) != xd.ne_dim(0) ||
                     downd.ne_dim(0) != upd.ne_dim(1)) {
                     return bad_inputs();
@@ -1429,8 +1441,19 @@ case FusionOp::kMulMatId: {
                 if (!ok) {
                     break;
                 }
-                auto * ids = quant_tensor_argsort_top_k(ctx, probs, static_cast<int>(n_used));
-                if (chunk_remap && ids) {
+                quant_tensor_tensor * ids = nullptr;
+                if (has_explicit_ids) {
+                    const size_t ids_idx = static_cast<size_t>(
+                        5 + bias_count + (gated_has_post_norm ? 1 : 0));
+                    ids = ensure_i32(ctx, in(static_cast<int>(ids_idx)), ok);
+                    const FusionTensor & idsd = input_desc(st, node, ids_idx);
+                    if (!ids || idsd.ne_dim(0) != n_used || idsd.n_elements() != n_used * tokens) {
+                        return bad_inputs();
+                    }
+                } else {
+                    ids = quant_tensor_argsort_top_k(ctx, probs, static_cast<int>(n_used));
+                }
+                if (!has_explicit_ids && chunk_remap && ids) {
                     auto * ids_f = quant_tensor_cast(ctx, ids, QUANT_TENSOR_TYPE_F32);
                     auto * ids_scaled = quant_tensor_scale(ctx, ids_f, 1.0f / node.fparams[1]);
                     ids = quant_tensor_cast(ctx, ids_scaled, QUANT_TENSOR_TYPE_I32);
