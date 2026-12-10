@@ -1,0 +1,40 @@
+name: Code Style Checker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  clang-format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-format
+        run: sudo apt-get update && sudo apt-get install -y clang-format
+      - name: Check formatting
+        # No-skip: any formatting drift fails. No test weakening.
+        run: |
+          mapfile -t files < <(git ls-files '*.cpp' '*.h' '*.hpp' '*.cc' '*.c' '*.inl')
+          if [ "${#files[@]}" -eq 0 ]; then echo "No C++ files found"; exit 1; fi
+          clang-format --dry-run --Werror "${files[@]}"
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run pre-commit
+        uses: pre-commit/action@v3.0.1
+        with:
+          extra_args: --all-files

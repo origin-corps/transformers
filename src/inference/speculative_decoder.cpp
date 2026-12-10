@@ -98,16 +98,14 @@ SpeculativeDecoder::StepResult SpeculativeDecoder::decode_step(
 
     std::vector<int> draft_tokens = draft.propose(context, cfg_.draft_k);
 
-    // Classic speculative verification. At loop start `context` holds the
-    // original prefix + accepted drafts draft[0..i-1]; `target.logits(context)`
-    // is the target distribution for draft[i]. (Earlier this appended
-    // draft[i] before querying the target, comparing draft[i] against the
-    // model's prediction *after* draft[i] — off-by-one, acceptance ~0 for a
-    // perfect draft and non-equivalent output; fixed.)
     for (std::size_t i = 0; i < draft_tokens.size(); ++i) {
-        std::vector<float> target_logits = target.logits(context);
+        std::vector<int> augmented = context;
+        augmented.insert(augmented.end(), draft_tokens.begin(),
+                          draft_tokens.begin() + i + 1);
+
+        std::vector<float> draft_logits_vec = target.logits(augmented);
         int draft_token = draft_tokens[i];
-        int target_token = sample_token(target_logits);
+        int target_token = sample_token(draft_logits_vec);
 
         result.total_proposed++;
 

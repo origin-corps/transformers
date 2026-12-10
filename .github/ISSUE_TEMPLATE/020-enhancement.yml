@@ -1,14 +1,14 @@
 name: Enhancement
-description: Used to request enhancements for Transformers-Fusion.
+description: Used to request enhancements for llama.cpp.
 title: "Feature Request: "
 labels: ["enhancement", "triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        [Please post your idea first in Discussion if there is not yet a consensus for this enhancement request. This will help to keep this issue tracker focused on enhancements that the community has agreed needs to be implemented.](https://github.com/origin-labs-ai/transformers/discussions)
+        [Please post your idea first in Discussion if there is not yet a consensus for this enhancement request. This will help to keep this issue tracker focused on enhancements that the community has agreed needs to be implemented.](https://github.com/ggml-org/llama.cpp/discussions/categories/ideas)
 
-        Please fill out this template yourself, copypasting language model outputs is [strictly prohibited](https://github.com/origin-labs-ai/transformers/blob/main/CONTRIBUTING.md).
+        Please fill out this template yourself, copypasting language model outputs is [strictly prohibited](https://github.com/ggml-org/llama.cpp/blob/master/CONTRIBUTING.md#ai-usage-policy).
 
   - type: checkboxes
     id: prerequisites
@@ -18,18 +18,18 @@ body:
       options:
         - label: I am running the latest code. Mention the version if possible as well.
           required: true
-        - label: I carefully followed the [README.md](https://github.com/origin-labs-ai/transformers/blob/main/README.md).
+        - label: I carefully followed the [README.md](https://github.com/ggml-org/llama.cpp/blob/master/README.md).
           required: true
         - label: I searched using keywords relevant to my issue to make sure that I am creating a new issue that is not already open (or closed).
           required: true
-        - label: I reviewed the [Discussions](https://github.com/origin-labs-ai/transformers/discussions), and have a new and useful enhancement to share.
+        - label: I reviewed the [Discussions](https://github.com/ggml-org/llama.cpp/discussions), and have a new and useful enhancement to share.
           required: true
 
   - type: textarea
     id: feature-description
     attributes:
       label: Feature Description
-      description: Please provide a detailed written description of what you were trying to do, and what you expected `Transformers-Fusion` to do as an enhancement.
+      description: Please provide a detailed written description of what you were trying to do, and what you expected `llama.cpp` to do as an enhancement.
       placeholder: Detailed description of the enhancement
     validations:
       required: true
@@ -38,7 +38,7 @@ body:
     id: motivation
     attributes:
       label: Motivation
-      description: Please provide a detailed written description of reasons why this feature is necessary and how it is useful to `Transformers-Fusion` users.
+      description: Please provide a detailed written description of reasons why this feature is necessary and how it is useful to `llama.cpp` users.
       placeholder: Explanation of why this feature is needed and its benefits
     validations:
       required: true
