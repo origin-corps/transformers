@@ -418,6 +418,48 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Round 16 (tracked 51 -> 51, bare 0 -> 0; proven-blocked audit)
+
+Full re-audit of the remaining 51 tracked items against live code.
+Every item now carries an exact blocker at its site; classification:
+
+- **Stub/missing API surface**: E-077 (no covered-range from state save),
+  E-083/E-093 (`fusion_model_n_rs_seq()` shim stub returns 0,
+  model_shim_runtime.cpp), E-090 (no batch token-removal API),
+  E-091 (no processed-count error surface), E-094 (bool-only
+  speculative-process result), E-095 (no per-sub-batch sampler API),
+  E-037 (sampler API is context-bound), E-059 (detokenize special-token
+  semantics mismatch), E-060 (no streaming tokenize API), E-069
+  (unequal-length ubatches absent in executor), E-085 (batch render does
+  not request logits without memory), E-103 (download.h lacks
+  websocket/streaming surface), E-112 (measure-memory shim throws),
+  E-114 (header-split cascade), E-057 (no media-limit params fields).
+- **Missing metadata/spec**: E-038/E-039 (upstream preprocessor configs
+  not vendored), E-041 (no GGUF code_predictor_config key), E-043
+  (converter proj-type metadata key), E-045/E-046/E-016 (merge-frames
+  batch API + tokenize/graph agreement), E-102 (LFM3-D1 packing format
+  unspecified), E-105 (Fusion Chat props contract undefined),
+  E-115 (coordinated res_type rename), E-010 (continuation-line input
+  mode), E-055 (transcription request spec), E-042 (merged loader table).
+- **Tensor-core capability absent**: E-052 (no SIGLU glu op), E-051
+  (mul_mat permuted operands unsupported).
+- **Hardware/platform**: E-040 (CUDA depthformer head-dim-32 FA kernel),
+  E-054 (Metal fast-math numerics).
+- **Design decisions pending**: E-068 (task_results_state type absent),
+  E-072 (aLoRA keep-last vs reject), E-073/E-075 (backend sampling
+  completeness), E-074 (TTS backend sampling unverified), E-081
+  (decode split would duplicate ret-code handling), E-084 (admission vs
+  transition split), E-086/E-088 (mixed-batch-everywhere precondition),
+  E-092 (abort producer absent), E-098 (OAI files path differs),
+  E-020 (per-part consumption audit), E-023 (placeholder entry audit),
+  E-026 (closed round 15), E-031/E-034 (QWEN_VIDEO graph work),
+  E-044 (Gemma3N audio graph missing), E-048 (sched_reserve shapes),
+  E-049 (per-model warmup hooks absent).
+
+Round-16 counts (live grep): bare **0 -> 0**; tracked **51 -> 51**
+(no item safely implementable without its named surface; all blockers
+re-verified against live code this round).
+
 ## Round 15 (tracked 52 -> 51, bare 0 -> 0; documented placeholders)
 
 Removed-justified (1):
