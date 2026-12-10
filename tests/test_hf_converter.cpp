@@ -31,6 +31,8 @@ struct FixtureTensor {
     std::string name;
     std::vector<uint64_t> shape;
     std::vector<float> values; // row-major, must match shape element count
+    std::string dtype = "F32";
+    std::vector<int64_t> i64_values; // payload when dtype == "I64"
 };
 
 void write_text(const std::filesystem::path& path, const std::string& text) {
@@ -44,9 +46,11 @@ void write_safetensors(const std::filesystem::path& path, const std::vector<Fixt
     uint64_t offset = 0;
     for (size_t i = 0; i < tensors.size(); ++i) {
         const auto& t = tensors[i];
-        const uint64_t bytes = static_cast<uint64_t>(t.values.size()) * sizeof(float);
+        const uint64_t bytes = t.dtype == "I64"
+                                   ? static_cast<uint64_t>(t.i64_values.size()) * sizeof(int64_t)
+                                   : static_cast<uint64_t>(t.values.size()) * sizeof(float);
         if (i != 0) header << ",";
-        header << "\"" << t.name << "\":{\"dtype\":\"F32\",\"shape\":[";
+        header << "\"" << t.name << "\":{\"dtype\":\"" << t.dtype << "\",\"shape\":[";
         for (size_t d = 0; d < t.shape.size(); ++d) header << (d == 0 ? "" : ",") << t.shape[d];
         header << "],\"data_offsets\":[" << offset << "," << (offset + bytes) << "]}";
         offset += bytes;
@@ -58,8 +62,13 @@ void write_safetensors(const std::filesystem::path& path, const std::vector<Fixt
     out.write(reinterpret_cast<const char*>(&len), sizeof(len));
     out << header_text;
     for (const auto& t : tensors) {
-        out.write(reinterpret_cast<const char*>(t.values.data()),
-                  static_cast<std::streamsize>(t.values.size() * sizeof(float)));
+        if (t.dtype == "I64") {
+            out.write(reinterpret_cast<const char*>(t.i64_values.data()),
+                      static_cast<std::streamsize>(t.i64_values.size() * sizeof(int64_t)));
+        } else {
+            out.write(reinterpret_cast<const char*>(t.values.data()),
+                      static_cast<std::streamsize>(t.values.size() * sizeof(float)));
+        }
     }
 }
 
@@ -2504,7 +2513,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 128, "supported wire arch count is 128 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 129, "supported wire arch count is 129 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2533,7 +2542,8 @@ void test_supported_registry() {
               contains("metis16") && contains("raon1") && contains("kimi-linear") &&
               contains("lfm2") && contains("lfm2moe") && contains("lfm3") &&
               contains("granitehybrid") && contains("graniteswitch") && contains("nemotron_h") &&
-              contains("minimax-m3") && contains("qwen35") && contains("qwen35moe"),
+              contains("minimax-m3") && contains("qwen35") && contains("qwen35moe") &&
+              contains("eagle3"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -7814,6 +7824,96 @@ void test_qwen35_moe() {
           "qwen35moe default mrope sections");
 }
 
+void test_eagle3() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":4,\"draft_vocab_size\":4,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"norm_before_fc\":true,\"norm_before_residual\":false}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {4, 8}, seq(100, 32)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {4, 8}, seq(1100, 32)},
+        {"midlayer.input_layernorm.weight", {8}, seq(800, 8)},
+        {"midlayer.hidden_norm.weight", {8}, seq(900, 8)},
+        {"midlayer.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"midlayer.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"midlayer.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"midlayer.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"midlayer.post_attention_layernorm.weight", {8}, seq(950, 8)},
+        {"midlayer.mlp.gate_proj.weight", {16, 8}, seq(2000, 128)},
+        {"midlayer.mlp.up_proj.weight", {16, 8}, seq(2100, 128)},
+        {"midlayer.mlp.down_proj.weight", {8, 16}, seq(2200, 128)},
+        {"fc.weight", {24, 8}, seq(3000, 192)},
+        {"input_norm.weight", {24}, seq(3100, 24)},
+        {"t2d", {4}, seq(3200, 4)},
+        {"d2t", {4}, {}, "I64", {0, 0, 0, 0}},
+    };
+    const auto dir = make_fixture_dir("fixture_eagle3", config, tensors);
+    const std::string target_config =
+        "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":8,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5}";
+    std::vector<FixtureTensor> target_tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+    };
+    const auto target_dir = make_fixture_dir("fixture_eagle3_target", target_config, target_tensors);
+
+    // Without a target directory the pinned conversion fails loudly.
+    {
+        quant::adapters::HfConversionReport bad_report;
+        quant::adapters::HfConversionOptions bad_options;
+        quant::adapters::convert_hf_dir_to_model_wire(dir.string(), "fixture_eagle3_bad.gguf",
+                                                      bad_options, bad_report);
+        check(!bad_report.ok && !bad_report.errors.empty() &&
+                  bad_report.errors.front().find("target model directory") != std::string::npos,
+              "eagle3 without target dir fails loudly");
+    }
+
+    quant::adapters::HfConversionReport report;
+    quant::adapters::HfConversionOptions options;
+    options.target_model_dir = target_dir.string();
+    quant::adapters::convert_hf_dir_to_model_wire(dir.string(), "fixture_eagle3.gguf", options, report);
+    check(report.ok, "eagle3 conversion succeeds: " +
+                         (report.errors.empty() ? std::string{} : report.errors.front()));
+    if (!report.ok) return;
+    quant::adapters::ModelWireFile file;
+    quant::adapters::ModelWireIoResult io;
+    quant::adapters::read_model_wire_file("fixture_eagle3.gguf", file, io);
+    check(io.ok, "eagle3 output readable: " + io.error);
+    if (!io.ok) return;
+    check(meta_is_str(file, "general.architecture", "eagle3"), "eagle3 arch");
+    check(meta_is_u32(file, "eagle3.target_hidden_size", 8), "eagle3 target hidden");
+    check(meta_is_u32(file, "eagle3.vocab_size", 5), "eagle3 vocab overridden by target");
+    check(meta_is_bool(file, "eagle3.norm_before_fc", true), "eagle3 norm_before_fc");
+    check(meta_is_bool(file, "eagle3.norm_before_residual", false), "eagle3 norm_before_residual");
+    const auto* tlayers = file.find_metadata("eagle3.target_layers");
+    check(tlayers != nullptr && tlayers->array_value.size() == 3 &&
+              tlayers->array_value[0].unsigned_value == 2 &&
+              tlayers->array_value[1].unsigned_value == 4 &&
+              tlayers->array_value[2].unsigned_value == 5,
+          "eagle3 default target layers [2, n/2, n-3]");
+    const auto* fc = file.find_tensor("fc.weight");
+    check(fc != nullptr && fc->dimensions == std::vector<uint64_t>({8, 24}), "eagle3 fc dims");
+    check(file.find_tensor("enc.output_norm.weight") != nullptr, "eagle3 enc output norm");
+    check(file.find_tensor("blk.0.attn_norm_2.weight") != nullptr, "eagle3 hidden_norm -> attn_norm_2");
+    check(file.find_tensor("blk.0.attn_q.weight") != nullptr, "eagle3 midlayer q remap");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "eagle3 mlp gate");
+    check(file.find_tensor("t2d") == nullptr, "eagle3 t2d dropped");
+    const auto* d2t = file.find_tensor("d2t");
+    check(d2t != nullptr && d2t->data_type == 27 &&
+              d2t->dimensions == std::vector<uint64_t>({4}),
+          "eagle3 d2t emitted as I64");
+    if (d2t != nullptr) {
+        std::vector<int64_t> ids(d2t->bytes.size() / sizeof(int64_t));
+        if (!ids.empty()) std::memcpy(ids.data(), d2t->bytes.data(), d2t->bytes.size());
+        check(ids == std::vector<int64_t>({0, 1, 2, 3}), "eagle3 d2t offsets + arange");
+    }
+}
+
 void test_minimax_m3() {
     namespace fs = std::filesystem;
     const std::string config =
@@ -8166,6 +8266,7 @@ int main() {
     test_mistral_moe();
     test_qwen35();
     test_qwen35_moe();
+    test_eagle3();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
