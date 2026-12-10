@@ -137,6 +137,15 @@ public:
     const float* block_scales_data() const { return block_scales_.get(); }
     float* block_scales_data() { return block_scales_.get(); }
     const NativeFormat* formats_data() const { return formats_.get(); }
+    NativeFormat* formats_data_mut() { return formats_.get(); }
+    // Checkpoint restore (.qckpt native.store): verbatim mutable access for
+    // the trainer's load path. No quantization happens through these.
+    const bool* frozen_data() const { return frozen_flag_.get(); }
+    bool* frozen_data_mut() { return frozen_flag_.get(); }
+    void set_global_codebooks(const float* q4_centroids, const float* q8_centroids) {
+        global_quant4_codebook() = Q4Codebook(q4_centroids);
+        global_codebook() = Q8Codebook(q8_centroids);
+    }
 
     // Static codebooks (shared across all instances)
     static Q8Codebook& global_codebook();
