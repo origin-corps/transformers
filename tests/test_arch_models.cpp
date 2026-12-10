@@ -494,11 +494,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 122, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 123, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 35, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 34, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -5903,6 +5903,56 @@ int main() {
                 check(graph->t_logits.ne_dim(0) == 50, "mistral4 logits dims");
                 check(graph->node_count(FusionOp::kAttn) == 2, "mistral4 attn nodes");
                 check(graph->node_count(FusionOp::kMulMatId) == 1, "mistral4 moe node");
+            }
+        }
+
+        {
+            // pangu-embedded: dense pre-norm decoder; rope_freqs tensor in
+            // the file is ignored upstream (factors nulled), so rope
+            // nodes must carry no freqs input.
+            MockGgufWriter w;
+            w.add_str("general.architecture", "pangu-embedded");
+            w.add_str("general.name", "mock-pangu-embed");
+            w.add_u32("pangu-embedded.context_length", 128);
+            w.add_u32("pangu-embedded.embedding_length", 32);
+            w.add_u32("pangu-embedded.block_count", 2);
+            w.add_u32("pangu-embedded.feed_forward_length", 64);
+            w.add_u32("pangu-embedded.attention.head_count", 4);
+            w.add_u32("pangu-embedded.attention.head_count_kv", 2);
+            w.add_u32("pangu-embedded.attention.key_length", 8);
+            w.add_u32("pangu-embedded.attention.value_length", 8);
+            w.add_u32("pangu-embedded.rope.dimension_count", 8);
+            w.add_f32("pangu-embedded.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("pangu-embedded.vocab_size", 50);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            w.add_tensor("blk.0.rope_freqs.weight", {4});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_output.bias", {32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("pangu-embedded error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "pangu-embedded factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "pangu-embedded logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "pangu-embedded attn nodes");
+                int rope_with_freqs = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kRope && n.inputs.size() > 2) ++rope_with_freqs;
+                }
+                check(rope_with_freqs == 0, "pangu-embedded rope ignores rope_freqs tensor");
             }
         }
 
