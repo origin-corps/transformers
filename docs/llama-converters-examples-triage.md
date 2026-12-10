@@ -427,7 +427,7 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 
 | File | Done | Deferred in that file |
 |---|---|---|
-| `llama.py` | LlamaModel (llama, dense Mistral, Mixtral incl. expert stacking), Arcee, SmolLM3, LlamaEmbedNemotron | Llama4, Eagle3 draft handling (exact blocker: no `eagle3` arch builder at integrator tip in `src/model/arch` — builder exists only on unintegrated `slice/archs-w4a`/`archs-w4b`; pinned conversion also requires `--target-model-dir` for target config + tokenizer, and `HfConversionOptions` takes a single input dir); FP8 checkpoints go through the existing fp8 checkpoint adapter; NVFP4 compressed-tensors repack is an exact blocker (no adapter repack machinery; see category-(c)) |
+| `llama.py` | LlamaModel (llama, dense Mistral, Mixtral incl. expert stacking), Arcee, SmolLM3, LlamaEmbedNemotron, Eagle3 draft (target-model-dir channel, midlayer/speculator renames, fc + enc.output_norm + attn_norm_2, d2t I64 offsets with range/dup checks, t2d drop, target_layers/hidden metadata) | Llama4 vision; FP8 checkpoints go through the existing fp8 checkpoint adapter; NVFP4 compressed-tensors repack is an exact blocker (no adapter repack machinery; see category-(c)) |
 | `qwen.py` | Qwen, Qwen2, Qwen2Moe, Qwen3, Qwen3Moe, Qwen3Next, Qwen3.5 dense+MoE (V-head tiled reorder, shared-input merges, MTP remap, default mrope sections) | Qwen VL vision, DFlash draft, RND1 bidirectional, MiniCPM-OCR/OpenJev decision heads (classifier/decision metadata family), Qwen3.5 sentence-transformers pooling checkpoints (loud-fail by name) |
 | `gemma.py` | Gemma, Gemma2, Gemma3 text | Gemma3 vision/mmproj, Gemma3n, Gemma4 family, EmbeddingGemma |
 | `phi.py` | Phi2, Phi3, PhiMoE | Phi4 vision mmproj |
@@ -486,7 +486,7 @@ engram/per-layer families (catalog `HyV4Flash` exists; no builder);
 `lfm2.py`/`lfm3.py` remaining ColBERT/OMNI/VL/audio variants (text
 classes done in wave 21; those classes are category-(a) vision/audio);
 `granite.py` speech/Granite4 vision (category-(a));
-`llama.py` Eagle3 (exact blocker in row above); NVFP4
+`llama.py` NVFP4
 compressed-tensors checkpoints (checkpoint adapter rejects
 `quant_method: compressed-tensors` — no `_nvfp4_pack` equivalent in
 `src/adapters`; wire type 40 exists but repack/sidecar machinery

@@ -667,7 +667,7 @@ bool select_fp8_scale_mode(uint64_t rows, uint64_t cols, const std::vector<uint6
 bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& cfg,
                           std::vector<SourceTensor>& output, std::vector<std::string>& dropped,
                           std::string& adapter_name, std::string& error,
-                          bool allow_mxfp4_parts = false) {
+                          bool allow_mxfp4_parts = false, bool allow_eagle3_d2t = false) {
     namespace qa = quant_format_adapters;
     output.clear();
     dropped.clear();
@@ -1303,6 +1303,11 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
             // MXFP4 packed blocks/scales pass through verbatim; the
             // gpt-oss/ergo converters repack them in their pre-passes.
             output.push_back(std::move(tensor));
+        } else if (allow_eagle3_d2t && tensor.name == "d2t" &&
+                   (tensor.dtype == "I64" || tensor.dtype == "I32")) {
+            // Eagle3 d2t vocab mapping passes through verbatim; the
+            // eagle3 converter offsets/range-checks it in its emit path.
+            output.push_back(std::move(tensor));
         } else {
             error = "unsupported safetensors dtype '" + tensor.dtype + "' for tensor " +
                     tensor.name +
@@ -1642,7 +1647,7 @@ enum class SpecId {
     KimiLinear,
     Lfm2, Lfm2Moe, Lfm3,
     GraniteSwitch,
-    NemotronH, MinimaxM3, MistralMoe,
+    NemotronH, MinimaxM3, MistralMoe, Eagle3,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -1746,6 +1751,25 @@ const std::vector<ArchSpec>& specs() {
             spec.legacy_meta = true;
             spec.permute_qk = true;
             spec.multimodal_skip = false;
+            spec.gen_rope_freqs = true;
+            out.push_back(std::move(spec));
+        }
+        {   // eagle3 (LlamaModel eagle3 branch: 1-layer draft head on the
+            // llama base; fc + enc.output_norm + attn_norm_2 extras;
+            // detection by draft_vocab_size requires --target-model-dir)
+            ArchSpec spec;
+            spec.id = SpecId::Eagle3;
+            spec.wire_arch = "eagle3";
+            spec.hf_archs = {"LlamaForCausalLMEagle3", "Eagle3LlamaForCausalLM",
+                             "Eagle3Speculator", "Eagle3DraftModel", "eagle3"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.hidden_norm", "blk.{bid}.attn_norm_2"});
+            spec.rules.push_back({"fc", "fc"});
+            spec.rules.push_back({"input_norm", "enc.output_norm"});
+            spec.rules.push_back({"embed_tokens", "token_embd"});
+            spec.rules.push_back({"norm", "output_norm"});
+            spec.tokenizer_model = "llama";
+            spec.permute_qk = true;
             spec.gen_rope_freqs = true;
             out.push_back(std::move(spec));
         }
@@ -5508,6 +5532,17 @@ bool is_multimodal_skipped(const std::string& hf_name) {
     return false;
 }
 
+// Eagle3 target-model facts (pinned --target-model-dir): target layers
+// feeding the draft head, target hidden size, target vocab size, and the
+// two norm-placement flags from the draft config.
+struct EagleTargetInfo {
+    std::vector<uint32_t> layers;
+    uint64_t hidden = 0;
+    uint64_t vocab = 0;
+    bool norm_before_residual = false;
+    bool norm_before_fc = false;
+};
+
 struct Geometry {
     std::optional<uint64_t> hidden;
     std::optional<uint64_t> layers;
@@ -5769,7 +5804,8 @@ std::optional<std::vector<bool>> cfg_bool_pattern(const HfConfigView& cfg, const
 // architecture-specific set. `rope_attn_factor` is the phi3 long-context
 // factor computed by the caller (nullopt otherwise).
 void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geometry& geom,
-                        ModelWireFile& file, std::optional<double> rope_attn_factor) {
+                        ModelWireFile& file, std::optional<double> rope_attn_factor,
+                        const EagleTargetInfo* eagle_target = nullptr) {
     const std::string arch = spec.wire_arch;
     switch (spec.id) {
         case SpecId::Granite:
@@ -9133,6 +9169,20 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Eagle3: {
+            // Pinned LlamaModel eagle3 extras (target facts resolved by
+            // the caller from --target-model-dir); vocab_size overwritten
+            // with the target tokenizer vocab (writer overwrite semantics).
+            if (eagle_target != nullptr) {
+                meta_u32_array(file, arch_key(arch, ".target_layers"), eagle_target->layers);
+                meta_u32(file, arch_key(arch, ".target_hidden_size"), eagle_target->hidden);
+                meta_bool(file, arch_key(arch, ".norm_before_residual"),
+                          eagle_target->norm_before_residual);
+                meta_bool(file, arch_key(arch, ".norm_before_fc"), eagle_target->norm_before_fc);
+                meta_u32(file, arch_key(arch, ".vocab_size"), eagle_target->vocab);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -9202,6 +9252,16 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         // Mamba2Model.__init__ maps it onto text_config).
         cfg.text = config->find("llm_config");
     }
+    // Eagle3Speculator checkpoints nest the layer config (pinned
+    // index_tensors merges transformer_layer_config over hparams).
+    if (const Json* archs0 = config->find("architectures");
+        archs0 != nullptr && archs0->type == Json::Type::Array && !archs0->array.empty() &&
+        archs0->array[0].type == Json::Type::String && archs0->array[0].str == "Eagle3Speculator") {
+        if (const Json* tlc = config->find("transformer_layer_config");
+            tlc != nullptr && tlc->type == Json::Type::Object) {
+            cfg.text = tlc;
+        }
+    }
 
     const ArchSpec* spec = nullptr;
     if (!options.architecture.empty()) {
@@ -9231,6 +9291,76 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
     report.architecture = spec->wire_arch;
+
+    // Eagle3 detection (pinned LlamaModel.__init__): draft_vocab_size in
+    // hparams and exactly one hidden layer switches the wire arch to
+    // eagle3 and requires the target model directory; without those
+    // fields an eagle-named checkpoint converts as plain llama.
+    bool is_eagle = false;
+    EagleTargetInfo eagle_target;
+    {
+        const bool eagle_fields = cfg.find("draft_vocab_size") != nullptr &&
+                                  cfg.u64({"num_hidden_layers"}).value_or(0) == 1;
+        if (eagle_fields && (spec->id == SpecId::Eagle3 || spec->id == SpecId::Llama)) {
+            is_eagle = true;
+        } else if (spec->id == SpecId::Eagle3) {
+            spec = find_spec_by_wire("llama");
+        }
+        if (is_eagle) {
+            spec = find_spec_by_wire("eagle3");
+            report.architecture = spec->wire_arch;
+            if (options.target_model_dir.empty()) {
+                fail("eagle3: EAGLE-3 model requires a target model directory "
+                     "(HfConversionOptions.target_model_dir) to read the target config");
+                return;
+            }
+            auto target_text = read_text_file(options.target_model_dir + "/config.json");
+            if (!target_text) {
+                fail("eagle3: missing config.json in target model directory: " +
+                     options.target_model_dir);
+                return;
+            }
+            auto target_config = parse_json_text(*target_text);
+            if (!target_config || target_config->type != Json::Type::Object) {
+                fail("eagle3: target config.json is not a valid JSON object");
+                return;
+            }
+            HfConfigView tcfg;
+            tcfg.root = &*target_config;
+            tcfg.text = target_config->find("text_config");
+            const auto target_vocab = tcfg.u64({"vocab_size"});
+            const auto target_layers_n = tcfg.u64({"num_hidden_layers"});
+            if (!target_vocab || !target_layers_n) {
+                fail("eagle3: target config.json missing vocab_size/num_hidden_layers");
+                return;
+            }
+            auto target_hidden = cfg.u64({"target_hidden_size"});
+            if (!target_hidden) target_hidden = tcfg.u64({"hidden_size"});
+            if (!target_hidden) {
+                fail("eagle3: no target_hidden_size in draft config and no hidden_size in target config");
+                return;
+            }
+            eagle_target.vocab = *target_vocab;
+            eagle_target.hidden = *target_hidden;
+            if (const Json* aux = cfg.find("eagle_aux_hidden_state_layer_ids");
+                aux != nullptr && aux->type == Json::Type::Array) {
+                for (const Json& item : aux->array) {
+                    eagle_target.layers.push_back(
+                        static_cast<uint32_t>(json_u64(&item).value_or(0)));
+                }
+            } else {
+                const int64_t n = static_cast<int64_t>(*target_layers_n);
+                eagle_target.layers = {2, static_cast<uint32_t>(n / 2),
+                                       static_cast<uint32_t>(n - 3)};
+            }
+            const Json* nbr = cfg.find("norm_before_residual");
+            eagle_target.norm_before_residual =
+                nbr != nullptr && nbr->type == Json::Type::Bool && nbr->boolean;
+            const Json* nbf = cfg.find("norm_before_fc");
+            eagle_target.norm_before_fc =
+                nbf != nullptr && nbf->type == Json::Type::Bool && nbf->boolean;
+        }
+    }
 
     // Pinned Qwen3_5TextModel._try_set_pooling_type reads a
     // sentence-transformers modules.json Pooling module; this converter
@@ -9868,6 +9998,12 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             return;
         }
     }
+    if (spec->id == SpecId::Eagle3) {
+        if (geom.layers.value_or(0) != 1) {
+            fail("eagle3: exactly one decoder layer required (num_hidden_layers == 1)");
+            return;
+        }
+    }
     if (spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe ||
         spec->id == SpecId::Qwen35 || spec->id == SpecId::Qwen35Moe) {
         if (!cfg.u64({"linear_conv_kernel_dim"}) || !cfg.u64({"linear_key_head_dim"}) ||
@@ -10312,10 +10448,14 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     }
     // tokenizer.json spec (shared loader, hf_tokenizer_spec.h): vocab
     // by id, merges as strings, added-token ids. Error strings for the
-    auto tokenizer_text = read_text_file(input_dir + "/tokenizer.json");
-    const bool have_spm_file = file_exists(input_dir + "/tokenizer.model");
+    // Eagle3 takes its vocab from the target model (pinned set_vocab
+    // switches dir_model to the target directory).
+    const std::string tokenizer_dir =
+        (is_eagle && !options.target_model_dir.empty()) ? options.target_model_dir : input_dir;
+    auto tokenizer_text = read_text_file(tokenizer_dir + "/tokenizer.json");
+    const bool have_spm_file = file_exists(tokenizer_dir + "/tokenizer.model");
     const bool plamo_jsonl_vocab_early = (spec->id == SpecId::Plamo2 || spec->id == SpecId::Plamo3) &&
-                                         file_exists(input_dir + "/tokenizer.jsonl");
+                                         file_exists(tokenizer_dir + "/tokenizer.jsonl");
     const bool use_spm = plamo_jsonl_vocab_early ||
                          (have_spm_file &&
                           (spec->spm_tokenizer || spec->id == SpecId::Gemma3 || !tokenizer_text));
@@ -10334,7 +10474,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     const auto vocab_size_config = cfg.u64({"vocab_size"});
     const bool mamba_vocab_pad = spec->id == SpecId::Mamba || spec->id == SpecId::Mamba2 ||
                                  spec->id == SpecId::Zaya1;
-    if (!use_spm && !mamba_vocab_pad && spec->id != SpecId::Zaya1 && vocab_size_config &&
+    if (!use_spm && !mamba_vocab_pad && spec->id != SpecId::Zaya1 &&
+        spec->id != SpecId::Eagle3 && vocab_size_config &&
         *vocab_size_config != tokens.size()) {
         fail("config vocab_size disagrees with tokenizer.json vocab size");
         return;
@@ -10375,10 +10516,10 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if (use_spm && plamo_jsonl_vocab) {
         // Pinned _set_vocab_plamo: tokenizer.jsonl rows [token, score, type],
         // padded to vocab_size with [PADi]/-1000/UNUSED.
-        auto jsonl_bytes = read_text_file(input_dir + "/tokenizer.jsonl");
+        auto jsonl_bytes = read_text_file(tokenizer_dir + "/tokenizer.jsonl");
         if (!jsonl_bytes) { fail("cannot read tokenizer.jsonl in input directory"); return; }
         std::string tc_class;
-        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             if (auto tc = parse_json_text(*tc_text); tc && tc->type == Json::Type::Object) {
                 tc_class = json_str(tc->find("tokenizer_class")).value_or("");
             }
@@ -10445,7 +10586,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
         (void)want_model;
     } else if (use_spm) {
-        auto spm_bytes = read_text_file(input_dir + "/tokenizer.model");
+        auto spm_bytes = read_text_file(tokenizer_dir + "/tokenizer.model");
         if (!spm_bytes) { fail("cannot read tokenizer.model in input directory"); return; }
         std::vector<SpmPiece> pieces;
         std::string spm_error;
@@ -10485,7 +10626,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             for (size_t gi = pieces.size(); gi < vocab_size; ++gi) spm_scores[gi] = 0.0f;
         }
         // added_tokens.json: text -> id overrides (pinned base sentencepiece).
-        if (auto added_text = read_text_file(input_dir + "/added_tokens.json")) {
+        if (auto added_text = read_text_file(tokenizer_dir + "/added_tokens.json")) {
             auto added = parse_json_text(*added_text);
             if (!added || added->type != Json::Type::Object) { fail("added_tokens.json is not a valid JSON object"); return; }
             for (const auto& entry : added->object) {
@@ -10502,7 +10643,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         // tokenizer_config.json added_tokens_decoder overrides (pinned base).
         std::string tc_unk_token;
         bool have_tc_unk = false;
-        if (auto tc_text2 = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text2 = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             auto tc2 = parse_json_text(*tc_text2);
             if (tc2 && tc2->type == Json::Type::Object) {
                 if (const Json* unk = tc2->find("unk_token");
@@ -10617,7 +10758,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                     tokens.push_back("[PAD" + std::to_string(i) + "]");
                 }
             }
-        } else if (vocab_size_config && *vocab_size_config != tokens.size() && spec->id != SpecId::Zaya1) {
+        } else if (vocab_size_config && *vocab_size_config != tokens.size() &&
+                   spec->id != SpecId::Zaya1 && spec->id != SpecId::Eagle3) {
             fail("config vocab_size disagrees with tokenizer.json vocab size");
             return;
         }
@@ -10661,7 +10803,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     }
 
     std::optional<uint32_t> bos_id, eos_id, unknown_id, sep_id, pad_id, mask_id;
-    if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+    if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
         auto tc = parse_json_text(*tc_text);
         if (tc && tc->type == Json::Type::Object) {
             // Pinned SpecialVocab resolves tokenizer_config strings through
@@ -10719,7 +10861,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     // Phi3: GPT2Tokenizer checkpoints use the gpt2 vocab export instead of SPM.
     // Gemma3: sentencepiece when tokenizer.model is present, gpt2 otherwise.
     std::string tokenizer_model = spec->tokenizer_model;
-    if (spec->id == SpecId::Gemma3 && !file_exists(input_dir + "/tokenizer.model")) {
+    if (spec->id == SpecId::Gemma3 && !file_exists(tokenizer_dir + "/tokenizer.model")) {
         tokenizer_model = "gpt2";
     }
     if (chatglm3) {
@@ -10737,7 +10879,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         tokenizer_model = "gpt2";
     }
     if (spec->id == SpecId::Phi3 || spec->id == SpecId::PhiMoe) {
-        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             if (auto tc = parse_json_text(*tc_text)) {
                 if (const Json* tc_class = tc->find("tokenizer_class")) {
                     if (!use_spm && tc_class->type == Json::Type::String && tc_class->str == "GPT2Tokenizer") {
@@ -10786,7 +10928,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if (!apply_quant_adapters(std::move(raw_tensors), cfg, source_tensors, adapter_dropped,
                               report.quant_adapter, adapter_error,
                               spec->id == SpecId::GptOss || spec->id == SpecId::Ergo ||
-                              spec->id == SpecId::Mimo2)) {
+                              spec->id == SpecId::Mimo2,
+                              spec->id == SpecId::Eagle3)) {
         fail(adapter_error);
         return;
     }
@@ -11274,6 +11417,22 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
     }
+    // Eagle3 index renames (pinned LlamaModel.index_tensors): midlayer.*
+    // and Eagle3Speculator layers.0.* land on model.layers.0.*; t2d dropped.
+    if (spec->id == SpecId::Eagle3) {
+        for (size_t i = 0; i < source_tensors.size(); ++i) {
+            std::string& n = source_tensors[i].name;
+            if (n == "t2d") {
+                zaya_consumed.insert(i);
+                report.skipped_tensors.push_back(n);
+            } else if (starts_with(n, "midlayer.")) {
+                n = "model.layers.0." + n.substr(9);
+            } else if (starts_with(n, "layers.0.")) {
+                n = "model." + n;
+            }
+        }
+    }
+
     // Qwen MTP remap (pinned _QwenMtpMixin.filter_tensors): model.mtp.*
     // loses the model. prefix; mtp.layers.{i}.* lands on trunk block
     // n_main+i; shared fc/norm tensors land on the first MTP block.
@@ -13033,6 +13192,61 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
 
         // --- per-class fused splits (pinned modify_tensors) ---
         bool split_handled = false;
+        if (spec->id == SpecId::Eagle3 && name == "d2t") {
+            // Pinned prepare_tensors: d2t stored as I64 absolute target ids
+            // (source offsets + arange), range-checked and deduplicated.
+            split_handled = true;
+            std::vector<int64_t> ids;
+            if (tensor.dtype == "I64" && !tensor.raw_bytes.empty()) {
+                ids.resize(tensor.raw_bytes.size() / sizeof(int64_t));
+                if (!ids.empty()) {
+                    std::memcpy(ids.data(), tensor.raw_bytes.data(),
+                                ids.size() * sizeof(int64_t));
+                }
+            } else if (tensor.dtype == "I32" && !tensor.raw_bytes.empty()) {
+                const size_t n = tensor.raw_bytes.size() / sizeof(int32_t);
+                ids.resize(n);
+                for (size_t i = 0; i < n; ++i) {
+                    int32_t v = 0;
+                    std::memcpy(&v, tensor.raw_bytes.data() + i * sizeof(int32_t), sizeof(v));
+                    ids[i] = v;
+                }
+            } else {
+                const std::vector<float> floats = to_floats(tensor);
+                ids.resize(floats.size());
+                for (size_t i = 0; i < floats.size(); ++i) {
+                    ids[i] = static_cast<int64_t>(floats[i]);
+                }
+            }
+            for (size_t i = 0; i < ids.size(); ++i) {
+                ids[i] += static_cast<int64_t>(i);
+                if (ids[i] < 0 ||
+                    static_cast<uint64_t>(ids[i]) >= eagle_target.vocab) {
+                    fail("eagle3: d2t target ids out of range for target vocab size " +
+                         std::to_string(eagle_target.vocab));
+                    return;
+                }
+            }
+            {
+                std::vector<int64_t> sorted = ids;
+                std::sort(sorted.begin(), sorted.end());
+                if (std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end()) {
+                    fail("eagle3: d2t contains duplicate target ids");
+                    return;
+                }
+            }
+            ModelWireTensor wire_tensor;
+            wire_tensor.name = "d2t";
+            wire_tensor.data_type = 27; // I64
+            wire_tensor.dimensions = {static_cast<uint64_t>(ids.size())};
+            wire_tensor.bytes.resize(ids.size() * sizeof(int64_t));
+            if (!ids.empty()) {
+                std::memcpy(wire_tensor.bytes.data(), ids.data(),
+                            ids.size() * sizeof(int64_t));
+            }
+            out_file.tensors.push_back(std::move(wire_tensor));
+            report.mapped.push_back({name, "d2t"});
+        }
         if (spec->id == SpecId::InternLm2 && name.find(".attention.wqkv") != std::string::npos) {
             split_handled = true;
             auto bid = extract_block_id(name);
@@ -15638,7 +15852,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 return;
             }
         }
-        emit_arch_metadata(*spec, cfg, geom, out_file, rope_attn_factor);
+        emit_arch_metadata(*spec, cfg, geom, out_file, rope_attn_factor,
+                           is_eagle ? &eagle_target : nullptr);
         if (spec->xielu_scalars && geom.layers) {
             // Pinned emits each array only once every layer's scalar was seen.
             auto emit_xielu = [&out_file, &geom](const char* key, const std::map<uint64_t, float>& values) {
@@ -15677,7 +15892,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if ((spec->id == SpecId::Ernie4_5 || spec->id == SpecId::Ernie4_5_Moe) && use_spm) {
         // Pinned Ernie4_5Model.set_vocab forwards add_prefix_space from
         // tokenizer_config.json after the sentencepiece vocab.
-        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             if (auto tc = parse_json_text(*tc_text); tc && tc->type == Json::Type::Object) {
                 if (const Json* flag = tc->find("add_prefix_space");
                     flag != nullptr && flag->type == Json::Type::Bool) {
@@ -15735,7 +15950,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
         out_file.metadata.emplace_back("tokenizer.ggml.add_space_prefix",
                                        ModelWireValue::make_bool(false));
-        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             if (auto tc = parse_json_text(*tc_text); tc && tc->type == Json::Type::Object) {
                 if (const Json* ab = tc->find("add_bos_token");
                     ab != nullptr && ab->type == Json::Type::Bool) {
