@@ -396,6 +396,13 @@ VL classes remain vision-owned, file partial below) and `lfm3.py`
 LFM3Model text class (partial-rope freqs generation, sliding pattern,
 media-prefix drops; VL/Omni/Audio classes remain deferred).
 
+Delivered in the converters wave 22 slice (rebased onto `f7be668`):
+granite.py GraniteHybridModel completion on the existing granitehybrid
+spec (SSM dt/A/D/norm rules, per-layer kv array, Bamba finetuned flag,
+mamba.-prefixed hparams incl. sub-object) and GraniteSwitchModel
+(dense granite + stacked per-token LoRA slices with zero slot,
+adapter metadata, derived weighted-layer block count).
+
 **Whole files delivered** (every class in the file, on the
 tokenizer.json and/or sentencepiece + safetensors path): `baichuan.py`,
 `bitnet.py`, `stablelm.py`, `internlm.py` (InternLM2 + InternLM3),
@@ -422,12 +429,12 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `qwen.py` | Qwen, Qwen2, Qwen2Moe, Qwen3, Qwen3Moe | Qwen3Next/Qwen3.5 linear attention + MTP, Qwen VL vision, DFlash |
 | `gemma.py` | Gemma, Gemma2, Gemma3 text | Gemma3 vision/mmproj, Gemma3n, Gemma4 family, EmbeddingGemma |
 | `phi.py` | Phi2, Phi3, PhiMoE | Phi4 vision mmproj |
-| `granite.py` | Granite dense, GraniteSWA (incl. sinks), GraniteMoe, GraniteMoeSWA | GraniteSwitch, GraniteHybrid/Bamba, speech + Granite4 vision mmproj |
+| `granite.py` | Granite dense, GraniteSWA (incl. sinks), GraniteMoe, GraniteMoeSWA, GraniteHybrid/Bamba, GraniteSwitch | Granite speech + Granite4 vision mmproj |
 | `exaone.py` | Exaone (v1), Exaone4, ExaoneMoE (incl. MTP remapping) | Exaone4.5 vision |
 | `minicpm.py` | MiniCPM dense, MiniCPM3, MiniCPM5MoE | MiniCPM-V 4.6/4.7 + OCR text towers (Qwen3.5 linear attention) and all MiniCPM vision mmproj classes |
 | `mistral.py` | dense MistralForCausalLM via the llama wire arch | mistral-format consolidated checkpoints, MistralMoe (deepseek2 arch) |
 | `ernie.py` | Ernie4.5 dense, Ernie4.5-MoE (text; SPM vocab, fused qkv/up_gate splits) | PaddleOCR text+vision classes |
-| `nemotron.py` | NemotronModel (layernorm1p norm shift; partial RoPE `rope.dimension_count`; linear/none rope scaling; `layer_norm_epsilon`; `vocab_size`; sentencepiece `pad`=0/`unknown`=1 + GPT2 vocab selection) | NemotronH hybrid (GraniteHybrid base unimplemented), NemotronHPuzzle, NemotronTranscribe, NemotronNanoV2VL/NemotronOmni vision+audio, LiLiCorr draft, SPM-style BPE `<0xXX>` byte retype |
+| `nemotron.py` | NemotronModel (layernorm1p norm shift; partial RoPE `rope.dimension_count`; linear/none rope scaling; `layer_norm_epsilon`; `vocab_size`; sentencepiece `pad`=0/`unknown`=1 + GPT2 vocab selection) | NemotronH hybrid (GraniteHybrid on top of base — now unblocked, next slice), NemotronHPuzzle, NemotronTranscribe, NemotronNanoV2VL/NemotronOmni vision+audio, LiLiCorr draft, SPM-style BPE `<0xXX>` byte retype |
 | `command_r.py` | CommandR2Model/Cohere (integrator) + Cohere2 dense (zero-bias loud drop; tied lm_head; logit_scale/sliding_window/vocab/rope-dim; rope scaling none) + Cohere2Moe (expert stacking; shared experts; leading-dense; sliding pattern; nextn block count) | Cohere2Vision Mmproj |
 | `step3.py` | Step35 text (norm+1; attn gate; routed+shared experts; per-layer head/kv arrays; sliding pattern; swiglu clamps; MTP nextn) | Step3VLVision Mmproj, Step3VLText (Qwen3.5 linear attention) |
 | `deepseek.py` | DeepseekModel (v1), DeepseekV2Model (MLA kv_b split, experts, MTP skip), DeepseekV32Model (indexer + NextN kept) | DeepseekOCR/OCR2/UnlimitedOCR vision towers, DeepseekV4 + DSpark + V4FlashVision, KimiVL/YoutuVL conditional-generation variants |
@@ -472,11 +479,9 @@ at tip `3534208`): `deepseek41.py` DeepseekV41 + DeepseekV4/DSpark in
 at tip — compressed-attention semantics unbuilt); `hy_v4_flash.py`
 engram/per-layer families (no arch builder); `kimi_k3.py` latent-MoE
 K3 (no arch builder); `glm.py` Glm5Next (no glm5 arch builder);
-`lfm2.py`/`lfm3.py` text classes (builders `lfm2.cpp`/`lfm2moe.cpp`/
-`lfm3.cpp` exist at tip; pinned hybrid mapping + D1 loader variants
-not yet translated — next-slice itemized work, not a proven impossibility);
-`granite.py` GraniteSwitch/GraniteHybrid (`granite_hybrid.cpp` builder
-exists; pinned hybrid mapping not yet translated);
+`lfm2.py`/`lfm3.py` remaining ColBERT/OMNI/VL/audio variants (text
+classes done in wave 21; those classes are category-(a) vision/audio);
+`granite.py` speech/Granite4 vision (category-(a));
 `llama.py` Eagle3/FP8/NVFP4 paths; `qwen.py` Qwen3_5 M-RoPE/shared-merge
 remainders; `minimax.py` MiniMaxM3 deltas; `mistral.py` MistralMoe
 (consolidated-checkpoint handling); `vllm_d3.py`/`vllm_decision2.py`/
