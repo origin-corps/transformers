@@ -1642,6 +1642,7 @@ enum class SpecId {
     KimiLinear,
     Lfm2, Lfm2Moe, Lfm3,
     GraniteSwitch,
+    NemotronH,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -5151,6 +5152,86 @@ const std::vector<ArchSpec>& specs() {
             };
             spec.tokenizer_model = "llama";
             spec.tie_skip_lm_head = true;
+            out.push_back(std::move(spec));
+        }
+        {   // nemotron_h (NemotronHModel: GraniteHybrid base with
+            // backbone.* names; MoE variant wire nemotron_h_moe selected
+            // by num_experts_per_tok presence)
+            ArchSpec spec;
+            spec.id = SpecId::NemotronH;
+            spec.wire_arch = "nemotron_h";
+            spec.hf_archs = {"NemotronHForCausalLM", "nemotron_h"};
+            spec.rules = {
+                {"backbone.embeddings", "token_embd"},
+                {"backbone.norm_f", "output_norm"},
+                {"lm_head", "output"},
+                {"backbone.layers.{bid}.norm", "blk.{bid}.attn_norm"},
+                {"backbone.layers.{bid}.mixer.in_proj", "blk.{bid}.ssm_in"},
+                {"backbone.layers.{bid}.mixer.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"backbone.layers.{bid}.mixer.dt_proj", "blk.{bid}.ssm_dt"},
+                {"backbone.layers.{bid}.mixer.A_log", "blk.{bid}.ssm_a"},
+                {"backbone.layers.{bid}.mixer.D", "blk.{bid}.ssm_d"},
+                {"backbone.layers.{bid}.mixer.norm", "blk.{bid}.ssm_norm"},
+                {"backbone.layers.{bid}.mixer.out_proj", "blk.{bid}.ssm_out"},
+                {"backbone.layers.{bid}.mixer.qkv_proj", "blk.{bid}.attn_qkv"},
+                {"backbone.layers.{bid}.mixer.q_proj", "blk.{bid}.attn_q"},
+                {"backbone.layers.{bid}.mixer.k_proj", "blk.{bid}.attn_k"},
+                {"backbone.layers.{bid}.mixer.v_proj", "blk.{bid}.attn_v"},
+                {"backbone.layers.{bid}.mixer.o_proj", "blk.{bid}.attn_output"},
+                {"backbone.layers.{bid}.mixer.dense", "blk.{bid}.attn_output"},
+                {"backbone.layers.{bid}.mixer.gate_proj", "blk.{bid}.ffn_gate"},
+                {"backbone.layers.{bid}.mixer.up_proj", "blk.{bid}.ffn_up"},
+                {"backbone.layers.{bid}.mixer.down_proj", "blk.{bid}.ffn_down"},
+                {"backbone.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"backbone.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"backbone.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"backbone.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"backbone.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+                {"backbone.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+                {"backbone.layers.{bid}.mixer.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"backbone.layers.{bid}.mixer.experts.up_proj", "blk.{bid}.ffn_up_exps"},
+                {"backbone.layers.{bid}.mixer.gate", "blk.{bid}.ffn_gate_inp"},
+                {"backbone.layers.{bid}.mixer.gate.e_score_correction.bias", "blk.{bid}.exp_probs_b"},
+                {"backbone.layers.{bid}.mixer.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"backbone.layers.{bid}.mixer.latent_down", "blk.{bid}.ffn_latent_down"},
+                {"backbone.layers.{bid}.mixer.latent_up", "blk.{bid}.ffn_latent_up"},
+                {"backbone.layers.{bid}.post_attention_norm", "blk.{bid}.post_attention_norm"},
+                {"backbone.layers.{bid}.post_attention_layernorm", "blk.{bid}.post_attention_norm"},
+                {"backbone.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"},
+                {"backbone.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"},
+                {"backbone.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"},
+                {"backbone.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"},
+                {"embedding", "token_embd"},
+                {"norm_f", "output_norm"},
+                {"model.norm_f", "output_norm"},
+                {"model.layers.{bid}.mixer.in_proj", "blk.{bid}.ssm_in"},
+                {"model.layers.{bid}.mixer.conv1d", "blk.{bid}.ssm_conv1d"},
+                {"model.layers.{bid}.mixer.dt_proj", "blk.{bid}.ssm_dt"},
+                {"model.layers.{bid}.mixer.A_log", "blk.{bid}.ssm_a"},
+                {"model.layers.{bid}.mixer.D", "blk.{bid}.ssm_d"},
+                {"model.layers.{bid}.mixer.norm", "blk.{bid}.ssm_norm_2x"},
+                {"model.layers.{bid}.mixer.out_proj", "blk.{bid}.ssm_out"},
+                {"model.layers.{bid}.mixer.qkv_proj", "blk.{bid}.attn_qkv"},
+                {"model.layers.{bid}.mixer.q_proj", "blk.{bid}.attn_q"},
+                {"model.layers.{bid}.mixer.k_proj", "blk.{bid}.attn_k"},
+                {"model.layers.{bid}.mixer.v_proj", "blk.{bid}.attn_v"},
+                {"model.layers.{bid}.mixer.o_proj", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.mixer.dense", "blk.{bid}.attn_output"},
+                {"model.layers.{bid}.mlp.gate_proj", "blk.{bid}.ffn_gate"},
+                {"model.layers.{bid}.mlp.up_proj", "blk.{bid}.ffn_up"},
+                {"model.layers.{bid}.mlp.down_proj", "blk.{bid}.ffn_down"},
+                {"model.layers.{bid}.mlp.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"},
+                {"model.layers.{bid}.mlp.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"},
+            };
+            spec.experts = {
+                {"backbone.layers.{bid}.mixer.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"backbone.layers.{bid}.mixer.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mixer.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.mixer.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.permute_qk = true;
             out.push_back(std::move(spec));
         }
 
@@ -8684,6 +8765,79 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                      cfg.f64({"control_token_gain"}).value_or(15.0));
             break;
         }
+        case SpecId::NemotronH: {
+            // Pinned NemotronHModel.set_gguf_parameters extras (on top of
+            // GraniteHybrid/Mamba2 base).
+            const uint64_t head_dim = cfg.u64({"head_dim", "attention_head_dim"}).value_or(0);
+            if (head_dim == 0) break;
+            meta_u32(file, arch_key(arch, ".attention.key_length"), head_dim);
+            meta_u32(file, arch_key(arch, ".attention.value_length"), head_dim);
+            {
+                const uint64_t d_model = cfg.u64({"hidden_size", "d_model"}).value_or(0);
+                uint64_t num_heads = cfg.u64({"mamba_num_heads", "num_heads"}).value_or(0);
+                if (const Json* sub = cfg.find("mamba")) {
+                    if (num_heads == 0) num_heads = obj_u64(sub, {"num_heads"}).value_or(0);
+                }
+                meta_u32(file, arch_key(arch, ".ssm.inner_size"), num_heads * d_model);
+                meta_u32(file, arch_key(arch, ".ssm.conv_kernel"),
+                         cfg.u64({"mamba_d_conv"}).value_or([&] {
+                             if (const Json* sub = cfg.find("mamba")) return obj_u64(sub, {"d_conv"}).value_or(0);
+                             return uint64_t{0};
+                         }()));
+                meta_u32(file, arch_key(arch, ".ssm.state_size"),
+                         cfg.u64({"mamba_d_state"}).value_or([&] {
+                             if (const Json* sub = cfg.find("mamba")) return obj_u64(sub, {"d_state"}).value_or(0);
+                             return uint64_t{0};
+                         }()));
+            }
+            const bool is_moe = cfg.find("num_experts_per_tok") != nullptr;
+            const uint64_t n_layer = geom.layers.value_or(0);
+            const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+            const uint64_t total = n_layer + ((is_moe && n_nextn == 1) ? 1 : 0);
+            if (is_moe) {
+                const uint64_t moe_inter = cfg.u64({"moe_intermediate_size"}).value_or(0);
+                std::vector<uint32_t> ff_arr;
+                for (uint64_t i = 0; i < total; ++i) {
+                    ff_arr.push_back(moe_inter != 0 ? static_cast<uint32_t>(moe_inter) : 0);
+                }
+                if (!ff_arr.empty()) {
+                    meta_u32_array(file, arch_key(arch, ".feed_forward_length"), ff_arr);
+                }
+                if (auto v = cfg.u64({"num_experts_per_tok"})) {
+                    meta_u32(file, arch_key(arch, ".expert_used_count"), *v);
+                }
+                if (moe_inter != 0) meta_u32(file, arch_key(arch, ".expert_feed_forward_length"), moe_inter);
+                if (auto v = cfg.u64({"moe_shared_expert_intermediate_size"})) {
+                    meta_u32(file, arch_key(arch, ".expert_shared_feed_forward_length"), *v);
+                }
+                if (auto v = cfg.u64({"n_routed_experts"})) meta_u32(file, arch_key(arch, ".expert_count"), *v);
+                if (auto v = cfg.u64({"n_shared_experts"})) meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+                if (auto v = cfg.boolean("norm_topk_prob")) {
+                    meta_bool(file, arch_key(arch, ".expert_weights_norm"), *v);
+                }
+                if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                    meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+                }
+                if (auto v = cfg.u64({"n_group"})) meta_u32(file, arch_key(arch, ".expert_group_count"), *v);
+                if (auto v = cfg.u64({"moe_latent_size"})) {
+                    meta_u32(file, arch_key(arch, ".moe_latent_size"), *v);
+                }
+                if (n_nextn == 1 && total > n_layer) {
+                    meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_nextn);
+                    meta_u32(file, arch_key(arch, ".block_count"), total);
+                }
+            } else {
+                const uint64_t n_ff = cfg.u64({"intermediate_size", "n_inner", "hidden_dim"}).value_or(0);
+                std::vector<uint32_t> ff_arr;
+                for (uint64_t i = 0; i < n_layer; ++i) {
+                    ff_arr.push_back(static_cast<uint32_t>(n_ff));
+                }
+                if (!ff_arr.empty()) {
+                    meta_u32_array(file, arch_key(arch, ".feed_forward_length"), ff_arr);
+                }
+            }
+            break;
+        }
         default:
             break;
     }
@@ -9619,6 +9773,38 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             cfg.find("adapter_token_ids") == nullptr || cfg.find("adapter_substitute_token_ids") == nullptr ||
             !cfg.u64({"num_attention_heads"}) || !cfg.u64({"num_key_value_heads"})) {
             fail("graniteswitch: config.json missing required adapter/head fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::NemotronH) {
+        // Pinned NemotronHModel.__init__ validation.
+        if (!cfg.u64({"head_dim", "attention_head_dim"})) {
+            fail("nemotron_h: Could not find the attention head dim in config");
+            return;
+        }
+        const uint64_t n_layer = geom.layers.value_or(0);
+        const Json* pattern_json = cfg.find("hybrid_override_pattern");
+        if (pattern_json == nullptr) pattern_json = cfg.find("layers_block_type");
+        if (pattern_json != nullptr) {
+            uint64_t plen = 0;
+            if (pattern_json->type == Json::Type::String) plen = pattern_json->str.size();
+            else if (pattern_json->type == Json::Type::Array) plen = pattern_json->array.size();
+            if (plen != n_layer) {
+                fail("nemotron_h: Mismatch between pattern (" + std::to_string(plen) +
+                     ") and block_count (" + std::to_string(n_layer) + ")!");
+                return;
+            }
+        }
+        if (cfg.find("num_experts_per_tok") != nullptr) {
+            const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+            if (n_nextn > 1) {
+                fail("NemotronH MTP conversion currently supports num_nextn_predict_layers == 1");
+                return;
+            }
+        }
+        if (!cfg.u64({"num_attention_heads"}) || !cfg.u64({"mamba_num_heads", "num_heads"}) ||
+            !cfg.u64({"num_key_value_heads"})) {
+            fail("nemotron_h: config.json missing required head geometry fields");
             return;
         }
     }
@@ -11002,6 +11188,46 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             return;
         }
         geom.layers = max_bid + 1;
+    }
+
+    // NemotronH pre-pass (pinned): language_model. strip; model.layers.*
+    // mixer tensors renamed to backbone.layers.*; MTP blocks remapped to
+    // the appended block id with special renames.
+    uint64_t nemotron_mtp_bid = 0;
+    bool nemotron_has_mtp = false;
+    if (spec->id == SpecId::NemotronH) {
+        const uint64_t n_main = geom.layers.value_or(0);
+        const uint64_t n_nextn = cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+        const bool has_moe = cfg.find("num_experts_per_tok") != nullptr || cfg.find("n_routed_experts") != nullptr;
+        nemotron_has_mtp = has_moe && n_nextn == 1;
+        nemotron_mtp_bid = n_main;
+        for (SourceTensor& tensor : source_tensors) {
+            std::string name = tensor.name;
+            if (starts_with(name, "language_model.")) name = name.substr(std::string("language_model.").size());
+            if (starts_with(name, "model.layers.") && name.find(".mixer.") != std::string::npos) {
+                name = "backbone.layers." + name.substr(std::string("model.layers.").size());
+            }
+            if (nemotron_has_mtp &&
+                (starts_with(name, "mtp.layers.0.") || starts_with(name, "mtp.layers.1."))) {
+                // "mtp.layers.{i}." prefix is 13 chars; remainder is the suffix.
+                const std::string suffix = name.substr(13);
+                std::string renamed;
+                if (name == "mtp.layers.0.enorm.weight") renamed = "enorm.weight";
+                else if (name == "mtp.layers.0.hnorm.weight") renamed = "hnorm.weight";
+                else if (name == "mtp.layers.0.eh_proj.weight") renamed = "eh_proj.weight";
+                else if (name == "mtp.layers.1.norm.weight") renamed = "post_attention_layernorm.weight";
+                else if (name == "mtp.layers.1.final_layernorm.weight") renamed = "shared_head.norm.weight";
+                else renamed = suffix;
+                tensor.name = "backbone.layers." + std::to_string(nemotron_mtp_bid) + "." + renamed;
+            } else {
+                tensor.name = name;
+            }
+        }
+        if (has_moe) {
+            // Wire arch selection happens via config.architectures override
+            // in find_spec_by_hf (nemotron_h_moe has no spec; the nemotron_h
+            // spec's experts/rules cover both — metadata distinguishes).
+        }
     }
 
     // Minimax01 suppress tokens (pinned): token ids past the tokenizer
@@ -14352,6 +14578,67 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             tensor.shape = squeezed;
         }
 
+
+        // NemotronH SSM/MoE transforms (pinned NemotronHModel.modify).
+        if (spec->id == SpecId::NemotronH) {
+            if (name.find("mixer.experts") != std::string::npos ||
+                ends_with(name, ".mixer.gate.e_score_correction.bias")) {
+                // handled by experts/split path below (e_score passes through)
+            }
+            if (ends_with(name, ".mixer.dt_bias")) {
+                tensor.name = name.substr(0, name.size() - 8) + ".dt.bias";
+            }
+            if (ends_with(name, ".mixer.conv1d.weight") && tensor.shape.size() > 1) {
+                std::vector<uint64_t> squeezed;
+                for (uint64_t d : tensor.shape) if (d != 1) squeezed.push_back(d);
+                if (!squeezed.empty()) tensor.shape = squeezed;
+            } else if (ends_with(name, ".mixer.A_log")) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = -std::exp(static_cast<double>(v));
+                std::vector<float> squeezed;
+                for (float v : floats) squeezed.push_back(v);
+                store_floats(tensor, squeezed);
+                tensor.shape.push_back(1);
+            } else if (ends_with(name, ".mixer.D")) {
+                tensor.shape.push_back(1);
+            } else if (ends_with(name, ".mixer.norm.weight") && [&] {
+                           // Only SSM (mamba) layers reshape; attention layers keep 1D norm.
+                           const auto lbid = extract_block_id(name);
+                           if (!lbid) return true;
+                           bool is_ssm = false;
+                           const Json* pat = cfg.find("hybrid_override_pattern");
+                           if (pat == nullptr) pat = cfg.find("layers_block_type");
+                           if (pat != nullptr && pat->type == Json::Type::Array && *lbid < pat->array.size()) {
+                               const Json& item = pat->array[static_cast<size_t>(*lbid)];
+                               is_ssm = item.type == Json::Type::String &&
+                                        (item.str == "mamba" || item.str == "linear_attention" || item.str == "M");
+                           } else if (pat != nullptr && pat->type == Json::Type::String && *lbid < pat->str.size()) {
+                               is_ssm = pat->str[*lbid] == 'M';
+                           }
+                           return is_ssm;
+                       }()) {
+                uint64_t n_group = cfg.u64({"mamba_n_groups", "n_groups"}).value_or(0);
+                if (n_group == 0) {
+                    if (const Json* sub = cfg.find("mamba")) n_group = obj_u64(sub, {"n_groups"}).value_or(0);
+                }
+                uint64_t d_inner = cfg.u64({"mamba_num_heads", "num_heads"}).value_or(0) *
+                                   cfg.u64({"hidden_size", "d_model"}).value_or(0);
+                if (d_inner == 0) {
+                    if (const Json* sub = cfg.find("mamba")) {
+                        d_inner = obj_u64(sub, {"num_heads"}).value_or(0) *
+                                  cfg.u64({"hidden_size", "d_model"}).value_or(0);
+                    }
+                }
+                if (n_group == 0 || d_inner == 0 || tensor.shape.empty() || tensor.shape[0] != d_inner) {
+                    fail("nemotron_h: ssm norm reshape geometry disagrees with config: " + name +
+                         " (shape0=" + std::to_string(tensor.shape.empty() ? 0 : tensor.shape[0]) +
+                         " d_inner=" + std::to_string(d_inner) +
+                         " n_group=" + std::to_string(n_group) + ")");
+                    return;
+                }
+                tensor.shape = {n_group, d_inner / n_group};
+            }
+        }
 
         // GraniteHybrid SSM-layer transforms (pinned Mamba2Model.modify).
         if (spec->id == SpecId::GraniteHybrid && name.find(".mamba.") != std::string::npos) {
