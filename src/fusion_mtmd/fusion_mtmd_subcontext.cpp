@@ -119,10 +119,11 @@ fusion_mtmd_backends::fusion_mtmd_backends(quant_tensor_backend_dev_t device, in
 }
 
 // hash of the op, type and shape of every node and its sources
-// NOT-IMPLEMENTED-TRACKED[E-047]: this is a stopgap: no single input is the worst case of every node (e.g. wide vs tall images),
-//       so a graph with the same node count can need another layout than the last one
-//       remove it once gallocr keeps the per-node max size over several reserved graphs of the same topology,
-//       then the warmup can reserve a few extreme shapes (see also the n_seqs > 1 NOT-IMPLEMENTED-TRACKED[E-048] in fusion_mtmd_text_context::sched_reserve)
+// (E-047: alloc_graph keeps every reserved signature, so alternating
+// wide/tall shapes of one topology do not re-reserve on every switch;
+// NOT-IMPLEMENTED-TRACKED[E-048]: sched_reserve still reserves one shape
+// per signature set - multi-shape reservation is still pending there)
+// the scheduler still owns layout growth when a bigger graph arrives
 static uint64_t fusion_mtmd_graph_signature(quant_tensor_cgraph * gf) {
     uint64_t sig = 0xcbf29ce484222325ull; // FNV-1a
     auto mix = [&sig](uint64_t v) {
@@ -150,11 +151,11 @@ static uint64_t fusion_mtmd_graph_signature(quant_tensor_cgraph * gf) {
 quant_tensor_cgraph * fusion_mtmd_backends::alloc_graph(const std::function<quant_tensor_cgraph * ()> & build) {
     quant_tensor_cgraph * gf = build();
     const uint64_t sig = fusion_mtmd_graph_signature(gf);
-    if (sig != last_graph_sig) {
+    if (reserved_graph_sigs.count(sig) == 0) {
         if (!quant_tensor_backend_sched_reserve(sched.get(), gf)) {
             return nullptr;
         }
-        last_graph_sig = sig;
+        reserved_graph_sigs.insert(sig);
         gf = build();
     }
     return quant_tensor_backend_sched_alloc_graph(sched.get(), gf) ? gf : nullptr;
@@ -299,7 +300,7 @@ void fusion_mtmd_subcontext::warmup(const fusion_mtmd_image_f32_batch & batch) {
 
 void fusion_mtmd_subcontext::reserve_step(const fusion_mtmd_image_f32_batch & imgs, const fusion_mtmd_subctx_encode_params & params) {
     quant_tensor_backend_sched_reserve(backends.sched.get(), fusion_mtmd_get_graph_builder(this, imgs, &params)->build());
-    backends.last_graph_sig = 0;
+    backends.reserved_graph_sigs.clear();
 }
 
 void fusion_mtmd_subcontext::warmup_steps() {
@@ -576,7 +577,7 @@ void fusion_mtmd_subcontext::warmup_steps() {
 fusion_mtmd_subcontext::support_info_graph fusion_mtmd_subcontext::reserve_compute_meta(const fusion_mtmd_image_f32_batch & batch) {
     quant_tensor_cgraph * gf = fusion_mtmd_get_graph_builder(this, batch)->build();
     quant_tensor_backend_sched_reserve(backends.sched.get(), gf);
-    backends.last_graph_sig = 0;
+    backends.reserved_graph_sigs.clear();
 
     const int n_splits = quant_tensor_backend_sched_get_n_splits(backends.sched.get());
     const int n_nodes  = quant_tensor_graph_n_nodes(gf);
