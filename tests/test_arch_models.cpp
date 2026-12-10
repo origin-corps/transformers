@@ -466,11 +466,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 117, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 118, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 40, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 39, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -5515,6 +5515,102 @@ int main() {
                     }
                     check(shexp == 2, "qwen35moe shared expert per layer");
                 }
+            }
+        }
+
+        {
+            // dots3note: full layers run the indexer, SWA layers attend densely
+            MockGgufWriter w;
+            w.add_str("general.architecture", "dots3note");
+            w.add_str("general.name", "mock-dots3note");
+            w.add_u32("dots3note.context_length", 128);
+            w.add_u32("dots3note.embedding_length", 32);
+            w.add_u32("dots3note.block_count", 4);
+            w.add_u32("dots3note.feed_forward_length", 64);
+            w.add_u32("dots3note.attention.head_count", 4);
+            w.add_u32("dots3note.attention.key_length", 16);
+            w.add_u32("dots3note.attention.value_length", 16);
+            w.add_u32("dots3note.rope.dimension_count", 8);
+            w.add_f32("dots3note.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("dots3note.vocab_size", 50);
+            w.add_u32("dots3note.attention.q_lora_rank", 8);
+            w.add_u32("dots3note.attention.kv_lora_rank", 8);
+            w.add_u32("dots3note.attention.kv_lora_rank_swa", 8);
+            w.add_u32("dots3note.attention.key_length_mla", 16);
+            w.add_u32("dots3note.attention.value_length_mla", 16);
+            w.add_u32("dots3note.attention.key_length_mla_swa", 12);
+            w.add_u32("dots3note.attention.value_length_mla_swa", 12);
+            w.add_u32("dots3note.attention.sliding_window", 16);
+            w.add_f32("dots3note.rope.freq_base_swa", 10000.0f);
+            w.add_u32_array("dots3note.attention.sliding_window_pattern", {0, 1, 0, 1});
+            w.add_u32("dots3note.attention.indexer_head_count", 2);
+            w.add_u32("dots3note.attention.indexer_key_length", 8);
+            w.add_u32("dots3note.attention.indexer_top_k", 2);
+            w.add_u32("dots3note.expert_count", 4);
+            w.add_u32("dots3note.expert_used_count", 2);
+            w.add_u32("dots3note.expert_shared_count", 1);
+            w.add_u32("dots3note.expert_feed_forward_length", 32);
+            w.add_u32("dots3note.leading_dense_block_count", 1);
+            w.add_u32("dots3note.expert_gating_func", 2);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 4; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                const bool swa = (i % 2 == 1);
+                const int64_t hk = swa ? 12 : 16;
+                const int64_t hv = swa ? 12 : 16;
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q_a_norm.weight", {8});
+                w.add_tensor(b + "attn_kv_a_norm.weight", {8});
+                w.add_tensor(b + "attn_k_norm.weight", {8});
+                w.add_tensor(b + "attn_q_a.weight", {32, 8});
+                w.add_tensor(b + "attn_q_b.weight", {8, 4 * hk});
+                w.add_tensor(b + "attn_kv_a_mqa.weight", {32, 16});
+                w.add_tensor(b + "attn_k_b.weight", {hk - 8, 8, 4});
+                w.add_tensor(b + "attn_v_b.weight", {8, hv, 4});
+                w.add_tensor(b + "attn_output.weight", {4 * hv, 32});
+                w.add_tensor(b + "attn_gate.weight", {32, 4});
+                if (!swa) {
+                    w.add_tensor(b + "indexer.k_norm.weight", {8});
+                    w.add_tensor(b + "indexer.k_norm.bias", {8});
+                    w.add_tensor(b + "indexer.proj.weight", {32, 2});
+                    w.add_tensor(b + "indexer.attn_k.weight", {32, 8});
+                    w.add_tensor(b + "indexer.attn_q_b.weight", {8, 16});
+                }
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                if (i == 0) {
+                    w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                    w.add_tensor(b + "ffn_up.weight", {32, 64});
+                    w.add_tensor(b + "ffn_down.weight", {64, 32});
+                } else {
+                    w.add_tensor(b + "ffn_gate_inp.weight", {32, 4});
+                    w.add_tensor(b + "exp_probs_b.bias", {4});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {32, 32, 4});
+                    w.add_tensor(b + "ffn_up_exps.weight", {32, 32, 4});
+                    w.add_tensor(b + "ffn_down_exps.weight", {32, 32, 4});
+                    w.add_tensor(b + "ffn_gate_shexp.weight", {32, 32});
+                    w.add_tensor(b + "ffn_up_shexp.weight", {32, 32});
+                    w.add_tensor(b + "ffn_down_shexp.weight", {32, 32});
+                }
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("dots3note error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "dots3note factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "dots3note logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 4, "dots3note attn nodes");
+                check(graph->node_count(FusionOp::kLightningIndexer) == 2, "dots3note indexer on full layers only");
+                check(graph->node_count(FusionOp::kTopK) == 2, "dots3note topk on full layers only");
+                check(graph->node_count(FusionOp::kMulMatId) == 3, "dots3note moe layers");
+                int swa = 0, gated = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kAttn && n.iparams[0] == 16) ++swa;
+                    if (n.label.find("attn_gated@") != std::string::npos) ++gated;
+                }
+                check(swa == 2, "dots3note sliding windows on SWA layers");
+                check(gated == 4, "dots3note head-wise gate per layer");
             }
         }
 
