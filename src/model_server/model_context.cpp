@@ -2201,7 +2201,7 @@ private:
         // no prompt either, the session appends text and audio and asks for responses with its controls
         if (slot.task->type == FUSION_SERVER_TASK_TYPE_REALTIME) {
             slot.rt = std::make_unique<fusion_server_realtime_slot>(ctx_tgt, mctx, slot.id, slot.n_ctx, slot.task->params.sampling,
-                                                             queue_results, slot.task->id, slot.task->index);
+                                                             queue_results, slot.task->id);
             slot.prompt_clear();
             slot.stats.fusion_server_update_prompt_start();
             slot.state      = SLOT_STATE_GENERATING;
@@ -2459,7 +2459,6 @@ private:
         auto res = std::make_unique<fusion_server_task_result_cmpl_partial>();
 
         res->id    = slot.task->id;
-        res->index = slot.task->index;
 
         if (is_progress) {
             res->is_progress        = true;
@@ -2502,7 +2501,6 @@ private:
         auto res = std::make_unique<fusion_server_task_result_tts>();
 
         res->id          = slot.task->id;
-        res->index       = slot.task->index;
         res->sample_rate = sample_rate;
         res->audio.assign(data, data_len);
         res->final       = final;
@@ -2516,7 +2514,6 @@ private:
         res->id      = slot.task->id;
         res->id_slot = slot.id;
 
-        res->index = slot.task->index;
 
         // keep copy of last generated text for debugging purposes
         if (slots_debug) {
@@ -2576,7 +2573,6 @@ private:
     void send_embedding(const fusion_server_slot & slot, const fusion_common_batch & batch) {
         auto res = std::make_unique<fusion_server_task_result_embd>();
         res->id        = slot.task->id;
-        res->index     = slot.task->index;
         res->n_tokens  = slot.task->n_tokens();
         res->res_type  = slot.task->params.res_type;
 
@@ -2621,7 +2617,6 @@ private:
     void send_decision(const fusion_server_slot & slot, const fusion_common_batch & batch, int32_t i_batch) {
         auto res = std::make_unique<fusion_server_task_result_decision>();
         res->id       = slot.task->id;
-        res->index    = slot.task->index;
         res->n_tokens = slot.task->n_tokens();
 
         const auto & fusion_server_decision = slot.task->fusion_server_decision;
@@ -2713,7 +2708,6 @@ private:
     void send_rerank(const fusion_server_slot & slot, const fusion_common_batch & batch) {
         auto res = std::make_unique<fusion_server_task_result_rerank>();
         res->id       = slot.task->id;
-        res->index    = slot.task->index;
         res->n_tokens = slot.task->n_tokens();
 
         for (int i = 0; i < batch.size(); ++i) {
@@ -3718,7 +3712,6 @@ private:
             slot.audio_commit_rows.pop_front();
             auto res = std::make_unique<fusion_server_task_result_cmpl_partial>();
             res->id                   = slot.task->id;
-            res->index                = slot.task->index;
             res->n_decoded            = slot.stats.n_gen;
             res->n_prompt_tokens      = slot.task->n_tokens();
             res->res_type             = slot.task->params.res_type;
