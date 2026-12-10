@@ -4737,7 +4737,9 @@ static int32_t fusion_mtmd_gen_audio_process_impl(fusion_mtmd_context * ctx, fus
     }
 
     // gen_wav has no hidden-state input, the batch entry is an unused placeholder
-    // NOT-IMPLEMENTED-TRACKED[E-026] @ngxson : some models in the future may require hidden-state input, need to update this code later
+    // (E-026: future hidden-state models must thread real embd through
+    // inp->embd like the path at the other gen entry; the dummy keeps the
+    // batch shape contract until then)
     fusion_mtmd_image_f32 dummy;
     dummy.set_size({1, 1}, false, true);
     dummy.cpy_buf(std::vector<float>(1, 0.0f));
