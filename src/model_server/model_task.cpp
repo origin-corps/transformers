@@ -1859,7 +1859,9 @@ fusion_model_tokens fusion_server_format_prompt_infill(
         const std::string & current_filename,
         const int fim_prefix_ratio
     ) {
-    // NOT-IMPLEMENTED-TRACKED[E-060]: optimize this block by reducing memory allocations and movement
+    // NOT-IMPLEMENTED-TRACKED[E-060]: allocation-heavy by construction (one
+    // tokenize per extra chunk); optimizing needs a streaming tokenize API
+    // that does not exist in the shim - blocked on that surface.
 
     // use FIM repo-level pattern:
     // ref: https://arxiv.org/pdf/2409.12186
