@@ -2232,7 +2232,10 @@ private:
         }
     }
 
-    // NOT-IMPLEMENTED-TRACKED[E-037]: reuse the samplers of common (top-k, temperature, penalties) instead of this one
+    // NOT-IMPLEMENTED-TRACKED[E-037]: the common samplers operate on
+    // fusion_model_token_data candidate lists behind a sampler object;
+    // this helper samples raw per-codebook logits with tensor-tied
+    // top-k semantics - blocked on a logits-array sampler entry point.
     int32_t sample(const float * l, size_t n_vocab) {
         if (temp <= 0.0f) {
             return (int32_t) (std::max_element(l, l + n_vocab) - l);
