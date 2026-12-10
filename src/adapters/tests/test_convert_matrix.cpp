@@ -4,6 +4,8 @@
 // ============================================================================
 #include "adapters/gguf_bridge.h"
 #include "adapters/convert_matrix.h"
+#include "adapters/model_wire.h"
+#include "adapters/quant_wire.h"
 #include "adapters/safetensors_bridge.h"
 #include "quant/quant_format.h"
 
@@ -93,6 +95,23 @@ int main(){
         bool g2s_ok = back2.size()==1 && back2[0].data.size()==4 &&
             std::fabs(back2[0].data[0]-1.f)<1e-5f && std::fabs(back2[0].data[3]-4.f)<1e-5f;
         CHECK(g2s_ok, "gguf -> safetensors values roundtrip (F32 GGUF v3)");
+        // GGUF -> .quant lossless wire container -> GGUF (bitwise tensors).
+        {
+            std::string wq="test_cm_wire.quant", wg2="test_cm_wire2.gguf";
+            CHECK(quant::adapters::convert_any_to_any(gg, wq, opt), "gguf -> .quant (wire container)");
+            CHECK(quant::adapters::quant_file_has_wire_section(wq), "gguf -> .quant carries wire section");
+            quant::adapters::ModelWireIoResult io;
+            quant::adapters::ModelWireFile wire;
+            quant::adapters::read_model_wire_file(wq, wire, io);
+            CHECK(io.ok && wire.tensors.size()==1 && wire.tensors[0].bytes.size()==16,
+                  "gguf -> .quant wire tensors preserved");
+            CHECK(quant::adapters::convert_any_to_any(wq, wg2, opt), ".quant(wire) -> gguf");
+            auto gback = quant::adapters::load_gguf(wg2, false, false);
+            bool w_ok = gback.size()==1 && gback[0].data.size()==4 &&
+                std::fabs(gback[0].data[0]-1.f)<1e-5f && std::fabs(gback[0].data[3]-4.f)<1e-5f;
+            CHECK(w_ok, "gguf -> .quant -> gguf values bitwise (F32)");
+            std::remove(wq.c_str()); std::remove(wg2.c_str());
+        }
         std::remove(st.c_str()); std::remove(q1.c_str()); std::remove(q2.c_str());
         std::remove(sto.c_str()); std::remove(gg.c_str()); std::remove("test_cm_out2.gguf");
         std::remove(sto2.c_str());

@@ -40,6 +40,17 @@ enum class RegFormat : uint32_t {
     Q_G_MX_12_K_M,
     Q_G_MX_16_K_M,
     Q_G_MX_24_K_M,
+    // ---- K-shift wave (D-34..D-41, T-KS1/T-KS2): registered new K-shift ids.
+    // All new K-shift ids are D-35 LOCKED at registration: known + mapped,
+    // writer-refused, SKIPPED by find_closest_single until T-KS3 codec + T-KS4
+    // benches land (LOCKED -> GATED -> LIVE). Registration != eligibility.
+    // format_is_quarantined (D-13, exactly the 14 MX ids 91-104) is a SEPARATE
+    // axis and is NOT widened by these registrations.
+    Q_1_K_H, Q_2_K_H, Q_3_K_H, Q_4_K_H, Q_6_K_H, Q_8_K_H, Q_12_K_H, Q_16_K_H, Q_24_K_H,
+    Q_G_1_K_H, Q_G_2_K_H, Q_G_3_K_H, Q_G_4_K_H, Q_G_6_K_H, Q_G_8_K_H, Q_G_12_K_H, Q_G_16_K_H, Q_G_24_K_H,
+    Q_5, Q_5_K_L, Q_5_K_M, Q_5_K_H, Q_G_5, Q_G_5_K_L,                 // D-34 ExoSpanFormats
+    Q_MX_1_K_H,                                                       // D-40 1.75 mixed target
+    Q_F8_E4M3, Q_F8_E5M2,                                             // D-39 native FP8
 
 };
 
@@ -192,6 +203,34 @@ inline RegFormat format_to_regformat(Format f) {
         case Format::Q_16: case Format::Q_16_K_L: case Format::Q_16_K_M: case Format::Q_G_16: case Format::Q_G_16_K_L: case Format::Q_G_16_K_M: return RegFormat::Q_16;
         case Format::Q_24: case Format::Q_24_K_L: case Format::Q_24_K_M: case Format::Q_G_24: case Format::Q_G_24_K_L: case Format::Q_G_24_K_M: return RegFormat::Q_24;
         case Format::Q_32: return RegFormat::Q_32;
+        // K-shift (T-KS2): registered K-shift ids (LOCKED; registration != eligibility).
+        case Format::Q_1_K_H: return RegFormat::Q_1_K_H;
+        case Format::Q_2_K_H: return RegFormat::Q_2_K_H;
+        case Format::Q_3_K_H: return RegFormat::Q_3_K_H;
+        case Format::Q_4_K_H: return RegFormat::Q_4_K_H;
+        case Format::Q_6_K_H: return RegFormat::Q_6_K_H;
+        case Format::Q_8_K_H: return RegFormat::Q_8_K_H;
+        case Format::Q_12_K_H: return RegFormat::Q_12_K_H;
+        case Format::Q_16_K_H: return RegFormat::Q_16_K_H;
+        case Format::Q_24_K_H: return RegFormat::Q_24_K_H;
+        case Format::Q_G_1_K_H: return RegFormat::Q_G_1_K_H;
+        case Format::Q_G_2_K_H: return RegFormat::Q_G_2_K_H;
+        case Format::Q_G_3_K_H: return RegFormat::Q_G_3_K_H;
+        case Format::Q_G_4_K_H: return RegFormat::Q_G_4_K_H;
+        case Format::Q_G_6_K_H: return RegFormat::Q_G_6_K_H;
+        case Format::Q_G_8_K_H: return RegFormat::Q_G_8_K_H;
+        case Format::Q_G_12_K_H: return RegFormat::Q_G_12_K_H;
+        case Format::Q_G_16_K_H: return RegFormat::Q_G_16_K_H;
+        case Format::Q_G_24_K_H: return RegFormat::Q_G_24_K_H;
+        case Format::Q_5: return RegFormat::Q_5;
+        case Format::Q_5_K_L: return RegFormat::Q_5_K_L;
+        case Format::Q_5_K_M: return RegFormat::Q_5_K_M;
+        case Format::Q_5_K_H: return RegFormat::Q_5_K_H;
+        case Format::Q_G_5: return RegFormat::Q_G_5;
+        case Format::Q_G_5_K_L: return RegFormat::Q_G_5_K_L;
+        case Format::Q_MX_1_K_H: return RegFormat::Q_MX_1_K_H;
+        case Format::Q_F8_E4M3: return RegFormat::Q_F8_E4M3;
+        case Format::Q_F8_E5M2: return RegFormat::Q_F8_E5M2;
         case Format::Q_MX_3_K_M: case Format::Q_G_MX_3_K_M: return RegFormat::Q_G_MX_3_K_M;
         case Format::Q_MX_4_K_M: case Format::Q_G_MX_4_K_M: return RegFormat::Q_G_MX_4_K_M;
         case Format::Q_MX_6_K_M: case Format::Q_G_MX_6_K_M: return RegFormat::Q_G_MX_6_K_M;
@@ -237,6 +276,33 @@ inline Format regformat_to_format(RegFormat rf) {
         case RegFormat::Q_G_MX_12_K_M: return Format::Q_G_MX_12_K_M;
         case RegFormat::Q_G_MX_16_K_M: return Format::Q_G_MX_16_K_M;
         case RegFormat::Q_G_MX_24_K_M: return Format::Q_G_MX_24_K_M;
+        case RegFormat::Q_1_K_H: return Format::Q_1_K_H;
+        case RegFormat::Q_2_K_H: return Format::Q_2_K_H;
+        case RegFormat::Q_3_K_H: return Format::Q_3_K_H;
+        case RegFormat::Q_4_K_H: return Format::Q_4_K_H;
+        case RegFormat::Q_6_K_H: return Format::Q_6_K_H;
+        case RegFormat::Q_8_K_H: return Format::Q_8_K_H;
+        case RegFormat::Q_12_K_H: return Format::Q_12_K_H;
+        case RegFormat::Q_16_K_H: return Format::Q_16_K_H;
+        case RegFormat::Q_24_K_H: return Format::Q_24_K_H;
+        case RegFormat::Q_G_1_K_H: return Format::Q_G_1_K_H;
+        case RegFormat::Q_G_2_K_H: return Format::Q_G_2_K_H;
+        case RegFormat::Q_G_3_K_H: return Format::Q_G_3_K_H;
+        case RegFormat::Q_G_4_K_H: return Format::Q_G_4_K_H;
+        case RegFormat::Q_G_6_K_H: return Format::Q_G_6_K_H;
+        case RegFormat::Q_G_8_K_H: return Format::Q_G_8_K_H;
+        case RegFormat::Q_G_12_K_H: return Format::Q_G_12_K_H;
+        case RegFormat::Q_G_16_K_H: return Format::Q_G_16_K_H;
+        case RegFormat::Q_G_24_K_H: return Format::Q_G_24_K_H;
+        case RegFormat::Q_5: return Format::Q_5;
+        case RegFormat::Q_5_K_L: return Format::Q_5_K_L;
+        case RegFormat::Q_5_K_M: return Format::Q_5_K_M;
+        case RegFormat::Q_5_K_H: return Format::Q_5_K_H;
+        case RegFormat::Q_G_5: return Format::Q_G_5;
+        case RegFormat::Q_G_5_K_L: return Format::Q_G_5_K_L;
+        case RegFormat::Q_MX_1_K_H: return Format::Q_MX_1_K_H;
+        case RegFormat::Q_F8_E4M3: return Format::Q_F8_E4M3;
+        case RegFormat::Q_F8_E5M2: return Format::Q_F8_E5M2;
         default: return Format::Q_32;
     }
 }
