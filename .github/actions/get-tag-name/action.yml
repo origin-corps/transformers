@@ -1,28 +1,31 @@
 name: Determine tag name
-description: Determine the tag name to use for a release or nightly tag
-
+description: >-
+  Preview tags are b<next-number> (next after the highest existing b<NNN> tag, or the tag
+  already pointing at HEAD on re-runs). An explicit version input overrides the preview
+  numbering (used for stable v* tags and manual preview tags).
+inputs:
+  version:
+    description: 'Explicit tag override; empty means next preview b<NNN>'
+    required: false
+    default: ''
 outputs:
   name:
-    description: The name of the tag
+    description: 'Tag name'
     value: ${{ steps.tag.outputs.name }}
-
 runs:
   using: composite
   steps:
-    - name: Determine tag name
-      id: tag
+    - id: tag
       shell: bash
-      env:
-        BRANCH_NAME: ${{ github.ref_name }}
       run: |
-        set -euo pipefail
-        BUILD_NUMBER="$(git rev-list --count HEAD)"
-        SHORT_HASH="$(git rev-parse --short=7 HEAD)"
-        if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${BRANCH_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-          echo "name=${BRANCH_NAME}" >> "${GITHUB_OUTPUT}"
-        elif [[ "${BRANCH_NAME}" == "main" || "${BRANCH_NAME}" == "b${BUILD_NUMBER}" ]]; then
-          echo "name=b${BUILD_NUMBER}" >> "${GITHUB_OUTPUT}"
-        else
-          SAFE_NAME="$(printf '%s' "${BRANCH_NAME}" | tr '/' '-')"
-          echo "name=${SAFE_NAME}-b${BUILD_NUMBER}-${SHORT_HASH}" >> "${GITHUB_OUTPUT}"
+        if [ -n "${{ inputs.version }}" ]; then
+          echo "name=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          exit 0
         fi
+        existing=$(git tag --points-at HEAD | grep -E '^b[0-9]+$' | head -n 1 || true)
+        if [ -n "$existing" ]; then
+          echo "name=$existing" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        max=$(git tag -l 'b[0-9]*' | sed 's/^b//' | grep -E '^[0-9]+$' | sort -n | tail -n 1 || true)
+        echo "name=b$(( ${max:-0} + 1 ))" >> "$GITHUB_OUTPUT"

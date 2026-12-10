@@ -557,18 +557,16 @@ inline bool format_is_locked(Format f) {
 }
 
 // Is a real quantize_block_all / dequantize_block_all codec wired for this id?
-// Live originals + the MX 14 have a codec; the new K-shift LOCKED ids do NOT
-// until T-KS3..T-KS8 land. Writer-facing selection must exclude codec-less
-// formats so no empty payload is emitted (Codex review, PR #43).
+// T-KS3: honest codec now wired for ALL live ids - originals + MX14 + K-shift
+// K_H +0.75 (73-90) + Q_5 family (D-34) + Q_F8 E4M3/E5M2 (D-39) +
+// Q_MX_1_K_H (D-40 1.75) + K-shift MX full grid (D-38). "Codec available" is a
+// SEPARATE axis from format_is_locked (D-35 LOCKED/writer-refuse; find_closest
+// _single registry-skip; GATED->LIVE needs T-KS4 benches) and from
+// format_is_quarantined (D-13; exactly the 14 MX ids). NOT a dominance claim.
+// MX full-grid ids emit honest uniform-K-tier wire at identical claimed BPW;
+// TRUE 4-tier mixed-region allocator (D-43/T-KS4) is NOT claimed (see block_codec).
 inline bool format_codec_available(Format f) {
-    const int v = (int)f;
-    if (!format_is_valid(f)) return false;
-    const bool codecless_new =
-        (v >= 73 && v <= 90) ||                 // K_H (+0.75) tier
-        (v >= 105 && v <= 110) ||               // ExoSpan 5-bit (D-34)
-        (v >= 111 && v <= 153 && !(v >= 91 && v <= 104)) ||  // MX full grid + Q_MX_1_K_H
-        v == 173 || v == 174;                   // Q_F8_E4M3 / Q_F8_E5M2
-    return !codecless_new;
+    return format_is_valid(f);   // honest wired codec for every live id; LOCKED is separate
 }
 
 // The BASE family's uniform quantization bit width — the number of levels the

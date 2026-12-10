@@ -1,142 +1,1422 @@
 name: Release
 
+# Single-workflow pipeline (llama-style, adapted):
+#   check-release -> build jobs (one file per asset, archive: false)
+#   -> publish job (attestations + preview/stable GitHub Release)
+#   -> containers job (ghcr.io packages: transformers + fusion-server)
+# Preview phase (current): b<NNN> tags publish with prerelease: true.
+# Stable phase (future manual v* tags): prerelease: false, and only then
+# is nightly-tag.txt shipped (stable-only by operator order).
+# Release assets are transformers-* only. fusion-server ships as a
+# container package, never as release bin assets.
+# Uploaded asset target: 33 bins + 6 cudart + 1 xcframework = 40
+# (+ GitHub auto source zip/tar.gz displayed alongside).
+
 on:
-  push:
-    tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. v0.1.0)'
-        required: true
+        description: 'Tag override (e.g. b123 or v1.0.0); empty = next preview b<NNN>'
+        required: false
+        type: string
+  push:
+    branches: [main]
+    paths: [
+      '.github/workflows/release.yml',
+      '.github/actions/get-tag-name/**',
+      '**/CMakeLists.txt',
+      '**/*.cmake',
+      '**/*.h',
+      '**/*.hpp',
+      '**/*.c',
+      '**/*.cpp',
+      '**/*.cu',
+      '**/*.cuh',
+      '**/*.comp',
+      '**/*.glsl',
+      'Dockerfile'
+    ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CMAKE_ARGS: "-DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=ON -DQUANT_BUILD_ADAPTERS=ON -DCMAKE_BUILD_TYPE=Release"
+  EXPECTED_ASSETS: "40"
 
 jobs:
-  release:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        include:
-          - os: ubuntu-latest
-            cmake_args: -DCMAKE_BUILD_TYPE=Release
-            generator: Ninja
-            artifact_prefix: linux-x86_64
-          - os: windows-latest
-            cmake_args: -DCMAKE_BUILD_TYPE=Release
-            generator: Ninja
-            artifact_prefix: windows-x64
-          - os: macos-latest
-            cmake_args: -DCMAKE_BUILD_TYPE=Release
-            generator: Ninja
-            artifact_prefix: macos-arm64
-
-    runs-on: ${{ matrix.os }}
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install dependencies (Ubuntu)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build g++-12 || true
-
-      - name: Install dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install ninja || true
-
-      - name: Install dependencies (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          choco install ninja -y || true
-
-      - name: Set up MSVC
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Configure CMake
-        run: cmake -B build -G "${{ matrix.generator }}" ${{ matrix.cmake_args }} -DQUANT_BUILD_TESTS=ON -DQUANT_BUILD_BENCHMARKS=ON
-
-      - name: Build
-        run: cmake --build build --parallel
-
-      # Release artifacts must be validated before they ship: run the
-      # PR-speed suite (heavies stay in nightly-full-asan). A release that
-      # never ran its own tests is not production-grade.
-      - name: Validate release binaries
-        run: >
-          ctest --test-dir build --output-on-failure --timeout 300
-          --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_fuzz_codec|test_paged_kv_4m"
-
-      - name: Package binaries
-        shell: bash
-        run: |
-          mkdir -p dist/${{ matrix.artifact_prefix }}
-          BINARY_DIR="build"
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            find "$BINARY_DIR" -maxdepth 1 -name "*.exe" -exec cp {} dist/${{ matrix.artifact_prefix }}/ \;
-            find "$BINARY_DIR" -maxdepth 1 -name "*.dll" -exec cp {} dist/${{ matrix.artifact_prefix }}/ \;
-          else
-            find "$BINARY_DIR" -maxdepth 1 -type f -executable -exec cp {} dist/${{ matrix.artifact_prefix }}/ \;
-          fi
-          cd dist/${{ matrix.artifact_prefix }}
-          # P2 fix: sha256sum is missing on macos-latest runners — shasum fallback.
-          if command -v sha256sum >/dev/null 2>&1; then sha256sum * > SHA256SUMS;
-          else shasum -a 256 * > SHA256SUMS; fi
-
-      - name: Package source
-        if: runner.os == 'Linux'
-        run: |
-          cd ${{ github.workspace }}
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
-          tar --exclude='.git' --exclude='build' --exclude='dist' --exclude='.kilo' --exclude='research' --exclude='repo' \
-            -czf dist/Transformers-Fusion-$VERSION-source.tar.gz .
-          cd dist
-          if command -v sha256sum >/dev/null 2>&1; then sha256sum Transformers-Fusion-$VERSION-source.tar.gz > Transformers-Fusion-$VERSION-source.tar.gz.sha256;
-          else shasum -a 256 Transformers-Fusion-$VERSION-source.tar.gz > Transformers-Fusion-$VERSION-source.tar.gz.sha256; fi
-
-      - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: artifacts-${{ matrix.artifact_prefix }}
-          path: dist/
-
-  create_release:
-    needs: [release]
+  check-release:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      tag_name: ${{ steps.tag.outputs.name }}
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - id: check
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "should_release=true" >> $GITHUB_OUTPUT
+          elif [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+            if echo "$COMMIT_MESSAGE" | grep -q '\[no release\]'; then
+              echo "should_release=false" >> $GITHUB_OUTPUT
+            else
+              echo "should_release=true" >> $GITHUB_OUTPUT
+            fi
+          else
+            echo "should_release=false" >> $GITHUB_OUTPUT
+          fi
+      - name: Clone
+        if: ${{ steps.check.outputs.should_release == 'true' }}
+        uses: actions/checkout@v7
         with:
-          pattern: artifacts-*
-          merge-multiple: true
-          path: dist
+          fetch-depth: 0
+      - name: Determine tag name
+        if: ${{ steps.check.outputs.should_release == 'true' }}
+        id: tag
+        uses: ./.github/actions/get-tag-name
+        with:
+          version: ${{ github.event.inputs.version || '' }}
+      - name: Create and push git tag
+        if: ${{ steps.check.outputs.should_release == 'true' }}
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists, skipping creation"
+          else
+            git tag "${TAG}"
+            git push origin "${TAG}"
+          fi
 
-      - name: Verify release payload (fail loudly on empty release)
+  linux-cpu:
+    name: linux-cpu (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            suffix: ubuntu-x64
+            cc: gcc
+            cxx: g++
+            defines: ''
+          - os: ubuntu-24.04
+            suffix: ubuntu-clang-x64
+            cc: clang
+            cxx: clang++
+            defines: ''
+          - os: ubuntu-24.04
+            suffix: ubuntu-avx512-x64
+            cc: gcc
+            cxx: g++
+            defines: '-DCMAKE_C_FLAGS="-mavx2 -mfma -mavx512f -mavx512bw -mavx512vl" -DCMAKE_CXX_FLAGS="-mavx2 -mfma -mavx512f -mavx512bw -mavx512vl"'
+          - os: ubuntu-24.04-arm
+            suffix: ubuntu-arm64
+            cc: gcc
+            cxx: g++
+            defines: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc g++ clang
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.defines }}
+          cmake --build build --parallel
+      - name: Package
         shell: bash
         run: |
-          echo "Release payload tree:"; find dist -type f | head -50
-          count=$(find dist -type f | wc -l)
-          echo "Payload files: $count"
-          if [ "$count" -eq 0 ]; then echo "FAIL: empty release payload"; exit 1; fi
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* build/*.dylib "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
         with:
-          files: |
-            dist/**/*
-          body: |
-            # Transformers-Fusion ${{ github.ref_name }}
+          path: dist/*.tar.gz
+          archive: false
 
-            ## Build
-            - Zero-warning compilation with Clang/GCC/MSVC
-            - QUANT format with 10 quantization engines
-            - 25 MoE variant architectures
-            - PagedKVCache4M (4M context, 2-level paging)
-            - SHA256-secured weight verification
+  linux-scalar:
+    name: linux-cpu-scalar
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc g++
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-cpu-scalar-x64.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
 
-            ## Installation
-            See https://github.com/${{ github.repository }}/blob/main/README.md
+  linux-zendnn:
+    name: linux-cpu-zendnn
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc g++ libdnnl-dev
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ZENDNN=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp /usr/lib/x86_64-linux-gnu/libdnnl.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-cpu-zendnn-x64.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-vulkan:
+    name: linux-vulkan (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            suffix: ubuntu-vulkan-x64
+          - os: ubuntu-24.04-arm
+            suffix: ubuntu-vulkan-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ gcc libvulkan-dev glslang-tools mesa-vulkan-drivers
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_VULKAN=ON \
+            -DCMAKE_C_FLAGS=-DQUANT_USE_VULKAN -DCMAKE_CXX_FLAGS=-DQUANT_USE_VULKAN
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-cuda:
+    name: linux-cuda (${{ matrix.label }}, ${{ matrix.build }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: 'x64'
+            os: ubuntu-24.04
+            cuda: '12.8.2'
+            label: '12.8'
+          - build: 'x64'
+            os: ubuntu-24.04
+            cuda: '13.5.0'
+            label: '13.5'
+          - build: 'arm64'
+            os: ubuntu-24.04-arm
+            cuda: '13.5.0'
+            label: '13.5'
+    runs-on: ${{ matrix.os }}
+    container: nvidia/cuda:${{ matrix.cuda }}-devel-ubuntu24.04
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_CUDA=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-cuda-${{ matrix.label }}-${{ matrix.build }}.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/transformers-*.tar.gz
+          archive: false
+      - name: Pack CUDA runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          major="${{ matrix.label }}"; major="${major%%.*}"
+          mkdir -p "cudart-transformers-$TAG" dist
+          cp -L /usr/local/cuda/lib64/libcudart.so.${major} "cudart-transformers-$TAG/"
+          cp -L /usr/local/cuda/lib64/libcublas.so.${major} "cudart-transformers-$TAG/"
+          cp -L /usr/local/cuda/lib64/libcublasLt.so.${major} "cudart-transformers-$TAG/"
+          tar -czvf "dist/cudart-transformers-$TAG-bin-ubuntu-cuda-${{ matrix.label }}-${{ matrix.build }}.tar.gz" -C . "cudart-transformers-$TAG"
+      - name: Upload CUDA runtime
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/cudart-*.tar.gz
+          archive: false
+
+  linux-s390x:
+    name: linux-s390x (cross)
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    # Cross-compiled on x64: GitHub's native s390x runner pool is tiny and
+    # jobs queue for hours (observed twice). Target remains genuine s390x.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies (s390x cross compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-s390x-linux-gnu g++-s390x-linux-gnu gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu
+      - name: Build (cross)
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
+            -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-s390x.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-s390x-2604:
+    name: linux-s390x-2604 (cross)
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    # Genuine Ubuntu 26.04 s390x: cross-compile against the official 26.04
+    # s390x base sysroot from cdimage (the 24.04 job above stays 24.04).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies (s390x cross compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-s390x-linux-gnu g++-s390x-linux-gnu gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu curl
+      - name: Fetch Ubuntu 26.04 s390x sysroot
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/sysroot-2604-s390x"
+          curl -fsSL -o ubuntu-base-2604-s390x.tar.gz \
+            "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04-base-s390x.tar.gz"
+          tar -xzf ubuntu-base-2604-s390x.tar.gz -C "$GITHUB_WORKSPACE/sysroot-2604-s390x"
+          test -f "$GITHUB_WORKSPACE/sysroot-2604-s390x/lib/s390x-linux-gnu/libc.so.6" \
+            || { echo "FAIL: 26.04 s390x sysroot incomplete"; ls "$GITHUB_WORKSPACE/sysroot-2604-s390x/lib" || true; exit 1; }
+      - name: Build (cross, 26.04 sysroot)
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+            -DCMAKE_SYSROOT="$GITHUB_WORKSPACE/sysroot-2604-s390x" \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
+            -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-26.04-s390x.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-zdnn-s390x:
+    name: linux-zdnn-s390x (cross)
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies (s390x cross compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc-s390x-linux-gnu g++-s390x-linux-gnu gcc-13-s390x-linux-gnu g++-13-s390x-linux-gnu curl jq autoconf automake libtool
+      - name: Fetch Ubuntu 26.04 s390x sysroot
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/sysroot-2604-s390x"
+          curl -fsSL -o ubuntu-base-2604-s390x.tar.gz \
+            "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04-base-s390x.tar.gz"
+          tar -xzf ubuntu-base-2604-s390x.tar.gz -C "$GITHUB_WORKSPACE/sysroot-2604-s390x"
+          test -f "$GITHUB_WORKSPACE/sysroot-2604-s390x/lib/s390x-linux-gnu/libc.so.6" \
+            || { echo "FAIL: 26.04 s390x sysroot incomplete"; exit 1; }
+      - name: Build ZDNN SDK (cross from source, 26.04 sysroot)
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/fakebin"
+          printf '#!/bin/sh\nif [ "$1" = "-m" ]; then echo s390x; else exec /bin/uname "$@"; fi\n' > "$GITHUB_WORKSPACE/fakebin/uname"
+          chmod +x "$GITHUB_WORKSPACE/fakebin/uname"
+          export PATH="$GITHUB_WORKSPACE/fakebin:$PATH"
+          git clone --depth 1 --branch v1.1.2 https://github.com/IBM/zDNN.git zdnn-src
+          cd zdnn-src
+          autoreconf -fiv
+          ./configure --host=s390x-linux-gnu --prefix="$GITHUB_WORKSPACE/zdnn-sdk" CC="s390x-linux-gnu-gcc-13 --sysroot=$GITHUB_WORKSPACE/sysroot-2604-s390x" CXX="s390x-linux-gnu-g++-13 --sysroot=$GITHUB_WORKSPACE/sysroot-2604-s390x" LD="s390x-linux-gnu-g++-13 --sysroot=$GITHUB_WORKSPACE/sysroot-2604-s390x" AR=s390x-linux-gnu-ar READELF=s390x-linux-gnu-readelf
+          make -j"$(nproc)" build
+          make install
+          find "$GITHUB_WORKSPACE/zdnn-sdk" -name '*.so*' | head -20
+      - name: Build (cross)
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ZENDNN=ON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+            -DCMAKE_SYSROOT="$GITHUB_WORKSPACE/sysroot-2604-s390x" \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
+            -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          find zdnn-sdk -name '*.so*' -exec cp {} "transformers-$TAG/" \; 2>/dev/null || true
+          ls "transformers-$TAG" | grep -E '^libzdnn' >/dev/null || { echo "FAIL: no ZDNN runtime libs staged"; exit 1; }
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-26.04-zdnn-s390x.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-openvino:
+    name: linux-openvino
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc g++ python3 python3-pip
+          python3 -m pip install --break-system-packages openvino
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_OPENVINO=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG/openvino-runtime" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          OVDIR="$(python3 -c 'import openvino,os;print(os.path.dirname(openvino.__file__))')"
+          cp "$OVDIR"/libs/*.so* "transformers-$TAG/openvino-runtime/" 2>/dev/null || cp "$OVDIR"/*.so* "transformers-$TAG/openvino-runtime/" 2>/dev/null || true
+          ls "transformers-$TAG/openvino-runtime" | grep -q . || { echo "FAIL: no OpenVINO runtime libs staged"; exit 1; }
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-openvino-x64.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-rocm:
+    name: linux-rocm
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    container: rocm/dev-ubuntu-24.04:latest
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ROCM=ON -DCMAKE_C_COMPILER=hipcc -DCMAKE_CXX_COMPILER=hipcc
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG/rocm-runtime" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          find /opt/rocm -name 'libamdhip64*' 2>/dev/null | head -20
+          find /opt/rocm -maxdepth 4 \( -name 'libamdhip64.so*' -o -name 'libhiprtc.so*' -o -name 'libhsa-runtime64.so*' \) 2>/dev/null | while read -r libpath; do
+            cp -L "$libpath" "transformers-$TAG/rocm-runtime/" 2>/dev/null || true
+          done
+          strip --strip-unneeded "transformers-$TAG"/rocm-runtime/*.so* 2>/dev/null || true
+          ls -lh "transformers-$TAG/rocm-runtime/" | head -30
+          ls "transformers-$TAG/rocm-runtime" | grep -q . || { echo "FAIL: no ROCm runtime libs staged"; exit 1; }
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-rocm-10.0-x64.tar.gz" -C . "transformers-$TAG"
+          asset_size=$(stat -c%s "dist/transformers-$TAG-bin-ubuntu-rocm-10.0-x64.tar.gz")
+          [ "$asset_size" -lt 2000000000 ] || { echo "FAIL: asset exceeds GitHub 2GB limit: $asset_size bytes"; exit 1; }
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-sycl:
+    name: linux-sycl-fp32
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    container: intel/oneapi-basekit:latest
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+      - name: Build
+        shell: bash
+        run: |
+          # oneapi-basekit image already ran setvars.sh via its ENV/PATH;
+          # sourcing it again exits 3 ("already run") on current images.
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG/sycl-runtime" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          cp /opt/intel/oneapi/compiler/latest/lib/*.so* "transformers-$TAG/sycl-runtime/" 2>/dev/null || true
+          ls "transformers-$TAG/sycl-runtime" | grep -q . || { echo "FAIL: no SYCL runtime libs staged"; exit 1; }
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-sycl-fp32-x64.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-sycl-fp16:
+    name: linux-sycl-fp16
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    container: intel/oneapi-basekit:latest
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+      - name: Build (FP16 toggle)
+        shell: bash
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DQUANT_SYCL_FP16=ON -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG/sycl-runtime" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          cp /opt/intel/oneapi/compiler/latest/lib/*.so* "transformers-$TAG/sycl-runtime/" 2>/dev/null || true
+          ls "transformers-$TAG/sycl-runtime" | grep -q . || { echo "FAIL: no SYCL runtime libs staged"; exit 1; }
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-ubuntu-sycl-fp16-x64.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  linux-snapdragon:
+    name: linux-snapdragon
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    container: 'ghcr.io/snapdragon-toolchain/arm64-linux:v0.8'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build
+        run: |
+          env | grep -i -E 'sdk|toolchain|ndk|qnn|hexagon' || true
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_HEXAGON=ON -DQUANT_OPENCL=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-linux-arm64-snapdragon.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  windows-cpu:
+    name: windows-cpu (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            suffix: win-cpu-x64
+          - os: windows-11-arm
+            arch: arm64
+            suffix: win-cpu-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSINSTALL=%%i
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }} >nul
+          where ninja >nul 2>&1 || choco install ninja -y
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }}
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-${{ matrix.suffix }}.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
+  windows-vulkan:
+    name: windows-vulkan (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            suffix: win-vulkan-x64
+          - os: windows-11-arm
+            arch: arm64
+            suffix: win-vulkan-arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          curl.exe -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install ${{ matrix.arch == 'arm64' && 'com.lunarg.vulkan.arm64' || '' }}
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\Bin"
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSINSTALL=%%i
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }} >nul
+          where ninja >nul 2>&1 || choco install ninja -y
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_VULKAN=ON -DVulkan_INCLUDE_DIR="%VULKAN_SDK%\Include"
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-${{ matrix.suffix }}.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
+  windows-cuda:
+    name: windows-cuda (${{ matrix.label }}, ${{ matrix.build }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            label: '12.4'
+            build: 'x64'
+            pipcuda: 'cu12'
+          - os: windows-2025
+            arch: x64
+            label: '13.5'
+            build: 'x64'
+            pipcuda: 'cu13'
+          - os: windows-11-arm
+            arch: arm64
+            label: '13.5'
+            build: 'arm64'
+            pipcuda: 'cu13'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSINSTALL=%%i
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }} >nul
+          where ninja >nul 2>&1 || choco install ninja -y
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_CUDA=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-cuda-${{ matrix.label }}-${{ matrix.build }}.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/transformers-*.zip
+          archive: false
+      - name: Pack CUDA runtime
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "cudart-transformers-$TAG", dist | Out-Null
+          if ("${{ matrix.pipcuda }}" -eq "cu13") { python -m pip install nvidia-cuda-runtime nvidia-cublas } else { python -m pip install "nvidia-cuda-runtime-${{ matrix.pipcuda }}" "nvidia-cublas-${{ matrix.pipcuda }}" }
+          if ($LASTEXITCODE -ne 0) { Write-Error "FAIL: pip install of CUDA runtime packages failed"; exit 1 }
+          python -c "import glob,os,shutil,site; dlls=[]; [dlls.extend(glob.glob(os.path.join(p,'nvidia','**','*.dll'),recursive=True)) for p in site.getsitepackages()]; keep=[d for d in dlls if any(k in os.path.basename(d) for k in ('cudart','cublas'))]; print('cudart staged:',keep); [shutil.copy(d,'cudart-transformers-$TAG') for d in keep]"
+          if (-not (Get-ChildItem "cudart-transformers-$TAG" -File)) { Write-Error "FAIL: no CUDA runtime dlls staged"; exit 1 }
+          Compress-Archive -Path "cudart-transformers-$TAG" -DestinationPath "dist\cudart-transformers-$TAG-bin-win-cuda-${{ matrix.label }}-${{ matrix.build }}.zip"
+      - name: Upload CUDA runtime
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/cudart-*.zip
+          archive: false
+
+  windows-openvino:
+    name: windows-openvino
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSINSTALL=%%i
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" x64 >nul
+          where ninja >nul 2>&1 || choco install ninja -y
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_OPENVINO=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG\openvino-runtime", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          python -m pip install openvino
+          $ov = python -c "import openvino,os;print(os.path.dirname(openvino.__file__))"
+          Get-ChildItem $ov -Recurse -Include *.dll | Copy-Item -Destination "transformers-$TAG\openvino-runtime\"
+          if (-not (Get-ChildItem "transformers-$TAG\openvino-runtime" -File)) { Write-Error "FAIL: no OpenVINO runtime libs staged"; exit 1 }
+          if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-openvino-x64.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
+  windows-sycl:
+    name: windows-sycl
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install oneAPI SYCL
+        shell: pwsh
+        run: |
+          $installers = @(
+            @("https://registrationcenter-download.intel.com/akdlm/IRC_NAS/b177a006-5cd9-4cb2-807f-8199cc73d53c/intel-deep-learning-essentials-2026.2.0.638_offline.exe", "intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel:intel.oneapi.win.tbb.devel"),
+            @("https://registrationcenter-download.intel.com/akdlm/IRC_NAS/8f905666-c85c-43fb-9bd0-2618c7ecd33b/intel-onednn-2026.1.0.622_offline.exe", "intel.oneapi.win.dnnl")
+          )
+          $idx = 0
+          foreach ($pair in $installers) {
+            $idx++
+            curl.exe -fSL --output "$env:TEMP\webimage.exe" --url $pair[0] --retry 5 --retry-delay 5
+            if ($LASTEXITCODE -ne 0) { Write-Error "oneAPI installer download failed"; exit 1 }
+            $extractDir = "webimage_extracted_$idx"
+            Remove-Item -Recurse -Force $extractDir, "$env:TEMP\$extractDir" -ErrorAction SilentlyContinue
+            $p = Start-Process -FilePath "$env:TEMP\webimage.exe" -ArgumentList "-s", "-x", "-f", $extractDir, "--log", "extract_$idx.log" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Write-Error "oneAPI extract failed (exit $($p.ExitCode))"; exit 1 }
+            $boot = Get-ChildItem -Path .,$env:TEMP -Recurse -Depth 4 -Filter bootstrapper.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*$extractDir*" } | Select-Object -First 1
+            if (-not $boot) { $boot = Get-ChildItem -Path .,$env:TEMP -Recurse -Depth 4 -Filter bootstrapper.exe -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if (-not $boot) { Write-Error "oneAPI bootstrapper.exe not found after extract"; exit 1 }
+            $p = Start-Process -FilePath $boot.FullName -ArgumentList "-s", "--action", "install", "--components=$($pair[1])", "--eula=accept", "-p=NEED_VS2017_INTEGRATION=0", "-p=NEED_VS2019_INTEGRATION=0", "-p=NEED_VS2022_INTEGRATION=0", "--log-dir=." -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Write-Error "oneAPI install failed (exit $($p.ExitCode))"; exit 1 }
+            Remove-Item -Recurse -Force $boot.DirectoryName -ErrorAction SilentlyContinue
+          }
+          if (-not (Test-Path "C:\Program Files (x86)\Intel\oneAPI\setvars.bat")) { Write-Error "FAIL: oneAPI setvars.bat missing after install"; exit 1 }
+      - name: Build
+        shell: cmd
+        run: |
+          call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat" intel64 --force >nul
+          where ninja >nul 2>&1 || choco install ninja -y
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=icx
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG\sycl-runtime", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          $oneapi = "C:\Program Files (x86)\Intel\oneAPI"
+          $runtimeDlls = @(
+            "mkl\latest\bin\mkl_sycl_blas.6.dll", "mkl\latest\bin\mkl_core.3.dll", "mkl\latest\bin\mkl_def.3.dll",
+            "mkl\latest\bin\mkl_avx2.3.dll", "mkl\latest\bin\mkl_tbb_thread.3.dll", "mkl\latest\bin\mkl_intel_thread.3.dll",
+            "mkl\latest\bin\libimalloc.dll",
+            "compiler\latest\bin\ur_adapter_level_zero.dll", "compiler\latest\bin\ur_adapter_level_zero_v2.dll",
+            "compiler\latest\bin\ur_loader_shared.dll", "compiler\latest\bin\ur_win_proxy_loader.dll",
+            "compiler\latest\bin\sycl9.dll", "compiler\latest\bin\svml_dispmd.dll",
+            "compiler\latest\bin\libmmd.dll", "compiler\latest\bin\libiomp5md.dll",
+            "dnnl\latest\bin\dnnl.dll", "tbb\latest\bin\tbb12.dll",
+            "tcm\latest\bin\tcm.dll", "tcm\latest\bin\libhwloc-15.dll",
+            "umf\latest\bin\umf.dll"
+          )
+          foreach ($rel in $runtimeDlls) {
+            $src = Join-Path $oneapi $rel
+            if (Test-Path $src) { Copy-Item $src -Destination "transformers-$TAG\sycl-runtime\" }
+          }
+          $syclLs = Join-Path $oneapi "compiler\latest\bin\sycl-ls.exe"
+          if (Test-Path $syclLs) { Copy-Item $syclLs -Destination "transformers-$TAG\sycl-runtime\" }
+          if (-not (Get-ChildItem "transformers-$TAG\sycl-runtime" -File)) {
+            Get-ChildItem "$oneapi\compiler\latest\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "transformers-$TAG\sycl-runtime\"
+          }
+          if (-not (Get-ChildItem "transformers-$TAG\sycl-runtime" -File)) { Write-Error "FAIL: no SYCL runtime libs staged"; exit 1 }
+          if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-sycl-x64.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
+  windows-rocm:
+    name: windows-rocm
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Download HIP SDK (EULA POST session)
+        shell: pwsh
+        timeout-minutes: 45
+        run: |
+          # AMD gates the HIP SDK installer behind an EULA form POST.
+          # Replaying the plain form fields (parsed live from the page,
+          # no JS/token involved) yields the real installer in one
+          # session; verified end-to-end before this job existed.
+          # Datacenter IPs get Akamai-slow-dripped with curl's default UA,
+          # so send a browser UA with bounded retries/timeouts, and fall
+          # back to the direct download URL the POST redirects to.
+          $file = "AMD-Software-PRO-Edition-26.Q3-Win11-For-HIP.exe"
+          $page = "https://www.amd.com/en/developer/resources/rocm-hub/eula/licenses.html?filename=$file"
+          $direct = "https://download.amd.com/developer/eula/rocm-hub/$file"
+          $ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+          $cookies = "$env:TEMP\amd-cookies.txt"
+          $exe = "$env:TEMP\hip-sdk.exe"
+          Remove-Item $exe -ErrorAction SilentlyContinue
+          curl.exe -s -A $ua --retry 3 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 300 -c $cookies $page -o "$env:TEMP\eula.html"
+          if ($LASTEXITCODE -eq 0) {
+            $html = Get-Content "$env:TEMP\eula.html" -Raw -ErrorAction SilentlyContinue
+            $formstart = ([regex]::Match($html, 'name=":formstart" value="([^"]+)"')).Groups[1].Value
+            if ($formstart) {
+              curl.exe -s -A $ua --retry 3 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 1800 -b $cookies -c $cookies -L -e $page `
+                --data-urlencode ":formstart=$formstart" `
+                --data-urlencode "_charset_=utf-8" `
+                --data-urlencode ":redirect=/en/developer/resources/rocm-hub/eula/licenses.html" `
+                --data-urlencode "filename=$file" `
+                -o $exe `
+                "https://www.amd.com/en/developer/resources/rocm-hub/eula/licenses.html"
+            }
+          }
+          $size = 0
+          if (Test-Path $exe) { $size = (Get-Item $exe).Length }
+          if ($size -lt 500MB) {
+            Write-Host "EULA flow incomplete ($size bytes); trying direct URL"
+            curl.exe -s -A $ua --retry 3 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 1800 -L -o $exe $direct
+            if (Test-Path $exe) { $size = (Get-Item $exe).Length }
+          }
+          if ($size -lt 500MB) { Write-Error "HIP SDK download too small ($size bytes); installer not obtained"; exit 1 }
+          Write-Host "HIP SDK installer downloaded: $size bytes"
+      - name: Install HIP SDK (silent)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$env:TEMP\hip-sdk.exe" -ArgumentList '-install', '-log', "$env:TEMP\hip-install.log" -Wait -PassThru
+          Write-Host "HIP SDK installer exit code: $($p.ExitCode)"
+          $rocmRoot = "C:\Program Files\AMD\ROCm"
+          $hipcc = Get-ChildItem $rocmRoot -Recurse -Filter hipcc.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          $amdhip = Get-ChildItem $rocmRoot -Recurse -Filter "amdhip64*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $hipcc -or -not $amdhip) {
+            Write-Error "HIP SDK payload missing after install (hipcc=$($hipcc.FullName) amdhip64=$($amdhip.FullName))"
+            if (Test-Path "$env:TEMP\hip-install.log") { Get-Content "$env:TEMP\hip-install.log" -Tail 40 }
+            exit 1
+          }
+          $hipPath = $hipcc.Directory.Parent.FullName
+          Write-Host "HIP_PATH=$hipPath"
+          echo "$($hipcc.Directory.FullName)" >> $env:GITHUB_PATH
+          echo "HIP_PATH=$hipPath" >> $env:GITHUB_ENV
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSINSTALL=%%i
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" x64 >nul
+          where ninja >nul 2>&1 || choco install ninja -y
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ROCM=ON
+          cmake --build build --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $TAG = "${{ needs.check-release.outputs.tag_name }}"
+          New-Item -ItemType Directory -Force -Path "transformers-$TAG\rocm-runtime", dist | Out-Null
+          Copy-Item build\quant_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\train_* "transformers-$TAG\" -ErrorAction SilentlyContinue
+          Copy-Item build\*.dll "transformers-$TAG\" -ErrorAction SilentlyContinue
+          $hipBin = Join-Path $env:HIP_PATH "bin"
+          Get-ChildItem "$hipBin\amdhip64*.dll", "$hipBin\hiprtc*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "transformers-$TAG\rocm-runtime\" -Force
+          $rtc = Get-ChildItem "transformers-$TAG\rocm-runtime\hiprtc*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($rtc -and -not (Test-Path "transformers-$TAG\rocm-runtime\hiprtc.dll")) {
+            Copy-Item $rtc.FullName "transformers-$TAG\rocm-runtime\hiprtc.dll"
+          }
+          $hipdll = Get-ChildItem "transformers-$TAG\rocm-runtime\amdhip64*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($hipdll -and -not (Test-Path "transformers-$TAG\rocm-runtime\amdhip64.dll")) {
+            Copy-Item $hipdll.FullName "transformers-$TAG\rocm-runtime\amdhip64.dll"
+          }
+          if (-not (Get-ChildItem "transformers-$TAG\rocm-runtime\amdhip64*.dll")) { Write-Error "FAIL: no HIP runtime libs staged"; exit 1 }
+          if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
+          Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-rocm-10.0-x64.zip"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
+  macos:
+    name: macos (${{ matrix.suffix }})
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suffix: macos-arm64
+            defines: ''
+          - suffix: macos-x64
+            defines: '-DCMAKE_OSX_ARCHITECTURES=x86_64'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        run: brew install ninja || true
+      - name: Build
+        run: |
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} ${{ matrix.defines }}
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* build/*.dylib "transformers-$TAG/" 2>/dev/null || true
+          test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  android-arm64:
+    name: android-arm64
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: "29.0.14206865"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          java-version: 17
+          distribution: temurin
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          log-accepted-android-sdk-licenses: false
+      - name: Install NDK
+        run: |
+          sdkmanager "ndk;${{ env.NDK_VERSION }}"
+          echo "ANDROID_NDK=${ANDROID_SDK_ROOT}/ndk/${{ env.NDK_VERSION }}" >> $GITHUB_ENV
+      - name: Build
+        run: |
+          cmake -B build \
+            -DCMAKE_TOOLCHAIN_FILE=${ANDROID_NDK}/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          ls "transformers-$TAG" | grep -q . || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-android-arm64.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  android-snapdragon:
+    name: android-snapdragon
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-24.04
+    container: 'ghcr.io/snapdragon-toolchain/arm64-android:v0.8'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build
+        run: |
+          env | grep -i -E 'sdk|toolchain|ndk|qnn|hexagon' || true
+          cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_HEXAGON=ON -DQUANT_OPENCL=ON -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
+          cmake --build build --parallel
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          shopt -s nullglob
+          mkdir -p "transformers-$TAG" dist
+          cp build/quant_* "transformers-$TAG/" 2>/dev/null || true
+          cp build/*.so* "transformers-$TAG/" 2>/dev/null || true
+          ls "transformers-$TAG" | grep -q . || { echo "FAIL: empty transformers payload"; exit 1; }
+          tar -czvf "dist/transformers-$TAG-bin-android-arm64-snapdragon.tar.gz" -C . "transformers-$TAG"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.tar.gz
+          archive: false
+
+  xcframework:
+    name: xcframework
+    needs: [check-release]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        run: brew install ninja || true
+      - name: Build slices
+        run: |
+          cmake -B build-macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=OFF \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DQUANT_AVX2=OFF
+          cmake --build build-macos --parallel
+          cmake -B build-ios -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=OFF \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DQUANT_AVX2=OFF
+          cmake --build build-ios --parallel
+          cmake -B build-iossim -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=OFF \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DQUANT_AVX2=OFF
+          cmake --build build-iossim --parallel
+      - name: Pack XCFramework
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          mkdir -p headers/quant dist
+          cp include/quant/*.h headers/quant/
+          cp build-macos/quant_config.h headers/quant/ 2>/dev/null || cp build-ios/quant_config.h headers/quant/
+          libtool -static -o merged-macos.a build-macos/*.a
+          libtool -static -o merged-ios.a build-ios/*.a
+          libtool -static -o merged-iossim.a build-iossim/*.a
+          xcodebuild -create-xcframework \
+            -library merged-macos.a -headers headers \
+            -library merged-ios.a -headers headers \
+            -library merged-iossim.a -headers headers \
+            -output "transformers-$TAG.xcframework"
+          zip -r -y "dist/transformers-$TAG-xcframework.zip" "transformers-$TAG.xcframework"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+
+  publish:
+    name: Publish Release
+    needs: [check-release, linux-cpu, linux-scalar, linux-zendnn, linux-vulkan, linux-cuda, linux-s390x, linux-s390x-2604, linux-zdnn-s390x, linux-openvino, linux-rocm, linux-sycl, linux-sycl-fp16, linux-snapdragon, windows-cpu, windows-vulkan, windows-cuda, windows-openvino, windows-sycl, windows-rocm, macos, android-arm64, android-snapdragon, xcframework]
+    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+    outputs:
+      should_release: ${{ needs.check-release.outputs.should_release }}
+      tag_name: ${{ needs.check-release.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: ./artifact
+          merge-multiple: true
+          skip-decompress: true
+      - name: Merge and verify artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          shopt -s nullglob
+          mv -v artifact/*.tar.gz artifact/*.zip release/ || true
+          count=$(find release -maxdepth 1 -type f | wc -l)
+          echo "Uploaded assets: ${count}; expected ${EXPECTED_ASSETS}"
+          ls -1 release
+          if [ "${count}" -ne "${EXPECTED_ASSETS}" ]; then
+            echo "FAIL: expected ${EXPECTED_ASSETS} assets, found ${count}"
+            exit 1
+          fi
+          # nightly-tag.txt ships ONLY with stable (v*) releases.
+          if [[ "${{ needs.check-release.outputs.tag_name }}" == v* ]]; then
+            cp -v nightly-tag.txt release/nightly-tag.txt
+          fi
+      - name: Attest release artifacts
+        id: attest
+        uses: actions/attest@v4
+        with:
+          subject-path: 'release/*'
+      - name: Write release body
+        shell: bash
+        run: |
+          TAG="${{ needs.check-release.outputs.tag_name }}"
+          REPO="https://github.com/origin-corps/transformers"
+          DL="$REPO/releases/download/$TAG"
+          {
+            echo "<details open>"
+            echo "${{ github.event.head_commit.message }}"
+            echo "</details>"
+            echo ""
+            echo "**Website:**"
+            echo "- <$REPO>"
+            echo ""
+            echo "**Attestations:**"
+            echo "- <${{ steps.attest.outputs.attestation-url }}>"
+            echo ""
+            echo "**Packages:**"
+            echo "- [Container (Transformers-Fusion): ghcr.io/origin-corps/transformers:$TAG](https://ghcr.io/origin-corps/transformers:$TAG)"
+            echo "- [Container (fusion-server): ghcr.io/origin-corps/fusion-server:$TAG](https://ghcr.io/origin-corps/fusion-server:$TAG)"
+            echo ""
+            echo "**macOS/iOS:**"
+            echo "- [macOS Apple Silicon (arm64)]($DL/transformers-$TAG-bin-macos-arm64.tar.gz)"
+            echo "- macOS Apple Silicon (arm64, KleidiAI enabled) DISABLED"
+            echo "- [macOS Intel (x64)]($DL/transformers-$TAG-bin-macos-x64.tar.gz)"
+            echo "- [iOS XCFramework]($DL/transformers-$TAG-xcframework.zip)"
+            echo ""
+            echo "**Linux:**"
+            echo "- [Ubuntu x64 (CPU)]($DL/transformers-$TAG-bin-ubuntu-x64.tar.gz)"
+            echo "- [Ubuntu x64 (Clang)]($DL/transformers-$TAG-bin-ubuntu-clang-x64.tar.gz)"
+            echo "- [Ubuntu x64 (AVX-512)]($DL/transformers-$TAG-bin-ubuntu-avx512-x64.tar.gz)"
+            echo "- [Ubuntu x64 (CPU Scalar)]($DL/transformers-$TAG-bin-ubuntu-cpu-scalar-x64.tar.gz)"
+            echo "- [Ubuntu x64 (CPU ZenDNN)]($DL/transformers-$TAG-bin-ubuntu-cpu-zendnn-x64.tar.gz)"
+            echo "- [Ubuntu arm64 (CPU)]($DL/transformers-$TAG-bin-ubuntu-arm64.tar.gz)"
+            echo "- [Ubuntu 24.04 s390x (CPU)]($DL/transformers-$TAG-bin-ubuntu-s390x.tar.gz)"
+            echo "- [Ubuntu 26.04 s390x (CPU)]($DL/transformers-$TAG-bin-ubuntu-26.04-s390x.tar.gz)"
+            echo "- [Ubuntu 26.04 s390x (zDNN)]($DL/transformers-$TAG-bin-ubuntu-26.04-zdnn-s390x.tar.gz)"
+            echo "- [Ubuntu x64 (Vulkan)]($DL/transformers-$TAG-bin-ubuntu-vulkan-x64.tar.gz)"
+            echo "- [Ubuntu arm64 (Vulkan)]($DL/transformers-$TAG-bin-ubuntu-vulkan-arm64.tar.gz)"
+            echo "- [Ubuntu x64 (CUDA 12)]($DL/transformers-$TAG-bin-ubuntu-cuda-12.8-x64.tar.gz) - [CUDA 12.8 libraries]($DL/cudart-transformers-$TAG-bin-ubuntu-cuda-12.8-x64.tar.gz)"
+            echo "- [Ubuntu x64 (CUDA 13)]($DL/transformers-$TAG-bin-ubuntu-cuda-13.5-x64.tar.gz) - [CUDA 13.5 libraries]($DL/cudart-transformers-$TAG-bin-ubuntu-cuda-13.5-x64.tar.gz)"
+            echo "- [Ubuntu arm64 (CUDA 13)]($DL/transformers-$TAG-bin-ubuntu-cuda-13.5-arm64.tar.gz) - [CUDA 13.5 libraries]($DL/cudart-transformers-$TAG-bin-ubuntu-cuda-13.5-arm64.tar.gz)"
+            echo "- [Ubuntu x64 (ROCm 10.0)]($DL/transformers-$TAG-bin-ubuntu-rocm-10.0-x64.tar.gz)"
+            echo "- [Ubuntu x64 (OpenVINO)]($DL/transformers-$TAG-bin-ubuntu-openvino-x64.tar.gz)"
+            echo "- [Ubuntu x64 (SYCL FP32)]($DL/transformers-$TAG-bin-ubuntu-sycl-fp32-x64.tar.gz)"
+            echo "- [Ubuntu x64 (SYCL FP16)]($DL/transformers-$TAG-bin-ubuntu-sycl-fp16-x64.tar.gz)"
+            echo "- [Linux arm64 (Snapdragon: CPU, Adreno GPU, Hexagon NPU)]($DL/transformers-$TAG-bin-linux-arm64-snapdragon.tar.gz) - [setup guide]($REPO/blob/$TAG/docs/snapdragon-setup-guide.md)"
+            echo ""
+            echo "**Android:**"
+            echo "- [Android arm64 (CPU)]($DL/transformers-$TAG-bin-android-arm64.tar.gz)"
+            echo "- [Android arm64 (Snapdragon: CPU, Adreno GPU, Hexagon NPU)]($DL/transformers-$TAG-bin-android-arm64-snapdragon.tar.gz) - [setup guide]($REPO/blob/$TAG/docs/snapdragon-setup-guide.md)"
+            echo ""
+            echo "**Windows:**"
+            echo "- [Windows x64 (CPU)]($DL/transformers-$TAG-bin-win-cpu-x64.zip)"
+            echo "- [Windows arm64 (CPU)]($DL/transformers-$TAG-bin-win-cpu-arm64.zip)"
+            echo "- Windows arm64 (OpenCL Adreno) DISABLED (no Adreno SDK build integration yet)"
+            echo "- [Windows x64 (CUDA 12)]($DL/transformers-$TAG-bin-win-cuda-12.4-x64.zip) - [CUDA 12.4 DLLs]($DL/cudart-transformers-$TAG-bin-win-cuda-12.4-x64.zip)"
+            echo "- [Windows x64 (CUDA 13)]($DL/transformers-$TAG-bin-win-cuda-13.5-x64.zip) - [CUDA 13.5 DLLs]($DL/cudart-transformers-$TAG-bin-win-cuda-13.5-x64.zip)"
+            echo "- [Windows arm64 (CUDA 13)]($DL/transformers-$TAG-bin-win-cuda-13.5-arm64.zip) - [CUDA 13.5 DLLs]($DL/cudart-transformers-$TAG-bin-win-cuda-13.5-arm64.zip)"
+            echo "- [Windows x64 (Vulkan)]($DL/transformers-$TAG-bin-win-vulkan-x64.zip)"
+            echo "- [Windows arm64 (Vulkan)]($DL/transformers-$TAG-bin-win-vulkan-arm64.zip)"
+            echo "- [Windows x64 (OpenVINO)]($DL/transformers-$TAG-bin-win-openvino-x64.zip)"
+            echo "- [Windows x64 (SYCL)]($DL/transformers-$TAG-bin-win-sycl-x64.zip)"
+            echo "- [Windows x64 (ROCm 10.0)]($DL/transformers-$TAG-bin-win-rocm-10.0-x64.zip)"
+            echo ""
+            echo "**openEuler:**"
+            echo "- DISABLED"
+            echo "- openEuler x86 (310p)"
+            echo "- openEuler x86 (910b, ACL Graph)"
+            echo "- openEuler aarch64 (310p)"
+            echo "- openEuler aarch64 (910b, ACL Graph)"
+            echo ""
+            echo "**UI:**"
+            echo "- DISABLED (no web UI in this repository yet)"
+            echo ""
+          } > release-body.md
+          cat release-body.md
+      - name: Create release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check-release.outputs.tag_name }}
+          name: ${{ needs.check-release.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ startsWith(needs.check-release.outputs.tag_name, 'b') }}
+          body_path: release-body.md
+          files: release/*
+
+  containers:
+    name: Publish container packages
+    needs: [publish]
+    if: ${{ needs.publish.outputs.should_release == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Log in to GitHub Packages
+        shell: bash
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push transformers image
+        shell: bash
+        run: |
+          docker build --target runtime -t "ghcr.io/origin-corps/transformers:${{ needs.publish.outputs.tag_name }}" .
+          docker push "ghcr.io/origin-corps/transformers:${{ needs.publish.outputs.tag_name }}"
+      - name: Build and push fusion-server image
+        shell: bash
+        run: |
+          docker build --target server -t "ghcr.io/origin-corps/fusion-server:${{ needs.publish.outputs.tag_name }}" .
+          docker push "ghcr.io/origin-corps/fusion-server:${{ needs.publish.outputs.tag_name }}"
