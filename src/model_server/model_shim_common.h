@@ -885,6 +885,7 @@ struct fusion_common_batch {
 
     std::vector<token> tokens;
     fusion_model_batch_ext_ptr batch;
+    fusion_model_context * ctx = nullptr; // owning context for get()/process
     int32_t n_pos = 1;
 
     fusion_common_batch() = default;

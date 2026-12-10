@@ -489,7 +489,7 @@ void fusion_common_memory::seq_cp(fusion_model_seq_id seq_id_src, fusion_model_s
 // batch helper
 // ---------------------------------------------------------------------------
 
-fusion_common_batch::fusion_common_batch(fusion_model_context *) {}
+fusion_common_batch::fusion_common_batch(fusion_model_context * ctx_) : ctx(ctx_) {}
 
 fusion_model_batch_ext * fusion_common_batch::get() {
     return get_sub_batch(0, size());

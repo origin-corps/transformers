@@ -1,12 +1,58 @@
 #pragma once
 
-// FUSION-SERVER-SHIM (L3 debt): multimodal surface consumed by the model
-// server. Types mirror the pinned upstream mtmd headers at 4f96610; every
-// entry point is a stub (no media decoding in this slice). The mtmd slice
-// (L4) replaces this header.
+// FUSION-SERVER-SHIM: multimodal surface consumed by the model server.
+//
+// Two configurations (G-SHM-MTMD):
+// - Default (QUANT_FUSION_MTMD=OFF): this header declares the shim's
+//   own mirror types and the stub TU (model_shim_mtmd.cpp) implements
+//   them loudly (init -> nullptr, caps -> {}, decode -> -1, tokenize
+//   is a minimal marker split). No media is decoded.
+// - QUANT_FUSION_MTMD=ON (FUSION_SERVER_HAS_REAL_MTMD defined by the
+//   build): this header includes the REAL lib headers
+//   (quant/fusion_mtmd.h, quant/fusion_mtmd_helper.h,
+//   quant/fusion_mtmd_text.h) so every shared type/function is the
+//   landed API, and model_shim_mtmd_real.cpp implements ONLY the
+//   server-specific overloads (fusion_model* / fusion_model_context*
+//   signatures) and the shim decode contract on top of the real lib.
+//   The stub TU is excluded from the build in this configuration.
 
 #include "model_shim_log.h"
 #include "model_shim_runtime.h"
+
+#ifdef FUSION_SERVER_HAS_REAL_MTMD
+#include "quant/fusion_mtmd.h"
+#include "quant/fusion_mtmd_helper.h"
+#include "quant/fusion_mtmd_text.h"
+
+// Server-specific overloads (no real-lib counterpart): the server
+// holds fusion_model* / fusion_model_context*; the real lib holds
+// fusion_mtmd_text_model* / fusion_mtmd_text_context*. The real TU
+// bridges them via the glue text model built from the server
+// model's file path (GGUF or QW01 .quant; FQM1 loud-fails in glue).
+fusion_mtmd_context * fusion_mtmd_init_from_file(const char * mmproj_fname, const fusion_model * text_model, fusion_mtmd_context_params ctx_params);
+int32_t fusion_mtmd_helper_decode_image_chunk(fusion_mtmd_context * ctx, fusion_model_context * lctx, const fusion_mtmd_input_chunk * chunk, float * encoded_embd, fusion_model_pos n_past, fusion_model_seq_id seq_id, int32_t n_batch, fusion_model_pos * new_n_past, fusion_mtmd_helper_post_decode_callback callback, void * user_data);
+fusion_mtmd_helper_cap fusion_mtmd_helper_get_capabilities(const fusion_model * model, const fusion_mtmd_context * mctx);
+int32_t fusion_mtmd_batch_max_tokens(const fusion_mtmd_batch * batch);
+int32_t fusion_mtmd_helper_audio_stream_get_logit_bias(const fusion_mtmd_context * mctx, const fusion_model * model, fusion_model_logit_bias * out, int32_t n_max);
+// Real-lib log callback bridge (maps quant_tensor levels onto the
+// server logger); defined in the real TU.
+quant_tensor_log_callback fusion_shim_mtmd_log_bridge();
+
+// Shim audio-stream logit bias (server fusion_model* overloads),
+// defined in the real TU over the glue text model.
+namespace fusion_mtmd_helper {
+std::vector<fusion_model_logit_bias> audio_stream_logit_bias_shim(const fusion_mtmd_context * mctx, const fusion_model * model);
+} // namespace fusion_mtmd_helper
+
+// Shim-only wrapper alias the server code names (real lib provides
+// the fusion_mtmd:: C++ wrappers; only the gen-audio deleter alias is
+// missing there since gen-audio stays a shim stub).
+namespace fusion_mtmd_helper {
+struct fusion_mtmd_helper_gen_audio_deleter;
+using gen_audio_ptr = std::unique_ptr<fusion_mtmd_helper_gen_audio, fusion_mtmd_helper_gen_audio_deleter>;
+} // namespace fusion_mtmd_helper
+
+#else // !FUSION_SERVER_HAS_REAL_MTMD (stub declarations below)
 
 #include <algorithm>
 #include <cstddef>
@@ -404,9 +450,25 @@ struct gen_audio {
     }
     bool next_is_text() { return fusion_mtmd_helper_gen_audio_next_is_text(ctx.get()); }
     std::vector<fusion_model_logit_bias> logit_bias() {
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
         size_t n = 0;
         const fusion_model_logit_bias * bias = fusion_mtmd_helper_gen_audio_get_logit_bias(ctx.get(), &n);
         return bias != nullptr && n > 0 ? std::vector<fusion_model_logit_bias>(bias, bias + n) : std::vector<fusion_model_logit_bias>();
+#else
+        size_t n = 0;
+        const fusion_mtmd_text_logit_bias * bias = fusion_mtmd_helper_gen_audio_get_logit_bias(ctx.get(), &n);
+        std::vector<fusion_model_logit_bias> out;
+        if (bias != nullptr) {
+            out.reserve(n);
+            for (size_t i = 0; i < n; i++) {
+                fusion_model_logit_bias lb;
+                lb.token = (fusion_model_token) bias[i].token;
+                lb.bias = bias[i].bias;
+                out.push_back(lb);
+            }
+        }
+        return out;
+#endif
     }
     int32_t get_output(int32_t * out_sample_rate, const char ** out_data, size_t * out_data_len, int64_t * out_n_samples = nullptr) {
         return fusion_mtmd_helper_gen_audio_get_output(ctx.get(), out_sample_rate, out_data, out_data_len, out_n_samples);
@@ -523,3 +585,5 @@ size_t fusion_mtmd_helper_get_n_tokens(const fusion_mtmd_input_chunks * chunks);
 fusion_model_pos fusion_mtmd_helper_get_n_pos(const fusion_mtmd_input_chunks * chunks);
 int32_t fusion_mtmd_helper_decode_image_chunk(fusion_mtmd_context * ctx, fusion_model_context * lctx, const fusion_mtmd_input_chunk * chunk, float * encoded_embd, fusion_model_pos n_past, fusion_model_seq_id seq_id, int32_t n_batch, fusion_model_pos * new_n_past, fusion_mtmd_helper_post_decode_callback callback, void * user_data);
 fusion_mtmd_helper_cap fusion_mtmd_helper_get_capabilities(const fusion_model * model, const fusion_mtmd_context * mctx);
+
+#endif // !FUSION_SERVER_HAS_REAL_MTMD

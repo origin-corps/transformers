@@ -80,7 +80,8 @@ add_library(fusion_mtmd STATIC
     models/fusion_mtmd_models.h
 )
 target_include_directories(fusion_mtmd PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../adapters/include)
 target_link_libraries(fusion_mtmd PUBLIC quant-tensor)
 target_link_libraries(fusion_mtmd PRIVATE
     fusion_mtmd_hash
@@ -97,7 +98,9 @@ target_link_libraries(fusion_mtmd PRIVATE
     quant_tokenizer
     quant_inference
     quant_format
-    quant_wire_dequant)
+    quant_wire_dequant
+    # QW01 wire-section text-model loading (read_model_wire_file sniff).
+    quant_model_wire)
 set_target_properties(fusion_mtmd PROPERTIES CXX_STANDARD 20)
 
 # OPTIMIZATION PASS 1 (build time): unity-batch the 73 projector graph

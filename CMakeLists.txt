@@ -822,10 +822,19 @@ if(QUANT_BUILD_MODEL_SERVER)
     src/model_server/model_shim_common.cpp
     src/model_server/model_shim_log.cpp
     src/model_server/model_shim_misc.cpp
-    src/model_server/model_shim_mtmd.cpp
     src/model_server/model_shim_runtime.cpp
     src/model_server/model_shim_sampling.cpp
   )
+  # G-SHM-MTMD: QUANT_FUSION_MTMD=ON swaps the stub MTMD TU for the
+  # real-backend TU + lib linkage (default OFF keeps loud stubs).
+  if(QUANT_FUSION_MTMD)
+    target_sources(quant_model_server PRIVATE src/model_server/model_shim_mtmd_real.cpp)
+    target_compile_definitions(quant_model_server PRIVATE FUSION_SERVER_HAS_REAL_MTMD=1)
+    # fusion_mtmd target is defined below (add_subdirectory); link there
+    # to avoid a forward-target error at generate time.
+  else()
+    target_sources(quant_model_server PRIVATE src/model_server/model_shim_mtmd.cpp)
+  endif()
   target_compile_definitions(quant_model_server PRIVATE NOMINMAX)
   target_include_directories(quant_model_server PUBLIC ${FUSION_PUBLIC_INCLUDE} PRIVATE src/model_server third_party/fusion-json/include third_party/subprocess/include third_party/subprocess/include/sheredom third_party/fusion_mtmd_hash)
   target_link_libraries(quant_model_server PUBLIC quant_cpp_httplib fusion_json_vendor fusion_mtmd_hash Threads::Threads)
@@ -1061,6 +1070,13 @@ endif()
 option(QUANT_FUSION_MTMD "Build fusion_mtmd library + fusion_mtmd_cli (requires QUANT_TENSOR_CORE)" OFF)
 if(QUANT_FUSION_MTMD)
   add_subdirectory(src/fusion_mtmd)
+  # G-SHM-MTMD: server links the real lib (target now exists).
+  # $<> wrapper: the exported server target must not reference
+  # fusion_mtmd (not in the export set; its vendored deps aren't
+  # exported either) — build-tree only linkage.
+  if(TARGET quant_model_server)
+    target_link_libraries(quant_model_server PRIVATE "$<BUILD_INTERFACE:fusion_mtmd>")
+  endif()
 endif()
 
 # L7 slice: Fusion tool suite (tools/fusion). Tensor-core-dependent tools

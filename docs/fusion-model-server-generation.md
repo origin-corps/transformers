@@ -429,21 +429,34 @@ fixtures (in-process equivalents in `test_server_quant_serving`):
 - `/models` listing `details.format` now reports `"quant"` for
   `.quant` paths (was hardcoded `"gguf"`; fixed in `model_context.cpp`).
 
-**Named blocker G-SHM-MTMD (runtime-owned, not fixed here):** live
-image chat cannot complete because the server MTMD shim is stubbed —
-`src/model_server/model_shim_mtmd.cpp`: `fusion_mtmd_init_from_file`
-returns `nullptr` (:90, so `--mmproj` boot exits with
-`failed to load multimodal model`), `fusion_mtmd_get_cap_from_file`
-returns `{}` (:353, so `/props` modalities and single-model
-`/v1/models` architecture stay text-only), `fusion_mtmd_helper_decode_image_chunk`
-returns -1 (:431), helper capabilities claim chat/text only (:435).
-Live evidence: `--mmproj mmproj.quant` boot exits
-(`[mtmd] failed to get memory usage of mmproj` →
-`failed to load multimodal model`); image chat without mmproj fails
-loudly 500 (`image input is not supported ... provide the mmproj`).
-Fix requires wiring the real `fusion_mtmd` library into the server
-shim (exclude `model_shim_mtmd.cpp` under `QUANT_FUSION_MTMD=ON` and
-reconcile `fusion_model*` vs `fusion_mtmd_text_model*` signatures) —
-owned by the runtime field, named here precisely.
+**Named blocker G-SHM-MTMD — RESOLVED (runtime slice):** the real
+`fusion_mtmd` library is now wired into the server shim under
+`QUANT_FUSION_MTMD=ON`: the stub TU is excluded, `model_shim_mtmd.h`
+includes the real headers, and `model_shim_mtmd_real.cpp` implements
+only the server-specific overloads (`fusion_model*` init/caps via a
+glue text model built from the model path, shim decode-callback
+contract, log bridge). Default OFF keeps the loud stubs unchanged.
+`.quant` (MTMDQ1 + QW01 text via the glue wire branch) and `.gguf`
+mmproj sidecars both load through the real loader. The glue gained
+a QW01 text branch (`load_from_quant_wire_file`); bare/FQM1 text
+loud-fails there by name. Shim `fusion_common_speculative_process`
+now performs a real decode when no speculative engine exists (it
+is the server's MTMD image-chunk decode path and previously
+returned false unconditionally).
+Proven: `test_runtime_blockers` §13 (in-process shim boundary:
+caps/memory-usage equality, init, tokenize, batch encode,
+decode-callback rows finite, GGUF-twin shape equality with
+payload parity) and live `fusion-model-server` boot with QW01
+text + MTMDQ1 mmproj (and GGUF mmproj twin): `/health` 200,
+`/props` modalities `{vision:true, video:true, audio:false}`,
+`/models` format `quant`, image `/v1/chat/completions` 200.
+Remaining proven gap: a single GGUF *text* file cannot satisfy
+both loaders simultaneously for non-square tensors — the server
+shim loader reverses wire dims (`fusion_dims_from_wire`) while
+the vendored tensor-core GGUF reader + glue pass stored dims
+verbatim (quant_gguf.cpp read/write symmetric). QW01 `.quant`
+text (wire section, dims authoritative) sidesteps it and is the
+proven live path; aligning the glue to spec-reversed dims is
+mtmd-field work (their fixtures encode the verbatim convention).
 
 UI severance is untouched: `GET /` remains the 404 JSON error.

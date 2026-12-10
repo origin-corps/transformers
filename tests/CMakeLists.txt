@@ -555,7 +555,12 @@ set_tests_properties(test_server_quant_serving PROPERTIES LABELS "inference")
 # Runtime blockers slice (slice/runtime-blockers): multi-seq, recurrent
 # rewind, embd batches, LoRA, chat template numeric proofs.
 add_quant_test_full(test_runtime_blockers test_runtime_blockers.cpp quant_model_server quant_format quant_model_wire fusion-common ${_default_timeout})
-target_include_directories(test_runtime_blockers PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server ${CMAKE_SOURCE_DIR}/src/common ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/third_party/subprocess/include ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
+target_include_directories(test_runtime_blockers PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server ${CMAKE_SOURCE_DIR}/src/common ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/src/fusion_mtmd ${CMAKE_SOURCE_DIR}/third_party/subprocess/include ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
+if(QUANT_FUSION_MTMD)
+  # Test TU must see the same (real) MTMD surface as quant_model_server.
+  target_compile_definitions(test_runtime_blockers PRIVATE FUSION_SERVER_HAS_REAL_MTMD=1)
+  target_link_libraries(test_runtime_blockers PRIVATE quant-tensor)
+endif()
 set_tests_properties(test_runtime_blockers PROPERTIES LABELS "inference")
 
 # ── Phase 11 missing tests B (J7) ──
