@@ -1116,6 +1116,17 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+class FusionQwen35moeModel final : public FusionArchModelBase {
+public:
+    FusionQwen35moeModel() : FusionArchModelBase(QuantArch::Qwen35moe) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    std::vector<bool> recurrent_;
+};
+
 class FusionQwen35Model final : public FusionArchModelBase {
 public:
     FusionQwen35Model() : FusionArchModelBase(QuantArch::Qwen35) {}
