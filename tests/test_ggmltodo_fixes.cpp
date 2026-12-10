@@ -660,6 +660,135 @@ int main() {
                 TEST_CHECK(ok16, "get_rows_back F16 accumulates in F16");
             }
         }
+
+        // ssm_conv dilation: sx [7,2,1], c [3,2], dilation 2 (span 5 <= 7).
+        {
+            const std::vector<float> sx = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f,  -1.f, -2.f, -3.f, -4.f, -5.f, -6.f, -7.f};
+            const std::vector<float> cw = {0.5f, 1.0f, -0.25f,  2.0f, 0.0f, 1.0f};
+            auto run_ssm = [&](int32_t dilation, const char * tag) {
+                auto build = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                    auto * tsx = quant_tensor_new_tensor_3d(ctx, QUANT_TENSOR_TYPE_F32, 7, 2, 1);
+                    perm_fill_f32(fills, tsx, sx);
+                    auto * tc = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 3, 2);
+                    perm_fill_f32(fills, tc, cw);
+                    auto * o = quant_tensor_ssm_conv(ctx, tsx, tc);
+                    quant_tensor_ssm_conv_set_dilation(o, dilation);
+                    return o;
+                };
+                std::vector<char> out;
+                char msg[128];
+                std::snprintf(msg, sizeof(msg), "ssm_conv %s runs", tag);
+                TEST_CHECK(runner.run(build, out), msg);
+                const int nt = 7 - (3 - 1) * (int) dilation;
+                std::vector<float> expected(2 * nt, 0.0f);
+                for (int ch = 0; ch < 2; ++ch) {
+                    for (int t = 0; t < nt; ++t) {
+                        float s = 0.0f;
+                        for (int k = 0; k < 3; ++k) { s += sx[(t + k * dilation) + 7 * ch] * cw[k + 3 * ch]; }
+                        expected[ch + 2 * t] = s;
+                    }
+                }
+                std::snprintf(msg, sizeof(msg), "ssm_conv %s matches naive", tag);
+                TEST_CHECK(perm_close_f32(out, expected, 1e-5), msg);
+            };
+            run_ssm(1, "stride-1");
+            run_ssm(2, "dilation-2");
+        }
+
+        // flash_attn_ext dense bias vs indexed-bias-with-mask equivalence:
+        // D=4, q: 1 head x 1 token, k/v: 3 tokens, v = identity rows.
+        // out = softmax(QK*scale + bias) since V selects rows by weight.
+        {
+            const std::vector<float> qv = {1.f, 0.f, 0.f, 0.f};
+            const std::vector<float> kv = {1.f, 0.f, 0.f, 0.f,  0.f, 1.f, 0.f, 0.f,  0.f, 0.f, 1.f, 0.f};
+            const std::vector<float> dbias = {0.0f, 0.5f, -0.5f};
+            // expected softmax weights over scores [1,0,0] + bias
+            double se = 0.0;
+            const double scores[3] = {1.0, 0.5, -0.5};
+            double mx = -1e30;
+            for (double s : scores) { mx = std::max(mx, s); }
+            for (double s : scores) { se += std::exp(s - mx); }
+            std::vector<float> expected = {float(std::exp(scores[0] - mx) / se), float(std::exp(scores[1] - mx) / se), float(std::exp(scores[2] - mx) / se), 0.0f};
+
+            auto build_dense = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                auto * tq = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 4, 1);
+                perm_fill_f32(fills, tq, qv);
+                auto * tk = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 4, 3);
+                perm_fill_f32(fills, tk, kv);
+                auto * tv = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 4, 3);
+                perm_fill_f32(fills, tv, kv);
+                auto * tmask = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F16, 3, 1);
+                perm_fill_f16(fills, tmask, std::vector<float>(3, 0.0f));
+                // dense bias [bins=3, q.ne2=1, 1, 1]
+                auto * tb = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 3, 1);
+                perm_fill_f32(fills, tb, dbias);
+                auto * o = quant_tensor_flash_attn_ext(ctx, tq, tk, tv, tmask, 1.0f, 0.0f, 0.0f);
+                quant_tensor_flash_attn_ext_set_bias(o, tb, nullptr);
+                return o;
+            };
+            auto build_indexed = [&](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                auto * tq = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 4, 1);
+                perm_fill_f32(fills, tq, qv);
+                auto * tk = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 4, 3);
+                perm_fill_f32(fills, tk, kv);
+                auto * tv = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 4, 3);
+                perm_fill_f32(fills, tv, kv);
+                auto * tmask = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F16, 3, 1);
+                perm_fill_f16(fills, tmask, std::vector<float>(3, 0.0f));
+                // indexed bias: bias [3, q.ne2=1, 1, 1], bins [kv=3, 1]
+                auto * tb = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, 3, 1);
+                perm_fill_f32(fills, tb, dbias);
+                auto * tidx = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_I32, 3, 1);
+                PermGraphRunner::Fill f;
+                f.t = tidx;
+                const int32_t bins[3] = {0, 1, 2};
+                f.bytes.resize(sizeof(bins));
+                std::memcpy(f.bytes.data(), bins, sizeof(bins));
+                fills.push_back(std::move(f));
+                auto * o = quant_tensor_flash_attn_ext(ctx, tq, tk, tv, tmask, 1.0f, 0.0f, 0.0f);
+                quant_tensor_flash_attn_ext_set_bias(o, tb, tidx);
+                return o;
+            };
+            std::vector<char> out_d, out_i;
+            TEST_CHECK(runner.run(build_dense, out_d), "flash_attn dense bias runs");
+            TEST_CHECK(runner.run(build_indexed, out_i), "flash_attn indexed bias runs");
+            TEST_CHECK(perm_close_f32(out_d, expected, 1e-4), "flash_attn dense bias == naive softmax");
+            TEST_CHECK(perm_close_bytes(out_i, out_d, 1e-5), "flash_attn indexed == dense");
+        }
+
+        // upscale bicubic antialias anchors: constant field stays constant;
+        // scale-2 impulse response equals the 4-tap cubic at identity scale.
+        {
+            auto build_aa = [&](bool constant) {
+                return [constant](quant_tensor_context * ctx, std::vector<PermGraphRunner::Fill> & fills) -> quant_tensor_tensor * {
+                    const int in = constant ? 8 : 4;
+                    const int ou = constant ? 8 : 8;
+                    auto * a = quant_tensor_new_tensor_2d(ctx, QUANT_TENSOR_TYPE_F32, in, in);
+                    std::vector<float> vals((size_t) in * in, 0.0f);
+                    if (constant) {
+                        std::fill(vals.begin(), vals.end(), 3.25f);
+                    } else {
+                        vals[1 + in * 1] = 1.0f; // impulse at (1,1)
+                    }
+                    perm_fill_f32(fills, a, vals);
+                    return quant_tensor_interpolate(ctx, a, ou, ou, 1, 1,
+                        (uint32_t) QUANT_TENSOR_SCALE_MODE_BICUBIC | (uint32_t) QUANT_TENSOR_SCALE_FLAG_ANTIALIAS);
+                };
+            };
+            std::vector<char> out_aa;
+            TEST_CHECK(runner.run(build_aa(true), out_aa), "upscale AA-bicubic constant runs");
+            TEST_CHECK(perm_close_f32(out_aa, std::vector<float>(64, 3.25f), 1e-5), "upscale AA-bicubic constant field preserved");
+            TEST_CHECK(runner.run(build_aa(false), out_aa), "upscale AA-bicubic impulse runs");
+            {
+                const float * o = (const float *) out_aa.data();
+                // src (1,1); dst scale 2. Independent recomputation of the
+                // kernel's AA bicubic weights (support 2, invscale 0.5,
+                // window bounds truncated like the bilinear AA branch,
+                // normalized): center (3,3)=0.183541..., neighbor (2,2)=0.203722...
+                TEST_CHECK(std::fabs(double(o[3 + 8 * 3]) - 0.18354108734629615) < 1e-4, "upscale AA-bicubic impulse center weight");
+                TEST_CHECK(std::fabs(double(o[2 + 8 * 2]) - 0.20372193351291815) < 1e-4, "upscale AA-bicubic impulse neighbor weight");
+            }
+        }
     }
 
     return ::quant::test::TestRunner::instance().report();
