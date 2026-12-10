@@ -532,7 +532,23 @@ fusion_common_speculative_draft_params & fusion_common_speculative_get_draft_par
 }
 
 void fusion_common_speculative_begin(fusion_common_speculative *, fusion_model_seq_id, const fusion_model_tokens &) {}
-bool fusion_common_speculative_process(fusion_common_speculative *, const fusion_common_batch &) { return false; }
+bool fusion_common_speculative_process(fusion_common_speculative * spec, const fusion_common_batch & batch) {
+    // No speculative engine exists in this build (DEFERRED-CORE), so
+    // `spec` is never a live drafting engine here: the honest
+    // process is a plain decode of the batch into its context. This
+    // is also the server's MTMD image-chunk decode path (callback
+    // returns speculative_process(...) ? 0 : 1) — returning false
+    // unconditionally made every image chunk fail. When a real
+    // engine lands it must replace this decode, not bypass it.
+    if (spec != nullptr) {
+        return false;
+    }
+    if (batch.ctx == nullptr || batch.size() == 0) {
+        return false;
+    }
+    fusion_common_batch & mutable_batch = const_cast<fusion_common_batch &>(batch);
+    return fusion_model_process(mutable_batch.ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, mutable_batch.get()) == 0;
+}
 void fusion_common_speculative_draft(fusion_common_speculative *) {}
 void fusion_common_speculative_accept(fusion_common_speculative *, fusion_model_seq_id, uint16_t) {}
 bool fusion_common_speculative_get_state(fusion_common_speculative *, fusion_model_seq_id, std::vector<uint8_t> &) { return false; }

@@ -1119,7 +1119,13 @@ public:
     fusion_server_state_callback_t callback_state = [](fusion_server_state, fusion_server_json) -> void {};
 
     fusion_server_context_impl() {
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
         fusion_mtmd_helper_log_set(fusion_common_log_default_callback, nullptr);
+#else
+        // Real-lib log callback uses quant_tensor_log_level; the
+        // server logger stays the sink (shim bridge in shim TU).
+        fusion_mtmd_helper_log_set(fusion_shim_mtmd_log_bridge(), nullptr);
+#endif
     }
 
     ~fusion_server_context_impl() {
@@ -1328,10 +1334,22 @@ private:
         fusion_mtmd_context_params mparams = fusion_mtmd_context_params_default();
         if (has_mmproj) {
             mparams.use_gpu          = params_base.mmproj_use_gpu;
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
             mparams.device           = params_base.mmproj_device;
+#else
+            mparams.device           = nullptr; // server shim has no quant_tensor device handle; CPU default
+#endif
             mparams.print_timings    = false;
             mparams.n_threads        = params_base.cpuparams.n_threads;
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
             mparams.flash_attn_type  = params_base.flash_attn_type;
+#else
+            mparams.flash_attn_type  = params_base.flash_attn_type == FUSION_MODEL_FLASH_ATTN_TYPE_ENABLED
+                                           ? FUSION_MTMD_TEXT_FLASH_ATTN_TYPE_ENABLED
+                                           : params_base.flash_attn_type == FUSION_MODEL_FLASH_ATTN_TYPE_DISABLED
+                                                 ? FUSION_MTMD_TEXT_FLASH_ATTN_TYPE_DISABLED
+                                                 : FUSION_MTMD_TEXT_FLASH_ATTN_TYPE_AUTO;
+#endif
             mparams.warmup           = params_base.warmup;
             mparams.image_min_tokens = params_base.image_min_tokens;
             mparams.image_max_tokens = params_base.image_max_tokens;
@@ -1365,6 +1383,7 @@ private:
                 FUSION_TENSOR_ASSERT(!params_base.fit_params_target.empty());
                 for (auto & [dev, size] : mmproj_mem) {
                     for (size_t i = 0; i < fusion_tensor_backend_dev_count(); i++) {
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
                         if (fusion_tensor_backend_dev_get(i) == dev) {
                             if (i < params_base.fit_params_target.size()) {
                                 FUSION_SRV_DBG("[mtmd] adding %.2f MiB to fit_params_target for device %s\n", size / (1024.0 * 1024.0), fusion_tensor_backend_dev_name(dev));
@@ -1372,6 +1391,18 @@ private:
                             }
                             break;
                         }
+#else
+                        (void) dev;
+                        if (i == 0 && i < params_base.fit_params_target.size()) {
+                            // Real-lib device handles are quant_tensor
+                            // pointers; the shim fit target is indexed
+                            // by server device ordinal. CPU (index 0)
+                            // is the only shim-supported device.
+                            FUSION_SRV_DBG("[mtmd] adding %.2f MiB to fit_params_target for device CPU\n", size / (1024.0 * 1024.0));
+                            params_base.fit_params_target[i] += size;
+                        }
+                        break;
+#endif
                     }
                 }
             } else {
@@ -1461,7 +1492,11 @@ private:
 
         if (has_mmproj) {
             if (!is_resume) {
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
                 fusion_mtmd_helper_log_set(fusion_common_log_default_callback, nullptr);
+#else
+                fusion_mtmd_helper_log_set(fusion_shim_mtmd_log_bridge(), nullptr);
+#endif
             }
 
             // the image must fit in one ubatch if the model needs non-causal attention on it
@@ -1637,7 +1672,14 @@ private:
             slot.prompt.tokens.has_mtmd = mctx != nullptr;
 
             if (has_cap_tts()) {
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
                 slot.tts.ctx.init(ctx_tgt, mctx);
+#else
+                // Gen-audio stays a loud shim stub in the real build
+                // (no shim-boundary proof path); init is skipped and
+                // is_supported() correctly reports unsupported below.
+                (void) ctx_tgt;
+#endif
                 if (!slot.tts.is_supported()) {
                     FUSION_SRV_ERR("%s", "the context cannot run the audio generation of this model\n");
                     return false;
@@ -2120,7 +2162,9 @@ private:
         if (task.type == FUSION_SERVER_TASK_TYPE_TTS) {
             FUSION_TENSOR_ASSERT(has_cap_tts()); // should already checked in route handler
             if (!slot.tts.is_supported()) {
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
                 slot.tts.ctx.init(ctx_tgt, slot.mctx);
+#endif
             }
             // mtmd_helper always re-eval the whole prompt
             slot.prompt_clear();
@@ -2147,9 +2191,15 @@ private:
                 return false;
             }
             if (!asr_prompt.empty()) {
+#ifndef FUSION_SERVER_HAS_REAL_MTMD
                 for (const auto & b : fusion_mtmd_helper::audio_stream_logit_bias(mctx, model_tgt)) {
                     task.params.sampling.logit_bias.push_back(b);
                 }
+#else
+                for (const auto & b : fusion_mtmd_helper::audio_stream_logit_bias_shim(mctx, model_tgt)) {
+                    task.params.sampling.logit_bias.push_back(b);
+                }
+#endif
             }
         }
 
