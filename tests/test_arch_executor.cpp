@@ -3637,6 +3637,30 @@ int main() {
         }
     }
 
+    // ---- raw mul_mat_id: indexed expert bank without router node ----
+    // w experts: ex0 = 0, ex1 = identity. scores [0,5] argsort k=2
+    // gives ids [1,0] (descending), so out = [ex1(x), ex0(x)] = [x, 0].
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 2, 1, 1);
+        auto w = graph.input_tensor("wexp", 2, 2, 2);
+        auto scores = graph.input_tensor("scores", 2, 1);
+        auto ids = graph.argsort_top_k(scores, 2);
+        graph.t_logits = graph.mul_mat_id(w, x, ids);
+        const float xd[2] = {3, 4};
+        const float wd[8] = {0, 0, 0, 0, 1, 0, 0, 1}; // expert1 identity
+        const float sc[2] = {0, 5};
+        Inputs inputs;
+        inputs["x"] = {xd, 2};
+        inputs["wexp"] = {wd, 8};
+        inputs["scores"] = {sc, 2};
+        std::vector<float> out;
+        if (run_case("mul_mat_id_raw", graph, inputs, out)) {
+            check_vec("mul_mat_id_raw", out, {3, 4, 0, 0}, 1e-6);
+        }
+    }
+
     // ---- hyper-connection sinkhorn: independent recomputation ----
     {
         StubModel model;

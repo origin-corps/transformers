@@ -242,6 +242,12 @@ public:
     FusionTensor add(FusionTensor a, FusionTensor b) const;
     FusionTensor sub(FusionTensor a, FusionTensor b) const;
     FusionTensor mul(FusionTensor a, FusionTensor b) const;
+    // Raw indexed matmul (single expert bank, no router decomposition):
+    // w [in, out, expert], x [in, 1, tokens], ids I32 [n_used, tokens]
+    // -> [out, n_used, tokens]. Recorded as kMulMatId with
+    // iparams[7] = 2 (vs 1 = sequential MoE, 0 = gated MoE from
+    // build_moe_ffn).
+    FusionTensor mul_mat_id(FusionTensor w, FusionTensor x, FusionTensor ids) const;
     FusionTensor div(FusionTensor a, FusionTensor b) const;
     FusionTensor gelu(FusionTensor a) const;
     FusionTensor gelu_erf(FusionTensor a) const;
