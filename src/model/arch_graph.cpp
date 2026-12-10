@@ -113,6 +113,8 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kCpy: return "cpy";
         case FusionOp::kDiv: return "div";
         case FusionOp::kGelu: return "gelu";
+        case FusionOp::kGeluErf: return "gelu_erf";
+        case FusionOp::kArgsortTopK: return "argsort_top_k";
         case FusionOp::kXielu: return "xielu";
         case FusionOp::kSoftplus: return "softplus";
         case FusionOp::kSqrt: return "sqrt";
@@ -291,6 +293,25 @@ FusionTensor FusionArchGraphContext::tanh(FusionTensor a) const { return unary(*
 FusionTensor FusionArchGraphContext::relu(FusionTensor a) const { return unary(*this, FusionOp::kRelu, std::move(a)); }
 FusionTensor FusionArchGraphContext::exp(FusionTensor a) const { return unary(*this, FusionOp::kExp, std::move(a)); }
 FusionTensor FusionArchGraphContext::gelu(FusionTensor a) const { return unary(*this, FusionOp::kGelu, std::move(a)); }
+
+FusionTensor FusionArchGraphContext::gelu_erf(FusionTensor a) const {
+    return unary(*this, FusionOp::kGeluErf, std::move(a));
+}
+
+FusionTensor FusionArchGraphContext::argsort_top_k(FusionTensor scores, int64_t k) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    if (k <= 0) {
+        fail("argsort_top_k: k must be positive");
+    }
+    const int64_t kc = std::min(k, scores.ne_dim(0));
+    FusionTensor out;
+    out.present = true;
+    out.type = ArchElemType::I32;
+    out.ne = {kc, scores.ne_dim(1), scores.ne_dim(2), scores.ne_dim(3)};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = self->push_node(FusionOp::kArgsortTopK, {self->ensure_node(scores).id}, out, {kc, 0, 0, 0});
+    return out;
+}
 FusionTensor FusionArchGraphContext::xielu(FusionTensor a, float alpha_n, float alpha_p, float beta, float eps) const {
     a = ensure_node(std::move(a));
     FusionTensor out = a;
