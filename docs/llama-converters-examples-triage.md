@@ -367,8 +367,10 @@ leading-dense MoE, `<|return|>` eot) and `clover.py` (Qwen3Next base +
 V-head tiled reorder, `bd_*` drops); `llama.py` Llama4Model text class
 (gate_up transpose-split pre-pass, down transpose, interleave step);
 `qwen.py` Qwen3NextModel (in_proj_qkvz split, recurrent array,
-norm+1 exceptions). `llama.py`/`qwen.py` remain partial (Llama4 vision,
-Qwen3.5 linear-attention/MRoPE classes deferred below).
+norm+1 exceptions); `qwen.py` Qwen3_5Text/Qwen3_5MoeText (V-head tiled
+reorder, shared-input merges, MTP remap, default mrope sections).
+`llama.py`/`qwen.py` remain partial (Llama4 vision, Qwen VL vision,
+draft/decision-head classes deferred below).
 
 Delivered in the converters wave 18 slice: 1 further spec (127 total
 live, 117 distinct wire architectures) — whole-file completion of
@@ -426,7 +428,7 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | File | Done | Deferred in that file |
 |---|---|---|
 | `llama.py` | LlamaModel (llama, dense Mistral, Mixtral incl. expert stacking), Arcee, SmolLM3, LlamaEmbedNemotron | Llama4, Eagle3 draft handling (exact blocker: no `eagle3` arch builder at integrator tip in `src/model/arch` — builder exists only on unintegrated `slice/archs-w4a`/`archs-w4b`; pinned conversion also requires `--target-model-dir` for target config + tokenizer, and `HfConversionOptions` takes a single input dir), FP8/NVFP4 repack paths |
-| `qwen.py` | Qwen, Qwen2, Qwen2Moe, Qwen3, Qwen3Moe | Qwen3Next/Qwen3.5 linear attention + MTP, Qwen VL vision, DFlash |
+| `qwen.py` | Qwen, Qwen2, Qwen2Moe, Qwen3, Qwen3Moe, Qwen3Next, Qwen3.5 dense+MoE (V-head tiled reorder, shared-input merges, MTP remap, default mrope sections) | Qwen VL vision, DFlash draft, RND1 bidirectional, MiniCPM-OCR/OpenJev decision heads (classifier/decision metadata family), Qwen3.5 sentence-transformers pooling checkpoints (loud-fail by name) |
 | `gemma.py` | Gemma, Gemma2, Gemma3 text | Gemma3 vision/mmproj, Gemma3n, Gemma4 family, EmbeddingGemma |
 | `phi.py` | Phi2, Phi3, PhiMoE | Phi4 vision mmproj |
 | `granite.py` | Granite dense, GraniteSWA (incl. sinks), GraniteMoe, GraniteMoeSWA, GraniteHybrid/Bamba, GraniteSwitch | Granite speech + Granite4 vision mmproj |
@@ -482,8 +484,7 @@ K3 (no arch builder); `glm.py` Glm5Next (no glm5 arch builder);
 `lfm2.py`/`lfm3.py` remaining ColBERT/OMNI/VL/audio variants (text
 classes done in wave 21; those classes are category-(a) vision/audio);
 `granite.py` speech/Granite4 vision (category-(a));
-`llama.py` Eagle3 (exact blocker in row above)/NVFP4 paths; `qwen.py` Qwen3_5 M-RoPE/shared-merge
-remainders; `mistral.py` consolidated-checkpoint handling only
+`llama.py` Eagle3 (exact blocker in row above)/NVFP4 paths; `mistral.py` consolidated-checkpoint handling only
 (HF-format MistralMoe done); `vllm_d3.py`/`vllm_decision2.py`/
 `pplx_decider.py`/`lev.py`/`inkling2.py` (decision/draft-head wire
 families outside the causal text family).
