@@ -1062,6 +1062,14 @@ private:
     std::vector<bool> indexer_full_;
 };
 
+class FusionZaya1Model final : public FusionArchModelBase {
+public:
+    FusionZaya1Model() : FusionArchModelBase(QuantArch::Zaya1) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionDeepseek32Model final : public FusionArchModelBase {
 public:
     FusionDeepseek32Model() : FusionArchModelBase(QuantArch::Deepseek32) {}
