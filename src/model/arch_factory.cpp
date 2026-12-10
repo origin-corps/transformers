@@ -149,6 +149,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Zaya1:
         case QuantArch::Mistral4:
         case QuantArch::PanguEmbed:
+        case QuantArch::HrmText:
             return true;
         default:
             return false;
@@ -337,6 +338,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Zaya1:
             case QuantArch::Mistral4:
             case QuantArch::PanguEmbed:
+            case QuantArch::HrmText:
                 e.wave = 6;
                 break;
             default:
@@ -476,6 +478,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Zaya1: return std::make_unique<FusionZaya1Model>();
         case QuantArch::Mistral4: return std::make_unique<FusionMistral4Model>();
         case QuantArch::PanguEmbed: return std::make_unique<FusionPanguEmbedModel>();
+        case QuantArch::HrmText: return std::make_unique<FusionHrmTextModel>();
         case QuantArch::Deepseek32: return std::make_unique<FusionDeepseek32Model>();
         case QuantArch::Deepseek2: return std::make_unique<FusionDeepseek2Model>();
         case QuantArch::Dream: return std::make_unique<FusionDreamModel>();
