@@ -1076,7 +1076,9 @@ namespace fusion_console {
             if (!line.empty() && line.back() == '\n') {
                 hline.remove_suffix(1);
             }
-            // NOT-IMPLEMENTED-TRACKED[E-010]: maybe support multiline history entries?
+            // NOT-IMPLEMENTED-TRACKED[E-010]: multiline history entries need
+            // a continuation-line input mode (readline currently submits per
+            // physical line); blocked on that input-mode design.
             history.add(hline);
         }
 

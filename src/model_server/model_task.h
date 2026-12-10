@@ -40,7 +40,10 @@ enum fusion_server_task_type {
     FUSION_SERVER_TASK_TYPE_TTS,
 };
 
-// NOT-IMPLEMENTED-TRACKED[E-115]: change this to more generic "response_format" to replace the "format_response_*" in server-common
+// NOT-IMPLEMENTED-TRACKED[E-115]: renaming this enum to a generic
+// "response_format" needs renaming every res_type consumer + the
+// format_response_* helpers together; blocked on that coordinated rename
+// (no behavior change intended).
 enum fusion_server_task_response_type {
     FUSION_SERVER_TASK_RESPONSE_TYPE_NONE, // the pinned upstream server native format
     FUSION_SERVER_TASK_RESPONSE_TYPE_OAI_CHAT,

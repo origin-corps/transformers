@@ -105,6 +105,32 @@ int main() {
         success = false;
     }
 
+    // E-118: \d{1,3}(?=(?:\d{3})*\b) digit grouping (groups of 3 from the
+    // right; non-digit runs stay intact).
+    {
+        const std::vector<std::string> digit_exprs = { "\\d{1,3}(?=(?:\\d{3})*\\b)" };
+        const std::vector<std::string> digit_expected = { "1", "234", "567" };
+        const auto digit_actual = text::regex_split("1234567", digit_exprs, false);
+        if (digit_actual != digit_expected) {
+            fprintf(stderr, "unexpected digit grouping:");
+            for (const auto & piece : digit_actual) {
+                fprintf(stderr, " [%s]", piece.c_str());
+            }
+            fprintf(stderr, "\n");
+            success = false;
+        }
+        const std::vector<std::string> mixed_expected = { "abc1", "234", "567", "xyz" };
+        const auto mixed_actual = text::regex_split("abc1234567xyz", digit_exprs, false);
+        if (mixed_actual != mixed_expected) {
+            fprintf(stderr, "unexpected mixed digit grouping:");
+            for (const auto & piece : mixed_actual) {
+                fprintf(stderr, " [%s]", piece.c_str());
+            }
+            fprintf(stderr, "\n");
+            success = false;
+        }
+    }
+
     const std::vector<std::string> regex_exprs_bytes    = { "\\p{L}+", "\\p{N}+", "\\s+" };
     const std::string              byte_encode_text     = "\xc4\x80\xc4\xb1\xe0\xa4\x95\xf0\x9f\x98\x80";
     const auto                     actual_byte_encode   = text::regex_split(byte_encode_text, regex_exprs_bytes, true);
