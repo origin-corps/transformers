@@ -166,6 +166,8 @@ struct FusionArchHyperparams {
     uint32_t n_mudd_ff = 0;
     std::vector<int32_t> mudd_tap_idx;
     std::array<float, 3> final_logit_sigmoid_capping{0.0f, 0.0f, 0.0f};
+    // Zaya1 (additive): router MLP hidden size (router_hidden_size).
+    uint32_t n_router_hidden = 0;
     // Raon1Mini (additive): hyper-connection streams/eps/magnitude,
     // SITU betas, latent RMS eps for Q/KV projections.
     uint32_t dsv4_hc_mult = 0;
@@ -371,6 +373,8 @@ public:
     const FusionTensor& output_norm_b() const { return output_norm_b_; }
     const FusionTensor& tok_embd_norm() const { return tok_embd_norm_; }
     const FusionTensor& tok_embd_norm_b() const { return tok_embd_norm_b_; }
+    const FusionTensor& res_scale_in() const { return res_scale_in_; }
+    const FusionTensor& res_scale_in_b() const { return res_scale_in_b_; }
     const FusionTensor& output_b() const { return output_b_; }
     const FusionTensor& pos_embd() const { return pos_embd_; }
     const FusionTensor& cls_out() const { return cls_out_; }
@@ -416,6 +420,8 @@ protected:
     FusionTensor output_norm_b_;
     FusionTensor tok_embd_norm_;
     FusionTensor tok_embd_norm_b_;
+    FusionTensor res_scale_in_;
+    FusionTensor res_scale_in_b_;
     FusionTensor output_b_;
     FusionTensor pos_embd_;
     FusionTensor cls_out_;
