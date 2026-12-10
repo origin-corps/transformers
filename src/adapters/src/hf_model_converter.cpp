@@ -1641,6 +1641,7 @@ enum class SpecId {
     Metis16, Raon1Mini,
     KimiLinear,
     Lfm2, Lfm2Moe, Lfm3,
+    GraniteSwitch,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -3330,10 +3331,23 @@ const std::vector<ArchSpec>& specs() {
             spec.rules.push_back({"model.layers.{bid}.mamba.in_proj", "blk.{bid}.ssm_in"});
             spec.rules.push_back({"model.layers.{bid}.mamba.conv1d", "blk.{bid}.ssm_conv1d"});
             spec.rules.push_back({"model.layers.{bid}.mamba.out_proj", "blk.{bid}.ssm_out"});
+            spec.rules.push_back({"model.layers.{bid}.mamba.dt_proj", "blk.{bid}.ssm_dt"});
+            spec.rules.push_back({"model.layers.{bid}.mamba.A_log", "blk.{bid}.ssm_a"});
+            spec.rules.push_back({"model.layers.{bid}.mamba.D", "blk.{bid}.ssm_d"});
+            spec.rules.push_back({"model.layers.{bid}.mamba.norm", "blk.{bid}.ssm_norm"});
             spec.rules.push_back({"model.layers.{bid}.pre_ff_layernorm", "blk.{bid}.ffn_norm"});
             spec.rules.push_back({"model.layers.{bid}.feed_forward.gate_proj", "blk.{bid}.ffn_gate"});
             spec.rules.push_back({"model.layers.{bid}.feed_forward.up_proj", "blk.{bid}.ffn_up"});
             spec.rules.push_back({"model.layers.{bid}.feed_forward.down_proj", "blk.{bid}.ffn_down"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.router.layer", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.output_linear", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.shared_mlp.output_linear", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.attention.qkv_proj", "blk.{bid}.attn_qkv"});
+            spec.rules.push_back({"model.layers.{bid}.attention.dense", "blk.{bid}.attn_output"});
+            spec.rules.push_back({"model.layers.{bid}.attention.q_proj", "blk.{bid}.attn_q"});
+            spec.rules.push_back({"model.layers.{bid}.attention.k_proj", "blk.{bid}.attn_k"});
+            spec.rules.push_back({"model.layers.{bid}.attention.v_proj", "blk.{bid}.attn_v"});
+            spec.rules.push_back({"model.layers.{bid}.attention.o_proj", "blk.{bid}.attn_output"});
             spec.tokenizer_model = "llama";
             spec.permute_qk = true;
             out.push_back(std::move(spec));
@@ -5120,6 +5134,25 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
         }
+        {   // graniteswitch (GraniteSwitchModel: dense granite + stacked
+            // per-token LoRA adapters over qkv/o/shared_mlp slices)
+            ArchSpec spec;
+            spec.id = SpecId::GraniteSwitch;
+            spec.wire_arch = "graniteswitch";
+            spec.hf_archs = {"GraniteSwitchForCausalLM", "granite_switch"};
+            spec.rules = {
+                {"model.embed_tokens", "token_embd"},
+                {"embed_tokens", "token_embd"},
+                {"model.norm", "output_norm"},
+                {"norm", "output_norm"},
+                {"lm_head", "output"},
+                {"model.layers.{bid}.input_layernorm", "blk.{bid}.attn_norm"},
+                {"model.layers.{bid}.post_attention_layernorm", "blk.{bid}.ffn_norm"},
+            };
+            spec.tokenizer_model = "llama";
+            spec.tie_skip_lm_head = true;
+            out.push_back(std::move(spec));
+        }
 
         return out;
     }();
@@ -5587,13 +5620,31 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                 if (layer_types == nullptr) layer_types = cfg.find("layers_block_type");
                 if (layer_types != nullptr && layer_types->type == Json::Type::Array) {
                     std::vector<uint32_t> recurrent;
+                    std::vector<uint32_t> kv_arr;
+                    const uint64_t kv = cfg.u64({"num_key_value_heads", "n_head_kv"}).value_or(0);
                     for (const Json& item : layer_types->array) {
-                        recurrent.push_back(item.type == Json::Type::String &&
-                                                (item.str == "mamba" || item.str == "linear_attention")
-                                            ? 1u : 0u);
+                        const bool is_recurrent = item.type == Json::Type::String &&
+                                                  (item.str == "mamba" || item.str == "linear_attention");
+                        recurrent.push_back(is_recurrent ? 1u : 0u);
+                        kv_arr.push_back(is_recurrent ? 0u : static_cast<uint32_t>(kv));
                     }
                     file.metadata.emplace_back(arch_key(arch, ".attention.recurrent_layers"),
                                                ModelWireValue::make_uint32_array(recurrent));
+                    meta_u32_array(file, arch_key(arch, ".attention.head_count_kv"), kv_arr);
+                }
+                bool is_bamba = false;
+                if (const Json* a = cfg.find("architectures");
+                    a != nullptr && a->type == Json::Type::Array) {
+                    for (const Json& item : a->array) {
+                        if (item.type == Json::Type::String && item.str == "BambaForCausalLM") is_bamba = true;
+                    }
+                }
+                meta_bool(file, arch_key(arch, ".rope.scaling.finetuned"), is_bamba);
+                if (!is_bamba && cfg.find("max_position_embeddings") == nullptr) {
+                    meta_u32(file, arch_key(arch, ".context_length"), 1048576);
+                }
+                if (auto v = cfg.u64({"attn_rotary_emb"})) {
+                    meta_u32(file, arch_key(arch, ".rope.dimension_count"), *v);
                 }
             }
             if (spec.id == SpecId::Apertus1p5) {
@@ -8596,6 +8647,43 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::GraniteSwitch: {
+            // Pinned GraniteSwitchModel.set_gguf_parameters extras.
+            if (!cfg.u64({"num_local_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_used_count"), 0);
+            }
+            meta_u32(file, arch_key(arch, ".adapters.count"),
+                     cfg.u64({"num_adapters"}).value_or(0));
+            meta_u32(file, arch_key(arch, ".adapters.lora_rank"),
+                     cfg.u64({"max_lora_rank"}).value_or(0));
+            auto id_array = [&](const char* key, const char* suffix) {
+                const Json* arr = cfg.find(key);
+                if (arr == nullptr || arr->type != Json::Type::Array) return;
+                std::vector<uint32_t> ids;
+                for (const Json& item : arr->array) {
+                    auto n = json_u64(&item);
+                    ids.push_back(n ? static_cast<uint32_t>(*n) : 0);
+                }
+                meta_u32_array(file, arch_key(arch, suffix), ids);
+            };
+            id_array("adapter_token_ids", ".adapters.token_ids_activate");
+            id_array("adapter_substitute_token_ids", ".adapters.token_ids_substitute");
+            bool has_decision = false;
+            if (const Json* names = cfg.find("adapter_names");
+                names != nullptr && names->type == Json::Type::Array) {
+                for (const Json& item : names->array) {
+                    if (item.type == Json::Type::String && item.str == "decision") has_decision = true;
+                }
+            }
+            if (has_decision) {
+                meta_str(file, arch_key(arch, ".decision.type"), "granite-switch");
+                // Pinned also writes a systemone chat template; Fusion's
+                // converter does not emit chat templates for any arch.
+            }
+            meta_f32(file, arch_key(arch, ".adapters.router_gain"),
+                     cfg.f64({"control_token_gain"}).value_or(15.0));
+            break;
+        }
         default:
             break;
     }
@@ -8695,7 +8783,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     }
     report.architecture = spec->wire_arch;
 
-    const Geometry geom = read_geometry(cfg);
+    Geometry geom = read_geometry(cfg);
     uint64_t head_count_kv = geom.kv_heads.value_or(geom.heads.value_or(0));
     if (spec->id == SpecId::Dbrx) {
         // DBRX nests kv head count under attn_config.kv_n_heads.
@@ -9453,6 +9541,84 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (cfg.find("layer_types") == nullptr || !cfg.u64({"head_dim"}) || !cfg.u64({"conv_L_cache"}) ||
             !cfg.u64({"sliding_window"})) {
             fail("lfm3: config.json missing layer_types/head_dim/conv_L_cache/sliding_window");
+            return;
+        }
+    }
+    if (spec->id == SpecId::GraniteHybrid) {
+        // Pinned GraniteHybridModel validation + layer-kind derivation.
+        const Json* act = cfg.find("hidden_act");
+        if (act != nullptr && !(act->type == Json::Type::String && act->str == "silu")) {
+            fail("granitehybrid: Only SILU activation supported");
+            return;
+        }
+        auto mh_u64 = [&cfg](const char* key) -> std::optional<uint64_t> {
+            if (auto v = cfg.u64({key})) return v;
+            const std::string pk = std::string("mamba_") + key;
+            if (auto v = cfg.u64({pk.c_str()})) return v;
+            if (const Json* sub = cfg.find("mamba")) return obj_u64(sub, {key});
+            return std::nullopt;
+        };
+        const uint64_t d_model = cfg.u64({"hidden_size", "d_model"}).value_or(mh_u64("head_dim").value_or(0));
+        uint64_t expand_or_heads = mh_u64("expand").value_or(0);
+        if (expand_or_heads == 0) {
+            if (auto v = cfg.f64({"mamba_expand", "expand"})) {
+                expand_or_heads = static_cast<uint64_t>(std::llround(*v));
+            } else if (auto v = cfg.u64({"mamba_n_heads", "n_heads", "num_heads"})) {
+                expand_or_heads = *v;
+            }
+        }
+        if (expand_or_heads == 0) expand_or_heads = mh_u64("num_heads").value_or(0);
+        const uint64_t d_inner = expand_or_heads * d_model;
+        const auto d_head_opt = mh_u64("d_head");
+        const uint64_t d_head = d_head_opt.value_or(64);
+        if (d_model == 0 || expand_or_heads == 0) {
+            fail("granitehybrid: config.json missing required mamba geometry fields");
+            return;
+        }
+        if (d_head_opt.has_value() && d_head != 0 && d_inner % d_head != 0) {
+            fail("granitehybrid: SSM inner size must be a multiple of head dim (d_inner=" +
+                 std::to_string(d_inner) + " d_head=" + std::to_string(d_head) + ")");
+            return;
+        }
+        // attn layer derivation (loud when inputs missing).
+        const uint64_t n_layer = geom.layers.value_or(0);
+        std::set<uint64_t> attn_layers;
+        const Json* types_json = cfg.find("layer_types");
+        if (types_json == nullptr) types_json = cfg.find("layers_block_type");
+        if (types_json != nullptr && types_json->type == Json::Type::Array) {
+            for (size_t i = 0; i < types_json->array.size() && i < n_layer; ++i) {
+                const Json& item = types_json->array[i];
+                if (item.type == Json::Type::String &&
+                    (item.str == "attention" || item.str == "full_attention")) {
+                    attn_layers.insert(i);
+                }
+            }
+        } else if (const Json* idx = cfg.find("attn_layer_indices");
+                   idx != nullptr && idx->type == Json::Type::Array && !idx->array.empty()) {
+            for (const Json& item : idx->array) {
+                if (auto n = json_u64(&item)) attn_layers.insert(*n);
+            }
+        } else {
+            const auto period = cfg.u64({"attn_layer_period"});
+            const auto offset = cfg.u64({"attn_layer_offset"});
+            if (!period || *period == 0 || !offset) {
+                fail("granitehybrid: Didn't find attn_layer_indices or attn_layer_period");
+                return;
+            }
+            for (uint64_t i = 0; i < n_layer; ++i) {
+                if (i % *period == *offset) attn_layers.insert(i);
+            }
+        }
+        if (attn_layers.size() == n_layer) {
+            fail("granitehybrid: no SSM layers (non-hybrid checkpoints convert as granite/granitemoe)");
+            return;
+        }
+    }
+    if (spec->id == SpecId::GraniteSwitch) {
+        if (!cfg.u64({"num_adapters"}) || !cfg.u64({"max_lora_rank"}) ||
+            cfg.find("adapter_token_ids") == nullptr || cfg.find("adapter_substitute_token_ids") == nullptr ||
+            !cfg.u64({"num_attention_heads"}) || !cfg.u64({"num_key_value_heads"})) {
+            fail("graniteswitch: config.json missing required adapter/head fields");
             return;
         }
     }
@@ -10803,6 +10969,39 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 tensor.name = tensor.name.substr(0, tensor.name.size() - 8) + ".dt_proj.bias";
             }
         }
+    }
+
+    // GraniteSwitch: derive weighted layer count from tensor names
+    // (pinned __init__: weightless switch layers carry no tensors);
+    // switch/control buffers dropped and recorded.
+    if (spec->id == SpecId::GraniteSwitch) {
+        uint64_t max_bid = 0;
+        bool any = false;
+        for (size_t i = 0; i < source_tensors.size(); ++i) {
+            SourceTensor& t = source_tensors[i];
+            const std::string bare = t.name.substr(t.name.rfind('.') + 1);
+            if (starts_with(t.name, "model.switch.") || starts_with(t.name, "switch.") ||
+                bare == "adapter_token_ids" || bare == "control_to_substitute_lut") {
+                zaya_consumed.insert(i);
+                report.skipped_tensors.push_back(t.name);
+                continue;
+            }
+            if (t.name == "lm_head.weight") {
+                zaya_consumed.insert(i);
+                report.skipped_tensors.push_back(t.name);
+                continue;
+            }
+            const auto bid = extract_block_id(t.name);
+            if (bid) {
+                any = true;
+                max_bid = std::max(max_bid, *bid);
+            }
+        }
+        if (!any) {
+            fail("graniteswitch: no 'model.layers.N' tensors found in checkpoint");
+            return;
+        }
+        geom.layers = max_bid + 1;
     }
 
     // Minimax01 suppress tokens (pinned): token ids past the tokenizer
@@ -12478,7 +12677,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             };
             emit_part(0, ".ffn_gate_shexp.weight", ".ffn_gate.weight");
             emit_part(shared_ff, ".ffn_up_shexp.weight", ".ffn_up.weight");
-        } else if (spec->id == SpecId::GraniteMoe &&
+        } else if ((spec->id == SpecId::GraniteMoe || spec->id == SpecId::GraniteHybrid) &&
                    ends_with(name, "shared_mlp.output_linear.weight") &&
                    cfg.u64({"num_local_experts"}).value_or(0) == 0) {
             split_handled = true;
@@ -12598,12 +12797,23 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             } else if (ends_with(name, ".mamba.dt_bias")) {
                 emit_wire(tensor, pre + ".ssm_dt.bias", tensor.shape, emitted);
             } else {
-                const uint64_t n_group = cfg.u64({"mamba_n_groups"}).value_or(0);
-                const double expand = cfg.f64({"mamba_expand"}).value_or(2.0);
+                uint64_t n_group = cfg.u64({"mamba_n_groups"}).value_or(0);
+                double expand = cfg.f64({"mamba_expand"}).value_or(0.0);
+                if (expand == 0.0) expand = static_cast<double>(cfg.u64({"mamba_num_heads"}).value_or(0));
+                if (const Json* sub = cfg.find("mamba")) {
+                    if (n_group == 0) n_group = obj_u64(sub, {"n_groups"}).value_or(0);
+                    if (expand == 0.0) {
+                        if (auto v = obj_f64(sub, {"expand"})) expand = *v;
+                        else if (auto v = obj_u64(sub, {"num_heads"})) expand = static_cast<double>(*v);
+                    }
+                }
                 const uint64_t d_inner = geom.hidden
                     ? static_cast<uint64_t>(expand * static_cast<double>(*geom.hidden)) : 0;
                 if (n_group == 0 || d_inner == 0 || tensor.shape.size() != 1 || tensor.shape[0] != d_inner) {
-                    fail("granitehybrid mamba norm tensor is malformed: " + name);
+                    fail("granitehybrid mamba norm tensor is malformed: " + name +
+                         " (shape[0]=" + std::to_string(tensor.shape.empty() ? 0 : tensor.shape[0]) +
+                         " d_inner=" + std::to_string(d_inner) +
+                         " n_group=" + std::to_string(n_group) + ")");
                     return;
                 }
                 emit_wire(tensor, pre + ".ssm_norm.weight", {n_group, d_inner / n_group}, emitted);
@@ -12987,6 +13197,185 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             };
             emit_half(false, ".ffn_gate_shexp.weight");
             emit_half(true, ".ffn_up_shexp.weight");
+        } else if (spec->id == SpecId::GraniteSwitch &&
+                   (name.find("self_attn.qkv_proj") != std::string::npos ||
+                    name.find("self_attn.o_proj") != std::string::npos ||
+                    name.find("shared_mlp.input_linear") != std::string::npos ||
+                    name.find("shared_mlp.output_linear") != std::string::npos)) {
+            // Pinned GraniteSwitchModel.modify_tensors (loud on unexpected).
+            split_handled = true;
+            auto bid = extract_block_id(name);
+            if (!bid) { fail("graniteswitch: tensor has an unparseable block id: " + name); return; }
+            const uint64_t n_head = cfg.u64({"num_attention_heads"}).value_or(0);
+            const uint64_t n_kv = cfg.u64({"num_key_value_heads"}).value_or(0);
+            const uint64_t head_dim = cfg.u64({"projection_head_dim", "head_dim"}).value_or(
+                n_head != 0 ? geom.hidden.value_or(0) / n_head : 0);
+            const uint64_t q_size = n_head * head_dim;
+            const uint64_t kv_size = n_kv * head_dim;
+            auto lora_a = [&](const std::vector<float>& in, const std::vector<uint64_t>& shape,
+                              std::vector<float>& out, std::vector<uint64_t>& out_shape) -> bool {
+                if (shape.size() != 4 || shape[1] != 1) return false;
+                const uint64_t n_ad = shape[0];
+                const uint64_t rank = shape[2];
+                const uint64_t cols = shape[3];
+                out.assign(static_cast<size_t>((n_ad + 1) * rank * cols), 0.0f);
+                std::copy(in.begin(), in.end(), out.begin() + static_cast<std::ptrdiff_t>(rank * cols));
+                out_shape = {n_ad + 1, rank, cols};
+                return true;
+            };
+            auto lora_b = [&](const std::vector<float>& in, const std::vector<uint64_t>& shape,
+                              std::vector<float>& out, std::vector<uint64_t>& out_shape,
+                              std::optional<uint64_t> permute_heads) -> bool {
+                if (shape.size() != 4 || shape[1] != 1) return false;
+                const uint64_t n_ad = shape[0];
+                const uint64_t rows = shape[2];
+                const uint64_t rank = shape[3];
+                std::vector<float> squeezed(in.size());
+                std::copy(in.begin(), in.end(), squeezed.begin());
+                if (permute_heads) {
+                    std::vector<float> permuted(squeezed.size());
+                    for (uint64_t a = 0; a < n_ad; ++a) {
+                        std::vector<float> slice(squeezed.begin() + static_cast<std::ptrdiff_t>(a * rows * rank),
+                                                 squeezed.begin() + static_cast<std::ptrdiff_t>((a + 1) * rows * rank));
+                        if (!permute_attention_rows(slice, rows, rank, *permute_heads)) return false;
+                        std::copy(slice.begin(), slice.end(),
+                                  permuted.begin() + static_cast<std::ptrdiff_t>(a * rows * rank));
+                    }
+                    squeezed = std::move(permuted);
+                }
+                out.assign(static_cast<size_t>((n_ad + 1) * rows * rank), 0.0f);
+                std::copy(squeezed.begin(), squeezed.end(), out.begin() + static_cast<std::ptrdiff_t>(rows * rank));
+                out_shape = {n_ad + 1, rows, rank};
+                return true;
+            };
+            const std::string blk = "blk." + std::to_string(*bid);
+            auto emit_part = [&](const std::string& wire_name, const std::vector<float>& values,
+                                 const std::vector<uint64_t>& shape) {
+                SourceTensor part_t;
+                part_t.name = name;
+                store_floats(part_t, values);
+                emit_wire(part_t, wire_name, shape, emitted);
+            };
+            if (name.find("self_attn.qkv_proj") != std::string::npos) {
+                if (ends_with(name, "base_layer.weight")) {
+                    if (tensor.shape.size() != 2 || tensor.shape[0] != q_size + 2 * kv_size) {
+                        fail("graniteswitch: qkv base tensor is malformed: " + name);
+                        return;
+                    }
+                    const uint64_t cols = tensor.shape[1];
+                    std::vector<float> floats = to_floats(tensor);
+                    std::vector<float> q_part(floats.begin(), floats.begin() + static_cast<std::ptrdiff_t>(q_size * cols));
+                    std::vector<float> k_part(floats.begin() + static_cast<std::ptrdiff_t>(q_size * cols),
+                                              floats.begin() + static_cast<std::ptrdiff_t>((q_size + kv_size) * cols));
+                    if (!permute_attention_rows(q_part, q_size, cols, n_head) ||
+                        !permute_attention_rows(k_part, kv_size, cols, n_kv)) {
+                        fail("graniteswitch: qkv permute failed for tensor: " + name);
+                        return;
+                    }
+                    std::vector<float> fused;
+                    fused.insert(fused.end(), q_part.begin(), q_part.end());
+                    fused.insert(fused.end(), k_part.begin(), k_part.end());
+                    fused.insert(fused.end(), floats.begin() + static_cast<std::ptrdiff_t>((q_size + kv_size) * cols), floats.end());
+                    emit_part(blk + ".attn_qkv.weight", fused, {(q_size + 2 * kv_size), cols});
+                } else if (name.find("lora_A_slices.") != std::string::npos) {
+                    const size_t pos = name.rfind('.');
+                    const uint64_t slot = static_cast<uint64_t>(std::stoull(name.substr(pos + 1)));
+                    const char* suffix = slot == 0 ? ".attn_q.lora_a" : slot == 1 ? ".attn_k.lora_a" : ".attn_v.lora_a";
+                    if (slot > 2) { fail("graniteswitch: unexpected qkv lora_A slice: " + name); return; }
+                    std::vector<float> out;
+                    std::vector<uint64_t> shape;
+                    if (!lora_a(to_floats(tensor), tensor.shape, out, shape)) {
+                        fail("graniteswitch: lora_A tensor is malformed: " + name);
+                        return;
+                    }
+                    emit_part(blk + suffix + ".weight", out, shape);
+                } else if (name.find("lora_B_slices.") != std::string::npos) {
+                    const size_t pos = name.rfind('.');
+                    const uint64_t slot = static_cast<uint64_t>(std::stoull(name.substr(pos + 1)));
+                    if (slot > 2) { fail("graniteswitch: unexpected qkv lora_B slice: " + name); return; }
+                    const char* suffix = slot == 0 ? ".attn_q.lora_b" : slot == 1 ? ".attn_k.lora_b" : ".attn_v.lora_b";
+                    const std::optional<uint64_t> ph = slot == 0 ? std::optional<uint64_t>(n_head)
+                                                       : slot == 1 ? std::optional<uint64_t>(n_kv)
+                                                                   : std::nullopt;
+                    std::vector<float> out;
+                    std::vector<uint64_t> shape;
+                    if (!lora_b(to_floats(tensor), tensor.shape, out, shape, ph)) {
+                        fail("graniteswitch: lora_B tensor is malformed: " + name);
+                        return;
+                    }
+                    emit_part(blk + suffix + ".weight", out, shape);
+                } else {
+                    fail("Unexpected qkv_proj tensor: " + name);
+                    return;
+                }
+            } else if (name.find("self_attn.o_proj") != std::string::npos) {
+                if (ends_with(name, "base_layer.weight")) {
+                    emit_part(blk + ".attn_output.weight", to_floats(tensor), tensor.shape);
+                } else if (ends_with(name, "lora_A")) {
+                    std::vector<float> out;
+                    std::vector<uint64_t> shape;
+                    if (!lora_a(to_floats(tensor), tensor.shape, out, shape)) { fail("graniteswitch: lora_A tensor is malformed: " + name); return; }
+                    emit_part(blk + ".attn_output.lora_a.weight", out, shape);
+                } else if (name.find("lora_B") != std::string::npos) {
+                    std::vector<float> out;
+                    std::vector<uint64_t> shape;
+                    if (!lora_b(to_floats(tensor), tensor.shape, out, shape, std::nullopt)) { fail("graniteswitch: lora_B tensor is malformed: " + name); return; }
+                    emit_part(blk + ".attn_output.lora_b.weight", out, shape);
+                } else {
+                    fail("Unexpected o_proj tensor: " + name);
+                    return;
+                }
+            } else if (name.find("shared_mlp.input_linear") != std::string::npos) {
+                const uint64_t ffn = cfg.u64({"shared_intermediate_size"}).value_or(0);
+                if (ends_with(name, "base_layer.weight")) {
+                    if (tensor.shape.size() != 2 || tensor.shape[0] != 2 * ffn) {
+                        fail("graniteswitch: shared input_linear tensor is malformed: " + name);
+                        return;
+                    }
+                    const uint64_t cols = tensor.shape[1];
+                    std::vector<float> floats = to_floats(tensor);
+                    std::vector<float> gate(floats.begin(), floats.begin() + static_cast<std::ptrdiff_t>(ffn * cols));
+                    std::vector<float> up(floats.begin() + static_cast<std::ptrdiff_t>(ffn * cols), floats.end());
+                    emit_part(blk + ".ffn_gate.weight", gate, {ffn, cols});
+                    emit_part(blk + ".ffn_up.weight", up, {ffn, cols});
+                } else if (name.find("lora_A_slices.") != std::string::npos) {
+                    const size_t pos = name.rfind('.');
+                    const uint64_t slot = static_cast<uint64_t>(std::stoull(name.substr(pos + 1)));
+                    if (slot > 1) { fail("graniteswitch: unexpected shared_mlp lora_A slice: " + name); return; }
+                    std::vector<float> out;
+                    std::vector<uint64_t> shape;
+                    if (!lora_a(to_floats(tensor), tensor.shape, out, shape)) { fail("graniteswitch: lora_A tensor is malformed: " + name); return; }
+                    emit_part(blk + (slot == 0 ? ".ffn_gate.lora_a.weight" : ".ffn_up.lora_a.weight"), out, shape);
+                } else if (name.find("lora_B_slices.") != std::string::npos) {
+                    const size_t pos = name.rfind('.');
+                    const uint64_t slot = static_cast<uint64_t>(std::stoull(name.substr(pos + 1)));
+                    if (slot > 1) { fail("graniteswitch: unexpected shared_mlp lora_B slice: " + name); return; }
+                    std::vector<float> out;
+                    std::vector<uint64_t> shape;
+                    if (!lora_b(to_floats(tensor), tensor.shape, out, shape, std::nullopt)) { fail("graniteswitch: lora_B tensor is malformed: " + name); return; }
+                    emit_part(blk + (slot == 0 ? ".ffn_gate.lora_b.weight" : ".ffn_up.lora_b.weight"), out, shape);
+                } else {
+                    fail("Unexpected shared_mlp.input_linear tensor: " + name);
+                    return;
+                }
+            } else if (name.find("shared_mlp.output_linear") != std::string::npos) {
+                if (ends_with(name, "base_layer.weight")) {
+                    emit_part(blk + ".ffn_down.weight", to_floats(tensor), tensor.shape);
+                } else if (ends_with(name, "lora_A")) {
+                    std::vector<float> out;
+                    std::vector<uint64_t> shape;
+                    if (!lora_a(to_floats(tensor), tensor.shape, out, shape)) { fail("graniteswitch: lora_A tensor is malformed: " + name); return; }
+                    emit_part(blk + ".ffn_down.lora_a.weight", out, shape);
+                } else if (name.find("lora_B") != std::string::npos) {
+                    std::vector<float> out;
+                    std::vector<uint64_t> shape;
+                    if (!lora_b(to_floats(tensor), tensor.shape, out, shape, std::nullopt)) { fail("graniteswitch: lora_B tensor is malformed: " + name); return; }
+                    emit_part(blk + ".ffn_down.lora_b.weight", out, shape);
+                } else {
+                    fail("Unexpected shared_mlp.output_linear tensor: " + name);
+                    return;
+                }
+            }
         } else if ((spec->id == SpecId::Afmoe || spec->id == SpecId::Kolibri1) &&
                    ends_with(name, ".expert_bias")) {
             // Pinned AfmoeModel.filter_tensors appends ".bias" before mapping.
@@ -13963,6 +14352,36 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             tensor.shape = squeezed;
         }
 
+
+        // GraniteHybrid SSM-layer transforms (pinned Mamba2Model.modify).
+        if (spec->id == SpecId::GraniteHybrid && name.find(".mamba.") != std::string::npos) {
+            if (ends_with(name, ".A_log")) {
+                std::vector<float> floats = to_floats(tensor);
+                for (float& v : floats) v = -std::exp(static_cast<double>(v));
+                store_floats(tensor, floats);
+                tensor.shape.push_back(1);
+            } else if (ends_with(name, ".D")) {
+                tensor.shape.push_back(1);
+            } else if (ends_with(name, ".conv1d.weight") && tensor.shape.size() > 1) {
+                std::vector<uint64_t> squeezed;
+                for (uint64_t d : tensor.shape) if (d != 1) squeezed.push_back(d);
+                if (!squeezed.empty()) tensor.shape = squeezed;
+            } else if (ends_with(name, ".norm.weight")) {
+                const uint64_t n_group = cfg.u64({"mamba_n_groups", "n_groups", "num_groups"}).value_or(0);
+                uint64_t d_inner = cfg.u64({"mamba_expand", "expand"}).value_or(0) *
+                                   cfg.u64({"hidden_size", "d_model"}).value_or(0);
+                if (const Json* sub = cfg.find("mamba")) {
+                    if (auto v = obj_u64(sub, {"d_ssm"})) d_inner = *v;
+                }
+                if (n_group == 0 || d_inner % n_group != 0) {
+                    fail("granitehybrid: ssm norm reshape geometry disagrees with config: " + name);
+                    return;
+                }
+                tensor.shape = {n_group, d_inner / n_group};
+            }
+        }
+        // GraniteHybrid folded-slice handling is by-name above; q/k permute
+        // for attention layers runs via the generic permute_qk flag.
 
         // Deci: per-layer q/k permute (pinned DeciModel.permute with
         // per-layer head counts; q uses layer heads, k uses layer kv when

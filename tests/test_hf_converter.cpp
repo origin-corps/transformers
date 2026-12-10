@@ -2504,7 +2504,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 122, "supported wire arch count is 122 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 124, "supported wire arch count is 124 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2531,7 +2531,8 @@ void test_supported_registry() {
               contains("xing4_0") && contains("dots3note") && contains("hy_v4") && contains("bailingmoe3") &&
               contains("beam") && contains("llama4") && contains("qwen3next") && contains("clover_moe") &&
               contains("metis16") && contains("raon1") && contains("kimi-linear") &&
-              contains("lfm2") && contains("lfm2moe") && contains("lfm3"),
+              contains("lfm2") && contains("lfm2moe") && contains("lfm3") &&
+              contains("granitehybrid") && contains("graniteswitch"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -7377,6 +7378,118 @@ void test_lfm3() {
     check(file.find_tensor("blk.1.post_attention_norm.weight") != nullptr, "lfm3 post_operator_norm present");
 }
 
+void test_granite_hybrid() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"BambaForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":1,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"layer_types\":[\"mamba\",\"attention\"],"
+        "\"mamba_expand\":2,\"mamba_n_groups\":1,\"mamba_d_state\":16,\"mamba_d_conv\":4,\"mamba_n_heads\":2,"
+        "\"attn_rotary_emb\":4,\"shared_intermediate_size\":8,\"num_local_experts\":2}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 4}, seq(100, 20)},
+        {"model.norm.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"model.layers.0.input_layernorm.weight", {4}, seq(800, 4)},
+        {"model.layers.0.mamba.in_proj.weight", {8, 4}, seq(0, 32)},
+        {"model.layers.0.mamba.conv1d.weight", {8, 1, 4}, seq(200, 32)},
+        {"model.layers.0.mamba.A_log", {8}, std::vector<float>(8, 0.0f)},
+        {"model.layers.0.mamba.D", {8}, seq(500, 8)},
+        {"model.layers.0.mamba.norm.weight", {8}, seq(600, 8)},
+        {"model.layers.0.mamba.out_proj.weight", {4, 8}, seq(700, 32)},
+        {"model.layers.0.block_sparse_moe.router.layer.weight", {2, 4}, seq(450, 8)},
+        {"model.layers.0.block_sparse_moe.input_linear.weight", {2, 16, 4}, seq(2000, 128)},
+        {"model.layers.0.block_sparse_moe.output_linear.weight", {2, 4, 8}, seq(3000, 64)},
+        {"model.layers.0.shared_mlp.input_linear.weight", {16, 4}, seq(3100, 64)},
+        {"model.layers.0.shared_mlp.output_linear.weight", {4, 8}, seq(3200, 32)},
+        {"model.layers.1.input_layernorm.weight", {4}, seq(1800, 4)},
+        {"model.layers.1.attention.qkv_proj", {12, 4}, seq(0, 48)},
+        {"model.layers.1.attention.dense.weight", {4, 4}, seq(400, 16)},
+        {"model.layers.1.block_sparse_moe.router.layer.weight", {2, 4}, seq(1450, 8)},
+        {"model.layers.1.block_sparse_moe.input_linear.weight", {2, 16, 4}, seq(4000, 128)},
+        {"model.layers.1.block_sparse_moe.output_linear.weight", {2, 4, 8}, seq(5000, 64)},
+        {"model.layers.1.shared_mlp.input_linear.weight", {16, 4}, seq(5100, 64)},
+        {"model.layers.1.shared_mlp.output_linear.weight", {4, 8}, seq(5200, 32)},
+    };
+    const auto dir = make_fixture_dir("fixture_granite_hybrid", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_granite_hybrid.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "granitehybrid"), "granitehybrid arch");
+    check(meta_is_u32(file, "granitehybrid.ssm.inner_size", 8), "granitehybrid ssm inner expand*d_model");
+    check(meta_is_u32(file, "granitehybrid.ssm.time_step_rank", 2), "granitehybrid dt rank num_heads");
+    check(meta_is_bool(file, "granitehybrid.rope.scaling.finetuned", true), "granitehybrid rope finetuned (Bamba)");
+    const auto* kv = file.find_metadata("granitehybrid.attention.head_count_kv");
+    check(kv != nullptr && kv->array_value.size() == 2 && kv->array_value[0].unsigned_value == 0 &&
+              kv->array_value[1].unsigned_value == 1,
+          "granitehybrid per-layer kv array [0,1]");
+    const auto* conv = file.find_tensor("blk.0.ssm_conv1d.weight");
+    check(conv != nullptr && conv->dimensions == std::vector<uint64_t>({4, 8}), "granitehybrid conv squeezed");
+    const auto* gate_exps = file.find_tensor("blk.1.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({4, 8, 2}),
+          "granitehybrid experts split from input_linear");
+    check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr, "granitehybrid shared gate present");
+}
+
+void test_granite_switch() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"GraniteSwitchForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"shared_intermediate_size\":8,"
+        "\"num_hidden_layers\":3,\"num_attention_heads\":1,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"num_adapters\":2,\"max_lora_rank\":2,\"adapter_token_ids\":[3,4],"
+        "\"adapter_substitute_token_ids\":[5,6],\"adapter_names\":[\"decision\"],\"control_token_gain\":15.0}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 4}, seq(100, 20)},
+        {"model.norm.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"model.switch.weight", {4}, seq(9999, 4)},
+        {"model.layers.0.input_layernorm.weight", {4}, seq(800, 4)},
+        {"model.layers.0.post_attention_layernorm.weight", {4}, seq(900, 4)},
+        {"model.layers.0.self_attn.qkv_proj.base_layer.weight", {12, 4}, seq(0, 48)},
+        {"model.layers.0.self_attn.qkv_proj.lora_A_slices.0", {2, 1, 2, 4}, seq(200, 16)},
+        {"model.layers.0.self_attn.qkv_proj.lora_B_slices.0", {2, 1, 4, 2}, seq(300, 16)},
+        {"model.layers.0.self_attn.qkv_proj.lora_A_slices.1", {2, 1, 2, 4}, seq(400, 16)},
+        {"model.layers.0.self_attn.qkv_proj.lora_B_slices.1", {2, 1, 4, 2}, seq(500, 16)},
+        {"model.layers.0.self_attn.qkv_proj.lora_A_slices.2", {2, 1, 2, 4}, seq(600, 16)},
+        {"model.layers.0.self_attn.qkv_proj.lora_B_slices.2", {2, 1, 4, 2}, seq(700, 16)},
+        {"model.layers.0.self_attn.o_proj.base_layer.weight", {4, 4}, seq(800, 16)},
+        {"model.layers.0.self_attn.o_proj.lora_A", {2, 1, 2, 4}, seq(900, 16)},
+        {"model.layers.0.self_attn.o_proj.lora_B", {2, 1, 4, 2}, seq(1000, 16)},
+        {"model.layers.0.shared_mlp.input_linear.base_layer.weight", {16, 4}, seq(2000, 64)},
+        {"model.layers.0.shared_mlp.input_linear.lora_A_slices.0", {2, 1, 2, 4}, seq(2100, 16)},
+        {"model.layers.0.shared_mlp.input_linear.lora_A_slices.1", {2, 1, 2, 4}, seq(2200, 16)},
+        {"model.layers.0.shared_mlp.input_linear.lora_B_slices.0", {2, 1, 8, 2}, seq(2300, 32)},
+        {"model.layers.0.shared_mlp.input_linear.lora_B_slices.1", {2, 1, 8, 2}, seq(2400, 32)},
+        {"model.layers.0.shared_mlp.output_linear.base_layer.weight", {4, 8}, seq(2500, 32)},
+        {"model.layers.0.shared_mlp.output_linear.lora_A", {2, 1, 2, 8}, seq(2600, 32)},
+        {"model.layers.0.shared_mlp.output_linear.lora_B", {2, 1, 4, 2}, seq(2700, 16)},
+        {"model.layers.0.adapter_token_ids", {2}, seq(2800, 2)},
+    };
+    const auto dir = make_fixture_dir("fixture_granite_switch", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_granite_switch.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "graniteswitch"), "graniteswitch arch");
+    check(meta_is_u32(file, "graniteswitch.adapters.count", 2), "graniteswitch adapter count");
+    check(meta_is_u32(file, "graniteswitch.adapters.lora_rank", 2), "graniteswitch lora rank");
+    check(meta_is_str(file, "graniteswitch.decision.type", "granite-switch"), "graniteswitch decision type");
+    check(meta_is_f32(file, "graniteswitch.adapters.router_gain", 15.0f), "graniteswitch router gain");
+    check(meta_is_u32(file, "graniteswitch.block_count", 1), "graniteswitch derived block count");
+    check(file.find_tensor("blk.0.attn_qkv.weight") != nullptr, "graniteswitch fused qkv present");
+    const auto* la = file.find_tensor("blk.0.attn_q.lora_a.weight");
+    check(la != nullptr && la->dimensions == std::vector<uint64_t>({4, 2, 3}), "graniteswitch lora_a zero-slot dims");
+    check(file.find_tensor("blk.0.attn_k.lora_b.weight") != nullptr, "graniteswitch lora_b k present");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "graniteswitch shared gate present");
+    bool switch_dropped = false;
+    for (const std::string& s : report.skipped_tensors) {
+        switch_dropped = switch_dropped || s == "model.switch.weight";
+    }
+    check(switch_dropped, "graniteswitch switch buffer dropped recorded");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -7658,6 +7771,8 @@ int main() {
     test_lfm2();
     test_lfm2moe();
     test_lfm3();
+    test_granite_hybrid();
+    test_granite_switch();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
