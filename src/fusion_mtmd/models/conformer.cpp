@@ -102,7 +102,9 @@ quant_tensor_cgraph * fusion_mtmd_graph_conformer::build() {
             quant_tensor_tensor * Q_bias_v = quant_tensor_add(ctx0, Qcur, layer.pos_bias_v);
             Q_bias_v               = quant_tensor_permute(ctx0, Q_bias_v, 0, 2, 1, 3);
 
-            // NOT-IMPLEMENTED-TRACKED[E-051] @ngxson : some cont can/should be removed when quant_tensor_mul_mat support these cases
+            // NOT-IMPLEMENTED-TRACKED[E-051]: the cont() calls after permute
+            // stay until quant_tensor_mul_mat accepts permuted operands;
+            // blocked on that tensor-core capability.
             quant_tensor_tensor * Kcur = build_mm(layer.k_w, cur);
             Kcur               = quant_tensor_add(ctx0, Kcur, layer.k_b);
             Kcur               = quant_tensor_reshape_3d(ctx0, Kcur, d_head, n_head, Kcur->ne[1]);

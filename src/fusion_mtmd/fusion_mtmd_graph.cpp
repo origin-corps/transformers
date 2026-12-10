@@ -1192,7 +1192,9 @@ std::unique_ptr<fusion_mtmd_graph> fusion_mtmd_get_graph_builder(fusion_mtmd_sub
 
     builder->img_batch = &imgs;
 
-    // NOT-IMPLEMENTED-TRACKED[E-031] [QWEN_VIDEO]: improve this in the future
+    // NOT-IMPLEMENTED-TRACKED[E-031]: n_batch is derived from entry count;
+    // per-entry temporal-merge shape handling (QWEN_VIDEO) still needs
+    // graph-level work beyond this assignment.
     builder->n_batch = imgs.entries.size();
 
     return builder;
