@@ -418,6 +418,21 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Round 15 (tracked 52 -> 51, bare 0 -> 0; documented placeholders)
+
+Removed-justified (1):
+
+- **E-026**: the gen_wav batch placeholder entry is the current contract
+  (no hidden-state input); future hidden-state models thread real embd
+  via `inp->embd` like the sibling entry. Comment now states this.
+
+Tightened (still tracked, exact blockers): E-039 (upstream KimiVL
+preprocessor config not vendored).
+
+Round-15 counts (live grep): bare **0 -> 0**; tracked **52 -> 51**.
+Tests `-j1`: `fusion_mtmd_runtime_verify` (1041 checks, 0 failures) —
+pass. Never built/ran: `test_grammar*`, `test_fusion_seams`. No push/PR.
+
 ## Round 14 (tracked 54 -> 52, bare 0 -> 0; batch preprocess + lead-pad helper)
 
 Implemented (2):
