@@ -217,6 +217,12 @@ Last run on this host (mtmd-47, all six speaker encoders file-load added):
 `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 `.quant file-load types: 36`, `.quant round-trip types: 3` (3 consecutive
 identical full runs).
+Last run on this host (mtmd-47, QWEN25VL/QWEN3VL, GLM4V/GLM5V, LING3VL,
+EXAONE4_5, MAGEVL, SENSENOVA_U1, STEP3VL, INKLING2V file-load added):
+`1193 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+`.quant file-load types: 46`, `.quant round-trip types: 3` (3 consecutive
+identical full runs).
 
 ## Native `.quant` mmproj loading (quant-first slice)
 
@@ -596,8 +602,10 @@ plus gen talkers FISH_S2_GEN, DRAMA3_GEN, LFM3A_GEN, QWEN3TTS_GEN,
 POCKETTTS_GEN, MOSHI_GEN, ZONOS3_GEN, plus streaming encoders
 LFM3A, NEMOTRON_TRANSCRIBE, MOSHI, PIXTRAL, LIGHTONOCR, plus all six
 speaker encoders POCKETTTS_SPKENC, QWEN3TTS_SPKENC, VOXCPM2_SPKENC,
-FISH_S2_SPKENC, CHATTERBOX_SPKENC, ZONOS3_SPKENC
-(QUANTLOAD types total 36; QUANT_ROUNDTRIP=3 separate).
+FISH_S2_SPKENC, CHATTERBOX_SPKENC, ZONOS3_SPKENC, plus bespoke vision
+QWEN25VL, QWEN3VL, GLM4V, GLM5V, LING3VL, EXAONE4_5, MAGEVL,
+SENSENOVA_U1, STEP3VL, INKLING2V
+(QUANTLOAD types total 46; QUANT_ROUNDTRIP=3 separate).
 Loud-fail asserts (named): F16 + BF16 non-F32 tensors; tiny-voca,
 yue2 (NAR) and voxcpm2 (residual-LM) owned-text sections.
 
@@ -614,12 +622,7 @@ Remaining harness types without a file-level proof, by exact blocker:
   NEMOTRON_TRANSCRIBE, MOSHI and LFM3A are proven by QUANTLOAD cases
   with fresh enc_state per encode (VOXTRAL_RT likewise).
 - Bespoke per-family file provisioning not yet written (loader path
-  shared; missing piece named): QWEN25VL/QWEN3VL (wa_pattern +
-  deepstack tensors), QWEN3A/DOTS3NOTE_A (conv-stem KV sets),
-  GLM4V/GLM5V/LING3VL/
-  EXAONE4_5 (window-attn index arrays + positions), MAGEVL
-  (rope_factors check), SENSENOVA_U1 (projection_dim head),
-  STEP3VL (conv downsamplers), INKLING2V (CLS tensors),
+  shared; missing piece named): QWEN3A/DOTS3NOTE_A (conv-stem KV sets),
   GEMMA4V/GEMMA4UV (patch-norm stacks), DEEPSEEK4V/DEEPSEEK41V
   (sentinel rows), HY_V4_FLASH (newline rows), KIMIK25-class done,
   MINIMAX_M3 (merger fc1/fc2 + rope theta KV), MUSE_GLIMMER
