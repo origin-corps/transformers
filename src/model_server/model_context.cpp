@@ -2170,10 +2170,13 @@ private:
             // NOT-IMPLEMENTED-TRACKED[E-073]: getting pre sampling logits is not yet supported with backend sampling
             use_backend_sampling &= !need_pre_sample_logits;
 
-            // NOT-IMPLEMENTED-TRACKED[E-074]: check verify if this actually works with TTS
+            // NOT-IMPLEMENTED-TRACKED[E-074]: backend sampling with TTS is
+            // unverified (TTS drives its own loop); disabled until verified.
             use_backend_sampling &= task.type != FUSION_SERVER_TASK_TYPE_TTS;
 
-            // NOT-IMPLEMENTED-TRACKED[E-075]: tmp until backend sampling is fully implemented
+            // NOT-IMPLEMENTED-TRACKED[E-075]: backend sampling is not fully
+            // implemented (pre-sampling logits unsupported, E-073); the
+            // fallback below is the safe path until then.
             if (use_backend_sampling) {
                 fusion_model_set_sampler(ctx_tgt, slot.id, fusion_common_sampler_get(slot.smpl.get()));
             } else {
