@@ -256,6 +256,22 @@ FusionTensor FusionArchGraphContext::sub(FusionTensor a, FusionTensor b) const {
     return out;
 }
 
+FusionTensor FusionArchGraphContext::mul_mat_id(FusionTensor w, FusionTensor x, FusionTensor ids) const {
+    auto* self = const_cast<FusionArchGraphContext*>(this);
+    if (!ids.present || ids.type != ArchElemType::I32 || x.ne_dim(1) != 1 || w.ne_dim(0) != x.ne_dim(0)) {
+        fail("mul_mat_id: needs I32 ids [n_used, tokens], x [in, 1, tokens], w [in, out, expert]");
+    }
+    FusionTensor out;
+    out.present = true;
+    out.type = x.type;
+    out.ne = {w.ne_dim(1), ids.ne_dim(0), x.ne_dim(2), x.ne_dim(3)};
+    out.nb = contiguous_strides(out.type, out.ne);
+    out.id = self->push_node(FusionOp::kMulMatId,
+                             {self->ensure_node(w).id, self->ensure_node(x).id, self->ensure_node(ids).id},
+                             out, {w.ne_dim(2), ids.ne_dim(0), 0, 0, 0, 0, 0, 2});
+    return out;
+}
+
 FusionTensor FusionArchGraphContext::mul(FusionTensor a, FusionTensor b) const {
     FusionTensor out = binary_shape(*this, FusionOp::kMul, a, b, "mul");
     const int32_t ia = ensure_node(a).id;
