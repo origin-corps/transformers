@@ -5207,8 +5207,9 @@ static struct quant_tensor_tensor * quant_tensor_interpolate_impl(
         int64_t               ne3,
         uint32_t              mode) {
     QUANT_TENSOR_ASSERT((mode & 0xFF) < QUANT_TENSOR_SCALE_MODE_COUNT);
-    // QT-UNSUPPORTED-VARIANT: implement antialias for modes other than bilinear
-    QUANT_TENSOR_ASSERT(!(mode & QUANT_TENSOR_SCALE_FLAG_ANTIALIAS) || (mode & 0xFF) == QUANT_TENSOR_SCALE_MODE_BILINEAR);
+    // Antialias is implemented for bilinear and bicubic on the CPU backend;
+    // nearest has no antialias filter (PyTorch semantics) and stays rejected.
+    QUANT_TENSOR_ASSERT(!(mode & QUANT_TENSOR_SCALE_FLAG_ANTIALIAS) || (mode & 0xFF) != QUANT_TENSOR_SCALE_MODE_NEAREST);
     QUANT_TENSOR_ASSERT(a->type == QUANT_TENSOR_TYPE_F32);
 
     struct quant_tensor_tensor * result = quant_tensor_new_tensor_4d(ctx, a->type, ne0, ne1, ne2, ne3);
@@ -5690,12 +5691,6 @@ static bool quant_tensor_flash_attn_ext_set_bias_validate(const struct quant_ten
         return false;
     }
 
-    if (!bias_idxs) {
-        // QT-UNSUPPORTED-VARIANT: support dense bias in the backends
-        QUANT_TENSOR_ASSERT(false);
-        return false;
-    }
-
     if (bias->ne[0] == 0 || bias->ne[1] != q->ne[2] || bias->ne[3] != 1) {
         return false;
     }
@@ -5704,6 +5699,11 @@ static bool quant_tensor_flash_attn_ext_set_bias_validate(const struct quant_ten
     }
     if (bias->ne[2] != q->ne[1]*q->ne[3]) {
         return false;
+    }
+    if (!bias_idxs) {
+        // Dense bias: one bin per KV position (identity bins in kernels);
+        // bins live in ne[0], ne[2] is the flattened q dim checked above.
+        return bias->ne[0] == mask->ne[0];
     }
     if (bias_idxs->type != QUANT_TENSOR_TYPE_I32 || !quant_tensor_is_contiguous(bias_idxs) || !quant_tensor_is_matrix(bias_idxs)) {
         return false;
@@ -5819,18 +5819,41 @@ struct quant_tensor_tensor * quant_tensor_ssm_conv(
     const int64_t n_t     = sx->ne[0] - d_conv + 1; // tokens per sequence
     const int64_t n_s     = sx->ne[2];
 
-    // QT-UNSUPPORTED-VARIANT: maybe support other strides than 1?
     QUANT_TENSOR_ASSERT(sx->ne[0] == d_conv - 1 + n_t);
     QUANT_TENSOR_ASSERT(sx->ne[1] == d_inner);
     QUANT_TENSOR_ASSERT(n_t >= 0);
 
     struct quant_tensor_tensor * result = quant_tensor_new_tensor_3d(ctx, QUANT_TENSOR_TYPE_F32, d_inner, n_t, n_s);
 
+    // Dilation defaults to 1 when unset (stride-1 behaviour); set via
+    // quant_tensor_ssm_conv_set_dilation() for dilated taps.
+    quant_tensor_set_op_params_i32(result, 0, 1);
+
     result->op     = QUANT_TENSOR_OP_SSM_CONV;
     result->src[0] = sx;
     result->src[1] = c;
 
     return result;
+}
+
+void quant_tensor_ssm_conv_set_dilation(
+        struct quant_tensor_tensor  * a,
+        int32_t               dilation) {
+    QUANT_TENSOR_ASSERT(a->op == QUANT_TENSOR_OP_SSM_CONV);
+    QUANT_TENSOR_ASSERT(dilation >= 1);
+    // The output was allocated by the builder assuming dilation 1; recompute
+    // its token count for the dilated span so kernel/builder shapes agree.
+    const struct quant_tensor_tensor * sx = a->src[0];
+    const struct quant_tensor_tensor * c  = a->src[1];
+    const int64_t n_t = sx->ne[0] - (c->ne[0] - 1) * dilation;
+    QUANT_TENSOR_ASSERT(n_t >= 0);
+    a->ne[1] = n_t;
+    if (quant_tensor_is_contiguous(a)) {
+        a->nb[1] = a->nb[0] * (uint64_t) a->ne[0];
+        a->nb[2] = a->nb[1] * (uint64_t) a->ne[1];
+        a->nb[3] = a->nb[2] * (uint64_t) a->ne[2];
+    }
+    quant_tensor_set_op_params_i32(a, 0, dilation);
 }
 
 // quant_tensor_ssm_scan
