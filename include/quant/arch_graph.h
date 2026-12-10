@@ -98,6 +98,8 @@ enum class FusionOp : int32_t {
     kScaleBias,
     kFill,
     kPoolMax1d,
+    kGeluErf,
+    kArgsortTopK,
 };
 
 const char* fusion_op_name(FusionOp op);
@@ -241,6 +243,10 @@ public:
     FusionTensor mul(FusionTensor a, FusionTensor b) const;
     FusionTensor div(FusionTensor a, FusionTensor b) const;
     FusionTensor gelu(FusionTensor a) const;
+    FusionTensor gelu_erf(FusionTensor a) const;
+    // Indices of the k largest values per column of [n, nt] scores
+    // -> I32 [k, nt] (order unspecified, as in tensor-core top_k).
+    FusionTensor argsort_top_k(FusionTensor scores, int64_t k) const;
     // xIELU activation; parameters recorded in fparams[0..3]
     // (alpha_n, alpha_p, beta, eps).
     FusionTensor xielu(FusionTensor a, float alpha_n, float alpha_p, float beta, float eps) const;
