@@ -440,7 +440,7 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 | `deepseek.py` | DeepseekModel (v1), DeepseekV2Model (MLA kv_b split, experts, MTP skip), DeepseekV32Model (indexer + NextN kept) | DeepseekOCR/OCR2/UnlimitedOCR vision towers, DeepseekV4 + DSpark + V4FlashVision, KimiVL/YoutuVL conditional-generation variants |
 | `glm.py` | Glm4Model + GlmOCR (nextn), Glm4MoeModel + SolarOpenModel, Glm4MoeLiteModel (deepseek2 wire), GlmMoeDsaModel (glm-dsa wire) | Glm5Next (KDA linear attention + nope-only MLA) |
 | `hunyuan.py` | HunYuanModel (dense; dynamic rope), HunYuanMoEModel (stacking, shared_mlp) | HYV3Model, HunyuanVL vision/text classes |
-| `minimax.py` | MiniMaxText01Model + MiniMaxM1 (suppress tokens, residual scale), MiniMaxM2Model (w1/w2/w3 stacking) | MiniMaxM3Model, DSpark draft, M3 vision Mmproj |
+| `minimax.py` | MiniMaxText01Model + MiniMaxM1 (suppress tokens, residual scale), MiniMaxM2Model (w1/w2/w3 stacking), MiniMaxM3Model (norm+1, sparse indexer, shared experts) | DSpark draft, M3 vision Mmproj |
 | `mimo.py` | MimoV2Model text (qkv split, SWA pattern, sinks, MXFP4 experts, MTP remap) | MiMoV2VisionAudio Mmproj; TP-sharded FP8 qkv loud-fails |
 | `sarashina2.py` | Sarashina2VLTextModel (llm. strip, norm. drop, wire llama) | Sarashina2VLVision Mmproj |
 | `dots3.py` | Dots3NoteModel text (SWA MLA geometry, lora rescale, indexer, MTP embed remap) | Dots3NoteMmproj |

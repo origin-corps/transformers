@@ -2504,7 +2504,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 125, "supported wire arch count is 125 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 126, "supported wire arch count is 126 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2532,7 +2532,8 @@ void test_supported_registry() {
               contains("beam") && contains("llama4") && contains("qwen3next") && contains("clover_moe") &&
               contains("metis16") && contains("raon1") && contains("kimi-linear") &&
               contains("lfm2") && contains("lfm2moe") && contains("lfm3") &&
-              contains("granitehybrid") && contains("graniteswitch") && contains("nemotron_h"),
+              contains("granitehybrid") && contains("graniteswitch") && contains("nemotron_h") &&
+              contains("minimax-m3"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -7598,6 +7599,69 @@ void test_nemotron_h_moe() {
     check(file.find_tensor("blk.0.exp_probs_b.bias") != nullptr, "nemotron_h e_score_correction present");
 }
 
+void test_minimax_m3() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"MiniMaxM3SparseForCausalLM\"],\"hidden_size\":8,\"intermediate_size\":16,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,\"rotary_dim\":4,"
+        "\"num_local_experts\":2,\"norm_topk_prob\":true,\"routed_scaling_factor\":2.5,"
+        "\"n_shared_experts\":1,\"moe_layer_freq\":[0,1],"
+        "\"sparse_attention_config\":{\"sparse_num_index_heads\":4,\"sparse_index_dim\":128,"
+        "\"sparse_topk_blocks\":8,\"sparse_block_size\":64,\"sparse_local_block\":2,"
+        "\"sparse_attention_freq\":[true,false]}}";
+    std::vector<FixtureTensor> tensors = {
+        {"model.embed_tokens.weight", {5, 8}, seq(100, 40)},
+        {"model.norm.weight", {8}, seq(1000, 8)},
+        {"lm_head.weight", {5, 8}, seq(1100, 40)},
+        {"model.layers.0.input_layernorm.weight", {8}, seq(800, 8)},
+        {"model.layers.0.self_attn.q_proj.weight", {8, 8}, seq(0, 64)},
+        {"model.layers.0.self_attn.k_proj.weight", {4, 8}, seq(200, 32)},
+        {"model.layers.0.self_attn.v_proj.weight", {4, 8}, seq(300, 32)},
+        {"model.layers.0.self_attn.o_proj.weight", {8, 8}, seq(400, 64)},
+        {"model.layers.0.self_attn.q_norm.weight", {4}, seq(1300, 4)},
+        {"model.layers.0.self_attn.k_norm.weight", {4}, seq(1400, 4)},
+        {"model.layers.0.self_attn.indexer.q_proj.weight", {8, 8}, seq(500, 64)},
+        {"model.layers.0.self_attn.indexer.k_proj.weight", {8, 8}, seq(600, 64)},
+        {"model.layers.0.self_attn.indexer.q_norm.weight", {8}, seq(700, 8)},
+        {"model.layers.0.self_attn.indexer.k_norm.weight", {8}, seq(710, 8)},
+        {"model.layers.0.post_attention_layernorm.weight", {8}, seq(900, 8)},
+        {"model.layers.0.block_sparse_moe.gate.weight", {2, 8}, seq(450, 16)},
+        {"model.layers.0.block_sparse_moe.e_score_correction", {2}, seq(460, 2)},
+        {"model.layers.0.block_sparse_moe.experts.0.w1.weight", {16, 8}, seq(2000, 128)},
+        {"model.layers.0.block_sparse_moe.experts.0.w3.weight", {16, 8}, seq(2100, 128)},
+        {"model.layers.0.block_sparse_moe.experts.0.w2.weight", {8, 16}, seq(2200, 128)},
+        {"model.layers.0.block_sparse_moe.experts.1.w1.weight", {16, 8}, seq(2300, 128)},
+        {"model.layers.0.block_sparse_moe.experts.1.w3.weight", {16, 8}, seq(2400, 128)},
+        {"model.layers.0.block_sparse_moe.experts.1.w2.weight", {8, 16}, seq(2500, 128)},
+        {"model.layers.0.block_sparse_moe.shared_experts.gate_proj.weight", {16, 8}, seq(2600, 128)},
+        {"model.layers.0.block_sparse_moe.shared_experts.up_proj.weight", {16, 8}, seq(2700, 128)},
+        {"model.layers.0.block_sparse_moe.shared_experts.down_proj.weight", {8, 16}, seq(2800, 128)},
+    };
+    const auto dir = make_fixture_dir("fixture_minimax_m3", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_minimax_m3.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "minimax-m3"), "minimax-m3 arch");
+    check(meta_is_u32(file, "minimax-m3.expert_shared_count", 1), "minimax-m3 shared count");
+    check(meta_is_u32(file, "minimax-m3.leading_dense_block_count", 1), "minimax-m3 leading dense from moe_layer_freq");
+    check(meta_is_u32(file, "minimax-m3.attention.indexer.head_count", 4), "minimax-m3 indexer heads");
+    check(meta_is_u32(file, "minimax-m3.attention.indexer.key_length", 128), "minimax-m3 indexer key length");
+    check(meta_is_u32(file, "minimax-m3.attention.indexer.top_k", 8), "minimax-m3 indexer topk blocks");
+    check(meta_is_u32(file, "minimax-m3.attention.indexer.block_size", 64), "minimax-m3 indexer block size");
+    check(meta_is_u32(file, "minimax-m3.attention.indexer.local_blocks", 2), "minimax-m3 indexer local blocks");
+    const auto* types = file.find_metadata("minimax-m3.attention.indexer.types");
+    check(types != nullptr && types->array_value.size() == 2 && types->array_value[0].bool_value &&
+              !types->array_value[1].bool_value,
+          "minimax-m3 indexer types");
+    const auto* in_norm = file.find_tensor("blk.0.attn_norm.weight");
+    check(in_norm != nullptr && read_f32(*in_norm)[0] == 801.0f, "minimax-m3 norm+1 shift");
+    check(file.find_tensor("blk.0.indexer.q_proj.weight") != nullptr, "minimax-m3 indexer q present");
+    const auto* gate_exps = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(gate_exps != nullptr && gate_exps->dimensions == std::vector<uint64_t>({8, 16, 2}),
+          "minimax-m3 experts stacked");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -7883,6 +7947,7 @@ int main() {
     test_granite_switch();
     test_nemotron_h();
     test_nemotron_h_moe();
+    test_minimax_m3();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
