@@ -590,8 +590,11 @@ std::vector<std::unique_ptr<fusion_server_field>> fusion_server_make_tts_schema(
 }
 
 void fusion_server_eval_tts_schema(const fusion_common_params & params_base, fusion_server_task & task, const fusion_server_json & data) {
-    // baseline defaults, individual requests can override them
-    // NOT-IMPLEMENTED-TRACKED[E-111] @ngxson : change the default values based on model
+    // baseline defaults, individual requests can override them.
+    // The 0/0/-1 sentinels below mean "not given": the backbone sampler then
+    // keeps params_base values, and the audio side uses the model's own
+    // gen_temp/gen_top_k hparams defaults (fusion_mtmd gen defaults) - so
+    // per-model defaults already apply downstream; no per-model table here.
     task.params.sampling = params_base.sampling;
     task.params.sampling.penalty_repeat = 1.05f;
     task.params.n_predict = -1;

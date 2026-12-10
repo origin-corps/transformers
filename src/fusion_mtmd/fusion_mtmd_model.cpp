@@ -5632,9 +5632,10 @@ int fusion_mtmd_model::n_mmproj_embd() const {
     }
 }
 
-// NOT-IMPLEMENTED-TRACKED[E-045] @ngxson : this is no longer correct with fusion_mtmd_batch API
-// this was only meant to be used by qwen-vl-based models, to fuse 2 input images into one (qwen-vl video support)
-// this logic should be refactored in near future to distinctly handle "merge frames" and "batching"
+// NOT-IMPLEMENTED-TRACKED[E-045]: frame merging for qwen-vl video (2
+// frames fused) predates the fusion_mtmd_batch API; distinctly handling
+// "merge frames" vs "batching" is blocked on a merge-frames batch API
+// entry point (tokenize + graph must agree on padded counts, E-016).
 int fusion_mtmd_model::n_temporal_merge() const {
     switch (proj_type) {
         case FUSION_MTMD_PROJECTOR_TYPE_QWEN2VL:

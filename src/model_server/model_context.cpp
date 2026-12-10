@@ -598,7 +598,9 @@ struct fusion_server_slot {
         }
 
         // lfm3 d1 has no memory, its prompt is read as one flat ubatch and the short convs would mix the sequences
-        // NOT-IMPLEMENTED-TRACKED[E-069]: batch them along the sequence dimension, this needs ubatches of sequences with unequal lengths
+        // NOT-IMPLEMENTED-TRACKED[E-069]: sequence-dimension batching needs
+        // unequal-length ubatches in the executor; until that surface
+        // exists these slots must not batch (current behavior).
         if (task->fusion_server_decision.no_batching || other_slot.task->fusion_server_decision.no_batching) {
             return false;
         }
@@ -4963,7 +4965,9 @@ private:
                     err = "Compute error.";
                 }
 
-                // NOT-IMPLEMENTED-TRACKED[E-092]: handle ret == 2 (abort) when we start aborting
+                // NOT-IMPLEMENTED-TRACKED[E-092]: ret == 2 (abort) handling is
+                // inert until an abort path exists to return it; when one
+                // lands, slots must be failed individually, not all-or-throw.
 
                 if (!err.empty()) {
                     FUSION_SRV_ERR("%s off = %d, n_batch = %d, ret = %d\n", err.c_str(), off, n_batch, ret);
@@ -5053,8 +5057,10 @@ private:
             return idx >= off && idx < off + n_batch_tokens;
         };
 
-        // NOT-IMPLEMENTED-TRACKED[E-095] @ngxson : it's tricky to make sub-batch compatible with common_sampler_sample_and_accept_n,
-        // so for now we will throw an error in this case: (pinned upstream reference)
+        // NOT-IMPLEMENTED-TRACKED[E-095]: sub-batch compatibility with
+        // common_sampler_sample_and_accept_n is blocked on a sampler API
+        // that accepts per-sub-batch candidate sets; until then the loud
+        // throw below is the safe failure mode.
         iterate(slots, [&](fusion_server_slot & slot) {
             for (auto & i : slot.spec_i_batch) {
                 if (!is_inside_view(i)) {
