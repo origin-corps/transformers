@@ -1066,9 +1066,9 @@ void fusion_server_realtime_conversation(const fusion_server_realtime_deps & dep
 //
 
 fusion_server_realtime_slot::fusion_server_realtime_slot(fusion_model_context * ctx, fusion_mtmd_context * mctx, fusion_model_seq_id seq_id, int32_t n_ctx,
-                                           const fusion_common_params_sampling & sampling, fusion_server_response & queue_results, int id_task, int index)
+                                           const fusion_common_params_sampling & sampling, fusion_server_response & queue_results, int id_task)
     : ctx(ctx), model(fusion_model_get_model(ctx)), vocab(fusion_model_model_get_vocab(fusion_model_get_model(ctx))), mctx(mctx), seq_id(seq_id),
-      n_ctx(n_ctx), sampling(sampling), queue_results(queue_results), id_task(id_task), index(index) {
+      n_ctx(n_ctx), sampling(sampling), queue_results(queue_results), id_task(id_task) {
     if (fusion_mtmd_gen_audio_get_info(mctx).type != FUSION_MTMD_GEN_AUDIO_TYPE_NONE) {
         gen.init(ctx, mctx);
     }
@@ -1105,7 +1105,6 @@ bool fusion_server_realtime_slot::fail(const std::string & msg, enum fusion_serv
 void fusion_server_realtime_slot::fusion_server_send_result(fusion_common_chat_input content, std::vector<float> audio, bool response_done) {
     auto res = std::make_unique<fusion_server_task_result_realtime>();
     res->id            = id_task;
-    res->index         = index;
     res->content       = std::move(content);
     res->audio         = std::move(audio);
     res->response_done = response_done;
