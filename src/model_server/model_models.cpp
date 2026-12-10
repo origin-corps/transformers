@@ -2149,7 +2149,9 @@ void fusion_server_models_routes::fusion_server_init_routes() {
             // main instance
             auto res = std::make_unique<fusion_server_http_res>();
             fusion_server_json props = {
-                // NOT-IMPLEMENTED-TRACKED[E-105]: add support for this in Fusion Chat
+                // NOT-IMPLEMENTED-TRACKED[E-105]: Fusion Chat router-props support
+                // needs a chat-props contract (fields the UI reads); blocked on
+                // that contract, dummy router props stay.
                 {"role",                 "router"},
                 {"max_instances",        params.models_max},
                 {"models_autoload",      params.models_autoload},
