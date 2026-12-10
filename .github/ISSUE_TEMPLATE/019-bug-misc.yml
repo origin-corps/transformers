@@ -8,17 +8,19 @@ body:
       value: >
         Thanks for taking the time to fill out this bug report!
         This issue template is intended for miscellaneous bugs that don't fit into any other category.
-        If you encountered the issue while using an external UI or server frontend,
+        If you encountered the issue while using an external UI (e.g. ollama),
         please reproduce your issue using one of the examples/binaries in this repository.
 
-        Please fill out this template yourself, copypasting language model outputs is [strictly prohibited](https://github.com/origin-labs-ai/transformers/blob/main/CONTRIBUTING.md).
+        Please fill out this template yourself, copypasting language model outputs is [strictly prohibited](https://github.com/ggml-org/llama.cpp/blob/master/CONTRIBUTING.md#ai-usage-policy).
   - type: textarea
     id: version
     attributes:
       label: Name and Version
       description: Which version of our software is affected? (You can use `--version` to get a version string.)
       placeholder: |
-        git rev-parse HEAD + cmake configure line + compiler (see README build instructions)
+        $./llama-cli --version
+        version: 2999 (42b4109e)
+        built with cc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0 for x86_64-linux-gnu
     validations:
       required: true
   - type: dropdown
@@ -38,15 +40,15 @@ body:
   - type: dropdown
     id: module
     attributes:
-      label: Which Transformers-Fusion modules do you know to be affected?
+      label: Which llama.cpp modules do you know to be affected?
       multiple: true
       options:
         - Documentation/Github
-        - core quant_* libraries
-        - quant_infer
-        - quant_server
-        - quant_bench
-        - quant_quantize
+        - libllama (core library)
+        - llama-cli
+        - llama-server
+        - llama-bench
+        - llama-quantize
         - Python/Bash scripts
         - Test code
         - Other (Please specify in the next section)
@@ -57,7 +59,7 @@ body:
     attributes:
       label: Command line
       description: >
-        Please provide the exact commands you entered, if applicable. For example: `quant_server ...`, `quant_infer ...`, etc.
+        Please provide the exact commands you entered, if applicable. For example: `llama-server -m ... -c ...`, `llama-cli -m ...`, etc.
         This will be automatically formatted into code, so no need for backticks.
       render: shell
     validations:
@@ -85,9 +87,9 @@ body:
       label: Relevant log output
       description: >
           If applicable, please copy and paste any relevant log output, including any generated text.
-          If you are encountering problems specifically with the parameter-fitting path, always upload `--verbose` logs as well.
+          If you are encountering problems specifically with the `llama_params_fit` module, always upload `--verbose` logs as well.
           For very long logs (thousands of lines), please upload them as files instead; the `--log-file` CLI argument can be used for this purpose.
-          On Linux you can alternatively redirect the console output of any command into a file by appending ` > fusion.log 2>&1` to your command.
+          On Linux you can alternatively redirect the console output of any command into a file by appending ` > llama.log 2>&1` to your command.
       value: |
         <details>
         <summary>Logs</summary>

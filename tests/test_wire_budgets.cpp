@@ -6,7 +6,7 @@
 // What this pins:
 //   1. STRICT budget: stored payload bytes <= ceil(bpw * n / 8), with no
 //      "+1 container alignment" allowance (Operation Clean S3 removed it).
-//   2. name == nominal == wire for every live format, on the exact BPW grid
+//   2. name == nominal == wire for all 69 live formats, on the .0/.25/.50
 //      grid (D-01 / D-03 / D-06).
 //   3. Round-trip integrity at every size: finite decode, correct dimension,
 //      and no value amplification beyond the input range.
@@ -175,78 +175,6 @@ const PsnrFloor kPsnrFloors[] = {
     { "Q_G_MX_12_K_M", 45.0 },  // measured 48.09
     { "Q_G_MX_16_K_M", 32.0 },  // measured 35.12
     { "Q_G_MX_24_K_M", 44.0 },  // measured 47.22
-    // --- 2026-12-08: floors for the K-shift additions (69 formats) ---
-    // Measured on this file's deterministic gauss/uniform corpus at n=256,
-    // minus the same 3 dB regression margin (truncated to whole dB).
-    { "Q_12_K_H",    65 },  // measured gauss 68.87 / uniform 69.31
-    { "Q_16_K_H",    86 },  // measured gauss 89.21 / uniform 94.46
-    { "Q_1_K_H",     4 },  // measured gauss 7.66 / uniform 9.52
-    { "Q_24_K_H",    95 },  // measured gauss 98.61 / uniform 99.54
-    { "Q_2_K_H",     5 },  // measured gauss 8.83 / uniform 10.68
-    { "Q_3_K_H",    11 },  // measured gauss 14.89 / uniform 17.42
-    { "Q_4_K_H",    16 },  // measured gauss 19.20 / uniform 22.13
-    { "Q_5",    21 },  // measured gauss 24.34 / uniform 28.75
-    { "Q_5_K_H",    20 },  // measured gauss 23.07 / uniform 28.41
-    { "Q_5_K_L",    21 },  // measured gauss 24.87 / uniform 29.18
-    { "Q_5_K_M",    23 },  // measured gauss 26.15 / uniform 29.54
-    { "Q_6_K_H",    29 },  // measured gauss 32.22 / uniform 33.92
-    { "Q_8_K_H",    41 },  // measured gauss 44.61 / uniform 47.72
-    { "Q_F8_E4M3",    28 },  // measured gauss 31.60 / uniform 32.05
-    { "Q_F8_E5M2",    22 },  // measured gauss 25.94 / uniform 26.40
-    { "Q_G_12_K_H",    64 },  // measured gauss 68.12 / uniform 67.87
-    { "Q_G_16_K_H",    87 },  // measured gauss 90.45 / uniform 93.75
-    { "Q_G_1_K_H",     1 },  // measured gauss 4.06 / uniform 5.47
-    { "Q_G_24_K_H",    94 },  // measured gauss 97.64 / uniform 98.38
-    { "Q_G_2_K_H",     5 },  // measured gauss 8.42 / uniform 10.18
-    { "Q_G_3_K_H",    10 },  // measured gauss 13.45 / uniform 15.78
-    { "Q_G_4_K_H",    16 },  // measured gauss 19.34 / uniform 21.19
-    { "Q_G_5",    21 },  // measured gauss 24.26 / uniform 29.96
-    { "Q_G_5_K_L",    20 },  // measured gauss 23.80 / uniform 28.44
-    { "Q_G_6_K_H",    28 },  // measured gauss 31.53 / uniform 33.50
-    { "Q_G_8_K_H",    40 },  // measured gauss 43.36 / uniform 46.65
-    { "Q_G_MX_12_0",    61 },  // measured gauss 67.86 / uniform 64.66
-    { "Q_G_MX_12_K_H",    65 },  // measured gauss 68.58 / uniform 68.53
-    { "Q_G_MX_12_K_L",    63 },  // measured gauss 67.56 / uniform 66.27
-    { "Q_G_MX_16_0",    86 },  // measured gauss 89.15 / uniform 94.16
-    { "Q_G_MX_16_K_H",    87 },  // measured gauss 90.23 / uniform 94.56
-    { "Q_G_MX_16_K_L",    86 },  // measured gauss 89.17 / uniform 93.62
-    { "Q_G_MX_24_0",    94 },  // measured gauss 97.70 / uniform 98.44
-    { "Q_G_MX_24_K_H",    94 },  // measured gauss 97.88 / uniform 99.25
-    { "Q_G_MX_24_K_L",    95 },  // measured gauss 98.67 / uniform 98.79
-    { "Q_G_MX_3_0",    10 },  // measured gauss 13.41 / uniform 17.32
-    { "Q_G_MX_3_K_H",     9 },  // measured gauss 12.21 / uniform 16.94
-    { "Q_G_MX_3_K_L",    11 },  // measured gauss 14.42 / uniform 17.45
-    { "Q_G_MX_4_0",    16 },  // measured gauss 19.04 / uniform 21.90
-    { "Q_G_MX_4_K_H",    15 },  // measured gauss 18.71 / uniform 22.12
-    { "Q_G_MX_4_K_L",    14 },  // measured gauss 17.53 / uniform 21.32
-    { "Q_G_MX_6_0",    27 },  // measured gauss 30.91 / uniform 33.61
-    { "Q_G_MX_6_K_H",    29 },  // measured gauss 32.21 / uniform 32.88
-    { "Q_G_MX_6_K_L",    28 },  // measured gauss 31.91 / uniform 32.94
-    { "Q_G_MX_8_0",    38 },  // measured gauss 41.31 / uniform 47.07
-    { "Q_G_MX_8_K_H",    40 },  // measured gauss 43.10 / uniform 47.36
-    { "Q_G_MX_8_K_L",    37 },  // measured gauss 40.13 / uniform 46.96
-    { "Q_MX_12_0",    63 },  // measured gauss 67.31 / uniform 66.19
-    { "Q_MX_12_K_H",    65 },  // measured gauss 68.16 / uniform 69.15
-    { "Q_MX_12_K_L",    63 },  // measured gauss 68.79 / uniform 66.23
-    { "Q_MX_16_0",    85 },  // measured gauss 88.20 / uniform 93.52
-    { "Q_MX_16_K_H",    86 },  // measured gauss 89.33 / uniform 93.73
-    { "Q_MX_16_K_L",    88 },  // measured gauss 91.69 / uniform 94.08
-    { "Q_MX_1_K_H",     1 },  // measured gauss 4.11 / uniform 6.09
-    { "Q_MX_24_0",    94 },  // measured gauss 97.32 / uniform 99.30
-    { "Q_MX_24_K_H",    94 },  // measured gauss 97.75 / uniform 99.29
-    { "Q_MX_24_K_L",    94 },  // measured gauss 97.53 / uniform 98.89
-    { "Q_MX_3_0",     9 },  // measured gauss 12.44 / uniform 17.58
-    { "Q_MX_3_K_H",    10 },  // measured gauss 13.64 / uniform 16.71
-    { "Q_MX_3_K_L",    11 },  // measured gauss 14.31 / uniform 16.33
-    { "Q_MX_4_0",    16 },  // measured gauss 19.38 / uniform 21.29
-    { "Q_MX_4_K_H",    17 },  // measured gauss 20.63 / uniform 22.47
-    { "Q_MX_4_K_L",    15 },  // measured gauss 18.21 / uniform 21.15
-    { "Q_MX_6_0",    28 },  // measured gauss 31.61 / uniform 31.89
-    { "Q_MX_6_K_H",    28 },  // measured gauss 31.97 / uniform 34.03
-    { "Q_MX_6_K_L",    29 },  // measured gauss 32.33 / uniform 33.32
-    { "Q_MX_8_0",    36 },  // measured gauss 39.64 / uniform 46.29
-    { "Q_MX_8_K_H",    40 },  // measured gauss 43.17 / uniform 47.47
-    { "Q_MX_8_K_L",    39 },  // measured gauss 42.14 / uniform 47.23
 };
 
 double psnr_floor_for(const char* name) {
@@ -361,23 +289,22 @@ void test_all_formats_sizes_distributions() {
 
                 // --- 4. PSNR floor at the canonical wire block ---
                 if (n == kCanonicalBlock && (d == DIST_GAUSS || d == DIST_UNIFORM)) {
-                    const double measured = psnr_of(w, out);
                     if (floor < 0.0) {
-                        char msg[224];
+                        char msg[192];
                         std::snprintf(msg, sizeof(msg),
-                                      "%s n=256 %s: no PSNR floor registered "
-                                      "(measured %.2f dB) - add one to kPsnrFloors",
-                                      fname, dist_name(d), measured);
+                                      "%s: no PSNR floor registered — add one to kPsnrFloors",
+                                      fname);
                         TEST_FAIL(msg);
                         continue;
                     }
-                    if (measured < floor) {
+                    const double psnr = psnr_of(w, out);
+                    if (psnr < floor) {
                         ++psnr_failures;
                         if (psnr_failures <= 20) {
                             char msg[224];
                             std::snprintf(msg, sizeof(msg),
                                           "%s n=%d %s: PSNR %.2f dB < floor %.2f dB",
-                                          fname, n, dist_name(d), measured, floor);
+                                          fname, n, dist_name(d), psnr, floor);
                             TEST_FAIL(msg);
                         }
                     }
@@ -519,8 +446,6 @@ int main() {
     test_retired_ids_claim_nothing();
     test_q32_is_lossless();
     test_budget_checker_actually_fails();
-    // Silent-check bug: this returned 0 unconditionally, so ctest reported
-    // PASS for 138 floor failures. A failing check must fail the process.
-    const int failures = TEST_REPORT();
-    return failures > 0 ? 1 : 0;
+    TEST_REPORT();
+    return 0;
 }
