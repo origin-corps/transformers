@@ -123,4 +123,50 @@ bool load_quant_arch_file(const std::string& path, QuantArchPayloads& out,
 std::unordered_map<std::string, FusionExecutorInput> quant_arch_payload_inputs(
     const QuantArchPayloads& payloads);
 
+// ---- Universal .quant adapter (ONE entry surface) ----
+//
+// classify_quant_file sniffs QUA1 magic + header flags + config-section
+// magic without loading, so ANY .quant file routes to exactly one
+// consumer class:
+//   kQmn1Manifest  QMN1 config (this slice's writer; manifest-only or
+//                  Q_32 payload blocks)          -> arch factory
+//   kQw01Wire      QUANT_FLAG_WIRE_SECTION       -> arch factory (payload)
+//   kFqm1Envelope  config "FQM1" + JSON           -> arch factory (manifest
+//                  derived; tensor payloads via QuantReader Q_32 blocks)
+//   kMtmdq1        config "MTMDQ1\0\0"           -> mtmd loader (mmproj)
+//   kHqnt1         config "HQNT..."              -> mtmd loader (audio)
+//   kBareFlat      config_size=0, no wire section -> loud by name
+//   kUnknown       not QUA1 / unreadable          -> loud by name
+//   kInvalid       corrupt header/tables          -> loud by name
+enum class QuantFileClass : int32_t {
+    kUnknown = 0,
+    kInvalid,
+    kBareFlat,
+    kQmn1Manifest,
+    kQw01Wire,
+    kFqm1Envelope,
+    kMtmdq1,
+    kHqnt1,
+};
+
+const char* quant_file_class_name(QuantFileClass cls);
+
+QuantFileClass classify_quant_file(const std::string& path);
+
+// ONE entry surface: loads ANY .quant file and routes it. Text archs
+// (QMN1/QW01/FQM1) open through the arch factory with decoded F32/I32
+// payloads filled; mmproj classes (MTMDQ1/HQNT1) are classified and
+// named for the mtmd loader (this core surface never fakes a vision/
+// audio model: `error` names the mtmd consumer and `cls` carries the
+// class). Bare/unknown/invalid files fail loudly by name.
+struct QuantUniversalLoad {
+    QuantFileClass cls = QuantFileClass::kUnknown;
+    QuantArchPayloads payloads; // valid for text-arch classes on success
+};
+
+bool load_quant_universal(const std::string& path, QuantUniversalLoad& out,
+                          std::string* error);
+ArchFactoryResult make_arch_model_from_quant_universal(const std::string& path,
+                                                       QuantUniversalLoad* load_out = nullptr);
+
 } // namespace quant

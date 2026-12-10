@@ -209,6 +209,21 @@ in the catalogs section; the named gates:
 | test_protected | softmax parity etc. — the conformance surface |
 | test_kv_cache_quant4 | the real tested Q4KV cache |
 
+## 📦 Native `.quant` format (primary) — third-party formats deprecated
+
+Fusion's native primary model format is **`.quant`** (QUA1
+container). Third-party format support (GGUF wire types,
+GPTQ/AWQ/NF4/FP8/EXL3 adapters, tensor-core wire types as a file
+format) is **deprecated as the primary path**: adapters remain
+temporarily for compatibility (removal "later", no date), GGUF
+writers are bridge-only, and **new work must target `.quant`**.
+The universal adapter contract and per-class routing table
+(QMN1 / QW01 wire / FQM1 envelope / MTMDQ1 / HQNT1) are documented
+in `docs/quant-native-format.md`; the ONE core entry surface is
+`classify_quant_file` / `load_quant_universal` /
+`make_arch_model_from_quant_universal` in
+`include/quant/quant_arch_load.h`.
+
 ## 📐 The dtype contract
 
 Every tensor knows its dtype at every stage. The contract:
