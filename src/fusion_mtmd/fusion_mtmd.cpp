@@ -1772,6 +1772,18 @@ void fusion_mtmd_free(fusion_mtmd_context * ctx) {
     delete ctx;
 }
 
+// DeepSeek4V lead padding (E-022): the text model perceives input in
+// blocks of 4 tokens (COMPRESS_PAD_TO, the CSA compress ratio), so an
+// image's first entry is padded to align the chunk start to the block.
+static int32_t fusion_mtmd_deepseek4v_lead_pad(const std::vector<fusion_mtmd_input_chunk> & prior_entries) {
+    constexpr int32_t align = 4;
+    size_t n_past = 0;
+    for (const auto & e : prior_entries) {
+        n_past += fusion_mtmd_input_chunk_get_n_tokens(&e);
+    }
+    return align - 1 - static_cast<int32_t>(n_past % align);
+}
+
 std::vector<std::vector<const fusion_mtmd_bitmap *>> fusion_mtmd_group_mergeable_bitmaps(std::vector<fusion_mtmd_internal_part> & parts, int n_merge) {
     std::vector<std::vector<const fusion_mtmd_bitmap *>> output;
     for (size_t i = 0; i < parts.size(); i++) {
@@ -2066,45 +2078,54 @@ struct fusion_mtmd_tokenizer {
                 add_text(fusion_mtmd_format("image %ux%u<|media_content|>", bitmaps[0]->nx, bitmaps[0]->ny), true);
             }
 
-            // NOT-IMPLEMENTED-TRACKED[E-021] @ngxson : this is quite hacky because preprocessor only support batch with one single element, that need to be fixed in the future (e.g. by changing the preprocessor interface always take single input)
-
+            // Preprocess via the batch interface (E-021), preserving input
+            // order: contiguous still runs go through preprocess_batch in
+            // one call; video frames keep their per-frame entry point.
             fusion_mtmd_image_preproc_out preproc_out;
-
-            for (const auto * bmp : bitmaps) {
-                // sanity check
-                QUANT_TENSOR_ASSERT(!bmp->is_audio);
-                QUANT_TENSOR_ASSERT(ctx->image_preproc != nullptr);
-                if (bmp->nx <= 0 || bmp->ny <= 0) {
-                    LOG_ERR("%s: error: invalid bitmap dimensions: nx = %d, ny = %d\n",
-                            __func__, bmp->nx, bmp->ny);
-                    return 2;
-                }
-
-                // convert fusion_mtmd_bitmap to fusion_mtmd_image_u8
-                fusion_mtmd_image_u8 img_u8;
-                img_u8.set_size(
-                    {(int)bmp->nx, (int)bmp->ny},
-                    bmp->is_placeholder());
-                img_u8.cpy_buf(bmp->get_ro_buf());
-
-                // preprocess image
-                fusion_mtmd_image_preproc_out tmp_preproc_out = bmp->is_video_frame()
-                    ? ctx->image_preproc->preprocess_video_frame(img_u8)
-                    : ctx->image_preproc->preprocess(img_u8);
-
-                // move entries and grid dimensions to the "global" preproc_out
-                for (auto & entry : tmp_preproc_out.entries) {
-                    preproc_out.entries.emplace_back(std::move(entry));
-                }
-
-                // for llava-uhd style, we need to handle grid too
-                // we don't care about overwriting these values for now because the case where bitmaps.size() > 1 is only for frame merging (qwen-vl), not supported by llava-uhd
-                if ((tmp_preproc_out.grid_x > 0 && tmp_preproc_out.grid_y > 0)
-                        || tmp_preproc_out.has_overview()) {
-                    QUANT_TENSOR_ASSERT(bitmaps.size() == 1);
-                    preproc_out.grid_x = tmp_preproc_out.grid_x;
-                    preproc_out.grid_y = tmp_preproc_out.grid_y;
-                    preproc_out.overview = std::move(tmp_preproc_out.overview);
+            {
+                for (size_t bi = 0; bi < bitmaps.size();) {
+                    const auto * bmp = bitmaps[bi];
+                    QUANT_TENSOR_ASSERT(!bmp->is_audio);
+                    QUANT_TENSOR_ASSERT(ctx->image_preproc != nullptr);
+                    if (bmp->nx <= 0 || bmp->ny <= 0) {
+                        LOG_ERR("%s: error: invalid bitmap dimensions: nx = %d, ny = %d\n",
+                                __func__, bmp->nx, bmp->ny);
+                        return 2;
+                    }
+                    auto to_u8 = [](const fusion_mtmd_bitmap * b) {
+                        fusion_mtmd_image_u8 img_u8;
+                        img_u8.set_size({(int) b->nx, (int) b->ny}, b->is_placeholder());
+                        img_u8.cpy_buf(b->get_ro_buf());
+                        return img_u8;
+                    };
+                    if (bmp->is_video_frame()) {
+                        auto tmp = ctx->image_preproc->preprocess_video_frame(to_u8(bmp));
+                        for (auto & entry : tmp.entries) {
+                            preproc_out.entries.emplace_back(std::move(entry));
+                        }
+                        bi++;
+                        continue;
+                    }
+                    std::vector<fusion_mtmd_image_u8> stills;
+                    while (bi < bitmaps.size() && !bitmaps[bi]->is_video_frame()) {
+                        if (bitmaps[bi]->nx <= 0 || bitmaps[bi]->ny <= 0) {
+                            LOG_ERR("%s: error: invalid bitmap dimensions: nx = %d, ny = %d\n",
+                                    __func__, bitmaps[bi]->nx, bitmaps[bi]->ny);
+                            return 2;
+                        }
+                        stills.push_back(to_u8(bitmaps[bi]));
+                        bi++;
+                    }
+                    auto tmp = ctx->image_preproc->preprocess_batch(stills);
+                    for (auto & entry : tmp.entries) {
+                        preproc_out.entries.emplace_back(std::move(entry));
+                    }
+                    if ((tmp.grid_x > 0 && tmp.grid_y > 0) || tmp.has_overview()) {
+                        QUANT_TENSOR_ASSERT(bitmaps.size() == 1);
+                        preproc_out.grid_x = tmp.grid_x;
+                        preproc_out.grid_y = tmp.grid_y;
+                        preproc_out.overview = std::move(tmp.overview);
+                    }
                 }
             }
 
@@ -2207,13 +2228,7 @@ struct fusion_mtmd_tokenizer {
                 if (ctx->proj_type_v() == FUSION_MTMD_PROJECTOR_TYPE_DEEPSEEK4V) {
                     // the text model perceives input in blocks of N tokens (N = COMPRESS_PAD_TO = 4, same as the CSA compress ratio)
                     // image need to be aligned to block size, while adding IMAGE_PAD embeddings to the beginning
-                    // NOT-IMPLEMENTED-TRACKED[E-022] @ngxson : maybe refactor this in the future
-                    constexpr int32_t align = 4;
-                    size_t n_past = 0;
-                    for (const auto & e : cur.entries) {
-                        n_past += fusion_mtmd_input_chunk_get_n_tokens(&e);
-                    }
-                    preproc_out.entries[0].lead_pad = align - 1 - (int32_t)(n_past % align);
+                    preproc_out.entries[0].lead_pad = fusion_mtmd_deepseek4v_lead_pad(cur.entries);
                 }
 
                 size_t n_tokens = 0;
