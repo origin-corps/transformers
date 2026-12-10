@@ -171,15 +171,32 @@ MixDescriptor FormatRegistry::get_four_mix(float target_bpw) {
 }
 
 FormatDescriptor FormatRegistry::find_closest_single(float target_bpw) {
+    // D-35 Gate-Lift (T-KS2 reconciliation): a registered format is ELIGIBLE
+    // for selection only once it is not LOCKED. D-35 says LOCKED = valid id +
+    // writer-refuse + registry-skip in find_closest_single until T-KS3 codec +
+    // T-KS4 benches land (LOCKED -> GATED -> LIVE). The new K-shift ids are
+    // registered in RegFormat + mapped, but LOCKED, so they are skipped here.
+    // format_is_quarantined (D-13, exactly the 14 MX ids) is a SEPARATE axis;
+    // test_mx_quarantine's "registered-14" count is NOT changed by K-shift
+    // registrations. select_best_mix's safe-default is separate (below).
     const auto& singles = get_all_singles();
-    if (singles.empty()) return {};
-    FormatDescriptor best = singles[0];
-    float best_dist = std::fabs(singles[0].bpw - target_bpw);
-    for (size_t i = 1; i < singles.size(); i++) {
-        float d = std::fabs(singles[i].bpw - target_bpw);
-        if (d < best_dist) { best_dist = d; best = singles[i]; }
+    // Only registered, non-LOCKED singles are candidates.
+    bool have = false;
+    FormatDescriptor best{};
+    float best_dist = 0.0f;
+    for (const auto& s : singles) {
+        const Format wf = regformat_to_format(s.id);
+        if (!format_is_valid(wf) || format_is_locked(wf)) continue;   // D-35 skip
+        const float d = std::fabs(s.bpw - target_bpw);
+        if (!have || d < best_dist) { have = true; best_dist = d; best = s; }
     }
-    return best;
+    if (have) return best;
+    // Honest safe-default (D-35): if every registered single is LOCKED/unusable,
+    // fall back to Q_32 (lossless) rather than returning a locked/writer-refused
+    // format. Never silently emit a codec-less format.
+    for (const auto& s : singles)
+        if (s.id == RegFormat::Q_32) return s;
+    return singles.empty() ? FormatDescriptor{} : singles[0];
 }
 
 QuantResult FormatRegistry::quantize(const float* data, int64_t n,
