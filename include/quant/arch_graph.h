@@ -100,6 +100,7 @@ enum class FusionOp : int32_t {
     kPoolMax1d,
     kGeluErf,
     kArgsortTopK,
+    kStep,
 };
 
 const char* fusion_op_name(FusionOp op);
@@ -261,6 +262,8 @@ public:
     FusionTensor exp(FusionTensor a) const;
     FusionTensor scale(FusionTensor a, float f) const;
     FusionTensor scale_bias(FusionTensor a, float scale, float bias) const;
+    // Heaviside step: 1 where a > 0, else 0 (ggml step semantics).
+    FusionTensor step(FusionTensor a) const;
     FusionTensor fill(FusionTensor a, float value) const;
     FusionTensor pool_max_1d(FusionTensor a, int64_t kernel, int64_t stride, int64_t pad) const;
     FusionTensor clamp(FusionTensor a, float lo, float hi) const;
@@ -341,7 +344,17 @@ public:
                                float router_softcap = 0.0f, // tanh router logit cap before gating
                                float situ_beta = 0.0f, // kSitu beta (recorded in fparams_ext[0])
                                float situ_linear_beta = 0.0f, // kSitu linear beta (recorded in fparams_ext[1])
-                               float weights_norm_eps = 0.0f) const; // norm_w sum clamp eps (fparams_ext[2]; 0 = legacy default)
+                               float weights_norm_eps = 0.0f, // norm_w sum clamp eps (fparams_ext[2]; 0 = legacy default)
+                               // Optional caller-selected expert ids
+                               // ([n_expert_used, n_tokens] I32), appended
+                               // as the last node input (after
+                               // post_exp_norm) and flagged in
+                               // fparams_ext[3]; the executor gathers
+                               // weights by these ids instead of running
+                               // argsort_top_k over probs (Zaya1 router:
+                               // selection by biased scores, weights from
+                               // the full-width softmax probs).
+                               FusionTensor expert_ids = FusionTensor::absent()) const;
     struct Qkv {
         FusionTensor q;
         FusionTensor k;
