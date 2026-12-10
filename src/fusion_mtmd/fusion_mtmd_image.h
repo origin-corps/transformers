@@ -42,6 +42,25 @@ struct fusion_mtmd_image_preprocessor {
 
     virtual ~fusion_mtmd_image_preprocessor() = default;
     virtual fusion_mtmd_image_preproc_out preprocess(const fusion_mtmd_image_u8 & img) const = 0;
+    // Batch form (E-021): default loops the single-image entry point and
+    // concatenates entries (grid/overview only honored for size-1 batches,
+    // matching the tokenizer's previous per-image loop). Per-model batch
+    // overrides can later process multiple images in one call.
+    virtual fusion_mtmd_image_preproc_out preprocess_batch(const std::vector<fusion_mtmd_image_u8> & imgs) const {
+        fusion_mtmd_image_preproc_out out;
+        for (const auto & img : imgs) {
+            auto one = preprocess(img);
+            for (auto & entry : one.entries) {
+                out.entries.emplace_back(std::move(entry));
+            }
+            if (imgs.size() == 1 && ((one.grid_x > 0 && one.grid_y > 0) || one.has_overview())) {
+                out.grid_x = one.grid_x;
+                out.grid_y = one.grid_y;
+                out.overview = std::move(one.overview);
+            }
+        }
+        return out;
+    }
     // frames of a video, which the video helper may have already sized
     virtual fusion_mtmd_image_preproc_out preprocess_video_frame(const fusion_mtmd_image_u8 & img) const { return preprocess(img); }
     // frame size of a video with n_frames sampled frames, as the reference video processor; false if none
