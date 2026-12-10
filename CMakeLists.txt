@@ -251,6 +251,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/deepseek32.cpp
   src/model/arch/dots3note.cpp
   src/model/arch/zaya1.cpp
+  src/model/arch/pangu_embed.cpp
   src/model/arch/dream.cpp
   src/model/arch/flint.cpp
   src/model/arch/kolibri1.cpp
