@@ -3854,7 +3854,10 @@ private:
             const int32_t n_tokens = std::min(n_batch, batch.size() - off);
             try {
                 scoped_timer t(t_decode, n_decode);
-                // NOT-IMPLEMENTED-TRACKED[E-081] @ngxson : maybe handle n_batch == 1 here instead of inside decode()
+                // NOT-IMPLEMENTED-TRACKED[E-081]: handling n_batch==1 here
+                // would still need decode()'s ret-code handling (ret==1
+                // context-overflow path lives there); blocked on splitting
+                // decode() without duplicating that logic.
 
                 batch.fusion_server_render(off, n_tokens);
                 bool ok = decode(n_batch, off);
