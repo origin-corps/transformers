@@ -2504,7 +2504,7 @@ void test_helium() {
 
 void test_supported_registry() {
     const std::vector<std::string> supported = quant::adapters::hf_supported_wire_architectures();
-    check(supported.size() == 124, "supported wire arch count is 124 (got " + std::to_string(supported.size()) + ")");
+    check(supported.size() == 125, "supported wire arch count is 125 (got " + std::to_string(supported.size()) + ")");
     auto contains = [&supported](const char* arch) {
         return std::find(supported.begin(), supported.end(), arch) != supported.end();
     };
@@ -2532,7 +2532,7 @@ void test_supported_registry() {
               contains("beam") && contains("llama4") && contains("qwen3next") && contains("clover_moe") &&
               contains("metis16") && contains("raon1") && contains("kimi-linear") &&
               contains("lfm2") && contains("lfm2moe") && contains("lfm3") &&
-              contains("granitehybrid") && contains("graniteswitch"),
+              contains("granitehybrid") && contains("graniteswitch") && contains("nemotron_h"),
           "supported registry contains expected archs");
     std::string wire;
     check(quant::adapters::map_hf_tensor_name("model.layers.3.self_attn.q_norm.weight", "qwen3", wire) &&
@@ -7490,6 +7490,114 @@ void test_granite_switch() {
     check(switch_dropped, "graniteswitch switch buffer dropped recorded");
 }
 
+void test_nemotron_h() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"NemotronHForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"num_hidden_layers\":2,\"num_attention_heads\":1,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"layers_block_type\":[\"mamba\",\"attention\"],"
+        "\"mamba_expand\":2,\"mamba_num_heads\":2,\"mamba_d_state\":16,\"mamba_d_conv\":4,\"mamba_n_groups\":1}";
+    std::vector<FixtureTensor> tensors = {
+        {"backbone.embeddings.weight", {5, 4}, seq(100, 20)},
+        {"backbone.norm_f.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"backbone.layers.0.mixer.in_proj.weight", {8, 4}, seq(0, 32)},
+        {"backbone.layers.0.mixer.conv1d.weight", {8, 1, 4}, seq(200, 32)},
+        {"backbone.layers.0.mixer.A_log", {8}, std::vector<float>(8, 0.0f)},
+        {"backbone.layers.0.mixer.D", {8}, seq(500, 8)},
+        {"backbone.layers.0.mixer.norm.weight", {8}, seq(600, 8)},
+        {"backbone.layers.0.mixer.out_proj.weight", {4, 8}, seq(700, 32)},
+        {"backbone.layers.0.mlp.gate_proj.weight", {8, 4}, seq(1000, 32)},
+        {"backbone.layers.0.mlp.up_proj.weight", {8, 4}, seq(1100, 32)},
+        {"backbone.layers.0.mlp.down_proj.weight", {4, 8}, seq(1200, 32)},
+        {"backbone.layers.1.mixer.norm.weight", {4}, seq(1800, 4)},
+        {"backbone.layers.1.mixer.qkv_proj.weight", {12, 4}, seq(0, 48)},
+        {"backbone.layers.1.mixer.o_proj.weight", {4, 4}, seq(400, 16)},
+        {"backbone.layers.1.mlp.gate_proj.weight", {8, 4}, seq(2000, 32)},
+        {"backbone.layers.1.mlp.up_proj.weight", {8, 4}, seq(2100, 32)},
+        {"backbone.layers.1.mlp.down_proj.weight", {4, 8}, seq(2200, 32)},
+    };
+    const auto dir = make_fixture_dir("fixture_nemotron_h", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_nemotron_h.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "nemotron_h"), "nemotron_h arch");
+    check(meta_is_u32(file, "nemotron_h.attention.key_length", 4), "nemotron_h key_length head_dim");
+    check(meta_is_u32(file, "nemotron_h.ssm.inner_size", 8), "nemotron_h ssm inner (num_heads*d_model)");
+    const auto* ff = file.find_metadata("nemotron_h.feed_forward_length");
+    check(ff != nullptr && ff->array_value.size() == 2 &&
+              ff->array_value[0].unsigned_value == 8 && ff->array_value[1].unsigned_value == 8,
+          "nemotron_h dense ff array");
+    const auto* a = file.find_tensor("blk.0.ssm_a");
+    check(a != nullptr && a->dimensions == std::vector<uint64_t>({1, 8}) && read_f32(*a)[0] == -1.0f,
+          "nemotron_h A_log -exp unsqueezed");
+    const auto* norm = file.find_tensor("blk.0.ssm_norm.weight");
+    check(norm != nullptr && norm->dimensions == std::vector<uint64_t>({8, 1}), "nemotron_h ssm_norm reshaped");
+    check(file.find_tensor("blk.1.attn_qkv.weight") != nullptr, "nemotron_h attn layer qkv");
+    check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr, "nemotron_h dense mlp gate present");
+}
+
+void test_nemotron_h_moe() {
+    namespace fs = std::filesystem;
+    const std::string config =
+        "{\"architectures\":[\"NemotronHForCausalLM\"],\"hidden_size\":4,\"intermediate_size\":8,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":1,\"num_key_value_heads\":1,\"head_dim\":4,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"layers_block_type\":[\"attention\"],"
+        "\"mamba_expand\":2,\"mamba_num_heads\":1,\"mamba_d_state\":16,\"mamba_d_conv\":4,\"mamba_n_groups\":1,"
+        "\"moe_intermediate_size\":8,\"moe_shared_expert_intermediate_size\":8,\"n_routed_experts\":2,"
+        "\"n_shared_experts\":1,\"num_experts_per_tok\":1,\"norm_topk_prob\":true,"
+        "\"routed_scaling_factor\":1.5,\"n_group\":1,\"moe_latent_size\":4,\"num_nextn_predict_layers\":1}";
+    std::vector<FixtureTensor> tensors = {
+        {"backbone.embeddings.weight", {5, 4}, seq(100, 20)},
+        {"backbone.norm_f.weight", {4}, seq(60, 4)},
+        {"lm_head.weight", {5, 4}, seq(1100, 20)},
+        {"backbone.layers.0.mixer.norm.weight", {4}, seq(800, 4)},
+        {"backbone.layers.0.mixer.qkv_proj.weight", {12, 4}, seq(0, 48)},
+        {"backbone.layers.0.mixer.o_proj.weight", {4, 4}, seq(400, 16)},
+        {"backbone.layers.0.mixer.gate.weight", {2, 4}, seq(450, 8)},
+        {"backbone.layers.0.mixer.gate.e_score_correction.bias", {2}, seq(460, 2)},
+        {"backbone.layers.0.mixer.experts.0.down_proj.weight", {4, 8}, seq(2000, 32)},
+        {"backbone.layers.0.mixer.experts.0.up_proj.weight", {8, 4}, seq(2100, 32)},
+        {"backbone.layers.0.mixer.experts.1.down_proj.weight", {4, 8}, seq(2200, 32)},
+        {"backbone.layers.0.mixer.experts.1.up_proj.weight", {8, 4}, seq(2300, 32)},
+        {"backbone.layers.0.mlp.shared_experts.gate_proj.weight", {8, 4}, seq(2400, 32)},
+        {"backbone.layers.0.mlp.shared_experts.up_proj.weight", {8, 4}, seq(2500, 32)},
+        {"backbone.layers.0.mlp.shared_experts.down_proj.weight", {4, 8}, seq(2600, 32)},
+        {"mtp.layers.0.enorm.weight", {4}, seq(3000, 4)},
+        {"mtp.layers.0.hnorm.weight", {4}, seq(3010, 4)},
+        {"mtp.layers.0.eh_proj.weight", {4, 4}, seq(3020, 16)},
+        {"mtp.layers.1.norm.weight", {4}, seq(3100, 4)},
+        {"mtp.layers.1.final_layernorm.weight", {4}, seq(3110, 4)},
+        {"mtp.layers.1.mixer.experts.0.down_proj.weight", {4, 8}, seq(4000, 32)},
+        {"mtp.layers.1.mixer.experts.0.up_proj.weight", {8, 4}, seq(4100, 32)},
+        {"mtp.layers.1.mixer.experts.1.down_proj.weight", {4, 8}, seq(4200, 32)},
+        {"mtp.layers.1.mixer.experts.1.up_proj.weight", {8, 4}, seq(4300, 32)},
+    };
+    const auto dir = make_fixture_dir("fixture_nemotron_h_moe", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_and_read(dir, "fixture_nemotron_h_moe.gguf", report, file)) return;
+    check(meta_is_str(file, "general.architecture", "nemotron_h"), "nemotron_h_moe wire (nemotron_h spec)");
+    check(meta_is_u32(file, "nemotron_h_moe.expert_count", 2) == false, "nemotron_h_moe uses nemotron_h key prefix");
+    check(meta_is_u32(file, "nemotron_h.expert_count", 2), "nemotron_h moe expert count");
+    check(meta_is_u32(file, "nemotron_h.moe_latent_size", 4), "nemotron_h moe latent size");
+    check(meta_is_u32(file, "nemotron_h.block_count", 2), "nemotron_h block_count includes mtp");
+    check(meta_is_u32(file, "nemotron_h.nextn_predict_layers", 1), "nemotron_h nextn layers");
+    const auto* ff = file.find_metadata("nemotron_h.feed_forward_length");
+    check(ff != nullptr && ff->array_value.size() == 2 &&
+              ff->array_value[0].unsigned_value == 8 && ff->array_value[1].unsigned_value == 8,
+          "nemotron_h moe ff array with mtp slot");
+    const auto* down = file.find_tensor("blk.0.ffn_down_exps.weight");
+    check(down != nullptr && down->dimensions == std::vector<uint64_t>({8, 4, 2}),
+          "nemotron_h moe down stacked");
+    check(file.find_tensor("blk.1.nextn.eh_proj.weight") != nullptr, "nemotron_h mtp eh_proj remapped");
+    check(file.find_tensor("blk.1.nextn.shared_head_norm.weight") != nullptr, "nemotron_h mtp shared norm remapped");
+    check(file.find_tensor("blk.1.post_attention_norm.weight") != nullptr, "nemotron_h mtp norm remapped");
+    check(file.find_tensor("blk.0.exp_probs_b.bias") != nullptr, "nemotron_h e_score_correction present");
+}
+
 // 4-bit GPTQ parts for one linear: in=8, groups of 4 -> [1 word, out] qweight.
 void append_gptq4_parts(std::vector<RawPart>& parts, const std::string& prefix, uint64_t out_f,
                         const std::vector<uint32_t>& logical_q /*[8][out]*/,
@@ -7773,6 +7881,8 @@ int main() {
     test_lfm3();
     test_granite_hybrid();
     test_granite_switch();
+    test_nemotron_h();
+    test_nemotron_h_moe();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
