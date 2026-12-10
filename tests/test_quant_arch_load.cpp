@@ -1249,6 +1249,188 @@ int main() {
         std::error_code ec; std::filesystem::remove(path, ec);
     }
 
+
+    // ---- Universal adapter: classify + FQM1/MTMDQ1/HQNT1/bare ----
+    {
+        quant::MockArchSpec spec;
+        spec.wire = "llama";
+        const std::vector<uint8_t> gguf_bytes = quant::build_mock_dense_bytes(spec);
+        auto manifest = quant::parse_mock_gguf(gguf_bytes);
+
+        // FQM1 envelope file: config = FQM1 || u32 len || JSON; tensors
+        // as Q_32 blocks via the QMN1 payload writer layout is manual
+        // here (bare container with real blocks).
+        auto f32_payload_map = [&]() {
+            std::unordered_map<std::string, std::vector<float>> m;
+            for (const auto& [name, dims] : manifest.tensors) {
+                int64_t n = 1;
+                for (int d = 0; d < 4; ++d) n *= dims[d];
+                m[name] = gen_f32_tensor(name, n);
+            }
+            return m;
+        };
+        auto payload_map = f32_payload_map();
+
+        auto kv_json = [&](const quant::FusionKvValue& v) -> std::string {
+            switch (v.kind) {
+                case quant::FusionKvValue::Kind::kU32: return std::to_string(v.u64);
+                case quant::FusionKvValue::Kind::kI32: return std::to_string(v.i64);
+                case quant::FusionKvValue::Kind::kU64: return std::to_string(v.u64);
+                case quant::FusionKvValue::Kind::kI64: return std::to_string(v.i64);
+                case quant::FusionKvValue::Kind::kF32: return std::to_string(v.f64);
+                case quant::FusionKvValue::Kind::kF64: return std::to_string(v.f64);
+                case quant::FusionKvValue::Kind::kBool: return v.boolean ? "true" : "false";
+                case quant::FusionKvValue::Kind::kStr: return "\"" + v.str + "\"";
+                case quant::FusionKvValue::Kind::kArrU32: {
+                    std::string s = "[";
+                    for (size_t i = 0; i < v.arr_u32.size(); ++i) { if (i) s += ","; s += std::to_string(v.arr_u32[i]); }
+                    return s + "]";
+                }
+                case quant::FusionKvValue::Kind::kArrF32: {
+                    std::string s = "[";
+                    for (size_t i = 0; i < v.arr_f32.size(); ++i) { if (i) s += ","; s += std::to_string(v.arr_f32[i]); }
+                    return s + "]";
+                }
+                case quant::FusionKvValue::Kind::kArrStr: {
+                    std::string s = "[";
+                    for (size_t i = 0; i < v.arr_str.size(); ++i) { if (i) s += ","; s += "\"" + v.arr_str[i] + "\""; }
+                    return s + "]";
+                }
+            }
+            return "null";
+        };
+
+        const std::string fqm_path = tmp_path("quant_fqm1.quant");
+        {
+            std::string json = "{\"format\":\"fusion-server-quant-v1\",\"metadata\":{";
+            bool first = true;
+            for (const auto& [k, v] : manifest.kv) {
+                if (!first) json += ",";
+                first = false;
+                json += "\"" + k + "\":" + kv_json(v);
+            }
+            json += "},\"tensors\":{";
+            first = true;
+            for (const auto& [name, dims] : manifest.tensors) {
+                if (!first) json += ",";
+                first = false;
+                uint32_t ndims = 1;
+                for (uint32_t d = 0; d < 4; ++d) if (dims[d] != 1) ndims = d + 1;
+                json += "\"" + name + "\":{\"dims\":[";
+                for (int32_t d = int32_t(ndims) - 1; d >= 0; --d) {
+                    if (d != int32_t(ndims) - 1) json += ",";
+                    json += std::to_string(dims[size_t(d)]);
+                }
+                json += "]}";
+            }
+            json += "}}";
+            std::vector<uint8_t> config;
+            config.insert(config.end(), {'F', 'Q', 'M', '1'});
+            const uint32_t len = uint32_t(json.size());
+            for (int i = 0; i < 4; ++i) config.push_back(uint8_t(len >> (8 * i)));
+            config.insert(config.end(), json.begin(), json.end());
+
+            quant::QuantWriter writer(fqm_path);
+            quant::QuantHeader hdr{};
+            std::memcpy(hdr.magic, "QUA1", 4);
+            hdr.version = 1; hdr.flags = 0;
+            hdr.config_size = static_cast<uint32_t>(config.size());
+            writer.write_header(hdr, config.data());
+            std::vector<quant::FormatBlockEntry> ft;
+            std::vector<quant::TensorEntry> tt;
+            std::vector<std::string> names;
+            for (const auto& [name, dims0] : manifest.tensors) {
+                (void) dims0;
+                const uint32_t id = uint32_t(ft.size());
+                ft.push_back(quant::FormatBlockEntry{id, uint8_t(quant::Format::Q_32), 0});
+                tt.push_back(quant::TensorEntry{uint16_t(name.size()), id, 1});
+                names.push_back(name);
+            }
+            writer.write_format_table(ft);
+            writer.write_tensor_table(tt, names);
+            for (const auto& [name, dims0] : manifest.tensors) {
+                (void) dims0;
+                quant::BlockData block;
+                block.format = quant::Format::Q_32;
+                block.num_weights = uint32_t(payload_map[name].size());
+                block.indices.resize(payload_map[name].size() * sizeof(float));
+                std::memcpy(block.indices.data(), payload_map[name].data(), block.indices.size());
+                writer.write_block(block);
+            }
+            writer.close();
+        }
+        CHECK(quant::classify_quant_file(fqm_path) == quant::QuantFileClass::kFqm1Envelope);
+        quant::QuantUniversalLoad uload;
+        std::string error;
+        CHECK(quant::load_quant_universal(fqm_path, uload, &error));
+        CHECK(uload.cls == quant::QuantFileClass::kFqm1Envelope);
+        CHECK(uload.payloads.f32_tensors.size() == manifest.tensors.size());
+        for (const auto& [name, buf] : payload_map) {
+            auto it = uload.payloads.f32_tensors.find(name);
+            CHECK(it != uload.payloads.f32_tensors.end() && it->second == buf);
+        }
+        auto gguf_res = quant::make_arch_model_from_bytes(gguf_bytes);
+        auto uni_res = quant::make_arch_model_from_quant_universal(fqm_path, &uload);
+        CHECK(gguf_res.model != nullptr);
+        CHECK(uni_res.model != nullptr);
+        if (gguf_res.model && uni_res.model) {
+            std::vector<float> lg, lq;
+            const auto pin = quant::quant_arch_payload_inputs(uload.payloads);
+            if (run_decode("fqm1_universal", *gguf_res.model, lg) &&
+                run_decode_with("fqm1_universal", *uni_res.model, pin, lq)) {
+                CHECK(lg.size() == lq.size() && !lg.empty());
+                CHECK(std::memcmp(lg.data(), lq.data(), lg.size() * sizeof(float)) == 0);
+            }
+        }
+        { std::error_code ec; std::filesystem::remove(fqm_path, ec); }
+
+        // Bare flat (config_size=0, no wire) -> classify + loud.
+        const std::string bare_path = tmp_path("quant_bare.quant");
+        {
+            quant::QuantWriter writer(bare_path);
+            quant::QuantHeader hdr{};
+            std::memcpy(hdr.magic, "QUA1", 4);
+            hdr.version = 1; hdr.flags = 0; hdr.config_size = 0;
+            writer.write_header(hdr, nullptr);
+            writer.write_format_table({});
+            writer.write_tensor_table({}, {});
+            writer.close();
+        }
+        CHECK(quant::classify_quant_file(bare_path) == quant::QuantFileClass::kBareFlat);
+        quant::QuantUniversalLoad bl;
+        CHECK(!quant::load_quant_universal(bare_path, bl, &error));
+        CHECK(error.find("bare-flat") != std::string::npos);
+        { std::error_code ec; std::filesystem::remove(bare_path, ec); }
+
+        // MTMDQ1 / HQNT1 config magics -> classify + routed loud error.
+        for (int mm = 0; mm < 2; ++mm) {
+            const std::string mmpath = tmp_path(mm ? "quant_hqnt1.quant" : "quant_mtmdq1.quant");
+            std::vector<uint8_t> cfg;
+            if (mm) cfg = {'H', 'Q', 'N', 'T', '1'};
+            else cfg = {'M', 'T', 'M', 'D', 'Q', '1', 0, 0};
+            quant::QuantWriter writer(mmpath);
+            quant::QuantHeader hdr{};
+            std::memcpy(hdr.magic, "QUA1", 4);
+            hdr.version = 1; hdr.flags = 0;
+            hdr.config_size = static_cast<uint32_t>(cfg.size());
+            writer.write_header(hdr, cfg.data());
+            writer.write_format_table({});
+            writer.write_tensor_table({}, {});
+            writer.close();
+            const auto expect = mm ? quant::QuantFileClass::kHqnt1 : quant::QuantFileClass::kMtmdq1;
+            CHECK(quant::classify_quant_file(mmpath) == expect);
+            quant::QuantUniversalLoad ml;
+            CHECK(!quant::load_quant_universal(mmpath, ml, &error));
+            CHECK(error.find("mtmd") != std::string::npos);
+            std::error_code ec; std::filesystem::remove(mmpath, ec);
+        }
+
+        // Unknown magic -> kUnknown + loud.
+        const std::string bad_path = tmp_path("quant_unknown.quant");
+        { std::ofstream f(bad_path, std::ios::binary); f << "GGUF........"; }
+        CHECK(quant::classify_quant_file(bad_path) == quant::QuantFileClass::kUnknown);
+        { std::error_code ec; std::filesystem::remove(bad_path, ec); }
+    }
 if (failures == 0) {
         std::printf("test_quant_arch_load: ALL OK\n");
         return 0;
