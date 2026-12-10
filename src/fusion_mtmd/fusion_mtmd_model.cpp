@@ -721,7 +721,9 @@ struct fusion_mtmd_model_loader {
                         hparams.image_resize_algo = RESIZE_ALGO_BICUBIC;
                         hparams.rope_theta = 10000.0f;
                         get_u32(KEY_PROJ_SCALE_FACTOR, hparams.n_merge, false);
-                        // NOT-IMPLEMENTED-TRACKED[E-039]: check kimivl preprocessor for exact values
+                        // NOT-IMPLEMENTED-TRACKED[E-039]: token limits (8..1024) are
+                        // the KimiVL preprocessor defaults as vendored; exact-value
+                        // verification needs the upstream preprocessor config in tree.
                         hparams.set_limit_image_tokens(8, 1024);
                         hparams.set_default_max_patches();
                     } break;
