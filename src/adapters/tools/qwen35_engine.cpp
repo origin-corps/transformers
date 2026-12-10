@@ -62,10 +62,10 @@ void Qwen35Engine::decode_one(const Th& t, uint64_t idx_in_tensor, int bw, float
         if (!gguf_file_) return;
         const gguf::Tensor* gt = nullptr;
         // raw block pointer: we stored raw_off (byte offset of tensor data start)
-        const uint8_t* base = gguf_file_->blob.data() + t.raw_off;
+        const uint8_t* base = gguf_file_->data_ptr() + t.raw_off;
         const uint32_t bb = t.raw_block_bytes ? t.raw_block_bytes : 18;   // GGUF Q2_0 = 18
         const uint8_t* raw = base + idx_in_tensor * bb;
-        if (raw + bb > gguf_file_->blob.data() + gguf_file_->blob.size()) return;
+        if (raw + bb > gguf_file_->data_ptr() + gguf_file_->data_size()) return;
         if (bw == 64 && bb == 18) { gguf::dequant_q2_0_block(raw, out); return; }
         // F32 / F16 fallback (non-quantized GGUF tensor stored per-element)
         if (bb == 4) { for (int i = 0; i < bw; i++) { float v; std::memcpy(&v, raw + (size_t)i*4, 4); out[i]=v; } return; }
@@ -172,7 +172,7 @@ bool Qwen35Engine::read_gguf_f32(const std::string& name, std::vector<float>& ou
     const uint8_t* raw = gguf_file_->raw(*t);
     if (!raw) { out.clear(); return false; }
     uint64_t rb = gguf_file_->raw_bytes(*t);
-    if (rb == 0 || raw + rb > gguf_file_->blob.data() + gguf_file_->blob.size()) { out.clear(); return false; }
+    if (rb == 0 || raw + rb > gguf_file_->data_ptr() + gguf_file_->data_size()) { out.clear(); return false; }
     if (t->type == gguf::kGgmlF32) { std::memcpy(out.data(), raw, (size_t)n * 4); return true; }
     if (t->type == gguf::kGgmlF16) { const uint16_t* h = (const uint16_t*)raw; for (uint64_t i=0;i<n;i++) out[i]=gguf::fp16_to_f32(h[i]); return true; }
     if (t->type == gguf::kGgmlQ2_0) {
