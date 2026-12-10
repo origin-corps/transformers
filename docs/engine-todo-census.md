@@ -418,6 +418,28 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Final verification pass 2 (tip `718a0b8`; tracked 51, bare 0)
+
+Re-verified against tip `718a0b8` (rounds' census integrated upstream as
+`077eb18`): bare 0, tracked 51 — unchanged. New-surface probes:
+
+- Executor `.quant` load + speculative detect + QW01 peek were already
+  accounted (E-119/E-121/E-122 closed); no additional item becomes
+  implementable from them.
+- `fusion_model_n_rs_seq()` still returns 0
+  (model_shim_runtime.cpp:2455) → E-083/E-093 hold.
+- GLU enum still has no SIGLU (quant_tensor.h:468-475) → E-052 holds.
+- `equal_seqs()` ubatch requirement stands (lfm_base.cpp:27,
+  mamba_base.cpp:38/135) → E-069 holds.
+- `fusion_common_measure_memory` still throws (model_shim_misc.cpp:381)
+  → E-112 holds; breakdown covers weights only (no mmproj row).
+- No `task_results_state` type exists → E-068 holds; no
+  `code_predictor_config` GGUF key read anywhere → E-041 holds.
+- No websocket/streaming surface in download params → E-103 holds;
+  speculative process still bool-only → E-094 holds.
+
+Conclusion unchanged: all 51 proven-blocked with verified evidence.
+
 ## Final verification pass (tip `1fc6b54`; tracked 51, bare 0)
 
 Per-item live re-verification of all 51 remaining tracked markers
