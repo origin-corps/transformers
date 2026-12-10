@@ -1,5 +1,75 @@
 # https://github.com/actions/labeler
 # Area labels only; `triage` is applied by issue templates. No silent resolve.
+# Base: the 8 dirty-tree keys (build/docs/codec/inference/training/server/
+# backend/governance). L6 extends with the 27-key upstream mapping to area:*
+# (see ci/workflow-disposition.md for the full table) and tests/tools globs.
+# Every key below names a label defined in .github/labels.yml.
+
+area:backend-apple:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_metal.cpp
+          - "**/*metal*"
+area:backend-sycl:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_sycl.cpp
+          - "**/*sycl*"
+area:backend-cuda:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_cuda.cpp
+          - "**/*cuda*"
+area:backend-vulkan:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_vulkan.cpp
+          - src/backend/vulkan_gemm*
+          - "**/*vulkan*"
+area:backend-zdnn:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_zdnn.cpp
+          - "**/*zdnn*"
+area:backend-zendnn:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_zendnn.cpp
+          - "**/*zendnn*"
+area:backend-cann:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_cann.cpp
+          - "**/*cann*"
+area:backend-opencl:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_opencl.cpp
+          - "**/*opencl*"
+area:backend-hexagon:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_hexagon.cpp
+          - "**/*hexagon*"
+area:backend-webgpu:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_webgpu.cpp
+          - "**/*webgpu*"
+area:backend-openvino:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/backend/gpu_compute_openvino.cpp
+          - "**/*openvino*"
+area:backend-android:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*android*"
+area:backend-hrx:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*hrx*"
+          - ".github/workflows/ci-self-hosted-hrx*"
 area:build:
   - changed-files:
       - any-glob-to-any-file:
@@ -7,6 +77,8 @@ area:build:
           - CMakePresets.json
           - Makefile
           - cmake/**
+          - ci/**
+          - "**/*.cmake"
           - .github/**
           - .devops/**
           - Dockerfile
@@ -15,6 +87,9 @@ area:build:
           - .clang-tidy
           - .ecrc
           - .pre-commit-config.yaml
+          - third_party/**
+          - vendor/**
+          - "**/*.nix"
 area:docs:
   - changed-files:
       - any-glob-to-any-file:
@@ -26,6 +101,8 @@ area:codec:
       - any-glob-to-any-file:
           - src/codec/**
           - include/quant/**
+          - tools/convert.cpp
+          - tools/quantize.cpp
 area:inference:
   - changed-files:
       - any-glob-to-any-file:
@@ -38,20 +115,41 @@ area:training:
       - any-glob-to-any-file:
           - src/training/**
           - inferno/**
+          - engines/**
           - tools/train.cpp
           - tools/finetune.cpp
+area:tokenizer:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/tokenizer/**
+          - "**/*tokenizer*"
+          - "**/*jinja*"
 area:server:
   - changed-files:
       - any-glob-to-any-file:
           - tools/quant_server.cpp
           - tools/serve.cpp
           - src/server/**
+          - "**/*server*"
 area:backend:
   - changed-files:
       - any-glob-to-any-file:
           - src/backend/**
           - src/gpu/**
           - include/quant/backend.h
+area:tests:
+  - changed-files:
+      - any-glob-to-any-file:
+          - tests/**
+area:tools:
+  - changed-files:
+      - any-glob-to-any-file:
+          - tools/**
+          - examples/**
+          - app/**
+          - "**/*convert*.py"
+          - "**/*embedding*"
+          - "**/*mtmd*"
 area:governance:
   - changed-files:
       - any-glob-to-any-file:
@@ -61,4 +159,5 @@ area:governance:
           - AGENTS.md
           - .github/ISSUE_TEMPLATE/**
           - .github/labels.yml
+          - .github/labeler.yml
           - .github/PULL_REQUEST_TEMPLATE.md

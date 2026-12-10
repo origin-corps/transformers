@@ -1,6 +1,11 @@
 # GitHub label definitions for Transformers-Fusion.
-# Explicit non-default hex colors. No empty colors.
+# Explicit non-default hex colors. No empty colors. No BFD4F2.
 # No silent resolve/dismiss; verdicts require comments. No invented provenance.
+# Base registry: the 52-label dirty-tree set. L6 appends area:backend-* /
+# area:tests / area:tools so every labeler.yml key (27 upstream keys mapped
+# to area:*) names a defined label. Exemptions: source:llama.cpp-template
+# and merged-from-llama.cpp are provenance-taxonomy names kept verbatim from
+# the base registry; they are label identifiers, not code references.
 - name: triage
   color: "3F6EAD"
   description: Needs triage; not accepted, not silently resolved
@@ -157,3 +162,49 @@
 - name: merged-from-transformers
   color: "2A5FA0"
   description: Merged from Transformers-Fusion
+# --- L6 additions: labeler backend/platform/test/tool areas ---
+- name: area:backend-apple
+  color: "8E4585"
+  description: Apple Metal backend
+- name: area:backend-cuda
+  color: "476B2A"
+  description: CUDA backend
+- name: area:backend-vulkan
+  color: "9E2B25"
+  description: Vulkan backend
+- name: area:backend-openvino
+  color: "16697A"
+  description: OpenVINO backend
+- name: area:backend-hrx
+  color: "8A6D1B"
+  description: HRX self-hosted backend
+- name: area:backend-sycl
+  color: "2E5987"
+  description: SYCL backend
+- name: area:backend-opencl
+  color: "6B4E9E"
+  description: OpenCL backend
+- name: area:backend-webgpu
+  color: "1B7A6E"
+  description: WebGPU backend
+- name: area:backend-hexagon
+  color: "B07D2B"
+  description: Hexagon backend
+- name: area:backend-cann
+  color: "935116"
+  description: Ascend NPU (CANN) backend
+- name: area:backend-zdnn
+  color: "5D4E37"
+  description: IBM zDNN backend
+- name: area:backend-zendnn
+  color: "37474F"
+  description: AMD ZenDNN backend
+- name: area:backend-android
+  color: "3F7A3A"
+  description: Android platform backend
+- name: area:tests
+  color: "22577A"
+  description: Tests and test infrastructure
+- name: area:tools
+  color: "7A3B2E"
+  description: Tools, examples, and conversion utilities

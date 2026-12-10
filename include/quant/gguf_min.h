@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// gguf_min.h — minimal self-contained GGUF v2/v3 reader (no external deps).
+// gguf_min.h â€” minimal self-contained GGUF v2/v3 reader (no external deps).
 //
 // Reads header, metadata KVs, tensor infos; keeps the whole file in `blob`.
 // Dequantizes GGML F32 / F16 / Q2_0(type-42) blocks to FP32 on demand.
@@ -204,4 +204,248 @@ inline bool load_file(const std::string& path, File& out) {
 }
 
 } // namespace gguf
+
+// ---- Vocab metadata capture surface (L2; wire-key strings are
+// format strings and stay byte-identical) ---------------------------
+enum class MetadataType : uint8_t {
+    U32,
+    I32,
+    U64,
+    I64,
+    F32,
+    F64,
+    Bool,
+    String,
+    StringArray,
+    U8Array,
+    I8Array,
+    I32Array,
+    F32Array,
+    F64Array,
+};
+
+struct MetadataEntry {
+    MetadataType type = MetadataType::String;
+    uint32_t u32 = 0;
+    int32_t i32 = 0;
+    uint64_t u64 = 0;
+    int64_t i64 = 0;
+    float f32 = 0.0f;
+    double f64 = 0.0;
+    bool boolean = false;
+    std::string str;
+    std::vector<std::string> str_array;
+    std::vector<uint8_t> u8_array;
+    std::vector<int8_t> i8_array;
+    std::vector<int32_t> i32_array;
+    std::vector<float> f32_array;
+    std::vector<double> f64_array;
+
+    static MetadataEntry make_u32(uint32_t v) { MetadataEntry e; e.type = MetadataType::U32; e.u32 = v; return e; }
+    static MetadataEntry make_i32(int32_t v) { MetadataEntry e; e.type = MetadataType::I32; e.i32 = v; return e; }
+    static MetadataEntry make_u64(uint64_t v) { MetadataEntry e; e.type = MetadataType::U64; e.u64 = v; return e; }
+    static MetadataEntry make_i64(int64_t v) { MetadataEntry e; e.type = MetadataType::I64; e.i64 = v; return e; }
+    static MetadataEntry make_f32(float v) { MetadataEntry e; e.type = MetadataType::F32; e.f32 = v; return e; }
+    static MetadataEntry make_f64(double v) { MetadataEntry e; e.type = MetadataType::F64; e.f64 = v; return e; }
+    static MetadataEntry make_bool(bool v) { MetadataEntry e; e.type = MetadataType::Bool; e.boolean = v; return e; }
+    static MetadataEntry make_string(std::string v) { MetadataEntry e; e.type = MetadataType::String; e.str = std::move(v); return e; }
+    static MetadataEntry make_string_array(std::vector<std::string> v) { MetadataEntry e; e.type = MetadataType::StringArray; e.str_array = std::move(v); return e; }
+    static MetadataEntry make_u8_array(std::vector<uint8_t> v) { MetadataEntry e; e.type = MetadataType::U8Array; e.u8_array = std::move(v); return e; }
+    static MetadataEntry make_i8_array(std::vector<int8_t> v) { MetadataEntry e; e.type = MetadataType::I8Array; e.i8_array = std::move(v); return e; }
+    static MetadataEntry make_i32_array(std::vector<int32_t> v) { MetadataEntry e; e.type = MetadataType::I32Array; e.i32_array = std::move(v); return e; }
+    static MetadataEntry make_f32_array(std::vector<float> v) { MetadataEntry e; e.type = MetadataType::F32Array; e.f32_array = std::move(v); return e; }
+    static MetadataEntry make_f64_array(std::vector<double> v) { MetadataEntry e; e.type = MetadataType::F64Array; e.f64_array = std::move(v); return e; }
+};
+
+// Ordered-by-first-insertion capture of GGUF metadata key/value pairs.
+// Typed getters are lenient about integer widths (an I32 entry can be
+// read back as U32/I64/F32, mirroring how metadata writers vary), but
+// missing keys return the caller default or an empty array.
+class MetadataCapture {
+public:
+    bool has(const std::string & key) const { return entries_.find(key) != entries_.end(); }
+    size_t size() const { return entries_.size(); }
+
+    const MetadataEntry * find_entry(const std::string & key) const {
+        auto it = entries_.find(key);
+        return it == entries_.end() ? nullptr : &it->second;
+    }
+
+    void set(const std::string & key, MetadataEntry entry) {
+        auto it = entries_.find(key);
+        if (it == entries_.end()) {
+            order_.push_back(key);
+            entries_.emplace(key, std::move(entry));
+        } else {
+            it->second = std::move(entry);
+        }
+    }
+
+    void set_string(const std::string & key, std::string v) { set(key, MetadataEntry::make_string(std::move(v))); }
+    void set_bool(const std::string & key, bool v) { set(key, MetadataEntry::make_bool(v)); }
+    void set_u32(const std::string & key, uint32_t v) { set(key, MetadataEntry::make_u32(v)); }
+    void set_i32(const std::string & key, int32_t v) { set(key, MetadataEntry::make_i32(v)); }
+    void set_i64(const std::string & key, int64_t v) { set(key, MetadataEntry::make_i64(v)); }
+    void set_f32(const std::string & key, float v) { set(key, MetadataEntry::make_f32(v)); }
+    void set_string_array(const std::string & key, std::vector<std::string> v) { set(key, MetadataEntry::make_string_array(std::move(v))); }
+    void set_f32_array(const std::string & key, std::vector<float> v) { set(key, MetadataEntry::make_f32_array(std::move(v))); }
+    void set_i32_array(const std::string & key, std::vector<int32_t> v) { set(key, MetadataEntry::make_i32_array(std::move(v))); }
+    void set_u8_array(const std::string & key, std::vector<uint8_t> v) { set(key, MetadataEntry::make_u8_array(std::move(v))); }
+    void set_i8_array(const std::string & key, std::vector<int8_t> v) { set(key, MetadataEntry::make_i8_array(std::move(v))); }
+
+    std::string get_string(const std::string & key, const std::string & def = {}) const {
+        const MetadataEntry * e = find_entry(key);
+        return (e && e->type == MetadataType::String) ? e->str : def;
+    }
+
+    uint32_t get_u32(const std::string & key, uint32_t def = 0) const {
+        const MetadataEntry * e = find_entry(key);
+        if (!e) return def;
+        switch (e->type) {
+            case MetadataType::U32: return e->u32;
+            case MetadataType::I32: return static_cast<uint32_t>(e->i32);
+            case MetadataType::U64: return static_cast<uint32_t>(e->u64);
+            case MetadataType::I64: return static_cast<uint32_t>(e->i64);
+            default: return def;
+        }
+    }
+
+    int64_t get_i64(const std::string & key, int64_t def = 0) const {
+        const MetadataEntry * e = find_entry(key);
+        if (!e) return def;
+        switch (e->type) {
+            case MetadataType::I64: return e->i64;
+            case MetadataType::I32: return e->i32;
+            case MetadataType::U64: return static_cast<int64_t>(e->u64);
+            case MetadataType::U32: return e->u32;
+            default: return def;
+        }
+    }
+
+    float get_f32(const std::string & key, float def = 0.0f) const {
+        const MetadataEntry * e = find_entry(key);
+        if (!e) return def;
+        switch (e->type) {
+            case MetadataType::F32: return e->f32;
+            case MetadataType::F64: return static_cast<float>(e->f64);
+            case MetadataType::I32: return static_cast<float>(e->i32);
+            case MetadataType::I64: return static_cast<float>(e->i64);
+            case MetadataType::U32: return static_cast<float>(e->u32);
+            default: return def;
+        }
+    }
+
+    bool get_bool(const std::string & key, bool def = false) const {
+        const MetadataEntry * e = find_entry(key);
+        return (e && e->type == MetadataType::Bool) ? e->boolean : def;
+    }
+
+    std::vector<std::string> get_string_array(const std::string & key) const {
+        const MetadataEntry * e = find_entry(key);
+        return (e && e->type == MetadataType::StringArray) ? e->str_array : std::vector<std::string>{};
+    }
+
+    // Float scores may be stored as F32 or I32 arrays; both are accepted.
+    std::vector<float> get_f32_array(const std::string & key) const {
+        const MetadataEntry * e = find_entry(key);
+        if (!e) return {};
+        if (e->type == MetadataType::F32Array) return e->f32_array;
+        if (e->type == MetadataType::F64Array) {
+            std::vector<float> out;
+            out.reserve(e->f64_array.size());
+            for (double v : e->f64_array) out.push_back(static_cast<float>(v));
+            return out;
+        }
+        if (e->type == MetadataType::I32Array) {
+            std::vector<float> out;
+            out.reserve(e->i32_array.size());
+            for (int32_t v : e->i32_array) out.push_back(static_cast<float>(v));
+            return out;
+        }
+        return {};
+    }
+
+    std::vector<int32_t> get_i32_array(const std::string & key) const {
+        const MetadataEntry * e = find_entry(key);
+        return (e && e->type == MetadataType::I32Array) ? e->i32_array : std::vector<int32_t>{};
+    }
+
+    std::vector<uint8_t> get_u8_array(const std::string & key) const {
+        const MetadataEntry * e = find_entry(key);
+        if (!e) return {};
+        if (e->type == MetadataType::U8Array) return e->u8_array;
+        if (e->type == MetadataType::I8Array) {
+            std::vector<uint8_t> out;
+            out.reserve(e->i8_array.size());
+            for (int8_t v : e->i8_array) out.push_back(static_cast<uint8_t>(v));
+            return out;
+        }
+        return {};
+    }
+
+    std::vector<int8_t> get_i8_array(const std::string & key) const {
+        const MetadataEntry * e = find_entry(key);
+        if (!e) return {};
+        if (e->type == MetadataType::I8Array) return e->i8_array;
+        if (e->type == MetadataType::U8Array) {
+            std::vector<int8_t> out;
+            out.reserve(e->u8_array.size());
+            for (uint8_t v : e->u8_array) out.push_back(static_cast<int8_t>(v));
+            return out;
+        }
+        return {};
+    }
+
+    const std::vector<std::string> & keys() const { return order_; }
+
+private:
+    std::unordered_map<std::string, MetadataEntry> entries_;
+    std::vector<std::string> order_;
+};
+
+// Exact on-disk metadata key names consumed by the Vocab DTO.
+// (FORMAT strings; see the exemption note at the top of this file.)
+namespace gguf_keys {
+inline constexpr const char * kVocabSize = "vocab_size";
+inline constexpr const char * kTokenizerModel = "tokenizer.ggml.model";
+inline constexpr const char * kTokenizerPre = "tokenizer.ggml.pre";
+inline constexpr const char * kTokenizerTokens = "tokenizer.ggml.tokens";
+inline constexpr const char * kTokenizerTokenType = "tokenizer.ggml.token_type";
+inline constexpr const char * kTokenizerTokenTypeCount = "tokenizer.ggml.token_type_count";
+inline constexpr const char * kTokenizerScores = "tokenizer.ggml.scores";
+inline constexpr const char * kTokenizerMerges = "tokenizer.ggml.merges";
+inline constexpr const char * kTokenizerBosId = "tokenizer.ggml.bos_token_id";
+inline constexpr const char * kTokenizerEosId = "tokenizer.ggml.eos_token_id";
+inline constexpr const char * kTokenizerEotId = "tokenizer.ggml.eot_token_id";
+inline constexpr const char * kTokenizerEomId = "tokenizer.ggml.eom_token_id";
+inline constexpr const char * kTokenizerUnkId = "tokenizer.ggml.unknown_token_id";
+inline constexpr const char * kTokenizerSepId = "tokenizer.ggml.seperator_token_id";
+inline constexpr const char * kTokenizerPadId = "tokenizer.ggml.padding_token_id";
+inline constexpr const char * kTokenizerClsId = "tokenizer.ggml.cls_token_id";
+inline constexpr const char * kTokenizerMaskId = "tokenizer.ggml.mask_token_id";
+inline constexpr const char * kTokenizerAddBos = "tokenizer.ggml.add_bos_token";
+inline constexpr const char * kTokenizerAddEos = "tokenizer.ggml.add_eos_token";
+inline constexpr const char * kTokenizerAddSep = "tokenizer.ggml.add_sep_token";
+inline constexpr const char * kTokenizerDnaAutoTags = "tokenizer.ggml.dna_auto_tags";
+inline constexpr const char * kTokenizerAddSpacePrefix = "tokenizer.ggml.add_space_prefix";
+inline constexpr const char * kTokenizerRemoveExtraWhitespaces = "tokenizer.ggml.remove_extra_whitespaces";
+inline constexpr const char * kTokenizerCleanSpaces = "tokenizer.ggml.clean_spaces";
+inline constexpr const char * kTokenizerPrecompiledCharsmap = "tokenizer.ggml.precompiled_charsmap";
+inline constexpr const char * kTokenizerNormalizerNfc = "tokenizer.ggml.normalizer.nfc";
+inline constexpr const char * kTokenizerNormalizerLowercase = "tokenizer.ggml.normalizer.lowercase";
+inline constexpr const char * kTokenizerNormalizerStripAccents = "tokenizer.ggml.normalizer.strip_accents";
+inline constexpr const char * kTokenizerMetaspacePrependScheme = "tokenizer.ggml.metaspace.prepend_scheme";
+inline constexpr const char * kTokenizerFimPreId = "tokenizer.ggml.fim_pre_token_id";
+inline constexpr const char * kTokenizerFimSufId = "tokenizer.ggml.fim_suf_token_id";
+inline constexpr const char * kTokenizerFimMidId = "tokenizer.ggml.fim_mid_token_id";
+inline constexpr const char * kTokenizerFimPadId = "tokenizer.ggml.fim_pad_token_id";
+inline constexpr const char * kTokenizerFimRepId = "tokenizer.ggml.fim_rep_token_id";
+inline constexpr const char * kTokenizerFimSepId = "tokenizer.ggml.fim_sep_token_id";
+inline constexpr const char * kTokenizerSuppressTokens = "tokenizer.ggml.suppress_tokens";
+inline constexpr const char * kTokenizerPrefixId = "tokenizer.ggml.prefix_token_id";
+inline constexpr const char * kTokenizerSuffixId = "tokenizer.ggml.suffix_token_id";
+inline constexpr const char * kTokenizerMiddleId = "tokenizer.ggml.middle_token_id";
+} // namespace gguf_keys
+
+
 } // namespace quant

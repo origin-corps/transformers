@@ -87,9 +87,19 @@ grp_*.txt
 *.js
 *.ps1
 *.py
+!ci/gen_ctest_exclusions.py
+!scripts/llama_todo_ledger.py
+!tests/model_server_compat_smoke.py
 
 # Regression tracker is versioned despite global ps1 ignore
 !scripts/check_regression.ps1
+
+# Final-phase grammar runner is versioned despite global ps1 ignore
+# (prepared, dry-only by default; see docs/pr-readiness.md)
+!scripts/grammar_final_run.ps1
+
+# README counts updater is versioned despite global py ignore
+!scripts/update_readme_counts.py
 
 # Bench outputs (generated) + editor backups
 *.bak
@@ -132,3 +142,7 @@ build-*.log
 # Adapter-conformance test outputs written by src/adapters/tests/test_adapter_bridges.cpp
 test_adapter.quant
 test_adapter_raw.fp32
+
+# Converter test scratch fixtures: generated at runtime by
+# make_fixture_dir() in tests and never committed (Turn 82 cleanup).
+fixture_*/
