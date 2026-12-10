@@ -20,6 +20,21 @@
 #include <vector>
 #include <unordered_map>
 #include <fstream>
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef NOGDI
+#    define NOGDI
+#  endif
+#  include <windows.h>
+#  ifdef ERROR
+#    undef ERROR
+#  endif
+#endif
 
 namespace quant {
 namespace gguf {
@@ -74,7 +89,27 @@ struct File {
     uint32_t version = 0;
     uint32_t alignment = 32;
     uint64_t data_start = 0;
-    std::vector<uint8_t> blob;                         // whole file bytes
+    // Backing store. load_file_mmap keeps the file mapped (page-cached,
+    // near-zero RSS growth on multi-GB files); blob then aliases the
+    // mapping for the legacy whole-file accessors. load_file fills blob.
+    std::vector<uint8_t> blob;
+    const uint8_t* map_ptr = nullptr;
+    uint64_t map_size = 0;
+#if defined(_WIN32)
+    void* map_handle = nullptr;
+    void* file_handle = nullptr;
+#elif defined(__unix__) || defined(__APPLE__)
+    void* map_fd = nullptr;
+    int map_len = 0;
+#endif
+    ~File();
+    File();
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+    File(File&& o) noexcept;
+    File& operator=(File&& o) noexcept;
+    const uint8_t* data_ptr() const { return map_ptr ? map_ptr : blob.data(); }
+    uint64_t data_size() const { return map_ptr ? map_size : (uint64_t)blob.size(); }
     std::vector<Tensor> tensors;                       // order preserved
     std::unordered_map<std::string, size_t> by_name;
     std::unordered_map<std::string, std::string> kv_str;
@@ -91,8 +126,8 @@ struct File {
     // pointer to first raw byte of tensor data (nullptr if out of range)
     const uint8_t* raw(const Tensor& t) const {
         uint64_t off = data_start + t.offset;
-        if (off >= blob.size()) return nullptr;
-        return blob.data() + off;
+        if (off >= data_size()) return nullptr;
+        return data_ptr() + off;
     }
     // raw byte count for tensor
     uint64_t raw_bytes(const Tensor& t) const {
@@ -111,16 +146,19 @@ struct File {
 
 namespace detail {
 struct Reader {
-    const std::vector<uint8_t>& b; size_t pos = 0; bool ok = true;
-    explicit Reader(const std::vector<uint8_t>& bb) : b(bb) {}
-    bool need(size_t n) { if (pos + n > b.size()) { ok = false; return false; } return true; }
-    uint8_t u8() { if (!need(1)) return 0; return b[pos++]; }
-    uint16_t u16() { if (!need(2)) return 0; uint16_t v; std::memcpy(&v, &b[pos], 2); pos += 2; return v; }
-    uint32_t u32() { if (!need(4)) return 0; uint32_t v; std::memcpy(&v, &b[pos], 4); pos += 4; return v; }
-    uint64_t u64() { if (!need(8)) return 0; uint64_t v; std::memcpy(&v, &b[pos], 8); pos += 8; return v; }
+    const uint8_t* data = nullptr; size_t size = 0;
+    const std::vector<uint8_t>* bptr = nullptr;
+    size_t pos = 0; bool ok = true;
+    Reader() = default;
+    explicit Reader(const std::vector<uint8_t>& bb) : bptr(&bb) { data = bb.empty() ? nullptr : bb.data(); size = bb.size(); }
+    bool need(size_t n) { if (pos + n > size) { ok = false; return false; } return true; }
+    uint8_t u8() { if (!need(1)) return 0; return data[pos++]; }
+    uint16_t u16() { if (!need(2)) return 0; uint16_t v; std::memcpy(&v, &data[pos], 2); pos += 2; return v; }
+    uint32_t u32() { if (!need(4)) return 0; uint32_t v; std::memcpy(&v, &data[pos], 4); pos += 4; return v; }
+    uint64_t u64() { if (!need(8)) return 0; uint64_t v; std::memcpy(&v, &data[pos], 8); pos += 8; return v; }
     float f32() { uint32_t v = u32(); float f; std::memcpy(&f, &v, 4); return f; }
     int32_t i32() { return (int32_t)u32(); }
-    std::string str() { uint64_t n = u64(); if (!need((size_t)n)) { ok = false; return {}; } std::string s((const char*)&b[pos], (size_t)n); pos += (size_t)n; return s; }
+    std::string str() { uint64_t n = u64(); if (!need((size_t)n)) { ok = false; return {}; } std::string s((const char*)&data[pos], (size_t)n); pos += (size_t)n; return s; }
 };
 
 // skip / capture one metadata value of GGUF type `t`.
@@ -164,14 +202,131 @@ inline bool read_value(Reader& r, uint32_t t, const std::string& key, File& out)
 }
 } // namespace detail
 
-inline bool load_file(const std::string& path, File& out) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    f.seekg(0, std::ios::end); std::streamoff sz = f.tellg(); if (sz < 24) return false; f.seekg(0, std::ios::beg);
-    out.blob.assign((size_t)sz, 0);
-    f.read((char*)out.blob.data(), sz); if (!f) return false;
+class FileMapHolder {
+public:
+    static bool map_ro(const std::string& path, const uint8_t*& ptr, uint64_t& size, File& out);
+    static void unmap(File& out);
+};
 
-    detail::Reader r(out.blob);
+inline File::File() = default;
+inline File::~File() { FileMapHolder::unmap(*this); }
+inline File::File(File&& o) noexcept
+    : version(o.version), alignment(o.alignment), data_start(o.data_start),
+      blob(std::move(o.blob)), map_ptr(o.map_ptr), map_size(o.map_size)
+#if defined(_WIN32)
+      , map_handle(o.map_handle), file_handle(o.file_handle)
+#elif defined(__unix__) || defined(__APPLE__)
+      , map_fd(o.map_fd), map_len(o.map_len)
+#endif
+      , tensors(std::move(o.tensors)), by_name(std::move(o.by_name)),
+        kv_str(std::move(o.kv_str)), kv_u64(std::move(o.kv_u64)),
+        kv_f64(std::move(o.kv_f64)), tokens(std::move(o.tokens)),
+        token_type(std::move(o.token_type)), merges(std::move(o.merges)) {
+    o.map_ptr = nullptr; o.map_size = 0;
+#if defined(_WIN32)
+    o.map_handle = nullptr; o.file_handle = nullptr;
+#elif defined(__unix__) || defined(__APPLE__)
+    o.map_fd = nullptr; o.map_len = 0;
+#endif
+}
+inline File& File::operator=(File&& o) noexcept {
+    if (this != &o) {
+        FileMapHolder::unmap(*this);
+        version = o.version; alignment = o.alignment; data_start = o.data_start;
+        blob = std::move(o.blob); map_ptr = o.map_ptr; map_size = o.map_size;
+#if defined(_WIN32)
+        map_handle = o.map_handle; file_handle = o.file_handle;
+        o.map_handle = nullptr; o.file_handle = nullptr;
+#elif defined(__unix__) || defined(__APPLE__)
+        map_fd = o.map_fd; map_len = o.map_len;
+        o.map_fd = nullptr; o.map_len = 0;
+#endif
+        o.map_ptr = nullptr; o.map_size = 0;
+        tensors = std::move(o.tensors); by_name = std::move(o.by_name);
+        kv_str = std::move(o.kv_str); kv_u64 = std::move(o.kv_u64);
+        kv_f64 = std::move(o.kv_f64); tokens = std::move(o.tokens);
+        token_type = std::move(o.token_type); merges = std::move(o.merges);
+    }
+    return *this;
+}
+
+#if defined(_WIN32)
+// windows.h is included at top of file (outside namespaces); see top guards.
+
+inline bool FileMapHolder::map_ro(const std::string& path, const uint8_t*& ptr, uint64_t& size, File& out) {
+    HANDLE hf = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER li{};
+    if (!GetFileSizeEx(hf, &li) || li.QuadPart < 24) { CloseHandle(hf); return false; }
+    HANDLE hm = CreateFileMapping(hf, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!hm) { CloseHandle(hf); return false; }
+    void* v = MapViewOfFile(hm, FILE_MAP_READ, 0, 0, 0);
+    if (!v) { CloseHandle(hm); CloseHandle(hf); return false; }
+    out.file_handle = hf; out.map_handle = hm;
+    ptr = (const uint8_t*)v; size = (uint64_t)li.QuadPart;
+    return true;
+}
+inline void FileMapHolder::unmap(File& out) {
+    if (out.map_ptr) {
+        if (out.map_handle) UnmapViewOfFile((const void*)out.map_ptr);
+        out.map_ptr = nullptr;
+    }
+    if (out.map_handle) { CloseHandle(out.map_handle); out.map_handle = nullptr; }
+    if (out.file_handle) { CloseHandle(out.file_handle); out.file_handle = nullptr; }
+    out.map_size = 0;
+}
+#elif defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+inline bool FileMapHolder::map_ro(const std::string& path, const uint8_t*& ptr, uint64_t& size, File& out) {
+    int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || st.st_size < 24) { ::close(fd); return false; }
+    void* m = ::mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (m == MAP_FAILED) { ::close(fd); return false; }
+    out.map_fd = (void*)(intptr_t)fd; out.map_len = (int)st.st_size;
+    ptr = (const uint8_t*)m; size = (uint64_t)st.st_size;
+    return true;
+}
+inline void FileMapHolder::unmap(File& out) {
+    if (out.map_ptr && out.map_len > 0) ::munmap((void*)out.map_ptr, (size_t)out.map_len);
+    out.map_ptr = nullptr; out.map_len = 0;
+    if (out.map_fd) { ::close((int)(intptr_t)out.map_fd); out.map_fd = nullptr; }
+    out.map_size = 0;
+}
+#else
+inline bool FileMapHolder::map_ro(const std::string&, const uint8_t*&, uint64_t&, File&) { return false; }
+inline void FileMapHolder::unmap(File& out) { out.map_ptr = nullptr; out.map_size = 0; }
+#endif
+
+inline bool load_file(const std::string& path, File& out) {
+    // mmap when available (multi-GB GGUFs must not be copied into RSS);
+    // whole-file blob fallback otherwise.
+    const uint8_t* map_ptr = nullptr;
+    uint64_t map_size = 0;
+    const bool mapped = FileMapHolder::map_ro(path, map_ptr, map_size, out);
+    detail::Reader r(mapped ? std::vector<uint8_t>() : std::vector<uint8_t>());
+    if (mapped) {
+        out.map_ptr = map_ptr;
+        out.map_size = map_size;
+        // Reader over the mapping without copying: point it at the view.
+        r = detail::Reader();
+        r.data = map_ptr;
+        r.size = map_size;
+        r.pos = 0;
+        r.ok = true;
+    } else {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return false;
+        f.seekg(0, std::ios::end); std::streamoff sz = f.tellg(); if (sz < 24) return false; f.seekg(0, std::ios::beg);
+        out.blob.assign((size_t)sz, 0);
+        f.read((char*)out.blob.data(), sz); if (!f) return false;
+        r = detail::Reader(out.blob);
+    }
     char magic[4]; magic[0]=r.u8(); magic[1]=r.u8(); magic[2]=r.u8(); magic[3]=r.u8();
     if (std::memcmp(magic, "GGUF", 4) != 0) return false;
     out.version = r.u32(); if (out.version < 2 || out.version > 3) return false;
@@ -199,7 +354,7 @@ inline bool load_file(const std::string& path, File& out) {
     uint64_t after = (uint64_t)r.pos;
     uint64_t al = out.alignment ? out.alignment : 32;
     out.data_start = (after + al - 1) / al * al;
-    if (out.data_start > out.blob.size()) return false;
+    if (out.data_start > out.data_size()) return false;
     return r.ok;
 }
 
