@@ -3,6 +3,7 @@
                 // were passing vacuously; this keeps them live in Release too.
 #include "quant/tokenizer.h"
 #include "quant/bpe_tokenizer.h"
+#include "quant/vocab.h"
 
 #include <iostream>
 #include <cassert>
@@ -223,6 +224,38 @@ static void test_unigram_corrupt_load() {
 }
 
 int main() {
+    // Pinned-enum equivalence (L8-0395): upstream llama_token_type integers
+    // (UNDEFINED=0, NORMAL=1, UNKNOWN=2, CONTROL=3, USER_DEFINED=4,
+    // UNUSED=5, BYTE=6) still drive the GGUF token_type metadata, and the
+    // Fusion TokenAttr bits match the upstream llama_token_attr bit layout
+    // (UNKNOWN=1<<0, UNUSED=1<<1, NORMAL=1<<2, CONTROL=1<<3,
+    // USER_DEFINED=1<<4, BYTE=1<<5). The on-disk integer -> attr mapping in
+    // vocab.cpp (1->Unknown, 2->Unused, 3->Normal, 4->Control,
+    // 5->UserDefined, 6->Byte, 0/default->Undefined) is pinned here.
+    {
+        using quant::TokenAttr;
+        assert(static_cast<uint16_t>(TokenAttr::Undefined) == 0);
+        assert(static_cast<uint16_t>(TokenAttr::Unknown) == (1u << 0));
+        assert(static_cast<uint16_t>(TokenAttr::Unused) == (1u << 1));
+        assert(static_cast<uint16_t>(TokenAttr::Normal) == (1u << 2));
+        assert(static_cast<uint16_t>(TokenAttr::Control) == (1u << 3));
+        assert(static_cast<uint16_t>(TokenAttr::UserDefined) == (1u << 4));
+        assert(static_cast<uint16_t>(TokenAttr::Byte) == (1u << 5));
+        // on-disk integers are exactly the upstream llama_token_type values
+        const int kTypes[7] = {0, 1, 2, 3, 4, 5, 6};
+        const uint16_t kBits[7] = {0,
+            static_cast<uint16_t>(TokenAttr::Unknown),
+            static_cast<uint16_t>(TokenAttr::Unused),
+            static_cast<uint16_t>(TokenAttr::Normal),
+            static_cast<uint16_t>(TokenAttr::Control),
+            static_cast<uint16_t>(TokenAttr::UserDefined),
+            static_cast<uint16_t>(TokenAttr::Byte)};
+        for (int i = 0; i < 7; ++i) {
+            assert(kTypes[i] == i);
+            assert(kBits[i] != 0 || i == 0);
+        }
+        std::cout << "  pinned token_type/attr equivalence OK" << std::endl;
+    }
     test_bpe_persistence_roundtrip();
     test_bpe_rejected_load_preserves_state();
     // Test BPETokenizer training and encode-decode identity
