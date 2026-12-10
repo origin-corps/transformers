@@ -5252,6 +5252,110 @@ int main() {
         }
 
         {
+            // raon1: HC streams + RDA/MLA hybrid + SITU (dense lead 1, MoE layer 1)
+            MockGgufWriter w;
+            w.add_str("general.architecture", "raon1");
+            w.add_str("general.name", "mock-raon1");
+            w.add_u32("raon1.context_length", 128);
+            w.add_u32("raon1.embedding_length", 32);
+            w.add_u32("raon1.block_count", 2);
+            w.add_u32("raon1.feed_forward_length", 64);
+            // layer0 RDA (n_head_kv 0), layer1 MLA (n_head_kv 1)
+            w.add_u32("raon1.attention.head_count", 2);
+            w.add_u32_array("raon1.attention.head_count_kv", {0, 1});
+            w.add_u32("raon1.attention.key_length", 32);
+            w.add_u32("raon1.attention.value_length", 32);
+            w.add_u32("raon1.rope.dimension_count", 16);
+            w.add_f32("raon1.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("raon1.attention.key_length_mla", 32);
+            w.add_u32("raon1.attention.value_length_mla", 16);
+            w.add_u32("raon1.attention.q_lora_rank", 16);
+            w.add_u32("raon1.attention.kv_lora_rank", 16);
+            w.add_u32("raon1.ssm.conv_kernel", 4);
+            w.add_u32("raon1.kda.head_dim", 16);
+            w.add_u32("raon1.vocab_size", 50);
+            w.add_u32_array("raon1.expert_feed_forward_length", {64, 64});
+            w.add_u32("raon1.expert_shared_count", 0);
+            w.add_u32("raon1.leading_dense_block_count", 1);
+            w.add_f32("raon1.expert_weights_scale", 1.0f);
+            w.add_bool("raon1.expert_weights_norm", true);
+            w.add_u32("raon1.expert_gating_func", 0);
+            w.add_u32("raon1.expert_count", 4);
+            w.add_u32("raon1.expert_used_count", 2);
+            w.add_f32("raon1.attention.latent_norm_rms_epsilon", 1e-5f);
+            w.add_u32("raon1.ssm.time_step_rank", 4);
+            w.add_u32("raon1.hyper_connection.count", 2);
+            w.add_f32("raon1.hyper_connection.epsilon", 1e-6f);
+            w.add_f32("raon1.hyper_connection.magnitude", 1.0f);
+            w.add_f32("raon1.activation.situ_beta", 1.0f);
+            w.add_f32("raon1.activation.situ_linear_beta", 1.0f);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            // hc=2 -> mix_dim = 4 + 1 = 5
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "hc_attn_fn.weight", {64, 5});
+                w.add_tensor(b + "hc_attn_base.weight", {5});
+                w.add_tensor(b + "hc_attn_scale.weight", {4});
+                w.add_tensor(b + "hc_ffn_fn.weight", {64, 5});
+                w.add_tensor(b + "hc_ffn_base.weight", {5});
+                w.add_tensor(b + "hc_ffn_scale.weight", {4});
+            }
+            {
+                const std::string b = "blk.0.";
+                // RDA layer: head_dim 16, n_head 2 -> d_inner 32
+                w.add_tensor(b + "ssm_conv1d_q.weight", {4, 1, 32, 1});
+                w.add_tensor(b + "ssm_conv1d_k.weight", {4, 1, 32, 1});
+                w.add_tensor(b + "ssm_conv1d_v.weight", {4, 1, 32, 1});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 32});
+                w.add_tensor(b + "attn_v.weight", {32, 32});
+                w.add_tensor(b + "ssm_f_a.weight", {32, 4});
+                w.add_tensor(b + "ssm_f_b.weight", {4, 32});
+                w.add_tensor(b + "ssm_beta.weight", {32, 2});
+                w.add_tensor(b + "ssm_rda.weight", {32, 2});
+                w.add_tensor(b + "ssm_a", {2});
+                w.add_tensor(b + "ssm_dt.bias", {32});
+                w.add_tensor(b + "ssm_g.weight", {32, 32});
+                w.add_tensor(b + "ssm_norm.weight", {16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+            }
+            {
+                const std::string b = "blk.1.";
+                // MLA layer: nk 32, nr 16 -> nn 16; nv = kv_lora 16
+                w.add_tensor(b + "attn_q_a_norm.weight", {16});
+                w.add_tensor(b + "attn_kv_a_norm.weight", {16});
+                w.add_tensor(b + "attn_q_a.weight", {32, 16});
+                w.add_tensor(b + "attn_q_b.weight", {16, 64});
+                w.add_tensor(b + "attn_kv_a_mqa.weight", {32, 32});
+                w.add_tensor(b + "attn_k_b.weight", {16, 16, 2});
+                w.add_tensor(b + "attn_v_b.weight", {16, 16, 2});
+                w.add_tensor(b + "attn_gate.weight", {32, 32});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "ffn_gate_inp.weight", {32, 4});
+                w.add_tensor(b + "exp_probs_b.bias", {4});
+                w.add_tensor(b + "ffn_gate_exps.weight", {32, 64, 4});
+                w.add_tensor(b + "ffn_up_exps.weight", {32, 64, 4});
+                w.add_tensor(b + "ffn_down_exps.weight", {64, 32, 4});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("raon1 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "raon1 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "raon1 logits dims");
+                check(graph->node_count(FusionOp::kMulMatId) == 1, "raon1 situ moe node");
+                check(graph->node_count(FusionOp::kFill) == 6, "raon1 hc constant fills");
+            }
+        }
+
+        {
             // llama4: chunked SWA default, no-rope step 4, MoE interleave 2
             MockGgufWriter w;
             w.add_str("general.architecture", "llama4");
