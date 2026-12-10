@@ -14,6 +14,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <unordered_map>
 #include <unordered_set>
 
 // struct for managing server tasks
@@ -223,6 +224,10 @@ struct fusion_server_response_reader {
     // tracking generation state and partial tool calls
     // only used by streaming completions
     std::vector<fusion_server_task_result_state> states;
+
+    // task_id -> position in states/results (E-116/E-117): the reader is the
+    // single owner of batch positions; tasks/results carry no index field
+    std::unordered_map<int, size_t> idx_by_task_id;
 
     // should_stop function will be called each polling_interval_seconds
     fusion_server_response_reader(fusion_server_queue & queue_tasks, fusion_server_response & queue_results, int polling_interval_seconds)

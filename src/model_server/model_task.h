@@ -172,8 +172,8 @@ struct fusion_server_task_result_state {
 struct fusion_server_task {
     int id = -1; // to be filled by server_queue
 
-    // NOT-IMPLEMENTED-TRACKED[E-116] @ngxson : remove this field and implement a mapping task_id -> idx in the response_reader
-    size_t index = 0; // used when there are multiple prompts (batch request)
+    // Batch position lives only in the response reader's task_id -> idx map
+    // (E-116); tasks themselves no longer carry an index field.
 
     // used by SERVER_TASK_TYPE_CANCEL
     int id_target = -1;
@@ -370,7 +370,8 @@ struct fusion_server_task_result {
     int id           = -1;
     int id_slot      = -1;
 
-    // NOT-IMPLEMENTED-TRACKED[E-117] @ngxson : remove this field and implement a mapping task_id -> idx in the response_reader
+    // Batch position (E-117): stamped by the response reader from its
+    // task_id -> idx map at receipt time; producers never set it.
     size_t index = 0; // to be used for batched tasks
 
     virtual bool fusion_server_is_error() {

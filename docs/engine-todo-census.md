@@ -418,6 +418,130 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Round 11 (tracked 58 -> 56, bare 0 -> 0; task/result index removal)
+
+Implemented (2) — fields removed, reader owns batch positions:
+
+- **E-116**: `fusion_server_task::index` removed. The response reader
+  keeps `idx_by_task_id` (task_id -> idx) populated in
+  `fusion_server_post_task` / `post_tasks` (incl. child tasks); tasks no
+  longer carry a copied position.
+- **E-117**: `fusion_server_task_result::index` is now stamped by the
+  reader at receipt (`fusion_server_next` resolves id -> idx before
+  `states[idx]` update; `fusion_server_wait_for_all` placement reads the
+  stamped value). All seven producer `res->index = slot.task->index`
+  writes and the realtime slot's index member/ctor param deleted.
+
+Round-11 counts (live grep): bare **0 -> 0**; tracked **58 -> 56**.
+Tests `-j1`: `test_kv_server_lifecycle` (41 checks),
+`test_arch_models` (all checks passed), `fusion_mtmd_runtime_verify`
+(963 checks), full build — all pass. Never built/ran: `test_grammar*`,
+`test_fusion_seams`. No push/PR.
+
+## Round 10 (tracked 59 -> 58, bare 0 -> 0; ctx-shift extract)
+
+Implemented (1):
+
+- **E-082**: slot context-shift extracted from `pre_decode()` into
+  `fusion_server_slot_apply_ctx_shift()` (model_context.cpp); behavior
+  unchanged (same n_keep/n_discard math, seq_rm/seq_add, token-list sync).
+
+Tightened (still tracked, exact blockers): E-037 (logits-array sampler
+entry point missing), E-057 (no server params fields for media limits),
+E-060 (no streaming tokenize API), E-085 (batch render does not request
+logits without memory), E-103 (download.h has no websocket/streaming
+surface; httplib needed directly).
+
+Round-10 counts (live grep): bare **0 -> 0**; tracked **59 -> 58**.
+Tests `-j1`: `test_kv_server_lifecycle` (41 checks),
+`test_arch_models` (all checks passed), `fusion_mtmd_runtime_verify`
+(963 checks) — all pass. Never built/ran: `test_grammar*`,
+`test_fusion_seams`. No push/PR.
+
+## Round 9 (tracked 60 -> 59, bare 0 -> 0; verified-semantics batch)
+
+Removed-justified (1):
+
+- **E-111**: TTS schema defaults (top_k=0/top_p=0/temp=-1 sentinels) are
+  correct by construction — "not given" lets the backbone keep
+  `params_base` sampling and the audio side use the model's own
+  `gen_temp`/`gen_top_k` hparams defaults downstream
+  (`fusion_mtmd.cpp` gen defaults). Per-model defaults already apply;
+  comment now states this (`model_schema.cpp`).
+
+Tightened (still tracked, exact blockers): E-045/E-046 (merge-frames vs
+batching split blocked on a merge-frames batch API entry + E-016
+tokenize/graph agreement), E-055 (transcription improvement needs a
+request-spec decision), E-069 (unequal-length ubatches missing in
+executor), E-092 (abort path inert until a producer returns ret==2),
+E-095 (sampler per-sub-batch API missing).
+
+Round-9 counts (live grep): bare **0 -> 0**; tracked **60 -> 59**.
+Tests `-j1`: `test_arch_models` (all checks passed),
+`test_docker_cache_list` (3), `test_kv_server_lifecycle` (41 checks),
+`fusion_mtmd_runtime_verify` (963 checks) — all pass. Never built/ran:
+`test_grammar*`, `test_fusion_seams`. No push/PR.
+
+## Round 8 (rebase onto `f7be668`; tracked 66 -> 60, bare 0 -> 0)
+
+Branch reset onto `f7be668` carrying the uncommitted round-8 batch across
+(conflict in `quant_arch_load.cpp` resolved by rebasing the bytes-generic
+wire parse onto upstream's payloads-carrying signature). Live rescan at
+tip: bare 0, tracked 66. After: bare 0, tracked 60 (6 resolved).
+
+E-119/E-121/E-122 resolutions (operator-ordered):
+
+- **E-119 IMPLEMENTED:** in-memory .quant-BYTES factory entry.
+  `load_quant_arch_manifest_from_bytes` + `make_arch_model_from_quant_bytes`
+  in `src/model/quant_arch_load.cpp` (+ header); the wire-section parse
+  was generalized to bytes (`load_wire_section_manifest_from_bytes`);
+  `make_arch_model_from_bytes` sniffs QUA1 magic and dispatches.
+  QMN1 bytes skip the tensor-table cross-check (documented, same trust
+  as the GGUF mock-bytes path). Proof: `tests/test_arch_models.cpp`
+  (.quant write -> bytes file -> factory creates model).
+- **E-121 CLOSED upstream (runtime agent):** `.quant` draft detection
+  landed in `src/common/fusion_speculative.cpp` (`QUA1` sniff ->
+  wire-section scan, same shortcuts). Marker gone from source at tip;
+  census row closed here. This slice did not edit that file.
+- **E-122 CLOSED upstream:** QW01 peek landed (`quant_wire_peek_info` in
+  `model_shim_runtime.cpp`: arch/context/chat-template from wire
+  metadata, FQM1 envelope first, bare-flat fallback). Marker gone;
+  census row closed here.
+
+Implemented (3, this round's own batch):
+
+- **E-011** docker manifest sidecar: `fusion_docker_resolve_model` caches
+  `<model>.gguf.docker.json` (repo/tag/manifest);
+  `fusion_list_cached_models()` lists sidecar-backed docker models
+  offline; `fusion_download_resolve_path()` falls back to the flat cache
+  file. Proof: `tests/test_docker_cache_list.cpp` (3 checks).
+- **E-101** count-tokens block extracted to
+  `fusion_server_count_chat_tokens()` in `model_common.cpp/.h`.
+- **E-080** aLoRA disable/re-enable state encapsulated on
+  `fusion_server_batch` (`alora_disable`/`alora_is_disabled`/
+  `alora_reenable`); call sites migrated, behavior unchanged.
+
+Removed-justified (1):
+
+- **E-024**: per-entry audio chunks are deliberate (batching of same-size
+  audio is supported at the batch API via E-017; merging here would
+  change slot media-map identity for no token benefit). Comment now
+  states this.
+
+Tightened (still tracked, exact blockers): E-020 (per-part consumption
+audit needed), E-068 (no task_results_state type exists), E-084
+(admission vs transition split), E-086/E-088 (mixed-batch-everywhere
+precondition), E-098 (OAI files path differs), E-112 (measure-memory
+shim throws; real impl needed in fusion-common).
+
+Round-8 counts (live grep): bare **0 -> 0**; tracked **66 -> 60**.
+Tests `-j1`: `test_arch_models` (all checks passed),
+`test_docker_cache_list` (3), `test_gguf_peek_info` (6),
+`test_model_schema_specfields` (17), `test_server_base64_tokens` (10),
+`test_kv_server_lifecycle` (41 checks), `fusion_mtmd_runtime_verify`
+(963 checks), `fusion_mtmd_media_smoke` — all pass; full build clean.
+Never built/ran: `test_grammar*`, `test_fusion_seams`. No push/PR.
+
 ## Round 7 (rebase onto `3534208`; tracked 69 -> 67, bare 0 -> 0)
 
 Branch reset onto `3534208` (r6 integrated; live rescan: bare 0,

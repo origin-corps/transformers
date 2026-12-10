@@ -538,7 +538,7 @@ void fusion_server_response::terminate() {
 void fusion_server_response_reader::fusion_server_post_task(fusion_server_task && task, bool front) {
     FUSION_TENSOR_ASSERT(id_tasks.empty() && "post_task() can only be called once per reader");
     FUSION_TENSOR_ASSERT(!task.fusion_server_is_parent() && "not supported, use post_tasks() instead");
-    task.index = 0;
+    idx_by_task_id[task.id] = 0;
     id_tasks.insert(task.id);
     states.push_back(fusion_server_task_result_state());
     queue_results.fusion_server_add_waiting_task_id(task.id);
@@ -551,11 +551,11 @@ void fusion_server_response_reader::post_tasks(std::vector<fusion_server_task> &
     states.reserve(tasks.size());
     size_t index = 0;
     for (auto & task : tasks) {
-        task.index = index++;
+        idx_by_task_id[task.id] = index++;
         states.push_back(fusion_server_task_result_state(session));
         // for child tasks
         for (auto & child_task : task.child_tasks) {
-            child_task.index = index++;
+            idx_by_task_id[child_task.id] = index++;
             states.push_back(fusion_server_task_result_state(session));
         }
     }
@@ -585,10 +585,12 @@ fusion_server_task_result_ptr fusion_server_response_reader::fusion_server_next(
                 return result;
             }
             if (!states.empty()) {
-                // update the generation state if needed
-                const size_t idx = result->index;
-                FUSION_TENSOR_ASSERT(idx < states.size());
-                result->update(states[idx]);
+                // resolve the batch position from the task id (E-116/117)
+                const auto it = idx_by_task_id.find(result->id);
+                FUSION_TENSOR_ASSERT(it != idx_by_task_id.end() && "result for unknown task id");
+                result->index = it->second;
+                FUSION_TENSOR_ASSERT(result->index < states.size());
+                result->update(states[result->index]);
             }
             if (result->fusion_server_is_stop()) {
                 received_count++;
