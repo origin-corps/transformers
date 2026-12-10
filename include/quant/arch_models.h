@@ -637,6 +637,22 @@ private:
     bool norm_before_fc_ = false;
 };
 
+class FusionRaon1MiniModel final : public FusionArchModelBase {
+public:
+    FusionRaon1MiniModel() : FusionArchModelBase(QuantArch::Raon1Mini) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+    bool is_recr(uint32_t il) const { return il < is_recr_.size() && is_recr_.at(il); }
+    int64_t head_k_mla() const { return head_k_mla_; }
+    int64_t head_v_mla() const { return head_v_mla_; }
+
+private:
+    std::vector<bool> is_recr_; // per-layer RDA (true) vs MLA (false)
+    uint32_t head_k_mla_ = 0;
+    uint32_t head_v_mla_ = 0;
+};
+
 class FusionLimiteModel final : public FusionArchModelBase {
 public:
     FusionLimiteModel() : FusionArchModelBase(QuantArch::Limite) {}
