@@ -11,6 +11,8 @@
 #include <quant/quant_format.h>
 #include <quant/wire_dequant.h>
 
+#include "fusion/common/fusion_json.h"
+
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -386,6 +388,120 @@ bool load_wire_section_manifest(const std::string& path, FusionFileManifest& out
     return true;
 }
 
+// ---- FQM1 envelope -> FusionFileManifest (server convention) ----
+// config = "FQM1" || u32le json_len || JSON {"format":
+// "fusion-server-quant-v1", "metadata": {GGUF-KV map}, "tensors":
+// {"<name>": {"dims":[wire-order dims...]}}}. Tensor payloads ride
+// native Q_32 blocks (QuantReader::read_tensor), like QMN1 payloads.
+
+bool load_fqm1_manifest(const QuantReader& reader, const std::string& path,
+                        FusionFileManifest& out, std::string* error) {
+    const std::vector<uint8_t> config = reader.read_config();
+    if (config.size() < 8 || std::memcmp(config.data(), "FQM1", 4) != 0) {
+        return fail(error, "quant arch load: missing FQM1 metadata envelope in '" + path + "' config blob");
+    }
+    uint32_t json_len = 0;
+    std::memcpy(&json_len, config.data() + 4, sizeof(json_len));
+    if (json_len == 0 || size_t(json_len) > config.size() - 8) {
+        return fail(error, "quant arch load: FQM1 envelope JSON length out of range in '" + path + "'");
+    }
+    fusion_json envelope;
+    try {
+        envelope = fusion_json::parse(
+            std::string(reinterpret_cast<const char*>(config.data() + 8), size_t(json_len)));
+    } catch (const std::exception& e) {
+        return fail(error, "quant arch load: FQM1 envelope JSON parse failed in '" + path + "': " + e.what());
+    }
+    if (!envelope.is_object() || !envelope.contains("format") ||
+        !envelope.at("format").is_string() ||
+        envelope.at("format").get<std::string>() != "fusion-server-quant-v1") {
+        return fail(error, "quant arch load: unsupported FQM1 envelope format tag in '" + path +
+                           "' (expected fusion-server-quant-v1)");
+    }
+    if (!envelope.contains("metadata") || !envelope.at("metadata").is_object()) {
+        return fail(error, "quant arch load: missing metadata object in FQM1 envelope in '" + path + "'");
+    }
+    if (!envelope.contains("tensors") || !envelope.at("tensors").is_object()) {
+        return fail(error, "quant arch load: missing tensors object in FQM1 envelope in '" + path + "'");
+    }
+
+    FusionFileManifest manifest;
+    const fusion_json& meta = envelope.at("metadata");
+    for (const auto& [key, value] : meta.items()) {
+        FusionKvValue v;
+        if (value.is_string()) {
+            v = FusionKvValue::make_str(value.get<std::string>());
+        } else if (value.is_boolean()) {
+            v = FusionKvValue::make_bool(value.get<bool>());
+        } else if (value.is_number_float()) {
+            v = FusionKvValue::make_f32(static_cast<float>(value.get<double>()));
+        } else if (value.is_number_integer()) {
+            const int64_t iv = value.get<int64_t>();
+            if (iv >= 0 && static_cast<uint64_t>(iv) <= 0xFFFFFFFFull) {
+                v = FusionKvValue::make_u32(static_cast<uint32_t>(iv));
+            } else {
+                v = FusionKvValue::make_i64(iv);
+            }
+        } else if (value.is_array()) {
+            bool all_str = true, all_int = true, all_float = true;
+            for (size_t i = 0; i < value.size(); ++i) {
+                const auto& e = value.at(i);
+                all_str = all_str && e.is_string();
+                all_int = all_int && e.is_number_integer();
+                all_float = all_float && e.is_number();
+            }
+            if (all_str) {
+                v.kind = FusionKvValue::Kind::kArrStr;
+                for (size_t i = 0; i < value.size(); ++i) v.arr_str.push_back(value.at(i).get<std::string>());
+            } else if (all_int) {
+                v.kind = FusionKvValue::Kind::kArrU32;
+                for (size_t i = 0; i < value.size(); ++i) {
+                    const int64_t iv = value.at(i).get<int64_t>();
+                    if (iv < 0 || static_cast<uint64_t>(iv) > 0xFFFFFFFFull) {
+                        return fail(error, "quant arch load: FQM1 metadata array element out of u32 range for '" +
+                                           key + "' in '" + path + "'");
+                    }
+                    v.arr_u32.push_back(static_cast<uint32_t>(iv));
+                }
+            } else if (all_float) {
+                v.kind = FusionKvValue::Kind::kArrF32;
+                for (size_t i = 0; i < value.size(); ++i) v.arr_f32.push_back(static_cast<float>(value.at(i).get<double>()));
+            } else {
+                return fail(error, "quant arch load: FQM1 metadata array '" + key +
+                                   "' is not homogeneous (string/int/float) in '" + path + "'");
+            }
+        } else {
+            return fail(error, "quant arch load: unsupported FQM1 metadata value kind for '" + key +
+                               "' in '" + path + "'");
+        }
+        manifest.kv[key] = std::move(v);
+    }
+
+    const fusion_json& tensors = envelope.at("tensors");
+    for (const auto& [name, entry] : tensors.items()) {
+        if (!entry.is_object() || !entry.contains("dims") || !entry.at("dims").is_array()) {
+            return fail(error, "quant arch load: FQM1 tensor '" + name + "' missing dims array in '" + path + "'");
+        }
+        const fusion_json& dims = entry.at("dims");
+        if (dims.size() > 4) {
+            return fail(error, "quant arch load: FQM1 tensor '" + name + "' exceeds maximum dimensions (4)");
+        }
+        std::array<int64_t, 4> ne{1, 1, 1, 1};
+        const size_t nd = dims.size();
+        for (size_t i = 0; i < nd; ++i) {
+            const int64_t dim = dims.at(nd - 1 - i).get<int64_t>(); // wire order -> Fusion order
+            if (dim <= 0) {
+                return fail(error, "quant arch load: FQM1 tensor '" + name + "' has a non-positive dimension");
+            }
+            ne[i] = dim;
+        }
+        manifest.tensors[name] = ne;
+        manifest.tensor_types[name] = ArchElemType::F32; // native Q_32 blocks
+    }
+    out = std::move(manifest);
+    return true;
+}
+
 bool quant_manifest_serialize(const FusionFileManifest& manifest,
                               std::vector<uint8_t>& out,
                               std::string* error) {
@@ -648,6 +764,46 @@ bool load_quant_manifest_impl(const std::string& path, FusionFileManifest& out,
     if ((reader.header().flags & QUANT_FLAG_WIRE_SECTION) != 0) {
         return load_wire_section_manifest(path, out, payloads, error);
     }
+
+    // FQM1 envelope files (server convention): metadata+tensors JSON
+    // in the config blob; payloads ride native Q_32 blocks.
+    {
+        const std::vector<uint8_t> cfg_peek = reader.read_config();
+        if (cfg_peek.size() >= 4 && std::memcmp(cfg_peek.data(), "FQM1", 4) == 0) {
+            FusionFileManifest fqm;
+            if (!load_fqm1_manifest(reader, path, fqm, error)) return false;
+            if (payloads != nullptr) {
+                for (const auto& [name, dims] : fqm.tensors) {
+                    const Tensor t = reader.read_tensor(name);
+                    int64_t elems = 1;
+                    for (int d = 0; d < 4; ++d) elems *= dims[static_cast<size_t>(d)];
+                    uint32_t bstart = 0, bcount = 0;
+                    uint64_t nw_sum = 0;
+                    if (reader.tensor_blocks(name, bstart, bcount)) {
+                        for (uint32_t b = bstart; b < bstart + bcount; ++b) {
+                            nw_sum += reader.read_block(b).num_weights;
+                        }
+                    }
+                    if (nw_sum == 0 || t.data() == nullptr) {
+                        return fail(error, "quant arch load: FQM1 tensor '" + name +
+                                           "' carries no payload (structural block) in '" + path + "'");
+                    }
+                    if (t.numel() != elems) {
+                        return fail(error, "quant arch load: FQM1 tensor '" + name + "' payload has " +
+                                           std::to_string(t.numel()) + " elements, envelope dims imply " +
+                                           std::to_string(elems) + " in '" + path + "'");
+                    }
+                    std::vector<float> buf(static_cast<size_t>(elems));
+                    if (elems > 0) std::memcpy(buf.data(), t.data(), static_cast<size_t>(elems) * sizeof(float));
+                    payloads->f32_tensors[name] = std::move(buf);
+                }
+                payloads->manifest = fqm;
+            }
+            out = std::move(fqm);
+            return true;
+        }
+    }
+
     const std::vector<uint8_t> config = reader.read_config();
     if (config.empty()) {
         return fail(error, "quant arch load: missing '.quant' config section in '" + path +
@@ -805,6 +961,103 @@ ArchFactoryResult make_arch_model_from_quant(const std::string& path) {
         return result;
     }
     return make_arch_model(*arch, manifest);
+}
+
+// ---- Universal .quant adapter ----
+
+const char* quant_file_class_name(QuantFileClass cls) {
+    switch (cls) {
+        case QuantFileClass::kUnknown: return "unknown";
+        case QuantFileClass::kInvalid: return "invalid";
+        case QuantFileClass::kBareFlat: return "bare-flat";
+        case QuantFileClass::kQmn1Manifest: return "qmn1-manifest";
+        case QuantFileClass::kQw01Wire: return "qw01-wire";
+        case QuantFileClass::kFqm1Envelope: return "fqm1-envelope";
+        case QuantFileClass::kMtmdq1: return "mtmdq1-mmproj";
+        case QuantFileClass::kHqnt1: return "hqnt1-audio";
+    }
+    return "unknown";
+}
+
+QuantFileClass classify_quant_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return QuantFileClass::kUnknown;
+    char magic[4] = {};
+    in.read(magic, 4);
+    if (!in || std::memcmp(magic, "QUA1", 4) != 0) return QuantFileClass::kUnknown;
+    QuantReader reader(path);
+    if (!reader.valid()) return QuantFileClass::kInvalid;
+    if ((reader.header().flags & QUANT_FLAG_WIRE_SECTION) != 0) return QuantFileClass::kQw01Wire;
+    const std::vector<uint8_t> cfg = reader.read_config();
+    if (cfg.size() >= 8 && std::memcmp(cfg.data(), "MTMDQ1\0\0", 8) == 0) return QuantFileClass::kMtmdq1;
+    if (cfg.size() >= 4 && std::memcmp(cfg.data(), "HQNT", 4) == 0) return QuantFileClass::kHqnt1;
+    if (cfg.size() >= 4 && std::memcmp(cfg.data(), "FQM1", 4) == 0) return QuantFileClass::kFqm1Envelope;
+    if (cfg.size() >= 4 && std::memcmp(cfg.data(), "QMN1", 4) == 0) return QuantFileClass::kQmn1Manifest;
+    if (cfg.empty()) return QuantFileClass::kBareFlat;
+    return QuantFileClass::kInvalid;
+}
+
+bool load_quant_universal(const std::string& path, QuantUniversalLoad& out,
+                          std::string* error) {
+    const QuantFileClass cls = classify_quant_file(path);
+    out = QuantUniversalLoad{};
+    out.cls = cls;
+    switch (cls) {
+        case QuantFileClass::kQmn1Manifest:
+        case QuantFileClass::kQw01Wire:
+        case QuantFileClass::kFqm1Envelope: {
+            QuantArchPayloads payloads;
+            if (!load_quant_arch_file(path, payloads, error)) return false;
+            out.payloads = std::move(payloads);
+            return true;
+        }
+        case QuantFileClass::kMtmdq1:
+            return fail(error, "quant universal load: '" + path +
+                               "' is an MTMDQ1 mmproj .quant (class mtmdq1-mmproj); "
+                               "route to the mtmd loader (fusion_mtmd), not the text arch factory");
+        case QuantFileClass::kHqnt1:
+            return fail(error, "quant universal load: '" + path +
+                               "' is an HQNT1 audio .quant (class hqnt1-audio); "
+                               "route to the mtmd audio loader (fusion_mtmd), not the text arch factory");
+        case QuantFileClass::kBareFlat:
+            return fail(error, "quant universal load: '.quant' file '" + path +
+                               "' is bare-flat (config_size=0, no QMN1 manifest and no QW01 wire section); "
+                               "it stores no arch metadata or tensor dims and cannot boot any consumer");
+        case QuantFileClass::kInvalid:
+            return fail(error, "quant universal load: invalid .quant header/tables in '" + path +
+                               "' (truncated or unsupported section layout)");
+        case QuantFileClass::kUnknown:
+        default:
+            return fail(error, "quant universal load: not a QUA1 .quant file (bad magic or unreadable): '" + path + "'");
+    }
+}
+
+ArchFactoryResult make_arch_model_from_quant_universal(const std::string& path,
+                                                       QuantUniversalLoad* load_out) {
+    ArchFactoryResult result;
+    QuantUniversalLoad load;
+    std::string error;
+    if (!load_quant_universal(path, load, &error)) {
+        result.error = error;
+        if (load_out) *load_out = std::move(load);
+        return result;
+    }
+    FusionFileManifest manifest = load.payloads.manifest;
+    const FusionKvValue* arch_kv = manifest.find_kv("general.architecture");
+    if (arch_kv == nullptr || arch_kv->kind != FusionKvValue::Kind::kStr || arch_kv->str.empty()) {
+        result.error = "quant universal load: missing general.architecture in '" + path + "' manifest";
+        if (load_out) *load_out = std::move(load);
+        return result;
+    }
+    const std::optional<QuantArch> arch = arch_from_wire_name(arch_kv->str);
+    if (!arch.has_value()) {
+        result.error = "quant universal load: unsupported architecture '" + arch_kv->str + "' in '" + path + "'";
+        if (load_out) *load_out = std::move(load);
+        return result;
+    }
+    result = make_arch_model(*arch, manifest);
+    if (load_out) *load_out = std::move(load);
+    return result;
 }
 
 } // namespace quant
