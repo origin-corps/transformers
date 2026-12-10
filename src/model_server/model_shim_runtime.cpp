@@ -2454,6 +2454,7 @@ uint32_t fusion_model_n_batch(const fusion_model_context * ctx) { return ctx ? c
 uint32_t fusion_model_n_ubatch(const fusion_model_context * ctx) { return ctx ? ctx->n_ubatch : 0; }
 uint32_t fusion_model_n_rs_seq(const fusion_model_context *) { return 0; }
 const fusion_model * fusion_model_get_model(const fusion_model_context * ctx) { return ctx ? ctx->model : nullptr; }
+const char * fusion_model_model_path(const fusion_model * model) { return model ? model->path.c_str() : ""; }
 
 float * fusion_model_get_logits_ith(fusion_model_context * ctx, int32_t i) {
     if (ctx == nullptr) {
