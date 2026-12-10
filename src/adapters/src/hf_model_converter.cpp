@@ -1642,7 +1642,7 @@ enum class SpecId {
     KimiLinear,
     Lfm2, Lfm2Moe, Lfm3,
     GraniteSwitch,
-    NemotronH,
+    NemotronH, MinimaxM3,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -5232,6 +5232,40 @@ const std::vector<ArchSpec>& specs() {
             };
             spec.tokenizer_model = "gpt2";
             spec.permute_qk = true;
+            out.push_back(std::move(spec));
+        }
+        {   // minimax-m3 (MiniMaxM3Model: MiniMaxM2 base + norm+1 shift,
+            // sparse-attention indexer metadata, shared experts)
+            ArchSpec spec;
+            spec.id = SpecId::MinimaxM3;
+            spec.wire_arch = "minimax-m3";
+            spec.hf_archs = {"MiniMaxM3SparseForCausalLM", "minimax_m3"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.e_score_correction", "blk.{bid}.exp_probs_b"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w1", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w2", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.experts.w3", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.shared_experts.gate_proj", "blk.{bid}.ffn_gate_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.shared_experts.down_proj", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.block_sparse_moe.shared_experts.up_proj", "blk.{bid}.ffn_up_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.indexer.q_proj", "blk.{bid}.indexer.q_proj"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.indexer.k_proj", "blk.{bid}.indexer.k_proj"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.indexer.q_norm", "blk.{bid}.indexer.q_norm"});
+            spec.rules.push_back({"model.layers.{bid}.self_attn.indexer.k_norm", "blk.{bid}.indexer.k_norm"});
+            spec.experts = {
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w1", "blk.{bid}.ffn_gate_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w2", "blk.{bid}.ffn_down_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.experts.{eid}.w3", "blk.{bid}.ffn_up_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"num_local_experts", "num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"num_local_experts", "num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.norm_plus_one = true;
             out.push_back(std::move(spec));
         }
 
@@ -8838,6 +8872,52 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::MinimaxM3: {
+            // Pinned MiniMaxM3Model extras (on top of MiniMaxM2 base).
+            if (auto v = cfg.u64({"n_shared_experts"})) {
+                meta_u32(file, arch_key(arch, ".expert_shared_count"), *v);
+            }
+            if (auto v = cfg.f64({"routed_scaling_factor"})) {
+                meta_f32(file, arch_key(arch, ".expert_weights_scale"), *v);
+            }
+            meta_bool(file, arch_key(arch, ".expert_weights_norm"), true);
+            if (const Json* sac = cfg.find("sparse_attention_config");
+                sac != nullptr && sac->type == Json::Type::Object) {
+                if (auto v = obj_u64(sac, {"sparse_num_index_heads"})) {
+                    meta_u32(file, arch_key(arch, ".attention.indexer.head_count"), *v);
+                }
+                if (auto v = obj_u64(sac, {"sparse_index_dim"})) {
+                    meta_u32(file, arch_key(arch, ".attention.indexer.key_length"), *v);
+                }
+                if (auto v = obj_u64(sac, {"sparse_topk_blocks"})) {
+                    meta_u32(file, arch_key(arch, ".attention.indexer.top_k"), *v);
+                }
+                if (auto v = obj_u64(sac, {"sparse_block_size"})) {
+                    meta_u32(file, arch_key(arch, ".attention.indexer.block_size"), *v);
+                }
+                if (auto v = obj_u64(sac, {"sparse_local_block"})) {
+                    meta_u32(file, arch_key(arch, ".attention.indexer.local_blocks"), *v);
+                }
+                if (const Json* freq = sac->find("sparse_attention_freq");
+                    freq != nullptr && freq->type == Json::Type::Array) {
+                    std::vector<bool> flags;
+                    for (const Json& item : freq->array) {
+                        flags.push_back(item.type == Json::Type::Bool ? item.boolean : false);
+                    }
+                    meta_bool_array(file, arch_key(arch, ".attention.indexer.types"), flags);
+                }
+            }
+            uint64_t n_dense = 0;
+            if (const Json* freq = cfg.find("moe_layer_freq");
+                freq != nullptr && freq->type == Json::Type::Array) {
+                for (const Json& item : freq->array) {
+                    if (json_u64(&item).value_or(1) == 0) ++n_dense;
+                    else break;
+                }
+            }
+            meta_u32(file, arch_key(arch, ".leading_dense_block_count"), n_dense);
+            break;
+        }
         default:
             break;
     }
@@ -9805,6 +9885,22 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (!cfg.u64({"num_attention_heads"}) || !cfg.u64({"mamba_num_heads", "num_heads"}) ||
             !cfg.u64({"num_key_value_heads"})) {
             fail("nemotron_h: config.json missing required head geometry fields");
+            return;
+        }
+    }
+    if (spec->id == SpecId::MinimaxM3) {
+        // Pinned MiniMaxM3 sparse-attention + shared-expert fields.
+        const Json* sac = cfg.find("sparse_attention_config");
+        if (sac == nullptr || sac->type != Json::Type::Object ||
+            obj_u64(sac, {"sparse_num_index_heads"}) == std::nullopt ||
+            obj_u64(sac, {"sparse_index_dim"}) == std::nullopt ||
+            obj_u64(sac, {"sparse_topk_blocks"}) == std::nullopt ||
+            obj_u64(sac, {"sparse_block_size"}) == std::nullopt ||
+            obj_u64(sac, {"sparse_local_block"}) == std::nullopt ||
+            sac->find("sparse_attention_freq") == nullptr ||
+            !cfg.u64({"n_shared_experts"}) || !cfg.f64({"routed_scaling_factor"}) ||
+            !cfg.u64({"moe_layer_freq"}) && cfg.find("moe_layer_freq") == nullptr) {
+            fail("minimax-m3: config.json missing required sparse-attention/shared-expert fields");
             return;
         }
     }
