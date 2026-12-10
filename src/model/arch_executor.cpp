@@ -1231,6 +1231,27 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             }
             
 case FusionOp::kMulMatId: {
+                // Raw indexed matmul (iparams[7]=2, recorded by the raw
+                // mul_mat_id builder): inputs [w, x, ids] only.
+                if (node.iparams[7] == 2) {
+                    if (node.inputs.size() != 3) {
+                        return bad_inputs();
+                    }
+                    auto * raw_w = in(0);
+                    auto * raw_x = in(1);
+                    auto * raw_ids = ensure_i32(ctx, in(2), ok);
+                    const FusionTensor & raw_wd = input_desc(st, node, 0);
+                    const FusionTensor & raw_xd = input_desc(st, node, 1);
+                    const FusionTensor & raw_idd = input_desc(st, node, 2);
+                    if (!ok || !raw_w || !raw_x || !raw_ids || raw_wd.ne_dim(0) != raw_xd.ne_dim(0) ||
+                        raw_xd.ne_dim(1) != 1 || raw_idd.n_elements() != raw_idd.ne_dim(0) * raw_xd.n_elements() / raw_xd.ne_dim(0)) {
+                        return bad_inputs();
+                    }
+                    if (ok) {
+                        result = quant_tensor_mul_mat_id(ctx, raw_w, raw_x, raw_ids);
+                    }
+                    break;
+                }
                 // Sequential experts (iparams[7]=1, recorded by
                 // build_moe_ffn when no gate tensor exists): inputs are
                 // [up_exps, down_exps, x, probs] plus up/down biases
