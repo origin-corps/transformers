@@ -211,7 +211,9 @@ fusion_mtmd_image_f32_batch fusion_mtmd_subcontext::get_dummy_batch() const {
         img.set_size({sz, sz}, false, false);
         LOG_INF("%s: warmup with image size = %d x %d\n", __func__, sz, sz);
     } else if (model.modality == FUSION_MTMD_MODALITY_GEN_AUDIO) {
-        // NOT-IMPLEMENTED-TRACKED[E-049]: improve this, move to per-model impl
+        // NOT-IMPLEMENTED-TRACKED[E-049]: gen-audio warmup shape is generic;
+        // per-model warmup shapes need per-model impl hooks in the graph
+        // builders (none exist today).
         const int n_embd = model.n_mmproj_embd();
         img.set_size({n_embd, 1}, false, true);
         LOG_INF("%s: warmup with one gen-audio step\n", __func__);

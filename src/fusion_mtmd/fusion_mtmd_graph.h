@@ -52,7 +52,8 @@ struct fusion_mtmd_graph {
     float kq_scale; // from hparams.kq_scale (0 = derived 1/sqrt(d_head))
     const fusion_mtmd_flash_attn_type flash_attn_type;
 
-    // NOT-IMPLEMENTED-TRACKED[E-034] [QWEN_VIDEO]: improve this in the future
+    // NOT-IMPLEMENTED-TRACKED[E-034]: n_batch semantics for merged video
+    // frames need the E-031 graph-level work; currently entry count.
     int n_batch = 1;
 
     quant_tensor_context_ptr ctx0_ptr;

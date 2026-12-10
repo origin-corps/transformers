@@ -418,6 +418,28 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Round 14 (tracked 54 -> 52, bare 0 -> 0; batch preprocess + lead-pad helper)
+
+Implemented (2):
+
+- **E-021**: `fusion_mtmd_image_preprocessor::preprocess_batch()` batch
+  entry (default loops the single-image path, preserving grid/overview
+  semantics for size-1 batches); the tokenizer now preprocesses
+  contiguous still runs in one batch call (video frames keep their
+  per-frame entry point; input order preserved).
+- **E-022**: DeepSeek4V lead-pad alignment extracted to
+  `fusion_mtmd_deepseek4v_lead_pad()`.
+
+Tightened (still tracked, exact blockers): E-031/E-034 (QWEN_VIDEO graph
+work), E-049 (per-model warmup hooks absent), E-051 (mul_mat permuted
+operands unsupported in tensor-core).
+
+Round-14 counts (live grep): bare **0 -> 0**; tracked **54 -> 52**
+(base reconciled: tip carried extra tracked items vs parked branch).
+Tests `-j1`: `fusion_mtmd_runtime_verify` (1041 checks),
+`fusion_mtmd_media_smoke`, `test_arch_models` — all pass. Never
+built/ran: `test_grammar*`, `test_fusion_seams`. No push/PR.
+
 ## Round 13 (tracked 55 -> 53, bare 0 -> 0; graph-sig set + tightening)
 
 Implemented (1):
