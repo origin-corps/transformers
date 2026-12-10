@@ -3561,10 +3561,13 @@ int main() {
         // scores [row=4, 1, col=2]; idx [k=2, 1, col]. Transpose puts
         // rows on dim1 (get_rows index axis) and col on dim2; reshaping
         // idx to [k, col, 1] satisfies get_rows dim asserts
-        // (a.ne2 == b.ne1 == col, a.ne3 == b.ne2 == 1).
+        // (a.ne2 == b.ne1 == col, a.ne3 == b.ne2 == 1). The transposed
+        // source must be cont()'d first: the cpu-backend get_rows
+        // kernel asserts src0 nb00 == sizeof(float) (pinned ggml
+        // contract), which a transposed view violates.
         auto s = graph.input_tensor("scores", 4, 1, 2);
         auto idx = graph.reshape_4d(graph.argsort_top_k(s, 2), 2, 2, 1, 1);
-        graph.t_logits = graph.get_rows(graph.transpose(s), idx);
+        graph.t_logits = graph.get_rows(graph.cont(graph.transpose(s)), idx);
         // stored [n=4, nt=2]: col0 = [1,5,2,4], col1 = [9,0,3,7]
         const float sv[8] = {1, 5, 2, 4, 9, 0, 3, 7};
         Inputs inputs;
