@@ -39,6 +39,11 @@ struct HfConversionOptions {
     std::string architecture; // empty = detect from config.json architectures[0] / model_type;
                               // otherwise a wire architecture name (e.g. "llama", "qwen3")
     bool allow_unmapped = false;
+    // Eagle3 draft checkpoints only (pinned --target-model-dir): directory
+    // of the target model whose config.json supplies vocab_size /
+    // num_hidden_layers / hidden_size and whose tokenizer supplies the
+    // vocab. Empty for every other architecture.
+    std::string target_model_dir;
 };
 
 struct HfMappedPair {
