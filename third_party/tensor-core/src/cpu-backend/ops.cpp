@@ -8488,7 +8488,56 @@ static void quant_tensor_compute_forward_upscale_f32(
         sf1 = ne1 > 1 && ne01 > 1 ? (float)(ne1 - 1) / (ne01 - 1) : sf1;
     }
 
-    if (mode == QUANT_TENSOR_SCALE_MODE_NEAREST) {
+    if (mode == QUANT_TENSOR_SCALE_MODE_BICUBIC && (mode_flags & QUANT_TENSOR_SCALE_FLAG_ANTIALIAS)) {
+        // PyTorch bicubic antialias (aten UpSampleBicubic2d kernel, CPU):
+        // cubic filter scaled by invscale when downsampling, support 2.
+        const float a = -0.75f;
+        auto cubic_filter = [a](float x) -> float {
+            x = fabsf(x);
+            if (x < 1.0f) { return ((a + 2.0f) * x - (a + 3.0f)) * x * x + 1.0f; }
+            if (x < 2.0f) { return (((x - 5.0f) * x + 8.0f) * x - 4.0f) * a; }
+            return 0.0f;
+        };
+        const float support1  = std::max(2.0f, 2.0f / sf1);
+        const float invscale1 = 1.0f / support1;
+        const float support0  = std::max(2.0f, 2.0f / sf0);
+        const float invscale0 = 1.0f / support0;
+
+        for (int64_t i3 = 0; i3 < ne3; i3++) {
+            const int64_t i03 = i3 / sf3;
+            for (int64_t i2 = ith; i2 < ne2; i2 += nth) {
+                const int64_t i02 = i2 / sf2;
+                for (int64_t i1 = 0; i1 < ne1; i1++) {
+                    const float y = ((float) i1 + pixel_offset) / sf1;
+                    const int64_t y_min = std::max<int64_t>(y - support1 + pixel_offset, 0);
+                    const int64_t y_max = std::min<int64_t>(y + support1 + pixel_offset, ne01);
+                    for (int64_t i0 = 0; i0 < ne0; i0++) {
+                        const float x = ((float) i0 + pixel_offset) / sf0;
+                        const int64_t x_min = std::max<int64_t>(x - support0 + pixel_offset, 0);
+                        const int64_t x_max = std::min<int64_t>(x + support0 + pixel_offset, ne00);
+
+                        float val = 0.0f;
+                        float total_weight = 0.0f;
+                        for (int64_t sy = y_min; sy < y_max; sy++) {
+                            const float wy = cubic_filter((sy - y + pixel_offset) * invscale1);
+                            if (wy == 0.0f) { continue; }
+                            for (int64_t sx = x_min; sx < x_max; sx++) {
+                                const float w = cubic_filter((sx - x + pixel_offset) * invscale0) * wy;
+                                if (w == 0.0f) { continue; }
+                                const float pixel = *(const float *) ((const char *) src0->data + sx*nb00 + sy*nb01 + i02*nb02 + i03*nb03);
+                                val += pixel * w;
+                                total_weight += w;
+                            }
+                        }
+                        if (total_weight > 0.0f) { val /= total_weight; }
+
+                        float * dst_ptr = (float *) ((char *) dst->data + i0*nb0 + i1*nb1 + i2*nb2 + i3*nb3);
+                        *dst_ptr = val;
+                    }
+                }
+            }
+        }
+    } else if (mode == QUANT_TENSOR_SCALE_MODE_NEAREST) {
         for (int64_t i3 = 0; i3 < ne3; i3++) {
             const int64_t i03 = i3 / sf3;
             for (int64_t i2 = ith; i2 < ne2; i2 += nth) {
@@ -9236,8 +9285,12 @@ static void quant_tensor_compute_forward_flash_attn_ext_f16_one_chunk(
         for (int64_t ic = ic_start; ic < ic_end; ++ic) {
             float mv = mp ? QUANT_TENSOR_CPU_FP16_TO_FP32(mp[ic]) : 0.0f;
             if (bias_row) {
-                QUANT_TENSOR_ASSERT(bins[ic] >= 0 && bins[ic] < n_bins);
-                mv += bias_row[bins[ic]];
+                if (bins) {
+                    QUANT_TENSOR_ASSERT(bins[ic] >= 0 && bins[ic] < n_bins);
+                    mv += bias_row[bins[ic]];
+                } else {
+                    mv += bias_row[ic]; // dense bias: identity bins
+                }
             }
             mv *= slope;
             if (mv == -INFINITY) {
@@ -9504,8 +9557,12 @@ static void quant_tensor_compute_forward_flash_attn_ext_tiled(
                     for (int tk = 0; tk < kv_tile; tk++) {
                         float m = QUANT_TENSOR_CPU_FP16_TO_FP32(mp_row[ic + tk]);
                         if (bias_row) {
-                            QUANT_TENSOR_ASSERT(bins[ic + tk] >= 0 && bins[ic + tk] < n_bins);
-                            m += bias_row[bins[ic + tk]];
+                            if (bins) {
+                                QUANT_TENSOR_ASSERT(bins[ic + tk] >= 0 && bins[ic + tk] < n_bins);
+                                m += bias_row[bins[ic + tk]];
+                            } else {
+                                m += bias_row[ic + tk]; // dense bias: identity bins
+                            }
                         }
                         mask32[tq * KV_TILE_SZ + tk] = slope * m;
                         if (mask32[tq * KV_TILE_SZ + tk] != -INFINITY) {
@@ -9860,7 +9917,8 @@ static void quant_tensor_compute_forward_flash_attn_ext_f16(
 void quant_tensor_compute_forward_flash_attn_ext(
         const quant_tensor_compute_params * params,
         quant_tensor_tensor * dst) {
-    QUANT_TENSOR_ASSERT(!quant_tensor_flash_attn_ext_has_bias(dst) || quant_tensor_flash_attn_ext_bias_is_indexed(dst));
+    // Dense bias (no bias_idxs) is supported by the CPU kernels via
+    // identity bins; other backends keep their own capability checks.
     switch (quant_tensor_prec_get_acc(dst)) {
         case QUANT_TENSOR_PREC_UNDEFINED:
         case QUANT_TENSOR_PREC_F32:
@@ -10250,16 +10308,18 @@ static void quant_tensor_compute_forward_ssm_conv_f32(
             const float * c = (const float *) ((const char *) src1->data + ir0*(src1->nb[1])); // {d_conv, d_inner}
             float * x = (float *) ((char *) dst->data + ir0*(dst->nb[0]) + i2*(dst->nb[1]) + i3*(dst->nb[2])); // {d_inner, n_t, n_s}
 
-            // QT-TRACKED: transpose the output for smaller strides for big batches?
+            // Tap dilation from builder (default 1 = stride-1 behaviour).
+    const int dilation = quant_tensor_get_op_params_i32(dst, 0) > 0 ? quant_tensor_get_op_params_i32(dst, 0) : 1;
+
             // d_inner
             for (int i1 = 0; i1 < ir; ++i1) {
                 // rowwise dot product
                 // NOTE: not using quant_tensor_vec_dot_f32, because its sum is in double precision
                 float sumf = 0.0f;
 
-                // d_conv
+                // d_conv (dilated taps: s index i0*dilation)
                 for (int i0 = 0; i0 < nc; ++i0) {
-                    sumf += s[i0 + i1*ncs] * c[i0 + i1*nc];
+                    sumf += s[i0*dilation + i1*ncs] * c[i0 + i1*nc];
                 }
                 x[i1] = sumf;
             }
