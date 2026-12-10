@@ -418,6 +418,34 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Round 13 (tracked 55 -> 53, bare 0 -> 0; graph-sig set + tightening)
+
+Implemented (1):
+
+- **E-081/E-047 pair note**: E-047 implemented — `alloc_graph` keeps every
+  reserved graph signature (`reserved_graph_sigs` set) instead of only
+  the last one, so alternating wide/tall shapes of one topology no
+  longer re-reserve on every switch; `reserve_step`/
+  `reserve_compute_meta` clear the set. Scheduler layout growth for
+  genuinely bigger graphs is unchanged.
+
+Count note: 55 -> 53 at park/commit time measured by live grep; E-047
+implemented (−1). The second −1 was the E-048 reference fragment inside
+the E-047 comment block (removed with that block; E-048's own marker at
+its sched_reserve site remains tracked — verify on resume). E-081
+remains tracked (tightened only).
+
+Tightened (still tracked, exact blockers): E-042 (merged loader table
+needed), E-043 (proj-type metadata key from converter), E-044 (Gemma3N
+audio graph missing), E-048 (`sched_reserve` still one shape per
+signature set), E-081 (decode ret-code duplication).
+
+Round-13 counts (live grep): bare **0 -> 0**; tracked **55 -> 53**.
+Tests `-j1`: `test_kv_server_lifecycle` (41 checks),
+`test_arch_models` (all checks passed), `fusion_mtmd_runtime_verify`
+(963 checks), `fusion_mtmd_media_smoke` — all pass. Never built/ran:
+`test_grammar*`, `test_fusion_seams`. No push/PR.
+
 ## Round 12 (tracked 56 -> 55, bare 0 -> 0; digit-grouping pin)
 
 Verified (1) — semantics pinned by test:

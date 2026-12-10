@@ -20,6 +20,7 @@
 #include <memory>
 #include <random>
 #include <functional>
+#include <unordered_set>
 #include <vector>
 
 // !!! Internal header, to be used by fusion_mtmd only !!!
@@ -57,8 +58,8 @@ struct fusion_mtmd_backends {
     // reallocations of a graph with the same size as the previous one, the QUANT_TENSOR_SCHED_NO_REALLOC builds abort on them
     int32_t n_reallocs_unexpected = 0;
 
-    // shapes of the last allocated graph, see alloc_graph()
-    uint64_t last_graph_sig = 0;
+    // signatures of graphs already laid out by alloc_graph(), see there
+    std::unordered_set<uint64_t> reserved_graph_sigs;
 
     // build a graph and allocate it in the buffers reserved by the warmup
     // the graphs change shape with the input, so a graph can need another layout than the last graph with the same size:
