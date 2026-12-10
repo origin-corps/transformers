@@ -85,6 +85,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Grok:
         case QuantArch::Limite:
         case QuantArch::Eagle3:
+        case QuantArch::Raon1Mini:
         case QuantArch::Llama4:
         case QuantArch::Chatglm:
         case QuantArch::Glm4:
@@ -301,6 +302,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Grok:
             case QuantArch::Limite:
             case QuantArch::Eagle3:
+            case QuantArch::Raon1Mini:
             case QuantArch::Llama4:
             case QuantArch::Chatglm:
             case QuantArch::Glm4:
@@ -424,6 +426,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Grok: return std::make_unique<FusionGrokModel>();
         case QuantArch::Limite: return std::make_unique<FusionLimiteModel>();
         case QuantArch::Eagle3: return std::make_unique<FusionEagle3Model>();
+        case QuantArch::Raon1Mini: return std::make_unique<FusionRaon1MiniModel>();
         case QuantArch::HyV3: return std::make_unique<FusionHyV3Model>();
         case QuantArch::DomynEdge: return std::make_unique<FusionDomynEdgeModel>();
         case QuantArch::Ricursive: return std::make_unique<FusionRicursiveModel>();
