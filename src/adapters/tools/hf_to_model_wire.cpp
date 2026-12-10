@@ -15,7 +15,7 @@
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: hf_to_model_wire <hf-dir> <output-file> [--arch <wire-arch>] [--allow-unmapped]\n");
+        std::fprintf(stderr, "usage: hf_to_model_wire <hf-dir> <output-file> [--arch <wire-arch>] [--allow-unmapped] [--target-model-dir <dir>]\n");
         std::fprintf(stderr, "wire architectures:");
         for (const std::string& arch : quant::adapters::hf_supported_wire_architectures()) {
             std::fprintf(stderr, " %s", arch.c_str());
@@ -30,6 +30,8 @@ int main(int argc, char** argv) {
             options.allow_unmapped = true;
         } else if (arg == "--arch" && i + 1 < argc) {
             options.architecture = argv[++i];
+        } else if (arg == "--target-model-dir" && i + 1 < argc) {
+            options.target_model_dir = argv[++i];
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", arg.c_str());
             return 2;
