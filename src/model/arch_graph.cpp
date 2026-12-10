@@ -115,6 +115,7 @@ const char* fusion_op_name(FusionOp op) {
         case FusionOp::kGelu: return "gelu";
         case FusionOp::kGeluErf: return "gelu_erf";
         case FusionOp::kArgsortTopK: return "argsort_top_k";
+        case FusionOp::kStep: return "step";
         case FusionOp::kXielu: return "xielu";
         case FusionOp::kSoftplus: return "softplus";
         case FusionOp::kSqrt: return "sqrt";
@@ -325,6 +326,7 @@ FusionTensor FusionArchGraphContext::softplus(FusionTensor a) const { return una
 FusionTensor FusionArchGraphContext::sqrt(FusionTensor a) const { return unary(*this, FusionOp::kSqrt, std::move(a)); }
 FusionTensor FusionArchGraphContext::scale(FusionTensor a, float f) const { return unary(*this, FusionOp::kScale, std::move(a), f); }
 FusionTensor FusionArchGraphContext::scale_bias(FusionTensor a, float s, float b) const { return unary(*this, FusionOp::kScaleBias, std::move(a), s, b); }
+FusionTensor FusionArchGraphContext::step(FusionTensor a) const { return unary(*this, FusionOp::kStep, std::move(a)); }
 FusionTensor FusionArchGraphContext::fill(FusionTensor a, float v) const { return unary(*this, FusionOp::kFill, std::move(a), v); }
 FusionTensor FusionArchGraphContext::pool_max_1d(FusionTensor a, int64_t kernel, int64_t stride, int64_t pad) const {
     a = ensure_node(std::move(a));
@@ -750,7 +752,7 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
                                                    float swiglu_clamp_limit, FusionTensor post_exp_norm,
                                                    float post_exp_norm_eps, float router_softcap,
                                                     float situ_beta, float situ_linear_beta,
-                                                    float weights_norm_eps) const {
+                                                    float weights_norm_eps, FusionTensor expert_ids) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     FusionTensor logits;
     if (precomp_probs.present) {
@@ -822,6 +824,17 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
             fail("build_moe_ffn: chunk remap requires gated experts without weights_before_ffn");
         }
     }
+    if (expert_ids.present) {
+        if (seq_mode) {
+            fail("build_moe_ffn: explicit expert ids require gated experts (seq_mode)");
+        }
+        if (chunk_remap_divisor != 0.0f) {
+            fail("build_moe_ffn: explicit expert ids cannot combine with chunk remap");
+        }
+        if (expert_ids.ne_dim(0) != n_expert_used || expert_ids.type != ArchElemType::I32) {
+            fail("build_moe_ffn: explicit expert ids must be I32 [n_expert_used, tokens]");
+        }
+    }
     std::vector<int32_t> in;
     in.push_back(self->ensure_node(up_exps).id);
     if (!seq_mode) {
@@ -848,6 +861,9 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     if (post_exp_norm.present) {
         in.push_back(self->ensure_node(post_exp_norm).id);
     }
+    if (expert_ids.present) {
+        in.push_back(self->ensure_node(expert_ids).id);
+    }
     FusionTensor out;
     out.present = true;
     out.type = x.type;
@@ -870,6 +886,8 @@ FusionTensor FusionArchGraphContext::build_moe_ffn(FusionTensor x, FusionTensor 
     moe_node.fparams_ext[0] = situ_beta;
     moe_node.fparams_ext[1] = situ_linear_beta;
     moe_node.fparams_ext[2] = weights_norm_eps;
+    // fparams_ext[3]: explicit expert ids appended as the last input.
+    moe_node.fparams_ext[3] = expert_ids.present ? 1.0f : 0.0f;
     return out;
 }
 
