@@ -1499,7 +1499,9 @@ size_t fusion_server_decision_context::fusion_server_set_size(const std::vector<
     if (!fusion_server_is_lfm3_d1()) {
         return 0;
     }
-    // NOT-IMPLEMENTED-TRACKED[E-102]: pack spoken questions
+    // NOT-IMPLEMENTED-TRACKED[E-102]: spoken-question packing needs the
+    // LFM3-D1 decision-set packing format (no spec in tree); spoken sets
+    // currently return 0 (unsupported) below.
     for (const auto & question : questions) {
         if (fusion_server_decision_is_spoken(question.instructions)) {
             return 0;
