@@ -3535,6 +3535,47 @@ int main() {
         }
     }
 
+    // ---- gelu_erf: numeric ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        auto x = graph.input_tensor("x", 4, 1, 1);
+        graph.t_logits = graph.gelu_erf(x);
+        const float xv[4] = {-2.0f, -0.5f, 0.5f, 2.0f};
+        Inputs inputs;
+        inputs["x"] = {xv, 4};
+        std::vector<float> out;
+        if (run_case("gelu_erf", graph, inputs, out)) {
+            std::vector<double> expect;
+            for (float v : xv) {
+                expect.push_back(0.5 * v * (1.0 + std::erf(v / std::sqrt(2.0))));
+            }
+            check_vec("gelu_erf_values", out, expect, 1e-4);
+        }
+    }
+
+    // ---- argsort top-k selection: index set per column ----
+    {
+        StubModel model;
+        quant::FusionArchGraphContext graph(model);
+        // scores [row=4, 1, col=2]; idx [k=2, 1, col]. Transpose puts
+        // rows on dim1 (get_rows index axis) and col on dim2; reshaping
+        // idx to [k, col, 1] satisfies get_rows dim asserts
+        // (a.ne2 == b.ne1 == col, a.ne3 == b.ne2 == 1).
+        auto s = graph.input_tensor("scores", 4, 1, 2);
+        auto idx = graph.reshape_4d(graph.argsort_top_k(s, 2), 2, 2, 1, 1);
+        graph.t_logits = graph.get_rows(graph.transpose(s), idx);
+        // stored [n=4, nt=2]: col0 = [1,5,2,4], col1 = [9,0,3,7]
+        const float sv[8] = {1, 5, 2, 4, 9, 0, 3, 7};
+        Inputs inputs;
+        inputs["scores"] = {sv, 8};
+        std::vector<float> out;
+        if (run_case("argsort_top_k", graph, inputs, out)) {
+            CHECK(std::abs(out[0] - 5.0f) < 1e-4 && std::abs(out[1] - 4.0f) < 1e-4);
+            CHECK(std::abs(out[2] - 9.0f) < 1e-4 && std::abs(out[3] - 7.0f) < 1e-4);
+        }
+    }
+
     // ---- hyper-connection sinkhorn: independent recomputation ----
     {
         StubModel model;

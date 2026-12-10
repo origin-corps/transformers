@@ -463,6 +463,16 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             case FusionOp::kSigmoid: { auto * a = in(0); if (ok) result = quant_tensor_sigmoid(ctx, a); break; }
             case FusionOp::kSilu: { auto * a = in(0); if (ok) result = quant_tensor_silu(ctx, a); break; }
             case FusionOp::kGelu: { auto * a = in(0); if (ok) result = quant_tensor_gelu(ctx, a); break; }
+            case FusionOp::kGeluErf: { auto * a = in(0); if (ok) result = quant_tensor_gelu_erf(ctx, a); break; }
+            case FusionOp::kArgsortTopK: {
+                auto * a = in(0);
+                const int64_t kk = node.iparams[0];
+                if (!ok || !a || kk <= 0) {
+                    return bad_inputs();
+                }
+                result = quant_tensor_argsort_top_k(ctx, a, static_cast<int>(kk));
+                break;
+            }
             case FusionOp::kXielu: {
                 auto * a = in(0);
                 if (ok) {
