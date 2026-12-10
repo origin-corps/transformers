@@ -1637,7 +1637,7 @@ enum class SpecId {
     Sarashina2, Xing40, Dots3Note,
     HyV4, BailingMoe3,
     Ministral3, BioGpt, MuseSpark,
-    Beam, Llama4, Qwen3Next, CloverMoe,
+    Beam, Llama4, Qwen3Next, CloverMoe, Qwen35, Qwen35Moe,
     Metis16, Raon1Mini,
     KimiLinear,
     Lfm2, Lfm2Moe, Lfm3,
@@ -4842,6 +4842,73 @@ const std::vector<ArchSpec>& specs() {
                 {"model.layers.{bid}.mlp.shared_expert.down_proj", "blk.{bid}.ffn_down_shexp"},
                 {"model.layers.{bid}.mlp.shared_expert.up_proj", "blk.{bid}.ffn_up_shexp"},
             };
+            spec.experts = {
+                {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"num_experts"}},
+                {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"num_experts"}},
+            };
+            spec.tokenizer_model = "gpt2";
+            spec.moe_gate_up_split = true;
+            out.push_back(std::move(spec));
+        }
+        {   // qwen35 (Qwen3_5TextModel: Qwen3Next base + V-head tiled
+            // reorder, shared-input merges (QKV+GATE, BETA+ALPHA) on linear
+            // layers, MTP remap, default mrope sections)
+            ArchSpec spec;
+            spec.id = SpecId::Qwen35;
+            spec.wire_arch = "qwen35";
+            spec.hf_archs = {"Qwen3_5ForCausalLM", "Qwen3_5TextModel", "qwen3_5"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_qkvz", "blk.{bid}.attn_qkv"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_qkv", "blk.{bid}.attn_qkv"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_qkv_gate", "blk.{bid}.attn_qkv_gate"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_z", "blk.{bid}.attn_gate"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.conv1d", "blk.{bid}.ssm_conv1d"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.dt_proj", "blk.{bid}.ssm_dt"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.A_log", "blk.{bid}.ssm_a"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.norm", "blk.{bid}.ssm_norm"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.out_proj", "blk.{bid}.ssm_out"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_a", "blk.{bid}.ssm_alpha"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_b", "blk.{bid}.ssm_beta"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_ba", "blk.{bid}.ssm_beta_alpha"});
+            spec.rules.push_back({"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"});
+            spec.rules.push_back({"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"});
+            spec.rules.push_back({"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.head", "blk.{bid}.nextn.shared_head_head"});
+            spec.tokenizer_model = "gpt2";
+            out.push_back(std::move(spec));
+        }
+        {   // qwen35moe (Qwen3_5MoeTextModel: Qwen3Next base + MoE wire,
+            // V-head tiled reorder, MTP remap, default mrope sections;
+            // no shared-input merges - separate qkv/gate/beta/alpha)
+            ArchSpec spec;
+            spec.id = SpecId::Qwen35Moe;
+            spec.wire_arch = "qwen35moe";
+            spec.hf_archs = {"Qwen3_5MoeForCausalLM", "qwen3_5_moe", "qwen3_5moe"};
+            spec.rules = llama_family_rules(false, true, false);
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_qkvz", "blk.{bid}.attn_qkv"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_qkv", "blk.{bid}.attn_qkv"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_z", "blk.{bid}.attn_gate"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.conv1d", "blk.{bid}.ssm_conv1d"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.dt_proj", "blk.{bid}.ssm_dt"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.A_log", "blk.{bid}.ssm_a"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.norm", "blk.{bid}.ssm_norm"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.out_proj", "blk.{bid}.ssm_out"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_a", "blk.{bid}.ssm_alpha"});
+            spec.rules.push_back({"model.layers.{bid}.linear_attn.in_proj_b", "blk.{bid}.ssm_beta"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.gate", "blk.{bid}.ffn_gate_inp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_expert.gate_proj", "blk.{bid}.ffn_gate_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_expert.down_proj", "blk.{bid}.ffn_down_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.mlp.shared_expert.up_proj", "blk.{bid}.ffn_up_shexp"});
+            spec.rules.push_back({"model.layers.{bid}.eh_proj", "blk.{bid}.nextn.eh_proj"});
+            spec.rules.push_back({"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"});
+            spec.rules.push_back({"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"});
+            spec.rules.push_back({"model.layers.{bid}.shared_head.head", "blk.{bid}.nextn.shared_head_head"});
             spec.experts = {
                 {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"num_experts"}},
                 {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"num_experts"}},
@@ -8446,7 +8513,9 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             break;
         }
         case SpecId::Qwen3Next:
-        case SpecId::CloverMoe: {
+        case SpecId::CloverMoe:
+        case SpecId::Qwen35:
+        case SpecId::Qwen35Moe: {
             // Pinned Qwen3NextModel.set_gguf_parameters (on top of base).
             meta_u32(file, arch_key(arch, ".ssm.conv_kernel"),
                      cfg.u64({"linear_conv_kernel_dim"}).value_or(0));
@@ -8459,7 +8528,9 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             meta_u32(file, arch_key(arch, ".ssm.inner_size"),
                      cfg.u64({"linear_value_head_dim"}).value_or(0) *
                          cfg.u64({"linear_num_value_heads"}).value_or(0));
-            if (spec.id == SpecId::Qwen3Next) {
+            if (spec.id == SpecId::Qwen3Next || spec.id == SpecId::Qwen35 ||
+                spec.id == SpecId::Qwen35Moe) {
+                const uint64_t n_mtp = cfg.u64({"mtp_num_hidden_layers"}).value_or(0);
                 if (const Json* types = cfg.find("layer_types");
                     types != nullptr && types->type == Json::Type::Array) {
                     std::vector<bool> recurrent;
@@ -8467,12 +8538,31 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                         recurrent.push_back(item.type == Json::Type::String && item.str == "linear_attention");
                     }
                     const uint64_t total = geom.layers.value_or(0) +
-                                           cfg.u64({"num_nextn_predict_layers"}).value_or(0);
+                                           cfg.u64({"num_nextn_predict_layers"}).value_or(0) + n_mtp;
                     while (recurrent.size() < total) recurrent.push_back(false);
                     meta_bool_array(file, arch_key(arch, ".attention.recurrent_layers"), recurrent);
                 }
                 meta_u32(file, arch_key(arch, ".full_attention_interval"),
                          cfg.u64({"full_attention_interval"}).value_or(4));
+                if (n_mtp > 0) {
+                    meta_u32(file, arch_key(arch, ".nextn_predict_layers"), n_mtp);
+                }
+            }
+            if (spec.id == SpecId::Qwen35 || spec.id == SpecId::Qwen35Moe) {
+                // Pinned _Qwen35MRopeMixin: dimension sections always
+                // written (config mrope_section or upstream default).
+                std::vector<uint32_t> sections = {11, 11, 10, 0};
+                if (const Json* rope = cfg.rope_obj();
+                    rope != nullptr) {
+                    if (const Json* sec = rope->find("mrope_section");
+                        sec != nullptr && sec->type == Json::Type::Array && !sec->array.empty()) {
+                        sections.clear();
+                        for (const Json& item : sec->array) {
+                            sections.push_back(static_cast<uint32_t>(json_u64(&item).value_or(0)));
+                        }
+                    }
+                }
+                meta_u32_array(file, arch_key(arch, ".rope.dimension_sections"), sections);
             }
             const uint64_t rope_dim = cfg.u64({"head_dim"}).value_or(
                 (geom.hidden && geom.heads && *geom.heads != 0) ? *geom.hidden / *geom.heads : 0);
@@ -9142,6 +9232,27 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     }
     report.architecture = spec->wire_arch;
 
+    // Pinned Qwen3_5TextModel._try_set_pooling_type reads a
+    // sentence-transformers modules.json Pooling module; this converter
+    // has no pooling metadata machinery, so fail loudly by name.
+    if (spec->id == SpecId::Qwen35) {
+        if (auto modules_text = read_text_file(input_dir + "/modules.json")) {
+            auto modules = parse_json_text(*modules_text);
+            if (modules && modules->type == Json::Type::Array) {
+                for (const Json& mod : modules->array) {
+                    const Json* type = mod.find("type");
+                    if (type != nullptr && type->type == Json::Type::String &&
+                        ends_with(type->str, "Pooling")) {
+                        fail("qwen35: sentence-transformers Pooling modules.json checkpoints are a "
+                             "named deferred sub-path (pinned _try_set_pooling_type has no Fusion "
+                             "pooling metadata machinery)");
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     Geometry geom = read_geometry(cfg);
     uint64_t head_count_kv = geom.kv_heads.value_or(geom.heads.value_or(0));
     if (spec->id == SpecId::Dbrx) {
@@ -9757,18 +9868,21 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             return;
         }
     }
-    if (spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe) {
+    if (spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe ||
+        spec->id == SpecId::Qwen35 || spec->id == SpecId::Qwen35Moe) {
         if (!cfg.u64({"linear_conv_kernel_dim"}) || !cfg.u64({"linear_key_head_dim"}) ||
             !cfg.u64({"linear_value_head_dim"}) || !cfg.u64({"linear_num_key_heads"}) ||
             !cfg.u64({"linear_num_value_heads"})) {
-            fail("qwen3next/clover: config.json missing required linear-attention fields");
+            fail("qwen linear-attention family: config.json missing required linear-attention fields");
             return;
         }
-        if (spec->id == SpecId::Qwen3Next) {
+        if (spec->id == SpecId::Qwen3Next || spec->id == SpecId::Qwen35 ||
+            spec->id == SpecId::Qwen35Moe) {
             if (const Json* types = cfg.find("layer_types");
                 types != nullptr && types->type == Json::Type::Array &&
                 types->array.size() != geom.layers.value_or(0)) {
-                fail("qwen3next: layer_types has " + std::to_string(types->array.size()) +
+                fail(std::string(spec->wire_arch) + ": layer_types has " +
+                     std::to_string(types->array.size()) +
                      " entries, expected num_hidden_layers (" +
                      std::to_string(geom.layers.value_or(0)) + ")");
                 return;
@@ -11147,9 +11261,10 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
 
-    // Beam/Qwen3Next/Clover renames (pinned): gate_bias -> gate_proj.bias;
-    // dt_bias -> dt_proj.bias (all before name mapping).
-    if (spec->id == SpecId::Beam || spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe) {
+    // Beam/Qwen3Next/Clover/Qwen35 renames (pinned): gate_bias ->
+    // gate_proj.bias; dt_bias -> dt_proj.bias (all before name mapping).
+    if (spec->id == SpecId::Beam || spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe ||
+        spec->id == SpecId::Qwen35 || spec->id == SpecId::Qwen35Moe) {
         for (SourceTensor& tensor : source_tensors) {
             if (spec->id == SpecId::Beam && ends_with(tensor.name, ".self_attn.gate_bias")) {
                 tensor.name = replace_all_bytes(tensor.name, ".self_attn.gate_bias", ".self_attn.gate_proj.bias");
@@ -11159,6 +11274,185 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
     }
+    // Qwen MTP remap (pinned _QwenMtpMixin.filter_tensors): model.mtp.*
+    // loses the model. prefix; mtp.layers.{i}.* lands on trunk block
+    // n_main+i; shared fc/norm tensors land on the first MTP block.
+    // Inner Qwen3_5TextModel checkpoints carry no_mtp: mtp.* dropped.
+    if (spec->id == SpecId::Qwen3Next || spec->id == SpecId::Qwen35 ||
+        spec->id == SpecId::Qwen35Moe) {
+        const uint64_t n_main = geom.layers.value_or(0);
+        bool no_mtp = false;
+        if (const Json* archs = cfg.find("architectures");
+            archs != nullptr && archs->type == Json::Type::Array &&
+            !archs->array.empty() && archs->array[0].type == Json::Type::String &&
+            archs->array[0].str == "Qwen3_5TextModel") {
+            no_mtp = true;
+        }
+        const std::map<std::string, std::string> remapper = {
+            {"fc", "eh_proj"},
+            {"pre_fc_norm_embedding", "enorm"},
+            {"pre_fc_norm_hidden", "hnorm"},
+            {"norm", "shared_head.norm"},
+        };
+        for (size_t i = 0; i < source_tensors.size(); ++i) {
+            SourceTensor& tensor = source_tensors[i];
+            std::string n = tensor.name;
+            if (starts_with(n, "model.mtp.")) n = n.substr(6);
+            if (!starts_with(n, "mtp.")) {
+                tensor.name = n;
+                continue;
+            }
+            if (no_mtp) {
+                zaya_consumed.insert(i);
+                report.skipped_tensors.push_back(tensor.name);
+                tensor.name = n;
+                continue;
+            }
+            std::vector<std::string> parts;
+            size_t begin = 0;
+            while (parts.size() < 3) {
+                const size_t dot = n.find('.', begin);
+                if (dot == std::string::npos) break;
+                parts.push_back(n.substr(begin, dot - begin));
+                begin = dot + 1;
+            }
+            parts.push_back(n.substr(begin));
+            bool digits = parts.size() == 4 && parts[1] == "layers" && !parts[2].empty() &&
+                          std::all_of(parts[2].begin(), parts[2].end(),
+                                      [](char c) { return c >= '0' && c <= '9'; });
+            if (digits) {
+                const uint64_t idx = std::stoull(parts[2]);
+                tensor.name = "model.layers." + std::to_string(n_main + idx) + "." + parts[3];
+            } else if (parts.size() == 3) {
+                auto it = remapper.find(parts[1]);
+                if (it != remapper.end()) {
+                    tensor.name = "model.layers." + std::to_string(n_main) + "." + it->second + "." + parts[2];
+                } else {
+                    tensor.name = n;
+                }
+            } else {
+                tensor.name = n;
+            }
+        }
+    }
+
+    // Qwen35 shared-input merges (pinned _LinearAttentionVReorderBase
+    // ._merge_shared_input): on linear layers in_proj_qkv + in_proj_z
+    // merge into attn_qkv_gate and in_proj_b + in_proj_a into
+    // ssm_beta_alpha, after V-head tiled reorder. Skipped when the
+    // checkpoint carries a quantization_config (pinned guard);
+    // a lone half fails loudly.
+    if (spec->id == SpecId::Qwen35 && cfg.find("quantization_config") == nullptr) {
+        const uint64_t n_layers = geom.layers.value_or(0);
+        const uint64_t interval = cfg.u64({"full_attention_interval"}).value_or(4);
+        const Json* layer_types = cfg.find("layer_types");
+        auto is_linear = [&](uint64_t bid) {
+            if (bid >= n_layers) return false;
+            if (layer_types != nullptr && layer_types->type == Json::Type::Array) {
+                return bid < layer_types->array.size() &&
+                       layer_types->array[bid].type == Json::Type::String &&
+                       layer_types->array[bid].str == "linear_attention";
+            }
+            return interval != 0 && (bid + 1) % interval != 0;
+        };
+        const uint64_t n_k_heads = cfg.u64({"linear_num_key_heads"}).value_or(0);
+        const uint64_t n_v_heads = cfg.u64({"linear_num_value_heads"}).value_or(0);
+        const uint64_t head_k_dim = cfg.u64({"linear_key_head_dim"}).value_or(0);
+        const uint64_t head_v_dim = cfg.u64({"linear_value_head_dim"}).value_or(0);
+        const bool do_reorder = n_k_heads != 0 && n_v_heads != 0 && n_k_heads != n_v_heads &&
+                                n_v_heads % n_k_heads == 0;
+        const uint64_t v_per_k = n_k_heads != 0 ? n_v_heads / n_k_heads : 0;
+        auto reorder_rows = [&](std::vector<float>& data, uint64_t rows, uint64_t cols,
+                                uint64_t head_dim) -> bool {
+            if (head_dim == 0 || rows != n_k_heads * v_per_k * head_dim) return false;
+            std::vector<float> out(data.size());
+            for (uint64_t k = 0; k < n_k_heads; ++k) {
+                for (uint64_t v = 0; v < v_per_k; ++v) {
+                    for (uint64_t r = 0; r < head_dim; ++r) {
+                        const uint64_t src_row = (k * v_per_k + v) * head_dim + r;
+                        const uint64_t dst_row = (v * n_k_heads + k) * head_dim + r;
+                        std::copy(data.begin() + static_cast<std::ptrdiff_t>(src_row * cols),
+                                  data.begin() + static_cast<std::ptrdiff_t>((src_row + 1) * cols),
+                                  out.begin() + static_cast<std::ptrdiff_t>(dst_row * cols));
+                    }
+                }
+            }
+            data = std::move(out);
+            return true;
+        };
+        auto find_by_suffix = [&](const std::string& suffix) {
+            std::map<uint64_t, size_t> found;
+            for (size_t i = 0; i < source_tensors.size(); ++i) {
+                if (zaya_consumed.count(i) != 0) continue;
+                if (!ends_with(source_tensors[i].name, suffix)) continue;
+                auto bid = extract_block_id(source_tensors[i].name);
+                if (bid) found[*bid] = i;
+            }
+            return found;
+        };
+        auto merge_pair = [&](const char* suffix_a, const char* suffix_b,
+                              const char* merged_suffix, bool qkvzgate) -> bool {
+            auto a_map = find_by_suffix(suffix_a);
+            auto b_map = find_by_suffix(suffix_b);
+            std::set<uint64_t> bids;
+            for (const auto& kv : a_map) bids.insert(kv.first);
+            for (const auto& kv : b_map) bids.insert(kv.first);
+            for (uint64_t bid : bids) {
+                if (!is_linear(bid)) continue;
+                auto ia = a_map.find(bid);
+                auto ib = b_map.find(bid);
+                if (ia == a_map.end() || ib == b_map.end()) {
+                    fail(std::string("qwen35: merged weights missing a half at layer ") +
+                         std::to_string(bid) + " (" + suffix_a + " / " + suffix_b + ")");
+                    return false;
+                }
+                SourceTensor& ta = source_tensors[ia->second];
+                SourceTensor& tb = source_tensors[ib->second];
+                if (ta.shape.size() != 2 || tb.shape.size() != 2 || ta.shape[1] != tb.shape[1]) {
+                    fail("qwen35: shared-input merge tensor geometry malformed: " + ta.name);
+                    return false;
+                }
+                const uint64_t cols = ta.shape[1];
+                std::vector<float> fa = to_floats(ta);
+                std::vector<float> fb = to_floats(tb);
+                bool ok = true;
+                if (do_reorder) {
+                    if (qkvzgate) {
+                        const uint64_t q_dim = head_k_dim * n_k_heads;
+                        if (ta.shape[0] < 2 * q_dim) ok = false;
+                        else {
+                            std::vector<float> vpart(fa.begin() + static_cast<std::ptrdiff_t>(2 * q_dim * cols), fa.end());
+                            ok = reorder_rows(vpart, ta.shape[0] - 2 * q_dim, cols, head_v_dim);
+                            if (ok) std::copy(vpart.begin(), vpart.end(), fa.begin() + static_cast<std::ptrdiff_t>(2 * q_dim * cols));
+                        }
+                        ok = ok && reorder_rows(fb, tb.shape[0], cols, head_v_dim);
+                    } else {
+                        ok = reorder_rows(fa, ta.shape[0], cols, 1) && reorder_rows(fb, tb.shape[0], cols, 1);
+                    }
+                }
+                if (!ok) {
+                    fail("qwen35: V-head reorder failed for tensor: " + ta.name);
+                    return false;
+                }
+                std::vector<float> merged = fa;
+                merged.insert(merged.end(), fb.begin(), fb.end());
+                ta.shape = {ta.shape[0] + tb.shape[0], cols};
+                ta.name = ta.name.substr(0, ta.name.size() - std::string(suffix_a).size()) + merged_suffix;
+                store_floats(ta, merged);
+                zaya_consumed.insert(ib->second);
+            }
+            return true;
+        };
+        if (!merge_pair(".linear_attn.in_proj_qkv.weight", ".linear_attn.in_proj_z.weight",
+                        ".linear_attn.in_proj_qkv_gate.weight", true)) {
+            return;
+        }
+        if (!merge_pair(".linear_attn.in_proj_b.weight", ".linear_attn.in_proj_a.weight",
+                        ".linear_attn.in_proj_ba.weight", false)) {
+            return;
+        }
+    }
+
     // Clover bd_* tensors dropped (pinned filter).
     if (spec->id == SpecId::CloverMoe) {
         for (size_t i = 0; i < source_tensors.size(); ++i) {
@@ -13611,7 +13905,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 store_floats(part_t, part_vals);
                 emit_wire(part_t, part_wire, {half, rows}, emitted);
             }
-        } else if ((spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe) &&
+        } else if ((spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe ||
+                    spec->id == SpecId::Qwen35 || spec->id == SpecId::Qwen35Moe) &&
                    name.find("linear_attn.in_proj_qkvz.weight") != std::string::npos) {
             // Pinned _split_qkvz: per-head [q|k|v|z] interleave -> [q|k|v] + [z].
             split_handled = true;
@@ -13647,19 +13942,47 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 append_rows(qkv, in, base + 2 * head_k, v_per_k * head_v);
                 append_rows(z, in, base + 2 * head_k + v_per_k * head_v, v_per_k * head_v);
             }
-            {
-                SourceTensor part_t;
-                part_t.name = name;
-                store_floats(part_t, qkv);
-                emit_wire(part_t, "blk." + std::to_string(*bid) + ".attn_qkv.weight",
-                          {static_cast<uint64_t>(qkv.size() / cols), cols}, emitted);
+            // Qwen35 dense: shared-input merge folds [qkv|z] into one
+            // attn_qkv_gate tensor on linear layers (pinned
+            // _merge_shared_input after the qkvz split).
+            bool qwen35_merged = false;
+            if (spec->id == SpecId::Qwen35 && cfg.find("quantization_config") == nullptr) {
+                const Json* ltypes = cfg.find("layer_types");
+                bool linear = false;
+                if (ltypes != nullptr && ltypes->type == Json::Type::Array &&
+                    *bid < ltypes->array.size()) {
+                    linear = ltypes->array[*bid].type == Json::Type::String &&
+                             ltypes->array[*bid].str == "linear_attention";
+                } else {
+                    const uint64_t interval = cfg.u64({"full_attention_interval"}).value_or(4);
+                    linear = interval != 0 && (*bid + 1) % interval != 0 &&
+                             *bid < cfg.u64({"num_hidden_layers"}).value_or(0);
+                }
+                qwen35_merged = linear;
             }
-            {
+            if (qwen35_merged) {
+                std::vector<float> merged = qkv;
+                merged.insert(merged.end(), z.begin(), z.end());
                 SourceTensor part_t;
                 part_t.name = name;
-                store_floats(part_t, z);
-                emit_wire(part_t, "blk." + std::to_string(*bid) + ".attn_gate.weight",
-                          {static_cast<uint64_t>(z.size() / cols), cols}, emitted);
+                store_floats(part_t, merged);
+                emit_wire(part_t, "blk." + std::to_string(*bid) + ".attn_qkv_gate.weight",
+                          {static_cast<uint64_t>(merged.size() / cols), cols}, emitted);
+            } else {
+                {
+                    SourceTensor part_t;
+                    part_t.name = name;
+                    store_floats(part_t, qkv);
+                    emit_wire(part_t, "blk." + std::to_string(*bid) + ".attn_qkv.weight",
+                              {static_cast<uint64_t>(qkv.size() / cols), cols}, emitted);
+                }
+                {
+                    SourceTensor part_t;
+                    part_t.name = name;
+                    store_floats(part_t, z);
+                    emit_wire(part_t, "blk." + std::to_string(*bid) + ".attn_gate.weight",
+                              {static_cast<uint64_t>(z.size() / cols), cols}, emitted);
+                }
             }
         } else if (spec->id == SpecId::Metis16 && ends_with(name, ".moe.shared_expert.gate_up.weight")) {
             split_handled = true;
@@ -14560,9 +14883,10 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
 
-        // Qwen3Next/Clover pinned transforms: A_log -exp, conv squeeze,
-        // norm +1 except linear_attn.norm; Clover V-head tiled reorder.
-        if (spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe) {
+        // Qwen3Next/Clover/Qwen35 pinned transforms: A_log -exp, conv
+        // squeeze, norm +1 except linear_attn.norm; V-head tiled reorder.
+        if (spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe ||
+            spec->id == SpecId::Qwen35 || spec->id == SpecId::Qwen35Moe) {
             if (ends_with(name, ".A_log")) {
                 std::vector<float> floats = to_floats(tensor);
                 for (float& v : floats) v = -std::exp(static_cast<double>(v));
@@ -14578,7 +14902,9 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 for (float& v : floats) v += 1.0f;
                 store_floats(tensor, floats);
             }
-            if (spec->id == SpecId::CloverMoe && name.find("linear_attn.") != std::string::npos) {
+            if ((spec->id == SpecId::CloverMoe || spec->id == SpecId::Qwen35 ||
+                 spec->id == SpecId::Qwen35Moe) &&
+                name.find("linear_attn.") != std::string::npos) {
                 const uint64_t n_k_heads = cfg.u64({"linear_num_key_heads"}).value_or(0);
                 const uint64_t n_v_heads = cfg.u64({"linear_num_value_heads"}).value_or(0);
                 const uint64_t head_k_dim = cfg.u64({"linear_key_head_dim"}).value_or(0);
@@ -14654,7 +14980,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                         ok = true; // other linear_attn tensors (norm) unchanged
                     }
                     if (!ok) {
-                        fail("clover: V-head reorder failed for tensor: " + name);
+                        fail(std::string(spec->wire_arch) + ": V-head reorder failed for tensor: " + name);
                         return;
                     }
                     store_floats(tensor, floats);
