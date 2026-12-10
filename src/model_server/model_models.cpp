@@ -18,7 +18,7 @@
 #include "model_shim_misc.h"
 #include "model_shim_misc.h"
 
-#include <cpp-httplib/httplib.h> // NOT-IMPLEMENTED-TRACKED[E-103]: remove this once we use HTTP client from download.h
+#include <cpp-httplib/httplib.h> // NOT-IMPLEMENTED-TRACKED[E-103]: fusion_remote_get_content has no websocket/streaming surface; this file needs httplib Client/WebSocketClient directly until download.h grows one
 #include <optional>
 
 #include <functional>

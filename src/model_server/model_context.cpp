@@ -4000,9 +4000,49 @@ private:
         });
     }
 
+    // Discard the middle of a generating slot's prompt to stay within its
+    // context (keep the head, drop n_discard tokens after it) and shift the
+    // KV cache + token list accordingly. Callers gate on state/context full.
+    void fusion_server_slot_apply_ctx_shift(fusion_server_slot & slot) {
+        // Shift context
+        int n_keep = slot.task->params.n_keep < 0 ? slot.task->n_tokens() : slot.task->params.n_keep;
+
+        if (add_bos_token) {
+            n_keep += 1;
+        }
+
+        n_keep = std::min(slot.n_ctx - 4, n_keep);
+
+        const int n_left    = slot.prompt.n_tokens() - n_keep;
+        int       n_discard = slot.task->params.n_discard ? slot.task->params.n_discard : (n_left / 2);
+
+        // ref: (pinned upstream reference)
+        n_discard = std::clamp(n_discard, 0, std::max(0, n_left - 1));
+
+        FUSION_SLT_WRN(slot, "slot context shift, n_keep = %d, n_left = %d, n_discard = %d\n", n_keep, n_left, n_discard);
+
+        slot.mem.seq_rm (slot.id, n_keep            , n_keep + n_discard);
+        slot.mem.seq_add(slot.id, n_keep + n_discard, slot.prompt.tokens.fusion_server_pos_next(), -n_discard);
+
+        // sync the token list with the shifted cache
+        {
+            FUSION_TENSOR_ASSERT(!slot.prompt.tokens.has_mtmd);
+
+            fusion_model_tokens new_tokens = slot.prompt.tokens.fusion_server_get_tokens(); // copy
+            for (size_t i = n_keep + n_discard; i < new_tokens.size(); i++) {
+                new_tokens[i - n_discard] = new_tokens[i];
+            }
+            new_tokens.resize(new_tokens.size() - n_discard);
+
+            slot.prompt.clear();
+            slot.prompt.tokens.insert(new_tokens);
+        }
+
+        slot.truncated = true;
+    }
+
     void pre_decode() {
         // apply context-shift if needed
-        // NOT-IMPLEMENTED-TRACKED[E-082]: simplify and improve
         iterate(slots, [&](fusion_server_slot & slot) {
             if (slot.task && (slot.task->type == FUSION_SERVER_TASK_TYPE_TTS || slot.task->type == FUSION_SERVER_TASK_TYPE_REALTIME)) {
                 // TTS and realtime conversation slots drive their own decode loop, never enter the shared batch
@@ -4029,43 +4069,7 @@ private:
                     return;
                 }
 
-                // Shift context
-                int n_keep = slot.task->params.n_keep < 0 ? slot.task->n_tokens() : slot.task->params.n_keep;
-
-                if (add_bos_token) {
-                    n_keep += 1;
-                }
-
-                n_keep = std::min(slot.n_ctx - 4, n_keep);
-
-                const int n_left    = slot.prompt.n_tokens() - n_keep;
-                int       n_discard = slot.task->params.n_discard ? slot.task->params.n_discard : (n_left / 2);
-
-                // ref: (pinned upstream reference)
-                n_discard = std::clamp(n_discard, 0, std::max(0, n_left - 1));
-
-                FUSION_SLT_WRN(slot, "slot context shift, n_keep = %d, n_left = %d, n_discard = %d\n", n_keep, n_left, n_discard);
-
-                slot.mem.seq_rm (slot.id, n_keep            , n_keep + n_discard);
-                slot.mem.seq_add(slot.id, n_keep + n_discard, slot.prompt.tokens.fusion_server_pos_next(), -n_discard);
-
-                // add generated tokens to cache
-                // ref: (pinned upstream reference)
-                {
-                    FUSION_TENSOR_ASSERT(!slot.prompt.tokens.has_mtmd);
-
-                    fusion_model_tokens new_tokens = slot.prompt.tokens.fusion_server_get_tokens(); // copy
-                    for (size_t i = n_keep + n_discard; i < new_tokens.size(); i++) {
-                        new_tokens[i - n_discard] = new_tokens[i];
-                    }
-
-                    new_tokens.resize(slot.prompt.tokens.size() - n_discard);
-
-                    slot.prompt.clear();
-                    slot.prompt.tokens.insert(new_tokens);
-                }
-
-                slot.truncated = true;
+                fusion_server_slot_apply_ctx_shift(slot);
             }
         });
 
@@ -4295,8 +4299,10 @@ private:
                             return;
                         }
 
-                        // NOT-IMPLEMENTED-TRACKED[E-085]: support memory-less logits computation
-                        // a decision reads its logits from the one batch of its prompt
+                        // NOT-IMPLEMENTED-TRACKED[E-085]: memory-less logits
+                        // need a logits-kept flag on the batch call;
+                        // fusion_model_get_logits_ith exists but the batch
+                        // render path does not request logits without memory.
                         if (slot.task->fusion_server_need_logits() && !fusion_model_get_memory(ctx_tgt) && slot.task->type != FUSION_SERVER_TASK_TYPE_DECISION) {
                             send_error(slot, "the current context does not support logits computation. skipping", FUSION_SERVER_ERROR_TYPE_SERVER);
                             slot.fusion_server_release();
