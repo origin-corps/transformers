@@ -418,6 +418,42 @@ all pass; full build clean. Never built/ran: `test_grammar*`,
 `test_fusion_seams`. No push/PR. Session report filed outside the branch
 (`C:\Users\thaku\Workspaces\fusion\report\`) per round-4 rules.
 
+## Final verification pass (tip `1fc6b54`; tracked 51, bare 0)
+
+Per-item live re-verification of all 51 remaining tracked markers
+(`rg -n "NOT-IMPLEMENTED-TRACKED" src include third_party/tensor-core`
+→ 51 lines, listed in the session report). Every marker is still loud
+at its site; blocker evidence re-checked live this pass:
+
+- `fusion_model_n_rs_seq()` still returns 0 (model_shim_runtime.cpp:2455)
+  → E-083/E-093 blocked as recorded.
+- GLU enum has no SIGLU op (quant_tensor.h:468-475) → E-052 blocked.
+- Executor requires equal-length ubatch sequences
+  (`ubatch().equal_seqs()`, lfm_base.cpp:27, mamba_base.cpp:38/135)
+  → E-069 blocked as recorded.
+- `fusion_remote_params` has no websocket/streaming surface
+  (fusion_download.h:34-43) → E-103 blocked as recorded.
+- Speculative process returns bool only → E-094 blocked as recorded.
+- No newly-landed surface makes any of the 51 implementable today;
+  nothing was changed this pass except this appendix.
+
+E-119/E-121/E-122 final states (verified live at this tip):
+
+- **E-119 IMPLEMENTED** (this bucket, round 8):
+  `load_quant_arch_manifest_from_bytes` +
+  `make_arch_model_from_quant_bytes` (quant_arch_load.cpp:931/966);
+  `make_arch_model_from_bytes` sniffs QUA1 and dispatches
+  (arch_factory.cpp:569).
+- **E-121 CLOSED upstream**: QUA1 sniff branch in
+  `fusion_speculative_types_from_gguf` (fusion_speculative.cpp:184),
+  detection tail carries dflash/eagle3/MTP like the GGUF walk.
+- **E-122 CLOSED upstream**: `quant_peek_info` falls through to
+  `quant_wire_peek_info` (model_shim_runtime.cpp:1210).
+
+Final counts (live grep): bare **0**; tracked **51** (all
+proven-blocked with verified exact evidence above/classified in
+Round 16).
+
 ## Round 16 (tracked 51 -> 51, bare 0 -> 0; proven-blocked audit)
 
 Full re-audit of the remaining 51 tracked items against live code.
