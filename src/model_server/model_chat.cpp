@@ -734,7 +734,9 @@ fusion_server_json fusion_server_convert_transcriptions_to_chatcmpl(
         const fusion_common_chat_templates * tmpls,
         const std::map<std::string, fusion_server_uploaded_file> & in_files,
         std::vector<fusion_server_raw_buffer> & out_files) {
-    // NOT-IMPLEMENTED-TRACKED[E-055] @ngxson : this function may need to be improved in the future
+    // NOT-IMPLEMENTED-TRACKED[E-055]: improvement ideas (multi-file uploads,
+    // per-file language) need a transcription-request spec decision; the
+    // current single-file + json-format contract is enforced loudly below.
     // handle input files
     out_files.clear();
     auto it = in_files.find("file");
