@@ -1084,6 +1084,17 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+class FusionQwen35Model final : public FusionArchModelBase {
+public:
+    FusionQwen35Model() : FusionArchModelBase(QuantArch::Qwen35) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    std::vector<bool> recurrent_; // per-layer linear-attention (true) vs full attention (false)
+};
+
 class FusionQwen3nextModel final : public FusionArchModelBase {
 public:
     FusionQwen3nextModel() : FusionArchModelBase(QuantArch::Qwen3next) {}

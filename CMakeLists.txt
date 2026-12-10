@@ -252,6 +252,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/maple.cpp
   src/model/arch/clover_moe.cpp
   src/model/arch/ergo.cpp
+  src/model/arch/qwen35.cpp
   src/model/arch/qwen3next.cpp
   src/model/arch/bailingmoe3.cpp
   src/model/arch/kimi_linear.cpp
