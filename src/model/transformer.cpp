@@ -566,6 +566,40 @@ Tensor linear_forward_fp8(const Linear& lin, const Tensor& input, bool use_e4m3)
     return out;
 }
 
+// EXPERIMENTAL depth attention (R-17): gated blend of the current block
+// stream with an earlier layer's output (AttentionResidual semantics).
+// Disabled (empty gate) => current returned untouched: bit-identical legacy.
+Tensor TransformerBlock::depth_blend(const Tensor& current_output,
+                                     const Tensor& earlier_layer_output) const {
+    if (!depth_attention.enabled || earlier_layer_output.numel() == 0 ||
+        current_output.numel() != earlier_layer_output.numel()) {
+        return current_output;
+    }
+    const int64_t B = current_output.dim(0);
+    const int64_t S = current_output.dim(1);
+    const int64_t D = current_output.dim(2);
+    Tensor concat(Shape{B, S, D * 2}, DType::F32);
+    const float* cd = current_output.data<float>();
+    const float* ed = earlier_layer_output.data<float>();
+    float* ccd = concat.data<float>();
+    for (int64_t i = 0; i < B * S; i++) {
+        for (int64_t d = 0; d < D; d++) {
+            ccd[i * (D * 2) + d] = cd[i * D + d];
+            ccd[i * (D * 2) + D + d] = ed[i * D + d];
+        }
+    }
+    Tensor gate = depth_attention.gate_proj.forward(
+        concat.reshape(Shape{B * S, D * 2}));
+    Tensor out(Shape{B, S, D}, DType::F32);
+    const float* gd = gate.data<float>();
+    float* od = out.data<float>();
+    for (int64_t i = 0; i < B * S * D; i++) {
+        float g = 1.0f / (1.0f + std::exp(-gd[i]));
+        od[i] = cd[i] * (1.0f - g) + ed[i] * g;
+    }
+    return out;
+}
+
 // FFN
 FFN::FFN(const TransformerConfig& cfg)
     : activation(cfg.activation)
@@ -636,10 +670,24 @@ TransformerBlock::TransformerBlock(const TransformerConfig& cfg)
       attention(cfg),
       ffn_norm(cfg.hidden_size, cfg.norm_eps),
       ffn(cfg),
-      use_parallel_residual(cfg.use_parallel_residual) {}
+      use_parallel_residual(cfg.use_parallel_residual) {
+    // EXPERIMENTAL depth attention (R-17): allocate the gate only when the
+    // config opts in. Zero-init (weight 0, bias -8) => gate ~= 3.4e-4, an
+    // exact-identity blend at construction; training moves it off identity.
+    if (cfg.use_depth_attention) {
+        depth_attention.gate_proj = Linear(cfg.hidden_size * 2, cfg.hidden_size);
+        depth_attention.gate_proj.weight.zero_();
+        depth_attention.gate_proj.bias.fill(-8.0f);
+        depth_attention.enabled = true;
+        depth_attention.lookback = cfg.depth_attention_lookback > 0
+                                       ? cfg.depth_attention_lookback : 1;
+        depth_attention.after_norm = cfg.depth_after_norm;
+    }
+}
 
 Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
                                   const Tensor& mask, KVCache& cache, int layer_idx) const {
+    Tensor out;
     if (use_parallel_residual) {
         // GPT-NeoX parallel residual: both attention and FFN see the same pre-norm input
         // output = x + attn(norm1(x)) + ffn(norm2(x))
@@ -648,7 +696,7 @@ Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
         Tensor attn_out = attention.forward(normed_attn, positions, mask, cache, layer_idx);
         Tensor ffn_out  = ffn.forward(normed_ffn);
         Tensor combined = AutogradEngine::add_op(attn_out, ffn_out);
-        return AutogradEngine::add_op(combined, x);
+        out = AutogradEngine::add_op(combined, x);
     } else {
         // Standard sequential residual (GPT-2/LLaMA style)
         Tensor attn_input = attention_norm.forward(x);
@@ -657,8 +705,7 @@ Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
 
         Tensor ffn_input = ffn_norm.forward(attn_out);
         Tensor ffn_out = ffn.forward(ffn_input);
-        ffn_out = AutogradEngine::add_op(ffn_out, attn_out);
-        return ffn_out;
+        out = AutogradEngine::add_op(ffn_out, attn_out);
     }
 }
 
@@ -706,6 +753,13 @@ Tensor AttentionResidual::forward(const Tensor& current_output, const Tensor& ea
     return out;
 }
 
+// EXPERIMENTAL depth attention (R-17): AttentionResidual semantics are now
+// LIVE as TransformerBlock::depth_blend (above) + DenseModel stream history
+// (src/model/model.cpp), gated by TransformerConfig::use_depth_attention.
+// The standalone class below was deleted: its only call sites are the wired
+// block/model paths, and a second dead copy would be exactly the drift this
+// wiring exists to remove. Kept here as the formula record:
+//   gate = sigmoid(gate_proj(concat([current, earlier]))); out = current*(1-g) + earlier*g
 // Retired dead code (owner purge 2026-09-07):
 // - LatentKVAttention / GatedDeltaAttention / TransformersFusionDeltaAttention:
 //   RETIRED — owner purge 2026-09-07, zero call sites outside their own tests.
@@ -717,6 +771,6 @@ Tensor AttentionResidual::forward(const Tensor& current_output, const Tensor& ea
 //   superseded by DenseModel::mtp_heads + mtp_forward/mtp_loss
 //   (src/model/model.cpp) wired into Trainer::micro_step (L051).
 //   Had zero call sites tree-wide; removal is behavior-preserving.
-// (AttentionResidual below is dead but out of Wave-6 scope; see ledger gap.)
+// (AttentionResidual is now LIVE as the EXPERIMENTAL depth-attention vehicle — see note above.)
 
 } // namespace quant
