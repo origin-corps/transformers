@@ -1718,6 +1718,254 @@ void test_loud_failures() {
 
 } // namespace
 
+// ---- NVFP4 (pinned _nvfp4_pack + _generate_nvfp4_tensors) -----------------
+
+// Independent replication of the pinned repack: per output row, group the
+// per-16-element block scales 4-at-a-time (UE4M3: sign bit stripped), then
+// the 32 packed qs bytes of those 4 blocks (the pinned nibble unpack/repack
+// is the identity on qs bytes). 36 bytes per 64 elements.
+std::vector<uint8_t> expected_nvfp4_pack(const std::vector<uint8_t>& packed,
+                                         const std::vector<uint8_t>& scales,
+                                         uint64_t out_f, uint64_t n_blocks) {
+    std::vector<uint8_t> raw;
+    const uint64_t n_super = n_blocks / 4;
+    for (uint64_t o = 0; o < out_f; ++o) {
+        for (uint64_t s = 0; s < n_super; ++s) {
+            for (uint64_t k = 0; k < 4; ++k) {
+                raw.push_back(scales[static_cast<size_t>(o * n_blocks + s * 4 + k)] & 0x7F);
+            }
+            for (uint64_t k = 0; k < 4; ++k) {
+                const uint8_t* src = packed.data() +
+                                     static_cast<size_t>((o * n_blocks + s * 4 + k) * 8);
+                raw.insert(raw.end(), src, src + 8);
+            }
+        }
+    }
+    return raw;
+}
+
+// Pinned LlamaModel.permute on packed rows: (eff, 2, rows/(2*eff)) swap.
+std::vector<uint8_t> expected_permute_rows(std::vector<uint8_t> data, uint64_t rows,
+                                           uint64_t row_bytes, uint64_t eff) {
+    const uint64_t mid = rows / (2 * eff);
+    std::vector<uint8_t> out(data.size());
+    for (uint64_t e = 0; e < eff; ++e) {
+        for (uint64_t p = 0; p < 2; ++p) {
+            for (uint64_t s = 0; s < mid; ++s) {
+                const uint64_t src = e * 2 * mid + p * mid + s;
+                const uint64_t dst = e * 2 * mid + s * 2 + p;
+                std::copy(data.begin() + static_cast<std::ptrdiff_t>(src * row_bytes),
+                          data.begin() + static_cast<std::ptrdiff_t>((src + 1) * row_bytes),
+                          out.begin() + static_cast<std::ptrdiff_t>(dst * row_bytes));
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<uint8_t> nvfp4_pattern_bytes(uint64_t rows, uint64_t cols, uint32_t seed) {
+    std::vector<uint8_t> out(static_cast<size_t>(rows * cols));
+    for (uint64_t r = 0; r < rows; ++r) {
+        for (uint64_t c = 0; c < cols; ++c) {
+            out[static_cast<size_t>(r * cols + c)] =
+                static_cast<uint8_t>((r * 7 + c * 13 + seed) & 0xFF);
+        }
+    }
+    return out;
+}
+
+void test_nvfp4_e2e_llama() {
+    // hidden=64, heads=4, kv=2: packed in-features 64 -> 4 blocks -> 1 super.
+    const char* config =
+        "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":64,\"intermediate_size\":128,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":4,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"quantization_config\":{\"quant_method\":\"compressed-tensors\","
+        "\"format\":\"nvfp4-pack-quantized\",\"config_groups\":{"
+        "\"group_0\":{\"format\":\"nvfp4-pack-quantized\"}}}}";
+    const uint64_t H = 64, QD = 64, KD = 32, ID = 128;
+    const std::vector<uint8_t> q_packed_src = nvfp4_pattern_bytes(QD, 32, 3);
+    const std::vector<uint8_t> q_scale_src = nvfp4_pattern_bytes(QD, 4, 0x80);
+    const std::vector<uint8_t> k_packed_src = nvfp4_pattern_bytes(KD, 32, 91);
+    const std::vector<uint8_t> k_scale_src = nvfp4_pattern_bytes(KD, 4, 0x40);
+    const std::vector<uint8_t> g_packed_src = nvfp4_pattern_bytes(ID, 32, 57);
+    const std::vector<uint8_t> g_scale_src = nvfp4_pattern_bytes(ID, 4, 0x21);
+
+    std::vector<RawFixture> tensors = {
+        raw_f32("model.embed_tokens.weight", {5, H}, seq(100, 5 * H)),
+        raw_f32("model.norm.weight", {H}, seq(1000, H)),
+        raw_f32("lm_head.weight", {5, H}, seq(1100, 5 * H)),
+        raw_f32("model.layers.0.input_layernorm.weight", {H}, seq(800, H)),
+        raw_f32("model.layers.0.post_attention_layernorm.weight", {H}, seq(900, H)),
+        raw_bytes("model.layers.0.self_attn.q_proj.weight_packed", {QD, 32}, "U8", q_packed_src),
+        raw_bytes("model.layers.0.self_attn.q_proj.weight_scale", {QD, 4}, "F8_E4M3", q_scale_src),
+        raw_f32("model.layers.0.self_attn.q_proj.weight_global_scale", {1}, {0.5f}),
+        raw_f32("model.layers.0.self_attn.q_proj.input_global_scale", {1}, {0.25f}),
+        raw_bytes("model.layers.0.self_attn.k_proj.weight_packed", {KD, 32}, "U8", k_packed_src),
+        raw_bytes("model.layers.0.self_attn.k_proj.weight_scale", {KD, 4}, "F8_E4M3", k_scale_src),
+        raw_f32("model.layers.0.self_attn.k_proj.weight_global_scale", {1}, {1.0f}),
+        raw_f32("model.layers.0.self_attn.v_proj.weight", {KD, H}, seq(300, KD * H)),
+        raw_f32("model.layers.0.self_attn.o_proj.weight", {H, H}, seq(400, H * H)),
+        raw_bytes("model.layers.0.mlp.gate_proj.weight_packed", {ID, 32}, "U8", g_packed_src),
+        raw_bytes("model.layers.0.mlp.gate_proj.weight_scale", {ID, 4}, "F8_E4M3", g_scale_src),
+        raw_f32("model.layers.0.mlp.gate_proj.weight_global_scale", {1}, {2.0f}),
+        raw_f32("model.layers.0.mlp.gate_proj.input_global_scale", {1}, {1.0f}),
+        raw_f32("model.layers.0.mlp.up_proj.weight", {ID, H}, seq(700, ID * H)),
+        raw_f32("model.layers.0.mlp.down_proj.weight", {H, ID}, seq(600, H * ID)),
+    };
+    const auto dir = make_case("fixture_nvfp4_e2e", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_ok(dir, "fixture_nvfp4_e2e.gguf", report, file)) return;
+    check(report.quant_adapter == "nvfp4", "nvfp4 adapter recorded");
+
+    const std::vector<uint8_t> q_expected = expected_nvfp4_pack(
+        expected_permute_rows(q_packed_src, QD, 32, 4),
+        expected_permute_rows(q_scale_src, QD, 4, 4), QD, 4);
+    const auto* q = file.find_tensor("blk.0.attn_q.weight");
+    check(q != nullptr && q->data_type == 40 &&
+              q->dimensions == std::vector<uint64_t>({H, QD}) && q->bytes == q_expected,
+          "nvfp4 attn_q byte-exact repack with q permute");
+    const auto* q_scale = file.find_tensor("blk.0.attn_q.scale");
+    check(q_scale != nullptr && vec_eq(read_wire_f32(*q_scale), {2.0f}),
+          "nvfp4 attn_q.scale is reciprocal of weight_global_scale");
+    const auto* q_iscale = file.find_tensor("blk.0.attn_q.input_scale");
+    check(q_iscale != nullptr && vec_eq(read_wire_f32(*q_iscale), {4.0f}),
+          "nvfp4 attn_q.input_scale reciprocal");
+
+    const std::vector<uint8_t> k_expected = expected_nvfp4_pack(
+        expected_permute_rows(k_packed_src, KD, 32, 2),
+        expected_permute_rows(k_scale_src, KD, 4, 2), KD, 4);
+    const auto* k = file.find_tensor("blk.0.attn_k.weight");
+    check(k != nullptr && k->data_type == 40 &&
+              k->dimensions == std::vector<uint64_t>({H, KD}) && k->bytes == k_expected,
+          "nvfp4 attn_k byte-exact repack with kv permute");
+    const auto* k_scale = file.find_tensor("blk.0.attn_k.scale");
+    check(k_scale != nullptr && vec_eq(read_wire_f32(*k_scale), {1.0f}),
+          "nvfp4 attn_k.scale written even when trivial");
+    check(file.find_tensor("blk.0.attn_k.input_scale") == nullptr,
+          "nvfp4 attn_k absent input_scale defaults trivial-skip");
+
+    const std::vector<uint8_t> g_expected = expected_nvfp4_pack(g_packed_src, g_scale_src, ID, 4);
+    const auto* g = file.find_tensor("blk.0.ffn_gate.weight");
+    check(g != nullptr && g->data_type == 40 &&
+              g->dimensions == std::vector<uint64_t>({H, ID}) && g->bytes == g_expected,
+          "nvfp4 ffn_gate byte-exact repack");
+    const auto* g_scale = file.find_tensor("blk.0.ffn_gate.scale");
+    check(g_scale != nullptr && vec_eq(read_wire_f32(*g_scale), {0.5f}),
+          "nvfp4 ffn_gate.scale reciprocal");
+    check(file.find_tensor("blk.0.ffn_gate.input_scale") == nullptr,
+          "nvfp4 ffn_gate trivial input_scale skipped");
+    check(file.find_tensor("blk.0.attn_v.weight") != nullptr, "nvfp4 plain v passes through");
+}
+
+void test_nvfp4_experts_qwen2moe() {
+    // ModelOpt naming (quant_algo NVFP4, direct .weight/.weight_scale_2).
+    const char* config =
+        "{\"architectures\":[\"Qwen2MoeForCausalLM\"],\"hidden_size\":64,\"intermediate_size\":64,"
+        "\"moe_intermediate_size\":32,\"num_hidden_layers\":1,\"num_attention_heads\":4,"
+        "\"num_key_value_heads\":2,\"num_experts\":2,\"vocab_size\":5,"
+        "\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"quantization_config\":{\"quant_algo\":\"NVFP4\"}}";
+    const uint64_t H = 64, QD = 32, KD = 32;
+    const std::vector<uint8_t> e0_packed = nvfp4_pattern_bytes(QD, 32, 11);
+    const std::vector<uint8_t> e1_packed = nvfp4_pattern_bytes(QD, 32, 77);
+    const std::vector<uint8_t> e_scale = nvfp4_pattern_bytes(QD, 4, 0x30);
+    const std::vector<uint8_t> sh_packed = nvfp4_pattern_bytes(QD, 32, 5);
+    std::vector<RawFixture> tensors = {
+        raw_f32("model.embed_tokens.weight", {5, H}, seq(100, 5 * H)),
+        raw_f32("model.norm.weight", {H}, seq(1000, H)),
+        raw_f32("lm_head.weight", {5, H}, seq(1100, 5 * H)),
+        raw_f32("model.layers.0.input_layernorm.weight", {H}, seq(800, H)),
+        raw_f32("model.layers.0.post_attention_layernorm.weight", {H}, seq(900, H)),
+        raw_f32("model.layers.0.self_attn.q_proj.weight", {QD, H}, seq(0, QD * H)),
+        raw_f32("model.layers.0.self_attn.k_proj.weight", {KD, H}, seq(200, KD * H)),
+        raw_f32("model.layers.0.self_attn.v_proj.weight", {KD, H}, seq(300, KD * H)),
+        raw_f32("model.layers.0.self_attn.o_proj.weight", {H, H}, seq(400, H * H)),
+        raw_f32("model.layers.0.mlp.gate.weight", {2, H}, seq(450, 2 * H)),
+        raw_bytes("model.layers.0.mlp.experts.0.gate_proj.weight", {QD, 32}, "U8", e0_packed),
+        raw_bytes("model.layers.0.mlp.experts.0.gate_proj.weight_scale", {QD, 4}, "F8_E4M3", e_scale),
+        raw_f32("model.layers.0.mlp.experts.0.gate_proj.weight_scale_2", {1}, {4.0f}),
+        raw_bytes("model.layers.0.mlp.experts.1.gate_proj.weight", {QD, 32}, "U8", e1_packed),
+        raw_bytes("model.layers.0.mlp.experts.1.gate_proj.weight_scale", {QD, 4}, "F8_E4M3", e_scale),
+        raw_f32("model.layers.0.mlp.experts.1.gate_proj.weight_scale_2", {1}, {2.0f}),
+        raw_f32("model.layers.0.mlp.experts.1.gate_proj.input_scale", {1}, {1.0f}),
+        raw_f32("model.layers.0.mlp.experts.0.down_proj.weight", {H, QD}, seq(2200, H * QD)),
+        raw_f32("model.layers.0.mlp.experts.1.down_proj.weight", {H, QD}, seq(2500, H * QD)),
+        raw_f32("model.layers.0.mlp.experts.0.up_proj.weight", {QD, H}, seq(2100, QD * H)),
+        raw_f32("model.layers.0.mlp.experts.1.up_proj.weight", {QD, H}, seq(2400, QD * H)),
+        raw_bytes("model.layers.0.mlp.shared_expert.gate_proj.weight", {QD, 32}, "U8", sh_packed),
+        raw_bytes("model.layers.0.mlp.shared_expert.gate_proj.weight_scale", {QD, 4}, "F8_E4M3", e_scale),
+        raw_f32("model.layers.0.mlp.shared_expert.gate_proj.weight_scale_2", {1}, {8.0f}),
+        raw_f32("model.layers.0.mlp.shared_expert.up_proj.weight", {QD, H}, seq(2700, QD * H)),
+        raw_f32("model.layers.0.mlp.shared_expert.down_proj.weight", {H, QD}, seq(2800, H * QD)),
+    };
+    const auto dir = make_case("fixture_nvfp4_experts", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_ok(dir, "fixture_nvfp4_experts.gguf", report, file)) return;
+    check(report.quant_adapter == "nvfp4", "nvfp4 experts adapter recorded");
+    std::vector<uint8_t> expert_expected = expected_nvfp4_pack(e0_packed, e_scale, QD, 4);
+    const std::vector<uint8_t> e1_expected = expected_nvfp4_pack(e1_packed, e_scale, QD, 4);
+    expert_expected.insert(expert_expected.end(), e1_expected.begin(), e1_expected.end());
+    const auto* ge = file.find_tensor("blk.0.ffn_gate_exps.weight");
+    check(ge != nullptr && ge->data_type == 40 &&
+              ge->dimensions == std::vector<uint64_t>({H, QD, 2}) &&
+              ge->bytes == expert_expected,
+          "nvfp4 experts merged byte-exact (eid-major stack)");
+    const auto* ge_scale = file.find_tensor("blk.0.ffn_gate_exps.scale");
+    check(ge_scale != nullptr && vec_eq(read_wire_f32(*ge_scale), {4.0f, 2.0f}),
+          "nvfp4 expert per-expert scales in eid order");
+    check(file.find_tensor("blk.0.ffn_gate_exps.input_scale") == nullptr,
+          "nvfp4 expert all-trivial input scales skipped");
+    const auto* sh = file.find_tensor("blk.0.ffn_gate_shexp.weight");
+    check(sh != nullptr && sh->data_type == 40 &&
+              sh->bytes == expected_nvfp4_pack(sh_packed, e_scale, QD, 4),
+          "nvfp4 shared expert repacked non-merged");
+    const auto* sh_scale = file.find_tensor("blk.0.ffn_gate_shexp.scale");
+    check(sh_scale != nullptr && vec_eq(read_wire_f32(*sh_scale), {8.0f}),
+          "nvfp4 shared expert scale (modelopt direct, no reciprocal)");
+}
+
+void test_nvfp4_w4a16_prec_tags() {
+    const char* config =
+        "{\"architectures\":[\"LlamaForCausalLM\"],\"hidden_size\":64,\"intermediate_size\":128,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":4,\"num_key_value_heads\":2,"
+        "\"vocab_size\":5,\"max_position_embeddings\":128,\"rms_norm_eps\":1e-5,"
+        "\"quantization_config\":{\"quant_method\":\"compressed-tensors\","
+        "\"format\":\"nvfp4-pack-quantized\",\"quant_algo\":\"W4A16_NVFP4\"}}";
+    const uint64_t H = 64, QD = 64, KD = 32, ID = 128;
+    std::vector<RawFixture> tensors = {
+        raw_f32("model.embed_tokens.weight", {5, H}, seq(100, 5 * H)),
+        raw_f32("model.norm.weight", {H}, seq(1000, H)),
+        raw_f32("lm_head.weight", {5, H}, seq(1100, 5 * H)),
+        raw_f32("model.layers.0.input_layernorm.weight", {H}, seq(800, H)),
+        raw_f32("model.layers.0.post_attention_layernorm.weight", {H}, seq(900, H)),
+        raw_bytes("model.layers.0.self_attn.q_proj.weight_packed", {QD, 32}, "U8",
+                  nvfp4_pattern_bytes(QD, 32, 3)),
+        raw_bytes("model.layers.0.self_attn.q_proj.weight_scale", {QD, 4}, "F8_E4M3",
+                  nvfp4_pattern_bytes(QD, 4, 0x80)),
+        raw_f32("model.layers.0.self_attn.q_proj.weight_global_scale", {1}, {0.5f}),
+        raw_f32("model.layers.0.self_attn.k_proj.weight", {KD, H}, seq(200, KD * H)),
+        raw_f32("model.layers.0.self_attn.v_proj.weight", {KD, H}, seq(300, KD * H)),
+        raw_f32("model.layers.0.self_attn.o_proj.weight", {H, H}, seq(400, H * H)),
+        raw_f32("model.layers.0.mlp.gate_proj.weight", {ID, H}, seq(500, ID * H)),
+        raw_f32("model.layers.0.mlp.up_proj.weight", {ID, H}, seq(700, ID * H)),
+        raw_f32("model.layers.0.mlp.down_proj.weight", {H, ID}, seq(600, H * ID)),
+    };
+    const auto dir = make_case("fixture_nvfp4_w4a16", config, tensors);
+    quant::adapters::HfConversionReport report;
+    quant::adapters::ModelWireFile file;
+    if (!convert_ok(dir, "fixture_nvfp4_w4a16.gguf", report, file)) return;
+    const auto* names = file.find_metadata("general.tensor_extra.name");
+    const auto* prec = file.find_metadata("general.tensor_extra.prec_a4");
+    check(names != nullptr && names->array_value.size() == 1 &&
+              names->array_value[0].string_value == "blk.0.attn_q.weight" &&
+              prec != nullptr && prec->array_value.size() == 1 &&
+              !prec->array_value[0].bool_value,
+          "nvfp4 W4A16 prec_a4 tag metadata");
+}
+
 int main() {
     test_gptq_4bit_actorder();
     test_gptq_2bit_perchannel();
@@ -1744,6 +1992,9 @@ int main() {
     test_exl3_e2e_llama();
     test_exl3_embedding_e2e_llama();
     test_exl3_q4nx_e2e_llama();
+    test_nvfp4_e2e_llama();
+    test_nvfp4_experts_qwen2moe();
+    test_nvfp4_w4a16_prec_tags();
     test_loud_failures();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
