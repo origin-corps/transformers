@@ -158,6 +158,8 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Deepseek41:
         case QuantArch::HyV4:
         case QuantArch::Xing40:
+        case QuantArch::KimiK3:
+        case QuantArch::KimiK31:
             return true;
         default:
             return false;
@@ -355,6 +357,8 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Deepseek41:
             case QuantArch::HyV4:
             case QuantArch::Xing40:
+        case QuantArch::KimiK3:
+        case QuantArch::KimiK31:
                 e.wave = 6;
                 break;
             default:
@@ -521,6 +525,8 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Deepseek41: return std::make_unique<FusionDeepseek41Model>();
         case QuantArch::HyV4: return std::make_unique<FusionHyV4Model>();
         case QuantArch::Xing40: return std::make_unique<FusionXing40Model>();
+        case QuantArch::KimiK3: return std::make_unique<FusionKimiK3Model>();
+        case QuantArch::KimiK31: return std::make_unique<FusionKimiK31Model>();
         default: return nullptr;
     }
 }
