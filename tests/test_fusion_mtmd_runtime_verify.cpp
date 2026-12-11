@@ -13425,6 +13425,327 @@ void case_quant_load_deepseekocr2(fusion_mtmd_backends & backends) {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// Pass H (mtmd-fix batch C): never-synthetic families (LDP/LDPV2/
+// GLM_EDGE/D1OMNI_A). Synthetic cases (run_case_tail) + .quant file-load
+// proofs through the real loader. GEMMA3NA/QWEN25O have no builder or
+// token formula (see doc disposition); pockettts-seanet stays blocked.
+// ---------------------------------------------------------------------------
+
+void provision_llava_trunk(SynthModel & s, fusion_mtmd_model & m, const char * tag) {
+    m.hparams.n_layer = 2; // llava graph runs [0, n_layer-1)
+    m.hparams.has_llava_projector = true;
+    m.layers.resize(1);
+    provision_layer(s, m.layers[0], tag, false, false);
+    m.patch_embeddings_0 = s.make((std::string(tag) + ".patch_embd").c_str(), FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+    m.position_embeddings = s.make((std::string(tag) + ".pos_embd").c_str(), FillKind::Pos, {kEmbd, 576}); // LDP/LDPV2 hardcode 24x24 grid
+}
+
+// --- LDP (MobileVLM) ---
+void case_ldp(fusion_mtmd_backends & backends) {
+    if (!want_case("LDP")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_LDP);
+    provision_llava_trunk(s, m, "ldp.blk0");
+    constexpr int C = kEmbd;
+    m.mm_model_mlp_1_w = s.make("ldp.mlp1.w", FillKind::Mat, {C, kFF});
+    m.mm_model_mlp_1_b = s.make("ldp.mlp1.b", FillKind::Bias, {kFF});
+    m.mm_model_mlp_3_w = s.make("ldp.mlp3.w", FillKind::Mat, {kFF, C});
+    m.mm_model_mlp_3_b = s.make("ldp.mlp3.b", FillKind::Bias, {C});
+    auto dw = [&](const char * n) { return s.make(n, FillKind::Mat, {3, 3, 1, C}); };
+    m.mm_model_block_1_block_0_0_w = dw("ldp.b1.0.0.w");
+    m.mm_model_block_1_block_0_1_w = s.make("ldp.b1.0.1.w", FillKind::NormW, {C});
+    m.mm_model_block_1_block_0_1_b = s.make("ldp.b1.0.1.b", FillKind::Bias, {C});
+    m.mm_model_block_1_block_1_fc1_w = s.make("ldp.b1.1.fc1.w", FillKind::Mat, {C, C});
+    m.mm_model_block_1_block_1_fc1_b = s.make("ldp.b1.1.fc1.b", FillKind::Bias, {C});
+    m.mm_model_block_1_block_1_fc2_w = s.make("ldp.b1.1.fc2.w", FillKind::Mat, {C, C});
+    m.mm_model_block_1_block_1_fc2_b = s.make("ldp.b1.1.fc2.b", FillKind::Bias, {C});
+    m.mm_model_block_1_block_2_0_w = s.make("ldp.b1.2.0.w", FillKind::Mat, {C, C});
+    m.mm_model_block_1_block_2_1_w = s.make("ldp.b1.2.1.w", FillKind::NormW, {C});
+    m.mm_model_block_1_block_2_1_b = s.make("ldp.b1.2.1.b", FillKind::Bias, {C});
+    m.mm_model_block_2_block_0_0_w = dw("ldp.b2.0.0.w");
+    m.mm_model_block_2_block_0_1_w = s.make("ldp.b2.0.1.w", FillKind::NormW, {C});
+    m.mm_model_block_2_block_0_1_b = s.make("ldp.b2.0.1.b", FillKind::Bias, {C});
+    m.mm_model_block_2_block_1_fc1_w = s.make("ldp.b2.1.fc1.w", FillKind::Mat, {C, C});
+    m.mm_model_block_2_block_1_fc1_b = s.make("ldp.b2.1.fc1.b", FillKind::Bias, {C});
+    m.mm_model_block_2_block_1_fc2_w = s.make("ldp.b2.1.fc2.w", FillKind::Mat, {C, C});
+    m.mm_model_block_2_block_1_fc2_b = s.make("ldp.b2.1.fc2.b", FillKind::Bias, {C});
+    m.mm_model_block_2_block_2_0_w = s.make("ldp.b2.2.0.w", FillKind::Mat, {C, C});
+    m.mm_model_block_2_block_2_1_w = s.make("ldp.b2.2.1.w", FillKind::NormW, {C});
+    m.mm_model_block_2_block_2_1_b = s.make("ldp.b2.2.1.b", FillKind::Bias, {C});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(384, 384, false); // n_patch hardcoded 24
+    const int tokens = m.n_output_tokens(&img);
+    run_case_tail("LDP", backends, m, img, false, tokens, nullptr, PERTURB_NONE);
+}
+
+// --- LDPV2 (MobileVLM V2) ---
+void case_ldpv2(fusion_mtmd_backends & backends) {
+    if (!want_case("LDPV2")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_LDPV2);
+    provision_llava_trunk(s, m, "ldpv2.blk0");
+    constexpr int C = kEmbd;
+    m.mm_model_mlp_0_w = s.make("ldpv2.mlp0.w", FillKind::Mat, {C, kFF});
+    m.mm_model_mlp_0_b = s.make("ldpv2.mlp0.b", FillKind::Bias, {kFF});
+    m.mm_model_mlp_2_w = s.make("ldpv2.mlp2.w", FillKind::Mat, {kFF, C});
+    m.mm_model_mlp_2_b = s.make("ldpv2.mlp2.b", FillKind::Bias, {C});
+    m.mm_model_peg_0_w = s.make("ldpv2.peg0.w", FillKind::Mat, {3, 3, 1, C});
+    m.mm_model_peg_0_b = s.make("ldpv2.peg0.b", FillKind::Bias, {C});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(384, 384, false);
+    const int tokens = m.n_output_tokens(&img);
+    run_case_tail("LDPV2", backends, m, img, false, tokens, nullptr, PERTURB_NONE);
+}
+
+// --- GLM_EDGE ---
+void case_glm_edge(fusion_mtmd_backends & backends) {
+    if (!want_case("GLM_EDGE")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_GLM_EDGE);
+    provision_llava_trunk(s, m, "glmedge.blk0");
+    m.hparams.has_llava_projector = false; // glm branch is outside llava projector
+    m.hparams.n_layer = 1; // GLM_EDGE runs layers [0,n_layer) (il_last+1 == n_layer)
+    constexpr int C = kEmbd;
+    m.mm_model_adapter_conv_w = s.make("glmedge.conv.w", FillKind::Mat, {2, 2, C, C}); // builder stride-2 conv
+    m.mm_model_adapter_conv_b = s.make("glmedge.conv.b", FillKind::Bias, {C});
+    m.mm_model_mlp_0_w = s.make("glmedge.lin.w", FillKind::Mat, {C, 2 * C});
+    m.mm_model_ln_q_w = s.make("glmedge.norm.w", FillKind::NormW, {2 * C});
+    m.mm_model_ln_q_b = s.make("glmedge.norm.b", FillKind::Bias, {2 * C});
+    m.mm_model_mlp_1_w = s.make("glmedge.h2h.w", FillKind::Mat, {2 * C, 4 * C});
+    m.mm_model_mlp_2_w = s.make("glmedge.gate.w", FillKind::Mat, {2 * C, 4 * C});
+    m.mm_model_mlp_3_w = s.make("glmedge.h4h.w", FillKind::Mat, {4 * C, C});
+    m.mm_boi = s.make("glmedge.boi", FillKind::Mat, {C, 1});
+    m.mm_eoi = s.make("glmedge.eoi", FillKind::Mat, {C, 1});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(kImg, kImg, false);
+    const int tokens = m.n_output_tokens(&img);
+    run_case_tail("GLM_EDGE", backends, m, img, false, tokens, nullptr, PERTURB_NONE);
+}
+
+void case_quant_load_ldp_family(fusion_mtmd_backends & backends, fusion_mtmd_projector_type proj, const char * label, const char * proj_name) {
+    run_quant_load_vision_case(label, backends, [proj](SynthModel & s, std::vector<quant_tensor_tensor *> & ft) {
+        auto & m = s.model;
+        base_hparams(m, proj);
+        m.hparams.n_layer = 1; // helper KV block_count=1 (below); llava graph runs layers [0,n_layer) for LDP family MLP-style? see builder loop bound
+        m.hparams.has_llava_projector = proj != FUSION_MTMD_PROJECTOR_TYPE_GLM_EDGE;
+        m.hparams.ffn_op = FFN_GELU; // helper use_gelu=true below
+        m.hparams.image_size = 64;
+        m.layers.resize(1);
+        auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+            auto * t = s.make(name.c_str(), k, dims);
+            ft.push_back(t);
+            return t;
+        };
+        auto & L = m.layers[0];
+        L.ln_1_w = mk("v.blk.0.ln1.weight", FillKind::NormW, {kEmbd});
+        L.ln_1_b = mk("v.blk.0.ln1.bias", FillKind::Bias, {kEmbd});
+        L.q_w = mk("v.blk.0.attn_q.weight", FillKind::Mat, {kEmbd, kEmbd});
+        L.k_w = mk("v.blk.0.attn_k.weight", FillKind::Mat, {kEmbd, kEmbd});
+        L.v_w = mk("v.blk.0.attn_v.weight", FillKind::Mat, {kEmbd, kEmbd});
+        L.o_w = mk("v.blk.0.attn_out.weight", FillKind::Mat, {kEmbd, kEmbd});
+        L.o_b = mk("v.blk.0.attn_out.bias", FillKind::Bias, {kEmbd});
+        L.ln_2_w = mk("v.blk.0.ln2.weight", FillKind::NormW, {kEmbd});
+        L.ln_2_b = mk("v.blk.0.ln2.bias", FillKind::Bias, {kEmbd});
+        L.ff_up_w = mk("v.blk.0.ffn_up.weight", FillKind::Mat, {kEmbd, kFF});
+        L.ff_down_w = mk("v.blk.0.ffn_down.weight", FillKind::Mat, {kFF, kEmbd});
+        m.patch_embeddings_0 = mk("v.patch_embd.weight", FillKind::Mat, {kPatch, kPatch, 3, kEmbd});
+        m.position_embeddings = mk("v.position_embd.weight", FillKind::Pos, {kEmbd, proj == FUSION_MTMD_PROJECTOR_TYPE_GLM_EDGE ? 16 : 576}); // LDP grids are 24x24
+        constexpr int C = kEmbd;
+        if (proj == FUSION_MTMD_PROJECTOR_TYPE_LDP) {
+            m.mm_model_mlp_1_w = mk("mm.model.mlp.1.weight", FillKind::Mat, {C, kFF});
+            m.mm_model_mlp_1_b = mk("mm.model.mlp.1.bias", FillKind::Bias, {kFF});
+            m.mm_model_mlp_3_w = mk("mm.model.mlp.3.weight", FillKind::Mat, {kFF, C});
+            m.mm_model_mlp_3_b = mk("mm.model.mlp.3.bias", FillKind::Bias, {C});
+            auto dw = [&](const std::string & n) { return mk(n, FillKind::Mat, {3, 3, 1, C}); };
+            m.mm_model_block_1_block_0_0_w = dw("mm.model.mb_block.1.block.0.0.weight");
+            m.mm_model_block_1_block_0_1_w = mk("mm.model.mb_block.1.block.0.1.weight", FillKind::NormW, {C});
+            m.mm_model_block_1_block_0_1_b = mk("mm.model.mb_block.1.block.0.1.bias", FillKind::Bias, {C});
+            m.mm_model_block_1_block_1_fc1_w = mk("mm.model.mb_block.1.block.1.fc1.weight", FillKind::Mat, {C, C});
+            m.mm_model_block_1_block_1_fc1_b = mk("mm.model.mb_block.1.block.1.fc1.bias", FillKind::Bias, {C});
+            m.mm_model_block_1_block_1_fc2_w = mk("mm.model.mb_block.1.block.1.fc2.weight", FillKind::Mat, {C, C});
+            m.mm_model_block_1_block_1_fc2_b = mk("mm.model.mb_block.1.block.1.fc2.bias", FillKind::Bias, {C});
+            m.mm_model_block_1_block_2_0_w = mk("mm.model.mb_block.1.block.2.0.weight", FillKind::Mat, {C, C});
+            m.mm_model_block_1_block_2_1_w = mk("mm.model.mb_block.1.block.2.1.weight", FillKind::NormW, {C});
+            m.mm_model_block_1_block_2_1_b = mk("mm.model.mb_block.1.block.2.1.bias", FillKind::Bias, {C});
+            m.mm_model_block_2_block_0_0_w = dw("mm.model.mb_block.2.block.0.0.weight");
+            m.mm_model_block_2_block_0_1_w = mk("mm.model.mb_block.2.block.0.1.weight", FillKind::NormW, {C});
+            m.mm_model_block_2_block_0_1_b = mk("mm.model.mb_block.2.block.0.1.bias", FillKind::Bias, {C});
+            m.mm_model_block_2_block_1_fc1_w = mk("mm.model.mb_block.2.block.1.fc1.weight", FillKind::Mat, {C, C});
+            m.mm_model_block_2_block_1_fc1_b = mk("mm.model.mb_block.2.block.1.fc1.bias", FillKind::Bias, {C});
+            m.mm_model_block_2_block_1_fc2_w = mk("mm.model.mb_block.2.block.1.fc2.weight", FillKind::Mat, {C, C});
+            m.mm_model_block_2_block_1_fc2_b = mk("mm.model.mb_block.2.block.1.fc2.bias", FillKind::Bias, {C});
+            m.mm_model_block_2_block_2_0_w = mk("mm.model.mb_block.2.block.2.0.weight", FillKind::Mat, {C, C});
+            m.mm_model_block_2_block_2_1_w = mk("mm.model.mb_block.2.block.2.1.weight", FillKind::NormW, {C});
+            m.mm_model_block_2_block_2_1_b = mk("mm.model.mb_block.2.block.2.1.bias", FillKind::Bias, {C});
+        } else if (proj == FUSION_MTMD_PROJECTOR_TYPE_LDPV2) {
+            m.mm_model_mlp_0_w = mk("mm.model.mlp.0.weight", FillKind::Mat, {C, kFF});
+            m.mm_model_mlp_0_b = mk("mm.model.mlp.0.bias", FillKind::Bias, {kFF});
+            m.mm_model_mlp_2_w = mk("mm.model.mlp.2.weight", FillKind::Mat, {kFF, C});
+            m.mm_model_mlp_2_b = mk("mm.model.mlp.2.bias", FillKind::Bias, {C});
+            m.mm_model_peg_0_w = mk("mm.model.peg.0.weight", FillKind::Mat, {3, 3, 1, C});
+            m.mm_model_peg_0_b = mk("mm.model.peg.0.bias", FillKind::Bias, {C});
+        } else {
+            m.mm_model_adapter_conv_w = mk("adapter.conv.weight", FillKind::Mat, {2, 2, C, C}); // builder stride-2 conv
+            m.mm_model_adapter_conv_b = mk("adapter.conv.bias", FillKind::Bias, {C});
+            m.mm_model_mlp_0_w = mk("adapter.linear.linear.weight", FillKind::Mat, {C, 2 * C});
+            m.mm_model_ln_q_w = mk("adapter.linear.norm1.weight", FillKind::NormW, {2 * C});
+            m.mm_model_ln_q_b = mk("adapter.linear.norm1.bias", FillKind::Bias, {2 * C});
+            m.mm_model_mlp_1_w = mk("adapter.linear.dense_h_to_4h.weight", FillKind::Mat, {2 * C, 4 * C});
+            m.mm_model_mlp_2_w = mk("adapter.linear.gate.weight", FillKind::Mat, {2 * C, 4 * C});
+            m.mm_model_mlp_3_w = mk("adapter.linear.dense_4h_to_h.weight", FillKind::Mat, {4 * C, C});
+            m.mm_boi = mk("adapter.boi", FillKind::Mat, {C, 1});
+            m.mm_eoi = mk("adapter.eoi", FillKind::Mat, {C, 1});
+        }
+    }, proj, proj_name, make_image(proj == FUSION_MTMD_PROJECTOR_TYPE_GLM_EDGE ? kImg : 384, proj == FUSION_MTMD_PROJECTOR_TYPE_GLM_EDGE ? kImg : 384, false), (uint32_t) kHead, 1, (uint32_t) kEmbd, true, {});
+}
+
+// --- D1OMNI_A (conformer + residual block) ---
+void case_d1omni_a(fusion_mtmd_backends & backends) {
+    if (!want_case("D1OMNI_A")) return;
+    SynthModel s; s.init_ctx();
+    auto & m = s.model;
+    base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_D1OMNI_A);
+    m.modality = FUSION_MTMD_MODALITY_AUDIO;
+    const int ne = 512;
+    const int ff = kFF;
+    m.hparams.n_embd = ne;
+    m.hparams.n_head = kHead;
+    m.hparams.n_head_kv = kHead;
+    m.hparams.n_layer = 1;
+    m.hparams.ffn_op = FFN_SILU;
+    m.layers.resize(1);
+    {
+        auto & layer = m.layers[0];
+        const std::string p = "d1.blk0";
+        auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+            return s.make(name.c_str(), k, dims);
+        };
+        layer.ff_norm_w = mk(p + ".ffn_norm.w", FillKind::NormW, {ne});   layer.ff_norm_b = mk(p + ".ffn_norm.b", FillKind::Bias, {ne});
+        layer.ff_up_w   = mk(p + ".ffn_up.w", FillKind::Mat, {ne, ff});   layer.ff_up_b = mk(p + ".ffn_up.b", FillKind::Bias, {ff});
+        layer.ff_down_w = mk(p + ".ffn_down.w", FillKind::Mat, {ff, ne}); layer.ff_down_b = mk(p + ".ffn_down.b", FillKind::Bias, {ne});
+        layer.ln_1_w    = mk(p + ".ln1.w", FillKind::NormW, {ne});       layer.ln_1_b = mk(p + ".ln1.b", FillKind::Bias, {ne});
+        layer.q_w = mk(p + ".attn_q.w", FillKind::Mat, {ne, ne}); layer.q_b = mk(p + ".attn_q.b", FillKind::Bias, {ne});
+        layer.k_w = mk(p + ".attn_k.w", FillKind::Mat, {ne, ne}); layer.k_b = mk(p + ".attn_k.b", FillKind::Bias, {ne});
+        layer.v_w = mk(p + ".attn_v.w", FillKind::Mat, {ne, ne}); layer.v_b = mk(p + ".attn_v.b", FillKind::Bias, {ne});
+        layer.o_w = mk(p + ".attn_out.w", FillKind::Mat, {ne, ne}); layer.o_b = mk(p + ".attn_out.b", FillKind::Bias, {ne});
+        const int d_head = ne / kHead;
+        layer.pos_bias_u = mk(p + ".pos_bias_u", FillKind::Bias, {d_head, kHead});
+        layer.pos_bias_v = mk(p + ".pos_bias_v", FillKind::Bias, {d_head, kHead});
+        layer.linear_pos_w = mk(p + ".linear_pos.w", FillKind::Mat, {ne, ne});
+        layer.norm_conv_w  = mk(p + ".norm_conv.w", FillKind::NormW, {ne}); layer.norm_conv_b = mk(p + ".norm_conv.b", FillKind::Bias, {ne});
+        layer.conv_pw1_w   = mk(p + ".conv_pw1.w", FillKind::Mat, {ne, 2 * ne}); layer.conv_pw1_b = mk(p + ".conv_pw1.b", FillKind::Bias, {2 * ne});
+        layer.conv_dw_w    = mk(p + ".conv_dw.w", FillKind::Mat, {9, ne});
+        layer.conv_dw_b    = mk(p + ".conv_dw.b", FillKind::Bias, {ne});
+        layer.conv_norm_w  = mk(p + ".conv_norm.w", FillKind::NormW, {ne}); layer.conv_norm_b = mk(p + ".conv_norm.b", FillKind::Bias, {ne});
+        layer.conv_pw2_w   = mk(p + ".conv_pw2.w", FillKind::Mat, {ne, ne});     layer.conv_pw2_b = mk(p + ".conv_pw2.b", FillKind::Bias, {ne});
+        layer.ff_norm_1_w  = mk(p + ".ffn_norm_1.w", FillKind::NormW, {ne}); layer.ff_norm_1_b = mk(p + ".ffn_norm_1.b", FillKind::Bias, {ne});
+        layer.ff_up_1_w    = mk(p + ".ffn_up_1.w", FillKind::Mat, {ne, ff});   layer.ff_up_1_b = mk(p + ".ffn_up_1.b", FillKind::Bias, {ff});
+        layer.ff_down_1_w  = mk(p + ".ffn_down_1.w", FillKind::Mat, {ff, ne}); layer.ff_down_1_b = mk(p + ".ffn_down_1.b", FillKind::Bias, {ne});
+        layer.ln_2_w       = mk(p + ".ln2.w", FillKind::NormW, {ne});       layer.ln_2_b = mk(p + ".ln2.b", FillKind::Bias, {ne});
+        m.post_ln_w = mk("d1.post_ln.w", FillKind::NormW, {ne});
+        m.hparams.n_embd_head = ne / kHead;
+    }
+    m.pre_encode_conv_X_w[0] = s.make("d1.pre0.w", FillKind::Mat, {3, 3, 1, ne});
+    m.pre_encode_conv_X_b[0] = s.make("d1.pre0.b", FillKind::Bias, {1, 1, ne});
+    m.pre_encode_conv_X_w[2] = s.make("d1.pre2.w", FillKind::Mat, {3, 3, 1, ne});
+    m.pre_encode_conv_X_b[2] = s.make("d1.pre2.b", FillKind::Bias, {1, 1, ne});
+    m.pre_encode_conv_X_w[3] = s.make("d1.pre3.w", FillKind::Mat, {1, 1, ne, ne});
+    m.pre_encode_conv_X_b[3] = s.make("d1.pre3.b", FillKind::Bias, {1, 1, ne});
+    m.pre_encode_conv_X_w[5] = s.make("d1.pre5.w", FillKind::Mat, {3, 3, 1, ne});
+    m.pre_encode_conv_X_b[5] = s.make("d1.pre5.b", FillKind::Bias, {1, 1, ne});
+    m.pre_encode_conv_X_w[6] = s.make("d1.pre6.w", FillKind::Mat, {1, 1, ne, ne});
+    m.pre_encode_conv_X_b[6] = s.make("d1.pre6.b", FillKind::Bias, {1, 1, ne});
+    m.pre_encode_out_w = s.make("d1.pre_out.w", FillKind::Mat, {ne, ne});
+    m.pre_encode_out_b = s.make("d1.pre_out.b", FillKind::Bias, {ne});
+    m.mm_0_w = s.make("d1.mm0.w", FillKind::NormW, {ne}); m.mm_0_b = s.make("d1.mm0.b", FillKind::Bias, {ne});
+    m.mm_1_w = s.make("d1.mm1.w", FillKind::Mat, {ne, ff}); m.mm_1_b = s.make("d1.mm1.b", FillKind::Bias, {ff});
+    m.mm_3_w = s.make("d1.mm3.w", FillKind::Mat, {ff, kText}); m.mm_3_b = s.make("d1.mm3.b", FillKind::Bias, {kText});
+    m.mm_4_w = s.make("d1.mm4.w", FillKind::NormW, {kText});
+    m.mm_4_b = s.make("d1.mm4.b", FillKind::Bias, {kText});
+    m.mm_5_w = s.make("d1.mm5.w", FillKind::Mat, {kText, ff}); m.mm_5_b = s.make("d1.mm5.b", FillKind::Bias, {ff});
+    m.mm_6_w = s.make("d1.mm6.w", FillKind::Mat, {ff, kText}); m.mm_6_b = s.make("d1.mm6.b", FillKind::Bias, {kText});
+    m.position_embeddings = s.make("d1.pos_embd", FillKind::Pos, {kText, 16});
+    s.finish(backends.backend_cpu);
+    const auto img = make_image(32, m.hparams.n_mel_bins, true);
+    const int n_out = m.n_output_tokens(&img);
+    run_case_tail("D1OMNI_A", backends, m, img, true, n_out, m.mm_6_b, PERTURB_BIAS_DELTA);
+}
+
+void case_quant_load_d1omni_a(fusion_mtmd_backends & backends) {
+    run_quant_load_audio("QUANTLOAD_D1OMNI_A", backends, [](SynthModel & s) {
+        auto & m = s.model;
+        base_hparams(m, FUSION_MTMD_PROJECTOR_TYPE_D1OMNI_A);
+        m.modality = FUSION_MTMD_MODALITY_AUDIO;
+        const int ne = 512;
+        const int ff = kFF;
+        m.hparams.n_embd = ne;
+        m.hparams.n_head = kHead;
+        m.hparams.n_head_kv = kHead;
+        m.hparams.n_layer = 1;
+        m.hparams.ffn_op = FFN_SILU;
+        m.hparams.n_embd_head = ne / kHead;
+        m.layers.resize(1);
+        auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
+            return s.make(name.c_str(), k, dims);
+        };
+        {
+            auto & layer = m.layers[0];
+            const std::string p = "a.blk.0";
+            layer.ff_norm_w = mk(p + ".ffn_norm.weight", FillKind::NormW, {ne});   layer.ff_norm_b = mk(p + ".ffn_norm.bias", FillKind::Bias, {ne});
+            layer.ff_up_w   = mk(p + ".ffn_up.weight", FillKind::Mat, {ne, ff});   layer.ff_up_b = mk(p + ".ffn_up.bias", FillKind::Bias, {ff});
+            layer.ff_down_w = mk(p + ".ffn_down.weight", FillKind::Mat, {ff, ne}); layer.ff_down_b = mk(p + ".ffn_down.bias", FillKind::Bias, {ne});
+            layer.ln_1_w    = mk(p + ".ln1.weight", FillKind::NormW, {ne});       layer.ln_1_b = mk(p + ".ln1.bias", FillKind::Bias, {ne});
+            layer.q_w = mk(p + ".attn_q.weight", FillKind::Mat, {ne, ne}); layer.q_b = mk(p + ".attn_q.bias", FillKind::Bias, {ne});
+            layer.k_w = mk(p + ".attn_k.weight", FillKind::Mat, {ne, ne}); layer.k_b = mk(p + ".attn_k.bias", FillKind::Bias, {ne});
+            layer.v_w = mk(p + ".attn_v.weight", FillKind::Mat, {ne, ne}); layer.v_b = mk(p + ".attn_v.bias", FillKind::Bias, {ne});
+            layer.o_w = mk(p + ".attn_out.weight", FillKind::Mat, {ne, ne}); layer.o_b = mk(p + ".attn_out.bias", FillKind::Bias, {ne});
+            const int d_head = ne / kHead;
+            layer.pos_bias_u = mk(p + ".pos_bias_u", FillKind::Bias, {d_head, kHead});
+            layer.pos_bias_v = mk(p + ".pos_bias_v", FillKind::Bias, {d_head, kHead});
+            layer.linear_pos_w = mk(p + ".linear_pos.weight", FillKind::Mat, {ne, ne});
+            layer.norm_conv_w  = mk(p + ".norm_conv.weight", FillKind::NormW, {ne}); layer.norm_conv_b = mk(p + ".norm_conv.bias", FillKind::Bias, {ne});
+            layer.conv_pw1_w   = mk(p + ".conv_pw1.weight", FillKind::Mat, {ne, 2 * ne}); layer.conv_pw1_b = mk(p + ".conv_pw1.bias", FillKind::Bias, {2 * ne});
+            layer.conv_dw_w    = mk(p + ".conv_dw.weight", FillKind::Mat, {9, ne});
+            layer.conv_dw_b    = mk(p + ".conv_dw.bias", FillKind::Bias, {ne});
+            layer.conv_norm_w  = mk(p + ".conv_norm.weight", FillKind::NormW, {ne}); layer.conv_norm_b = mk(p + ".conv_norm.bias", FillKind::Bias, {ne});
+            layer.conv_pw2_w   = mk(p + ".conv_pw2.weight", FillKind::Mat, {ne, ne});     layer.conv_pw2_b = mk(p + ".conv_pw2.bias", FillKind::Bias, {ne});
+            layer.ff_norm_1_w  = mk(p + ".ffn_norm_1.weight", FillKind::NormW, {ne}); layer.ff_norm_1_b = mk(p + ".ffn_norm_1.bias", FillKind::Bias, {ne});
+            layer.ff_up_1_w    = mk(p + ".ffn_up_1.weight", FillKind::Mat, {ne, ff});   layer.ff_up_1_b = mk(p + ".ffn_up_1.bias", FillKind::Bias, {ff});
+            layer.ff_down_1_w  = mk(p + ".ffn_down_1.weight", FillKind::Mat, {ff, ne}); layer.ff_down_1_b = mk(p + ".ffn_down_1.bias", FillKind::Bias, {ne});
+            layer.ln_2_w       = mk(p + ".ln2.weight", FillKind::NormW, {ne});       layer.ln_2_b = mk(p + ".ln2.bias", FillKind::Bias, {ne});
+        }
+        m.pre_encode_conv_X_w[0] = mk("a.conv1d.0.weight", FillKind::Mat, {3, 3, 1, ne});
+        m.pre_encode_conv_X_b[0] = mk("a.conv1d.0.bias", FillKind::Bias, {1, 1, ne});
+        m.pre_encode_conv_X_w[2] = mk("a.conv1d.2.weight", FillKind::Mat, {3, 3, 1, ne});
+        m.pre_encode_conv_X_b[2] = mk("a.conv1d.2.bias", FillKind::Bias, {1, 1, ne});
+        m.pre_encode_conv_X_w[3] = mk("a.conv1d.3.weight", FillKind::Mat, {1, 1, ne, ne});
+        m.pre_encode_conv_X_b[3] = mk("a.conv1d.3.bias", FillKind::Bias, {1, 1, ne});
+        m.pre_encode_conv_X_w[5] = mk("a.conv1d.5.weight", FillKind::Mat, {3, 3, 1, ne});
+        m.pre_encode_conv_X_b[5] = mk("a.conv1d.5.bias", FillKind::Bias, {1, 1, ne});
+        m.pre_encode_conv_X_w[6] = mk("a.conv1d.6.weight", FillKind::Mat, {1, 1, ne, ne});
+        m.pre_encode_conv_X_b[6] = mk("a.conv1d.6.bias", FillKind::Bias, {1, 1, ne});
+        m.pre_encode_out_w = mk("a.pre_encode.out.weight", FillKind::Mat, {ne, ne});
+        m.pre_encode_out_b = mk("a.pre_encode.out.bias", FillKind::Bias, {ne});
+        m.mm_0_w = mk("mm.a.mlp.0.weight", FillKind::NormW, {ne}); m.mm_0_b = mk("mm.a.mlp.0.bias", FillKind::Bias, {ne});
+        m.mm_1_w = mk("mm.a.mlp.1.weight", FillKind::Mat, {ne, ff}); m.mm_1_b = mk("mm.a.mlp.1.bias", FillKind::Bias, {ff});
+        m.mm_3_w = mk("mm.a.mlp.3.weight", FillKind::Mat, {ff, kText}); m.mm_3_b = mk("mm.a.mlp.3.bias", FillKind::Bias, {kText});
+        m.mm_4_w = mk("mm.a.mlp.4.weight", FillKind::NormW, {kText});
+        m.mm_4_b = mk("mm.a.mlp.4.bias", FillKind::Bias, {kText});
+        m.mm_5_w = mk("mm.a.mlp.5.weight", FillKind::Mat, {kText, ff}); m.mm_5_b = mk("mm.a.mlp.5.bias", FillKind::Bias, {ff});
+        m.mm_6_w = mk("mm.a.mlp.6.weight", FillKind::Mat, {ff, kText}); m.mm_6_b = mk("mm.a.mlp.6.bias", FillKind::Bias, {kText});
+        m.post_ln_w = mk("a.post_ln.weight", FillKind::NormW, {ne});
+        m.position_embeddings = mk("a.position_embd.weight", FillKind::Pos, {kText, 16});
+    }, FUSION_MTMD_PROJECTOR_TYPE_D1OMNI_A, "d1omni_a", make_image(32, 8, true), true,
+       { qld_kv_u32("clip.audio.attention.head_dim", 128) },
+       { {"clip.audio.attention.head_dim", quant::adapters::ModelWireValue::make_uint32(128)} });
+}
+
+
 } // namespace
 
 int main() {
@@ -13612,6 +13933,15 @@ int main() {
     case_quant_load_sensenova(backends);
     case_quant_load_step3vl(backends);
     case_quant_load_inkling2v(backends);
+    case_ldp(backends);
+    case_ldpv2(backends);
+    case_glm_edge(backends);
+    case_d1omni_a(backends);
+    case_quant_load_ldp_family(backends, FUSION_MTMD_PROJECTOR_TYPE_LDP, "QUANTLOAD_LDP", "ldp");
+    case_quant_load_ldp_family(backends, FUSION_MTMD_PROJECTOR_TYPE_LDPV2, "QUANTLOAD_LDPV2", "ldpv2");
+    case_quant_load_ldp_family(backends, FUSION_MTMD_PROJECTOR_TYPE_GLM_EDGE, "QUANTLOAD_GLM_EDGE", "adapter");
+    case_quant_load_d1omni_a(backends);
+
     case_quant_load_conformer(backends);
     case_quant_load_parakeet(backends);
     case_quant_load_gemma4a(backends);
