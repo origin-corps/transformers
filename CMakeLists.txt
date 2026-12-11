@@ -275,6 +275,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/metis16.cpp
   src/model/arch/hy_v4_flash.cpp
   src/model/arch/inkling2.cpp
+  src/model/arch/qwen4exp.cpp
   src/model/arch/minimax01.cpp
   src/model/arch/muse_spark.cpp
   src/model/arch/step35.cpp

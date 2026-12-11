@@ -983,6 +983,31 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+// Qwen4Exp: gated-delta hybrid over low-rank hyper-connection
+// streams, with sparse (QSA) full layers carrying a k-pool indexer.
+// Trunk recorded in full; PLE layers fail loud (B-owned), indexer
+// selection is a recorded-node no-op. NextN/MTP excluded.
+class FusionQwen4expModel : public FusionArchModelBase {
+public:
+    explicit FusionQwen4expModel(QuantArch arch = QuantArch::Qwen4exp) : FusionArchModelBase(arch) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+    const FusionTensor& hc_head_norm() const { return hc_head_norm_; }
+    const FusionTensor& hc_head_down() const { return hc_head_down_; }
+    const FusionTensor& hc_head_up() const { return hc_head_up_; }
+
+protected:
+    std::vector<bool> recurrent_;
+    uint32_t indexer_n_head_ = 0;
+    uint32_t indexer_head_size_ = 0;
+    uint32_t indexer_top_k_ = 0;
+    uint32_t indexer_kpool_ = 0;
+    FusionTensor hc_head_norm_;
+    FusionTensor hc_head_down_;
+    FusionTensor hc_head_up_;
+};
+
 class FusionPhimoeModel final : public FusionArchModelBase {
 public:
     FusionPhimoeModel() : FusionArchModelBase(QuantArch::Phimoe) {}
