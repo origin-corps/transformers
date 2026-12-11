@@ -834,6 +834,26 @@ public:
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
+// MinimaxM3: M2-style GQA + per-head QK norms + optional MSA sparse
+// indexer. The dense trunk is recorded in full; MSA block selection
+// has no IR equivalent and is recorded as indexer nodes whose scores
+// are computed but not applied (see minimax_m3.cpp scope note).
+class FusionMinimaxM3Model final : public FusionArchModelBase {
+public:
+    FusionMinimaxM3Model() : FusionArchModelBase(QuantArch::MinimaxM3) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    uint32_t indexer_n_head_ = 0;
+    uint32_t indexer_head_size_ = 0;
+    uint32_t indexer_top_k_ = 0;
+    uint32_t indexer_block_size_ = 0;
+    uint32_t indexer_local_blocks_ = 0;
+    std::vector<bool> indexer_full_;
+};
+
 class FusionPhimoeModel final : public FusionArchModelBase {
 public:
     FusionPhimoeModel() : FusionArchModelBase(QuantArch::Phimoe) {}
