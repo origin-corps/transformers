@@ -72,11 +72,11 @@ Tensor Linear::forward(const Tensor& input) const {
     int64_t out_dim = weight.shape().dims[0];
     int64_t in_rank = input.rank();
     int64_t batch = input.numel() / in_dim;
-    
+
     Tensor inp2d = (in_rank > 2) ? input.reshape(Shape{batch, in_dim}) : input;
-    
+
     Tensor out = AutogradEngine::matmul_op(inp2d, weight, batch, out_dim, in_dim);
-    
+
     if (bias.numel() > 0) {
         if (AutogradEngine::enabled()) {
             out = AutogradEngine::bias_add_op(out, bias);
@@ -98,7 +98,7 @@ Tensor Linear::forward(const Tensor& input) const {
             }
         }
     }
-    
+
     // Restore leading dims if input was > 2D
     if (in_rank > 2) {
         Shape out_shape = input.shape();
@@ -272,7 +272,7 @@ void RotaryEmbedding::apply(Tensor& x, int64_t seq_start, int64_t seq_len) const
 
 // Attention
 Attention::Attention(const TransformerConfig& cfg)
-    : num_heads(cfg.num_heads), 
+    : num_heads(cfg.num_heads),
       num_kv_heads(cfg.num_kv_heads > 0 ? cfg.num_kv_heads : cfg.num_heads),
       head_dim(cfg.head_dim),
       use_fp8(cfg.use_fp8),
@@ -323,11 +323,11 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
     Tensor q = fp8_path ? linear_forward_fp8(q_proj, x, fp8_e4m3) : q_proj.forward(x);
     Tensor k = fp8_path ? linear_forward_fp8(k_proj, x, fp8_e4m3) : k_proj.forward(x);
     Tensor v = fp8_path ? linear_forward_fp8(v_proj, x, fp8_e4m3) : v_proj.forward(x);
-    
+
     Tensor q_reshaped = q.reshape(Shape{B, S, num_heads, head_dim});
     Tensor k_reshaped = k.reshape(Shape{B, S, num_kv_heads, head_dim});
     Tensor v_reshaped = v.reshape(Shape{B, S, num_kv_heads, head_dim});
-    
+
     Tensor attn_out;
     if (AutogradEngine::enabled()) {
         Tensor q_t = AutogradEngine::transpose_op(q_reshaped, 1, 2);
@@ -346,7 +346,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         // QK-norm (pinned order: per-head RMSNorm BEFORE RoPE/cache).
         if (q_norm) q_t = q_norm->forward(q_t);
         if (k_norm) k_t = k_norm->forward(k_t);
-        
+
         int64_t seq_start = 0;
         int64_t S_full = S;
         Tensor k_used, v_used;
@@ -433,7 +433,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
             const float* qd = (const float*)q_t.data();
             const float* kd = (const float*)k_expanded.data();
             const float* vd = (const float*)v_expanded.data();
-            
+
             Tensor score(Shape{B, num_heads, S, S_full}, DType::F32);
             float* sd = (float*)score.data();
             for (int64_t b = 0; b < B; b++) {
@@ -459,7 +459,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
                     }
                 }
             }
-            
+
             Tensor attn_weights(score.shape(), DType::F32);
             float* wd = (float*)attn_weights.data();
             for (int64_t b = 0; b < B; b++) {
@@ -495,7 +495,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
                     }
                 }
             }
-            
+
             attn_out = Tensor(Shape{B, num_heads, S, head_dim}, DType::F32);
             float* aod = (float*)attn_out.data();
             for (int64_t b = 0; b < B; b++) {
@@ -517,7 +517,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
             }
         }
     }
-    
+
     // Output projection: flatten {B,H,S,D} -> {B*S, H*D}
     Tensor attn_flat;
     if (AutogradEngine::enabled()) {
@@ -578,7 +578,7 @@ FFN::FFN(const TransformerConfig& cfg)
 Tensor FFN::forward(const Tensor& x) const {
     Tensor gate = gate_proj.forward(x);
     Tensor up = up_proj.forward(x);
-    
+
     Tensor hidden;
     if (activation == Activation::SwiGLU || activation == Activation::SiLU) {
         // SwiGLU: silu(gate) * up  — SIMD dispatch
@@ -626,7 +626,7 @@ Tensor FFN::forward(const Tensor& x) const {
         float* hd = hidden.data<float>();
         for (int64_t i = 0; i < gate.numel(); i++) hd[i] = gd[i] * ud[i];
     }
-    
+
     return down_proj.forward(hidden);
 }
 
@@ -671,19 +671,19 @@ private:
     int hidden_size_;
 };
 
-AttentionResidual::AttentionResidual(int hidden_size) 
+AttentionResidual::AttentionResidual(int hidden_size)
     : gate_proj_(hidden_size * 2, hidden_size), hidden_size_(hidden_size) {}
 
 Tensor AttentionResidual::forward(const Tensor& current_output, const Tensor& earlier_layer_output) {
     int64_t B = current_output.dim(0);
     int64_t S = current_output.dim(1);
     int64_t D = hidden_size_;
-    
+
     Tensor concat(Shape{B, S, D * 2}, DType::F32);
     const float* cd = current_output.data<float>();
     const float* ed = earlier_layer_output.data<float>();
     float* ccd = concat.data<float>();
-    
+
     for (int64_t b = 0; b < B; b++) {
         for (int64_t s = 0; s < S; s++) {
             for (int64_t d = 0; d < D; d++) {
@@ -692,17 +692,17 @@ Tensor AttentionResidual::forward(const Tensor& current_output, const Tensor& ea
             }
         }
     }
-    
+
     Tensor gate = gate_proj_.forward(concat.reshape(Shape{B * S, D * 2}));
     Tensor out(Shape{B, S, D}, DType::F32);
     const float* gd = gate.data<float>();
     float* od = out.data<float>();
-    
+
     for (int64_t i = 0; i < B * S * D; i++) {
         float g = 1.0f / (1.0f + std::exp(-gd[i]));
         od[i] = cd[i] * (1.0f - g) + ed[i] * g;
     }
-    
+
     return out;
 }
 

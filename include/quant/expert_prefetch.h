@@ -83,10 +83,10 @@ public:
     ExpertPrefetcher(int num_experts, int num_layers, size_t expert_size,
                      int prefetch_ahead = 1, int max_resident = 8);
     ~ExpertPrefetcher();
-    
+
     // Initialize: allocate pages, pin memory
     void initialize();
-    
+
     // Register the source data pointer(s) for an expert (from model's in-memory weights).
     // Use the contiguous form when the expert blob is packed, or the segmented form
     // when gate/up/down live in separate tensors.
@@ -96,13 +96,13 @@ public:
 
     // Called by router: which experts will be needed for next layer?
     void schedule_prefetch(int layer_id, const std::vector<int>& expert_ids);
-    
+
     // Get expert weights (blocks until available)
     const float* get_expert_weights(int layer_id, int expert_id);
-    
+
     // Release expert (mark as evictable)
     void release_expert(int layer_id, int expert_id);
-    
+
     // Stats
     struct Stats {
         uint64_t prefetch_hits = 0;
@@ -111,7 +111,7 @@ public:
         double avg_wait_ms = 0.0;
     };
     Stats get_stats() const;
-    
+
 private:
     void prefetch_thread_func();
     void evict_lru();
@@ -125,28 +125,28 @@ private:
     int prefetch_ahead_;
     int max_resident_;
     std::string cache_dir_;
-    
+
     std::vector<std::vector<ExpertPage>> pages_;
     std::vector<std::pair<int, int>> lru_list_;
-    
+
     std::thread prefetch_thread_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     bool stop_flag_ = false;
-    
+
     struct PrefetchRequest {
         int layer_id;
         int expert_id;
     };
     std::vector<PrefetchRequest> prefetch_queue_;
-    
+
     // Double buffers for prefetching
     std::vector<void*> prefetch_buffers_;
     int current_buffer_idx_ = 0;
-    
+
     // GPU copy stream for async transfers
     void* copy_stream_ = nullptr;
-    
+
     Stats stats_;
 };
 

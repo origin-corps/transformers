@@ -954,11 +954,11 @@ public:
         int consistency_votes;
         int total_paths;
     };
-    
+
     VerificationResult verify(const std::string& prompt, Model* model, Tokenizer* tok, int num_paths = 10, float consistency_threshold = 0.99f) {
         VerificationResult res;
         res.total_paths = num_paths;
-        
+
         std::vector<std::string> paths = generate_paths(prompt, model, tok, num_paths, 0.8f);
         if (paths.empty()) {
             res.output = "";
@@ -971,20 +971,20 @@ public:
 
         std::string best_output = consistency_vote(paths, consistency_threshold);
         res.output = best_output;
-        
+
         res.passed_symbolic = symbolic_verify(best_output);
         res.passed_sandbox = sandbox_verify(best_output);
-        
+
         int votes = 0;
         for (const auto& p : paths) {
             if (p == best_output) votes++;
         }
         res.consistency_votes = votes;
         res.confidence = (float)votes / (float)num_paths;
-        
+
         return res;
     }
-    
+
 private:
     std::vector<std::string> generate_paths(const std::string& prompt, Model* model, Tokenizer* tok, int n, float temperature = 0.8f) {
         std::vector<std::string> paths;
@@ -1029,7 +1029,7 @@ private:
         if (outputs.empty()) return "";
         std::unordered_map<std::string, int> votes;
         for (const auto& o : outputs) votes[o]++;
-        
+
         std::string best = outputs[0];
         int max_votes = 0;
         for (const auto& [k, v] : votes) {

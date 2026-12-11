@@ -97,7 +97,7 @@ public:
     // new_len beyond the current position is a no-op. Thread-safe (mutex_).
     // Primary consumer: SpeculativeDecoder::rewind_kv on draft rejection.
     void truncate(int64_t new_len);
-    
+
     static constexpr int FP8_BLOCK_SIZE = 64;
     static constexpr float FP8_MAX = 127.0f;
 

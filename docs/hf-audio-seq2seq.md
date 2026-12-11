@@ -147,7 +147,7 @@ precisely rather than half-built:
   dense additive-mask *semantics* for band/local patterns are verified
   (cases E/F: out-of-window perturbations bitwise invisible, in-window
   perturbations move outputs); remaining is the sparse execution op
-  (index routing without dense K/V materialization) — executor-gaps. 
+  (index routing without dense K/V materialization) — executor-gaps.
 - `T5 relative-position bucketing` — NOT a blocked op: pure integer
   bucketing (`relative_position_bucket`); caller computes `rel_pos` +
   `score_bias = emb(bucketed_rel_pos)` per layer/head and passes it in.

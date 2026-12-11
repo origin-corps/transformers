@@ -3044,7 +3044,7 @@ int main() {
         }
     }
 
-    
+
     // ---- named input: quantized Q8_0 packed bytes ----
     // One Q8_0 block: fp16 scale 1.0, qs all 1 -> row of 32 ones.
     // x = ones[32] F32; out = 32.
@@ -3312,7 +3312,7 @@ int main() {
     }
     }
 
-    
+
     // ---- named input: raw F16 words via hdata (no F32 conversion) ----
     // w F16 [2,1] words {1.0,1.0}; x {3,4} F32; out = 7.
     {

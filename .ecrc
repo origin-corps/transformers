@@ -5,7 +5,11 @@
     "^build/",
     "^build-.*/",
     "^\\.ztmp/",
-    "^_ref/"
+    "^_ref/",
+    "^third_party/",
+    "^models/",
+    "^FORMAT_MASTER_TABLE\\.xlsx$",
+    "^graphify-out/"
   ],
   "Disable": {
     "IndentSize": true
