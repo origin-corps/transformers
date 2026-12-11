@@ -1331,4 +1331,29 @@ private:
     std::vector<bool> recurrent_; // per-layer shortconv (true) vs attention (false)
 };
 
+class FusionMuseGlimmerModel final : public FusionArchModelBase {
+public:
+    FusionMuseGlimmerModel() : FusionArchModelBase(QuantArch::MuseGlimmer) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionMistralLarge4Model final : public FusionArchModelBase {
+public:
+    FusionMistralLarge4Model() : FusionArchModelBase(QuantArch::MistralLarge4) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    uint32_t head_k_mla_ = 0;
+    uint32_t head_v_mla_ = 0;
+    uint32_t indexer_n_head_ = 0;
+    uint32_t indexer_head_size_ = 0;
+    uint32_t indexer_top_k_ = 0;
+    std::vector<bool> indexer_full_;
+    std::vector<uint8_t> kv_source_; // per-layer KV source (empty = own KV)
+};
+
 } // namespace quant
