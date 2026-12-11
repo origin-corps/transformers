@@ -494,11 +494,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 125, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 126, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 32, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 31, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -6104,6 +6104,86 @@ int main() {
                 check(graph->t_logits.ne_dim(0) == 50, "hrm_text logits dims");
                 check(graph->node_count(FusionOp::kAttn) == 8, "hrm_text stack layer invocations");
                 check(graph->node_count(FusionOp::kSigmoid) == 8, "hrm_text attn gates");
+            }
+        }
+
+        {
+            // k2-horizon: 1 dense lead + 2 MoE layers; MoVA routed
+            // values on MoE layers, output gate only on layer 1.
+            MockGgufWriter w;
+            w.add_str("general.architecture", "k2-horizon");
+            w.add_str("general.name", "mock-k2-horizon");
+            w.add_u32("k2-horizon.context_length", 128);
+            w.add_u32("k2-horizon.embedding_length", 32);
+            w.add_u32("k2-horizon.block_count", 3);
+            w.add_u32("k2-horizon.feed_forward_length", 64);
+            w.add_u32("k2-horizon.attention.head_count", 4);
+            w.add_u32("k2-horizon.attention.head_count_kv", 2);
+            w.add_u32("k2-horizon.attention.key_length", 8);
+            w.add_u32("k2-horizon.attention.value_length", 8);
+            w.add_u32("k2-horizon.rope.dimension_count", 8);
+            w.add_f32("k2-horizon.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("k2-horizon.attention.group_norm_groups", 2);
+            w.add_u32("k2-horizon.vocab_size", 50);
+            w.add_u32("k2-horizon.leading_dense_block_count", 1);
+            w.add_u32("k2-horizon.expert_count", 4);
+            w.add_u32("k2-horizon.expert_used_count", 2);
+            w.add_u32("k2-horizon.expert_feed_forward_length", 16);
+            w.add_u32("k2-horizon.expert_shared_count", 1);
+            w.add_bool("k2-horizon.expert_weights_norm", true);
+            w.add_u32("k2-horizon.expert_gating_func", 1);
+            w.add_u32("k2-horizon.attention.value_expert_count", 3);
+            w.add_u32("k2-horizon.attention.value_expert_used_count", 1);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 3; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_q_norm.weight", {32});
+                w.add_tensor(b + "attn_k_norm.weight", {16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                if (i == 1) {
+                    w.add_tensor(b + "attn_gate.weight", {32, 32});
+                }
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                if (i == 0) {
+                    w.add_tensor(b + "attn_v.weight", {32, 16});
+                    w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                    w.add_tensor(b + "ffn_up.weight", {32, 64});
+                    w.add_tensor(b + "ffn_down.weight", {64, 32});
+                } else {
+                    w.add_tensor(b + "attn_v_gate.weight", {32, 3});
+                    w.add_tensor(b + "attn_v_gate.bias", {3});
+                    w.add_tensor(b + "attn_v_exps.weight", {32, 16, 3});
+                    w.add_tensor(b + "ffn_gate_inp.weight", {32, 4});
+                    w.add_tensor(b + "exp_probs_b.bias", {4});
+                    w.add_tensor(b + "ffn_gate_exps.weight", {32, 16, 4});
+                    w.add_tensor(b + "ffn_up_exps.weight", {32, 16, 4});
+                    w.add_tensor(b + "ffn_down_exps.weight", {16, 32, 4});
+                    w.add_tensor(b + "ffn_gate_shexp.weight", {32, 16});
+                    w.add_tensor(b + "ffn_up_shexp.weight", {32, 16});
+                    w.add_tensor(b + "ffn_down_shexp.weight", {16, 32});
+                }
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("k2-horizon error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "k2-horizon factory");
+            if (res.model) {
+                check(res.model->hparams().n_norm_groups == 2, "k2-horizon group norm slices");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "k2-horizon logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 3, "k2-horizon attn nodes");
+                check(graph->node_count(FusionOp::kSoftplus) == 1, "k2-horizon output gate on one layer");
+                int raw_id = 0, moe_id = 0;
+                for (const auto& n : graph->nodes()) {
+                    if (n.op == FusionOp::kMulMatId && n.iparams[7] == 2) ++raw_id;
+                    if (n.op == FusionOp::kMulMatId && n.iparams[7] == 0) ++moe_id;
+                }
+                check(raw_id == 2, "k2-horizon MoVA raw mul_mat_id per MoE layer");
+                check(moe_id == 2, "k2-horizon moe layers");
             }
         }
 

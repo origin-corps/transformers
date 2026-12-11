@@ -174,6 +174,13 @@ struct FusionArchHyperparams {
     uint32_t n_hrm_h_cycles = 0;
     uint32_t n_hrm_l_cycles = 0;
     bool hrm_prefix_lm = false;
+    // K2Horizon (additive): group-RMS slice count, MoVA routed-value
+    // expert counts, moe_every_n_layers (recorded; upstream graph
+    // selects MoE layers by leading_dense_block_count only).
+    uint32_t n_norm_groups = 0;
+    uint32_t n_value_expert = 0;
+    uint32_t n_value_expert_used = 0;
+    uint32_t moe_every_n_layers = 0;
     // Raon1Mini (additive): hyper-connection streams/eps/magnitude,
     // SITU betas, latent RMS eps for Q/KV projections.
     uint32_t dsv4_hc_mult = 0;
