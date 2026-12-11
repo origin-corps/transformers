@@ -14,8 +14,15 @@ repos:
       - id: check-merge-conflict
       - id: check-case-conflict
       - id: detect-private-key
+  # flake8-no-print dropped as additional_dependencies: every published
+  # flake8-no-print release pins flake8==4.0.1, which conflicts with this
+  # hook's flake8 7.0.0; the pre-commit environment then fails to install
+  # at all (CI Code Style Checker / pre-commit job, exit 3) before any
+  # hook runs. This tree tracks no .py files (operator rule: no .py in
+  # this PR branch), so the flake8 hook is vacuous here; print-checking,
+  # when .py files return, belongs in python-lint.yml (flake8 Lint),
+  # which already installs its plugins input independently.
   - repo: https://github.com/PyCQA/flake8
     rev: 7.0.0
     hooks:
       - id: flake8
-        additional_dependencies: [flake8-no-print]
