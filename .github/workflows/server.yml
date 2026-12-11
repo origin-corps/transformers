@@ -69,7 +69,12 @@ jobs:
           # --parallel takes an optional jobs NUMBER; targets must follow
           # --target. `--parallel quant_server` makes cmake treat the
           # target name as the job count and dies before building.
-          cmake --build build --config Release --parallel 2 --target quant_server quant_serve
+          # Build the test binaries too: ctest cannot run
+          # test_server_contract/test_streaming_empty_prompt unless
+          # their executables exist (target-scoped builds previously
+          # produced only the server binaries; the Test step then died
+          # with "Could not find executable" on both legs).
+          cmake --build build --config Release --parallel 2 --target quant_server quant_serve test_server_contract test_streaming_empty_prompt
 
       - name: Tests (server contract + streaming)
         run: |
@@ -96,7 +101,12 @@ jobs:
             -DQUANT_CUDA=OFF `
             -DQUANT_VULKAN=OFF
           # See ubuntu leg: targets require --target after --parallel <n>.
-          cmake --build build --config Release --parallel 2 --target quant_server quant_serve
+          # Build the test binaries too: ctest cannot run
+          # test_server_contract/test_streaming_empty_prompt unless
+          # their executables exist (target-scoped builds previously
+          # produced only the server binaries; the Test step then died
+          # with "Could not find executable" on both legs).
+          cmake --build build --config Release --parallel 2 --target quant_server quant_serve test_server_contract test_streaming_empty_prompt
 
       - name: Tests (server contract + streaming)
         shell: pwsh
