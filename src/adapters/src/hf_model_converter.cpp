@@ -137,7 +137,7 @@ bool read_safetensors_file(const std::string& path, std::vector<SourceTensor>& t
     if (!header || header->type != Json::Type::Object) { error = "safetensors header is not valid JSON object"; return false; }
     const uint64_t data_base = 8 + header_len;
 
-    for (const auto& entry : header->object) {
+    for (const auto& entry : header->object_entries()) {
         if (entry.first == "__metadata__") continue;
         const Json* dtype = entry.second.find("dtype");
         const Json* shape = entry.second.find("shape");
@@ -317,12 +317,12 @@ bool read_safetensors_dir(const std::string& input_dir, std::vector<SourceTensor
     auto index = parse_json_text(*index_text);
     if (!index || index->type != Json::Type::Object) { error = "model.safetensors.index.json is not a valid JSON object"; return false; }
     const Json* weight_map = index->find("weight_map");
-    if (weight_map == nullptr || weight_map->type != Json::Type::Object || weight_map->object.empty()) {
+    if (weight_map == nullptr || weight_map->type != Json::Type::Object || weight_map->object_entries().empty()) {
         error = "model.safetensors.index.json weight_map is missing or empty";
         return false;
     }
     std::set<std::string> shards;
-    for (const auto& entry : weight_map->object) {
+    for (const auto& entry : weight_map->object_entries()) {
         if (entry.second.type != Json::Type::String || entry.second.str.empty()) {
             error = "model.safetensors.index.json weight_map entry is not a shard filename: " + entry.first;
             return false;
@@ -341,7 +341,7 @@ bool read_safetensors_dir(const std::string& input_dir, std::vector<SourceTensor
             tensors.push_back(std::move(tensor));
         }
     }
-    if (tensors.size() != weight_map->object.size()) {
+    if (tensors.size() != weight_map->object_entries().size()) {
         error = "sharded safetensors tensor count disagrees with weight_map";
         return false;
     }
@@ -588,7 +588,7 @@ bool parse_quantization_config(const HfConfigView& cfg, QuantConfigInfo& out, st
             if (format == "mixed-precision") {
                 if (const Json* groups = qc->find("config_groups");
                     groups != nullptr && groups->type == Json::Type::Object) {
-                    for (const auto& entry : groups->object) {
+                    for (const auto& entry : groups->object_entries()) {
                         if (entry.second.type == Json::Type::Object &&
                             quant_str_field(&entry.second, "format") == "nvfp4-pack-quantized") {
                             compressed = true;
@@ -600,7 +600,7 @@ bool parse_quantization_config(const HfConfigView& cfg, QuantConfigInfo& out, st
         bool layer_nvfp4 = false;
         if (const Json* layers = qc->find("quantized_layers");
             layers != nullptr && layers->type == Json::Type::Object) {
-            for (const auto& entry : layers->object) {
+            for (const auto& entry : layers->object_entries()) {
                 if (entry.second.type == Json::Type::Object) {
                     const std::string la = quant_str_field(&entry.second, "quant_algo");
                     if (la.size() >= 5 && la.compare(la.size() - 5, 5, "NVFP4") == 0) {
@@ -7775,7 +7775,7 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                     }
                     meta_u32(file, arch_key(arch, ".mudd.tap_count"), n_taps);
                     std::vector<uint32_t> indices(static_cast<size_t>(layers * n_taps), static_cast<uint32_t>(-1));
-                    for (const auto& entry : taps->object) {
+                    for (const auto& entry : taps->object_entries()) {
                         uint64_t ok = 0;
                         bool digits = !entry.first.empty();
                         for (char ch : entry.first) {
@@ -9670,10 +9670,10 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if (config->find("dim") != nullptr && config->find("hidden_size") == nullptr) {
         params_style = true;
         auto set_key = [](Json& obj, const std::string& key, const Json& value) {
-            for (auto& entry : obj.object) {
+            for (auto& entry : obj.object_entries()) {
                 if (entry.first == key) { entry.second = value; return; }
             }
-            obj.object.emplace_back(key, value);
+            obj.object_emplace(key, value);
         };
         auto copy_key = [&](const char* from, const char* to) {
             if (const Json* v = config->find(from)) set_key(*config, to, *v);
@@ -10057,7 +10057,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 fail("Limite: mudd config missing mudd_tap_idx/mudd_taps");
                 return;
             }
-            for (const auto& entry : taps->object) {
+            for (const auto& entry : taps->object_entries()) {
                 if (entry.second.type != Json::Type::Array || entry.second.array.size() != *n_taps) {
                     fail("Limite: mudd tap list length disagrees with mudd_taps");
                     return;
@@ -11159,7 +11159,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         if (auto added_text = read_text_file(tokenizer_dir + "/added_tokens.json")) {
             auto added = parse_json_text(*added_text);
             if (!added || added->type != Json::Type::Object) { fail("added_tokens.json is not a valid JSON object"); return; }
-            for (const auto& entry : added->object) {
+            for (const auto& entry : added->object_entries()) {
                 auto id = json_u64(&entry.second);
                 if (!id) { fail("added_tokens.json entry id is not an integer: " + entry.first); return; }
                 added_token_ids[entry.first] = *id;
@@ -11183,7 +11183,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 }
                 if (const Json* dec = tc2->find("added_tokens_decoder")) {
                     if (dec->type != Json::Type::Object) { fail("tokenizer_config.json added_tokens_decoder is not an object"); return; }
-                    for (const auto& entry : dec->object) {
+                    for (const auto& entry : dec->object_entries()) {
                         uint64_t id = 0;
                         bool digits = !entry.first.empty();
                         for (char c : entry.first) {
@@ -11260,8 +11260,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             fail("tokenizer.json model.vocab is missing or not an object");
             return;
         }
-        tokens.assign(vocab_obj->object.size(), "");
-        for (const auto& entry : vocab_obj->object) {
+        tokens.assign(vocab_obj->object_entries().size(), "");
+        for (const auto& entry : vocab_obj->object_entries()) {
             auto id = json_u64(&entry.second);
             if (!id || *id >= tokens.size()) { fail("tokenizer.json vocab id out of range for token: " + entry.first); return; }
             if (!tokens[static_cast<size_t>(*id)].empty()) { fail("tokenizer.json vocab has duplicate id for token: " + entry.first); return; }
@@ -13525,7 +13525,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 std::map<uint64_t, std::vector<uint64_t>> taps;
                 if (const Json* arr = cfg.find("mudd_tap_idx");
                     arr != nullptr && arr->type == Json::Type::Object) {
-                    for (const auto& entry : arr->object) {
+                    for (const auto& entry : arr->object_entries()) {
                         uint64_t il = 0;
                         bool digits = !entry.first.empty();
                         for (char ch : entry.first) {
