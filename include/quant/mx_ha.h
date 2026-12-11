@@ -93,4 +93,3 @@ void mx_ha_set_router(MxHaRouter fn, void* user);   // global hook; nullptr => i
 void mx_ha_clear_router();
 
 } // namespace quant
-

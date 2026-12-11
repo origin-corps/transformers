@@ -128,6 +128,3 @@ std::string fusion_unicode_cpt_to_utf8(uint32_t cpt) {
 
     throw std::invalid_argument("invalid codepoint");
 }
-
-
-

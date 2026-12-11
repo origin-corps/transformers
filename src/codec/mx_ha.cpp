@@ -285,4 +285,3 @@ MxHaPlan mx_ha_allocate(const float* data, int64_t n,
 }
 
 } // namespace quant
-

@@ -163,5 +163,3 @@ bool StaircheckCache::is_verified(int id) const {
 }
 
 } // namespace quant
-
-

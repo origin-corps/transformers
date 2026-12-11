@@ -1344,4 +1344,3 @@ int fusion_server_main(fusion_common_params & params, int argc, char ** argv) {
     fusion_server_role role;
     return fusion_server_run(params, argc, argv, role, opts);
 }
-
