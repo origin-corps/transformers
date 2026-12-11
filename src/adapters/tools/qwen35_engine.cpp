@@ -58,6 +58,16 @@ void Qwen35Engine::rmsnorm_mul(float* out, const float* x, const float* w, int n
 // ---- block decode for either backend (`.quant` 256-block or GGUF Q2_0 64-block)
 void Qwen35Engine::decode_one(const Th& t, uint64_t idx_in_tensor, int bw, float* out) const {
     for (int i = 0; i < bw; i++) out[i] = 0.0f;
+    if (wire_ && t.gguf) {
+        if (!wire_base_) return;
+        const uint32_t bb = t.raw_block_bytes ? t.raw_block_bytes : 18;
+        const uint8_t* raw = wire_base_ + t.raw_off64 + idx_in_tensor * bb;
+        if (raw + bb > wire_base_ + wire_size_) return;
+        if (bw == 64 && bb == 18) { gguf::dequant_q2_0_block(raw, out); return; }
+        if (bb == 4) { for (int i = 0; i < bw; i++) { float v; std::memcpy(&v, raw + (size_t)i*4, 4); out[i]=v; } return; }
+        if (bb == 2) { for (int i = 0; i < bw; i++) { uint16_t h; std::memcpy(&h, raw + (size_t)i*2, 2); out[i]=gguf::fp16_to_f32(h); } return; }
+        return;
+    }
     if (t.gguf) {
         if (!gguf_file_) return;
         const gguf::Tensor* gt = nullptr;
@@ -141,12 +151,14 @@ Qwen35Engine::~Qwen35Engine() {
 }
 
 bool Qwen35Engine::has(const std::string& name) const {
+    if (wire_) return wire_numel_.count(name) != 0;
     if (gguf_) return gguf_file_ && gguf_file_->has(name);
     uint32_t s, c;
     return reader_ && reader_->tensor_blocks(name, s, c) && c > 0;
 }
 
 uint64_t Qwen35Engine::numel_of(const std::string& name) const {
+    if (wire_) { auto it = wire_numel_.find(name); return it == wire_numel_.end() ? 0 : it->second; }
     if (gguf_) { const gguf::Tensor* t = gguf_file_ ? gguf_file_->find(name) : nullptr; return t ? t->numel : 0; }
     uint32_t s, c;
     if (!reader_ || !reader_->tensor_blocks(name, s, c)) return 0;
@@ -155,6 +167,20 @@ uint64_t Qwen35Engine::numel_of(const std::string& name) const {
 
 void Qwen35Engine::load_const(const std::string& name, std::vector<float>& out) {
     out.clear();
+    if (wire_) {
+        auto it = th_.find(name);
+        if (it != th_.end() && it->second.gguf) {
+            const uint64_t n = wire_numel_[name];
+            out.assign((size_t)n, 0.0f);
+            const uint32_t bb = it->second.raw_block_bytes ? it->second.raw_block_bytes : 4;
+            const uint8_t* raw = wire_base_ + it->second.raw_off64;
+            if (bb == 4) { if (raw + n * 4 <= wire_base_ + wire_size_) std::memcpy(out.data(), raw, (size_t)n * 4); return; }
+            if (bb == 2) { for (uint64_t i = 0; i < n; ++i) { uint16_t h; std::memcpy(&h, raw + i * 2, 2); out[(size_t)i] = gguf::fp16_to_f32(h); } return; }
+            if (bb == 18) { for (uint64_t b = 0; b * 64 < n; ++b) gguf::dequant_q2_0_block(raw + b * 18, out.data() + b * 64); return; }
+            return;
+        }
+        // Norms may also live natively; fall through to read_tensor below.
+    }
     if (gguf_) { read_gguf_f32(name, out); return; }
     if (!reader_) return;
     Tensor t = reader_->read_tensor(name);
@@ -199,6 +225,14 @@ bool Qwen35Engine::resolve_opt(const std::string& name, uint32_t rows, uint32_t 
 }
 
 bool Qwen35Engine::resolve(const std::string& name, uint32_t rows, uint32_t cols) {
+    if (wire_) {
+        auto it = th_.find(name);
+        if (it == th_.end()) { std::fprintf(stderr, "qwen35_engine: missing wire tensor %s\n", name.c_str()); return false; }
+        Th& t = it->second;
+        if (cols && t.cols != cols) { std::fprintf(stderr, "qwen35_engine: wire %s cols %u != want %u\n", name.c_str(), t.cols, cols); return false; }
+        if (rows && t.rows != rows) { std::fprintf(stderr, "qwen35_engine: wire %s rows %u != want %u\n", name.c_str(), t.rows, rows); return false; }
+        return true;
+    }
     if (gguf_) return resolve_gguf(name, rows, cols);   // GGUF native backend
     uint32_t start, count;
     if (!reader_->tensor_blocks(name, start, count)) {
@@ -259,6 +293,97 @@ std::string Qwen35Engine::blk(int L, const char* suffix) const {
 
 int Qwen35Engine::full_layer_index(int L) const {
     return (L + 1) / full_attn_interval_ - 1;   // full-attn layers are (L+1)%interval==0; 0-based slot
+}
+
+bool Qwen35Engine::try_load_wire_section() {
+    const uint8_t* base = reader_->raw_data();
+    const uint64_t fsize = reader_->raw_size();
+    if (!base || fsize < 20) return false;
+    const uint8_t* footer = base + (fsize - 32 - 20);
+    // SHA trailer (32B) may follow the footer; detect QWFE at end-20 or end-52.
+    const uint8_t* foot = nullptr;
+    if (fsize >= 20 && std::memcmp(base + fsize - 20, "QWFE", 4) == 0) foot = base + fsize - 20;
+    else if (fsize >= 52 && std::memcmp(base + fsize - 52, "QWFE", 4) == 0) foot = base + fsize - 52;
+    if (!foot) return false;
+    auto lu64 = [](const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; };
+    auto lu32 = [](const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; };
+    const uint64_t sec_off = lu64(foot + 4);
+    const uint64_t sec_len = lu64(foot + 12);
+    if (sec_off >= fsize || sec_len > fsize - sec_off || sec_len < 32) return false;
+    const uint8_t* sec = base + sec_off;
+    const uint8_t* sec_end = sec + sec_len;
+    if (std::memcmp(sec, "QW01", 4) != 0) return false;
+    const uint8_t* p = sec + 4;
+    auto need = [&](size_t n) { return p + n <= sec_end; };
+    auto take_u32 = [&]() { uint32_t v = lu32(p); p += 4; return v; };
+    auto take_u64 = [&]() { uint64_t v = lu64(p); p += 8; return v; };
+    auto take_str = [&]() {
+        uint64_t n = take_u64();
+        if (!need((size_t)n)) return std::string();
+        std::string s((const char*)p, (size_t)n); p += (size_t)n; return s;
+    };
+    (void)take_u32(); (void)take_u32(); (void)take_u32();
+    const uint64_t meta_n = take_u64();
+    const uint64_t tens_n = take_u64();
+    // Skip metadata values (same wire codes as GGUF).
+    for (uint64_t i = 0; i < meta_n; ++i) {
+        (void)take_str();
+        if (!need(4)) return false;
+        const uint32_t vt = take_u32();
+        switch (vt) {
+            case 0: case 1: case 7: if (!need(1)) return false; p += 1; break;
+            case 2: case 3: if (!need(2)) return false; p += 2; break;
+            case 4: case 5: case 6: if (!need(4)) return false; p += 4; break;
+            case 10: case 11: case 12: if (!need(8)) return false; p += 8; break;
+            case 8: { const uint8_t* savep = p; (void)take_str(); if (p == savep) return false; break; }
+            case 9: {
+                if (!need(12)) return false;
+                const uint32_t et = take_u32(); const uint64_t n = take_u64();
+                for (uint64_t j = 0; j < n; ++j) {
+                    switch (et) {
+                        case 0: case 1: case 7: if (!need(1)) return false; p += 1; break;
+                        case 2: case 3: if (!need(2)) return false; p += 2; break;
+                        case 4: case 5: case 6: if (!need(4)) return false; p += 4; break;
+                        case 10: case 11: case 12: if (!need(8)) return false; p += 8; break;
+                        case 8: (void)take_str(); break;
+                        default: return false;
+                    }
+                }
+                break;
+            }
+            default: return false;
+        }
+    }
+    th_.clear();
+    wire_numel_.clear();
+    for (uint64_t i = 0; i < tens_n; ++i) {
+        std::string name = take_str();
+        if (!need(4)) return false;
+        const uint32_t nd = take_u32();
+        if (nd > 4) return false;
+        std::vector<uint64_t> dims;
+        uint64_t numel = 1;
+        for (uint32_t d = 0; d < nd; ++d) { if (!need(8)) return false; uint64_t v = take_u64(); dims.push_back(v); numel *= v; }
+        if (!need(16)) return false;
+        const uint32_t dtype = take_u32();
+        const uint64_t nbytes = take_u64();
+        if (!need((size_t)nbytes)) return false;
+        Th t;
+        t.gguf = true;
+        t.rows = dims.size() >= 2 ? (uint32_t)dims[1] : 1u;
+        t.cols = dims.size() >= 1 ? (uint32_t)dims[0] : 1u;
+        t.blk_w = (dtype == 42) ? 64 : 1;
+        t.raw_off64 = (uint64_t)(p - base);
+        t.raw_block_bytes = gguf::block_bytes(dtype);
+        th_[name] = t;
+        wire_numel_[name] = numel;
+        p += (size_t)nbytes;
+    }
+    wire_ = true;
+    wire_base_ = base;
+    wire_size_ = fsize;
+    std::fprintf(stderr, "qwen35_engine: wire .quant mode tensors=%llu\n", (unsigned long long)tens_n);
+    return true;
 }
 
 // ---- legacy `model.language_model.*` layer load ----
@@ -385,6 +510,13 @@ bool Qwen35Engine::load(const std::string& quant_path) {
     // ---- `.quant` (QuantReader) ----
     reader_ = new (std::nothrow) QuantReader(quant_path);
     if (!reader_ || !reader_->valid()) return fail();
+
+    // Wire-carrying `.quant`: Q2_0 payloads live only in the QW01
+    // section (zero native blocks). Register them for GGUF-style
+    // streamed decode over the mapping before the blk.* detection.
+    if ((reader_->header().flags & 0x2u) != 0 && try_load_wire_section()) {
+        // fall through to blk detection below (has() now sees wire tensors)
+    }
 
     // Detect qwen35 GGUF `blk.*` layout.
     if (has("token_embd.weight") && has("blk.0.attn_norm.weight") && has("output.weight")) {
