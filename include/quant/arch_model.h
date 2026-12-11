@@ -185,6 +185,18 @@ struct FusionArchHyperparams {
     // SITU betas, latent RMS eps for Q/KV projections.
     uint32_t dsv4_hc_mult = 0;
     float dsv4_hc_eps = 0.0f;
+    // DeepSeek-V4 (additive): HC sinkhorn iterations, output LoRA
+    // groups/rank, compress-rope base, hash-layer count; per-layer
+    // compress ratios (0 = raw SWA, 4 = CSA, 128 = HCA) and indexer
+    // source layers. Empty ratios = all-raw layers.
+    uint32_t dsv4_hc_sinkhorn_iters = 0;
+    uint32_t dsv4_o_group_count = 0;
+    uint32_t dsv4_o_lora_rank = 0;
+    float dsv4_compress_rope_base = 0.0f;
+    uint32_t dsv4_hash_layer_count = 0;
+    std::vector<int32_t> dsv4_compress_ratios;
+    std::vector<int32_t> dsv41_kv_src;
+    std::vector<int32_t> dsv41_topk_src;
     float hc_magnitude = 0.0f;
     float situ_beta = 0.0f;
     float situ_linear_beta = 0.0f;
@@ -394,6 +406,9 @@ public:
     const FusionTensor& cls_out() const { return cls_out_; }
     const FusionTensor& dense_2_out() const { return dense_2_out_; }
     const FusionTensor& dense_2_out_b() const { return dense_2_out_b_; }
+    const FusionTensor& hc_head_fn() const { return hc_head_fn_; }
+    const FusionTensor& hc_head_base() const { return hc_head_base_; }
+    const FusionTensor& hc_head_scale() const { return hc_head_scale_; }
 
     const FusionArchLayer& layer(int il) const { return layers_.at(static_cast<size_t>(il)); }
     FusionArchLayer& layer(int il) { return layers_.at(static_cast<size_t>(il)); }
@@ -442,6 +457,10 @@ protected:
     FusionTensor cls_out_;
     FusionTensor dense_2_out_;
     FusionTensor dense_2_out_b_;
+    // DeepSeek-V4 hyper-connection head (additive; absent elsewhere).
+    FusionTensor hc_head_fn_;
+    FusionTensor hc_head_base_;
+    FusionTensor hc_head_scale_;
     std::string size_label_ = "unknown";
     const FusionFileManifest* manifest_ = nullptr;
     std::map<std::string, FusionTensor> created_by_name_;
