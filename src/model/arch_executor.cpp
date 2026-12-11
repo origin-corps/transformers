@@ -87,6 +87,10 @@ struct ExecutorState {
         int64_t head_dim_v = 0; // 0 = same as head_dim
         int64_t n_head_kv = 0;
         int64_t n_tokens = 0;
+        // Cache slot this capture writes (recorded-order ordinal for
+        // plain kAttn nodes; shared-KV source ordinal when the node
+        // carries an explicit kv_source_layer).
+        int64_t cache_slot = -1;
     };
     std::vector<KvCapture> kv_captures;
     int64_t attn_cache_ordinal = 0;
@@ -859,29 +863,80 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 const bool causal = graph.cparams().causal_attn >= 0
                                         ? graph.cparams().causal_attn != 0
                                         : graph.model().hparams().causal_attn;
-                if (qd.ne_dim(3) != 1 || kd.ne_dim(3) != 1 || vd.ne_dim(3) != 1 ||
-                    qd.ne_dim(0) != kd.ne_dim(0) || kd.ne_dim(1) != vd.ne_dim(1) ||
-                    kd.ne_dim(2) != vd.ne_dim(2) || qd.ne_dim(1) <= 0 ||
-                    (qd.ne_dim(1) % kd.ne_dim(1)) != 0 || !std::isfinite(scale)) {
+                // Shared-KV read marker on this node (see ordinal block
+                // below): Q-only node whose builder pinned a source
+                // cache ordinal in iparams[5].
+                const bool shared_marker = node.op == FusionOp::kAttnNoCache && node.iparams[5] >= 0 &&
+                                           !node.inputs.empty() && node.inputs.size() >= 2 && node.inputs[1] < 0;
+                if (!shared_marker &&
+                    (qd.ne_dim(3) != 1 || kd.ne_dim(3) != 1 || vd.ne_dim(3) != 1 ||
+                     qd.ne_dim(0) != kd.ne_dim(0) || kd.ne_dim(1) != vd.ne_dim(1) ||
+                     kd.ne_dim(2) != vd.ne_dim(2) || qd.ne_dim(1) <= 0 ||
+                     (qd.ne_dim(1) % kd.ne_dim(1)) != 0 || !std::isfinite(scale))) {
+                    return bad_inputs();
+                }
+                if (shared_marker &&
+                    (qd.ne_dim(3) != 1 || qd.ne_dim(0) <= 0 || qd.ne_dim(1) <= 0 || !std::isfinite(scale))) {
                     return bad_inputs();
                 }
                 // KV-cache threading (kAttn nodes only, recorded order):
                 // prepend the caller's past K/V rows to this run's rows.
                 // The causal mask below then spans past+current keys, and
                 // with one query token every past key is visible.
-                const bool kv_threaded = node.op == FusionOp::kAttn &&
+                // Shared-KV layers (Gemma4/Gemma3n): a Q-only node
+                // records its source cache ordinal in iparams[5]; it
+                // reads that slot's past rows and never writes. Older
+                // nodes carry iparams[5] == 0 with no Q-only marker:
+                // only kAttnNoCache nodes with absent K/V inputs are
+                // treated as shared reads, and slot 0 is then the
+                // source only when a kv_rows-free graph also records
+                // the marker via extras (iparams[5] > 0 or an explicit
+                // -1 sentinel is impossible, so kAttnNoCache + absent
+                // K/V + iparams[5] >= 0 with a present Q is the gate,
+                // narrowed below to nodes whose iparams[5] was set by
+                // build_attn's kv_source_layer parameter: builders pass
+                // -1 for plain nodes, >= 0 for shared reads).
+                const int64_t kv_source_layer = node.iparams[5];
+                const bool shared_kv_read = shared_marker;
+                const bool kv_threaded = (node.op == FusionOp::kAttn || shared_kv_read) &&
                                          (options.kv_in != nullptr || options.kv_out != nullptr);
-                const int64_t cache_ordinal = kv_threaded ? st.attn_cache_ordinal : -1;
+                const int64_t cache_ordinal = shared_kv_read ? kv_source_layer
+                                                             : (kv_threaded ? st.attn_cache_ordinal : -1);
                 if (node.op == FusionOp::kAttn) {
                     ++st.attn_cache_ordinal;
                 }
+                // Expected current-run K/V dims: recorded K/V for own-KV
+                // nodes; Q-derived dims for shared reads (head_dim from
+                // Q, kv heads divide the query heads — validated
+                // against the cached slot below).
+                int64_t cur_k_hdim = kd.ne_dim(0);
+                int64_t cur_v_hdim = vd.ne_dim(0);
+                int64_t cur_hkv = kd.ne_dim(1);
                 int64_t n_kv_tokens = kd.ne_dim(2);
                 const FusionKvLayerState * past = nullptr;
                 if (kv_threaded && options.kv_in &&
                     cache_ordinal < static_cast<int64_t>(options.kv_in->size())) {
                     past = &(*options.kv_in)[static_cast<size_t>(cache_ordinal)];
                 }
-                if (kv_threaded && past && past->n_tokens > 0) {
+                if (shared_kv_read) {
+                    // No current K/V: the cache slot is the whole KV
+                    // store. Require a populated slot (a shared read
+                    // with an empty cache is a programming error the
+                    // caller must surface, not silently zero-attend).
+                    if (!past || past->n_tokens <= 0) {
+                        return fail("executor: shared-kv read at node " + std::to_string(ni) +
+                                    " has no cached K/V in slot " + std::to_string(cache_ordinal));
+                    }
+                    cur_k_hdim = past->head_dim;
+                    cur_v_hdim = past->head_dim_v != 0 ? past->head_dim_v : past->head_dim;
+                    cur_hkv = past->n_head_kv;
+                    if (past->head_dim != qd.ne_dim(0) || past->n_head_kv <= 0 ||
+                        (qd.ne_dim(1) % past->n_head_kv) != 0) {
+                        return fail("executor: shared-kv read at node " + std::to_string(ni) +
+                                    " cache head dims disagree with Q");
+                    }
+                    n_kv_tokens = past->n_tokens;
+                } else if (kv_threaded && past && past->n_tokens > 0) {
                     const int64_t past_hdv = past->head_dim_v != 0 ? past->head_dim_v : past->head_dim;
                     const int64_t past_elems =
                         past->head_dim * past->n_head_kv * past->n_tokens;
@@ -910,7 +965,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
 
                 // ---- attention extras (additive IR; zeros keep legacy plain attention) ----
                 const int64_t n_head = qd.ne_dim(1);
-                const int64_t n_head_kv = kd.ne_dim(1);
+                const int64_t n_head_kv = shared_kv_read ? cur_hkv : kd.ne_dim(1);
                 const int64_t head_dim = qd.ne_dim(0);
                 const int64_t n_q = qd.ne_dim(2);
                 const int64_t n_kv = n_kv_tokens;
@@ -999,13 +1054,34 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                                 std::to_string(ni));
                 }
 
-                if (kv_threaded && options.kv_out) {
-                    st.kv_captures.push_back({k, v, kd.ne_dim(0), vd.ne_dim(0), kd.ne_dim(1), kd.ne_dim(2)});
+                if (kv_threaded && options.kv_out && !shared_kv_read) {
+                    st.kv_captures.push_back({k, v, kd.ne_dim(0), vd.ne_dim(0), kd.ne_dim(1), kd.ne_dim(2),
+                                              cache_ordinal});
                 }
                 if (ok) {
                     quant_tensor_tensor * k_all = k;
                     quant_tensor_tensor * v_all = v;
-                    if (past && past->n_tokens > 0) {
+                    if (shared_kv_read) {
+                        // Materialize the cached slot as the current
+                        // K/V tensors (no current rows to prepend).
+                        const int64_t pne[4] = {past->head_dim, past->n_head_kv, past->n_tokens, 1};
+                        const int64_t pne_v[4] = {(past->head_dim_v != 0 ? past->head_dim_v : past->head_dim),
+                                                  past->n_head_kv, past->n_tokens, 1};
+                        auto * past_k = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne);
+                        auto * past_v = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne_v);
+                        if (past_k && !past->k.empty()) {
+                            st.pending_copies.emplace_back(past_k, past->k.data());
+                        }
+                        if (past_v && !past->v.empty()) {
+                            st.pending_copies.emplace_back(past_v, past->v.data());
+                        }
+                        k_all = past_k;
+                        v_all = past_v;
+                        if (!k_all || !v_all) {
+                            ok = false;
+                            break;
+                        }
+                    } else if (past && past->n_tokens > 0) {
                         const int64_t pne[4] = {past->head_dim, past->n_head_kv, past->n_tokens, 1};
                         const int64_t pne_v[4] = {(past->head_dim_v != 0 ? past->head_dim_v : past->head_dim),
                                                   past->n_head_kv, past->n_tokens, 1};
@@ -1109,7 +1185,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                                 static_cast<size_t>(kp_c->nb[1]),
                                 static_cast<size_t>(kvh * kp_c->nb[2]));
                             auto * vh = quant_tensor_view_2d(
-                                ctx, vp_c, vd.ne_dim(0), n_kv,
+                                ctx, vp_c, shared_kv_read ? cur_v_hdim : vd.ne_dim(0), n_kv,
                                 static_cast<size_t>(vp_c->nb[1]),
                                 static_cast<size_t>(kvh * vp_c->nb[2]));
 
@@ -1183,7 +1259,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                             // kqv = v * kq_sm; contiguous v^T [n_kv, D].
                             auto * vh_t = quant_tensor_cont(ctx, quant_tensor_transpose(ctx, vh));   // [n_kv, D]
                             auto * kqv = quant_tensor_mul_mat(ctx, vh_t, kq_sm); // [D, n_q]
-                            auto * piece = kqv ? quant_tensor_reshape_3d(ctx, kqv, vd.ne_dim(0), 1, n_q) : nullptr;
+                            auto * piece = kqv ? quant_tensor_reshape_3d(ctx, kqv, shared_kv_read ? cur_v_hdim : vd.ne_dim(0), 1, n_q) : nullptr;
                             if (!piece) { ok = false; break; }
                             acc3 = acc3 ? quant_tensor_concat(ctx, acc3, piece, 1) : piece;
                         }
@@ -1992,12 +2068,15 @@ case FusionOp::kMulMatId: {
         FusionKvCache * kv_out = options.kv_out;
         // Pre-validate every target layer before mutating anything, so
         // a capture failure leaves the caller's cache untouched.
+        // Target slot: explicit cache_slot when recorded (shared-KV
+        // graphs keep ordinals sparse), else the recorded-order index.
         for (size_t o = 0; o < st.kv_captures.size(); ++o) {
             const auto & cap = st.kv_captures[o];
+            const size_t slot = cap.cache_slot >= 0 ? static_cast<size_t>(cap.cache_slot) : o;
             const FusionKvLayerState * target = nullptr;
             const FusionKvCache * source = (kv_out == options.kv_in) ? kv_out : options.kv_in;
-            if (source && o < source->size()) {
-                target = &(*source)[o];
+            if (source && slot < source->size()) {
+                target = &(*source)[slot];
             }
             const int64_t cap_hdv_pre = cap.head_dim_v != 0 ? cap.head_dim_v : cap.head_dim;
             const int64_t tgt_hdv = (target && target->head_dim_v != 0) ? target->head_dim_v : (target ? target->head_dim : 0);
@@ -2007,19 +2086,26 @@ case FusionOp::kMulMatId: {
                      target->head_dim * target->n_head_kv * target->n_tokens ||
                  static_cast<int64_t>(target->v.size()) !=
                      tgt_hdv * target->n_head_kv * target->n_tokens)) {
-                return fail("executor: kv-cache layer " + std::to_string(o) +
+                return fail("executor: kv-cache layer " + std::to_string(slot) +
                             " shape mismatch on capture");
             }
         }
         if (kv_out != options.kv_in) {
             *kv_out = options.kv_in ? *options.kv_in : FusionKvCache{};
         }
-        if (kv_out->size() < st.kv_captures.size()) {
-            kv_out->resize(st.kv_captures.size());
+        size_t max_slot = st.kv_captures.size();
+        for (const auto & cap : st.kv_captures) {
+            if (cap.cache_slot >= 0) {
+                max_slot = std::max(max_slot, static_cast<size_t>(cap.cache_slot) + 1);
+            }
+        }
+        if (kv_out->size() < max_slot) {
+            kv_out->resize(max_slot);
         }
         for (size_t o = 0; o < st.kv_captures.size(); ++o) {
             const auto & cap = st.kv_captures[o];
-            auto & layer = (*kv_out)[o];
+            const size_t slot = cap.cache_slot >= 0 ? static_cast<size_t>(cap.cache_slot) : o;
+            auto & layer = (*kv_out)[slot];
             if (layer.n_tokens == 0 && layer.head_dim == 0 && layer.n_head_kv == 0) {
                 layer.head_dim = cap.head_dim;
                 layer.head_dim_v = cap.head_dim_v != cap.head_dim ? cap.head_dim_v : 0;

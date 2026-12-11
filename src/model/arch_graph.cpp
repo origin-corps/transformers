@@ -1044,17 +1044,25 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
                                                 FusionTensor v, float kq_scale, int /*il*/, bool use_cache,
                                                 FusionTensor attn_sinks, int64_t window, float logit_softcap,
                                                 float max_bias, FusionTensor attn_bias, bool chunked_swa,
-                                                bool attn_temp_enabled, FusionTensor kv_rows) const {
+                                                bool attn_temp_enabled, FusionTensor kv_rows, int64_t kv_source_layer) const {
     auto* self = const_cast<FusionArchGraphContext*>(this);
     const int32_t iq = self->ensure_node(q).id;
-    const int32_t ik = self->ensure_node(k).id;
-    const int32_t iv = self->ensure_node(v).id;
+    // Q-only attention (shared-KV reads): absent K/V record node id -1
+    // in their slots; the executor requires a kv_source_layer marker
+    // for this form (see arch_executor shared-kv read gate).
+    const bool q_only = !k.present && !v.present;
+    if (q_only && kv_source_layer < 0) {
+        fail("build_attn: Q-only attention needs an explicit kv_source_layer");
+    }
+    const int32_t ik = q_only ? -1 : self->ensure_node(k).id;
+    const int32_t iv = q_only ? -1 : self->ensure_node(v).id;
     FusionTensor core;
     core.present = true;
-    core.type = v.type;
+    core.type = q_only ? q.type : v.type;
     // KV heads are repeated to the query head count before the output
-    // projection (GQA), so the core width is head_dim * n_head_q.
-    core.ne = {v.ne_dim(0) * q.ne_dim(1), q.ne_dim(2), 1, 1};
+    // projection (GQA), so the core width is head_dim * n_head_q. For
+    // Q-only reads the value head dim equals the query head dim.
+    core.ne = {(q_only ? q.ne_dim(0) : v.ne_dim(0)) * q.ne_dim(1), q.ne_dim(2), 1, 1};
     core.nb = contiguous_strides(core.type, core.ne);
     std::vector<int32_t> attn_inputs{iq, ik, iv};
     if (attn_sinks.present) {
@@ -1087,10 +1095,12 @@ FusionTensor FusionArchGraphContext::build_attn(FusionTensor wo, FusionTensor wo
     const bool eff_chunked =
         window > 0 && (chunked_swa || hp.swa_type == FusionArchHyperparams::kSwaChunked);
     // iparams layout: [0]=window, [1]=has_sinks, [2]=has_bias, [3]=chunked_swa,
-    // [4]=has_kv_rows (sparse row selection appended after sinks/bias).
+    // [4]=has_kv_rows (sparse row selection appended after sinks/bias),
+    // [5]=kv_source_layer (-1 = recorded-order ordinal; >=0 = shared-KV
+    // cache ordinal of an earlier layer, Gemma4/Gemma3n class).
     const int64_t has_kv_rows = kv_rows.present ? 1 : 0;
     std::array<int64_t, 8> iparams{window, has_sinks, has_bias, eff_chunked ? 1 : 0,
-                                   has_kv_rows, 0, 0, 0};
+                                   has_kv_rows, kv_source_layer, 0, 0};
     core.id = self->push_node(use_cache ? FusionOp::kAttn : FusionOp::kAttnNoCache, attn_inputs, core,
                               iparams, {kq_scale, eff_softcap, eff_max_bias, 0.0f});
     FusionArchNode& node = self->nodes_.at(static_cast<size_t>(core.id));
