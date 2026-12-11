@@ -223,6 +223,13 @@ EXAONE4_5, MAGEVL, SENSENOVA_U1, STEP3VL, INKLING2V file-load added):
 `SYNTHETIC_VERIFIED=94 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
 `.quant file-load types: 46`, `.quant round-trip types: 3` (3 consecutive
 identical full runs).
+Last run on this host (mtmd-fix batches A-C on `734efce`: 17 bespoke
+vision + 8 bespoke audio + LDP/LDPV2/GLM_EDGE/D1OMNI_A synthetic and
+file-load proofs added):
+`1385 checks, 0 failures`,
+`SYNTHETIC_VERIFIED=98 SHAPE_TYPES=94 NAME_MAP=99 REAL_WEIGHT_VERIFIED=0`,
+`.quant file-load types: 75`, `.quant round-trip types: 3` (2 consecutive
+identical full runs).
 
 ## Native `.quant` mmproj loading (quant-first slice)
 
@@ -586,7 +593,7 @@ REAL_WEIGHT_VERIFIED=0`); full `fusion_mtmd*` CTest set to re-run
 3x per mtmd-47 gate. No grammar tests were run, and `test_fusion_seams`
 was not run (per wave rules). `REAL_WEIGHT_VERIFIED=0`.
 
-## File-level `.quant` loader proof disposition (quant-first batches 1-4)
+## File-level `.quant` loader proof disposition (quant-first batches 1-4 + mtmd-fix batches A-C)
 
 Loader-path cases (`fusion_mtmd_model_load` on real `.quant` files,
 bitwise vs GGUF twins; types already counted in-memory, never
@@ -604,8 +611,14 @@ LFM3A, NEMOTRON_TRANSCRIBE, MOSHI, PIXTRAL, LIGHTONOCR, plus all six
 speaker encoders POCKETTTS_SPKENC, QWEN3TTS_SPKENC, VOXCPM2_SPKENC,
 FISH_S2_SPKENC, CHATTERBOX_SPKENC, ZONOS3_SPKENC, plus bespoke vision
 QWEN25VL, QWEN3VL, GLM4V, GLM5V, LING3VL, EXAONE4_5, MAGEVL,
-SENSENOVA_U1, STEP3VL, INKLING2V
-(QUANTLOAD types total 46; QUANT_ROUNDTRIP=3 separate).
+SENSENOVA_U1, STEP3VL, INKLING2V, plus mtmd-fix batches A-C:
+GEMMA4V, GEMMA4UV, COGVLM, HUNYUANVL, DEEPSEEK4V, DEEPSEEK41V,
+HY_V4_FLASH, MUSE_GLIMMER, YOUTUVL, LFM3VL, MIMOVL, MINIMAX_M3,
+GEMMA3NV, YASA2, NEMOTRON_OMNI, MINICPMV4_7, MINICPM_OCR_1_0,
+CONFORMER (LFM2A), PARAKEET, GEMMA4A, GEMMA4UA, GRANITE_SPEECH,
+DOTS3NOTE_A, MUSE_SPARK_AUDIO, DEEPSEEKOCR2, LDP, LDPV2, GLM_EDGE,
+D1OMNI_A (QUANTLOAD types total 75; QUANT_ROUNDTRIP=3 separate;
+SYNTHETIC_VERIFIED=98 of 100 enum types).
 Loud-fail asserts (named): F16 + BF16 non-F32 tensors; tiny-voca,
 yue2 (NAR) and voxcpm2 (residual-LM) owned-text sections.
 
@@ -647,4 +660,43 @@ Remaining harness types without a file-level proof, by exact blocker:
 - Speaker encoders without file-load cases: none. All six
   (POCKETTTS/QWEN3TTS/VOXCPM2/FISH_S2/CHATTERBOX/ZONOS3 SPKENC)
   are file-load proven by QUANTLOAD cases above.
+Remaining without a file-level proof, by exact blocker:
 
+- Gen-contract talkers: none. All 11 gen-contract talkers
+  (VOXCPM2_GEN, KOKORO, MUSIC3_GEN, CHATTERBOX_GEN, FISH_S2_GEN,
+  DRAMA3_GEN, LFM3A_GEN, QWEN3TTS_GEN, POCKETTTS_GEN, MOSHI_GEN,
+  ZONOS3_GEN) are file-load proven by QUANTLOAD cases above
+  (owned-text sections asserted loud in QUANT_LOUD_FAIL).
+  POCKETTTS here is the flow talker only; the pockettts-seanet
+  builder remains proven-blocked by name (below).
+- Streaming-state encoders: none. NEMOTRON_TRANSCRIBE, MOSHI and
+  LFM3A are proven by QUANTLOAD cases with fresh enc_state per
+  encode (VOXTRAL_RT likewise).
+- Bespoke per-family file provisioning: none outstanding. Every
+  formerly-listed family (QWEN3A/DOTS3NOTE_A conv stems,
+  GEMMA4V/GEMMA4UV patch-norm stacks, DEEPSEEK4V/41V sentinel rows,
+  HY_V4_FLASH newline rows, MINIMAX_M3 merger, MUSE_GLIMMER,
+  YOUTUVL, LFM3VL, MIMOVL, GEMMA3NV MobileNetV5 arrays, YASA2,
+  MINICPMV4_7/MINICPM_OCR_1_0 ViT merger, DEEPSEEKOCR2 query
+  tensors, COGVLM gate head, CONFORMER/PARAKEET pre-encode convs,
+  GEMMA4A SSCP, GRANITE_SPEECH qformer, GEMMA4UA, MUSE_SPARK_AUDIO
+  pyramid arrays) is proven by the mtmd-fix batch A-C cases above.
+- Speaker encoders: none. All six (POCKETTTS/QWEN3TTS/VOXCPM2/
+  FISH_S2/CHATTERBOX/ZONOS3 SPKENC) are file-load proven.
+- Never-executed enum types (2, excluded from SYNTHETIC_VERIFIED):
+  GEMMA3NA (`gemma3na`) and QWEN25O (`qwen2.5o`) have no graph
+  builder and no upstream token-count formula (the upstream switch
+  falls through to its default abort for both; the port preserves
+  that, and the loader rewrites QWEN25O to QWEN25VL/QWEN2A by
+  modality before dispatch). They cannot be file-load proven
+  because no graph executes for them; calling `n_output_tokens`
+  on either aborts the process, so the harness excludes them by
+  design (documented in the wire-shape section).
+- `pockettts-seanet.cpp` (1 file, proven-blocked): no standalone
+  encode entry. Dispatch never constructs
+  `fusion_mtmd_graph_pockettts_seanet` (`fusion_mtmd_graph.cpp`
+  has no such case) and its `build()` unconditionally aborts at
+  `fusion_mtmd_models.h:586` ("call encode()/decode() instead").
+  Encoder direction is synthetic-verified via POCKETTTS_SPKENC;
+  decoder direction via POCKETTTS_GEN/MOSHI_GEN GEN_WAV reserve
+  graphs. No new entry surface exists in tree.
