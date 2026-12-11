@@ -1222,10 +1222,11 @@ public:
     BackendType type() const override { return BackendType::GPU_CANN; }
     const char* name() const override { return "GPU_CANN"; }
 
-    // REAL ONLY verdict PARTIAL: ACL alloc/memcpy/stream/sync are REAL;
-    // every compute op currently calls aclopExecuteV2 with NULL descriptors
-    // (no-op, leaves C untouched) — claiming that as MatMul would be FAKE.
-    // All compute ops fail loud until real tensor descriptors land.
+    // REAL ONLY verdict PARTIAL (DEFECTS I-5 tracking): ACL alloc/memcpy/
+    // stream/sync are REAL; compute ops would call aclopExecuteV2 with NULL
+    // descriptors (no-op, leaves C untouched) -- claiming that as MatMul
+    // would be FAKE. All compute ops throw named loud-fails until real
+    // aclTensorDesc graphs land. Remaining: DEFECTS I-5 queue (CANN kernels).
     void gemm(float, const Tensor&, const Tensor&, float, Tensor&) override {
         if (!avail_) throw_unavailable("GPU_CANN", "gemm", "no Ascend CANN device on this host");
         throw_unavailable("GPU_CANN", "gemm", "CANN MatMul descriptors not implemented (null-descriptor stub)");
@@ -1526,11 +1527,12 @@ public:
     }
     BackendType type() const override { return BackendType::NPU_OPENVINO; }
     const char* name() const override { return "NPU_OPENVINO"; }
-    // REAL ONLY verdict UNAVAILABLE on this host (no openvino_c lib): the
-    // low-level gemm is a CPU triple loop + malloc masquerading as NPU, so
-    // every compute op fails loud. Previous silent math:: fallback REMOVED.
-    // If a future host loads openvino_c AND real graph kernels land, flip
-    // these to dispatch; until then PARTIAL at best (init probe REAL).
+    // REAL ONLY verdict UNAVAILABLE on this host (no openvino_c lib,
+    // DEFECTS I-5 tracking): the low-level gemm is a CPU triple loop +
+    // malloc masquerading as NPU, so every compute op fails loud.
+    // Previous silent math:: fallback REMOVED. If a future host loads
+    // openvino_c AND real graph kernels land, flip these to dispatch;
+    // until then the init probe is REAL but compute stays throw-only.
     void gemm(float, const Tensor&, const Tensor&, float, Tensor&) override {
         if (!ov_ || !ov_->is_initialized()) throw_unavailable("NPU_OPENVINO", "gemm", "no OpenVINO runtime on this host");
         throw_unavailable("NPU_OPENVINO", "gemm", "OpenVINO graph kernels not implemented (CPU triple-loop stub only)");
