@@ -3,10 +3,11 @@ name: Models Backend Check
 # Adapted from the reference models-check workflow (W0-W2 set).
 # Runner adaptation: the reference legs use self-hosted/HF-jobs runners
 # this repository does not have; they are replaced by a standard Ubuntu
-# runner. `--no-tests=error` is deliberate: no test carries the `model`
-# label in this tree yet, so this workflow is honestly RED until the
-# model-fixture tests land (tracked in ci/workflow-disposition.md) rather
-# than passing vacuously. Do not remove the flag to make it green.
+# runner. `--no-tests=error` is deliberate: it fails loudly if the
+# `model` label ever matches zero tests again, instead of passing
+# vacuously. The model-fixture tests (test_model, test_model_wire,
+# test_wire_edge_cases) carry the additive `model` label in
+# tests/CMakeLists.txt, so this workflow runs them for real.
 
 on:
   workflow_dispatch:
