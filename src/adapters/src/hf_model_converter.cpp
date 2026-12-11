@@ -382,7 +382,7 @@ bool read_safetensors_dir_grok(const std::string& input_dir, std::vector<SourceT
 // docs/hf-quant-adapters.md — never guessed values.
 
 struct QuantConfigInfo {
-    enum class Kind { None, Gptq, Awq, AwqGemv, AwqGemvFast, Bnb4, Bnb8, Fp8, Exl3 };
+    enum class Kind { None, Gptq, Awq, AwqGemv, AwqGemvFast, Bnb4, Bnb8, Fp8, Exl3, Nvfp4 };
     Kind kind = Kind::None;
     int bits = 0;
     int64_t group_size = 128;
@@ -392,6 +392,8 @@ struct QuantConfigInfo {
     bool nf4 = true;            // bitsandbytes quant type
     bool double_quant = false;  // bitsandbytes
     int64_t bnb_blocksize = 64;
+    bool nvfp4_compressed = false; // compressed-tensors naming (reciprocal globals)
+    bool nvfp4_w4a16 = false;      // quant_algo W4A16_NVFP4 (prec_a4 tags)
     std::optional<std::pair<uint64_t, uint64_t>> weight_block; // FP8 block hint
 };
 
@@ -541,12 +543,56 @@ bool parse_quantization_config(const HfConfigView& cfg, QuantConfigInfo& out, st
         }
         return true;
     }
+    // NVFP4 (pinned prepare_tensors detection): quant_algo NVFP4 /
+    // W4A16_NVFP4, compressed-tensors nvfp4-pack-quantized (global,
+    // mixed-precision groups, or moe_quant_format), or any per-layer
+    // quantized_layers quant_algo ending in NVFP4.
+    {
+        const std::string algo = quant_str_field(qc, "quant_algo");
+        const std::string format = quant_str_field(qc, "format");
+        bool compressed = false;
+        if (method == "compressed-tensors") {
+            if (format == "nvfp4-pack-quantized") compressed = true;
+            if (quant_str_field(qc, "moe_quant_format") == "nvfp4-pack-quantized") {
+                compressed = true;
+            }
+            if (format == "mixed-precision") {
+                if (const Json* groups = qc->find("config_groups");
+                    groups != nullptr && groups->type == Json::Type::Object) {
+                    for (const auto& entry : groups->object) {
+                        if (entry.second.type == Json::Type::Object &&
+                            quant_str_field(&entry.second, "format") == "nvfp4-pack-quantized") {
+                            compressed = true;
+                        }
+                    }
+                }
+            }
+        }
+        bool layer_nvfp4 = false;
+        if (const Json* layers = qc->find("quantized_layers");
+            layers != nullptr && layers->type == Json::Type::Object) {
+            for (const auto& entry : layers->object) {
+                if (entry.second.type == Json::Type::Object) {
+                    const std::string la = quant_str_field(&entry.second, "quant_algo");
+                    if (la.size() >= 5 && la.compare(la.size() - 5, 5, "NVFP4") == 0) {
+                        layer_nvfp4 = true;
+                    }
+                }
+            }
+        }
+        if (algo == "NVFP4" || algo == "W4A16_NVFP4" || compressed || layer_nvfp4) {
+            out.kind = QuantConfigInfo::Kind::Nvfp4;
+            out.nvfp4_compressed = compressed;
+            out.nvfp4_w4a16 = algo == "W4A16_NVFP4";
+            return true;
+        }
+    }
     if (method.empty()) {
         error = "config.json quantization_config present but quant_method is missing";
         return false;
     }
     error = "unsupported quantization_config quant_method '" + method +
-            "' (checkpoint adapters: gptq, awq, bitsandbytes 4-bit, fp8; "
+            "' (checkpoint adapters: gptq, awq, bitsandbytes 4-bit, fp8, nvfp4; "
             "see docs/hf-quant-adapters.md)";
     return false;
 }
@@ -667,7 +713,8 @@ bool select_fp8_scale_mode(uint64_t rows, uint64_t cols, const std::vector<uint6
 bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& cfg,
                           std::vector<SourceTensor>& output, std::vector<std::string>& dropped,
                           std::string& adapter_name, std::string& error,
-                          bool allow_mxfp4_parts = false, bool allow_eagle3_d2t = false) {
+                          bool allow_mxfp4_parts = false, bool allow_eagle3_d2t = false,
+                          bool nvfp4_permute_qk = false, bool nvfp4_qwen35_hook = false) {
     namespace qa = quant_format_adapters;
     output.clear();
     dropped.clear();
@@ -816,6 +863,278 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
         if (!saw_packed) {
             error = "exl3 adapter: quantization_config declares exl3 but no .trellis "
                     "tensors were found in the checkpoint";
+            return false;
+        }
+    } else if (info.kind == QuantConfigInfo::Kind::Nvfp4) {
+        // Pinned _generate_nvfp4_tensors: repack NVFP4 packed weights into
+        // ggml super-blocks [4x UE4M3 scales, 32 qs bytes] (36 B / 64 elems;
+        // the nibble unpack/repack is the identity on qs bytes), merge
+        // experts per (layer, proj), and stage .scale/.input_scale sidecars
+        // (trivial input_scale omitted, pinned _write_scale_tensor rule).
+        adapter_name = "nvfp4";
+        std::vector<std::string> eff_names(input.size());
+        std::vector<char> eff_reciprocal(input.size(), 0);
+        for (size_t i = 0; i < input.size(); ++i) {
+            std::string n = input[i].name;
+            if (info.nvfp4_compressed) {
+                if (ends_with(n, ".weight_packed")) {
+                    n = n.substr(0, n.size() - 7); // strip "_packed"
+                } else if (ends_with(n, ".weight_global_scale")) {
+                    n = n.substr(0, n.size() - 20) + ".weight_scale_2";
+                    eff_reciprocal[i] = 1;
+                } else if (ends_with(n, ".input_global_scale")) {
+                    n = n.substr(0, n.size() - 19) + ".input_scale";
+                    eff_reciprocal[i] = 1;
+                }
+            }
+            eff_names[i] = n;
+        }
+        std::map<std::string, size_t> eff_by_name;
+        for (size_t i = 0; i < input.size(); ++i) {
+            if (eff_by_name.count(eff_names[i]) == 0) eff_by_name[eff_names[i]] = i;
+        }
+        auto eff_find = [&](const std::string& n) -> const SourceTensor* {
+            const auto it = eff_by_name.find(n);
+            return it == eff_by_name.end() ? nullptr : &input[it->second];
+        };
+        auto read_global_floats = [&](size_t idx, std::vector<float>& out) -> bool {
+            if (!quant_tensor_floats(input[idx], out, error)) return false;
+            if (eff_reciprocal[idx]) {
+                for (float& v : out) v = 1.0f / v;
+            }
+            return true;
+        };
+        auto permute_byte_rows = [](std::vector<uint8_t>& data, uint64_t rows,
+                                     uint64_t row_bytes, uint64_t eff) -> bool {
+            if (eff == 0 || rows % (2 * eff) != 0) return false;
+            const uint64_t mid = rows / (2 * eff);
+            std::vector<uint8_t> out(data.size());
+            for (uint64_t e = 0; e < eff; ++e) {
+                for (uint64_t p = 0; p < 2; ++p) {
+                    for (uint64_t s = 0; s < mid; ++s) {
+                        const uint64_t src = e * 2 * mid + p * mid + s;
+                        const uint64_t dst = e * 2 * mid + s * 2 + p;
+                        std::copy(data.begin() + static_cast<std::ptrdiff_t>(src * row_bytes),
+                                  data.begin() + static_cast<std::ptrdiff_t>((src + 1) * row_bytes),
+                                  out.begin() + static_cast<std::ptrdiff_t>(dst * row_bytes));
+                    }
+                }
+            }
+            data = std::move(out);
+            return true;
+        };
+        const uint64_t nvfp4_heads = cfg.u64({"n_heads", "num_attention_heads"}).value_or(0);
+        const uint64_t nvfp4_kv = cfg.u64({"n_kv_heads", "num_key_value_heads"}).value_or(0);
+        struct Nvfp4ExpertAccum {
+            std::vector<std::pair<uint64_t, std::vector<uint8_t>>> blocks;
+            std::vector<std::pair<uint64_t, float>> scales;
+            std::vector<std::pair<uint64_t, float>> input_scales;
+            uint64_t out_f = 0;
+            uint64_t in_f = 0;
+        };
+        std::map<std::pair<uint64_t, std::string>, Nvfp4ExpertAccum> expert_accum;
+        auto stage_sidecar = [&](const std::string& weight_eff_name, const char* marker,
+                                 const std::vector<float>& values) {
+            const std::string base = weight_eff_name.substr(0, weight_eff_name.size() - 7);
+            output.push_back(make_f32_source(base + marker, {values.size()},
+                                             std::vector<float>(values)));
+        };
+        auto is_trivial_scale = [](const std::vector<float>& values) {
+            if (values.size() > 1) return false;
+            double sum = 0;
+            for (float v : values) sum += v;
+            return std::fabs(sum - 1.0) < 1e-6;
+        };
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            const std::string& name = eff_names[ti];
+            if (!ends_with(name, ".weight")) continue;
+            const SourceTensor& weight_t = input[ti];
+            const std::string stem = name.substr(0, name.size() - 7);
+            const SourceTensor* scale_t = eff_find(stem + ".weight_scale");
+            if (scale_t == nullptr) {
+                if (weight_t.dtype == "U8") {
+                    error = "nvfp4 adapter: Cannot convert NVFP4 weight '" + name +
+                            "': source block scale '" + stem + ".weight_scale' is missing";
+                    return false;
+                }
+                continue;
+            }
+            if (weight_t.dtype == "F8_E4M3" || weight_t.dtype == "F8_E5M2") {
+                error = "nvfp4 adapter ('" + name + "'): mixed FP8 weights in an NVFP4 "
+                        "checkpoint are a named deferred sub-path";
+                return false;
+            }
+            if (scale_t->shape.size() < 2) continue;
+            if (weight_t.dtype != "U8") continue;
+            if (weight_t.shape.size() != 2 || scale_t->shape.size() != 2 ||
+                scale_t->shape[0] != weight_t.shape[0] ||
+                scale_t->shape[1] * 8 != weight_t.shape[1]) {
+                error = "nvfp4 adapter: NVFP4 weight '" + name + "' has incompatible shapes";
+                return false;
+            }
+            const uint64_t out_f = weight_t.shape[0];
+            const uint64_t n_blocks = scale_t->shape[1];
+            const uint64_t in_f = n_blocks * 16; // logical in-features (2 FP4/byte)
+            if (n_blocks % 4 != 0) {
+                error = "nvfp4 adapter: NVFP4 weight '" + name +
+                        "' block count is not a multiple of 4 (super-block grouping)";
+                return false;
+            }
+            const size_t scale2_idx = eff_by_name.count(stem + ".weight_scale_2")
+                                          ? eff_by_name[stem + ".weight_scale_2"]
+                                          : input.size();
+            if (scale2_idx == input.size()) {
+                error = "nvfp4 adapter: Cannot convert NVFP4 weight '" + name +
+                        "': source weight scale is missing ('" + stem + ".weight_scale_2')";
+                return false;
+            }
+            std::vector<float> scale2_values;
+            if (!read_global_floats(scale2_idx, scale2_values)) return false;
+            std::vector<float> input_values = {1.0f};
+            size_t input_idx = input.size();
+            if (eff_by_name.count(stem + ".input_scale")) {
+                input_idx = eff_by_name[stem + ".input_scale"];
+                if (!read_global_floats(input_idx, input_values)) return false;
+            }
+            if (nvfp4_qwen35_hook &&
+                (name.find(".linear_attn.in_proj_qkv.") != std::string::npos ||
+                 name.find(".linear_attn.in_proj_z.") != std::string::npos ||
+                 name.find(".linear_attn.in_proj_a.") != std::string::npos ||
+                 name.find(".linear_attn.in_proj_b.") != std::string::npos ||
+                 name.find(".linear_attn.out_proj.") != std::string::npos ||
+                 name.find(".linear_attn.in_proj_qkvz.") != std::string::npos)) {
+                error = "nvfp4 adapter ('" + name + "'): Qwen3.5 linear-attention NVFP4 "
+                        "reorder hook (_transform_nvfp4_weight) is a named deferred sub-path";
+                return false;
+            }
+            std::vector<uint8_t> packed = weight_t.raw_bytes;
+            std::vector<uint8_t> scale_bytes = scale_t->raw_bytes;
+            if (nvfp4_permute_qk && nvfp4_heads != 0 &&
+                (ends_with(name, "q_proj.weight") || ends_with(name, "k_proj.weight"))) {
+                const bool is_q = ends_with(name, "q_proj.weight");
+                const uint64_t eff = is_q ? nvfp4_heads
+                                           : (nvfp4_kv != 0 ? nvfp4_kv : nvfp4_heads);
+                if (!permute_byte_rows(packed, out_f, in_f / 2, eff) ||
+                    !permute_byte_rows(scale_bytes, out_f, n_blocks, eff)) {
+                    error = "nvfp4 adapter: Q/K RoPE permutation failed for '" + name + "'";
+                    return false;
+                }
+            }
+            const uint64_t n_super = n_blocks / 4;
+            std::vector<uint8_t> raw;
+            raw.reserve(static_cast<size_t>(out_f * n_super * 36));
+            for (uint64_t o = 0; o < out_f; ++o) {
+                for (uint64_t s = 0; s < n_super; ++s) {
+                    for (uint64_t k = 0; k < 4; ++k) {
+                        raw.push_back(scale_bytes[static_cast<size_t>(o * n_blocks + s * 4 + k)] &
+                                      0x7F);
+                    }
+                    for (uint64_t k = 0; k < 4; ++k) {
+                        const uint8_t* src = packed.data() +
+                                             static_cast<size_t>((o * n_blocks + s * 4 + k) * 8);
+                        raw.insert(raw.end(), src, src + 8);
+                    }
+                }
+            }
+            consumed.insert(weight_t.name);
+            consumed.insert(scale_t->name);
+            consumed.insert(input[scale2_idx].name);
+            if (input_idx != input.size()) consumed.insert(input[input_idx].name);
+            saw_packed = true;
+            // Per-expert tensors merge per (layer, proj) before mapping.
+            uint64_t expert_id = 0;
+            uint64_t expert_bid = 0;
+            std::string expert_proj;
+            bool is_expert = false;
+            if (const size_t ep = name.rfind(".experts."); ep != std::string::npos) {
+                const std::string rest = name.substr(ep + 9);
+                const size_t dot = rest.find('.');
+                if (dot != std::string::npos && dot > 0) {
+                    const std::string eid = rest.substr(0, dot);
+                    const bool digits = std::all_of(eid.begin(), eid.end(),
+                                                    [](char c) { return c >= '0' && c <= '9'; });
+                    std::string proj = rest.substr(dot + 1);
+                    if (ends_with(proj, ".weight")) proj = proj.substr(0, proj.size() - 7);
+                    if (proj == "w1" || proj == "gate_proj") proj = "gate_proj";
+                    else if (proj == "w2" || proj == "down_proj") proj = "down_proj";
+                    else if (proj == "w3" || proj == "up_proj") proj = "up_proj";
+                    else proj.clear();
+                    if (digits && !proj.empty()) {
+                        is_expert = true;
+                        expert_id = std::stoull(eid);
+                        expert_proj = proj;
+                        if (const size_t lp = name.rfind(".layers.");
+                            lp != std::string::npos && lp < ep) {
+                            uint64_t parsed_bid = 0;
+                            for (size_t ci = lp + 8; ci < name.size() &&
+                                 name[ci] >= '0' && name[ci] <= '9'; ++ci) {
+                                parsed_bid = parsed_bid * 10 +
+                                             static_cast<uint64_t>(name[ci] - '0');
+                            }
+                            expert_bid = parsed_bid;
+                        }
+                    }
+                }
+            }
+            float scale2_sum = 0;
+            for (float v : scale2_values) scale2_sum += v;
+            float input_sum = 0;
+            for (float v : input_values) input_sum += v;
+            if (is_expert) {
+                Nvfp4ExpertAccum& acc = expert_accum[{expert_bid, expert_proj}];
+                acc.blocks.push_back({expert_id, std::move(raw)});
+                acc.scales.push_back({expert_id, scale2_sum});
+                acc.input_scales.push_back({expert_id, input_sum});
+                acc.out_f = out_f;
+                acc.in_f = in_f;
+            } else {
+                SourceTensor staged;
+                staged.name = name;
+                staged.dtype = "NVFP4";
+                staged.shape = {out_f, in_f};
+                staged.raw_bytes = std::move(raw);
+                output.push_back(std::move(staged));
+                stage_sidecar(name, ".nvfp4_scale", scale2_values);
+                if (!is_trivial_scale(input_values)) {
+                    stage_sidecar(name, ".nvfp4_input_scale", input_values);
+                }
+            }
+        }
+        for (auto& entry : expert_accum) {
+            Nvfp4ExpertAccum& acc = entry.second;
+            auto by_id = [](const auto& a, const auto& b) { return a.first < b.first; };
+            std::sort(acc.blocks.begin(), acc.blocks.end(), by_id);
+            std::sort(acc.scales.begin(), acc.scales.end(), by_id);
+            std::sort(acc.input_scales.begin(), acc.input_scales.end(), by_id);
+            const std::string merged_name = "model.layers." + std::to_string(entry.first.first) +
+                                            ".mlp.experts." + entry.first.second + ".weight";
+            SourceTensor staged;
+            staged.name = merged_name;
+            staged.dtype = "NVFP4";
+            staged.shape = {acc.blocks.size(), acc.out_f, acc.in_f};
+            for (auto& block : acc.blocks) {
+                staged.raw_bytes.insert(staged.raw_bytes.end(),
+                                        block.second.begin(), block.second.end());
+            }
+            output.push_back(staged);
+            std::vector<float> scale_values;
+            for (const auto& kv : acc.scales) scale_values.push_back(kv.second);
+            stage_sidecar(merged_name, ".nvfp4_scale", scale_values);
+            std::vector<float> input_values;
+            for (const auto& kv : acc.input_scales) input_values.push_back(kv.second);
+            // Pinned _write_scales_tensor: skip when every per-expert
+            // input scale is 1.0 (allclose), unlike the single-tensor rule.
+            bool all_trivial = true;
+            for (float v : input_values) {
+                if (std::fabs(static_cast<double>(v) - 1.0) >= 1e-6) all_trivial = false;
+            }
+            if (!all_trivial) {
+                stage_sidecar(merged_name, ".nvfp4_input_scale", input_values);
+            }
+        }
+        if (!saw_packed) {
+            error = "nvfp4 adapter: quantization_config declares NVFP4 but no packed "
+                    "weight/scale tensors were found in the checkpoint";
             return false;
         }
     } else if (info.kind == QuantConfigInfo::Kind::Gptq) {
@@ -10929,7 +11248,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                               report.quant_adapter, adapter_error,
                               spec->id == SpecId::GptOss || spec->id == SpecId::Ergo ||
                               spec->id == SpecId::Mimo2,
-                              spec->id == SpecId::Eagle3)) {
+                              spec->id == SpecId::Eagle3, spec->permute_qk,
+                              spec->id == SpecId::Qwen35 || spec->id == SpecId::Qwen35Moe)) {
         fail(adapter_error);
         return;
     }
@@ -12849,6 +13169,17 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
 
+    // NVFP4 W4A16 precision tags (pinned _tag_prec_a4): wire names of
+    // repacked tensors when quant_algo is W4A16_NVFP4.
+    bool nvfp4_w4a16 = false;
+    if (const Json* qc0 = cfg.find("quantization_config");
+        qc0 != nullptr && qc0->type == Json::Type::Object) {
+        const Json* algo0 = qc0->find("quant_algo");
+        nvfp4_w4a16 = algo0 != nullptr && algo0->type == Json::Type::String &&
+                      algo0->str == "W4A16_NVFP4";
+    }
+    std::vector<std::string> nvfp4_prec_names;
+
     for (size_t tensor_index = 0; tensor_index < source_tensors.size(); ++tensor_index) {
         if (consumed.count(tensor_index) != 0) continue;
         SourceTensor& tensor = source_tensors[tensor_index];
@@ -13246,6 +13577,42 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
             out_file.tensors.push_back(std::move(wire_tensor));
             report.mapped.push_back({name, "d2t"});
+        }
+        if (tensor.dtype == "NVFP4") {
+            // NVFP4 repack staged by the checkpoint adapter: emit verbatim
+            // as wire type 40 under the mapped name (logical dims reversed).
+            split_handled = true;
+            std::string wire_name;
+            if (!map_with_rules(name, spec->rules, wire_name)) {
+                fail("nvfp4: unmapped packed tensor: " + name);
+                return;
+            }
+            ModelWireTensor wire_tensor;
+            wire_tensor.name = wire_name;
+            wire_tensor.data_type = 40; // NVFP4 (36 bytes / 64 elements)
+            wire_tensor.dimensions.assign(tensor.shape.rbegin(), tensor.shape.rend());
+            wire_tensor.bytes = std::move(tensor.raw_bytes);
+            out_file.tensors.push_back(std::move(wire_tensor));
+            report.mapped.push_back({name, wire_name});
+            if (nvfp4_w4a16) nvfp4_prec_names.push_back(wire_name);
+            ++emitted;
+        }
+        if (ends_with(name, ".nvfp4_scale") || ends_with(name, ".nvfp4_input_scale")) {
+            // Staged .scale/.input_scale sidecar: wire name mirrors the
+            // pinned replace(".weight", ".scale"/".input_scale") rule.
+            split_handled = true;
+            const bool is_input = ends_with(name, ".nvfp4_input_scale");
+            const std::string base = name.substr(0, name.size() -
+                                                  (is_input ? 18 : 12));
+            std::string wire_weight;
+            if (!map_with_rules(base + ".weight", spec->rules, wire_weight) ||
+                !ends_with(wire_weight, ".weight")) {
+                fail("nvfp4: unmapped sidecar tensor: " + name);
+                return;
+            }
+            const std::string wire_name = wire_weight.substr(0, wire_weight.size() - 7) +
+                                          (is_input ? ".input_scale" : ".scale");
+            emit_wire(tensor, wire_name, tensor.shape, emitted);
         }
         if (spec->id == SpecId::InternLm2 && name.find(".attention.wqkv") != std::string::npos) {
             split_handled = true;
@@ -16068,6 +16435,19 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         // middle/fsep registrations have no writer handler and are dropped
         // by the pinned writer with a warning, so they are not emitted here).
         add_u32_meta("tokenizer.ggml.eot_token_id", 107);
+    }
+
+    if (nvfp4_w4a16 && !nvfp4_prec_names.empty()) {
+        // Pinned _tag_prec_a4 emission (W4A16_NVFP4 tensors cannot use
+        // 4-bit activations): sorted names + false flags.
+        std::sort(nvfp4_prec_names.begin(), nvfp4_prec_names.end());
+        nvfp4_prec_names.erase(std::unique(nvfp4_prec_names.begin(), nvfp4_prec_names.end()),
+                               nvfp4_prec_names.end());
+        erase_meta_key(out_file, "general.tensor_extra.name");
+        out_file.metadata.emplace_back("general.tensor_extra.name",
+                                       ModelWireValue::make_string_array(nvfp4_prec_names));
+        meta_bool_array(out_file, "general.tensor_extra.prec_a4",
+                        std::vector<bool>(nvfp4_prec_names.size(), false));
     }
 
     // .quant is the primary native output: an output path ending in ".quant"
