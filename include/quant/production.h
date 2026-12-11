@@ -93,7 +93,7 @@ public:
     // Metrics
     const ServerMetrics& metrics() const { return metrics_; }
     ServerMetrics& metrics() { return metrics_; }
-    
+
     // Health
     std::string health_json() const;
     std::string metrics_json() const;

@@ -59,7 +59,7 @@ struct ConvertOptions {
 
 // `.quant` -> `.safetensors` (F32, flat [numel]). Existing verified semantics.
 bool quant_to_safetensors(const std::string& in_quant, const std::string& out, bool verbose = false);
-// `.quant` -> minimal `.gguf` (F32, GGUF v3, flat 1-D, no KV). 
+// `.quant` -> minimal `.gguf` (F32, GGUF v3, flat 1-D, no KV).
 bool quant_to_gguf(const std::string& in_quant, const std::string& out, bool verbose = false);
 
 // any -> `.quant`. Dispatches reader by input format. `.quant`->`.quant` re-quantizes.
