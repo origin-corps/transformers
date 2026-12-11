@@ -24,11 +24,10 @@ jobs:
         with:
           repository: origin-labs-ai/transformers
           path: fusion/transformers
-          # Test the code under review, not origin/main: without a ref
-          # this checkout defaults to the default branch, so the gate
-          # verified main's pin instead of the PR. head_ref is empty on
-          # push, where github.sha is the pushed commit.
-          ref: ${{ github.head_ref || github.sha }}
+          # Only use PR head for pull_request runs. For push/workflow_dispatch,
+          # force a trusted default-branch ref to avoid executing untrusted code
+          # in a default-branch privileged context.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'main' }}
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
