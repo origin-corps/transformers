@@ -42,7 +42,7 @@ ExpertPrefetcher::~ExpertPrefetcher() {
     if (prefetch_thread_.joinable()) {
         prefetch_thread_.join();
     }
-    
+
     // Destroy GPU copy stream
     if (copy_stream_) {
         gpu::get_cuda_compute().destroy_stream(copy_stream_);
@@ -169,13 +169,13 @@ const float* ExpertPrefetcher::get_expert_weights(int layer_id, int expert_id) {
         need_load = !pages_[layer_id][expert_id].is_on_device;
     }
     ExpertPage& page = pages_[layer_id][expert_id];
-    
+
     bool waited = false;
     while (page.transfer_in_progress.load(std::memory_order_acquire)) {
         std::this_thread::yield();
         waited = true;
     }
-    
+
     std::lock_guard<std::mutex> lock(mutex_);
     if (!page.is_on_device) {
         // Miss! We have to do it synchronously if it wasn't prefetch queued or finished.
@@ -197,7 +197,7 @@ const float* ExpertPrefetcher::get_expert_weights(int layer_id, int expert_id) {
         // Upload to GPU synchronously if available
         upload_to_device(page);
         page.is_on_device = true;
-        
+
         // LRU update
         evict_lru();
         lru_list_.push_back({layer_id, expert_id});
@@ -207,7 +207,7 @@ const float* ExpertPrefetcher::get_expert_weights(int layer_id, int expert_id) {
         } else {
             stats_.prefetch_hits++;
         }
-        
+
         // Update LRU: move to back
         auto it = std::find_if(lru_list_.begin(), lru_list_.end(), [&](const std::pair<int, int>& p) {
             return p.first == layer_id && p.second == expert_id;
@@ -218,14 +218,14 @@ const float* ExpertPrefetcher::get_expert_weights(int layer_id, int expert_id) {
             lru_list_.push_back(val);
         }
     }
-    
+
     if (waited) {
         auto end_time = std::chrono::steady_clock::now();
         double ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
         double total_wait = stats_.avg_wait_ms * (stats_.prefetch_hits + stats_.prefetch_misses - 1) + ms;
         stats_.avg_wait_ms = total_wait / (stats_.prefetch_hits + stats_.prefetch_misses);
     }
-    
+
     // Return device_ptr if GPU is active and the data was uploaded, else host_ptr.
     // NOTE (bug census round-11): this runs INSIDE the mutex_ guard above —
     // do NOT take another lock_guard here (non-recursive mutex: self-deadlock/
@@ -247,7 +247,7 @@ void ExpertPrefetcher::evict_lru() {
     while ((int)lru_list_.size() >= max_resident_) {
         auto [l, e] = lru_list_.front();
         lru_list_.erase(lru_list_.begin());
-        
+
         ExpertPage& evict_page = pages_[l][e];
         if (evict_page.is_pinned && evict_page.host_ptr) {
 #if defined(_WIN32)
@@ -325,19 +325,19 @@ void ExpertPrefetcher::prefetch_thread_func() {
         {
             std::unique_lock<std::mutex> lock(mutex_);
             cv_.wait(lock, [this]() { return stop_flag_ || !prefetch_queue_.empty(); });
-            
+
             if (stop_flag_ && prefetch_queue_.empty()) {
                 break;
             }
-            
+
             req = prefetch_queue_.front();
             prefetch_queue_.erase(prefetch_queue_.begin());
-            
+
             pages_[req.layer_id][req.expert_id].transfer_in_progress.store(true, std::memory_order_release);
         }
-        
+
         ExpertPage& page = pages_[req.layer_id][req.expert_id];
-        
+
         // Load expert weights via the real data path (host_ptr <- source_ptr)
         load_from_disk(page);
 
@@ -364,12 +364,12 @@ void ExpertPrefetcher::prefetch_thread_func() {
                 gpu::get_cuda_compute().synchronize_stream(copy_stream_);
             }
         }
-        
+
         {
             std::lock_guard<std::mutex> lock(mutex_);
             page.is_on_device = true;
             page.transfer_in_progress.store(false, std::memory_order_release);
-            
+
             // LRU logic
             auto it = std::find_if(lru_list_.begin(), lru_list_.end(), [&](const std::pair<int, int>& p) {
                 return p.first == req.layer_id && p.second == req.expert_id;

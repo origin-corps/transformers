@@ -707,7 +707,7 @@ public:
         uint64_t last_access;
         uint32_t verification_token;
     };
-    
+
     void* page_in(int layer_id);
     void page_out(int layer_id);
     bool verify_page(int layer_id) const;
@@ -722,7 +722,7 @@ void VirtualLayerPages::evict_lru() {
     int resident_count = 0;
     int lru_layer = -1;
     uint64_t min_access = static_cast<uint64_t>(-1);
-    
+
     for (const auto& kv : pages_) {
         if (kv.second.is_resident) {
             resident_count++;
@@ -732,7 +732,7 @@ void VirtualLayerPages::evict_lru() {
             }
         }
     }
-    
+
     if (resident_count >= max_resident_ && lru_layer != -1) {
         page_out(lru_layer);
     }
@@ -740,7 +740,7 @@ void VirtualLayerPages::evict_lru() {
 
 void* VirtualLayerPages::page_in(int layer_id) {
     evict_lru();
-    
+
     auto& page = pages_[layer_id];
     if (!page.is_resident) {
         page.size = 1024 * 1024;

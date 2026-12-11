@@ -68,7 +68,7 @@ public:
     std::vector<MoEBlock> layers;
     std::unique_ptr<RMSNorm> norm;
     std::unique_ptr<Linear> lm_head;
-    
+
     std::unique_ptr<class ExpertPrefetcher> prefetcher;
 
     // Create and initialize the expert prefetcher. The prefetcher is wired to the

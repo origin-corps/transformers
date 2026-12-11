@@ -39,7 +39,7 @@ public:
 
 private:
     void* lib_handle_;
-    
+
     // Function pointers
     int (*zdnn_init_)(void);
     int (*zdnn_matmul_)(void*, void*, void*);

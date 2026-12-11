@@ -66,7 +66,7 @@ jobs:
             -DQUANT_BUILD_TOOLS=ON \
             -DQUANT_CUDA=OFF \
             -DQUANT_VULKAN=OFF
-          cmake --build build --config Release -j quant_server quant_serve
+          cmake --build build --config Release --parallel quant_server quant_serve
 
       - name: Tests (server contract + streaming)
         run: |
@@ -92,7 +92,7 @@ jobs:
             -DQUANT_BUILD_TOOLS=ON `
             -DQUANT_CUDA=OFF `
             -DQUANT_VULKAN=OFF
-          cmake --build build --config Release -j quant_server quant_serve
+          cmake --build build --config Release --parallel quant_server quant_serve
 
       - name: Tests (server contract + streaming)
         shell: pwsh

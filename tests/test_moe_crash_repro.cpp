@@ -21,7 +21,7 @@ int main() {
 
     quant::MoEModel model(cfg, moe_cfg);
     assert(model.param_count() > 0);
-    
+
     // Normal forward pass
     quant::Tensor input_ids(quant::Shape{2, 5}, quant::DType::F32);
     quant::Tensor pos(quant::Shape{2, 5}, quant::DType::F32);
@@ -34,7 +34,7 @@ int main() {
     assert(logits.dim(0) == 2);
     assert(logits.dim(1) == 5);
     assert(logits.dim(2) == 100);
-    
+
     // Empty sequence should not crash, might throw or return empty tensor
     try {
         quant::Tensor empty_input(quant::Shape{0, 0}, quant::DType::F32);
@@ -43,7 +43,7 @@ int main() {
     } catch (const std::exception&) {
         // Expected or caught gracefully
     }
-    
+
     // Invalid sequence length should not crash (too many tokens)
     try {
         quant::Tensor large_input(quant::Shape{1, 128}, quant::DType::F32);

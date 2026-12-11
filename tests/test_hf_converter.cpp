@@ -4313,7 +4313,7 @@ void test_grok_shard_chunk_concat() {
     if (down != nullptr) {
         const std::vector<float> data = read_f32(*down);
         // expert0 `linear_1` w2 dim1 chunks {4,1}+{4,1}->{4,2}; per expert raw layout preserved order
-        // expert0 output per-expert contiguous; verify merged raw per expert block equals [10,20,11,21,12,22,13,23]? 
+        // expert0 output per-expert contiguous; verify merged raw per expert block equals [10,20,11,21,12,22,13,23]?
         // torch.cat dim1 on (4,1)+(4,1)->(4,2); row r has [a_r, b_r]; our chunks a={10,11,12,13}, b={20,21,22,23}
         bool ok = data.size() >= 8;
         const float expected[8] = {10, 20, 11, 21, 12, 22, 13, 23};

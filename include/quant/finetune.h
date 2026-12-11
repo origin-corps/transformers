@@ -28,31 +28,31 @@ struct FineTuneConfig {
 class FineTuner {
 public:
     FineTuner(Model* model, Tokenizer* tokenizer);
-    
+
     // Configure fine-tuning
     void configure(const FineTuneConfig& cfg);
-    
+
     // Fine-tune on data
     void fine_tune(const std::string& data_path);
-    
+
     // Fine-tune with provided data loader
     void fine_tune(DataLoader& dataloader);
-    
+
     // Find which weight blocks need updating based on gradient magnitude
     std::vector<int> find_trainable_blocks(const Tensor& gradients, float threshold);
-    
+
     // Apply gradient update in Quant format via STE
     void apply_quant_update(const Tensor& fp32_grad, Tensor& quant_weight, Format fmt);
-    
+
     // Save fine-tuned model
     void save(const std::string& path);
-    
+
 private:
     Model* model_;
     Tokenizer* tokenizer_;
     FineTuneConfig cfg_;
     std::unique_ptr<Optimizer> optimizer_;
-    
+
     void freeze_base_model();
     void unfreeze_for_finetune();
 };

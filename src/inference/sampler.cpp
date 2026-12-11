@@ -62,7 +62,7 @@ int Sampler::sample_top_k(const float* logits, int vocab_size, int k, float temp
     if (k <= 0) k = 1;
     if (k > vocab_size) k = vocab_size;
     if (!std::isfinite(temp) || temp < 1e-5f) return greedy(logits, vocab_size);
-    
+
     std::vector<std::pair<float, int>> scored(vocab_size);
     for (int i = 0; i < vocab_size; i++) {
         // BUGFIX: clamp temp-scaled logits to [-50,50] so huge logits/tiny
@@ -96,7 +96,7 @@ int Sampler::sample_top_k(const float* logits, int vocab_size, int k, float temp
         if (idx >= k) idx = k - 1;
         return scored[idx].second;
     }
-    
+
     float r = rng_.uniform();
     float cum = 0;
     for (int i = 0; i < k; i++) {
@@ -147,14 +147,14 @@ int Sampler::sample_top_p(const float* logits, int vocab_size, float p, float te
         cum += probs[i];
         if (cum >= p || i == vocab_size - 1) { cutoff = i + 1; break; }
     }
-    
+
     // Re-normalize over cutoff
     float sub_sum = 0;
     for (int i = 0; i < cutoff; i++) sub_sum += probs[i];
     // BUGFIX: cutoff probs could sum to <=0/non-finite (unnormalized div);
     // fall back to argmax instead of dividing by zero.
     if (!std::isfinite(sub_sum) || sub_sum <= 0.0f) return scored[0].second;
-    
+
     float r = rng_.uniform();
     cum = 0;
     for (int i = 0; i < cutoff; i++) {
@@ -169,11 +169,11 @@ int Sampler::sample(const float* logits, int vocab_size, const SamplerConfig& cf
     // BUGFIX: guard null/empty vocab (was UB: vector ctor from null range).
     if (!logits || vocab_size <= 0) return -1;
     std::vector<float> adjusted(logits, logits + vocab_size);
-    
+
     if (cfg.repetition_penalty > 1.0f) {
         apply_repetition_penalty(adjusted.data(), vocab_size, prev_tokens, cfg.repetition_penalty);
     }
-    
+
     if (cfg.top_p < 1.0f) {
         return sample_top_p(adjusted.data(), vocab_size, cfg.top_p, cfg.temperature);
     }

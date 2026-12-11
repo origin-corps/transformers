@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
     int64_t V = mcfg.vocab_size;
     int64_t max_tokens = 65536000000; // 65.5B tokens = 2 epochs
     int64_t warmup_tokens = 67108864; // 64M tokens warmup (~1 epoch over 64M)
-    
+
     // For testing: limit to a few steps
     bool quick_test = false;
     for (int a = 1; a < argc; a++) {

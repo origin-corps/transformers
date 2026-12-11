@@ -354,7 +354,7 @@ void NativeQWeightStore::reallocate_by_sensitivity(const float* sensitivity,
                   if (a.first != b.first) return a.first > b.first;
                   return a.second < b.second;
               });
-    
+
     // Assign formats: top frac_quant8 → Q8, next frac_quant → Q1, rest → Q4
     size_t quant8_blocks = (size_t)(num_blocks_ * frac_quant8);
     size_t quant_blocks = (size_t)(num_blocks_ * frac_quant);
