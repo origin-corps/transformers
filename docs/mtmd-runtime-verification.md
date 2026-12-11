@@ -632,4 +632,3 @@ Remaining harness types without a file-level proof, by exact blocker:
   speaker encoders FISH_S2_SPKENC/CHATTERBOX_SPKENC/ZONOS3_SPKENC
   (codec/CAMPPlus/MECT tensor maps; QWEN3TTS/POCKETTTS/VOXCPM2
   spkenc proven in-memory only).
-

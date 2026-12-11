@@ -841,4 +841,3 @@ std::shared_ptr<fusion_server_mcp_transport> fusion_server_mcp::fusion_server_ge
 
     return result;
 }
-

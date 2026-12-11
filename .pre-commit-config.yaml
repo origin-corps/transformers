@@ -1,13 +1,18 @@
 # See https://pre-commit.com for more information
 # See https://pre-commit.com/hooks.html for more hooks
 # Not a no-skip test substitute; CTest must run separately with no test weakening.
-exclude: '^\.git/|^build/|^build-.*/|^\.ztmp/|^_ref/'
+# Vendored trees are excluded globally (third_party/, matching .ecrc):
+# fixer hooks must never rewrite vendored files (e.g. tensor-core shader
+# and kernel sources ending in blank lines). First-party files remain
+# fully checked; the 18 legacy multi-newline EOFs were trimmed once.
+exclude: '^\.git/|^build/|^build-.*/|^\.ztmp/|^_ref/|^third_party/'
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
+        exclude: '^third_party/'
       - id: check-yaml
       - id: check-json
       - id: check-added-large-files
