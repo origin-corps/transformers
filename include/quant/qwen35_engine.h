@@ -31,8 +31,17 @@ namespace quant {
 //      separate `attn_q`(q+gate merged)/`attn_k`/`attn_v`, `attn_gate` z,
 //      `ssm_conv1d` kernel-major. Tensors named `blk.N.*`.
 //
-// `.quant` stores no shape; dims come from numel + qwen35 constants, and any
-// PrismML Hadamard-unrotate already happened in the converter (NOT re-applied).
+// `.quant` stores no shape; dims come from numel + qwen35 constants.
+//
+// PrismML Hadamard: GGUF/wire tensors listed in prism.hadamard.weight_names
+// (fold-before-matmul) and inverse_weight_names (token_embd) are stored
+// pre-rotation-folded (v' = H(s . perm(v)) per block). When the metadata
+// contract matches (normalized-sylvester-walsh-hadamard, axis
+// input-last-dimension, explicit/identity signs, pow2 block), the streaming
+// decode un-rotates each row in flight (FWHT + signs + GDN grouped->tiled
+// perm for .ssm_out.) so inference sees primal weights. Native (non-wire,
+// non-GGUF) `.quant` tensors were already un-rotated by the converter and
+// are NOT re-applied. Unsupported metadata still refuses loudly at load.
 class Qwen35Engine {
 public:
     Qwen35Engine();
@@ -61,11 +70,11 @@ private:
     struct Th {
         uint32_t start = 0; uint32_t count = 0; Format fmt = Format::Q_32;
         uint32_t rows = 0; uint32_t cols = 0;
+        std::string name;                 // registered tensor name (un-rotate lookup)
         // ---- GGUF native backend ----
         bool gguf = false;            // tensor lives in `gguf_blob_`, not `reader_`
-        uint64_t raw_off64 = 0;       // wire-mode absolute offset (`.quant` >4GiB-safe)
+        uint64_t raw_off64 = 0;       // absolute byte offset (wire `.quant` AND GGUF; >4GiB-safe)
         uint32_t blk_w = 256;         // weights per block (.quant 256; GGUF Q2_0 64)
-        uint32_t raw_off = 0;         // byte offset of tensor data within `gguf_blob_`
         uint32_t raw_block_bytes = 0; // bytes per block (.quant varies; GGUF Q2_0 18)
     };
 
@@ -84,6 +93,16 @@ private:
     // ---- legacy gemm/norm/gemm dispatch (hid_ aware) ----
     void gemm(const Th& t, const float* X, float* Y, int B);   // Y[B][rows] = X[B][cols] @ W^T
     void decode_one(const Th& t, uint64_t idx_in_tensor, int bw, float* out) const;  // one block
+    void setup_hadamard(const std::string& transform, const std::string& axis,
+                        const std::string& sign_mode, uint32_t block_size,
+                        bool gdn_grouped, int64_t ssm_rank, int64_t ssm_groups,
+                        const std::vector<std::string>& fold_names,
+                        const std::vector<std::string>& inv_names,
+                        const std::vector<int32_t>& sign_widths,
+                        const std::vector<int32_t>& sign_values);
+    void unrotate_row(float* row, uint32_t row_len, const std::string& name) const;
+    void gm_gdn_perm_row(std::vector<float>& row, int64_t n_in, int64_t hd,
+                         int64_t nk, int64_t rep) const;   // grouped -> tiled
     void rmsnorm(float* out, const float* x, const float* w, int n);      // x * r * (1+w)
     void rmsnorm_mul(float* out, const float* x, const float* w, int n);  // x * r * w
 
@@ -114,8 +133,15 @@ private:
     // ---- GGUF native backend state ----
     bool gguf_ = false;                       // reading GGUF (not `.quant`)
     std::unique_ptr<gguf::File> gguf_file_;   // parsed GGUF (blob + KV + tensors)
-    bool gguf_hadamard_ = false;              // prism.hadamard.* present (NOT silently applied; honest report)
+    bool gguf_hadamard_ = false;              // prism.hadamard.* present (contract matched -> streaming un-rotate)
     uint32_t gguf_hadamard_block_ = 0;
+    bool gguf_hadamard_unsupported_ = false;  // present but contract mismatch -> load refuses (honest)
+    bool hd_folded_tensor(const std::string& n) const { return hd_fold_.count(n) != 0; }
+    bool hd_inverse_tensor(const std::string& n) const { return hd_inv_.count(n) != 0; }
+    std::unordered_map<std::string, bool> hd_fold_, hd_inv_;  // name -> true (presence)
+    std::unordered_map<uint32_t, std::vector<int32_t>> hd_signs_;
+    bool hd_gdn_grouped_ = false;
+    int64_t hd_ssm_rank_ = 0, hd_ssm_groups_ = 0;
     // Wire-carrying `.quant`: tensor payloads live only in the QW01
     // section (zero native blocks for non-F32). Decoded through the
     // same GGUF arms over the QuantReader mapping.
