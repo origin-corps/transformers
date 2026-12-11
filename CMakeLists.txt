@@ -752,6 +752,13 @@ if(QUANT_BUILD_TOOLS)
     src/server/json_parser.cpp
   )
   target_link_libraries(quant_server PRIVATE quant_model quant_tokenizer)
+  # tools/quant_server.cpp is a full HTTP server (QuantHTTPServer over
+  # Winsock); it needs ws2_32 on Windows. quant_serve gets it transitively
+  # via quant_production PUBLIC ws2_32, but quant_server links neither
+  # quant_production nor quant_cpp_httplib, so declare it directly.
+  if(WIN32)
+    target_link_libraries(quant_server PRIVATE ws2_32)
+  endif()
 
   add_executable(quant_evaluate tools/evaluate.cpp
     src/tokenizer/qwen35_tokenizer.cpp
