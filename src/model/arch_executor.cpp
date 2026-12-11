@@ -3,23 +3,32 @@
 // Op semantics follow the pinned upstream graph builders (rope /
 // flash-attention / ssm / gated recurrent ops) translated onto the
 // vendored tensor-core ops of the same names under quant_tensor_*.
+//
+// Build configurations: this TU is always compiled into quant_arch_models.
+// With FUSION_ARCH_EXECUTOR_HAS_TENSOR_CORE (QUANT_TENSOR_CORE=ON) it is
+// the real implementation below. Without it, only the loud-fail stub API
+// after the #else is compiled: run() returns false with a named error
+// (mirroring model_shim_runtime.cpp's FUSION_SERVER_HAS_EXECUTOR-off
+// path), never a silent success and never an undefined symbol. Executor
+// op semantics live in the real implementation and are not changed here.
 
 #include "quant/arch_executor.h"
 
-#include "quant/arch_model.h" // complete FusionArchModelBase for hparams checks
+#include "quant/arch_model.h"  // complete FusionArchModelBase for hparams checks
 
-#include "quant_tensor.h"
-#include "quant_tensor_backend.h"
-#include "quant_tensor_cpu.h"
-#if defined(QUANT_TENSOR_HAS_VULKAN_BACKEND)
-#include "quant_tensor_vulkan.h"
-#endif
+#if defined(FUSION_ARCH_EXECUTOR_HAS_TENSOR_CORE)
+#    include "quant_tensor.h"
+#    include "quant_tensor_backend.h"
+#    include "quant_tensor_cpu.h"
+#    if defined(QUANT_TENSOR_HAS_VULKAN_BACKEND)
+#        include "quant_tensor_vulkan.h"
+#    endif
 
-#include <cmath>
-#include <cstdio>
-#include <cstring>
-#include <limits>
-#include <utility>
+#    include <cmath>
+#    include <cstdio>
+#    include <cstring>
+#    include <limits>
+#    include <utility>
 
 namespace quant {
 namespace {
@@ -2080,3 +2089,45 @@ case FusionOp::kMulMatId: {
 }
 
 } // namespace quant
+
+#else // !FUSION_ARCH_EXECUTOR_HAS_TENSOR_CORE
+
+// Loud-fail stub API for QUANT_TENSOR_CORE=OFF builds. The header API is
+// unchanged; construction/destruction succeed (no tensor-core state to
+// own) and every run() fails loudly by name. Consumers that require
+// numeric execution must be built with QUANT_TENSOR_CORE=ON; tests that
+// exercise executor numerics (test_arch_executor) will fail honestly in
+// OFF builds instead of the whole build dying at link time.
+namespace quant {
+
+FusionExecutor::FusionExecutor() = default;
+FusionExecutor::~FusionExecutor() = default;
+
+bool FusionExecutor::run(const FusionArchGraphContext & /*graph*/,
+                         const std::unordered_map<std::string, FusionExecutorInput> & /*named_inputs*/,
+                         std::vector<float> & /*logits_out*/,
+                         std::string * error,
+                         std::vector<float> * /*embd_out*/) {
+    if (error != nullptr) {
+        *error = "FusionExecutor: not compiled into this build (QUANT_TENSOR_CORE=OFF); "
+                 "missing op: quant::FusionExecutor::run";
+    }
+    return false;
+}
+
+bool FusionExecutor::run(const FusionArchGraphContext & /*graph*/,
+                         const std::unordered_map<std::string, FusionExecutorInput> & /*named_inputs*/,
+                         std::vector<float> & /*logits_out*/,
+                         std::string * error,
+                         std::vector<float> * /*embd_out*/,
+                         const FusionExecutorRunOptions & /*options*/) {
+    if (error != nullptr) {
+        *error = "FusionExecutor: not compiled into this build (QUANT_TENSOR_CORE=OFF); "
+                 "missing op: quant::FusionExecutor::run";
+    }
+    return false;
+}
+
+} // namespace quant
+
+#endif // FUSION_ARCH_EXECUTOR_HAS_TENSOR_CORE
