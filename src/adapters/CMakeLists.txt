@@ -166,4 +166,21 @@ if(QUANT_ADAPTER_BUILD_TESTS)
     set_tests_properties(test_convert_matrix PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
     )
+
+    # Hadamard fold/unfold round-trip + Qwen35Engine streaming un-rotate
+    # equivalence on a synthetic tiny qwen35 blk.* GGUF (no model file needed).
+    add_executable(test_qwen35_hadamard "tests/test_qwen35_hadamard.cpp"
+        "tools/qwen35_engine.cpp")
+    target_include_directories(test_qwen35_hadamard PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+    )
+    target_link_libraries(test_qwen35_hadamard PRIVATE quant_adapter)
+    if(MSVC)
+        target_compile_options(test_qwen35_hadamard PRIVATE /W3 /utf-8 /DNOMINMAX)
+    endif()
+    add_test(NAME test_qwen35_hadamard COMMAND test_qwen35_hadamard)
+    set_tests_properties(test_qwen35_hadamard PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    )
 endif()

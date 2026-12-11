@@ -71,8 +71,9 @@ void Qwen35Engine::decode_one(const Th& t, uint64_t idx_in_tensor, int bw, float
     if (t.gguf) {
         if (!gguf_file_) return;
         const gguf::Tensor* gt = nullptr;
-        // raw block pointer: we stored raw_off (byte offset of tensor data start)
-        const uint8_t* base = gguf_file_->data_ptr() + t.raw_off;
+        // raw block pointer: 64-bit absolute offset (wrapping uint32_t here
+        // silently corrupted every tensor past 4 GiB in multi-GB GGUFs).
+        const uint8_t* base = gguf_file_->data_ptr() + t.raw_off64;
         const uint32_t bb = t.raw_block_bytes ? t.raw_block_bytes : 18;   // GGUF Q2_0 = 18
         const uint8_t* raw = base + idx_in_tensor * bb;
         if (raw + bb > gguf_file_->data_ptr() + gguf_file_->data_size()) return;
@@ -84,6 +85,136 @@ void Qwen35Engine::decode_one(const Th& t, uint64_t idx_in_tensor, int bw, float
     }
     if (!reader_) return;
     decode_block(*reader_, t.start + (uint32_t)idx_in_tensor, bw, out);
+}
+
+// ---- PrismML Hadamard streaming un-rotate ------------------------------------
+// Stored weights v' = H_blocked(s . perm(v)) (fold) / H_blocked(s . v)
+// (inverse, token_embd). H is the normalized Sylvester Walsh-Hadamard
+// (symmetric orthogonal), so H applied by FWHT inverts the fold:
+// fold: v = perm^{-1}(s . H v'); inverse: v = s . H v'. The bridge
+// (src/adapters/src/gguf_bridge.cpp) implements the identical contract on
+// whole tensors; here rows are un-rotated in flight after Q2_0/F32 decode.
+static void fwht_blocks(float* data, int64_t n, uint32_t B) {
+    if (B == 0 || (n % (int64_t)B) != 0) return;
+    if ((B & (B - 1)) != 0) return;
+    const float scale = 1.0f / std::sqrt((float)B);
+    const int64_t nblocks = n / (int64_t)B;
+    for (int64_t b = 0; b < nblocks; ++b) {
+        float* blk = data + b * (int64_t)B;
+        for (uint32_t h = 1; h < B; h <<= 1) {
+            for (uint32_t i = 0; i < B; i += h * 2) {
+                for (uint32_t j = i; j < i + h; ++j) {
+                    float x = blk[j], y = blk[j + h];
+                    blk[j] = x + y;
+                    blk[j + h] = x - y;
+                }
+            }
+        }
+        for (uint32_t i = 0; i < B; ++i) blk[i] *= scale;
+    }
+}
+
+void Qwen35Engine::setup_hadamard(const std::string& transform, const std::string& axis,
+                                  const std::string& sign_mode, uint32_t block_size,
+                                  bool gdn_grouped, int64_t ssm_rank, int64_t ssm_groups,
+                                  const std::vector<std::string>& fold_names,
+                                  const std::vector<std::string>& inv_names,
+                                  const std::vector<int32_t>& sign_widths,
+                                  const std::vector<int32_t>& sign_values) {
+    hd_fold_.clear(); hd_inv_.clear(); hd_signs_.clear();
+    hd_gdn_grouped_ = gdn_grouped; hd_ssm_rank_ = ssm_rank; hd_ssm_groups_ = ssm_groups;
+    gguf_hadamard_ = false; gguf_hadamard_block_ = block_size;
+    gguf_hadamard_unsupported_ = false;
+    const bool present = !fold_names.empty() || !inv_names.empty() || !transform.empty();
+    if (!present) return;
+    const bool ok_transform = transform == "normalized-sylvester-walsh-hadamard";
+    const bool ok_axis = axis.empty() || axis == "input-last-dimension";
+    const bool ok_sign = sign_mode.empty() || sign_mode == "explicit" ||
+                         sign_mode == "identity" || sign_mode == "none";
+    const uint32_t B = block_size ? block_size : 1024;
+    const bool ok_block = B != 0 && (B & (B - 1)) == 0;
+    if (!ok_transform || !ok_axis || !ok_sign || !ok_block) {
+        gguf_hadamard_unsupported_ = true;
+        std::fprintf(stderr,
+            "qwen35_engine: prism.hadamard.* present but unsupported "
+            "(transform='%s' axis='%s' sign_mode='%s' block=%u); refusing to "
+            "run on pre-rotation-folded weights without un-rotation.\n",
+            transform.c_str(), axis.c_str(), sign_mode.c_str(), B);
+        return;
+    }
+    gguf_hadamard_ = true;
+    gguf_hadamard_block_ = B;
+    for (auto& n : fold_names) hd_fold_[n] = true;
+    for (auto& n : inv_names) hd_inv_[n] = true;
+    size_t cursor = 0;
+    for (int32_t w : sign_widths) {
+        if (w <= 0) continue;
+        std::vector<int32_t> v; v.reserve((size_t)w);
+        for (int32_t i = 0; i < w; ++i) {
+            v.push_back(cursor < sign_values.size() ? sign_values[cursor] : 1);
+            cursor++;
+        }
+        hd_signs_[(uint32_t)w] = std::move(v);
+    }
+    std::fprintf(stderr,
+        "qwen35_engine: prism.hadamard streaming un-rotate active "
+        "(block=%u fold=%zu inv=%zu sign_widths=%zu gdn_v_grouped=%d); "
+        "stored weights un-rotated in flight (FWHT+signs).\n",
+        B, hd_fold_.size(), hd_inv_.size(), hd_signs_.size(), (int)gdn_grouped);
+}
+
+void Qwen35Engine::gm_gdn_perm_row(std::vector<float>& row, int64_t n_in, int64_t hd,
+                                   int64_t nk, int64_t rep) const {
+    if (hd <= 0 || nk <= 0 || rep <= 0 || hd * nk * rep != n_in) return;
+    // Debug variants (default off): QUANT_PERM_MODE=off|inv overrides direction.
+    static const int perm_mode = []() {
+        const char* e = getenv("QUANT_PERM_MODE");
+        if (!e) return 0;
+        if (std::strcmp(e, "off") == 0) return -1;
+        if (std::strcmp(e, "inv") == 0) return 1;
+        return 0;
+    }();
+    if (perm_mode == -1) return;
+    std::vector<float> out((size_t)n_in);
+    if (perm_mode == 1) {
+        // tiled [hd,nk,rep] -> grouped [hd,rep,nk] (inverse of default)
+        for (int64_t a = 0; a < hd; ++a) for (int64_t b = 0; b < nk; ++b) for (int64_t c = 0; c < rep; ++c)
+            out[(size_t)(a * rep * nk + c * nk + b)] = row[(size_t)(a * nk * rep + b * rep + c)];
+    } else {
+        // grouped [hd,rep,nk] -> tiled [hd,nk,rep] (default)
+        for (int64_t a = 0; a < hd; ++a)
+            for (int64_t b = 0; b < nk; ++b)
+                for (int64_t c = 0; c < rep; ++c)
+                    out[(size_t)(a * nk * rep + b * rep + c)] = row[(size_t)(a * rep * nk + c * nk + b)];
+    }
+    row.swap(out);
+}
+
+void Qwen35Engine::unrotate_row(float* row, uint32_t row_len, const std::string& name) const {
+    if (!gguf_hadamard_ || row_len == 0) return;
+    const bool fold = hd_fold_.count(name) != 0;
+    const bool inv = hd_inverse_tensor(name);
+    if (!fold && !inv) return;
+    const uint32_t B = gguf_hadamard_block_ ? gguf_hadamard_block_ : 1024;
+    if (row_len % B != 0) return;   // contract requires B | in_dim; skip honestly
+    // Debug variant (default off): QUANT_SIGNS_FIRST=1 applies signs before FWHT.
+    static const bool signs_first = getenv("QUANT_SIGNS_FIRST") != nullptr;
+    auto sit = hd_signs_.find(row_len);
+    const bool have_signs = sit != hd_signs_.end() && sit->second.size() >= row_len;
+    if (signs_first && have_signs)
+        for (uint32_t i = 0; i < row_len; ++i) row[i] *= (float)sit->second[i];
+    fwht_blocks(row, (int64_t)row_len, B);
+    if (!signs_first && have_signs)
+        for (uint32_t i = 0; i < row_len; ++i) row[i] *= (float)sit->second[i];
+    if (fold && hd_gdn_grouped_ && name.find(".ssm_out.") != std::string::npos) {
+        const int64_t n_v = hd_ssm_rank_, n_k = hd_ssm_groups_;
+        if (n_v > 0 && n_k > 0) {
+            const int64_t hd = (int64_t)row_len / n_v, rep = n_v / n_k;
+            std::vector<float> rv(row, row + row_len);
+            gm_gdn_perm_row(rv, (int64_t)row_len, hd, n_k, rep);
+            std::memcpy(row, rv.data(), (size_t)row_len * sizeof(float));
+        }
+    }
 }
 
 // ---- gemm: Y[B][rows] = X[B][cols] @ W^T ---------------------------------
@@ -108,6 +239,11 @@ void Qwen35Engine::gemm(const Th& t, const float* X, float* Y, int B) {
     int chunk = (rows + nt - 1) / nt;
     std::vector<float> scratch(nt * (size_t)bw);
     std::vector<float> acc(nt * MAX_BATCH);
+    static const bool no_unrotate_output = getenv("QUANT_NO_UNROTATE_OUTPUT") != nullptr;
+    const bool do_unrotate = gguf_hadamard_ && t.gguf &&
+        (hd_fold_.count(t.name) != 0) &&
+        !(no_unrotate_output && t.name == "output.weight");
+    std::vector<float> rowbuf(do_unrotate ? (size_t)cols : 0);
 
     for (int tid = 0; tid < nt; tid++) {
         int r0 = tid * chunk;
@@ -117,6 +253,23 @@ void Qwen35Engine::gemm(const Th& t, const float* X, float* Y, int B) {
             float* sc = &scratch[(size_t)tid * (size_t)bw];
             float* ac = &acc[(size_t)tid * MAX_BATCH];
             for (int r = r0; r < r1; r++) {
+                if (do_unrotate) {
+                    // Decode the whole row, un-rotate (FWHT spans blocks),
+                    // then dot. Per-thread row buffer avoids races.
+                    std::vector<float> row((size_t)cols);
+                    for (int blk = 0; blk < bpr; blk++) {
+                        uint64_t idx = (uint64_t)r * (uint64_t)bpr + (uint64_t)blk;
+                        decode_one(t, idx, bw, row.data() + (size_t)blk * (size_t)bw);
+                    }
+                    unrotate_row(row.data(), (uint32_t)cols, t.name);
+                    for (int b = 0; b < B; b++) {
+                        const float* xb = X + (size_t)b * cols;
+                        float a = 0.0f;
+                        for (int j = 0; j < cols; j++) a += row[(size_t)j] * xb[j];
+                        Y[(size_t)b * rows + r] = a;
+                    }
+                    continue;
+                }
                 for (int b = 0; b < B; b++) ac[b] = 0.0f;
                 for (int blk = 0; blk < bpr; blk++) {
                     uint64_t idx = (uint64_t)r * (uint64_t)bpr + (uint64_t)blk;
@@ -176,7 +329,15 @@ void Qwen35Engine::load_const(const std::string& name, std::vector<float>& out) 
             const uint8_t* raw = wire_base_ + it->second.raw_off64;
             if (bb == 4) { if (raw + n * 4 <= wire_base_ + wire_size_) std::memcpy(out.data(), raw, (size_t)n * 4); return; }
             if (bb == 2) { for (uint64_t i = 0; i < n; ++i) { uint16_t h; std::memcpy(&h, raw + i * 2, 2); out[(size_t)i] = gguf::fp16_to_f32(h); } return; }
-            if (bb == 18) { for (uint64_t b = 0; b * 64 < n; ++b) gguf::dequant_q2_0_block(raw + b * 18, out.data() + b * 64); return; }
+            if (bb == 18) {
+                for (uint64_t b = 0; b * 64 < n; ++b) gguf::dequant_q2_0_block(raw + b * 18, out.data() + b * 64);
+                // Folded small constants (if any) un-rotate row-wise like gemm.
+                const uint32_t cols = it->second.cols ? it->second.cols : (uint32_t)n;
+                if (cols && n % cols == 0)
+                    for (uint64_t r = 0; r < n / cols; ++r)
+                        unrotate_row(out.data() + r * cols, cols, name);
+                return;
+            }
             return;
         }
         // Norms may also live natively; fall through to read_tensor below.
@@ -204,6 +365,11 @@ bool Qwen35Engine::read_gguf_f32(const std::string& name, std::vector<float>& ou
     if (t->type == gguf::kGgmlQ2_0) {
         uint64_t nb = n / 64;
         for (uint64_t b=0;b<nb;b++) gguf::dequant_q2_0_block(raw + b*18, out.data() + b*64);
+        // Row width is GGUF dims[0] (input dim); un-rotate folded rows.
+        const uint32_t cols = t->dims.size() >= 1 ? (uint32_t)t->dims[0] : (uint32_t)n;
+        if (cols && n % cols == 0)
+            for (uint64_t r = 0; r < n / cols; ++r)
+                unrotate_row(out.data() + r * cols, cols, name);
         return true;
     }
     // unsupported GGML type: honest zero + note (NOT silently decoded)
@@ -217,7 +383,7 @@ bool Qwen35Engine::resolve_opt(const std::string& name, uint32_t rows, uint32_t 
     if (cols == 0 || cols % 256 != 0) return false;
     uint64_t need = (uint64_t)rows * (uint64_t)(cols / 256);
     if ((uint64_t)count < need) return false;
-    Th t; t.start = start; t.count = count; t.rows = rows; t.cols = cols; t.blk_w = 256;
+    Th t; t.name = name; t.start = start; t.count = count; t.rows = rows; t.cols = cols; t.blk_w = 256;
     const uint8_t wire_fmt = reader_->format_entry(start).format;
     t.fmt = wire_format_valid(wire_fmt) ? (Format)wire_fmt : legacy_format_id_remap(wire_fmt);
     th_[name] = t;
@@ -249,7 +415,7 @@ bool Qwen35Engine::resolve(const std::string& name, uint32_t rows, uint32_t cols
                      name.c_str(), count, (unsigned long long)need);
         return false;
     }
-    Th t; t.start = start; t.count = count; t.rows = rows; t.cols = cols; t.blk_w = 256;
+    Th t; t.name = name; t.start = start; t.count = count; t.rows = rows; t.cols = cols; t.blk_w = 256;
     const uint8_t wire_fmt = reader_->format_entry(start).format;
     t.fmt = wire_format_valid(wire_fmt) ? (Format)wire_fmt : legacy_format_id_remap(wire_fmt);
     th_[name] = t;
@@ -275,9 +441,9 @@ bool Qwen35Engine::resolve_gguf(const std::string& name, uint32_t want_rows, uin
     if (t->type == gguf::kGgmlQ2_0 && (cols % 64 != 0)) {
         std::fprintf(stderr, "qwen35_engine: %s Q2_0 cols %u not divisible by 64\n", name.c_str(), cols); return false;
     }
-    Th th; th.rows = rows; th.cols = cols; th.gguf = true; th.blk_w = bw;
-    // raw byte offset of tensor data within blob
-    th.raw_off = (uint32_t)(gguf_file_->data_start + t->offset);
+    Th th; th.name = name; th.rows = rows; th.cols = cols; th.gguf = true; th.blk_w = bw;
+    // raw byte offset of tensor data within blob (64-bit: files exceed 4 GiB)
+    th.raw_off64 = gguf_file_->data_start + t->offset;
     th.raw_block_bytes = bb;
     // block streaming for Q2_0: blocks are contiguous 18-byte units across the whole tensor
     // our decode_one computes idx * raw_block_bytes; for Q2_0 idx counts 64-elem blocks.
@@ -325,17 +491,38 @@ bool Qwen35Engine::try_load_wire_section() {
     (void)take_u32(); (void)take_u32(); (void)take_u32();
     const uint64_t meta_n = take_u64();
     const uint64_t tens_n = take_u64();
-    // Skip metadata values (same wire codes as GGUF).
+    // Walk metadata (same wire codes as GGUF), capturing prism.hadamard.*
+    // so wire `.quant` inputs un-rotate exactly like direct GGUF inputs.
+    std::string w_transform, w_axis, w_sign_mode;
+    uint32_t w_block = 0; bool w_gdn_grouped = false;
+    int64_t w_ssm_rank = 0, w_ssm_groups = 0;
+    std::vector<std::string> w_fold, w_inv;
+    std::vector<int32_t> w_widths, w_signs;
     for (uint64_t i = 0; i < meta_n; ++i) {
-        (void)take_str();
+        std::string key = take_str();
         if (!need(4)) return false;
         const uint32_t vt = take_u32();
+        const bool cap_h = key.rfind("prism.hadamard.", 0) == 0;
+        const bool cap_ssm = key.size() >= 19 && key.compare(key.size() - 19, 19, ".ssm.time_step_rank") == 0;
+        const bool cap_grp = key.size() >= 16 && key.compare(key.size() - 16, 16, ".ssm.group_count") == 0;
         switch (vt) {
-            case 0: case 1: case 7: if (!need(1)) return false; p += 1; break;
+            case 0: case 1: case 7: { if (!need(1)) return false; uint8_t b = *p; p += 1;
+                if (cap_h && key == "prism.hadamard.gdn_v_grouped") w_gdn_grouped = b != 0; break; }
             case 2: case 3: if (!need(2)) return false; p += 2; break;
-            case 4: case 5: case 6: if (!need(4)) return false; p += 4; break;
+            case 4: { if (!need(4)) return false; uint32_t v = take_u32();
+                if (cap_h && key == "prism.hadamard.block_size") w_block = v;
+                if (cap_ssm) w_ssm_rank = (int64_t)v;
+                if (cap_grp) w_ssm_groups = (int64_t)v; break; }
+            case 5: { if (!need(4)) return false; int32_t v = (int32_t)take_u32();
+                if (cap_ssm) w_ssm_rank = v;
+                if (cap_grp) w_ssm_groups = v; break; }
+            case 6: if (!need(4)) return false; p += 4; break;
             case 10: case 11: case 12: if (!need(8)) return false; p += 8; break;
-            case 8: { const uint8_t* savep = p; (void)take_str(); if (p == savep) return false; break; }
+            case 8: { std::string s = take_str(); if (cap_h) {
+                if (key == "prism.hadamard.transform") w_transform = s;
+                else if (key == "prism.hadamard.axis") w_axis = s;
+                else if (key == "prism.hadamard.sign_mode") w_sign_mode = s;
+            } break; }
             case 9: {
                 if (!need(12)) return false;
                 const uint32_t et = take_u32(); const uint64_t n = take_u64();
@@ -343,9 +530,20 @@ bool Qwen35Engine::try_load_wire_section() {
                     switch (et) {
                         case 0: case 1: case 7: if (!need(1)) return false; p += 1; break;
                         case 2: case 3: if (!need(2)) return false; p += 2; break;
-                        case 4: case 5: case 6: if (!need(4)) return false; p += 4; break;
+                        case 4: { if (!need(4)) return false; uint32_t v = take_u32();
+                            if (cap_h && key == "prism.hadamard.sign_widths") w_widths.push_back((int32_t)v);
+                            else if (cap_h && key == "prism.hadamard.sign_values") w_signs.push_back((int32_t)v);
+                            break; }
+                        case 5: { if (!need(4)) return false; int32_t v = (int32_t)take_u32();
+                            if (cap_h && key == "prism.hadamard.sign_widths") w_widths.push_back(v);
+                            else if (cap_h && key == "prism.hadamard.sign_values") w_signs.push_back(v);
+                            break; }
+                        case 6: if (!need(4)) return false; p += 4; break;
                         case 10: case 11: case 12: if (!need(8)) return false; p += 8; break;
-                        case 8: (void)take_str(); break;
+                        case 8: { std::string s = take_str();
+                            if (cap_h && key == "prism.hadamard.weight_names") w_fold.push_back(s);
+                            else if (cap_h && key == "prism.hadamard.inverse_weight_names") w_inv.push_back(s);
+                            break; }
                         default: return false;
                     }
                 }
@@ -354,6 +552,8 @@ bool Qwen35Engine::try_load_wire_section() {
             default: return false;
         }
     }
+    setup_hadamard(w_transform, w_axis, w_sign_mode, w_block, w_gdn_grouped,
+                   w_ssm_rank, w_ssm_groups, w_fold, w_inv, w_widths, w_signs);
     th_.clear();
     wire_numel_.clear();
     for (uint64_t i = 0; i < tens_n; ++i) {
@@ -369,6 +569,7 @@ bool Qwen35Engine::try_load_wire_section() {
         const uint64_t nbytes = take_u64();
         if (!need((size_t)nbytes)) return false;
         Th t;
+        t.name = name;
         t.gguf = true;
         t.rows = dims.size() >= 2 ? (uint32_t)dims[1] : 1u;
         t.cols = dims.size() >= 1 ? (uint32_t)dims[0] : 1u;
@@ -488,16 +689,28 @@ bool Qwen35Engine::load(const std::string& quant_path) {
         uint64_t block_count = kvu("block_count", 0);
         uint64_t nextn = kvu("nextn_predict_layers", 0);
         if (block_count > nextn) n_layer_ = (int)(block_count - nextn);
-        // PrismML Hadamard-unrotate metadata (detect; NOT silently ignored).
-        gguf_hadamard_ = gguf_file_->kv_u64_get("prism.hadamard.version", 0) != 0 ||
-                         gguf_file_->kv_str.count("prism.hadamard.transform") != 0;
-        gguf_hadamard_block_ = (uint32_t)gguf_file_->kv_u64_get("prism.hadamard.block_size", 0);
-        if (gguf_hadamard_) {
-            std::fprintf(stderr,
-                "qwen35_engine: GGUF has prism.hadamard.* (block=%u); native Q2_0 streaming reads stored "
-                "(pre-rotation-folded) weights; NO silent un-rotate applied. Use `.quant` + converter "
-                "(gguf_to_quant_streaming hadamard_unrotate=true) for numeric parity. Honest: not bit-exact.\n",
-                gguf_hadamard_block_);
+        // PrismML Hadamard: register streaming un-rotation state. Matching
+        // contract (normalized-sylvester-walsh-hadamard) is un-rotated in
+        // flight; mismatch refuses loudly below rather than silently
+        // running on pre-rotation-folded weights.
+        {
+            auto kvs = [&](const std::string& k) -> std::string {
+                auto it = gguf_file_->kv_str.find(k);
+                return it == gguf_file_->kv_str.end() ? std::string() : it->second;
+            };
+            const uint32_t hblock = (uint32_t)gguf_file_->kv_u64_get("prism.hadamard.block_size", 0);
+            // gdn_v_grouped is a bool KV; gguf_min captures bools as 0/1 in
+            // kv_u64, absent key defaults to false (non-grouped storage).
+            const bool grouped = gguf_file_->kv_u64_get("prism.hadamard.gdn_v_grouped", 0) != 0;
+            setup_hadamard(kvs("prism.hadamard.transform"), kvs("prism.hadamard.axis"),
+                           kvs("prism.hadamard.sign_mode"), hblock, grouped,
+                           (int64_t)kvu("ssm.time_step_rank", 0),
+                           (int64_t)kvu("ssm.group_count", 0),
+                           gguf_file_->prism_weight_names,
+                           gguf_file_->prism_inverse_weight_names,
+                           gguf_file_->prism_sign_widths,
+                           gguf_file_->prism_sign_values);
+            if (gguf_hadamard_unsupported_) return fail();
         }
         // Detect qwen35 `blk.*` layout.
         if (has("token_embd.weight") && has("blk.0.attn_norm.weight") && has("output.weight")) {
@@ -607,6 +820,16 @@ bool Qwen35Engine::load_qwen35_blk() {
     while (main_layers > 0 && has(blk(main_layers - 1, "nextn.eh_proj.weight"))) main_layers--;
     n_layer_ = main_layers;
     if (n_layer_ <= 0) return false;
+    // Debug hook (default off): QUANT_MAX_LAYERS=N truncates blk execution to
+    // the first N layers for cheap partial-forward probes on 27B-class models.
+    // Load still registers all layers; only the forward loop bound changes.
+    if (const char* ml = getenv("QUANT_MAX_LAYERS")) {
+        int v = atoi(ml);
+        if (v > 0 && v < n_layer_) {
+            std::fprintf(stderr, "qwen35_engine: QUANT_MAX_LAYERS=%d truncates %d -> %d layers (debug)\n", v, n_layer_, v);
+            n_layer_ = v;
+        }
+    }
 
     // full-attn interval + dims. `.quant` stores no shape + no KV; GGUF KVs
     // were read in load(); here we PREFER measured tensor-numel inference and
@@ -1042,6 +1265,9 @@ void Qwen35Engine::blk_embed(int id, float* out) {
     if (tok >= (uint32_t)vocab_) tok = 0;
     if (!emb.gguf && (uint64_t)tok * per_row + per_row > emb.count) tok = 0;
     for (int blk = 0; blk < per_row; blk++) decode_one(emb, (uint64_t)tok * (uint64_t)per_row + (uint64_t)blk, bw, out + (size_t)blk * (size_t)bw);
+    // Inverse-kind tensor: restore primal basis per row when fused metadata present.
+    if (emb.gguf && gguf_hadamard_ && hd_inverse_tensor("token_embd.weight"))
+        unrotate_row(out, (uint32_t)hid_, "token_embd.weight");
 }
 
 void Qwen35Engine::blk_mlp_step(int L, const float* x, float* y) {
@@ -1050,6 +1276,11 @@ void Qwen35Engine::blk_mlp_step(int L, const float* x, float* y) {
     gemm(*th(blk(L, "ffn_gate.weight")), x, ga_.data(), 1);
     gemm(*th(blk(L, "ffn_up.weight")), x, up_.data(), 1);
     for (int i = 0; i < F; i++) ga_[i] = siluf(ga_[i]) * up_[i];
+    if (getenv("QUANT_TRACE_LAYERS") && L == 0) {
+        double ms = 0.0; float mx = 0.0f;
+        for (int i = 0; i < F; i++) { float v = ga_[i]; ms += (double)v * v; float av = std::fabs(v); if (av > mx) mx = av; }
+        std::fprintf(stderr, "[stage] mlp gate0=%.4f up0=%.4f mid0=%.4f midmax=%.4f midrms=%.4f x0=%.4f\n", ga_.data()[0] / (up_.data()[0] != 0 ? 1.0f : 1.0f), up_.data()[0], ga_.data()[0], mx, std::sqrt(ms / F), x[0]);
+    }
     gemm(*th(blk(L, "ffn_down.weight")), ga_.data(), y, 1);
     (void)H;
 }
@@ -1072,8 +1303,14 @@ void Qwen35Engine::blk_gdn_step(int L, const float* x, float* y) {
     float* b = a + nv;
     gemm(*th(blk(L, "attn_qkv.weight")), x, qkv, 1);
     gemm(*th(blk(L, "attn_gate.weight")), x, z, 1);
-    gemm(*th(blk(L, "ssm_alpha.weight")), x, a, 1);
-    gemm(*th(blk(L, "ssm_beta.weight")), x, b, 1);
+    static const bool swap_ab = getenv("QUANT_SWAP_AB") != nullptr;
+    if (!swap_ab) {
+        gemm(*th(blk(L, "ssm_alpha.weight")), x, a, 1);
+        gemm(*th(blk(L, "ssm_beta.weight")), x, b, 1);
+    } else {
+        gemm(*th(blk(L, "ssm_beta.weight")), x, a, 1);
+        gemm(*th(blk(L, "ssm_alpha.weight")), x, b, 1);
+    }
 
     // depthwise causal conv1d (kernel conv_k, kernel-major `cw[k*conv_dim + c]`, silu)
     const float* cw = ssm_conv_[L].data();
@@ -1085,10 +1322,11 @@ void Qwen35Engine::blk_gdn_step(int L, const float* x, float* y) {
         // ggml_ssm_conv: out = sum_k conv_w[k + c*conv_k] * s[k + c*ncs];
         // conv_w GGUF [conv_k][conv_dim] k-major -> cw[k + c*conv_k].
         // conv input = [history(oldest..newest, conv_k-1) ..., current]; current last tap.
+        static const bool conv_rev = getenv("QUANT_CONV_REV") != nullptr;
         for (int k = 0; k < conv_k; k++) {
             float w = cw[(size_t)k + (size_t)c * conv_k];
             float v;
-            if (k < conv_hist) v = cs[(size_t)c * conv_hist + k];      // k=0 -> oldest history
+            if (k < conv_hist) v = cs[(size_t)c * conv_hist + (conv_rev ? (conv_hist - 1 - k) : k)];
             else v = qkv[c];                                            // k=conv_k-1 -> current
             acc += w * v;
         }
@@ -1100,6 +1338,11 @@ void Qwen35Engine::blk_gdn_step(int L, const float* x, float* y) {
         qkv[c] = siluf(acc);
     }
 
+    if (getenv("QUANT_TRACE_LAYERS") && L == 0) {
+        double ms = 0.0; float mx = 0.0f;
+        for (int c = 0; c < conv_dim; c++) { float v = qkv[c]; ms += (double)v * v; float av = std::fabs(v); if (av > mx) mx = av; }
+        std::fprintf(stderr, "[stage] conv acc_rms=%.4f acc_max=%.4f acc_mid=%.4f acc_last=%.4f\n", std::sqrt(ms / conv_dim), mx, qkv[4000], qkv[conv_dim - 1]);
+    }
     // split convolved q/k/v
     const float* q_all = qkv;                       // key_dim
     const float* k_all = qkv + key_dim;             // key_dim
@@ -1125,8 +1368,11 @@ void Qwen35Engine::blk_gdn_step(int L, const float* x, float* y) {
     const float* ksrc = convqkv.data() + key_dim;
     const float* vsrc = convqkv.data() + key_dim * 2;
 
+    const int rep_factor = (nk > 0) ? (nv / nk) : 1;
     for (int h = 0; h < nv; h++) {
-        int kh = h % nk;                                   // ik = iv % n_k_heads
+        // Block grouping matches upstream repeat tiling of k heads to v heads
+        // (kh = h / rep). Interleaved `h % nk` paired wrong k heads to v heads.
+        const int kh = (rep_factor > 0) ? (h / rep_factor) : (h % nk);
         // L2-normalized q/k
         float sq = 0.0f, sk = 0.0f;
         for (int d = 0; d < hk; d++) { float qv = qsrc[(size_t)kh * hk + d]; float kv = ksrc[(size_t)kh * hk + d]; qa[d] = qv; ka[d] = kv; sq += qv * qv; sk += kv * kv; }
@@ -1158,8 +1404,18 @@ void Qwen35Engine::blk_gdn_step(int L, const float* x, float* y) {
         for (int v = 0; v < hv; v++) outp[(size_t)h * hv + v] = ssm_norm[v] * (outv[v] * r) * siluf(zh[v]);
     }
 
+    if (getenv("QUANT_TRACE_LAYERS") && L == 0) {
+        double ms = 0.0; float mx = 0.0f;
+        for (int i = 0; i < value_dim; i++) { float v = outp[i]; ms += (double)v * v; float av = std::fabs(v); if (av > mx) mx = av; }
+        std::fprintf(stderr, "[stage] gdn qkv0=%.4f z0=%.4f a0=%.4f b0=%.4f acc0=%.4f outp0=%.4f outp_rms=%.4f outp_max=%.4f\n", qkv[0], z[0], a[0], b[0], convqkv[0], outp[0], std::sqrt(ms / value_dim), mx);
+    }
     // ssm_out: [hid, value_dim] @ outp[value_dim]
     gemm(*th(blk(L, "ssm_out.weight")), outp, y, 1);
+    if (getenv("QUANT_TRACE_LAYERS") && L == 0) {
+        double ms = 0.0; float mx = 0.0f;
+        for (int i = 0; i < H; i++) { float v = y[i]; ms += (double)v * v; float av = std::fabs(v); if (av > mx) mx = av; }
+        std::fprintf(stderr, "[stage] ssmout y0=%.4f yrms=%.4f ymax=%.4f\n", y[0], std::sqrt(ms / H), mx);
+    }
     (void)q_all; (void)k_all; (void)conv_in;
 }
 
@@ -1225,9 +1481,9 @@ void Qwen35Engine::blk_attn_step(int L, const float* x, float* y, int pos) {
     std::vector<float> attn((size_t)max_kv_);
     std::vector<float> out((size_t)nh * hd);
     for (int h = 0; h < nh; h++) {
-        int kvh = h / kv_per_head;                  // reference ik1 = iv1 % nek1 == h/(nh/nkv) for contiguous
-        // reference uses ik1 = iv1 % nek1! (modulo, not integer-divide). qwen35 n_head=24 kv=4: iv%4.
-        kvh = h % nkv;
+        // Block grouping (reference flash-attn: ik2 = iq2 / rk2). The earlier
+        // interleaved `h % nkv` pairing misaligned q heads with kv heads.
+        const int kvh = h / kv_per_head;
         const float* q = &qq[(size_t)h * hd];
         const float* kbase = kc + (size_t)kvh * max_kv_ * hd;
         const float* vbase = vc + (size_t)kvh * max_kv_ * hd;
@@ -1256,17 +1512,25 @@ void Qwen35Engine::prefill_blk(const std::vector<int>& ids) {
         std::fprintf(stderr, "[dbg] blk_embed id=%d\n", id);
         blk_embed(id, h_.data());
         std::fprintf(stderr, "[dbg] blk_embed done h0=%.4f\n", h_.empty()?0.f:h_[0]);
+        if (getenv("QUANT_TRACE_LAYERS")) { double ms=0; for(int d=0;d<hid_;d++) ms+=(double)h_[d]*h_[d]; std::fprintf(stderr,"[stage] emb rms=%.4f h0=%.4f\n", std::sqrt(ms/hid_), h_[0]); }
         int Lstart = 0;
         for (int L = Lstart; L < n_layer_; L++) {
             rmsnorm_mul(tmp_.data(), h_.data(), ln1_w_[L].data(), hid_);
             bool full = (((L + 1) % full_attn_interval_) == 0);
-            if (full) blk_attn_step(L, tmp_.data(), ob_.data(), (int)pos_); else blk_gdn_step(L, tmp_.data(), ob_.data());
+            if (full) { if (!skip_full_) blk_attn_step(L, tmp_.data(), ob_.data(), (int)pos_); else std::fill(ob_.begin(), ob_.end(), 0.0f); }
+            else { if (!skip_gla_) blk_gdn_step(L, tmp_.data(), ob_.data()); else std::fill(ob_.begin(), ob_.end(), 0.0f); }
             for (int d = 0; d < hid_; d++) h_[d] += ob_[d];
+            if (getenv("QUANT_TRACE_LAYERS") && L == 0) { double ms=0; float mx=0; for(int d=0;d<hid_;d++){float v=h_[d]; ms+=(double)v*v; float av=std::fabs(v); if(av>mx)mx=av;} std::fprintf(stderr,"[stage] postAttn L0 rms=%.4f max=%.4f h0=%.4f\n", std::sqrt(ms/hid_), mx, h_[0]); }
             if ((int)trace_.size() != n_layer_ * hid_) trace_.assign((size_t)n_layer_ * hid_, 0.0f);
             std::memcpy(trace_.data() + (size_t)L * hid_, h_.data(), hid_ * 4);
             rmsnorm_mul(tmp_.data(), h_.data(), ln2_w_[L].data(), hid_);
             blk_mlp_step(L, tmp_.data(), ob_.data());
             for (int d = 0; d < hid_; d++) h_[d] += ob_[d];
+            if (getenv("QUANT_TRACE_LAYERS")) {
+                double ms = 0.0; int nan = 0; float mx = 0.0f;
+                for (int d = 0; d < hid_; d++) { float v = h_[d]; ms += (double)v * v; if (v != v) nan++; float a = std::fabs(v); if (a > mx) mx = a; }
+                std::fprintf(stderr, "[trace] L=%d rms=%.4f max=%.4f nan=%d h0=%.4f\n", L, std::sqrt(ms / hid_), mx, nan, h_[0]);
+            }
         }
         pos_++;
     }
@@ -1284,7 +1548,8 @@ void Qwen35Engine::append_token_blk(int id) {
     for (int L = 0; L < n_layer_; L++) {
         rmsnorm_mul(tmp_.data(), h_.data(), ln1_w_[L].data(), hid_);
         bool full = (((L + 1) % full_attn_interval_) == 0);
-        if (full) blk_attn_step(L, tmp_.data(), ob_.data(), (int)pos_); else blk_gdn_step(L, tmp_.data(), ob_.data());
+        if (full) { if (!skip_full_) blk_attn_step(L, tmp_.data(), ob_.data(), (int)pos_); else std::fill(ob_.begin(), ob_.end(), 0.0f); }
+        else { if (!skip_gla_) blk_gdn_step(L, tmp_.data(), ob_.data()); else std::fill(ob_.begin(), ob_.end(), 0.0f); }
         for (int d = 0; d < hid_; d++) h_[d] += ob_[d];
         if ((int)trace_.size() != n_layer_ * hid_) trace_.assign((size_t)n_layer_ * hid_, 0.0f);
         std::memcpy(trace_.data() + (size_t)L * hid_, h_.data(), hid_ * 4);
