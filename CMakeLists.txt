@@ -269,6 +269,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/kimi_linear.cpp
   src/model/arch/kimi_k3.cpp
   src/model/arch/kimi_k31.cpp
+  src/model/arch/minimax_m3.cpp
   src/model/arch/minimax01.cpp
   src/model/arch/muse_spark.cpp
   src/model/arch/step35.cpp

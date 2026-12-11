@@ -160,6 +160,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Xing40:
         case QuantArch::KimiK3:
         case QuantArch::KimiK31:
+        case QuantArch::MinimaxM3:
             return true;
         default:
             return false;
@@ -359,6 +360,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Xing40:
         case QuantArch::KimiK3:
         case QuantArch::KimiK31:
+        case QuantArch::MinimaxM3:
                 e.wave = 6;
                 break;
             default:
@@ -527,6 +529,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::Xing40: return std::make_unique<FusionXing40Model>();
         case QuantArch::KimiK3: return std::make_unique<FusionKimiK3Model>();
         case QuantArch::KimiK31: return std::make_unique<FusionKimiK31Model>();
+        case QuantArch::MinimaxM3: return std::make_unique<FusionMinimaxM3Model>();
         default: return nullptr;
     }
 }
