@@ -1130,6 +1130,27 @@ private:
     uint32_t head_v_mla_ = 0; // attention.value_length_mla (0 = common head_v)
 };
 
+class FusionDeepseek4Model : public FusionArchModelBase {
+public:
+    explicit FusionDeepseek4Model(QuantArch arch = QuantArch::Deepseek4) : FusionArchModelBase(arch) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+protected:
+    uint32_t indexer_n_head_ = 0;
+    uint32_t indexer_head_size_ = 0;
+    uint32_t indexer_top_k_ = 0;
+};
+
+class FusionDeepseek41Model final : public FusionDeepseek4Model {
+public:
+    FusionDeepseek41Model() : FusionDeepseek4Model(QuantArch::Deepseek41) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 // Mistral4 reuses the DeepSeek2 loader and graph verbatim upstream
 // (llama_model_mistral4 : llama_model_deepseek2, same tensor layout).
 class FusionMistral4Model final : public FusionDeepseek2Model {
