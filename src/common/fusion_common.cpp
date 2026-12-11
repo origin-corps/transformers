@@ -35,7 +35,9 @@
 #  include <windows.h>
 #  include <io.h>
 #else
-#  include <unix.h>
+// No <unix.h> exists on Linux/macOS. The POSIX surface this TU uses is
+// setpriority/PRIO_PROCESS (<sys/resource.h>), isatty/fileno and
+// setenv/unsetenv (<unistd.h>/<cstdlib>); both headers suffice.
 #  include <sys/resource.h>
 #  include <unistd.h>
 #endif

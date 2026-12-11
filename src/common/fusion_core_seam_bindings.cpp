@@ -523,7 +523,10 @@ void pick_weighted(fusion_core_sampler * s, fusion_token_data_array * cur) {
     }
     double sum_cum = 0.0;
     for (size_t i = 0; i < cur->size; ++i) {
-        const float p = std::expf(cur->data[i].logit - max_l);
+        // std::exp (double overload, narrowed to float) -- std::expf is
+        // not a member of namespace std on libstdc++/libc++ (MSVC accepts
+        // it via <cmath> extensions; GCC/Clang CI legs reject it).
+        const float p = static_cast<float>(std::exp(static_cast<double>(cur->data[i].logit) - max_l));
         cur->data[i].p = p;
         sum_cum += p;
     }
