@@ -665,6 +665,22 @@ private:
     FusionTensor value_embd_; // model-level per-token value embeddings ("value_embd")
 };
 
+class FusionHyV4Model final : public FusionArchModelBase {
+public:
+    FusionHyV4Model() : FusionArchModelBase(QuantArch::HyV4) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    uint32_t head_k_mla_ = 0;
+    uint32_t head_v_mla_ = 0;
+    uint32_t indexer_n_head_ = 0;
+    uint32_t indexer_head_size_ = 0;
+    uint32_t indexer_top_k_ = 0;
+    std::vector<bool> indexer_full_;
+};
+
 class FusionHyV3Model final : public FusionArchModelBase {
 public:
     FusionHyV3Model() : FusionArchModelBase(QuantArch::HyV3) {}
