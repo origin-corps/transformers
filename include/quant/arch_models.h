@@ -682,6 +682,30 @@ private:
     std::vector<bool> indexer_full_;
 };
 
+// HyV4Flash: HyV4 iHC trunk plus sandwich norms, SWA/sparse layer
+// mix over one MLA geometry, latent routed experts, and an optional
+// Engram/PLE hash module. Trunk recorded in full; indexer selection
+// and Engram hash lookup are recorded-node no-ops (see
+// hy_v4_flash.cpp scope note). NextN/MTP excluded.
+class FusionHyV4FlashModel final : public FusionArchModelBase {
+public:
+    FusionHyV4FlashModel() : FusionArchModelBase(QuantArch::HyV4Flash) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    uint32_t head_k_mla_ = 0;
+    uint32_t head_v_mla_ = 0;
+    uint32_t indexer_n_head_ = 0;
+    uint32_t indexer_head_size_ = 0;
+    uint32_t indexer_top_k_ = 0;
+    uint32_t indexer_kpool_ = 0;
+    bool indexer_kpool_select_tail_ = false;
+    std::vector<bool> indexer_full_;
+    std::vector<int> engram_layers_;
+};
+
 class FusionHyV3Model final : public FusionArchModelBase {
 public:
     FusionHyV3Model() : FusionArchModelBase(QuantArch::HyV3) {}
