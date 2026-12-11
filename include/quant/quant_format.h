@@ -162,6 +162,11 @@ public:
     // Get format info for a tensor
     std::vector<Format> tensor_formats(const std::string& name) const;
 
+    // Bounded raw view of the mapped file (wire-section consumers in
+    // adapters parse trailing bytes through this; never owned).
+    const uint8_t* raw_data() const { return valid_ ? data_ : nullptr; }
+    size_t raw_size() const { return valid_ ? file_size_ : 0; }
+
 private:
     std::unique_ptr<MappedFile> mapped_file_;
     const uint8_t* data_;
