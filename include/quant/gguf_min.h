@@ -127,6 +127,13 @@ struct File {
     std::vector<std::string> tokens;                   // tokenizer.ggml.tokens
     std::vector<int32_t> token_type;                   // tokenizer.ggml.token_type
     std::vector<std::string> merges;                   // tokenizer.ggml.merges
+    // PrismML hadamard metadata (prism.hadamard.* string/I32 arrays).
+    // Captured so streaming consumers can un-rotate stored pre-folded
+    // weights; empty when absent (honest no-op, never synthesized).
+    std::vector<std::string> prism_weight_names;       // prism.hadamard.weight_names
+    std::vector<std::string> prism_inverse_weight_names; // prism.hadamard.inverse_weight_names
+    std::vector<int32_t> prism_sign_widths;            // prism.hadamard.sign_widths
+    std::vector<int32_t> prism_sign_values;            // prism.hadamard.sign_values
 
     bool has(const std::string& n) const { return by_name.count(n) != 0; }
     const Tensor* find(const std::string& n) const {
@@ -180,7 +187,7 @@ inline bool read_value(Reader& r, uint32_t t, const std::string& key, File& out)
         case 4: { uint32_t v = r.u32(); if (t==4) out.kv_u64[key]=v; return r.ok; } // uint32
         case 5: { int32_t v = r.i32(); out.kv_u64[key]=(uint64_t)(int64_t)v; return r.ok; } // int32
         case 6: { float v = r.f32(); out.kv_f64[key]=v; return r.ok; } // float32
-        case 7: r.u8(); return r.ok;                                  // bool
+        case 7: { uint8_t v = r.u8(); out.kv_u64[key]=v; return r.ok; } // bool (captured 0/1)
         case 8: { std::string s = r.str(); out.kv_str[key]=s; return r.ok; } // string
         case 10: { uint64_t v = r.u64(); out.kv_u64[key]=v; return r.ok; }   // uint64
         case 11: { int64_t v = (int64_t)r.u64(); out.kv_u64[key]=(uint64_t)v; return r.ok; } // int64
@@ -188,15 +195,33 @@ inline bool read_value(Reader& r, uint32_t t, const std::string& key, File& out)
         case 9: { // array
             uint32_t et = r.u32(); uint64_t n = r.u64();
             if (!r.ok) return false;
-            // capture known tokenizer arrays
-            bool cap_str = (key == "tokenizer.ggml.tokens" || key == "tokenizer.ggml.merges");
-            bool cap_i32 = (key == "tokenizer.ggml.token_type");
+            // capture known tokenizer + prism.hadamard arrays
+            bool cap_str = (key == "tokenizer.ggml.tokens" || key == "tokenizer.ggml.merges" ||
+                            key == "prism.hadamard.weight_names" ||
+                            key == "prism.hadamard.inverse_weight_names");
+            bool cap_i32 = (key == "tokenizer.ggml.token_type" ||
+                            key == "prism.hadamard.sign_widths" ||
+                            key == "prism.hadamard.sign_values");
             for (uint64_t i = 0; i < n; i++) {
                 if (et == 8) { std::string s = r.str(); if (!r.ok) return false;
-                    if (cap_str) { if (key=="tokenizer.ggml.tokens") out.tokens.push_back(s); else out.merges.push_back(s); } }
+                    if (cap_str) {
+                        if (key=="tokenizer.ggml.tokens") out.tokens.push_back(s);
+                        else if (key=="tokenizer.ggml.merges") out.merges.push_back(s);
+                        else if (key=="prism.hadamard.weight_names") out.prism_weight_names.push_back(s);
+                        else out.prism_inverse_weight_names.push_back(s);
+                    } }
                 else {
-                    // recurse skipping scalar; capture int32 for token_type
-                    if (cap_i32 && et == 5) { int32_t v = r.i32(); out.token_type.push_back(v); }
+                    // recurse skipping scalar; capture int32 arrays
+                    if (cap_i32 && et == 5) { int32_t v = r.i32();
+                        if (key=="tokenizer.ggml.token_type") out.token_type.push_back(v);
+                        else if (key=="prism.hadamard.sign_widths") out.prism_sign_widths.push_back(v);
+                        else out.prism_sign_values.push_back(v);
+                    }
+                    else if (cap_i32 && et == 4) { uint32_t v = r.u32();
+                        if (key=="prism.hadamard.sign_widths") out.prism_sign_widths.push_back((int32_t)v);
+                        else if (key=="prism.hadamard.sign_values") out.prism_sign_values.push_back((int32_t)v);
+                        else out.token_type.push_back((int32_t)v);
+                    }
                     else {
                         // skip one scalar of type et
                         File dummy;
@@ -230,7 +255,11 @@ inline File::File(File&& o) noexcept
       , tensors(std::move(o.tensors)), by_name(std::move(o.by_name)),
         kv_str(std::move(o.kv_str)), kv_u64(std::move(o.kv_u64)),
         kv_f64(std::move(o.kv_f64)), tokens(std::move(o.tokens)),
-        token_type(std::move(o.token_type)), merges(std::move(o.merges)) {
+        token_type(std::move(o.token_type)), merges(std::move(o.merges)),
+        prism_weight_names(std::move(o.prism_weight_names)),
+        prism_inverse_weight_names(std::move(o.prism_inverse_weight_names)),
+        prism_sign_widths(std::move(o.prism_sign_widths)),
+        prism_sign_values(std::move(o.prism_sign_values)) {
     o.map_ptr = nullptr; o.map_size = 0;
 #if defined(_WIN32)
     o.map_handle = nullptr; o.file_handle = nullptr;
@@ -255,6 +284,10 @@ inline File& File::operator=(File&& o) noexcept {
         kv_str = std::move(o.kv_str); kv_u64 = std::move(o.kv_u64);
         kv_f64 = std::move(o.kv_f64); tokens = std::move(o.tokens);
         token_type = std::move(o.token_type); merges = std::move(o.merges);
+        prism_weight_names = std::move(o.prism_weight_names);
+        prism_inverse_weight_names = std::move(o.prism_inverse_weight_names);
+        prism_sign_widths = std::move(o.prism_sign_widths);
+        prism_sign_values = std::move(o.prism_sign_values);
     }
     return *this;
 }
