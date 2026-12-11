@@ -1146,6 +1146,18 @@ private:
     uint32_t head_v_mla_ = 0; // attention.value_length_mla (0 = common head_v)
 };
 
+class FusionXing40Model final : public FusionArchModelBase {
+public:
+    FusionXing40Model() : FusionArchModelBase(QuantArch::Xing40) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    uint32_t head_k_mla_ = 0;
+    uint32_t head_v_mla_ = 0;
+};
+
 class FusionDeepseek4Model : public FusionArchModelBase {
 public:
     explicit FusionDeepseek4Model(QuantArch arch = QuantArch::Deepseek4) : FusionArchModelBase(arch) {}
