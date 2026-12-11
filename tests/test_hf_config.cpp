@@ -30,7 +30,7 @@ namespace {
 
 int failures = 0;
 
-void check(bool cond, const char* label) {
+void check(bool cond, const char * label) {
     if (!cond) {
         std::printf("FAIL: %s\n", label);
         ++failures;
@@ -39,11 +39,17 @@ void check(bool cond, const char* label) {
     }
 }
 
-bool near(double a, double b) { return std::fabs(a - b) < 1e-9; }
+// Named hfconfig_near (not near): <windows.h> via quant/vocab.h ->
+// quant/gguf_min.h pulls shared/minwindef.h, which empty-macros the
+// identifiers near/far on Windows; a function named near() then fails
+// to compile under MSVC/clang-cl (C2062 / expected unqualified-id).
+bool hfconfig_near(double a, double b) {
+    return std::fabs(a - b) < 1e-9;
+}
 
 using namespace quant::adapters;
 
-HfPretrainedConfig parse_ok(const std::string& text, const char* label) {
+HfPretrainedConfig parse_ok(const std::string & text, const char * label) {
     HfPretrainedConfig cfg;
     std::string error;
     if (!parse_hf_pretrained_config(text, cfg, error)) {
@@ -74,16 +80,17 @@ void test_pretrained_config() {
         "bos_token_id": 128000,
         "pad_token_id": null,
         "use_cache": true
-    })", "llama");
+    })",
+                              "llama");
     check(cfg.model_type == "llama", "pretrained model_type");
     check(cfg.architectures.size() == 1 && cfg.architectures[0] == "LlamaForCausalLM", "pretrained architectures");
     check(cfg.vocab_size && *cfg.vocab_size == 32000, "pretrained vocab_size");
     check(cfg.hidden_size && *cfg.hidden_size == 4096, "pretrained hidden_size");
     check(cfg.num_hidden_layers && *cfg.num_hidden_layers == 32, "pretrained layers");
     check(cfg.num_key_value_heads && *cfg.num_key_value_heads == 8, "pretrained kv heads");
-    check(cfg.rope_theta && near(*cfg.rope_theta, 500000.0), "pretrained rope_theta");
+    check(cfg.rope_theta && hfconfig_near(*cfg.rope_theta, 500000.0), "pretrained rope_theta");
     check(cfg.rope_scaling_type == "yarn", "pretrained rope_scaling type from rope_scaling.type");
-    check(cfg.rope_scaling_factor && near(*cfg.rope_scaling_factor, 2.5), "pretrained rope factor");
+    check(cfg.rope_scaling_factor && hfconfig_near(*cfg.rope_scaling_factor, 2.5), "pretrained rope factor");
     check(cfg.rope_original_max_position_embeddings && *cfg.rope_original_max_position_embeddings == 4096,
           "pretrained rope original max pos");
     check(cfg.tie_word_embeddings && !*cfg.tie_word_embeddings, "pretrained tie_word_embeddings false");
@@ -111,7 +118,8 @@ void test_pretrained_config() {
             "rope_theta": 1000000.0,
             "rms_norm_eps": 0.000001
         }
-    })", "gemma3 overlay");
+    })",
+                                  "gemma3 overlay");
     check(overlay.has_text_overlay, "overlay detected");
     check(overlay.hidden_size && *overlay.hidden_size == 2304, "overlay hidden_size wins over root");
     check(overlay.vocab_size && *overlay.vocab_size == 262208, "overlay falls back to root vocab_size");
@@ -142,16 +150,17 @@ void test_generation_config() {
         "num_beams": 4,
         "max_new_tokens": 512,
         "transformers_version": "4.57.0"
-    })", gen, error);
+    })",
+                                               gen, error);
     check(ok, "generation config parses");
     check(gen.bos_token_ids.size() == 1 && gen.bos_token_ids[0] == 128000, "gen bos");
     check(gen.eos_token_ids.size() == 2 && gen.eos_token_ids[1] == 128008, "gen eos list");
     check(gen.pad_token_id && *gen.pad_token_id == 128004, "gen pad");
     check(gen.do_sample && *gen.do_sample, "gen do_sample");
-    check(gen.temperature && near(*gen.temperature, 0.6), "gen temperature");
-    check(gen.top_p && near(*gen.top_p, 0.9), "gen top_p");
+    check(gen.temperature && hfconfig_near(*gen.temperature, 0.6), "gen temperature");
+    check(gen.top_p && hfconfig_near(*gen.top_p, 0.9), "gen top_p");
     check(gen.top_k && *gen.top_k == 40, "gen top_k");
-    check(gen.repetition_penalty && near(*gen.repetition_penalty, 1.05), "gen repetition_penalty");
+    check(gen.repetition_penalty && hfconfig_near(*gen.repetition_penalty, 1.05), "gen repetition_penalty");
     check(gen.max_new_tokens && *gen.max_new_tokens == 512, "gen max_new_tokens");
     check(gen.transformers_version == "4.57.0", "gen transformers_version");
 
@@ -162,7 +171,8 @@ void test_generation_config() {
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
     {
-        std::ofstream(dir / "config.json") << R"({"model_type":"llama","hidden_size":32,"num_hidden_layers":2,"num_attention_heads":4,"vocab_size":50})";
+        std::ofstream(dir / "config.json")
+            << R"({"model_type":"llama","hidden_size":32,"num_hidden_layers":2,"num_attention_heads":4,"vocab_size":50})";
         std::ofstream(dir / "generation_config.json") << R"({"do_sample":false,"temperature":1.0})";
     }
     HfConfigBundle bundle;
@@ -174,7 +184,7 @@ void test_generation_config() {
     check(!load_hf_config_bundle(dir.string(), missing, error), "bundle missing config fails");
 }
 
-quant::MockArchSpec mock_spec_from_hparams(const HfArchMapping& mapping) {
+quant::MockArchSpec mock_spec_from_hparams(const HfArchMapping & mapping) {
     quant::MockArchSpec spec;
     spec.wire = mapping.wire_arch;
     spec.n_vocab = mapping.hp.n_vocab;
@@ -189,16 +199,19 @@ quant::MockArchSpec mock_spec_from_hparams(const HfArchMapping& mapping) {
     return spec;
 }
 
-void check_mock_graph(const HfArchMapping& mapping, const char* label, bool expect_moe) {
+void check_mock_graph(const HfArchMapping & mapping, const char * label, bool expect_moe) {
     const auto spec = mock_spec_from_hparams(mapping);
     auto res = quant::make_arch_model_from_bytes(quant::build_mock_dense_bytes(spec));
-    if (!res.model) std::printf("  factory error (%s): %s\n", label, res.error.c_str());
+    if (!res.model)
+        std::printf("  factory error (%s): %s\n", label, res.error.c_str());
     check(res.model != nullptr, label);
-    if (!res.model) return;
-    const quant::FusionUbatch ub{3, 3, 1};
+    if (!res.model)
+        return;
+    const quant::FusionUbatch ub{ 3, 3, 1 };
     auto graph = res.model->build_arch_graph(ub, {});
     check(graph != nullptr, "mock graph built");
-    if (!graph) return;
+    if (!graph)
+        return;
     check(graph->t_logits.ne_dim(0) == static_cast<int64_t>(mapping.hp.n_vocab), "mock graph logits vocab dim");
     check(graph->t_logits.ne_dim(1) == 3, "mock graph logits batch dim");
     if (expect_moe) {
@@ -217,7 +230,8 @@ void test_arch_mapping() {
         "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 128, "rope_theta": 10000.0,
         "sliding_window": 4096, "rms_norm_eps": 0.00001, "tie_word_embeddings": false
-    })", "mistral"));
+    })",
+                                                            "mistral"));
     check(mistral.ok, "mistral (GAP) maps");
     check(mistral.wire_arch == "llama", "mistral backbone wire llama");
     check(mistral.hp.n_embd == 32 && mistral.hp.n_layer_all == 2 && mistral.hp.n_head_ == 4 &&
@@ -234,7 +248,8 @@ void test_arch_mapping() {
         "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
         "num_local_experts": 4, "num_experts_per_tok": 2,
         "max_position_embeddings": 128, "rope_theta": 1000000.0
-    })", "mixtral"));
+    })",
+                                                            "mixtral"));
     check(mixtral.ok && mixtral.wire_arch == "llama", "mixtral (GAP) maps to llama MoE");
     check(mixtral.hp.n_expert == 4 && mixtral.hp.n_expert_used == 2, "mixtral expert counts");
     check_mock_graph(mixtral, "mixtral mock graph (llama MoE)", true);
@@ -244,7 +259,8 @@ void test_arch_mapping() {
         "model_type": "internlm3", "architectures": ["InternLM3ForCausalLM"],
         "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
         "intermediate_size": 64, "vocab_size": 50, "max_position_embeddings": 128
-    })", "internlm3"));
+    })",
+                                                              "internlm3"));
     check(internlm3.ok && internlm3.wire_arch == "llama", "internlm3 (GAP) maps to llama");
     check(internlm3.hp.n_head_kv_ == 4, "internlm3 kv heads default to attention heads");
     check_mock_graph(internlm3, "internlm3 mock graph (llama backbone)", false);
@@ -256,7 +272,8 @@ void test_arch_mapping() {
         "hidden_size": 2048, "num_hidden_layers": 16, "num_attention_heads": 16,
         "num_key_value_heads": 16, "intermediate_size": 8192, "vocab_size": 50304,
         "max_position_embeddings": 8192, "rope_theta": 500000.0
-    })", "olmo3"));
+    })",
+                                                          "olmo3"));
     check(olmo3.ok && olmo3.wire_arch == "olmo2", "olmo3 (GAP) maps to olmo2");
     check(olmo3.hp.n_embd_head_k_ == 128 && olmo3.hp.n_embd == 2048, "olmo3 head dim");
 
@@ -265,7 +282,8 @@ void test_arch_mapping() {
         "model_type": "phi", "architectures": ["PhiForCausalLM"],
         "n_embd": 2560, "n_layer": 32, "n_head": 32, "n_inner": 10240,
         "vocab_size": 51200, "rotary_dim": 80, "max_position_embeddings": 2048
-    })", "phi"));
+    })",
+                                                        "phi"));
     check(phi.ok && phi.wire_arch == "phi2", "phi (GAP) maps to phi2");
     check(phi.hp.n_embd == 2560 && phi.hp.n_ff == 10240, "phi geometry from n_embd/n_inner");
     check(phi.hp.n_rot_ == 80, "phi rotary_dim -> n_rot");
@@ -274,7 +292,8 @@ void test_arch_mapping() {
     const auto bigcode = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "gpt_bigcode", "n_embd": 1024, "n_layer": 24, "n_head": 16,
         "n_inner": 4096, "vocab_size": 49152
-    })", "gpt_bigcode"));
+    })",
+                                                            "gpt_bigcode"));
     check(bigcode.ok && bigcode.wire_arch == "starcoder2", "gpt_bigcode (GAP) maps to starcoder2");
 
     // Explicit head_dim with non-divisible hidden (gemma-style).
@@ -283,7 +302,8 @@ void test_arch_mapping() {
         "text_config": {"hidden_size": 2304, "num_hidden_layers": 26, "num_attention_heads": 4,
                         "num_key_value_heads": 1, "intermediate_size": 9216, "vocab_size": 262208,
                         "head_dim": 256, "sliding_window": 1024, "max_position_embeddings": 131072}
-    })", "gemma3 mapping"));
+    })",
+                                                           "gemma3 mapping"));
     check(gemma3.ok && gemma3.wire_arch == "gemma3", "gemma3 text config maps");
     check(gemma3.hp.n_embd_head_k_ == 256 && gemma3.hp.n_head_kv_ == 1, "gemma3 head geometry");
 
@@ -294,11 +314,12 @@ void test_arch_mapping() {
         "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 128, "rope_theta": 8000000.0,
         "layer_norm_eps": 1e-5, "logit_scale": 0.0625, "tie_word_embeddings": true
-    })", "cohere"));
+    })",
+                                                           "cohere"));
     check(cohere.ok, "cohere (GAP) maps");
     check(cohere.wire_arch == "command-r", "cohere backbone wire command-r");
-    check(cohere.hp.n_embd == 32 && cohere.hp.n_layer_all == 2 && cohere.hp.n_head_ == 4 &&
-              cohere.hp.n_head_kv_ == 4 && cohere.hp.n_ff == 64,
+    check(cohere.hp.n_embd == 32 && cohere.hp.n_layer_all == 2 && cohere.hp.n_head_ == 4 && cohere.hp.n_head_kv_ == 4 &&
+              cohere.hp.n_ff == 64,
           "cohere hparams geometry");
     check(cohere.tie_word_embeddings && *cohere.tie_word_embeddings, "cohere tied embeddings recorded");
 
@@ -308,7 +329,8 @@ void test_arch_mapping() {
         "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
         "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 128, "rope_theta": 10000.0, "sliding_window": 8192
-    })", "ministral"));
+    })",
+                                                              "ministral"));
     check(ministral.ok && ministral.wire_arch == "qwen2", "ministral (GAP) maps to qwen2");
     check(ministral.hp.n_head_kv_ == 2 && ministral.hp.n_embd_head_k_ == 8, "ministral geometry");
     check(ministral.sliding_window && *ministral.sliding_window == 8192, "ministral sliding window recorded");
@@ -320,7 +342,8 @@ void test_arch_mapping() {
         "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
         "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 4096, "rope_theta": 10000.0, "rms_norm_eps": 1e-8
-    })", "helium"));
+    })",
+                                                           "helium"));
     check(helium.ok && helium.wire_arch == "llama", "helium (GAP) maps to llama");
     check(helium.hp.f_norm_rms_eps == 1e-8f, "helium rms norm eps passthrough");
     check_mock_graph(helium, "helium mock graph (llama backbone)", false);
@@ -335,7 +358,8 @@ void test_arch_mapping() {
         "num_local_experts": 4, "num_experts_per_tok": 2,
         "shared_intermediate_size": 16,
         "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
-    })", "granitemoeshared"));
+    })",
+                                                                     "granitemoeshared"));
     check(granitemoeshared.ok && granitemoeshared.wire_arch == "granitemoe",
           "granitemoeshared (GAP) maps to granitemoe");
     check(granitemoeshared.hp.n_expert == 4 && granitemoeshared.hp.n_expert_used == 2 &&
@@ -350,7 +374,8 @@ void test_arch_mapping() {
         "num_key_value_heads": 1, "intermediate_size": 64, "vocab_size": 50,
         "n_routed_experts": 4, "num_experts_per_tok": 6,
         "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
-    })", "sarvam_moe"));
+    })",
+                                                           "sarvam_moe"));
     check(sarvam.ok && sarvam.wire_arch == "bailingmoe2", "sarvam_moe (GAP) maps to bailingmoe2");
     check(sarvam.hp.n_expert == 4 && sarvam.hp.n_expert_used == 6 && sarvam.hp.n_head_kv_ == 1,
           "sarvam_moe expert geometry");
@@ -363,11 +388,11 @@ void test_arch_mapping() {
         "num_local_experts": 4, "num_experts_per_tok": 2,
         "shared_intermediate_size": 16, "sliding_window": 4096,
         "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
-    })", "granitemoe_swa"));
-    check(granitemoe_swa.ok && granitemoe_swa.wire_arch == "granite_swa",
-          "granitemoe_swa (GAP) maps to granite_swa");
-    check(granitemoe_swa.hp.n_expert == 4 && granitemoe_swa.hp.n_ff_shexp == 16 &&
-              granitemoe_swa.sliding_window && *granitemoe_swa.sliding_window == 4096,
+    })",
+                                                                   "granitemoe_swa"));
+    check(granitemoe_swa.ok && granitemoe_swa.wire_arch == "granite_swa", "granitemoe_swa (GAP) maps to granite_swa");
+    check(granitemoe_swa.hp.n_expert == 4 && granitemoe_swa.hp.n_ff_shexp == 16 && granitemoe_swa.sliding_window &&
+              *granitemoe_swa.sliding_window == 4096,
           "granitemoe_swa expert/sliding geometry");
 
     // GAP family: granitemoehybrid -> granitehybrid (hparams-level; ssm
@@ -381,7 +406,8 @@ void test_arch_mapping() {
         "shared_intermediate_size": 16,
         "layer_types": ["mamba", "attention"],
         "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
-    })", "granitemoehybrid"));
+    })",
+                                                                     "granitemoehybrid"));
     check(granitemoehybrid.ok && granitemoehybrid.wire_arch == "granitehybrid",
           "granitemoehybrid (GAP) maps to granitehybrid");
     check(granitemoehybrid.hp.n_expert == 4 && granitemoehybrid.hp.n_ff_shexp == 16,
@@ -394,7 +420,8 @@ void test_arch_mapping() {
         "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00000015625,
         "partial_rotary_factor": 0.5, "attention_bias": true
-    })", "glm"));
+    })",
+                                                            "glm"));
     check(glm_new.ok && glm_new.wire_arch == "chatglm", "glm (GAP) maps to chatglm");
     check(glm_new.hp.n_head_kv_ == 2 && glm_new.hp.n_rot_ == 4, "glm partial rotary dims");
     check(glm_new.hp.f_norm_rms_eps > 0.0f && glm_new.hp.f_norm_rms_eps < 1e-6f, "glm tiny rms eps");
@@ -407,7 +434,8 @@ void test_arch_mapping() {
         "partial_rotary_factor": 0.5,
         "layers_block_type": ["linear_attention", "full_attention"],
         "max_position_embeddings": 128, "rope_theta": 10000.0, "rms_norm_eps": 0.00001
-    })", "bamba"));
+    })",
+                                                          "bamba"));
     check(bamba.ok && bamba.wire_arch == "granitehybrid", "bamba (GAP) maps to granitehybrid");
     check(bamba.hp.n_rot_ == 4 && bamba.hp.n_expert == 0, "bamba dense + partial rotary geometry");
 
@@ -422,7 +450,8 @@ void test_arch_mapping() {
         "rope_parameters": {"rope_type": "llama3", "rope_theta": 1000000.0, "factor": 16.0,
                             "high_freq_factor": 4.0, "low_freq_factor": 1.0,
                             "original_max_position_embeddings": 8192}
-    })", "cwm"));
+    })",
+                                                        "cwm"));
     check(cwm.ok && cwm.wire_arch == "llama", "cwm (GAP) maps to llama");
     check(cwm.hp.n_embd_head_k_ == 128 && cwm.hp.n_head_kv_ == 2, "cwm geometry");
     check(cwm.sliding_window && *cwm.sliding_window == 8192, "cwm sliding window recorded");
@@ -435,7 +464,8 @@ void test_arch_mapping() {
         "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 2048, "rope_theta": 10000.0, "rms_norm_eps": 0.000001,
         "tie_word_embeddings": false, "use_post_norm": true
-    })", "hyperclovax"));
+    })",
+                                                                "hyperclovax"));
     check(hyperclovax.ok && hyperclovax.wire_arch == "granite", "hyperclovax (GAP) maps to granite");
     check(hyperclovax.hp.n_head_kv_ == 4 && hyperclovax.hp.n_ff == 64, "hyperclovax geometry");
 
@@ -446,10 +476,10 @@ void test_arch_mapping() {
         "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
         "head_dim": 256, "max_position_embeddings": 8192, "rms_norm_eps": 0.000001,
         "sliding_window": 4096, "query_pre_attn_scalar": 256
-    })", "vaultgemma"));
+    })",
+                                                               "vaultgemma"));
     check(vaultgemma.ok && vaultgemma.wire_arch == "gemma2", "vaultgemma (GAP) maps to gemma2");
-    check(vaultgemma.hp.n_embd_head_k_ == 256 && vaultgemma.sliding_window &&
-              *vaultgemma.sliding_window == 4096,
+    check(vaultgemma.hp.n_embd_head_k_ == 256 && vaultgemma.sliding_window && *vaultgemma.sliding_window == 4096,
           "vaultgemma geometry + sliding recorded");
 
     // GAP family: ministral3 -> mistral3 backbone (hparams-level; yarn +
@@ -463,10 +493,10 @@ void test_arch_mapping() {
         "rope_parameters": {"type": "yarn", "rope_theta": 1000000.0, "factor": 16.0,
                             "original_max_position_embeddings": 16384,
                             "llama_4_scaling_beta": 0.1}
-    })", "ministral3"));
+    })",
+                                                               "ministral3"));
     check(ministral3.ok && ministral3.wire_arch == "mistral3", "ministral3 (GAP) maps to mistral3");
-    check(ministral3.hp.n_embd_head_k_ == 128 && ministral3.sliding_window &&
-              *ministral3.sliding_window == 4096,
+    check(ministral3.hp.n_embd_head_k_ == 128 && ministral3.sliding_window && *ministral3.sliding_window == 4096,
           "ministral3 geometry + sliding recorded");
 
     // GAP family: biogpt -> gpt2 backbone (hparams-level; learned
@@ -477,7 +507,8 @@ void test_arch_mapping() {
         "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 1024, "layer_norm_eps": 0.000000000001,
         "scale_embedding": true, "tie_word_embeddings": true
-    })", "biogpt"));
+    })",
+                                                           "biogpt"));
     check(biogpt.ok && biogpt.wire_arch == "gpt2", "biogpt (GAP) maps to gpt2");
     check(biogpt.hp.n_ctx_train == 1024 && biogpt.hp.n_head_kv_ == 4, "biogpt geometry (MHA)");
 
@@ -489,7 +520,8 @@ void test_arch_mapping() {
         "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
         "n_routed_experts": 4, "num_experts_per_tok": 2,
         "max_position_embeddings": 128, "rms_norm_eps": 0.00001
-    })", "glm4_moe_lite"));
+    })",
+                                                                  "glm4_moe_lite"));
     check(glm4_moe_lite.ok && glm4_moe_lite.wire_arch == "deepseek2", "glm4_moe_lite (GAP) maps to deepseek2");
     check(glm4_moe_lite.hp.n_expert == 4 && glm4_moe_lite.hp.n_expert_used == 2, "glm4_moe_lite experts");
 
@@ -498,7 +530,8 @@ void test_arch_mapping() {
         "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
         "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
         "head_dim": 128, "max_position_embeddings": 128, "rms_norm_eps": 0.00001
-    })", "solar_open"));
+    })",
+                                                               "solar_open"));
     check(solar_open.ok && solar_open.wire_arch == "glm4moe", "solar_open (GAP) maps to glm4moe");
 
     const auto hunyuan_dense = hf_config_to_arch_hparams(parse_ok(R"({
@@ -506,7 +539,8 @@ void test_arch_mapping() {
         "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
         "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 128, "rms_norm_eps": 0.00001
-    })", "hunyuan_v1_dense"));
+    })",
+                                                                  "hunyuan_v1_dense"));
     check(hunyuan_dense.ok && hunyuan_dense.wire_arch == "hunyuan-dense", "hunyuan_v1_dense (GAP) maps");
 
     const auto hunyuan_moe = hf_config_to_arch_hparams(parse_ok(R"({
@@ -515,7 +549,8 @@ void test_arch_mapping() {
         "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
         "num_experts": 4, "moe_topk": 2,
         "max_position_embeddings": 128, "rms_norm_eps": 0.00001
-    })", "hunyuan_v1_moe"));
+    })",
+                                                                "hunyuan_v1_moe"));
     check(hunyuan_moe.ok && hunyuan_moe.wire_arch == "hunyuan-moe", "hunyuan_v1_moe (GAP) maps");
     check(hunyuan_moe.hp.n_expert == 4, "hunyuan_v1_moe experts");
 
@@ -525,7 +560,8 @@ void test_arch_mapping() {
         "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
         "qk_nope_head_dim": 128, "qk_rope_head_dim": 64, "v_head_dim": 128,
         "max_position_embeddings": 128, "rms_norm_eps": 0.000001
-    })", "youtu"));
+    })",
+                                                          "youtu"));
     check(youtu.ok && youtu.wire_arch == "deepseek2", "youtu (GAP) maps to deepseek2");
 
     const auto glm_dsa = hf_config_to_arch_hparams(parse_ok(R"({
@@ -533,7 +569,8 @@ void test_arch_mapping() {
         "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
         "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 128, "rms_norm_eps": 0.00001
-    })", "glm_moe_dsa"));
+    })",
+                                                            "glm_moe_dsa"));
     check(glm_dsa.ok && glm_dsa.wire_arch == "glm-dsa", "glm_moe_dsa (GAP) maps to glm-dsa (builder pending)");
 
     const auto mimo = hf_config_to_arch_hparams(parse_ok(R"({
@@ -541,7 +578,8 @@ void test_arch_mapping() {
         "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
         "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
         "head_dim": 128, "max_position_embeddings": 128, "rms_norm_eps": 0.00001
-    })", "mimo_v2_flash"));
+    })",
+                                                         "mimo_v2_flash"));
     check(mimo.ok && mimo.wire_arch == "mimo2", "mimo_v2_flash (GAP) maps to mimo2 (builder pending)");
 
     const auto zaya = hf_config_to_arch_hparams(parse_ok(R"({
@@ -549,7 +587,8 @@ void test_arch_mapping() {
         "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
         "num_key_value_heads": 2, "intermediate_size": 64, "vocab_size": 50,
         "head_dim": 128, "max_position_embeddings": 128, "rms_norm_eps": 0.00001
-    })", "zaya"));
+    })",
+                                                         "zaya"));
     check(zaya.ok && zaya.wire_arch == "zaya1", "zaya (GAP) maps to zaya1 (builder pending)");
 
     // Segment-5 families (batch 12): specs/builders landed; hf_config rules.
@@ -560,7 +599,8 @@ void test_arch_mapping() {
         "head_dim": 128, "max_position_embeddings": 128, "rms_norm_eps": 0.000001,
         "linear_key_head_dim": 128, "linear_value_head_dim": 128,
         "linear_num_key_heads": 4, "linear_num_value_heads": 16
-    })", "qwen3_next"));
+    })",
+                                                              "qwen3_next"));
     check(qwen3next.ok && qwen3next.wire_arch == "qwen3next", "qwen3_next maps to qwen3next");
 
     const auto kimi = hf_config_to_arch_hparams(parse_ok(R"({
@@ -568,7 +608,8 @@ void test_arch_mapping() {
         "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
         "num_key_value_heads": 4, "intermediate_size": 64, "vocab_size": 50,
         "max_position_embeddings": 128, "rms_norm_eps": 0.00001
-    })", "kimi_linear"));
+    })",
+                                                         "kimi_linear"));
     check(kimi.ok && kimi.wire_arch == "kimi-linear", "kimi_linear maps to kimi-linear");
 
     const auto muse = hf_config_to_arch_hparams(parse_ok(R"({
@@ -578,7 +619,8 @@ void test_arch_mapping() {
         "moe_hidden_size": 16, "moe_intermediate_size": 64, "num_local_experts": 4,
         "num_experts_per_tok": 2, "max_position_embeddings": 128, "rms_norm_eps": 0.00001,
         "sliding_window": 2048
-    })", "muse_spark"));
+    })",
+                                                         "muse_spark"));
     check(muse.ok && muse.wire_arch == "muse-spark", "muse_spark maps to muse-spark");
     check(muse.hp.n_expert == 4 && muse.sliding_window && *muse.sliding_window == 2048,
           "muse_spark experts + sliding recorded");
@@ -587,23 +629,26 @@ void test_arch_mapping() {
     const auto bert = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "bert", "hidden_size": 768, "num_hidden_layers": 12,
         "num_attention_heads": 12, "intermediate_size": 3072, "vocab_size": 30522
-    })", "bert negative"));
+    })",
+                                                         "bert negative"));
     check(!bert.ok && bert.error.find("bert") != std::string::npos, "bert encoder rejected with reason");
     const auto vit = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "vit", "architectures": ["ViTForImageClassification"],
         "hidden_size": 768, "num_hidden_layers": 12, "num_attention_heads": 12,
         "intermediate_size": 3072, "vocab_size": 1000
-    })", "vit negative"));
+    })",
+                                                        "vit negative"));
     check(!vit.ok, "vit vision rejected");
 
     // Negative: missing geometry fields fail.
     const auto missing = hf_config_to_arch_hparams(parse_ok(R"({
         "model_type": "llama", "num_hidden_layers": 2, "vocab_size": 50
-    })", "missing hidden"));
+    })",
+                                                            "missing hidden"));
     check(!missing.ok && missing.error.find("hidden_size") != std::string::npos, "missing hidden_size rejected");
 }
 
-const char* kSpaceMark = "\xE2\x96\x81"; // U+2581
+const char * kSpaceMark = "\xE2\x96\x81";  // U+2581
 
 void test_tokenizer_bpe() {
     HfTokenizerSpec spec;
@@ -621,7 +666,8 @@ void test_tokenizer_bpe() {
             "unk_token": "<|endoftext|>"
         },
         "added_tokens": [{"id": 0, "content": "<|endoftext|>", "special": true}]
-    })", spec, error);
+    })",
+                                            spec, error);
     check(ok, "bpe tokenizer.json parses");
     check(spec.model_kind == HfTokenizerModelKind::Bpe, "bpe model kind");
     check(spec.tokens_by_id.size() == 4 && spec.tokens_by_id[2].size() > 0, "bpe vocab by id");
@@ -653,8 +699,8 @@ quant::VocabConfig make_manual_wpm() {
     cfg.clean_spaces = true;
     cfg.normalizer.lowercase = true;
     cfg.normalizer.strip_accents = true;
-    auto T = [&](const std::string& text, quant::TokenAttr attr) {
-        cfg.tokens.push_back(quant::TokenData{text, 0.0f, attr});
+    auto T = [&](const std::string & text, quant::TokenAttr attr) {
+        cfg.tokens.push_back(quant::TokenData{ text, 0.0f, attr });
     };
     T("<pad>", quant::TokenAttr::Control);
     T("[UNK]", quant::TokenAttr::Unknown);
@@ -687,7 +733,8 @@ void test_tokenizer_wordpiece() {
             {"id": 2, "content": "[CLS]", "special": true},
             {"id": 3, "content": "[SEP]", "special": true}
         ]
-    })", spec, error);
+    })",
+                                            spec, error);
     check(ok, "wordpiece tokenizer.json parses");
     check(spec.model_kind == HfTokenizerModelKind::WordPiece, "wordpiece model kind");
     check(spec.cls_id == 2 && spec.sep_id == 3 && spec.unk_id == 1 && spec.pad_id == 0, "wordpiece special ids");
@@ -703,14 +750,14 @@ void test_tokenizer_wordpiece() {
     // Equivalence: HF WordPiece fixture == hand-built WPM session.
     quant::Vocab from_hf(mapped.config);
     quant::Vocab manual(make_manual_wpm());
-    const std::vector<std::string> probes = {"Hello world", "HELLO", "hello!", "helloz", "zzq"};
-    for (const std::string& probe : probes) {
+    const std::vector<std::string> probes = { "Hello world", "HELLO", "hello!", "helloz", "zzq" };
+    for (const std::string & probe : probes) {
         check(from_hf.tokenize(probe, false) == manual.tokenize(probe, false),
               "wordpiece tokenize equivalence (no special)");
         check(from_hf.tokenize(probe, true) == manual.tokenize(probe, true),
               "wordpiece tokenize equivalence (add_special)");
     }
-    check(from_hf.tokenize("Hello world", true) == std::vector<quant::TokenId>{2, 4, 7, 3},
+    check(from_hf.tokenize("Hello world", true) == std::vector<quant::TokenId>{ 2, 4, 7, 3 },
           "wordpiece add_special bos+sep ids");
 }
 
@@ -723,8 +770,8 @@ quant::VocabConfig make_manual_ugm() {
     cfg.pad_id = 0;
     cfg.add_space_prefix = true;
     cfg.add_eos = true;
-    auto T = [&](const std::string& text, float score, quant::TokenAttr attr) {
-        cfg.tokens.push_back(quant::TokenData{text, score, attr});
+    auto T = [&](const std::string & text, float score, quant::TokenAttr attr) {
+        cfg.tokens.push_back(quant::TokenData{ text, score, attr });
     };
     T("<pad>", 0.0f, quant::TokenAttr::Control);
     T("</s>", 0.0f, quant::TokenAttr::Control);
@@ -775,16 +822,15 @@ void test_tokenizer_unigram() {
 
     quant::Vocab from_hf(mapped.config);
     quant::Vocab manual(make_manual_ugm());
-    const std::vector<std::string> probes = {"hello world", "zz", "hello   world"};
-    for (const std::string& probe : probes) {
+    const std::vector<std::string> probes = { "hello world", "zz", "hello   world" };
+    for (const std::string & probe : probes) {
         check(from_hf.tokenize(probe, false) == manual.tokenize(probe, false),
               "unigram tokenize equivalence (no special)");
         check(from_hf.tokenize(probe, true) == manual.tokenize(probe, true),
               "unigram tokenize equivalence (add_special)");
     }
-    check(from_hf.tokenize("hello world", false) == std::vector<quant::TokenId>{3, 6},
-          "unigram viterbi best path");
-    check(from_hf.tokenize("hello world", true) == std::vector<quant::TokenId>{3, 6, 1},
+    check(from_hf.tokenize("hello world", false) == std::vector<quant::TokenId>{ 3, 6 }, "unigram viterbi best path");
+    check(from_hf.tokenize("hello world", true) == std::vector<quant::TokenId>{ 3, 6, 1 },
           "unigram add_special appends eos");
 }
 
@@ -798,8 +844,7 @@ void test_tokenizer_errors() {
           "non-contiguous vocab rejected");
     check(!parse_hf_tokenizer_spec(R"({"model":{"type":"BPE","vocab":{"a":5}}})", spec, error),
           "out-of-range vocab id rejected");
-    check(!parse_hf_tokenizer_spec(R"({"model":{"type":"BPE"}})", spec, error),
-          "missing vocab rejected");
+    check(!parse_hf_tokenizer_spec(R"({"model":{"type":"BPE"}})", spec, error), "missing vocab rejected");
     check(!parse_hf_tokenizer_spec(R"({"model":{"type":"BPE","vocab":{"a":0},"merges":[1]}})", spec, error),
           "malformed merges rejected");
 
@@ -807,8 +852,7 @@ void test_tokenizer_errors() {
     check(parse_hf_tokenizer_spec(R"({"model":{"type":"CharLevel","vocab":{"a":0}}})", unknown, error),
           "unknown model type still parses structurally");
     const auto mapped = vocab_config_from_hf_tokenizer_spec(unknown);
-    check(!mapped.ok && mapped.error.find("CharLevel") != std::string::npos,
-          "unknown model type mapping fails loudly");
+    check(!mapped.ok && mapped.error.find("CharLevel") != std::string::npos, "unknown model type mapping fails loudly");
 }
 
 void test_shared_json() {
@@ -819,7 +863,7 @@ void test_shared_json() {
     check(doc && !parse_json_text(R"({"a": 1} trailing)"), "shared json rejects trailing garbage");
 }
 
-} // namespace
+}  // namespace
 
 int main() {
     test_shared_json();
