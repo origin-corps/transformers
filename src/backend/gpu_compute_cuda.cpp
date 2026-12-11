@@ -66,8 +66,8 @@ static const char* CUDA_PTX_CODE = R"(
 .address_size 64
 
 .visible .entry gemm_kernel(
-	.param .f32 alpha, .param .u64 A, .param .u64 B, .param .f32 beta, .param .u64 C,
-	.param .u32 M, .param .u32 N, .param .u32 K) {
+    .param .f32 alpha, .param .u64 A, .param .u64 B, .param .f32 beta, .param .u64 C,
+    .param .u32 M, .param .u32 N, .param .u32 K) {
     .reg .u32 %tx, %ty, %bx, %by, %rCol, %rRow, %rM, %rN, %rK, %k, %aIdx, %bIdx, %cIdx;
     .reg .f32 %fA, %fB, %fSum, %fAlpha, %fBeta, %fC;
     .reg .pred %pExit, %pK;

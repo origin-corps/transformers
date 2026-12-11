@@ -35,6 +35,15 @@
 #    undef ERROR
 #  endif
 #endif
+#if defined(__unix__) || defined(__APPLE__)
+// POSIX headers must be included at global scope (before namespace
+// quant::gguf opens) or ::open/::mmap etc. end up declared inside the
+// namespace and ::-qualified calls fail to find them.
+#  include <fcntl.h>
+#  include <sys/mman.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 namespace quant {
 namespace gguf {
@@ -277,10 +286,6 @@ inline void FileMapHolder::unmap(File& out) {
     out.map_size = 0;
 }
 #elif defined(__unix__) || defined(__APPLE__)
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 inline bool FileMapHolder::map_ro(const std::string& path, const uint8_t*& ptr, uint64_t& size, File& out) {
     int fd = ::open(path.c_str(), O_RDONLY);
     if (fd < 0) return false;
