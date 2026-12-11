@@ -63,6 +63,7 @@ private:
         uint32_t rows = 0; uint32_t cols = 0;
         // ---- GGUF native backend ----
         bool gguf = false;            // tensor lives in `gguf_blob_`, not `reader_`
+        uint64_t raw_off64 = 0;       // wire-mode absolute offset (`.quant` >4GiB-safe)
         uint32_t blk_w = 256;         // weights per block (.quant 256; GGUF Q2_0 64)
         uint32_t raw_off = 0;         // byte offset of tensor data within `gguf_blob_`
         uint32_t raw_block_bytes = 0; // bytes per block (.quant varies; GGUF Q2_0 18)
@@ -115,6 +116,14 @@ private:
     std::unique_ptr<gguf::File> gguf_file_;   // parsed GGUF (blob + KV + tensors)
     bool gguf_hadamard_ = false;              // prism.hadamard.* present (NOT silently applied; honest report)
     uint32_t gguf_hadamard_block_ = 0;
+    // Wire-carrying `.quant`: tensor payloads live only in the QW01
+    // section (zero native blocks for non-F32). Decoded through the
+    // same GGUF arms over the QuantReader mapping.
+    bool wire_ = false;
+    const uint8_t* wire_base_ = nullptr;
+    uint64_t wire_size_ = 0;
+    std::unordered_map<std::string, uint64_t> wire_numel_;
+    bool try_load_wire_section();
 
     QuantReader* reader_;
     bool ok_;
