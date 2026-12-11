@@ -10,6 +10,7 @@
 
 #include <quant/arch_model.h>
 
+#include <stdexcept>
 #include <utility>
 
 namespace quant {
@@ -1403,6 +1404,164 @@ private:
     uint32_t indexer_top_k_ = 0;
     std::vector<bool> indexer_full_;
     std::vector<uint8_t> kv_source_; // per-layer KV source (empty = own KV)
+};
+
+class FusionKimiK3Model : public FusionArchModelBase {
+public:
+    FusionKimiK3Model() : FusionArchModelBase(QuantArch::KimiK3) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+    // Set by load_arch_tensors when output_res_score is present.
+    const FusionTensor& output_res_score() const { return output_res_score_; }
+    void set_output_res_score(FusionTensor t) { output_res_score_ = std::move(t); }
+
+    int64_t head_k() const { return static_cast<int64_t>(head_k_mla_); }
+    int64_t head_v() const { return static_cast<int64_t>(head_v_mla_); }
+    bool is_recurrent(int i) const { return i < static_cast<int>(recurrent_.size()) && recurrent_[static_cast<size_t>(i)]; }
+
+protected:
+    std::vector<bool> recurrent_; // per-layer KDA (true) vs MLA attention (false), probed
+    uint32_t head_k_mla_ = 0;
+    uint32_t head_v_mla_ = 0;
+    FusionTensor output_res_score_;
+    // K3.1 DSA indexer (0 in plain K3).
+    uint32_t indexer_n_head_ = 0;
+    uint32_t indexer_head_size_ = 0;
+    uint32_t indexer_top_k_ = 0;
+    int64_t indexer_n_head() const { return static_cast<int64_t>(indexer_n_head_); }
+    int64_t indexer_head_size() const { return static_cast<int64_t>(indexer_head_size_); }
+
+template <typename Derived>
+void load_k3_tensors(Derived& base, bool is31) {
+    const auto& hp = base.hparams();
+    const int64_t n_embd = hp.n_embd;
+    const int64_t n_vocab = hp.n_vocab;
+    const int64_t n_layer = hp.n_layer();
+    const int64_t n_head = hp.n_head();
+    const int64_t n_ff = hp.n_ff;
+    const int64_t n_expert = hp.n_expert;
+    const int64_t head_dim = hp.n_embd_head_kda;
+    const int64_t d_inner = head_dim * n_head;
+    const int64_t d_conv = hp.ssm_d_conv;
+    const int64_t kv_lora = hp.n_lora_kv;
+    const int64_t q_lora = hp.n_lora_q;
+    const int64_t rope_dim = hp.n_rot();
+    if (head_dim <= 0 || d_conv <= 0 || kv_lora <= 0 || rope_dim <= 0) {
+        throw std::runtime_error("kimi-k3: bad KDA/MLA dims");
+    }
+
+    base.tok_embd_ = base.create_tensor(base.tn("token_embd", "weight"), {n_embd, n_vocab}, kTensorRequired);
+    base.output_norm_ = base.create_tensor(base.tn("output_norm", "weight"), {n_embd}, kTensorRequired);
+    base.output_ = base.create_tensor(base.tn("output", "weight"), {n_embd, n_vocab}, kTensorNotRequired);
+    if (!base.output_.present) {
+        base.output_ = base.create_tensor(base.tn("token_embd", "weight"), {n_embd, n_vocab}, kTensorDuplicated);
+    }
+    if (hp.attn_res_block_size > 0) {
+        base.set_output_res_score(base.create_tensor(base.tn("output_res_score", "weight"), {n_embd}, kTensorRequired));
+    }
+
+    const int64_t n_embd_latent = hp.n_expert_latent > 0 ? static_cast<int64_t>(hp.n_expert_latent) : n_embd;
+
+    for (int i = 0; i < n_layer; ++i) {
+        auto& layer = base.layer(i);
+        const bool is_recr = base.is_recurrent(i);
+
+        layer.set("attn_norm", base.create_tensor(base.tn("attn_norm", "weight", i), {n_embd}, kTensorRequired));
+        layer.set("ffn_norm", base.create_tensor(base.tn("ffn_norm", "weight", i), {n_embd}, kTensorRequired));
+        if (hp.attn_res_block_size > 0) {
+            layer.set("attn_res_score", base.create_tensor(base.tn("attn_res_score", "weight", i), {n_embd}, kTensorRequired));
+            layer.set("ffn_res_score", base.create_tensor(base.tn("ffn_res_score", "weight", i), {n_embd}, kTensorRequired));
+        }
+
+        if (is_recr) {
+            auto conv = [&](const char* stem) {
+                FusionTensor t = base.create_tensor(base.tn(stem, "weight", i), {d_conv, 1, d_inner, 1}, kTensorNotRequired);
+                return t.present ? t : base.create_tensor(base.tn(stem, "weight", i), {d_conv, 1, d_inner}, kTensorRequired);
+            };
+            layer.set("ssm_q_conv", conv("ssm_conv1d_q"));
+            layer.set("ssm_k_conv", conv("ssm_conv1d_k"));
+            layer.set("ssm_v_conv", conv("ssm_conv1d_v"));
+            base.create_qkv_tensors(layer, i, n_embd, d_inner, d_inner, d_inner, kTensorRequired);
+            layer.set("ssm_f_a", base.create_tensor(base.tn("ssm_f_a", "weight", i), {n_embd, head_dim}, kTensorRequired));
+            layer.set("ssm_f_b", base.create_tensor(base.tn("ssm_f_b", "weight", i), {head_dim, d_inner}, kTensorRequired));
+            layer.set("ssm_beta", base.create_tensor(base.tn("ssm_beta", "weight", i), {n_embd, n_head}, kTensorRequired));
+            layer.set("ssm_a", base.create_tensor(base.tn("ssm_a", "", i), {n_head}, kTensorRequired));
+            layer.set("ssm_dt_b", base.create_tensor(base.tn("ssm_dt", "bias", i), {d_inner}, kTensorRequired));
+            layer.set("ssm_g", base.create_tensor(base.tn("ssm_g", "weight", i), {n_embd, d_inner}, kTensorRequired));
+            layer.set("ssm_norm", base.create_tensor(base.tn("ssm_norm", "weight", i), {head_dim}, kTensorRequired));
+            layer.set("wo", base.create_tensor(base.tn("attn_output", "weight", i), {d_inner, n_embd}, kTensorRequired));
+        } else {
+            if (q_lora > 0) {
+                layer.set("wq_a", base.create_tensor(base.tn("attn_q_a", "weight", i), {n_embd, q_lora}, kTensorRequired));
+                layer.set("attn_q_a_norm", base.create_tensor(base.tn("attn_q_a_norm", "weight", i), {q_lora}, kTensorRequired));
+                layer.set("wq_b", base.create_tensor(base.tn("attn_q_b", "weight", i), {q_lora, n_head * base.head_k()}, kTensorRequired));
+            } else {
+                layer.set("wq", base.create_tensor(base.tn("attn_q", "weight", i), {n_embd, n_head * base.head_k()}, kTensorRequired));
+            }
+            layer.set("wkv_a_mqa", base.create_tensor(base.tn("attn_kv_a_mqa", "weight", i),
+                                                      {n_embd, kv_lora + rope_dim}, kTensorRequired));
+            layer.set("attn_kv_a_norm", base.create_tensor(base.tn("attn_kv_a_norm", "weight", i), {kv_lora}, kTensorRequired));
+            layer.set("wk_b", base.create_tensor(base.tn("attn_k_b", "weight", i),
+                                                  {base.head_k() - rope_dim, kv_lora, n_head}, kTensorRequired));
+            layer.set("wv_b", base.create_tensor(base.tn("attn_v_b", "weight", i),
+                                                  {kv_lora, base.head_v(), n_head}, kTensorRequired));
+            layer.set("wqkv_gate", base.create_tensor(base.tn("attn_gate", "weight", i),
+                                                        {n_embd, n_head * base.head_v()}, kTensorNotRequired));
+            if (is31) {
+                layer.set("indexer_attn_q_b", base.create_tensor(base.tn("indexer_attn_q_b", "weight", i),
+                                                                  {q_lora, base.indexer_n_head() * base.indexer_head_size()},
+                                                                  kTensorNotRequired));
+                layer.set("indexer_attn_k", base.create_tensor(base.tn("indexer_attn_k", "weight", i),
+                                                                {n_embd, base.indexer_head_size()}, kTensorNotRequired));
+                layer.set("indexer_k_norm", base.create_tensor(base.tn("indexer_k_norm", "weight", i),
+                                                                {base.indexer_head_size()}, kTensorNotRequired));
+                layer.set("indexer_k_norm_b", base.create_tensor(base.tn("indexer_k_norm", "bias", i),
+                                                                  {base.indexer_head_size()}, kTensorNotRequired));
+                layer.set("indexer_proj", base.create_tensor(base.tn("indexer_proj", "weight", i),
+                                                              {n_embd, base.indexer_n_head()}, kTensorNotRequired));
+            }
+            layer.set("wo", base.create_tensor(base.tn("attn_output", "weight", i), {n_head * base.head_v(), n_embd}, kTensorRequired));
+        }
+
+        if (static_cast<uint32_t>(i) < hp.n_layer_dense_lead) {
+            layer.set("ffn_gate", base.create_tensor(base.tn("ffn_gate", "weight", i), {n_embd, n_ff}, kTensorRequired));
+            layer.set("ffn_up", base.create_tensor(base.tn("ffn_up", "weight", i), {n_embd, n_ff}, kTensorRequired));
+            layer.set("ffn_down", base.create_tensor(base.tn("ffn_down", "weight", i), {n_ff, n_embd}, kTensorRequired));
+        } else {
+            if (n_expert == 0) throw std::runtime_error("n_expert must be > 0 for this MoE arch");
+            if (hp.n_expert_used == 0) throw std::runtime_error("n_expert_used must be > 0 for this MoE arch");
+            uint32_t n_ff_exp_u32 = 0;
+            const int64_t n_ff_exp = hp.ff_exp_at(static_cast<uint32_t>(i), n_ff_exp_u32)
+                                         ? static_cast<int64_t>(n_ff_exp_u32)
+                                         : n_ff / hp.n_expert_used;
+
+            layer.set("ffn_gate_inp", base.create_tensor(base.tn("ffn_gate_inp", "weight", i), {n_embd, n_expert}, kTensorRequired));
+            layer.set("ffn_exp_probs_b", base.create_tensor(base.tn("exp_probs_b", "bias", i), {n_expert}, kTensorRequired));
+            layer.set("ffn_gate_exps", base.create_tensor(base.tn("ffn_gate_exps", "weight", i), {n_embd_latent, n_ff_exp, n_expert}, kTensorRequired));
+            layer.set("ffn_up_exps", base.create_tensor(base.tn("ffn_up_exps", "weight", i), {n_embd_latent, n_ff_exp, n_expert}, kTensorRequired));
+            layer.set("ffn_down_exps", base.create_tensor(base.tn("ffn_down_exps", "weight", i), {n_ff_exp, n_embd_latent, n_expert}, kTensorRequired));
+            if (hp.n_expert_latent > 0) {
+                layer.set("ffn_routed_down", base.create_tensor(base.tn("ffn_routed_down", "weight", i), {n_embd, n_embd_latent}, kTensorRequired));
+                layer.set("ffn_routed_up", base.create_tensor(base.tn("ffn_routed_up", "weight", i), {n_embd_latent, n_embd}, kTensorRequired));
+                layer.set("ffn_routed_norm", base.create_tensor(base.tn("ffn_routed_norm", "weight", i), {n_embd_latent}, kTensorNotRequired));
+            }
+            const int64_t n_ff_shexp = n_ff_exp * (hp.n_expert_shared > 0 ? static_cast<int64_t>(hp.n_expert_shared) : 1);
+            layer.set("ffn_gate_shexp", base.create_tensor(base.tn("ffn_gate_shexp", "weight", i), {n_embd, n_ff_shexp}, kTensorNotRequired));
+            layer.set("ffn_up_shexp", base.create_tensor(base.tn("ffn_up_shexp", "weight", i), {n_embd, n_ff_shexp}, kTensorNotRequired));
+            layer.set("ffn_down_shexp", base.create_tensor(base.tn("ffn_down_shexp", "weight", i), {n_ff_shexp, n_embd}, kTensorNotRequired));
+        }
+    }
+}
+};
+
+class FusionKimiK31Model final : public FusionKimiK3Model {
+public:
+    FusionKimiK31Model() : FusionKimiK3Model() { arch_ = QuantArch::KimiK31; }
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
 };
 
 } // namespace quant
