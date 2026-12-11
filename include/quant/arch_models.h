@@ -870,6 +870,61 @@ private:
     FusionTensor tok_norm_;
 };
 
+// Metis16: multi-pass depth-memory decoder over physical layers.
+// Streams [n_s, n_embd, nt] with per-pass static mix matrices.
+// SSM layers run through the shared mamba base; the depth-memory
+// bank (mem_read/mem_write with running state) is recorded as plain
+// projections over a zero-initialized bank (see metis16.cpp scope note:
+// no cross-ubatch bank state exists in this IR).
+class FusionMetis16Model : public FusionArchModelBase {
+public:
+    explicit FusionMetis16Model(QuantArch arch = QuantArch::Metis16) : FusionArchModelBase(arch) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+    const FusionTensor& stream_embd() const { return stream_embd_; }
+    int64_t n_pass() const { return n_pass_; }
+    int64_t n_layer_phys() const { return n_layer_phys_; }
+    int64_t n_mem() const { return static_cast<int64_t>(hparams_.metis_n_mem); }
+    int64_t n_route() const { return static_cast<int64_t>(hparams_.metis_n_route); }
+    const FusionTensor& dm_state_write() const { return dm_state_write_; }
+    const FusionTensor& dm_meta_write() const { return dm_meta_write_; }
+    const FusionTensor& dm_entry_bias() const { return dm_entry_bias_; }
+    const FusionTensor& dm_query() const { return dm_query_; }
+    const FusionTensor& dm_query_b() const { return dm_query_b_; }
+    const FusionTensor& dm_key() const { return dm_key_; }
+    const FusionTensor& dm_key_b() const { return dm_key_b_; }
+    const FusionTensor& dm_value() const { return dm_value_; }
+    const FusionTensor& dm_value_b() const { return dm_value_b_; }
+    const FusionTensor& dm_out() const { return dm_out_; }
+    const FusionTensor& dm_out_b() const { return dm_out_b_; }
+    const FusionTensor& dm_route_state() const { return dm_route_state_; }
+    const FusionTensor& dm_route_retr() const { return dm_route_retr_; }
+    const FusionTensor& dm_route_diff() const { return dm_route_diff_; }
+    const FusionTensor& dm_route_hist() const { return dm_route_hist_; }
+    const FusionTensor& dm_route_b() const { return dm_route_b_; }
+    const FusionTensor& dm_stream_gate() const { return dm_stream_gate_; }
+    const FusionTensor& dm_stream_gate_b() const { return dm_stream_gate_b_; }
+    const FusionTensor& cont_hidden_state() const { return cont_hidden_state_; }
+    const FusionTensor& cont_hidden_retr() const { return cont_hidden_retr_; }
+    const FusionTensor& cont_hidden_diff() const { return cont_hidden_diff_; }
+    const FusionTensor& cont_hidden_route() const { return cont_hidden_route_; }
+    const FusionTensor& cont_hidden_b() const { return cont_hidden_b_; }
+    const FusionTensor& cont_output() const { return cont_output_; }
+    const FusionTensor& cont_output_b() const { return cont_output_b_; }
+
+protected:
+    int64_t n_pass_ = 1;
+    int64_t n_layer_phys_ = 0;
+    FusionTensor stream_embd_;
+    FusionTensor dm_state_write_, dm_meta_write_, dm_entry_bias_, dm_query_, dm_query_b_;
+    FusionTensor dm_key_, dm_key_b_, dm_value_, dm_value_b_, dm_out_, dm_out_b_;
+    FusionTensor dm_route_state_, dm_route_retr_, dm_route_diff_, dm_route_hist_, dm_route_b_;
+    FusionTensor dm_stream_gate_, dm_stream_gate_b_;
+    FusionTensor cont_hidden_state_, cont_hidden_retr_, cont_hidden_diff_, cont_hidden_route_;
+    FusionTensor cont_hidden_b_, cont_output_, cont_output_b_;
+};
+
 class FusionPhimoeModel final : public FusionArchModelBase {
 public:
     FusionPhimoeModel() : FusionArchModelBase(QuantArch::Phimoe) {}
