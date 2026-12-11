@@ -1189,29 +1189,29 @@ void Trainer::inject_gradient_noise(int step) {
 float Trainer::mtp_loss(const std::vector<Tensor>& mtp_logits, const Tensor& labels) {
     int num_heads = mtp_logits.size();
     if (num_heads == 0) return 0.0f;
-    
+
     int64_t B = labels.dim(0);
     int64_t S = labels.dim(1);
-    
+
     float total_loss = 0.0f;
-    
+
     for (int h = 0; h < num_heads; h++) {
         // Shift labels by h + 1 for future token prediction
         Tensor shifted_labels(Shape{B, S}, DType::F32);
         shifted_labels.zero_();
         const float* ld = labels.data<float>();
         float* sld = shifted_labels.data<float>();
-        
+
         for (int64_t b = 0; b < B; b++) {
             for (int64_t s = 0; s < S - (h + 1); s++) {
                 sld[b * S + s] = ld[b * S + s + (h + 1)];
             }
         }
-        
+
         Tensor ce = AutogradEngine::cross_entropy_op(mtp_logits[h], shifted_labels);
         total_loss += *(const float*)ce.data();
     }
-    
+
     return total_loss / (float)num_heads;
 }
 

@@ -318,19 +318,19 @@ L_EXIT:
 L_K1:
     setp.ge.u32 %p_k, %k_idx, %slen;
     @%p_k bra L_K1_END;
-    
+
     mov.f32 %score, 0.0;
     mov.u32 %d_idx, 0;
 L_D1:
     setp.ge.u32 %p_d, %d_idx, %hdim;
     @%p_d bra L_D1_END;
-    
+
     mad.lo.u32 %idx, %q_idx, %hdim, %d_idx; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrQ, %offset;
     ld.global.f32 %fQ, [%ptr];
-    
+
     mad.lo.u32 %idx, %k_idx, %hdim, %d_idx; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrK, %offset;
     ld.global.f32 %fK, [%ptr];
-    
+
     fma.rn.f32 %score, %fQ, %fK, %score;
     add.u32 %d_idx, %d_idx, 1; bra L_D1;
 L_D1_END:
@@ -344,19 +344,19 @@ L_K1_END:
 L_K2:
     setp.ge.u32 %p_k, %k_idx, %slen;
     @%p_k bra L_K2_END;
-    
+
     mov.f32 %score, 0.0;
     mov.u32 %d_idx, 0;
 L_D2:
     setp.ge.u32 %p_d, %d_idx, %hdim;
     @%p_d bra L_D2_END;
-    
+
     mad.lo.u32 %idx, %q_idx, %hdim, %d_idx; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrQ, %offset;
     ld.global.f32 %fQ, [%ptr];
-    
+
     mad.lo.u32 %idx, %k_idx, %hdim, %d_idx; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrK, %offset;
     ld.global.f32 %fK, [%ptr];
-    
+
     fma.rn.f32 %score, %fQ, %fK, %score;
     add.u32 %d_idx, %d_idx, 1; bra L_D2;
 L_D2_END:
@@ -371,26 +371,26 @@ L_K2_END:
 L_D3:
     setp.ge.u32 %p_d, %d_idx, %hdim;
     @%p_d bra L_D3_END;
-    
+
     mov.f32 %out_val, 0.0;
     mov.u32 %k_idx, 0;
 L_K3:
     setp.ge.u32 %p_k, %k_idx, %slen;
     @%p_k bra L_K3_END;
-    
+
     mov.f32 %score, 0.0;
     .reg .u32 %d2;
     mov.u32 %d2, 0;
 L_D4:
     setp.ge.u32 %p_exit, %d2, %hdim;
     @%p_exit bra L_D4_END;
-    
+
     mad.lo.u32 %idx, %q_idx, %hdim, %d2; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrQ, %offset;
     ld.global.f32 %fQ, [%ptr];
-    
+
     mad.lo.u32 %idx, %k_idx, %hdim, %d2; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrK, %offset;
     ld.global.f32 %fK, [%ptr];
-    
+
     fma.rn.f32 %score, %fQ, %fK, %score;
     add.u32 %d2, %d2, 1; bra L_D4;
 L_D4_END:
@@ -398,17 +398,17 @@ L_D4_END:
     sub.f32 %score, %score, %max_score;
     mul.f32 %score, %score, 1.44269504; ex2.approx.f32 %exp_score, %score;
     div.approx.f32 %exp_score, %exp_score, %sum_exp;
-    
+
     mad.lo.u32 %idx, %k_idx, %hdim, %d_idx; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrV, %offset;
     ld.global.f32 %fV, [%ptr];
-    
+
     fma.rn.f32 %out_val, %exp_score, %fV, %out_val;
     add.u32 %k_idx, %k_idx, 1; bra L_K3;
 L_K3_END:
-    
+
     mad.lo.u32 %idx, %q_idx, %hdim, %d_idx; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrO, %offset;
     st.global.f32 [%ptr], %out_val;
-    
+
     add.u32 %d_idx, %d_idx, 1; bra L_D3;
 L_D3_END:
 
@@ -425,11 +425,11 @@ L_EXIT:
 
     mov.u32 %tid, %tid.x;
     ld.param.u32 %rN, [N];
-    
+
     mov.f32 %val, 0.0;
     setp.ge.u32 %p, %tid, %rN;
     @%p bra L_STORE_SMEM;
-    
+
     ld.param.u64 %ptrX, [X];
     cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset;
@@ -455,7 +455,7 @@ L_REDUCE:
     cvt.u64.u32 %offset, %stride; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
     ld.shared.f32 %val2, [%ptr];
     add.f32 %val, %val, %val2;
-    
+
     cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
     st.shared.f32 [%ptr], %val;
 
@@ -485,11 +485,11 @@ L_EXIT:
 
     mov.u32 %tid, %tid.x;
     ld.param.u32 %rN, [N];
-    
+
     mov.f32 %val, -1000000.0;
     setp.ge.u32 %p, %tid, %rN;
     @%p bra L_STORE_SMEM;
-    
+
     ld.param.u64 %ptrX, [X];
     cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset;
@@ -515,7 +515,7 @@ L_REDUCE:
     cvt.u64.u32 %offset, %stride; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
     ld.shared.f32 %val2, [%ptr];
     max.f32 %val, %val, %val2;
-    
+
     cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
     st.shared.f32 [%ptr], %val;
 
@@ -541,7 +541,7 @@ L_EXIT:
     .reg .pred %p;
     .reg .f32 %val;
     .reg .u64 %ptrEO, %ptrRI, %ptrOut, %ptr, %offset;
-    
+
     mov.u32 %t, %ctaid.x;
     ld.param.u32 %ntok, [num_tokens];
     setp.ge.u32 %p, %t, %ntok;
@@ -580,7 +580,7 @@ L_EXIT:
     .reg .pred %p;
     .reg .f32 %val;
     .reg .u64 %ptrIn, %ptrRI, %ptrEI, %ptr, %offset;
-    
+
     mov.u32 %t, %ctaid.x;
     ld.param.u32 %ntok, [num_tokens];
     setp.ge.u32 %p, %t, %ntok;
@@ -672,7 +672,7 @@ L_NORM_LOOP:
 
     mad.lo.u32 %idx, %row, %rCols, %col; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrY, %offset; st.global.f32 [%ptr], %fVal;
-    
+
     add.u32 %col, %col, 1; bra L_NORM_LOOP;
 L_EXIT:
     ret;
@@ -712,7 +712,7 @@ struct GPUComputeCuda::Impl {
     PFN_cuMemGetInfo cuMemGetInfo = nullptr;
     PFN_cuMemHostRegister cuMemHostRegister = nullptr;
     PFN_cuMemHostUnregister cuMemHostUnregister = nullptr;
-    
+
     std::vector<CUdeviceptr> bufs;
     std::mutex mtx;
 
@@ -736,7 +736,7 @@ struct GPUComputeCuda::Impl {
 
     bool init(int64_t device_id) {
         if (!load_lib()) return false;
-        
+
         cuInit = (PFN_cuInit)load_func("cuInit");
         cuDeviceGet = (PFN_cuDeviceGet)load_func("cuDeviceGet");
         cuDeviceTotalMem = (PFN_cuDeviceTotalMem)load_func("cuDeviceTotalMem");
@@ -763,12 +763,12 @@ struct GPUComputeCuda::Impl {
         if (cuInit(0) != CUDA_SUCCESS) return false;
         if (cuDeviceGet(&device, (int)device_id) != CUDA_SUCCESS) return false;
         if (cuCtxCreate(&context, 0, device) != CUDA_SUCCESS) return false;
-        
+
         if (cuStreamCreate(&compute_stream, 0) != CUDA_SUCCESS) return false;
         if (cuStreamCreate(&copy_stream, 0) != CUDA_SUCCESS) return false;
 
         if (cuModuleLoadData(&module, CUDA_PTX_CODE) != CUDA_SUCCESS) return false;
-        
+
         cuModuleGetFunction(&f_gemm, module, "gemm_kernel");
         cuModuleGetFunction(&f_relu, module, "relu_kernel");
         cuModuleGetFunction(&f_silu, module, "silu_kernel");

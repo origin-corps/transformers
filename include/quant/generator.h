@@ -25,14 +25,14 @@ struct GenerationResult {
 class Generator {
 public:
     Generator(Model* model, Tokenizer* tokenizer);
-    
+
     std::vector<int> generate_tokens(const std::vector<int>& input_ids,
                                       const SamplerConfig& cfg);
     std::string generate(const std::string& prompt, const SamplerConfig& cfg);
     void generate_stream(const std::string& prompt, const SamplerConfig& cfg,
                           std::function<void(const std::string&)> on_token);
     GenerationResult generate_full(const std::string& prompt, const SamplerConfig& cfg);
-    
+
 private:
     Model* model_;
     Tokenizer* tokenizer_;
@@ -84,36 +84,36 @@ struct StreamingConfig {
 class StreamingGenerator {
 public:
     StreamingGenerator(Model* model, Tokenizer* tokenizer, uint64_t seed = 42);
-    
+
     void set_event_handler(const TokenEventHandler& handler);
-    
+
     bool generate(const std::vector<int>& prompt_ids, const StreamingConfig& cfg);
     bool generate(const std::string& prompt, const StreamingConfig& cfg);
-    
+
     std::vector<int> output_ids() const { return output_ids_; }
     std::vector<std::vector<std::pair<int, float>>> token_logprobs() const { return token_logprobs_; }
-    
+
     float tokens_per_sec() const;
     int num_tokens_generated() const {
         return output_ids_.empty() ? 0 : (int)output_ids_.size() - 1;
     }
     bool stopped() const { return stopped_; }
-    
+
     void request_stop();
-    
+
 private:
     Model* model_;
     Tokenizer* tokenizer_;
     Sampler sampler_;
     KVCache kv_cache_;
     TokenEventHandler handler_;
-    
+
     std::vector<int> output_ids_;
     std::vector<std::vector<std::pair<int, float>>> token_logprobs_;
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> stopped_{false};
     std::chrono::high_resolution_clock::time_point start_time_;
-    
+
     float compute_logprob(const float* logits, int token, int vocab_size);
     std::vector<std::pair<int, float>> top_k_logprobs(const float* logits, int k, int vocab_size);
     bool check_stop_sequences(const std::vector<int>& ids, const StreamingConfig& cfg);

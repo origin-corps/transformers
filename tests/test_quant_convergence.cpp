@@ -178,22 +178,22 @@ static TrainResult train_quant8_mixed(int64_t hidden, int64_t num_layers, int64_
 // Direct quantization noise analysis: measure SNR and bias for Q8
 static void test_quant_noise_analysis() {
     printf("\n=== Quantization Noise Analysis (SNR + Bias) ===\n");
-    
+
     quant::engines::Q8Engine quant8_det;
     quant::engines::Q8Engine quant8_stoch;
     quant8_stoch.enable_stochastic_rounding(true, 0.5f);
-    
+
     std::mt19937 rng(42);
     std::normal_distribution<float> dist(0.0f, 1.0f);
-    
+
     int64_t N = 100000;
     std::vector<float> data(N);
     for (int64_t i = 0; i < N; ++i) data[i] = dist(rng);
-    
+
     // Train codebook on the data
     quant8_det.train_codebook(data.data(), N);
     quant8_stoch.train_codebook(data.data(), N);
-    
+
     // Measure deterministic quantization
     double mse_det = 0, bias_det = 0;
     for (int64_t i = 0; i < N; ++i) {
@@ -204,7 +204,7 @@ static void test_quant_noise_analysis() {
     }
     mse_det /= N; bias_det /= N;
     double snr_det = 10.0 * log10((double)N * 1.0 / mse_det);
-    
+
     // Measure stochastic quantization
     double mse_stoch = 0, bias_stoch = 0;
     for (int64_t i = 0; i < N; ++i) {
@@ -215,12 +215,12 @@ static void test_quant_noise_analysis() {
     }
     mse_stoch /= N; bias_stoch /= N;
     double snr_stoch = 10.0 * log10((double)N * 1.0 / mse_stoch);
-    
+
     printf("  Deterministic argmin quantize:\n");
     printf("    MSE = %.6e  Bias = %.6e  SNR = %.2f dB\n", mse_det, bias_det, snr_det);
     printf("  Stochastic (temperature=0.5) quantize:\n");
     printf("    MSE = %.6e  Bias = %.6e  SNR = %.2f dB\n", mse_stoch, bias_stoch, snr_stoch);
-    
+
     // A single-run |bias| comparison is the wrong criterion — argmin can win one
     // run by luck while still being systematically biased. The property that
     // actually defines stochastic rounding is that its noise is zero-mean over
@@ -232,7 +232,7 @@ static void test_quant_noise_analysis() {
     // Stochastic sampling must not be materially worse than argmin. Before the
     // 2026-09-12 fix this ratio was ~99x (MSE 4.55e-01 vs 4.59e-03).
     CHECK(mse_stoch < 4.0 * mse_det, "stochastic MSE within 4x of deterministic argmin");
-    
+
     // Run multiple seeds to confirm zero-mean property
     printf("\n--- Zero-mean noise verification (multiple seeds) ---\n");
     double mean_bias = 0;
@@ -258,10 +258,10 @@ static void test_quant_noise_analysis() {
 
 int main() {
     printf("=== Mixed-Precision Quality Proof ===\n\n");
-    
+
     // Part 1: Quantization noise analysis
     test_quant_noise_analysis();
-    
+
     // Part 2: Training convergence comparison
     printf("\n=== Training Convergence: FP32 vs Q8 Mixed ===\n");
     int64_t hidden = 64;
@@ -270,21 +270,21 @@ int main() {
     int64_t vocab_size = 1000;
     int64_t steps = 50;
     float lr = 0.01f;
-    
+
     printf("  Config: hidden=%lld layers=%lld seq=%lld vocab=%lld steps=%lld\n",
            (long long)hidden, (long long)num_layers, (long long)seq_len,
            (long long)vocab_size, (long long)steps);
-    
+
     printf("\n--- Training with pure FP32 ---\n");
     auto fp32_res = train_fp32(hidden, num_layers, seq_len, vocab_size, steps, lr);
     printf("  Final loss: %.4f  Perplexity: %.2f  Time: %.2fs\n",
            fp32_res.final_loss, fp32_res.final_ppl, fp32_res.wall_sec);
-    
+
     printf("\n--- Training with Q8 mixed precision ---\n");
     auto quant8_res = train_quant8_mixed(hidden, num_layers, seq_len, vocab_size, steps, lr);
     printf("  Final loss: %.4f  Perplexity: %.2f  Time: %.2fs\n",
            quant8_res.final_loss, quant8_res.final_ppl, quant8_res.wall_sec);
-    
+
     printf("\n--- Convergence comparison ---\n");
     printf("  Step   FP32 Loss   Q8 Loss   Delta\n");
     int64_t max_steps = std::min((int64_t)fp32_res.losses.size(),
@@ -295,10 +295,10 @@ int main() {
                quant8_res.losses[(size_t)s],
                quant8_res.losses[(size_t)s] - fp32_res.losses[(size_t)s]);
     }
-    
+
     float final_delta = std::abs(fp32_res.final_loss - quant8_res.final_loss);
     float ppl_ratio = quant8_res.final_ppl / fp32_res.final_ppl;
-    
+
     printf("\n=== Verdict ===\n");
     printf("  Final loss delta: %.4f (", final_delta);
     if (final_delta < 0.05f) printf("WITHIN FP32 QUALITY");
@@ -319,7 +319,7 @@ int main() {
     CHECK(std::isfinite(quant8_res.final_loss), "Q8 mixed training loss finite");
     CHECK(final_delta < 0.25f, "Q8 mixed final loss within 0.25 of FP32");
     CHECK(ppl_ratio < 1.15f, "Q8 mixed perplexity within 15% of FP32");
-    
+
     // Part 3: Format comparison
     printf("\n=== Format Quality Comparison (theoretical SNR) ===\n");
     printf("  +---------+--------+----------+-------------+\n");

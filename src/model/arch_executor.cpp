@@ -1229,7 +1229,7 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 }
                 break;
             }
-            
+
 case FusionOp::kMulMatId: {
                 // Sequential experts (iparams[7]=1, recorded by
                 // build_moe_ffn when no gate tensor exists): inputs are

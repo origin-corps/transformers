@@ -330,7 +330,7 @@ public:
 // ========================================================================
 // N task-specific gates, shared expert pool.
 // Each task gets its own routing weights from the same expert pool.
-// From: "Modeling Task Relationships in Multi-task Learning 
+// From: "Modeling Task Relationships in Multi-task Learning
 //        with Multi-gate Mixture-of-Experts"
 
 class MMoE {

@@ -171,12 +171,17 @@ set_tests_properties(test_docker_cache_list PROPERTIES LABELS "core")
 
 # ggml-TODO completion slice (docs/ggml-todo-census.md): UE4M3 rounding /
 # validation, NVFP4 scale validation, vec_cvar_f32 tail widths.
+# Links tensor-core libs directly, so it can only build when the
+# tensor-core tree is configured (QUANT_TENSOR_CORE=ON); without the
+# guard the default configure fails at generate/link time.
+if(QUANT_TENSOR_CORE)
 add_quant_test_full(test_ggmltodo_fixes test_ggmltodo_fixes.cpp quant-tensor quant-tensor-cpu ${_default_timeout})
 set_tests_properties(test_ggmltodo_fixes PROPERTIES LABELS "core")
 target_include_directories(test_ggmltodo_fixes PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/tensor-core/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/tensor-core/src
     ${CMAKE_BINARY_DIR}/third_party/tensor-core/src)
+endif()
 
 add_quant_test_full(test_math       test_math.cpp       quant_math                              ${_default_timeout})
 set_tests_properties(test_math       PROPERTIES LABELS "core")

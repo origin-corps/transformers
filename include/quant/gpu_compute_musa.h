@@ -39,7 +39,7 @@ public:
 
 private:
     void* lib_handle_;
-    
+
     // Function pointers
     int (*musa_init_)(unsigned int);
     int (*musa_malloc_)(void**, size_t);

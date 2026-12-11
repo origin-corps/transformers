@@ -106,7 +106,7 @@ struct GPUComputeRpc::Impl {
         if (!connect_server()) return false;
 
         std::vector<char> buffer;
-        
+
         // Header
         uint32_t op = op_code;
         uint32_t num_tensors = (uint32_t)inputs.size();
@@ -129,7 +129,7 @@ struct GPUComputeRpc::Impl {
         // Scalars (appended as extra tensor if needed, but here we can just keep protocol simple)
         // We'll skip scalars in binary for this basic protocol, or pass them inline if needed.
         // The prompt protocol: [4B op_code] [4B tensor_count] [for each tensor: 4B ndims, dims[], data[]]
-        
+
         if (!send_all(buffer.data(), buffer.size())) {
             disconnect();
             return false;

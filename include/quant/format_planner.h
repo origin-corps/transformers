@@ -44,34 +44,34 @@ enum class ImportanceMetric {
 class FormatPlanner {
 public:
     FormatPlanner(float target_bpw = 1.50f);
-    
+
     void score_importance(const Tensor& weights,
                           const Tensor& calibration_activations,
                           int block_size = 256,
                           ImportanceMetric metric = ImportanceMetric::MAGNITUDE);
-    
+
     void score_importance_fisher(const Tensor& weights,
                                  const Tensor& gradients,
                                  int block_size = 256);
-    
+
     FormatPlan allocate(int num_weight_blocks, int weights_per_block = 256);
-    
+
     FormatPlan plan_for_model(int64_t num_weights);
-    
+
     const std::vector<float>& importance_scores() const;
-    
+
     void set_target_bpw(float bpw) { target_bpw_ = bpw; }
     float target_bpw() const { return target_bpw_; }
-    
+
     static float estimate_bpw(const FormatPlan& plan);
-    
+
     static void compute_format_mix(int num_blocks, float target_bpw,
                                    int& quant32, int& quant16, int& quant8,
                                    int& quant4, int& quant2, int& quant, int& quant1);
 
     static FormatPlan plan_for_target(float target_bpw, int num_blocks,
                                       int weights_per_block = 256);
-    
+
 private:
     float target_bpw_;
     std::vector<float> importance_scores_;
