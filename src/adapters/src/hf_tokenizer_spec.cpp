@@ -147,8 +147,8 @@ bool parse_hf_tokenizer_spec(const std::string& text, HfTokenizerSpec& out, std:
 
     const Json* vocab_obj = model_obj->find("vocab");
     if (vocab_obj != nullptr && vocab_obj->type == Json::Type::Object) {
-        out.tokens_by_id.assign(vocab_obj->object.size(), "");
-        for (const auto& entry : vocab_obj->object) {
+        out.tokens_by_id.assign(vocab_obj->object_entries().size(), "");
+        for (const auto& entry : vocab_obj->object_entries()) {
             auto id = json_u64(&entry.second);
             if (!id || *id >= out.tokens_by_id.size()) {
                 error = "tokenizer.json vocab id out of range for token: " + entry.first;

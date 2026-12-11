@@ -858,7 +858,8 @@ void test_tokenizer_errors() {
 void test_shared_json() {
     auto doc = parse_json_text(R"({"b": [1, 2.5, "x\u00e9", true, null], "a": -3})");
     check(doc.has_value() && doc->type == Json::Type::Object, "shared json parses object");
-    check(doc && doc->object.size() == 2 && doc->object[0].first == "b", "shared json preserves key order");
+    check(doc && doc->object_entries().size() == 2 && doc->object_entries()[0].first == "b",
+          "shared json preserves key order");
     check(doc && !parse_json_text(R"({"a": })"), "shared json rejects malformed");
     check(doc && !parse_json_text(R"({"a": 1} trailing)"), "shared json rejects trailing garbage");
 }
