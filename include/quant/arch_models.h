@@ -1378,4 +1378,42 @@ private:
     FusionTensor h_nextn_;
 };
 
+// Vision-language text decoders (segment-6 vision wave): standard
+// pre-norm transformer graphs over the embedding-input path; the
+// vision encoder lives in the multimodal bundle, these builders are
+// the text side only (same split as upstream llama_model_* graphs,
+// which consume build_inp_embd rows).
+
+class FusionQwen2vlModel final : public FusionArchModelBase {
+public:
+    FusionQwen2vlModel() : FusionArchModelBase(QuantArch::Qwen2vl) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionPaddleocrModel final : public FusionArchModelBase {
+public:
+    FusionPaddleocrModel() : FusionArchModelBase(QuantArch::Paddleocr) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionHunyuanVlModel final : public FusionArchModelBase {
+public:
+    FusionHunyuanVlModel() : FusionArchModelBase(QuantArch::HunyuanVl) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionCogvlmModel final : public FusionArchModelBase {
+public:
+    FusionCogvlmModel() : FusionArchModelBase(QuantArch::Cogvlm) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 } // namespace quant

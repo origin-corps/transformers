@@ -277,6 +277,10 @@ add_library(quant_arch_models STATIC
   src/model/arch/muse_glimmer.cpp
   src/model/arch/gemma4.cpp
   src/model/arch/gemma4_assistant.cpp
+  src/model/arch/qwen2vl.cpp
+  src/model/arch/paddleocr.cpp
+  src/model/arch/hunyuan_vl.cpp
+  src/model/arch/cogvlm.cpp
   src/model/arch_factory.cpp
   src/model/quant_arch_load.cpp
 )
