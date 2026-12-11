@@ -62,8 +62,27 @@ int main(int argc, char** argv) {
 
     quant::Qwen35Tokenizer tok;
     if (!tok.load_from_dir(model_dir)) {
-        std::fprintf(stderr, "failed to load tokenizer: missing %s/tokenizer.json\n", model_dir.c_str());
-        return 1;
+        // Fallback: embedded GGUF tokenizer (tokenizer.ggml.*). Covers the
+        // single-file GGUF case where no sidecar tokenizer.json exists.
+        // Candidates: the model path itself (when it is a .gguf), then
+        // <model_dir>/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf sibling.
+        std::vector<std::string> cands;
+        if (quant_path.size() >= 5 && quant_path.compare(quant_path.size() - 5, 5, ".gguf") == 0)
+            cands.push_back(quant_path);
+        cands.push_back(model_dir + "/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf");
+        bool ok = false;
+        for (auto& c : cands) {
+            if (tok.load_from_gguf(c)) {
+                std::fprintf(stderr, "tokenizer loaded from embedded GGUF (%s)\n", c.c_str());
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) {
+            std::fprintf(stderr, "failed to load tokenizer: missing %s/tokenizer.json and no embedded GGUF tokenizer found\n",
+                         model_dir.c_str());
+            return 1;
+        }
     }
     std::fprintf(stderr, "tokenizer loaded (%d vocab)\n", tok.vocab_size());
 
