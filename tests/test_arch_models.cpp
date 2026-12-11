@@ -494,11 +494,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 125, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 128, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 32, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 29, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -6104,6 +6104,176 @@ int main() {
                 check(graph->t_logits.ne_dim(0) == 50, "hrm_text logits dims");
                 check(graph->node_count(FusionOp::kAttn) == 8, "hrm_text stack layer invocations");
                 check(graph->node_count(FusionOp::kSigmoid) == 8, "hrm_text attn gates");
+            }
+        }
+
+        // muse-glimmer: weightless embd norm + sigmoid attn gate + post norms
+        // (segment-6; head_dim 8, n_head 4, n_head_kv 2, SWA-only rope)
+        {
+            quant::MockGgufWriter w;
+            const std::string a = "muse-glimmer";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-muse-glimmer");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", 32);
+            w.add_u32(a + ".block_count", 2);
+            w.add_u32(a + ".feed_forward_length", 64);
+            w.add_u32(a + ".attention.head_count", 4);
+            w.add_u32(a + ".attention.head_count_kv", 2);
+            w.add_u32(a + ".attention.key_length", 8);
+            w.add_u32(a + ".attention.value_length", 8);
+            w.add_u32(a + ".vocab_size", 50);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".attention.sliding_window", 16);
+            w.add_u32_array(a + ".attention.sliding_window_pattern", {1, 0});
+            w.add_f32(a + ".logit_scale", 1.5f);
+            w.add_f32(a + ".final_logit_softcapping", 30.0f);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_post_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_k.weight", {32, 16});
+                w.add_tensor(b + "attn_v.weight", {32, 16});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_q_norm.weight", {8});
+                w.add_tensor(b + "attn_k_norm.weight", {8});
+                w.add_tensor(b + "attn_gate.weight", {32, 32});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_post_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("muse-glimmer error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "muse-glimmer factory");
+            if (res.model) {
+                check(res.model->hparams().rope_pattern.size() == 2 &&
+                          res.model->hparams().rope_pattern[0] == 1 &&
+                          res.model->hparams().rope_pattern[1] == 0,
+                      "muse-glimmer rope = SWA layers only");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "muse-glimmer logits dims");
+                check(graph->node_count(FusionOp::kSigmoid) == 2, "muse-glimmer attn gates (2)");
+                check(graph->node_count(FusionOp::kRope) == 2, "muse-glimmer rope only on SWA layer q/k");
+                check(graph->node_count(FusionOp::kAttn) == 2, "muse-glimmer attn nodes");
+            }
+        }
+
+        // gemma4-assistant: nextn stack, Q-only attention, h_nextn stream
+        {
+            quant::MockGgufWriter w;
+            const std::string a = "gemma4-assistant";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-gemma4-assistant");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", 32);
+            w.add_u32(a + ".embedding_length_out", 48);
+            w.add_u32(a + ".block_count", 2);
+            w.add_u32(a + ".feed_forward_length", 64);
+            w.add_u32(a + ".attention.head_count", 4);
+            w.add_u32(a + ".attention.head_count_kv", 2);
+            w.add_u32(a + ".attention.key_length", 8);
+            w.add_u32(a + ".attention.value_length", 8);
+            w.add_u32(a + ".attention.key_length_swa", 8);
+            w.add_u32(a + ".attention.value_length_swa", 8);
+            w.add_u32(a + ".vocab_size", 50);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".attention.sliding_window", 16);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("nextn.pre_projection", {80, 32});
+            w.add_tensor("nextn.post_projection", {32, 48});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_q_norm.weight", {8});
+                w.add_tensor(b + "attn_post_norm.weight", {32});
+                w.add_tensor(b + "layer_output_scale", {1});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_post_norm.weight", {32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("gemma4-assistant error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "gemma4-assistant factory");
+            if (res.model) {
+                check(res.model->hparams().n_embd_out() == 48, "gemma4-assistant backbone width");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "gemma4-assistant logits dims");
+                check(graph->node_count(FusionOp::kConcat) >= 1, "gemma4-assistant xh concat");
+                check(graph->node_count(FusionOp::kAttnNoCache) == 0, "gemma4-assistant attn uses cache op");
+                check(graph->node_count(FusionOp::kAttn) == 2, "gemma4-assistant Q-only attn nodes");
+            }
+        }
+
+        // gemma4: PLE path + shared-KV tail (2 own-KV of 4 layers, SWA pat 5)
+        {
+            quant::MockGgufWriter w;
+            const std::string a = "gemma4";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-gemma4");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", 32);
+            w.add_u32(a + ".embedding_length_per_layer_input", 16);
+            w.add_u32(a + ".block_count", 4);
+            w.add_u32(a + ".feed_forward_length", 64);
+            w.add_u32(a + ".attention.head_count", 4);
+            w.add_u32(a + ".attention.head_count_kv", 2);
+            w.add_u32(a + ".attention.key_length", 8);
+            w.add_u32(a + ".attention.value_length", 8);
+            w.add_u32(a + ".vocab_size", 50);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".attention.sliding_window", 16);
+            w.add_u32_array(a + ".attention.sliding_window_pattern", {1, 1, 1, 1});
+            w.add_u32(a + ".attention.shared_kv_layers", 2);
+            w.add_f32(a + ".final_logit_softcapping", 30.0f);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            w.add_tensor("per_layer_token_embd.weight", {64, 50});
+            w.add_tensor("per_layer_model_proj.weight", {32, 64});
+            w.add_tensor("per_layer_proj_norm.weight", {16});
+            for (int i = 0; i < 4; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_q.weight", {32, 32});
+                if (i < 2) {
+                    w.add_tensor(b + "attn_k.weight", {32, 16});
+                    w.add_tensor(b + "attn_v.weight", {32, 16});
+                    w.add_tensor(b + "attn_k_norm.weight", {8});
+                }
+                w.add_tensor(b + "attn_output.weight", {32, 32});
+                w.add_tensor(b + "attn_q_norm.weight", {8});
+                w.add_tensor(b + "attn_post_norm.weight", {32});
+                w.add_tensor(b + "layer_output_scale", {1});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate.weight", {32, 64});
+                w.add_tensor(b + "ffn_down.weight", {64, 32});
+                w.add_tensor(b + "ffn_up.weight", {32, 64});
+                w.add_tensor(b + "ffn_post_norm.weight", {32});
+                w.add_tensor(b + "inp_gate.weight", {32, 16});
+                w.add_tensor(b + "proj.weight", {16, 32});
+                w.add_tensor(b + "post_norm.weight", {32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("gemma4 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "gemma4 factory");
+            if (res.model) {
+                check(res.model->hparams().n_embd_per_layer == 16, "gemma4 PLE width");
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "gemma4 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "gemma4 own-KV attn nodes");
+                check(graph->node_count(FusionOp::kAttnNoCache) == 2, "gemma4 shared-KV attn nodes");
+                check(graph->node_count(FusionOp::kGetRows) == 2, "gemma4 PLE gather + embd gather");
             }
         }
 
