@@ -88,6 +88,26 @@ public:
     bool clear_seq(int64_t seq);
     void truncate_seq(int64_t seq, int64_t new_len);
     void drop_oldest_seq(int64_t seq, int64_t n);
+    // ── EXPERIMENTAL (R-18, 4M native context) ──────────────────────────────
+    // Grow-only lazy capacity path. init_lazy() records the declared logical
+    // capacity (up to KV_4M_MAX_TOKENS) WITHOUT allocating the dense window;
+    // layers allocate on first append at `initial_window` (default 2048) and
+    // double when an append would pass the current capacity. History is
+    // NEVER compacted/truncated by growth: doubling copies existing rows
+    // into the wider buffer and preserves positions. ensure_capacity(p) is
+    // the explicit form (used by tests to prove growth past 2048 with zero
+    // history loss at small scale). analytic_bytes() reports the dense
+    // footprint a full KV_4M_MAX_TOKENS buffer would take, computed without
+    // allocating it. Lazy .idx sparse indexing is a named remainder gap.
+    void init_lazy(int num_layers, int64_t declared_max_tokens, int64_t num_heads,
+                   int64_t head_dim, int64_t initial_window = 2048,
+                   bool quantized = false);
+    void ensure_capacity(int64_t needed_len);
+    int64_t capacity() const { return capacity_; }
+    int64_t declared_max_tokens() const { return declared_max_tokens_; }
+    bool lazy() const { return lazy_; }
+    uint64_t grow_events() const { return grow_events_; }
+    int64_t analytic_bytes(int64_t tokens) const;
 
     // Truncate the cache back to `new_len` tokens, discarding everything
     // appended after it. Unlike resize() (which re-allocates and wipes the
@@ -140,6 +160,16 @@ private:
     // locate via find_seq_locked (no allocation, nullptr when absent).
     const std::vector<LayerCache>* find_seq_locked(int64_t seq) const;
     std::vector<LayerCache>& require_seq_locked(int64_t seq);
+    // EXPERIMENTAL lazy/grow state (R-18). capacity_ is the currently
+    // allocated dense window; declared_max_tokens_ is the logical ceiling
+    // (<= KV_4M_MAX_TOKENS). Non-lazy caches keep max_seq_len_ as capacity.
+    int64_t capacity_ = 0;
+    int64_t declared_max_tokens_ = 0;
+    int64_t initial_window_ = 2048;
+    bool lazy_ = false;
+    uint64_t grow_events_ = 0;
+    void alloc_layer(int i, int64_t cap);          // (re)allocate layer i at cap
+    void grow_to(int64_t needed);                  // double capacity (locked)
 };
 
 // ===========================================================================

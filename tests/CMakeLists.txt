@@ -615,6 +615,10 @@ set_tests_properties(test_fusion_context_path PROPERTIES LABELS "core")
 add_quant_test_full(test_wave6_model_feats test_wave6_model_feats.cpp quant_trainer quant_model quant_moe_variants quant_inference quant_format quant_math quant_core ${_long_timeout})
 set_tests_properties(test_wave6_model_feats PROPERTIES LABELS "training")
 
+# ── EXPERIMENTAL ARCH-07 depth axis + 4M lazy context (R-17/R-18) ──
+add_quant_test_full(test_arch07_4m test_arch07_4m.cpp quant_model ${_default_timeout})
+set_tests_properties(test_arch07_4m PROPERTIES LABELS "core")
+
 # ── P1-P73 merged set (owner order: wired into tree, single-dir layout) ──
 add_quant_test_full(test_data_trust test_data_trust.cpp quant_core ${_default_timeout})
 set_tests_properties(test_data_trust PROPERTIES LABELS "core")
