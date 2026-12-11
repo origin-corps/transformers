@@ -1171,6 +1171,29 @@ private:
     std::vector<bool> indexer_full_;
 };
 
+// Glm5Next: hybrid KDA + nope-MLA with k-pool DSA indexer over an
+// mHC (hc=4) residual trunk. Trunk recorded in full; the k-pool
+// cache/selection is a documented no-op in the decompressed form
+// (see glm5_next.cpp scope note). NextN/MTP excluded.
+class FusionGlm5NextModel final : public FusionArchModelBase {
+public:
+    FusionGlm5NextModel() : FusionArchModelBase(QuantArch::Glm5Next) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+
+private:
+    std::vector<bool> recurrent_;
+    uint32_t head_k_mla_ = 0;
+    uint32_t head_v_mla_ = 0;
+    uint32_t indexer_n_head_ = 0;
+    uint32_t indexer_head_size_ = 0;
+    uint32_t indexer_top_k_ = 0;
+    uint32_t indexer_kpool_ = 0;
+    bool indexer_kpool_select_tail_ = false;
+    std::vector<bool> indexer_full_;
+};
+
 class FusionDeepseek2Model : public FusionArchModelBase {
 public:
     explicit FusionDeepseek2Model(QuantArch arch = QuantArch::Deepseek2) : FusionArchModelBase(arch) {}
