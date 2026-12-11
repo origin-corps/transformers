@@ -200,6 +200,10 @@ struct FusionArchHyperparams {
     float hc_magnitude = 0.0f;
     float situ_beta = 0.0f;
     float situ_linear_beta = 0.0f;
+    // Kimi-K3 (additive): cross-layer residual block size (0 = off)
+    // and latent expert width (0 = experts run at n_embd).
+    uint32_t attn_res_block_size = 0;
+    uint32_t n_expert_latent = 0;
     float f_norm_rms_eps_latent = 0.0f;
     // GroveMoE chunk-expert routing (additive; 0 = unused by other archs)
     float expert_group_scale = 0.0f;
