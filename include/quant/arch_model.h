@@ -204,6 +204,8 @@ struct FusionArchHyperparams {
     // and latent expert width (0 = experts run at n_embd).
     uint32_t attn_res_block_size = 0;
     uint32_t n_expert_latent = 0;
+    // DFlash (additive): target-layer taps for the draft context.
+    std::vector<uint32_t> target_layer_ids;
     float f_norm_rms_eps_latent = 0.0f;
     // GroveMoE chunk-expert routing (additive; 0 = unused by other archs)
     float expert_group_scale = 0.0f;
