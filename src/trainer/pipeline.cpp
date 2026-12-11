@@ -440,7 +440,7 @@ private:
     std::vector<MicrobatchState> states_;
     int num_stages_;
     int num_microbatches_;
-    
+
     void schedule_forward(int stage, int microbatch);
     void schedule_backward(int stage, int microbatch);
     void overlap_step(int time_step);
@@ -471,7 +471,7 @@ void DualPipe::schedule_backward(int stage, int microbatch) {
 void DualPipe::overlap_step(int time_step) {
     int forward_mb = time_step;
     int backward_mb = time_step - 2;
-    
+
     if (forward_mb >= 0 && forward_mb < num_microbatches_) {
         schedule_forward(0, forward_mb);
     }

@@ -2,7 +2,7 @@
 //
 // Reads a .quant file (QUA1) with QuantReader, reconstructs each named tensor
 // as flat FP32 via dequantize_block_all, and writes a safetensors file
-// (dtype F32). 
+// (dtype F32).
 //
 // HONEST LIMITS:
 //   * `.quant` does NOT store original tensor shape; output is FLAT [numel].

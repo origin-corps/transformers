@@ -27,7 +27,7 @@ void test_dense_model() {
 
     quant::Tensor logits = model.forward(input_ids, positions);
     assert(logits.shape() == quant::Shape({1, 2, 100}));
-    
+
     // Check serialization
     model.save("test_model.quant");
     quant::DenseModel model2(cfg);

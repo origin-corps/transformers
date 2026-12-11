@@ -403,7 +403,7 @@ int main() {
         std::error_code ec; std::filesystem::remove(path, ec);
     }
 
-    
+
     // ---- converter-style .quant: QW01 wire section interop ----
     // Hand-encode a QW01 section from the GGUF-wire manifest (same
     // layout adapters/quant_wire.cpp writes), append section+footer

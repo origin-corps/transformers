@@ -793,7 +793,7 @@ int main(int argc, char** argv) {
     printf("Quant wins on lowest MSE:     %d/%d layers (%.0f%%)\n", quant_win_mse, quant_win_total, 100.0f * quant_win_mse / quant_win_total);
     printf("Quant wins on smallest size:  %d/%d layers (%.0f%%)\n", quant_win_size, quant_win_total, 100.0f * quant_win_size / quant_win_total);
     printf("Quant wins on quality score:  %d/%d layers (%.0f%%)\n", quant_win_score, quant_win_total, 100.0f * quant_win_score / quant_win_total);
-    
+
     if (avg_mse[0] < avg_mse[1] && avg_mse[0] < avg_mse[2] && avg_mse[0] < avg_mse[3] && avg_mse[0] < avg_mse[4])
         printf("\n  🔥🔥🔥 Quant MIXED PRECISION DESTROYS ALL FORMATS 🔥🔥🔥\n");
     else
@@ -812,13 +812,13 @@ int main(int argc, char** argv) {
     localtime_r(&now, &tmv);
 #endif
     strftime(timebuf, sizeof(timebuf), "%Y-%m-%dT%H:%M:%S", &tmv);
-    
+
     MemoryResult mem_res = bench_memory(std::vector<float>());
     LatencyResult lat_res = bench_latency(std::vector<float>(), threads);
     float kv_fp16_mb = bench_kv_cache(seq_len, 12, 64);
     RobustnessResult rob_res = bench_robustness(std::vector<float>(), noise_level);
     TrainingResult train_res = bench_training_throughput(560);
-    
+
     pos += snprintf(json_buf + pos, sizeof(json_buf) - pos,
         "{\n  \"model\":\"bloom-560m\",\n"
         "  \"timestamp\":\"%s\",\n"
@@ -845,7 +845,7 @@ int main(int argc, char** argv) {
         train_res.tokens_per_sec, train_res.convergence_step, train_res.final_loss, train_res.memory_used_mb,
         rob_res.mse_noise_0p01, rob_res.mse_noise_0p05, rob_res.mse_noise_0p10, rob_res.mse_noise_0p25,
         bench_thread_scaling(1), bench_thread_scaling(4), bench_thread_scaling(8));
-    
+
     // Scalability results
     std::vector<ScalabilityPoint> scalability;
     scalability.push_back(bench_scalability_point("64M", std::vector<float>(64000000, 0.1f)));

@@ -60,7 +60,7 @@ class QuantWriter {
 public:
     explicit QuantWriter(const std::string& path);
     ~QuantWriter();
-    
+
     void write_header(const QuantHeader& hdr, const uint8_t* config_data);
     void write_format_table(const std::vector<FormatBlockEntry>& entries);
     void write_block(const BlockData& block);
@@ -70,7 +70,7 @@ public:
     void write_tensor_table(const std::vector<TensorEntry>& entries,
                             const std::vector<std::string>& names);
     void close();
-    
+
 private:
     std::ofstream file_;
     struct BlobIndex { size_t offset; size_t size; };
@@ -89,17 +89,17 @@ public:
     QuantReader& operator=(const QuantReader&) = delete;
     QuantReader(QuantReader&&) noexcept = default;
     QuantReader& operator=(QuantReader&&) noexcept = default;
-    
+
     const QuantHeader& header() const;
     std::vector<uint8_t> read_config() const;
     std::vector<FormatBlockEntry> read_format_table() const;
     BlockData read_block(uint32_t block_id) const;
     size_t num_blocks() const;
-    
+
     // Read a named tensor's blocks and reconstruct
     Tensor read_tensor(const std::string& name) const;
     std::vector<std::string> tensor_names() const;
-    
+
     // Random-access block reader using the prebuilt offset index (O(1)).
     // P0 hardening (crafted-.quant OOB read): block_ptr() and read_block()
     // bounds-check, but block_offset()/format_entry() used raw operator[] —
@@ -144,7 +144,7 @@ public:
     // on this first (crafted cb/idx otherwise reach OOB).
     bool block_sizes(uint32_t block_id, uint32_t* cb_bytes, uint32_t* idx_bytes) const;
     bool tensor_blocks(const std::string& name, uint32_t& start, uint32_t& count) const;
-    
+
     // Check if file was successfully opened AND fully validated.
     // P0 fix: old valid() returned true whenever data_ != nullptr, so a
     // corrupt-magic file that bailed mid-parse still looked valid. valid_

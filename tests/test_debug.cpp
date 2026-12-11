@@ -15,20 +15,20 @@ namespace quant {
 
 int main() {
     std::cout << "[Test] Running Debug verification test..." << std::endl;
-    
+
     quant::Logger& logger = quant::Logger::instance();
     logger.set_level(quant::Logger::DEBUG);
     logger.log(quant::Logger::INFO, "Test info log");
     logger.log(quant::Logger::DEBUG, "Test debug log");
-    
+
     // Config test
     quant::AppConfig cfg;
     cfg.set("test_key", "42");
     assert(cfg.get_int("test_key") == 42);
-    
+
     cfg.set("float_key", "3.14");
     assert(std::abs(cfg.get_float("float_key") - 3.14f) < 1e-4f);
-    
+
     cfg.set("str_key", "value");
     assert(cfg.get_string("str_key") == "value");
 

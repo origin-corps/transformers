@@ -38,11 +38,11 @@ Tensor-core root CMakeLists (+2): IMPLEMENTED 2 (details below).
   quoted in-comment marker.) **In-place ids** `E-###` replace formerly bare markers for
   TRACKED items. **Ledger** = matching `docs/llama-todo-ledger.jsonl` row ids (992 rows;
   read-only; matching on verbatim marker + tail phrase; `—` = no match; final-closure
-  owns ledger edits). 
+  owns ledger edits).
 - **Tracked form:** `TODO/FIXME/XXX/HACK` rewritten in place to
   `NOT-IMPLEMENTED-TRACKED[E-###]`, preserving attribution + original remainder. Loud,
   not implemented, not test-weakened, not silently dropped. Each tracked id has a row
-  below. 
+  below.
 
 ## IMPLEMENTED (code + test evidence)
 
