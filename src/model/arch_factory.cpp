@@ -167,6 +167,7 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::HyV4Flash:
         case QuantArch::Inkling2:
         case QuantArch::Inkling2Loop:
+        case QuantArch::Qwen4exp:
             return true;
         default:
             return false;
@@ -373,6 +374,7 @@ ArchRegistryEntry make_entry(QuantArch arch) {
         case QuantArch::HyV4Flash:
         case QuantArch::Inkling2:
         case QuantArch::Inkling2Loop:
+        case QuantArch::Qwen4exp:
                 e.wave = 6;
                 break;
             default:
@@ -548,6 +550,7 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::HyV4Flash: return std::make_unique<FusionHyV4FlashModel>();
         case QuantArch::Inkling2: return std::make_unique<FusionInkling2Model>();
         case QuantArch::Inkling2Loop: return std::make_unique<FusionInkling2LoopModel>();
+        case QuantArch::Qwen4exp: return std::make_unique<FusionQwen4expModel>();
         default: return nullptr;
     }
 }
