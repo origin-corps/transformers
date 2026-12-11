@@ -206,6 +206,16 @@ struct FusionArchHyperparams {
     uint32_t n_expert_latent = 0;
     // DFlash (additive): target-layer taps for the draft context.
     std::vector<uint32_t> target_layer_ids;
+    // Inkling2 (additive): relative-bias geometry, QK clip threshold,
+    // log-scaled position knobs, padded vocab.
+    uint32_t n_relative = 0;
+    uint32_t n_relative_extent = 0;
+    float f_relative_clip = 0.0f;
+    float f_qk_clip = 0.0f;
+    uint32_t n_log_scale_floor = 0;
+    float f_log_scale_alpha = 0.0f;
+    uint32_t n_vocab_padded = 0;
+    uint32_t n_vocab_unpadded = 0;
     // Metis16 (additive): depth-memory geometry + continuation limit.
     uint32_t metis_n_pass = 0;
     uint32_t metis_n_mem = 0;
