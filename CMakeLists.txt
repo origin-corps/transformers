@@ -271,6 +271,8 @@ add_library(quant_arch_models STATIC
   src/model/arch/muse_spark.cpp
   src/model/arch/step35.cpp
   src/model/arch/mimo2.cpp
+  src/model/arch/muse_glimmer.cpp
+  src/model/arch/mistral_large4.cpp
   src/model/arch_factory.cpp
   src/model/quant_arch_load.cpp
 )
