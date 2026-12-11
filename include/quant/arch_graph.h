@@ -384,7 +384,7 @@ public:
                             FusionTensor attn_bias = FusionTensor::absent(),
                             bool chunked_swa = false,
                             bool attn_temp_enabled = true,
-                            FusionTensor kv_rows = FusionTensor::absent()) const;
+                            FusionTensor kv_rows = FusionTensor::absent(), int64_t kv_source_layer = -1) const;
     // Lightning indexer scores: sum_h relu(q_h . k) * w_h (+ optional
     // additive F16 mask). q [d,n_head,n_tok], k [d,1,n_kv], w [n_head,n_tok]
     // -> scores [n_kv, n_tok] F32. Weights are pre-scaled by the caller.

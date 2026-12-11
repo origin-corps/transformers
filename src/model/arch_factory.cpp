@@ -151,6 +151,9 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::Mistral4:
         case QuantArch::PanguEmbed:
         case QuantArch::HrmText:
+        case QuantArch::MuseGlimmer:
+        case QuantArch::Gemma4:
+        case QuantArch::Gemma4Assistant:
             return true;
         default:
             return false;
@@ -341,6 +344,9 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::Mistral4:
             case QuantArch::PanguEmbed:
             case QuantArch::HrmText:
+            case QuantArch::MuseGlimmer:
+            case QuantArch::Gemma4:
+            case QuantArch::Gemma4Assistant:
                 e.wave = 6;
                 break;
             default:
@@ -500,6 +506,9 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::MuseSpark: return std::make_unique<FusionMuseSparkModel>();
         case QuantArch::Step35: return std::make_unique<FusionStep35Model>();
         case QuantArch::Mimo2: return std::make_unique<FusionMimo2Model>();
+        case QuantArch::MuseGlimmer: return std::make_unique<FusionMuseGlimmerModel>();
+        case QuantArch::Gemma4: return std::make_unique<FusionGemma4Model>();
+        case QuantArch::Gemma4Assistant: return std::make_unique<FusionGemma4AssistantModel>();
         default: return nullptr;
     }
 }

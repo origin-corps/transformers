@@ -117,6 +117,9 @@ struct FusionArchHyperparams {
     uint32_t ssm_n_group = 0;
     uint32_t n_cls_out = 0;
     uint32_t n_embd_out_impl = 0;
+    // Target-model hidden width for next-token-prediction assistant
+    // archs (upstream n_embd_inp_impl; 0 = fall back to n_embd_out()).
+    uint32_t n_embd_inp_impl = 0;
     uint32_t expert_gating_func = 0;
     // Mixed dense/MoE layer layout (leading dense blocks, MoE interleave).
     uint32_t n_layer_dense_lead = 0;
@@ -174,6 +177,15 @@ struct FusionArchHyperparams {
     uint32_t n_hrm_h_cycles = 0;
     uint32_t n_hrm_l_cycles = 0;
     bool hrm_prefix_lm = false;
+    // Per-layer embedding width (upstream n_embd_per_layer, wire key
+    // "embedding_length_per_layer_input"): width of each layer's PLE
+    // slice. 0 = arch has no per-layer embeddings.
+    uint32_t n_embd_per_layer = 0;
+    // Gemma3n (additive): AltUp stream count (upstream n_altup default 4)
+    // and Laurel low-rank width. Gemma3n stays pending (needs mean/log IR
+    // ops); fields recorded so the blocker is explicit, not silent.
+    uint32_t n_altup = 4;
+    uint32_t laurel_rank = 64;
     // Raon1Mini (additive): hyper-connection streams/eps/magnitude,
     // SITU betas, latent RMS eps for Q/KV projections.
     uint32_t dsv4_hc_mult = 0;
@@ -382,6 +394,10 @@ public:
     const FusionTensor& res_scale_in() const { return res_scale_in_; }
     const FusionTensor& res_scale_in_b() const { return res_scale_in_b_; }
     const FusionTensor& hrm_z_l_init() const { return hrm_z_l_init_; }
+    // Gemma3n (additive): AltUp model-level projections; absent = no
+    // AltUp tensors loaded for this arch (see hparams n_altup note).
+    const FusionTensor& altup_proj() const { return altup_proj_; }
+    const FusionTensor& altup_unembd_proj() const { return altup_unembd_proj_; }
     const FusionTensor& output_b() const { return output_b_; }
     const FusionTensor& pos_embd() const { return pos_embd_; }
     const FusionTensor& cls_out() const { return cls_out_; }
@@ -430,6 +446,8 @@ protected:
     FusionTensor res_scale_in_;
     FusionTensor res_scale_in_b_;
     FusionTensor hrm_z_l_init_;
+    FusionTensor altup_proj_;
+    FusionTensor altup_unembd_proj_;
     FusionTensor output_b_;
     FusionTensor pos_embd_;
     FusionTensor cls_out_;
