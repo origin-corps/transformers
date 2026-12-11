@@ -276,8 +276,15 @@ add_library(quant_arch_models STATIC
 target_include_directories(quant_arch_models PUBLIC ${FUSION_PUBLIC_INCLUDE})
 target_link_libraries(quant_arch_models PRIVATE quant_format quant_wire_dequant fusion-common)
 set_target_properties(quant_arch_models PROPERTIES CXX_STANDARD 20)
+# The executor TU is always compiled: with QUANT_TENSOR_CORE=ON it is the
+# real tensor-core implementation; with it OFF the same TU compiles its
+# loud-fail stub API (see src/model/arch_executor.cpp) so consumers that
+# link quant_arch_models unconditionally (test_arch_executor,
+# test_quant_arch_load, quant_model_server) still link, and run() fails
+# loudly by name instead of dying at link time with undefined symbols.
+target_sources(quant_arch_models PRIVATE src/model/arch_executor.cpp)
 if(QUANT_TENSOR_CORE)
-  target_sources(quant_arch_models PRIVATE src/model/arch_executor.cpp)
+  target_compile_definitions(quant_arch_models PRIVATE FUSION_ARCH_EXECUTOR_HAS_TENSOR_CORE=1)
   target_include_directories(quant_arch_models PRIVATE third_party/tensor-core/include third_party/tensor-core/src)
   target_link_libraries(quant_arch_models PRIVATE quant-tensor quant-tensor-base quant-tensor-cpu)
 endif()
