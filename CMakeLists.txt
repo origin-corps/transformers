@@ -274,6 +274,7 @@ add_library(quant_arch_models STATIC
   src/model/arch/muse_glimmer.cpp
   src/model/arch/mistral_large4.cpp
   src/model/arch/deepseek4.cpp
+  src/model/arch/hy_v4.cpp
   src/model/arch_factory.cpp
   src/model/quant_arch_load.cpp
 )
