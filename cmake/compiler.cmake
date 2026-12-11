@@ -75,10 +75,16 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
 
   if(QUANT_AVX2)
     add_compile_options(/arch:AVX2)
-    add_definitions(-D__AVX2__ -DQUANT_AVX2)
+    # I-5 (DEFECTS): do NOT force-define __AVX2__. MSVC predefines __AVX2__
+    # itself under /arch:AVX2; a manual -D silently enables AVX2 kernels in
+    # TUs compiled without /arch:AVX2 (compile-time target mismatch).
+    # QUANT_AVX2 stays the project-level feature macro.
+    add_definitions(-DQUANT_AVX2)
   endif()
   if(QUANT_AVX512)
     add_compile_options(/arch:AVX512)
-    add_definitions(-D__AVX512F__ -DQUANT_AVX512)
+    # Same reasoning: MSVC predefines __AVX512F__ under /arch:AVX512;
+    # never force-define compiler feature macros.
+    add_definitions(-DQUANT_AVX512)
   endif()
 endif()
