@@ -206,6 +206,9 @@ struct FusionArchHyperparams {
     uint32_t n_expert_latent = 0;
     // DFlash (additive): target-layer taps for the draft context.
     std::vector<uint32_t> target_layer_ids;
+    // Qwen4Exp (additive): HC low-rank width for the hyper-connection
+    // mix projections.
+    uint32_t hc_low_rank = 0;
     // Inkling2 (additive): relative-bias geometry, QK clip threshold,
     // log-scaled position knobs, padded vocab.
     uint32_t n_relative = 0;
