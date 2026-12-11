@@ -3110,6 +3110,13 @@ bool blob_read_kv(BlobReader & r, quant::FusionKvCache & kv) {
         uint64_t klen=0, vlen=0;
         if (!r.u64(klen)) return false; if (!r.f32s(layer.k, klen)) return false;
         if (!r.u64(vlen)) return false; if (!r.f32s(layer.v, vlen)) return false;
+        // Blob format stores only head_dim (K); derive the decoupled
+        // value head dim from the V payload size (0 = follows head_dim).
+        if (n_tokens > 0 && n_head_kv > 0) {
+            const uint64_t per_token = static_cast<uint64_t>(n_head_kv) * static_cast<uint64_t>(n_tokens);
+            if (per_token == 0 || vlen % per_token != 0) return false;
+            layer.head_dim_v = static_cast<int64_t>(vlen / per_token);
+        }
         kv.push_back(std::move(layer));
     }
     return true;
