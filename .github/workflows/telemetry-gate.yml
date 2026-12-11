@@ -19,18 +19,31 @@ jobs:
         with:
           repository: origin-labs-ai/fusion
           path: fusion
-      - name: Checkout Transformers-Fusion
+      - name: Checkout Transformers-Fusion (PR head under test)
         uses: actions/checkout@v4
         with:
           repository: origin-labs-ai/transformers
           path: fusion/transformers
+          # Test the code under review, not origin/main: without a ref
+          # this checkout defaults to the default branch, so the gate
+          # verified main's pin instead of the PR. head_ref is empty on
+          # push, where github.sha is the pushed commit.
+          ref: ${{ github.head_ref || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Regenerate dashboard; require Gate ALL GREEN
-        # No-skip: not fake-green. Local run must print Gate: ALL GREEN.
+        # No-skip: not fake-green. gen_dashboard.py writes the Gate line
+        # into .plan/telemetry/DASHBOARD.md and prints only
+        # "wrote <path>" to stdout, so grep the generated file (grepping
+        # stdout matched nothing and failed even a green local run).
+        # Honest RED remains possible and intended until the fusion-repo
+        # verifiers are portable to a fresh runner checkout and real
+        # measured staircheck data exists (D-41 NO_DATA); this workflow
+        # must never be weakened to fake green.
         run: |
           cd fusion
           python .plan/telemetry/gen_dashboard.py | tee /tmp/gate.txt
-          grep -q 'Gate: ALL GREEN' /tmp/gate.txt
+          cat .plan/telemetry/DASHBOARD.md
+          grep -q 'Gate: ALL GREEN' .plan/telemetry/DASHBOARD.md
