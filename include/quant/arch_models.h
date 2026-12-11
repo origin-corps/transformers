@@ -949,6 +949,40 @@ protected:
     FusionTensor cont_hidden_b_, cont_output_, cont_output_b_;
 };
 
+// Inkling2: hybrid iSWA decoder with relative-position bias,
+// short causal convolutions over K/V/attention/FFN outputs, depth
+// (block) residual mixing, and SITU sequential experts. Trunk
+// recorded in full; the recurrent conv state is a named Fusion
+// state (see inkling2.cpp scope note). Inkling2Loop (cross-pass
+// messages) submits its own subclass below.
+class FusionInkling2Model : public FusionArchModelBase {
+public:
+    explicit FusionInkling2Model(QuantArch arch = QuantArch::Inkling2) : FusionArchModelBase(arch) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+    const FusionTensor& tok_norm() const { return tok_norm_; }
+    const FusionTensor& output_res_query() const { return output_res_query_; }
+    uint32_t n_vocab_unpadded() const { return hparams_.n_vocab_unpadded; }
+
+protected:
+    FusionTensor tok_norm_;
+    FusionTensor output_res_query_;
+    uint32_t n_vocab_padded_ = 0;
+    int64_t loop_start_ = 0;
+    int64_t loop_end_ = 0;
+    int64_t loop_passes_ = 1;
+    int64_t loop_rank_ = 0;
+};
+
+class FusionInkling2LoopModel final : public FusionInkling2Model {
+public:
+    FusionInkling2LoopModel() : FusionInkling2Model(QuantArch::Inkling2Loop) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionPhimoeModel final : public FusionArchModelBase {
 public:
     FusionPhimoeModel() : FusionArchModelBase(QuantArch::Phimoe) {}
