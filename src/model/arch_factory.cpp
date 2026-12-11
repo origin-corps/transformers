@@ -154,6 +154,10 @@ bool is_implemented_arch(QuantArch arch) {
         case QuantArch::MuseGlimmer:
         case QuantArch::Gemma4:
         case QuantArch::Gemma4Assistant:
+        case QuantArch::Qwen2vl:
+        case QuantArch::Paddleocr:
+        case QuantArch::HunyuanVl:
+        case QuantArch::Cogvlm:
             return true;
         default:
             return false;
@@ -347,6 +351,10 @@ ArchRegistryEntry make_entry(QuantArch arch) {
             case QuantArch::MuseGlimmer:
             case QuantArch::Gemma4:
             case QuantArch::Gemma4Assistant:
+            case QuantArch::Qwen2vl:
+            case QuantArch::Paddleocr:
+            case QuantArch::HunyuanVl:
+            case QuantArch::Cogvlm:
                 e.wave = 6;
                 break;
             default:
@@ -509,6 +517,10 @@ std::unique_ptr<FusionArchModelBase> make_concrete(QuantArch arch) {
         case QuantArch::MuseGlimmer: return std::make_unique<FusionMuseGlimmerModel>();
         case QuantArch::Gemma4: return std::make_unique<FusionGemma4Model>();
         case QuantArch::Gemma4Assistant: return std::make_unique<FusionGemma4AssistantModel>();
+        case QuantArch::Qwen2vl: return std::make_unique<FusionQwen2vlModel>();
+        case QuantArch::Paddleocr: return std::make_unique<FusionPaddleocrModel>();
+        case QuantArch::HunyuanVl: return std::make_unique<FusionHunyuanVlModel>();
+        case QuantArch::Cogvlm: return std::make_unique<FusionCogvlmModel>();
         default: return nullptr;
     }
 }
