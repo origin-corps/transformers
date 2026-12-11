@@ -6,7 +6,7 @@
   **The C++20 quantization engine of the Fusion superproject.**
 
   138 live formats, every name == nominal == wire BPW on the .0/.25/.50/.75 grid, one registry,
-  one wire identity, and 133 registered tests (`ctest -N`). Verify any count in this document
+  one wire identity, and 145 registered tests (`ctest -N`). Verify any count in this document
   from the live tree with the build commands above and `grep FORMAT_COUNT include/quant/types.h`.
 
   <p>
@@ -23,7 +23,7 @@
   </p>
 
   [![Formats](https://img.shields.io/badge/formats-138-f59e0b?style=flat-square)](include/quant/types.h)
-  [![Tests](https://img.shields.io/badge/tests-133-22c55e?style=flat-square)](tests/)
+  [![Tests](https://img.shields.io/badge/tests-145-22c55e?style=flat-square)](tests/)
   [![Magic](https://img.shields.io/badge/magic-Transformers--FusionIDX-8b5cf6?style=flat-square)](include/quant/format_compat.h)
   [![Audits](https://img.shields.io/badge/audits-1%2F10-ef4444?style=flat-square)](.plan/telemetry/TODO-TREE.md)
   [![Submodule](https://img.shields.io/badge/pin-28373ed-0ea5e9?style=flat-square)](https://github.com/origin-labs-ai/transformers)
@@ -130,7 +130,7 @@ encoder is written.
 ## 🧠 What the engine is
 
 The engine is a C++20 workspace: `include/quant/` (133 public headers), `src/` (14 subsystem
-directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (133 registered tests),
+directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (145 registered tests),
 `bench/` (13 benchmarks), `inferno/` (the kernel + training engine), `tools/` (the CLI).
 
 | Layer | Path | Job |
@@ -195,7 +195,7 @@ Inferno's deep breakdown (T8.1) is queued after T1–T7; security audits 4–10 
 
 ### The test suite overview
 
-133 registered tests — the conformance surface. The full catalog with per-file line counts is
+145 registered tests — the conformance surface. The full catalog with per-file line counts is
 in the catalogs section; the named gates:
 
 | Test | Guards |
@@ -525,7 +525,7 @@ correct at the time; D-30 retired SolIDX from the wire path entirely.
 ## ❓ FAQ
 
 **Why 69 formats and not 60?**
-The live enum says 69 (FORMAT_COUNT = 69, types.h:146-147) and D-22 resolved the conflict to
+The live enum says 69 (FORMAT_COUNT = 138, types.h:146-147) and D-22 resolved the conflict to
 69 with six pieces of evidence, including the live enum and the live format_bpw table. The
 §1.0 budget argument survives as design note D-22a.
 
@@ -1513,6 +1513,6 @@ span, never on earlier corrections.
 | Counts verified | 2026-12-06 against the live tree |
 
 Verify the headline counts yourself: `grep -E "FORMAT_COUNT|FORMAT_ID_SLOTS" include/quant/types.h`
-(138 live formats in a 180-slot id space) and `ctest --test-dir <build> -N` (133 registered tests)
+(138 live formats in a 180-slot id space) and `ctest --test-dir <build> -N` (145 registered tests)
 after configuring with the build commands at the top of this document. Format identities and
 wire arithmetic are defined by `include/quant/types.h` and the ladder contract, not by this README.
