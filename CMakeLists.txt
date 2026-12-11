@@ -90,6 +90,8 @@ add_library(quant_format
   src/codec/staircheck.cpp
   src/codec/mx_ha.cpp
   src/codec/hash_digest.cpp
+  src/codec/research_outlier.cpp
+  src/codec/research_codebook_merger.cpp
   src/codec/vector_quantizer.cpp
   src/codec/quant_engines_core.cpp
   src/codec/quant_engines_fp.cpp
@@ -123,6 +125,8 @@ add_library(quant_model
   src/model/hybrid_block.cpp
   src/model/hybrid_expert.cpp
   src/model/hybrid_moe_model.cpp
+  src/model/research_mor.cpp
+  src/model/research_ncm.cpp
   src/model/model.cpp
   src/model/kv_cache.cpp
   src/model/kv_cache_quant4.cpp
@@ -363,6 +367,7 @@ add_library(quant_trainer
   src/codec/qat.cpp
   src/trainer/finetune.cpp
   src/trainer/fine_tuning.cpp
+  src/trainer/research_eain.cpp
   src/core/log_writer.cpp
   src/trainer/distributed.cpp
   src/trainer/native_weight.cpp
