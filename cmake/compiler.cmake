@@ -74,17 +74,28 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
   string(APPEND CMAKE_CXX_FLAGS_DEBUG " /Od /Zi /DQUANT_DEBUG")
 
   if(QUANT_AVX2)
-    add_compile_options(/arch:AVX2)
     # I-5 (DEFECTS): do NOT force-define __AVX2__. MSVC predefines __AVX2__
     # itself under /arch:AVX2; a manual -D silently enables AVX2 kernels in
     # TUs compiled without /arch:AVX2 (compile-time target mismatch).
-    # QUANT_AVX2 stays the project-level feature macro.
+    # QUANT_AVX2 stays the project-level feature macro (also emitted into
+    # quant_config.h by arch.cmake). The flag goes into the per-config
+    # CXX flags (same mechanism as /O2 above): the VS generator maps
+    # /arch:AVX2 there to EnhancedInstructionSet=AdvancedVectorExtensions2
+    # in the .vcxproj (verified 2026-12-11 minimal repro; a bare
+    # add_compile_options(/arch:AVX2) does not serialize under VS).
+    foreach(_cfg RELEASE RELWITHDEBINFO MINSIZEREL)
+      string(APPEND CMAKE_CXX_FLAGS_${_cfg} " /arch:AVX2")
+    endforeach()
+    string(APPEND CMAKE_CXX_FLAGS_DEBUG " /arch:AVX2")
     add_definitions(-DQUANT_AVX2)
   endif()
   if(QUANT_AVX512)
-    add_compile_options(/arch:AVX512)
     # Same reasoning: MSVC predefines __AVX512F__ under /arch:AVX512;
     # never force-define compiler feature macros.
+    foreach(_cfg RELEASE RELWITHDEBINFO MINSIZEREL)
+      string(APPEND CMAKE_CXX_FLAGS_${_cfg} " /arch:AVX512")
+    endforeach()
+    string(APPEND CMAKE_CXX_FLAGS_DEBUG " /arch:AVX512")
     add_definitions(-DQUANT_AVX512)
   endif()
 endif()
