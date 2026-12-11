@@ -494,11 +494,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 128, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 130, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 29, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 27, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -6326,6 +6326,194 @@ int main() {
                 check(graph->node_count(FusionOp::kLightningIndexer) == 1, "mistral-large4 indexer on full layer only");
                 check(graph->node_count(FusionOp::kTopK) == 1, "mistral-large4 top-k on full layer only");
                 check(graph->node_count(FusionOp::kHadamardRot) == 2, "mistral-large4 indexer hadamard rotations");
+            }
+        }
+
+
+        {
+            // deepseek4: HC streams (hc=2), layer0 raw ratio0 with hash
+            // routing, layer1 CSA ratio4; grouped output LoRA.
+            MockGgufWriter w;
+            w.add_str("general.architecture", "deepseek4");
+            w.add_str("general.name", "mock-deepseek4");
+            w.add_u32("deepseek4.context_length", 128);
+            w.add_u32("deepseek4.embedding_length", 32);
+            w.add_u32("deepseek4.block_count", 2);
+            w.add_u32("deepseek4.feed_forward_length", 64);
+            w.add_u32("deepseek4.attention.head_count", 4);
+            w.add_u32("deepseek4.attention.head_count_kv", 1);
+            w.add_u32("deepseek4.attention.key_length", 8);
+            w.add_u32("deepseek4.attention.value_length", 8);
+            w.add_u32("deepseek4.rope.dimension_count", 4);
+            w.add_f32("deepseek4.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("deepseek4.attention.q_lora_rank", 16);
+            w.add_u32("deepseek4.attention.sliding_window", 16);
+            w.add_u32("deepseek4.attention.indexer_head_count", 2);
+            w.add_u32("deepseek4.attention.indexer_key_length", 8);
+            w.add_u32("deepseek4.attention.indexer_top_k", 2);
+            w.add_u32("deepseek4.attention.output_group_count", 2);
+            w.add_u32("deepseek4.attention.output_lora_rank", 8);
+            w.add_f32("deepseek4.attention.compress_rope_freq_base", 10000.0f);
+            w.add_u32("deepseek4.hyper_connection_count", 2);
+            w.add_u32("deepseek4.hyper_connection_sinkhorn_iterations", 2);
+            w.add_f32("deepseek4.hyper_connection_epsilon", 1e-6f);
+            w.add_u32("deepseek4.hash_layer_count", 1);
+            w.add_u32_array("deepseek4.attention.compress_ratios", {0, 4});
+            w.add_u32("deepseek4.expert_count", 4);
+            w.add_u32("deepseek4.expert_used_count", 2);
+            w.add_u32("deepseek4.expert_feed_forward_length", 16);
+            w.add_u32("deepseek4.expert_shared_count", 1);
+            w.add_u32("deepseek4.expert_gating_func", 4);
+            w.add_f32("deepseek4.expert_weights_scale", 1.0f);
+            w.add_bool("deepseek4.expert_weights_norm", true);
+            w.add_f32_array("deepseek4.swiglu_clamp_exp", {0.0f, 0.0f});
+            w.add_u32("deepseek4.vocab_size", 50);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            w.add_tensor("output_hc_fn.weight", {64, 2});
+            w.add_tensor("output_hc_base.weight", {2});
+            w.add_tensor("output_hc_scale.weight", {1});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_sinks.weight", {4});
+                w.add_tensor(b + "attn_q_a.weight", {32, 16});
+                w.add_tensor(b + "attn_q_a_norm.weight", {16});
+                w.add_tensor(b + "attn_q_b.weight", {16, 32});
+                w.add_tensor(b + "attn_kv.weight", {32, 8});
+                w.add_tensor(b + "attn_kv_norm.weight", {8});
+                w.add_tensor(b + "attn_output_a.weight", {16, 8, 2});
+                w.add_tensor(b + "attn_output_b.weight", {16, 32});
+                w.add_tensor(b + "hc_attn_fn.weight", {64, 8});
+                w.add_tensor(b + "hc_attn_base.weight", {8});
+                w.add_tensor(b + "hc_attn_scale.weight", {3});
+                w.add_tensor(b + "hc_ffn_fn.weight", {64, 8});
+                w.add_tensor(b + "hc_ffn_base.weight", {8});
+                w.add_tensor(b + "hc_ffn_scale.weight", {3});
+                if (i == 1) {
+                    w.add_tensor(b + "attn_compressor_kv.weight", {32, 16});
+                    w.add_tensor(b + "attn_compressor_gate.weight", {32, 16});
+                    w.add_tensor(b + "attn_compressor_ape.weight", {16, 4});
+                    w.add_tensor(b + "attn_compressor_norm.weight", {8});
+                    w.add_tensor(b + "indexer_proj.weight", {32, 2});
+                    w.add_tensor(b + "indexer_attn_q_b.weight", {16, 16});
+                    w.add_tensor(b + "indexer_compressor_kv.weight", {32, 16});
+                    w.add_tensor(b + "indexer_compressor_gate.weight", {32, 16});
+                    w.add_tensor(b + "indexer_compressor_ape.weight", {16, 4});
+                    w.add_tensor(b + "indexer_compressor_norm.weight", {8});
+                }
+                w.add_tensor(b + "ffn_gate_inp.weight", {32, 4});
+                if (i == 0) {
+                    w.add_tensor(b + "ffn_gate_tid2eid.weight", {2, 50}, quant::ArchElemType::I32);
+                } else {
+                    w.add_tensor(b + "exp_probs_b.bias", {4});
+                }
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate_exps.weight", {32, 16, 4});
+                w.add_tensor(b + "ffn_up_exps.weight", {32, 16, 4});
+                w.add_tensor(b + "ffn_down_exps.weight", {16, 32, 4});
+                w.add_tensor(b + "ffn_gate_shexp.weight", {32, 16});
+                w.add_tensor(b + "ffn_up_shexp.weight", {32, 16});
+                w.add_tensor(b + "ffn_down_shexp.weight", {16, 32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("deepseek4 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "deepseek4 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "deepseek4 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "deepseek4 attn nodes");
+                check(graph->node_count(FusionOp::kLightningIndexer) == 1, "deepseek4 lid indexer on CSA layer");
+                check(graph->node_count(FusionOp::kMulMatId) == 2, "deepseek4 moe layers");
+            }
+        }
+
+        {
+            // deepseek41: kv/index source layers on CSA layer 1 only;
+            // no hc head, no hash routing, plain exp_probs_b everywhere.
+            MockGgufWriter w;
+            w.add_str("general.architecture", "deepseek41");
+            w.add_str("general.name", "mock-deepseek41");
+            w.add_u32("deepseek41.context_length", 128);
+            w.add_u32("deepseek41.embedding_length", 32);
+            w.add_u32("deepseek41.block_count", 2);
+            w.add_u32("deepseek41.feed_forward_length", 64);
+            w.add_u32("deepseek41.attention.head_count", 4);
+            w.add_u32("deepseek41.attention.head_count_kv", 1);
+            w.add_u32("deepseek41.attention.key_length", 8);
+            w.add_u32("deepseek41.attention.value_length", 8);
+            w.add_u32("deepseek41.rope.dimension_count", 4);
+            w.add_f32("deepseek41.attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32("deepseek41.attention.q_lora_rank", 16);
+            w.add_u32("deepseek41.attention.sliding_window", 16);
+            w.add_u32("deepseek41.attention.indexer_head_count", 2);
+            w.add_u32("deepseek41.attention.indexer_key_length", 8);
+            w.add_u32("deepseek41.attention.indexer_top_k", 2);
+            w.add_u32("deepseek41.attention.output_group_count", 2);
+            w.add_u32("deepseek41.attention.output_lora_rank", 8);
+            w.add_f32("deepseek41.attention.compress_rope_freq_base", 10000.0f);
+            w.add_u32("deepseek41.hyper_connection_count", 2);
+            w.add_u32("deepseek41.hyper_connection_sinkhorn_iterations", 2);
+            w.add_f32("deepseek41.hyper_connection_epsilon", 1e-6f);
+            w.add_u32("deepseek41.hash_layer_count", 0);
+            w.add_u32_array("deepseek41.attention.compress_ratios", {2, 2});
+            w.add_u32_array("deepseek41.attention.kv_source_layers", {0});
+            w.add_u32_array("deepseek41.attention.indexer_source_layers", {0});
+            w.add_u32("deepseek41.expert_count", 4);
+            w.add_u32("deepseek41.expert_used_count", 2);
+            w.add_u32("deepseek41.expert_feed_forward_length", 16);
+            w.add_u32("deepseek41.expert_shared_count", 1);
+            w.add_u32("deepseek41.expert_gating_func", 4);
+            w.add_f32("deepseek41.expert_weights_scale", 1.0f);
+            w.add_bool("deepseek41.expert_weights_norm", true);
+            w.add_u32("deepseek41.vocab_size", 50);
+            w.add_tensor("token_embd.weight", {32, 50});
+            w.add_tensor("output_norm.weight", {32});
+            w.add_tensor("output.weight", {32, 50});
+            for (int i = 0; i < 2; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {32});
+                w.add_tensor(b + "attn_sinks.weight", {4});
+                w.add_tensor(b + "attn_q_a.weight", {32, 16});
+                w.add_tensor(b + "attn_q_a_norm.weight", {16});
+                w.add_tensor(b + "attn_q_b.weight", {16, 32});
+                w.add_tensor(b + "attn_kv.weight", {32, 8});
+                w.add_tensor(b + "attn_kv_norm.weight", {8});
+                w.add_tensor(b + "attn_output_a.weight", {16, 8, 2});
+                w.add_tensor(b + "attn_output_b.weight", {16, 32});
+                w.add_tensor(b + "hc_attn_fn.weight", {64, 8});
+                w.add_tensor(b + "hc_attn_base.weight", {8});
+                w.add_tensor(b + "hc_attn_scale.weight", {3});
+                w.add_tensor(b + "hc_ffn_fn.weight", {64, 8});
+                w.add_tensor(b + "hc_ffn_base.weight", {8});
+                w.add_tensor(b + "hc_ffn_scale.weight", {3});
+                if (i == 0) {
+                    w.add_tensor(b + "attn_compressor_kv.weight", {32, 8});
+                    w.add_tensor(b + "attn_compressor_gate.weight", {32, 8});
+                    w.add_tensor(b + "attn_compressor_norm.weight", {8});
+                    w.add_tensor(b + "indexer_attn_k.weight", {8, 8});
+                    w.add_tensor(b + "indexer_k_norm.weight", {8});
+                    w.add_tensor(b + "indexer_attn_q_b.weight", {16, 16});
+                    w.add_tensor(b + "indexer_proj.weight", {32, 2});
+                }
+                w.add_tensor(b + "ffn_gate_inp.weight", {32, 4});
+                w.add_tensor(b + "exp_probs_b.bias", {4});
+                w.add_tensor(b + "ffn_norm.weight", {32});
+                w.add_tensor(b + "ffn_gate_exps.weight", {32, 16, 4});
+                w.add_tensor(b + "ffn_up_exps.weight", {32, 16, 4});
+                w.add_tensor(b + "ffn_down_exps.weight", {16, 32, 4});
+                w.add_tensor(b + "ffn_gate_shexp.weight", {32, 16});
+                w.add_tensor(b + "ffn_up_shexp.weight", {32, 16});
+                w.add_tensor(b + "ffn_down_shexp.weight", {16, 32});
+            }
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("deepseek41 error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "deepseek41 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "deepseek41 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == 2, "deepseek41 attn nodes");
             }
         }
 
