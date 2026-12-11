@@ -75,6 +75,7 @@ struct ExecutorState {
         quant_tensor_tensor * k = nullptr;
         quant_tensor_tensor * v = nullptr;
         int64_t head_dim = 0;
+        int64_t head_dim_v = 0;
         int64_t n_head_kv = 0;
         int64_t n_tokens = 0;
     };
@@ -874,9 +875,12 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 if (kv_threaded && past && past->n_tokens > 0) {
                     const int64_t past_elems =
                         past->head_dim * past->n_head_kv * past->n_tokens;
+                    const int64_t past_elems_v =
+                        past->eff_head_dim_v() * past->n_head_kv * past->n_tokens;
                     if (past->head_dim != kd.ne_dim(0) || past->n_head_kv != kd.ne_dim(1) ||
+                        past->eff_head_dim_v() != vd.ne_dim(0) ||
                         past->k.size() != static_cast<size_t>(past_elems) ||
-                        past->v.size() != static_cast<size_t>(past_elems)) {
+                        past->v.size() != static_cast<size_t>(past_elems_v)) {
                         return fail("executor: kv-cache layer " + std::to_string(cache_ordinal) +
                                     " at node " + std::to_string(ni) +
                                     " shape mismatch (head_dim=" + std::to_string(past->head_dim) +
@@ -987,15 +991,16 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                 }
 
                 if (kv_threaded && options.kv_out) {
-                    st.kv_captures.push_back({k, v, kd.ne_dim(0), kd.ne_dim(1), kd.ne_dim(2)});
+                    st.kv_captures.push_back({k, v, kd.ne_dim(0), vd.ne_dim(0), kd.ne_dim(1), kd.ne_dim(2)});
                 }
                 if (ok) {
                     quant_tensor_tensor * k_all = k;
                     quant_tensor_tensor * v_all = v;
                     if (past && past->n_tokens > 0) {
                         const int64_t pne[4] = {past->head_dim, past->n_head_kv, past->n_tokens, 1};
+                        const int64_t pne_v[4] = {past->eff_head_dim_v(), past->n_head_kv, past->n_tokens, 1};
                         auto * past_k = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne);
-                        auto * past_v = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne);
+                        auto * past_v = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne_v);
                         if (past_k && !past->k.empty()) {
                             st.pending_copies.emplace_back(past_k, past->k.data());
                         }
@@ -1989,7 +1994,7 @@ case FusionOp::kMulMatId: {
                 return fail("executor: kv-cache capture requires F32 K/V tensors (contiguous, or strided on the CPU backend)");
             }
             if (static_cast<int64_t>(ck.size()) != cap.head_dim * cap.n_head_kv * cap.n_tokens ||
-                static_cast<int64_t>(cv.size()) != cap.head_dim * cap.n_head_kv * cap.n_tokens) {
+                static_cast<int64_t>(cv.size()) != cap.head_dim_v * cap.n_head_kv * cap.n_tokens) {
                 return fail("executor: kv-cache capture shape mismatch");
             }
             captured.emplace_back(std::move(ck), std::move(cv));
@@ -2006,10 +2011,11 @@ case FusionOp::kMulMatId: {
             }
             if (target && (target->n_tokens != 0 || !target->k.empty() || !target->v.empty()) &&
                 (target->head_dim != cap.head_dim || target->n_head_kv != cap.n_head_kv ||
+                 target->eff_head_dim_v() != cap.head_dim_v ||
                  static_cast<int64_t>(target->k.size()) !=
                      target->head_dim * target->n_head_kv * target->n_tokens ||
                  static_cast<int64_t>(target->v.size()) !=
-                     target->head_dim * target->n_head_kv * target->n_tokens)) {
+                     target->eff_head_dim_v() * target->n_head_kv * target->n_tokens)) {
                 return fail("executor: kv-cache layer " + std::to_string(o) +
                             " shape mismatch on capture");
             }
@@ -2025,6 +2031,7 @@ case FusionOp::kMulMatId: {
             auto & layer = (*kv_out)[o];
             if (layer.n_tokens == 0 && layer.head_dim == 0 && layer.n_head_kv == 0) {
                 layer.head_dim = cap.head_dim;
+                layer.head_dim_v = cap.head_dim_v;
                 layer.n_head_kv = cap.n_head_kv;
             }
             layer.k.insert(layer.k.end(), captured[o].first.begin(), captured[o].first.end());
