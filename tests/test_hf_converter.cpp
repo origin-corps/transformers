@@ -7914,6 +7914,126 @@ void test_eagle3() {
     }
 }
 
+void test_mistral_consolidated() {
+    namespace fs = std::filesystem;
+    auto make_consolidated = [](const char* name, const std::string& params,
+                                const std::vector<FixtureTensor>& shard0, bool numbered) {
+        const auto dir = make_fixture_dir(name, "{}", shard0);
+        std::error_code ec;
+        fs::remove(dir / "config.json", ec);
+        write_text(dir / "params.json", params);
+        fs::rename(dir / "model.safetensors",
+                   dir / (numbered ? "consolidated.00.safetensors"
+                                   : "consolidated.safetensors"), ec);
+        return dir;
+    };
+
+    // --- MistralMoe consolidated (params.json + 2 shards, native names) ---
+    {
+        const std::string params =
+            "{\"dim\":8,\"n_layers\":1,\"n_heads\":2,\"n_kv_heads\":1,\"hidden_dim\":16,"
+            "\"norm_eps\":1e-5,\"vocab_size\":5,\"max_position_embeddings\":128,"
+            "\"kv_lora_rank\":16,\"qk_rope_head_dim\":4,\"qk_nope_head_dim\":4,\"v_head_dim\":4,"
+            "\"yarn\":{\"factor\":2.0,\"beta\":32.0,\"alpha\":1.0,\"apply_scale\":true,"
+            "\"original_max_position_embeddings\":128},"
+            "\"moe\":{\"num_experts\":2,\"expert_hidden_dim\":16,\"routed_scale\":2.5,"
+            "\"num_shared_experts\":1,\"first_k_dense_replace\":0}}";
+        std::vector<FixtureTensor> shard0 = {
+            {"tok_embeddings.weight", {5, 8}, seq(100, 40)},
+            {"norm.weight", {8}, seq(1000, 8)},
+            {"output.weight", {5, 8}, seq(1100, 40)},
+            {"layers.0.attention_norm.weight", {8}, seq(800, 8)},
+            {"layers.0.ffn_norm.weight", {8}, seq(900, 8)},
+            {"layers.0.attention.wq_a.weight", {8, 8}, seq(0, 64)},
+            {"layers.0.attention.wq_b.weight", {8, 8}, seq(200, 64)},
+            {"layers.0.attention.wkv_a_with_mqa.weight", {20, 8}, seq(300, 160)},
+            {"layers.0.attention.wkv_b.weight", {8, 16}, seq(400, 128)},
+        };
+        std::vector<FixtureTensor> shard1 = {
+            {"layers.0.attention.wo.weight", {8, 8}, seq(500, 64)},
+            {"layers.0.attention.q_a_norm.weight", {8}, seq(600, 8)},
+            {"layers.0.attention.kv_a_norm.weight", {16}, seq(700, 16)},
+            {"layers.0.block_sparse_moe.gate.weight", {2, 8}, seq(450, 16)},
+            {"layers.0.block_sparse_moe.experts.0.w1.weight", {16, 8}, seq(2000, 128)},
+            {"layers.0.block_sparse_moe.experts.0.w3.weight", {16, 8}, seq(2100, 128)},
+            {"layers.0.block_sparse_moe.experts.0.w2.weight", {8, 16}, seq(2200, 128)},
+            {"layers.0.block_sparse_moe.experts.1.w1.weight", {16, 8}, seq(2300, 128)},
+            {"layers.0.block_sparse_moe.experts.1.w3.weight", {16, 8}, seq(2400, 128)},
+            {"layers.0.block_sparse_moe.experts.1.w2.weight", {8, 16}, seq(2500, 128)},
+            {"layers.0.shared_experts.w1.weight", {16, 8}, seq(2600, 128)},
+            {"layers.0.shared_experts.w3.weight", {16, 8}, seq(2700, 128)},
+            {"layers.0.shared_experts.w2.weight", {8, 16}, seq(2800, 128)},
+        };
+        const auto dir = make_consolidated("fixture_mistral_consolidated_moe", params, shard0, true);
+        write_safetensors(dir / "consolidated.01.safetensors", shard1);
+        quant::adapters::HfConversionReport report;
+        quant::adapters::ModelWireFile file;
+        if (convert_and_read(dir, "fixture_mistral_consolidated_moe.gguf", report, file)) {
+            check(meta_is_str(file, "general.architecture", "deepseek2"),
+                  "mistral consolidated moe wire arch");
+            check(meta_is_u32(file, "deepseek2.expert_count", 2),
+                  "mistral consolidated moe expert count from moe object");
+            check(meta_is_u32(file, "deepseek2.leading_dense_block_count", 0),
+                  "mistral consolidated moe leading dense");
+            check(meta_is_f32(file, "deepseek2.rope.scaling.yarn_log_multiplier", 0.1f),
+                  "mistral consolidated moe yarn log mul overwrite");
+            check(file.find_tensor("blk.0.attn_k_b.weight") != nullptr,
+                  "mistral consolidated wkv_b split");
+            check(file.find_tensor("blk.0.attn_q_a.weight") != nullptr,
+                  "mistral consolidated wq_a mapped");
+            const auto* ge = file.find_tensor("blk.0.ffn_gate_exps.weight");
+            check(ge != nullptr && ge->dimensions == std::vector<uint64_t>({8, 16, 2}),
+                  "mistral consolidated experts stacked");
+            check(file.find_tensor("blk.0.ffn_gate_shexp.weight") != nullptr,
+                  "mistral consolidated shared experts");
+            check(file.find_tensor("blk.0.ffn_gate_inp.weight") != nullptr,
+                  "mistral consolidated router gate");
+        }
+    }
+
+    // --- Mistral dense consolidated (single shard, mistral3 wire) ---
+    {
+        const std::string params =
+            "{\"dim\":8,\"n_layers\":1,\"n_heads\":2,\"n_kv_heads\":1,\"hidden_dim\":16,"
+            "\"norm_eps\":1e-5,\"vocab_size\":5,\"max_position_embeddings\":128,"
+            "\"rope_theta\":1000000.0,"
+            "\"yarn\":{\"factor\":2.0,\"beta\":32.0,\"alpha\":1.0,\"apply_scale\":true,"
+            "\"original_max_position_embeddings\":128},"
+            "\"llama_4_scaling\":{\"beta\":0.125}}";
+        std::vector<FixtureTensor> tensors = {
+            {"tok_embeddings.weight", {5, 8}, seq(100, 40)},
+            {"norm.weight", {8}, seq(1000, 8)},
+            {"output.weight", {5, 8}, seq(1100, 40)},
+            {"layers.0.attention_norm.weight", {8}, seq(800, 8)},
+            {"layers.0.ffn_norm.weight", {8}, seq(900, 8)},
+            {"layers.0.attention.wq.weight", {8, 8}, seq(0, 64)},
+            {"layers.0.attention.wk.weight", {4, 8}, seq(200, 32)},
+            {"layers.0.attention.wv.weight", {4, 8}, seq(300, 32)},
+            {"layers.0.attention.wo.weight", {8, 8}, seq(400, 64)},
+            {"layers.0.feed_forward.w1.weight", {16, 8}, seq(2000, 128)},
+            {"layers.0.feed_forward.w3.weight", {16, 8}, seq(2100, 128)},
+            {"layers.0.feed_forward.w2.weight", {8, 16}, seq(2200, 128)},
+        };
+        const auto dir = make_consolidated("fixture_mistral_consolidated_dense", params, tensors, false);
+        quant::adapters::HfConversionReport report;
+        quant::adapters::ModelWireFile file;
+        if (convert_and_read(dir, "fixture_mistral_consolidated_dense.gguf", report, file)) {
+            check(meta_is_str(file, "general.architecture", "mistral3"),
+                  "mistral consolidated dense wire arch");
+            check(meta_is_f32(file, "mistral3.rope.scaling.yarn_log_multiplier", 0.0f),
+                  "mistral consolidated dense yarn log mul from apply_scale");
+            check(meta_is_f32(file, "mistral3.attention.temperature_scale", 0.125f),
+                  "mistral consolidated dense llama4 temp scale");
+            check(file.find_tensor("blk.0.attn_q.weight") != nullptr,
+                  "mistral consolidated dense wq mapped");
+            check(file.find_tensor("blk.0.ffn_gate.weight") != nullptr,
+                  "mistral consolidated dense feed_forward w1 mapped");
+            check(file.find_tensor("token_embd.weight") != nullptr,
+                  "mistral consolidated dense tok_embeddings mapped");
+        }
+    }
+}
+
 void test_minimax_m3() {
     namespace fs = std::filesystem;
     const std::string config =
@@ -8267,6 +8387,7 @@ int main() {
     test_qwen35();
     test_qwen35_moe();
     test_eagle3();
+    test_mistral_consolidated();
     test_supported_registry();
     test_unmapped_loud();
     test_gptq_adapter_e2e();
