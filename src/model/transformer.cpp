@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <utility>
 #include <stdexcept>
+#include <mutex>
+#include <unordered_map>
 
 #if defined(QUANT_AVX2) || defined(__AVX2__)
 #include <immintrin.h>
@@ -533,6 +535,76 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
     return o_out.reshape(Shape{B, S, o_out.dim(1)});
 }
 
+// I-5 (DEFECTS): transposed-weight cache for the FP8 path.
+// Tensor has NO version counter, and the optimizer mutates weights in place
+// through raw float* (src/trainer/optimizer.cpp p[i] -= ...), so neither a
+// Tensor-address key nor a load-time flag can ever be sound. The key here is
+// (shared Buffer identity, data offset, shape, FNV-1a content checksum over
+// the weight bytes): any in-place mutation changes the checksum and forces
+// a rebuild, so the cache can never serve stale transposes. The transcendent
+// fp8_gemm still re-quantizes B per element per call (that is math::'s
+// contract); the win is removing the O(K*N) transpose-copy + allocation per
+// forward. NOTE: this path is inference-only (fp8_path requires autograd
+// off); the cache must never be reused on a training path.
+namespace {
+struct Fp8WeightKey {
+    const void* buffer = nullptr;   // shared Buffer allocation identity
+    size_t offset = 0;              // Tensor view offset into that buffer
+    int64_t in_dim = 0, out_dim = 0;
+    uint64_t checksum = 0;          // FNV-1a over the weight floats
+    bool operator==(const Fp8WeightKey& o) const {
+        return buffer == o.buffer && offset == o.offset &&
+               in_dim == o.in_dim && out_dim == o.out_dim &&
+               checksum == o.checksum;
+    }
+};
+struct Fp8WeightKeyHash {
+    size_t operator()(const Fp8WeightKey& k) const noexcept {
+        size_t h = (size_t)k.checksum;
+        h ^= (size_t)((uintptr_t)k.buffer >> 4) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        h ^= (size_t)k.offset + (size_t)k.in_dim * 1315423911u + (size_t)k.out_dim;
+        return h;
+    }
+};
+uint64_t fp8_weight_checksum(const float* wd, int64_t n) {
+    uint64_t h = 1469598103934665603ull;  // FNV offset basis
+    const uint8_t* b = (const uint8_t*)wd;
+    const size_t nbytes = (size_t)n * sizeof(float);
+    for (size_t i = 0; i < nbytes; ++i) { h ^= (uint64_t)b[i]; h *= 1099511628211ull; }
+    return h;
+}
+// Bounded cache (inference models have a fixed projection count; cap 64
+// entries so a pathological many-Linear workload cannot grow it without
+// bound). Entries hold a shared_ptr copy of the transposed weights AND the
+// source Buffer, keeping the keyed allocation alive (identity stays valid).
+struct Fp8WeightCache {
+    std::mutex mutex;
+    std::unordered_map<Fp8WeightKey, std::pair<std::shared_ptr<Buffer>, std::vector<float>>, Fp8WeightKeyHash> entries;
+};
+Fp8WeightCache& fp8_weight_cache() { static Fp8WeightCache c; return c; }
+const std::vector<float>& fp8_transposed_weight(const Tensor& w, int64_t in_dim, int64_t out_dim) {
+    const float* wd = w.data<float>();
+    Fp8WeightKey key;
+    key.buffer = w.buffer() ? (const void*)w.buffer()->data() : nullptr;
+    key.offset = (wd && key.buffer)
+        ? (size_t)((const uint8_t*)wd - (const uint8_t*)key.buffer) : 0;
+    key.in_dim = in_dim; key.out_dim = out_dim;
+    key.checksum = fp8_weight_checksum(wd, in_dim * out_dim);
+    Fp8WeightCache& cache = fp8_weight_cache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    auto it = cache.entries.find(key);
+    if (it != cache.entries.end()) return it->second.second;
+    if (cache.entries.size() >= 64) cache.entries.clear();  // bounded; rebuild on demand
+    std::vector<float> wth((size_t)in_dim * (size_t)out_dim);
+    for (int64_t k = 0; k < in_dim; k++)
+        for (int64_t n = 0; n < out_dim; n++)
+            wth[(size_t)k * (size_t)out_dim + (size_t)n] =
+                wd[(size_t)n * (size_t)in_dim + (size_t)k];
+    auto inserted = cache.entries.emplace(key, std::make_pair(w.buffer(), std::move(wth)));
+    return inserted.first->second.second;
+}
+}  // namespace
+
 // L052: FP8 linear GEMM slow path (inference-only; no autograd nodes).
 Tensor linear_forward_fp8(const Linear& lin, const Tensor& input, bool use_e4m3) {
     int64_t in_dim = lin.weight.shape().dims[1];
@@ -541,13 +613,9 @@ Tensor linear_forward_fp8(const Linear& lin, const Tensor& input, bool use_e4m3)
     int64_t batch = input.numel() / in_dim;
     Tensor inp2d = (in_rank > 2) ? input.reshape(Shape{batch, in_dim}) : input;
     const float* ad = inp2d.data<float>();
-    const float* wd = lin.weight.data<float>();
     // math::fp8_gemm wants B as {K, N}; weight is {N, K} so transpose-copy.
-    std::vector<float> wth((size_t)in_dim * (size_t)out_dim);
-    for (int64_t k = 0; k < in_dim; k++)
-        for (int64_t n = 0; n < out_dim; n++)
-            wth[(size_t)k * (size_t)out_dim + (size_t)n] =
-                wd[(size_t)n * (size_t)in_dim + (size_t)k];
+    // I-5: cached under a content-checksum key (see above) -- never stale.
+    const std::vector<float>& wth = fp8_transposed_weight(lin.weight, in_dim, out_dim);
     Tensor out(Shape{batch, out_dim}, DType::F32);
     math::fp8_gemm(ad, wth.data(), out.data<float>(), batch, out_dim, in_dim, use_e4m3);
     if (lin.bias.numel() > 0) {
