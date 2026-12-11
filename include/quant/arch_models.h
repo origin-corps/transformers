@@ -854,6 +854,22 @@ private:
     std::vector<bool> indexer_full_;
 };
 
+// DFlash draft decoder (plain DFlash variant only; DSpark/DFlash2/
+// LiliCorr variants and the encoder/inject graphs are out of scope,
+// see dflash.cpp). The token-batch trunk is recorded in full.
+class FusionDflashModel final : public FusionArchModelBase {
+public:
+    FusionDflashModel() : FusionArchModelBase(QuantArch::Dflash) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+    const FusionTensor& tok_norm() const { return tok_norm_; }
+
+private:
+    FusionFfnAct ffn_act_ = FusionFfnAct::kSilu;
+    FusionTensor tok_norm_;
+};
+
 class FusionPhimoeModel final : public FusionArchModelBase {
 public:
     FusionPhimoeModel() : FusionArchModelBase(QuantArch::Phimoe) {}
