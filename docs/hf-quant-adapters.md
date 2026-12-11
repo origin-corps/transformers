@@ -32,6 +32,7 @@ layouts, assumption tags and proven blockers live in
 | FP8 safetensors (E4M3FN / E5M2) | `src/fp8/` | `F8_E4M3`/`F8_E5M2` tensor dtypes, optional `quant_method == "fp8"` + `weight_block_size`; sidecars `.weight_scale`, `.weight_scale_inv`, `.scale` | F32 per tensor (direct decode or scalar/per-row/block-grid scaled) | existing wire/native types via converter |
 | EXL3 classic trellis + q4nx/r4nx | `src/exl/` | `quant_method` naming exl3/exllamav3, or `.trellis` tensors present; per-linear `.trellis` + `.suh`/`.su` + `.svh`/`.sv` (at most one of `.mcg`/`.mul1`/`.q4nx`/`.r4nx` markers); in/out multiples of 128 | F32 `[out, in]` per linear (codebook decode → tile perm → 128-block Hadamards → suh/svh scales) | existing wire/native types via converter |
 | EXL3 token-embedding trellis | `src/exl/` | `<embed>.trellis` 2-D `[vocab, groups·(1+16K)]` + `<embed>.signs` `[groups, 256]` | F32 `[vocab, hidden]` embedding (mul1 rings → FWHT-256 → signs, trimmed to hidden) | existing wire/native types via converter |
+| NVFP4 compressed-tensors / ModelOpt | converter-internal repack (`hf_model_converter.cpp`) | `quant_algo` NVFP4/W4A16_NVFP4, or `quant_method == "compressed-tensors"` with `format`/`moe_quant_format`/`config_groups` naming `nvfp4-pack-quantized`, or any `quantized_layers` algo ending NVFP4 | packed wire type 40 verbatim repack (super-blocks `[4x UE4M3 scales, 32 qs bytes]`, 36 B / 64 elems) + F32 `.scale`/`.input_scale` sidecars; experts merged eid-major; Q/K RoPE permute for permute_qk specs | wire type 40 (pre-existing code, no new codes) |
 | EXL2 / QTIP | — | `quant_method`/`quant_format` naming exl2/qtip | — (loud failure, proven blocker) | — |
 | Unsloth QLoRA 4-bit | → bitsandbytes NF4 row above | BNb config as above | F32 `[out, in]` | existing types via converter |
 
@@ -41,7 +42,7 @@ signs, for embeddings) sidecars all fail the conversion with the format
 named in the error. The applied adapter is recorded in
 `HfConversionReport.quant_adapter` (`"gptq"`, `"awq"`, `"awq-gemv"`,
 `"awq-gemv-fast"`, `"bitsandbytes-nf4"`, `"bitsandbytes-fp4"`,
-`"bitsandbytes-8bit"`, `"fp8"`, `"exl3"`). FP8 activation-scale sidecar tensors are consumed and recorded in
+`"bitsandbytes-8bit"`, `"fp8"`, `"exl3"`, `"nvfp4"`). FP8 activation-scale sidecar tensors are consumed and recorded in
 `report.skipped_tensors` (never silently dropped, never applied to weights).
 
 ### Assumption-tagged items (honest limits)
