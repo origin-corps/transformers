@@ -215,7 +215,11 @@ add_quant_test_full(test_kernel     test_kernel.cpp     quant_kernel            
 set_tests_properties(test_kernel     PROPERTIES LABELS "core")
 
 add_quant_test_full(test_model      test_model.cpp      quant_model                             ${_default_timeout})
-set_tests_properties(test_model      PROPERTIES LABELS "core")
+# `model` label (additive, historical `core` kept): these are the
+# model-fixture tests the models-check workflow selects with `-L model`.
+# Without the label that workflow matched zero tests and was RED by
+# construction (--no-tests=error) even though the tests exist.
+set_tests_properties(test_model      PROPERTIES LABELS "core;model")
 add_quant_test_full(test_hybrid_scheduler test_hybrid_scheduler.cpp quant_model     ${_default_timeout})
 set_tests_properties(test_hybrid_scheduler PROPERTIES LABELS "core")
 add_quant_test_full(test_hybrid_model test_hybrid_model.cpp quant_model          ${_default_timeout})
@@ -228,10 +232,11 @@ add_quant_test_full(test_tokenizer  test_tokenizer.cpp  quant_tokenizer         
 set_tests_properties(test_tokenizer  PROPERTIES LABELS "core")
 
 # L8: model wire file round-trip (v2/v3) + synthetic HF conversion (llama/qwen2).
+# `model` label additive (see test_model note): wire round-trip fixtures.
 add_quant_test_full(test_model_wire test_model_wire.cpp quant_model_wire ${_default_timeout})
-set_tests_properties(test_model_wire PROPERTIES LABELS "core;wire")
+set_tests_properties(test_model_wire PROPERTIES LABELS "core;wire;model")
 add_quant_test_full(test_wire_edge_cases test_wire_edge_cases.cpp quant_model_wire ${_default_timeout})
-set_tests_properties(test_wire_edge_cases PROPERTIES LABELS "core;wire")
+set_tests_properties(test_wire_edge_cases PROPERTIES LABELS "core;wire;model")
 # Alternatives closure: paged-KV block manager + continuous-batching scheduler.
 if(QUANT_BUILD_MODEL_SERVER)
   add_quant_test_full(test_server_kv_paging test_server_kv_paging.cpp quant_model_server ${_default_timeout})
