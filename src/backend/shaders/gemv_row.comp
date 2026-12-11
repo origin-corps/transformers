@@ -1,0 +1,17 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer BufA { float data[]; } ba;
+layout(std430, binding = 1) readonly buffer BufX { float data[]; } bx;
+layout(std430, binding = 2) buffer BufY { float data[]; } by;
+layout(push_constant) uniform Params { uint M; uint N; float alpha; float beta; } pc;
+shared float sh[256];
+void main() {
+    uint row = gl_WorkGroupID.x;
+    if (row >= pc.M) return;
+    uint lid = gl_LocalInvocationID.x;
+    float s = 0.0;
+    for (uint k = lid; k < pc.N; k += 256u) s += ba.data[row * pc.N + k] * bx.data[k];
+    sh[lid] = s; barrier();
+    for (uint t = 128u; t > 0u; t >>= 1u) { if (lid < t) sh[lid] += sh[lid + t]; barrier(); }
+    if (lid == 0u) by.data[row] = pc.alpha * sh[0] + pc.beta * by.data[row];
+}
