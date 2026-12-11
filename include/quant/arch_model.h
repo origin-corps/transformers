@@ -206,6 +206,13 @@ struct FusionArchHyperparams {
     uint32_t n_expert_latent = 0;
     // DFlash (additive): target-layer taps for the draft context.
     std::vector<uint32_t> target_layer_ids;
+    // Metis16 (additive): depth-memory geometry + continuation limit.
+    uint32_t metis_n_pass = 0;
+    uint32_t metis_n_mem = 0;
+    uint32_t metis_n_route = 0;
+    uint32_t metis_pass_lora_rank = 0;
+    float metis_cont_limit = 0.0f;
+    uint32_t moe_latent_size = 0;
     float f_norm_rms_eps_latent = 0.0f;
     // GroveMoE chunk-expert routing (additive; 0 = unused by other archs)
     float expert_group_scale = 0.0f;

@@ -494,11 +494,11 @@ int main() {
 
     // ---- W0 registry + W2 archs (mock-file graph evidence) ----
     try {
-        check(arch_status_count(ArchStatus::kImplemented) == 137, "registry implemented count");
+        check(arch_status_count(ArchStatus::kImplemented) == 138, "registry implemented count");
         check(arch_status_count(ArchStatus::kExcludedUpstreamTest) == 27, "registry upstream-excluded count");
         check(arch_status_count(ArchStatus::kNoImplementation) == 1, "registry no-implementation count (gptj)");
         check(arch_status_count(ArchStatus::kUnknownSentinel) == 1, "registry sentinel count");
-        check(arch_status_count(ArchStatus::kPending) == 20, "registry pending count");
+        check(arch_status_count(ArchStatus::kPending) == 19, "registry pending count");
         check(std::string(arch_wire_name(QuantArch::Llama)) == "llama", "wire name llama");
         check(std::string(arch_wire_name(QuantArch::Qwen2moe)) == "qwen2moe", "wire name qwen2moe");
         check(std::string(arch_wire_name(QuantArch::Mamba)) == "mamba", "wire name mamba");
@@ -7061,6 +7061,131 @@ int main() {
                 check(graph->node_count(FusionOp::kMulMatId) == 1, "glm5-next moe layer");
                 check(graph->node_count(FusionOp::kLightningIndexer) == 1, "glm5-next indexer nodes");
                 check(graph->node_count(FusionOp::kTopK) == 1, "glm5-next topk nodes");
+            }
+        }
+
+        // metis16 (2 passes over 2 physical layers: SSM + attention + latent MoE)
+        {
+            const int64_t n_embd = 32, n_vocab = 50, n_phys = 2, n_pass = 2;
+            const int64_t n_s = 2, n_mem = 4, n_r = 4;
+            const int64_t d_conv = 4, d_inner = 32, d_state = 8, n_ssm_head = 2, n_group = 2;
+            const int64_t n_head = 4, n_head_kv = 2, head_dim = 16, rope_dim = 8;
+            const int64_t n_qkv = head_dim * (n_head + 2 * n_head_kv);
+            const int64_t pass_rank = 4;
+            const int64_t n_expert = 4, n_ff_exp = 32, n_latent = 16, n_ff_shexp = 16;
+            const int64_t d_in = 2 * d_inner + 2 * n_group * d_state + n_ssm_head;
+            const int64_t conv_ch = d_inner + 2 * n_group * d_state;
+
+            quant::MockGgufWriter w;
+            const std::string a = "metis16";
+            w.add_str("general.architecture", a);
+            w.add_str("general.name", "mock-metis16");
+            w.add_u32(a + ".context_length", 128);
+            w.add_u32(a + ".embedding_length", n_embd);
+            w.add_u32(a + ".block_count", n_phys * n_pass);
+            w.add_u32(a + ".feed_forward_length", 64);
+            w.add_u32(a + ".attention.head_count", n_head);
+            w.add_u32_array(a + ".attention.head_count_kv", {0, n_head_kv, 0, n_head_kv});
+            w.add_u32(a + ".attention.key_length", head_dim);
+            w.add_u32(a + ".attention.value_length", head_dim);
+            w.add_u32(a + ".rope.dimension_count", rope_dim);
+            w.add_u32(a + ".vocab_size", n_vocab);
+            w.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+            w.add_u32(a + ".ssm.conv_kernel", d_conv);
+            w.add_u32(a + ".ssm.inner_size", d_inner);
+            w.add_u32(a + ".ssm.state_size", d_state);
+            w.add_u32(a + ".ssm.time_step_rank", n_ssm_head);
+            w.add_u32(a + ".ssm.group_count", n_group);
+            w.add_f32(a + ".ssm.norm_epsilon", 1e-5f);
+            w.add_u32(a + ".expert_count", n_expert);
+            w.add_u32(a + ".expert_used_count", 2);
+            w.add_u32(a + ".expert_feed_forward_length", n_ff_exp);
+            w.add_u32(a + ".expert_shared_feed_forward_length", n_ff_shexp);
+            w.add_u32(a + ".moe_latent_size", n_latent);
+            w.add_u32(a + ".hyper_connection_count", n_s);
+            w.add_u32(a + ".metis.pass_count", n_pass);
+            w.add_u32(a + ".metis.memory_length", n_mem);
+            w.add_u32(a + ".metis.route_length", n_r);
+            w.add_u32(a + ".attention.pass_lora_rank", pass_rank);
+            w.add_f32(a + ".metis.continuation_logit_limit", 10.0f);
+
+            w.add_tensor("token_embd.weight", {n_embd, n_vocab});
+            w.add_tensor("output_norm.weight", {n_embd});
+            w.add_tensor("output.weight", {n_embd, n_vocab});
+            w.add_tensor("stream_embd.weight", {n_s, n_embd});
+            w.add_tensor("depth_mem_state_write.weight", {n_embd, n_mem});
+            w.add_tensor("depth_mem_meta_write.weight", {n_r + 3, n_mem});
+            w.add_tensor("depth_mem_entry_bias.weight", {n_mem, n_pass * 8});
+            w.add_tensor("depth_mem_query.weight", {n_embd, n_mem});
+            w.add_tensor("depth_mem_query.bias", {n_mem});
+            w.add_tensor("depth_mem_key.weight", {n_mem, n_mem});
+            w.add_tensor("depth_mem_key.bias", {n_mem});
+            w.add_tensor("depth_mem_value.weight", {n_mem, n_mem});
+            w.add_tensor("depth_mem_value.bias", {n_mem});
+            w.add_tensor("depth_mem_out.weight", {n_mem, n_embd});
+            w.add_tensor("depth_mem_out.bias", {n_embd});
+            w.add_tensor("depth_mem_route_state.weight", {n_embd, n_r});
+            w.add_tensor("depth_mem_route_retr.weight", {n_embd, n_r});
+            w.add_tensor("depth_mem_route_diff.weight", {n_embd, n_r});
+            w.add_tensor("depth_mem_route_hist.weight", {n_r, n_r});
+            w.add_tensor("depth_mem_route.bias", {n_r});
+            w.add_tensor("depth_mem_stream_gate.weight", {n_embd, n_s});
+            w.add_tensor("depth_mem_stream_gate.bias", {n_s});
+            w.add_tensor("cont_hidden_state.weight", {n_embd, n_r});
+            w.add_tensor("cont_hidden_retr.weight", {n_embd, n_r});
+            w.add_tensor("cont_hidden_diff.weight", {n_embd, n_r});
+            w.add_tensor("cont_hidden_route.weight", {n_r, n_r});
+            w.add_tensor("cont_hidden.bias", {n_r});
+            w.add_tensor("cont_output.weight", {n_r, 1});
+            w.add_tensor("cont_output.bias", {1});
+            for (int i = 0; i < n_phys; ++i) {
+                const std::string b = "blk." + std::to_string(i) + ".";
+                w.add_tensor(b + "attn_norm.weight", {n_embd});
+                w.add_tensor(b + "hc_attn_mix.weight", {n_s, n_s, n_pass});
+                w.add_tensor(b + "hc_attn_read.weight", {n_s, n_pass});
+                w.add_tensor(b + "hc_attn_write.weight", {n_s, n_pass});
+                w.add_tensor(b + "hc_ffn_mix.weight", {n_s, n_s, n_pass});
+                w.add_tensor(b + "hc_ffn_read.weight", {n_s, n_pass});
+                w.add_tensor(b + "hc_ffn_write.weight", {n_s, n_pass});
+                w.add_tensor(b + "ffn_norm.weight", {n_embd});
+                if (i == 0) {
+                    w.add_tensor(b + "ssm_in.weight", {n_embd, d_in});
+                    w.add_tensor(b + "ssm_conv1d.weight", {d_conv, conv_ch});
+                    w.add_tensor(b + "ssm_conv1d.bias", {conv_ch});
+                    w.add_tensor(b + "ssm_dt.bias", {n_ssm_head});
+                    w.add_tensor(b + "ssm_norm.weight", {d_inner / n_group, n_group});
+                    w.add_tensor(b + "ssm_out.weight", {d_inner, n_embd});
+                    w.add_tensor(b + "ssm_a", {1, n_ssm_head});
+                    w.add_tensor(b + "ssm_d", {1, n_ssm_head});
+                } else {
+                    w.add_tensor(b + "attn_qkv.weight", {n_embd, n_qkv});
+                    w.add_tensor(b + "attn_output.weight", {n_head * head_dim, n_embd});
+                    w.add_tensor(b + "attn_pass_lora_down.weight", {n_embd, pass_rank});
+                    w.add_tensor(b + "attn_pass_lora_up.weight", {pass_rank, n_qkv});
+                    w.add_tensor(b + "attn_pass_gate.weight", {n_pass});
+                }
+                w.add_tensor(b + "ffn_latent_down.weight", {n_embd, n_latent});
+                w.add_tensor(b + "ffn_latent_up.weight", {n_latent, n_embd});
+                w.add_tensor(b + "ffn_gate_inp.weight", {n_latent + n_r, n_expert});
+                w.add_tensor(b + "ffn_gate_inp.bias", {n_expert});
+                w.add_tensor(b + "exp_probs_b.bias", {n_expert});
+                w.add_tensor(b + "ffn_exp_embd.weight", {n_r, n_expert});
+                w.add_tensor(b + "ffn_gate_up_exps.weight", {n_latent, 2 * n_ff_exp, n_expert});
+                w.add_tensor(b + "ffn_down_exps.weight", {n_ff_exp, n_latent, n_expert});
+                w.add_tensor(b + "ffn_gate_shexp.weight", {n_latent, n_ff_shexp});
+                w.add_tensor(b + "ffn_up_shexp.weight", {n_latent, n_ff_shexp});
+                w.add_tensor(b + "ffn_down_shexp.weight", {n_ff_shexp, n_latent});
+            }
+
+            auto res = make_arch_model_from_bytes(w.build());
+            if (!res.model) std::printf("metis16 factory error: %s\n", res.error.c_str());
+            check(res.model != nullptr, "metis16 factory");
+            if (res.model) {
+                auto graph = res.model->build_arch_graph(ub, {});
+                check(graph->t_logits.ne_dim(0) == 50, "metis16 logits dims");
+                check(graph->node_count(FusionOp::kAttn) == n_pass, "metis16 attn nodes (per pass)");
+                check(graph->node_count(FusionOp::kSsmScan) == n_pass, "metis16 ssm nodes (per pass)");
+                check(graph->node_count(FusionOp::kMulMatId) == n_phys * n_pass, "metis16 moe layers");
             }
         }
 
