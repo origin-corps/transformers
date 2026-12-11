@@ -642,4 +642,3 @@ static const int8_t kWireValuesFp4[] = {
     0, -1, -2, -3, -4, -6, -8, -12,
 };
 static_assert(sizeof(kWireValuesFp4)/sizeof(kWireValuesFp4[0]) == 16, "wire table size");
-

@@ -332,4 +332,3 @@ float Q4Engine::quant_snr(const Tensor& original, const Tensor& reconstructed) c
 
 } // namespace engines
 } // namespace quant
-
