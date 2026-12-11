@@ -1137,6 +1137,14 @@ public:
     FusionMistral4Model() : FusionDeepseek2Model(QuantArch::Mistral4) {}
 };
 
+class FusionK2HorizonModel final : public FusionArchModelBase {
+public:
+    FusionK2HorizonModel() : FusionArchModelBase(QuantArch::K2Horizon) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionHrmTextModel final : public FusionArchModelBase {
 public:
     FusionHrmTextModel() : FusionArchModelBase(QuantArch::HrmText) {}
