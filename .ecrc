@@ -1,0 +1,17 @@
+{
+  "Exclude": [
+    "^\\.gitmodules$",
+    "^test_adapter.*$",
+    "^build/",
+    "^build-.*/",
+    "^\\.ztmp/",
+    "^_ref/",
+    "^third_party/",
+    "^models/",
+    "^FORMAT_MASTER_TABLE\\.xlsx$",
+    "^graphify-out/"
+  ],
+  "Disable": {
+    "IndentSize": true
+  }
+}

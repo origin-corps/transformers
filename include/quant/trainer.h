@@ -85,18 +85,18 @@ public:
                bool stream_from_disk, int num_workers,
                int64_t prefetch_capacity, bool use_mmap);
     ~DataLoader();
-    
+
     bool next_batch(Tensor& input_ids, Tensor& labels);
     void shuffle(int epoch = 0);
     void reset();
     int64_t num_batches() const;
     int64_t batch_size() const { return batch_size_; }
     int64_t seq_length() const { return seq_length_; }
-    
+
     // C8: Data augmentation
     void set_augmentation(const AugmentConfig& cfg) { aug_cfg_ = cfg; }
     void apply_augmentation(Tensor& input_ids, Tensor& labels);
-    
+
     // C9: Curriculum learning
     struct CurriculumState {
         int current_epoch = 0;
@@ -110,7 +110,7 @@ public:
     };
     void set_curriculum(int total_epochs) { cur_state_.total_epochs = total_epochs; }
     void curriculum_step(int epoch) { cur_state_.current_epoch = epoch; }
-    
+
 private:
     Tokenizer* tokenizer_;
     std::vector<int> tokenized_data_;
@@ -124,9 +124,9 @@ private:
     std::vector<int> stream_chunk_;
     int64_t stream_file_offset_ = 0;
     static constexpr int64_t STREAM_CHUNK_TOKENS = 1024 * 1024;
-    
+
     void tokenize_chunk();
-    
+
     // C3: Memory-mapped I/O
     bool use_mmap_ = false;
     void* mmap_ptr_ = nullptr;
@@ -139,7 +139,7 @@ private:
 #endif
     void open_mmap(const std::string& path);
     void close_mmap();
-    
+
     // C2/C16: Multi-worker prefetch
     int num_workers_ = 0;
     int64_t prefetch_capacity_ = 0;
@@ -150,10 +150,10 @@ private:
     void prefetch_worker();
     void start_prefetch();
     void stop_prefetch();
-    
+
     // C8: Data augmentation
     AugmentConfig aug_cfg_;
-    
+
     // C9: Curriculum learning
     CurriculumState cur_state_;
 };

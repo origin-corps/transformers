@@ -80,6 +80,10 @@ bool always_throws_on_gemm(BackendType t) {
         case BackendType::GPU_MUSA:
         // GPU_VULKAN removed: gemm SPIR-V is real when compute_ready()
         // (quant-first slice); live Vulkan must now pass the numeric check.
+        // GPU_VULKAN removed I-5 (2026-12-11): gemm/gemv/softmax/norms/scale
+        // now have real SPIR-V (src/backend/shaders/, spirv-val clean); when
+        // live, T2/T3 below verifies gemm numerics vs naive instead of
+        // expecting a throw. When no device, !live still expects throw.
         case BackendType::DISTRIBUTED:  // default-constructed: world_size 1
             return true;
         default:

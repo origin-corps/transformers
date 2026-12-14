@@ -13,7 +13,7 @@
 void test_kv_quantization() {
     quant::KVCache cache_fp32;
     cache_fp32.init(1, 100, 1, 64);
-    
+
     quant::KVCache cache_q4;
     cache_q4.init(1, 100, 1, 64);
     assert(cache_fp32.context_len() == cache_q4.context_len());
@@ -167,11 +167,11 @@ void test_flash_attention() {
     quant::Tensor q(quant::Shape{1, 4, 8, 64});
     quant::Tensor k(quant::Shape{1, 4, 8, 64});
     quant::Tensor v(quant::Shape{1, 4, 8, 64});
-    
+
     q.zero_();
     k.zero_();
     v.zero_();
-    
+
     assert(q.dim(3) == 64);
     assert(k.dim(3) == 64);
     assert(v.dim(3) == 64);

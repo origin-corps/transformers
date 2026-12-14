@@ -1,4 +1,5 @@
 #include "quant/kv_cache.h"
+#include "quant/constants.h"
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -59,6 +60,93 @@ inline bool block_resident_ok(const std::vector<float>& k,
 }  // namespace
 
 namespace quant {
+
+// ── EXPERIMENTAL (R-18): lazy/grow capacity path ─────────────────────────────
+// init_lazy records the declared logical ceiling (<= KV_4M_MAX_TOKENS) and
+// allocates NOTHING dense. Each layer materializes at initial_window on
+// first append; appends past capacity double it (preserving every stored
+// row — no compaction, ever). Dense layout stays {1, H, capacity, D} per
+// head plane, so growth copies head-plane rows at the new stride.
+void KVCache::alloc_layer(int i, int64_t cap) {
+    auto& c = caches_[i];
+    c.k = Tensor::zeros(Shape{1, num_heads_, cap, head_dim_});
+    c.v = Tensor::zeros(Shape{1, num_heads_, cap, head_dim_});
+}
+
+void KVCache::grow_to(int64_t needed) {
+    // Caller holds mutex_. Double from the current capacity (or the initial
+    // window) until it covers `needed`, capped at the declared ceiling.
+    int64_t ceiling = declared_max_tokens_ > 0 ? declared_max_tokens_ : needed;
+    int64_t target = capacity_ > 0 ? capacity_ : initial_window_;
+    while (target < needed && target < ceiling) target *= 2;
+    if (target > ceiling) target = ceiling;
+    if (target <= capacity_) return;
+    const int64_t old_cap = capacity_;
+    for (int i = 0; i < num_layers_; i++) {
+        auto& c = caches_[i];
+        // Flat layout is per-head planes: head h rows live at h*cap*D.
+        // Copy each head's [0, current_pos) rows to the new stride.
+        const int64_t h = num_heads_, d = head_dim_;
+        const int64_t keep = std::min<int64_t>(c.current_pos, target);
+        Tensor nk = Tensor::zeros(Shape{1, h, target, d});
+        Tensor nv = Tensor::zeros(Shape{1, h, target, d});
+        if (old_cap > 0 && keep > 0) {
+            const float* ks = c.k.data<float>();
+            const float* vs = c.v.data<float>();
+            float* kd = nk.data<float>();
+            float* vd = nv.data<float>();
+            for (int64_t hh = 0; hh < h; hh++) {
+                std::memcpy(kd + hh * target * d, ks + hh * old_cap * d,
+                            (size_t)(keep * d) * sizeof(float));
+                std::memcpy(vd + hh * target * d, vs + hh * old_cap * d,
+                            (size_t)(keep * d) * sizeof(float));
+            }
+        }
+        c.k = nk;
+        c.v = nv;
+    }
+    capacity_ = target;
+    max_seq_len_ = target;  // dense stride authority for append/get_range
+    grow_events_++;
+}
+
+void KVCache::init_lazy(int num_layers, int64_t declared_max_tokens,
+                        int64_t num_heads, int64_t head_dim,
+                        int64_t initial_window, bool quantized) {
+    num_layers_ = num_layers;
+    num_heads_ = num_heads;
+    head_dim_ = head_dim;
+    quantized_ = quantized;
+    lazy_ = true;
+    declared_max_tokens_ =
+        std::min(std::max<int64_t>(declared_max_tokens, 1), KV_4M_MAX_TOKENS);
+    initial_window_ =
+        std::min(std::max<int64_t>(initial_window, 1), declared_max_tokens_);
+    capacity_ = 0;
+    max_seq_len_ = 0;
+    grow_events_ = 0;
+    caches_.assign(num_layers, LayerCache{});
+}
+
+void KVCache::ensure_capacity(int64_t needed_len) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!lazy_) {
+        if (needed_len > max_seq_len_) grow_to(needed_len);
+        return;
+    }
+    if (needed_len > capacity_) grow_to(needed_len);
+}
+
+int64_t KVCache::analytic_bytes(int64_t tokens) const {
+    // Dense FP32 K+V footprint for `tokens` positions (no allocation).
+    // Quantized caches store 1 byte/value + 1 float scale per 64 values.
+    const int64_t vals = num_heads_ * tokens * head_dim_;
+    if (quantized_) {
+        const int64_t blocks = (vals + FP8_BLOCK_SIZE - 1) / FP8_BLOCK_SIZE;
+        return 2 * (vals + blocks * (int64_t)sizeof(float));
+    }
+    return 2 * vals * (int64_t)sizeof(float);
+}
 
 void KVCache::quantize_fp8_block(const float* src, uint8_t* dst, float* scale,
                                   int64_t n) {
@@ -174,6 +262,42 @@ void KVCache::validate_layer_locked(int layer) const {
         throw std::out_of_range("KVCache: layer " + std::to_string(layer) +
                                 " out of range [0," + std::to_string(num_layers_) + ")");
 }
+void KVCache::append(int layer, const Tensor& k, const Tensor& v) {
+    if (layer >= num_layers_) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& c = caches_[layer];
+    // A1 HIGH (DEFECTS.md): append stores exactly cache-head planes; a tensor
+    // with a different head count (e.g. cache sized with num_heads while the
+    // model is GQA / num_kv_heads) used to be read past its buffer. Fail loud.
+    const auto& ks = k.shape();
+    const auto& vs = v.shape();
+    if (k.rank() != 4 || v.rank() != 4 ||
+        ks.dims[0] != 1 || vs.dims[0] != 1 ||
+        ks.dims[1] != num_heads_ || vs.dims[1] != num_heads_ ||
+        ks.dims[3] != head_dim_ || vs.dims[3] != head_dim_) {
+        throw std::invalid_argument(
+            "KVCache::append: K/V must be shaped {1, cache heads, S, head_dim}; "
+            "for GQA size the cache with num_kv_heads and pass KV-head tensors");
+    }
+    int64_t seq_len = k.shape().dims[2];
+    int64_t pos = c.current_pos;
+    // EXPERIMENTAL (R-18): lazy caches grow by doubling instead of silently
+    // dropping. Non-lazy caches keep the legacy clamp below.
+    if (lazy_) {
+        const int64_t need = pos + seq_len;
+        if (need > capacity_) grow_to(need);
+        if (need > capacity_) {
+            // At the declared ceiling: fail loud, never silently truncate.
+            throw std::runtime_error(
+                "KVCache::append: position " + std::to_string(need) +
+                " exceeds declared capacity " +
+                std::to_string(declared_max_tokens_));
+        }
+    }
+    if (pos >= max_seq_len_) return;
+    seq_len = std::min(seq_len, max_seq_len_ - pos);
+    int64_t h = num_heads_;
+    int64_t d = head_dim_;
 
 void KVCache::validate_kv(const Tensor& k, const Tensor& v, int64_t& seq_len) const {
     auto bad = [](const char* w) {

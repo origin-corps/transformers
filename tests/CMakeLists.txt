@@ -171,12 +171,17 @@ set_tests_properties(test_docker_cache_list PROPERTIES LABELS "core")
 
 # ggml-TODO completion slice (docs/ggml-todo-census.md): UE4M3 rounding /
 # validation, NVFP4 scale validation, vec_cvar_f32 tail widths.
+# Links tensor-core libs directly, so it can only build when the
+# tensor-core tree is configured (QUANT_TENSOR_CORE=ON); without the
+# guard the default configure fails at generate/link time.
+if(QUANT_TENSOR_CORE)
 add_quant_test_full(test_ggmltodo_fixes test_ggmltodo_fixes.cpp quant-tensor quant-tensor-cpu ${_default_timeout})
 set_tests_properties(test_ggmltodo_fixes PROPERTIES LABELS "core")
 target_include_directories(test_ggmltodo_fixes PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/tensor-core/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/tensor-core/src
     ${CMAKE_BINARY_DIR}/third_party/tensor-core/src)
+endif()
 
 add_quant_test_full(test_math       test_math.cpp       quant_math                              ${_default_timeout})
 set_tests_properties(test_math       PROPERTIES LABELS "core")
@@ -210,7 +215,11 @@ add_quant_test_full(test_kernel     test_kernel.cpp     quant_kernel            
 set_tests_properties(test_kernel     PROPERTIES LABELS "core")
 
 add_quant_test_full(test_model      test_model.cpp      quant_model                             ${_default_timeout})
-set_tests_properties(test_model      PROPERTIES LABELS "core")
+# `model` label (additive, historical `core` kept): these are the
+# model-fixture tests the models-check workflow selects with `-L model`.
+# Without the label that workflow matched zero tests and was RED by
+# construction (--no-tests=error) even though the tests exist.
+set_tests_properties(test_model      PROPERTIES LABELS "core;model")
 add_quant_test_full(test_hybrid_scheduler test_hybrid_scheduler.cpp quant_model     ${_default_timeout})
 set_tests_properties(test_hybrid_scheduler PROPERTIES LABELS "core")
 add_quant_test_full(test_hybrid_model test_hybrid_model.cpp quant_model          ${_default_timeout})
@@ -223,10 +232,11 @@ add_quant_test_full(test_tokenizer  test_tokenizer.cpp  quant_tokenizer         
 set_tests_properties(test_tokenizer  PROPERTIES LABELS "core")
 
 # L8: model wire file round-trip (v2/v3) + synthetic HF conversion (llama/qwen2).
+# `model` label additive (see test_model note): wire round-trip fixtures.
 add_quant_test_full(test_model_wire test_model_wire.cpp quant_model_wire ${_default_timeout})
-set_tests_properties(test_model_wire PROPERTIES LABELS "core;wire")
+set_tests_properties(test_model_wire PROPERTIES LABELS "core;wire;model")
 add_quant_test_full(test_wire_edge_cases test_wire_edge_cases.cpp quant_model_wire ${_default_timeout})
-set_tests_properties(test_wire_edge_cases PROPERTIES LABELS "core;wire")
+set_tests_properties(test_wire_edge_cases PROPERTIES LABELS "core;wire;model")
 # Alternatives closure: paged-KV block manager + continuous-batching scheduler.
 if(QUANT_BUILD_MODEL_SERVER)
   add_quant_test_full(test_server_kv_paging test_server_kv_paging.cpp quant_model_server ${_default_timeout})
@@ -493,6 +503,11 @@ set_tests_properties(test_fuzz_codec PROPERTIES LABELS "codec;core" TIMEOUT 3600
 add_quant_test_full(test_format_audit test_format_audit.cpp quant_kernel quant_format quant_core ${_default_timeout})
 set_tests_properties(test_format_audit PROPERTIES LABELS "codec;core")
 
+# ── EXPERIMENTAL research slice (outlier channel / codebook merger / EAIN /
+#    MoR toy / NCM level machinery) — standalone, no ladder/wire claims.
+add_quant_test_full(test_research_modules test_research_modules.cpp quant_format quant_model quant_trainer quant_core ${_default_timeout})
+set_tests_properties(test_research_modules PROPERTIES LABELS "core;research")
+
 # ── STE per-tensor codebook regression (Phase 6) ──
 add_quant_test_full(test_ste_codebook test_ste_codebook.cpp quant_trainer quant_format quant_core ${_default_timeout})
 set_tests_properties(test_ste_codebook PROPERTIES LABELS "codec;trainer")
@@ -599,6 +614,10 @@ set_tests_properties(test_fusion_context_path PROPERTIES LABELS "core")
 # ── Phase 15 Wave 6 model-features evidence (L050-L061, Wave-6 owner) ──
 add_quant_test_full(test_wave6_model_feats test_wave6_model_feats.cpp quant_trainer quant_model quant_moe_variants quant_inference quant_format quant_math quant_core ${_long_timeout})
 set_tests_properties(test_wave6_model_feats PROPERTIES LABELS "training")
+
+# ── EXPERIMENTAL ARCH-07 depth axis + 4M lazy context (R-17/R-18) ──
+add_quant_test_full(test_arch07_4m test_arch07_4m.cpp quant_model ${_default_timeout})
+set_tests_properties(test_arch07_4m PROPERTIES LABELS "core")
 
 # ── P1-P73 merged set (owner order: wired into tree, single-dir layout) ──
 add_quant_test_full(test_data_trust test_data_trust.cpp quant_core ${_default_timeout})

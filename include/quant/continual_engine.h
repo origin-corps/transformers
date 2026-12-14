@@ -273,7 +273,7 @@ struct ExperienceSample {
 class ExperienceReplayBuffer {
 public:
     ExperienceReplayBuffer(std::size_t max_size, std::size_t replay_interval);
-    
+
     void add(const std::vector<float>& input, const std::vector<float>& target, int generation = 0);
     bool sample_batch(std::vector<std::vector<float>>& inputs, std::vector<std::vector<float>>& targets, std::size_t batch_size);
     bool should_replay(std::size_t current_batch) const;

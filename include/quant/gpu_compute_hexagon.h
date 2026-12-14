@@ -39,7 +39,7 @@ public:
 
 private:
     void* lib_handle_;
-    
+
     // Function pointers
     int (*hexagon_nn_init_)(void);
     int (*hexagon_nn_prepare_)(void);

@@ -140,7 +140,7 @@ static std::string self_dir() {
 #endif
     return fs::current_path().string();
 }
-static std::string exe_name(const std::string& n){ 
+static std::string exe_name(const std::string& n){
 #ifdef _WIN32
     if(n.size()>=4&&n.substr(n.size()-4)==".exe")return n; return n+".exe";   // honest .exe
 #else
@@ -187,7 +187,7 @@ static void press_any_go_back(){ std::printf("\n[press any key to go back to men
 // slash command line; '/' then type; run IMMEDIATELY on Enter. backspace. no arrow echo.
 static std::string read_slash_line(){
 #ifdef _WIN32
-    std::string s; 
+    std::string s;
     for(;;){ int c=_getch(); if(c==13||c==10)break; if(c==27){s.clear();break;} if(c==8||c==127){ if(!s.empty())s.pop_back(); continue; } if(c>=32&&c<127)s+=(char)c; }
     return s;
 #else
@@ -220,7 +220,7 @@ static void render_menu(const std::vector<MenuItem>& items, int sel, int top, in
 }
 
 int main(int argc, char** argv) {
-    const char* no_color = std::getenv("NO_COLOR"); bool tty = 
+    const char* no_color = std::getenv("NO_COLOR"); bool tty =
 #ifdef _WIN32
         true;
 #else

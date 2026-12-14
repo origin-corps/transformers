@@ -397,7 +397,7 @@ std::vector<uint8_t> HTTPClient::get_binary(const std::string& host, const std::
         fprintf(stderr, "    [curl] popen failed\n");
         return {};
     }
-    
+
     std::vector<uint8_t> result;
     char buf[65536];
     size_t n;
@@ -425,9 +425,9 @@ std::vector<uint8_t> HTTPClient::get_binary(const std::string& host, const std::
 struct CompactReader {
     const uint8_t* p;
     const uint8_t* end;
-    
+
     CompactReader(const uint8_t* d, size_t sz) : p(d), end(d + sz) {}
-    
+
     int64_t read_varint() {
         int64_t val = 0, shift = 0;
         while (p < end) {
@@ -438,23 +438,23 @@ struct CompactReader {
         }
         return val;
     }
-    
+
     // Compact protocol I32 is zigzag-encoded varint
     int32_t read_i32() {
         int64_t v = read_varint();
         return (int32_t)((v >> 1) ^ -(v & 1));
     }
-    // Compact protocol I64 is zigzag-encoded varint  
+    // Compact protocol I64 is zigzag-encoded varint
     int64_t read_i64() {
         int64_t v = read_varint();
         return (v >> 1) ^ -(v & 1);
     }
-    
+
     // Read zigzag varint (alias)
     int64_t read_zigzag() {
         return read_i64();
     }
-    
+
     // Read Thrift Compact Protocol list header:
     // Single byte: element_type in low 4 bits, count in high 4 bits (0-14)
     // If count == 15, actual count follows as varint
@@ -469,7 +469,7 @@ struct CompactReader {
         }
         return {elem_type, count};
     }
-    
+
     // Read a fixed-length byte array prefixed by varint length
     std::vector<uint8_t> read_bytes() {
         int64_t len = read_varint();
@@ -478,13 +478,13 @@ struct CompactReader {
         p += len;
         return result;
     }
-    
+
     // Read binary field (varint length + bytes)
     std::string read_string() {
         auto bytes = read_bytes();
         return std::string(bytes.begin(), bytes.end());
     }
-    
+
     // Skip a field of given type in Compact Protocol
     void skip_field(uint8_t type) {
         switch (type) {
@@ -532,7 +532,7 @@ struct CompactReader {
             }
         }
     }
-    
+
     // Read a Thrift struct field header
     // Returns {field_type, field_id} or {0, 0} for STOP
     struct Field { uint8_t type; int16_t id; };
@@ -547,7 +547,7 @@ struct CompactReader {
         }
         return {type, delta};
     }
-    
+
     bool has_more() const { return p < end; }
     size_t remaining() const { return (size_t)(end - p); }
 };
@@ -556,7 +556,7 @@ struct ParquetMetadata {
     int64_t num_rows = 0;
     std::vector<std::string> schema_cols;
     std::vector<int> col_indices;  // index into row group column chunks
-    
+
     struct RowGroup {
         int64_t num_rows;
         struct ColChunk {
@@ -573,23 +573,23 @@ struct ParquetMetadata {
     std::vector<RowGroup> row_groups;
 };
 
-static bool parse_parquet_metadata(const uint8_t* data, size_t size, 
+static bool parse_parquet_metadata(const uint8_t* data, size_t size,
                                     const std::string& text_col,
                                     ParquetMetadata& meta) {
     if (size < 12) return false;
     if (memcmp(data + size - 4, "PAR1", 4) != 0) return false;
-    
+
     uint32_t meta_len;
     memcpy(&meta_len, data + size - 8, 4);
     if (meta_len == 0 || meta_len + 8 > size) return false;
-    
+
     const uint8_t* meta_start = data + size - 8 - meta_len;
     CompactReader cr(meta_start, meta_len);
-    
+
     while (cr.has_more()) {
         auto f = cr.read_field();
         if (f.type == 0) break;
-        
+
         if (f.id == 1 && f.type == 5) {
             cr.read_i32();
         } else if (f.id == 2 && f.type == 9) {
@@ -654,7 +654,7 @@ static bool parse_parquet_metadata(const uint8_t* data, size_t size,
             }
         } else cr.skip_field(f.type);
     }
-    
+
     int text_col_idx = -1;
     for (size_t i = 1; i < meta.schema_cols.size(); i++) {
         if (meta.schema_cols[i] == text_col) {
@@ -663,13 +663,13 @@ static bool parse_parquet_metadata(const uint8_t* data, size_t size,
         }
     }
     if (text_col_idx < 0) return false;
-    
+
     for (auto& rg : meta.row_groups) {
         if (text_col_idx < (int)rg.columns.size()) {
             meta.col_indices.push_back(text_col_idx);
         }
     }
-    
+
     return !meta.row_groups.empty();
 }
 

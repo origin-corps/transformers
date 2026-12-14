@@ -2308,5 +2308,3 @@ static void fusion_mtmd_image_convert_f32_to_u8(const fusion_mtmd_image_f32& src
     dst.cpy_buf(dst_buf);
 }
 #endif
-
-

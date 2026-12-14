@@ -35,20 +35,20 @@ std::vector<int> Generator::generate_tokens(const std::vector<int>& input_ids,
     const int64_t max_seq = model_->config.max_seq_len;
     if (max_seq > 0 && seq_len > max_seq) return {};
     int64_t B = 1;
-    
+
     Tensor input_tensor(Shape{B, seq_len}, DType::F32);
     float* id_ptr = input_tensor.data<float>();
     for (size_t i = 0; i < input_ids.size(); i++) {
         id_ptr[i] = static_cast<float>(input_ids[i]);
     }
-    
+
     Tensor positions(Shape{B, seq_len}, DType::F32);
     float* pos_ptr = positions.data<float>();
     for (int64_t i = 0; i < seq_len; i++) {
         float fval = static_cast<float>(i);
         std::memcpy(pos_ptr + i, &fval, sizeof(float));
     }
-    
+
     // Prefill
     kv_cache_.init((int)model_->config.num_layers, model_->config.max_seq_len,
                    kv_heads_for(model_->config), model_->config.head_dim);
@@ -72,19 +72,19 @@ std::vector<int> Generator::generate_tokens(const std::vector<int>& input_ids,
         Tensor single_input(Shape{B, 1}, DType::F32);
         float fval = static_cast<float>(next_token);
         std::memcpy(single_input.data<float>(), &fval, sizeof(float));
-        
+
         Tensor single_pos(Shape{B, 1}, DType::F32);
         float pval = static_cast<float>(seq_len + t);
         std::memcpy(single_pos.data<float>(), &pval, sizeof(float));
-        
+
         logits = model_->forward(single_input, single_pos, &kv_cache_);
         float* out = (float*)logits.data();
         next_token = sampler_.sample(out, (int)vocab, cfg, output_ids);
         output_ids.push_back(next_token);
-        
+
         if (next_token == tokenizer_->eos_id()) break;
     }
-    
+
     return output_ids;
 }
 
@@ -169,7 +169,7 @@ GenerationResult Generator::generate_full(const std::string& prompt,
     auto ids = tokenizer_->encode(prompt);
     auto output_ids = generate_tokens(ids, cfg);
     auto end = std::chrono::high_resolution_clock::now();
-    
+
     GenerationResult result;
     result.token_ids = output_ids;
     result.text = tokenizer_->decode(output_ids);

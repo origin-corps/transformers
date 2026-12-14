@@ -33,7 +33,21 @@ jobs:
         with:
           python-version: "3.11"
       - name: Configure (for the authoritative test count)
-        run: cmake -B build-readme -G Ninja -DCMAKE_BUILD_TYPE=Release
+        # Pinned options are load-bearing: the registry size depends on
+        # the configuring platform/options. Under these pinned options on
+        # this Linux runner: 128 unconditional registrations in
+        # tests/CMakeLists.txt + 2 (QUANT_BUILD_MODEL_SERVER block) + 3
+        # (CLI foreach loop) + 1 (test_fusion_common, needs
+        # BUILD_TESTING from include(CTest)) = 134. Windows adds test_gpu
+        # (WIN32-only) = 135; QUANT_TENSOR_CORE=ON adds
+        # test_ggmltodo_fixes + fusion-rpc-roundtrip. BUILD_TESTING is
+        # pinned ON explicitly (include(CTest) default) so the count
+        # cannot drift with CMake defaults across versions/hosts.
+        run: >
+          cmake -B build-readme -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DQUANT_BUILD_TESTS=ON -DQUANT_BUILD_BENCHMARKS=OFF
+          -DQUANT_BUILD_TOOLS=ON -DQUANT_TENSOR_CORE=OFF
+          -DQUANT_BUILD_MODEL_SERVER=ON -DBUILD_TESTING=ON
       - name: Refresh README counts (fail loudly if stale)
         # No-skip: counts are recomputed from types.h + tests/CMakeLists.txt; the diff check below fails if README.md is stale.
         # Script embedded (not scripts/*.py): the standalone file was

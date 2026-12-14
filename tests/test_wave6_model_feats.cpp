@@ -199,6 +199,28 @@ static void t052_fp8() {
         float d = max_abs_diff(y32, y8);
         std::printf("  fp8 vs fp32 attention maxdiff=%.4f\n", d);
         TEST_CHECK(d < 5.0f, "fp8 attention within noise of fp32");
+
+        // I-5: transposed-weight cache must never serve stale weights.
+        // Mutate one weight in place (optimizer-style), re-run, and require
+        // the output to move by the analytically expected delta; a repeat
+        // call on unchanged weights must reproduce the first output exactly.
+        c2.clear();  // fresh KV state per forward (attention appends)
+        Tensor y8b = a_fp8.forward(x, pos, mask, c2, 0);
+        float d_same = max_abs_diff(y8, y8b);
+        TEST_CHECK(d_same < 1e-6f, "fp8 cache: unchanged weights reproduce output");
+        float& w0 = a_fp8.q_proj.weight.data<float>()[0];
+        float before = w0;
+        w0 = before + 0.5f;  // in-place mutation, no Tensor-level signal
+        c2.clear();
+        Tensor y8c = a_fp8.forward(x, pos, mask, c2, 0);
+        float d_move = max_abs_diff(y8b, y8c);
+        std::printf("  fp8 cache mutation maxdiff=%.4f (must be > 0)\n", d_move);
+        TEST_CHECK(d_move > 1e-4f, "fp8 cache: in-place mutation invalidates (never stale)");
+        w0 = before;  // restore: output must return to the cached result
+        c2.clear();
+        Tensor y8d = a_fp8.forward(x, pos, mask, c2, 0);
+        float d_back = max_abs_diff(y8, y8d);
+        TEST_CHECK(d_back < 1e-6f, "fp8 cache: restored weights reproduce original output");
     }
 }
 

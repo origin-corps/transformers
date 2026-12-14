@@ -6,9 +6,11 @@
 // infos itself (for config + supported-type gating), reuses the existing
 // gguf_bridge dequantizer for tensor data, maps llama-arch names onto
 // DenseModel's strict layout, and strict-assigns via
-// DenseModel::load_weights_from_map. Unsupported GGML types (Q4_K, Q5_K,
-// Q8_K, IQ families, ...) fail loud here instead of loading the bridge's
-// zeroed placeholder tensors.
+// DenseModel::load_weights_from_map. Unsupported GGML types fail loud
+// here instead of loading the bridge's zeroed placeholder tensors.
+// I-5 (2026-12-11) extended the dequantizer set with Q4_K/Q5_K/Q8_K and
+// the IQ family (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ4_NL/
+// IQ4_XS), ported from llama.cpp ggml-quants.c.
 
 #include "adapters/gguf_runtime.h"
 #include "adapters/gguf_bridge.h"
@@ -162,10 +164,13 @@ bool parse_gguf_header(const std::string& path, GgufMeta& meta,
 }
 
 bool ggml_type_supported(uint32_t t) {
-    // Exactly the gguf_bridge dequantizer set.
+    // Exactly the gguf_bridge dequantizer set (I-5 extended 2026-12-11 with
+    // Q4_K/Q5_K/Q8_K and the IQ family; layouts ported from llama.cpp).
     switch (t) {
         case 0: case 1: case 2: case 3: case 6: case 7:
-        case 8: case 9: case 10: case 14: case 42:
+        case 8: case 9: case 10: case 12: case 13: case 14: case 15:
+        case 16: case 17: case 18: case 19: case 20: case 21: case 22:
+        case 23: case 29: case 42:
             return true;
         default:
             return false;
@@ -178,7 +183,10 @@ const char* ggml_type_name(uint32_t t) {
         case 3: return "Q4_1"; case 6: return "Q5_0"; case 7: return "Q5_1";
         case 8: return "Q8_0"; case 9: return "Q8_1"; case 10: return "Q2_K";
         case 12: return "Q4_K"; case 13: return "Q5_K"; case 14: return "Q6_K";
-        case 15: return "Q8_K"; case 42: return "Q2_0";
+        case 15: return "Q8_K"; case 16: return "IQ2_XXS"; case 17: return "IQ2_XS";
+        case 18: return "IQ3_XXS"; case 19: return "IQ1_S"; case 20: return "IQ4_NL";
+        case 21: return "IQ3_S"; case 22: return "IQ2_S"; case 23: return "IQ4_XS";
+        case 29: return "IQ1_M"; case 42: return "Q2_0";
         default: return "unknown";
     }
 }
@@ -317,8 +325,9 @@ bool load_dense_from_gguf(const std::string& path, quant::DenseModel& out,
                   ggml_type_name(it->second.type) + " (" +
                   std::to_string(it->second.type) +
                   "); runtime loader supports F32/F16/Q4_0/Q4_1/Q5_0/Q5_1/"
-                  "Q8_0/Q8_1/Q2_K/Q6_K/Q2_0 - convert the model, or extend "
-                  "gguf_bridge dequantizers";
+                  "Q8_0/Q8_1/Q2_K/Q4_K/Q5_K/Q6_K/Q8_K/IQ1_S/IQ1_M/IQ2_XXS/"
+                  "IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ4_NL/IQ4_XS/Q2_0 - convert "
+                  "the model, or extend gguf_bridge dequantizers (I-5)";
             return false;
         }
         if ((int64_t)it->second.numel != r.numel) {

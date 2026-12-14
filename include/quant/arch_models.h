@@ -1578,6 +1578,8 @@ private:
     std::vector<bool> recurrent_; // per-layer shortconv (true) vs attention (false)
 };
 
+// ---------------- B2 segment-6 completion (slice/archs-b-fix) ----------------
+
 class FusionMuseGlimmerModel final : public FusionArchModelBase {
 public:
     FusionMuseGlimmerModel() : FusionArchModelBase(QuantArch::MuseGlimmer) {}
@@ -1756,6 +1758,84 @@ void load_k3_tensors(Derived& base, bool is31) {
 class FusionKimiK31Model final : public FusionKimiK3Model {
 public:
     FusionKimiK31Model() : FusionKimiK3Model() { arch_ = QuantArch::KimiK31; }
+class FusionGemma4Model final : public FusionArchModelBase {
+public:
+    FusionGemma4Model() : FusionArchModelBase(QuantArch::Gemma4) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+    const FusionTensor& per_layer_tok_embd() const { return per_layer_tok_embd_; }
+    const FusionTensor& per_layer_model_proj() const { return per_layer_model_proj_; }
+    const FusionTensor& per_layer_proj_norm() const { return per_layer_proj_norm_; }
+    const FusionTensor& h_nextn() const { return h_nextn_; }
+    // Graph-builder hand-off (upstream res->t_h_nextn analog).
+    void set_h_nextn(FusionTensor t) { h_nextn_ = std::move(t); }
+    int32_t n_layer_kv_from_start() const { return n_layer_kv_from_start_; }
+
+private:
+    FusionTensor per_layer_tok_embd_;
+    FusionTensor per_layer_model_proj_;
+    FusionTensor per_layer_proj_norm_;
+    FusionTensor h_nextn_;
+    // Number of leading layers with their own KV store; layers at/after
+    // this index reuse the last own-KV layer's cache (upstream
+    // n_layer_kv_from_start / kv_source_impl). -1 = all layers own KV.
+    int32_t n_layer_kv_from_start_ = -1;
+};
+
+class FusionGemma4AssistantModel final : public FusionArchModelBase {
+public:
+    FusionGemma4AssistantModel() : FusionArchModelBase(QuantArch::Gemma4Assistant) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+    // Next-token-prediction hidden stream after nextn.post_projection
+    // (upstream res->t_h_nextn). Recorded by the graph builder.
+    const FusionTensor& h_nextn() const { return h_nextn_; }
+    const FusionTensor& nextn_proj_pre() const { return nextn_proj_pre_; }
+    const FusionTensor& nextn_proj_post() const { return nextn_proj_post_; }
+    // Graph-builder hand-off (upstream res->t_h_nextn analog).
+    void set_h_nextn(FusionTensor t) { h_nextn_ = std::move(t); }
+
+private:
+    FusionTensor nextn_proj_pre_;
+    FusionTensor nextn_proj_post_;
+    FusionTensor h_nextn_;
+};
+
+// Vision-language text decoders (segment-6 vision wave): standard
+// pre-norm transformer graphs over the embedding-input path; the
+// vision encoder lives in the multimodal bundle, these builders are
+// the text side only (same split as upstream llama_model_* graphs,
+// which consume build_inp_embd rows).
+
+class FusionQwen2vlModel final : public FusionArchModelBase {
+public:
+    FusionQwen2vlModel() : FusionArchModelBase(QuantArch::Qwen2vl) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionPaddleocrModel final : public FusionArchModelBase {
+public:
+    FusionPaddleocrModel() : FusionArchModelBase(QuantArch::Paddleocr) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionHunyuanVlModel final : public FusionArchModelBase {
+public:
+    FusionHunyuanVlModel() : FusionArchModelBase(QuantArch::HunyuanVl) {}
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
+class FusionCogvlmModel final : public FusionArchModelBase {
+public:
+    FusionCogvlmModel() : FusionArchModelBase(QuantArch::Cogvlm) {}
     void load_arch_hparams(FusionArchLoader& ml) override;
     void load_arch_tensors(FusionArchLoader& ml) override;
     std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
