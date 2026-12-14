@@ -69,7 +69,15 @@ constexpr char QUANTMAGIC_MAGIC[4] = {'Q', 'M', 'G', 'C'};
 constexpr uint32_t QUANTMAGIC_VERSION = (1u << 22); // major 1, minor 0, patch 0
 constexpr uint32_t QUANTMAGIC_MAX_SUPPORTED_MAJOR = 1u;
 constexpr size_t QUANTMAGIC_PREFIX_BYTES = 24; // magic4 ver4 hlen4 flags4 totlen8
-constexpr uint32_t QUANT_FLAG_QUANTMAGIC = 1u << 1;
+// FLAG-BIT OWNERSHIP (collision fix, 2026-12-13): QuantHeader.flags bit1 is
+// owned by QUANT_FLAG_WIRE_SECTION above and must never be reused. The
+// QuantMagic *prefix* carries its own flags word, so the prefix bit stays
+// at 1u<<1 in that separate word; the QuantHeader mirror bit is a distinct
+// bit (1u<<3) and is what readers test via header().flags.
+constexpr uint32_t QUANT_FLAG_QUANTMAGIC = 1u << 3;
+// Prefix-word bit (separate flags word at file offset 12; never tested
+// against QuantHeader.flags). Spec QUANTMAGIC-SPEC-2026-12-10 section 3.
+constexpr uint32_t QUANTMAGIC_PREFIX_FLAG = 1u << 1;
 constexpr uint32_t QUANT_FLAG_HAS_CELL_TABLE = 1u << 2;
 
 #pragma pack(push, 1)
