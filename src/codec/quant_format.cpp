@@ -239,7 +239,7 @@ void QuantWriter::write_header(const QuantHeader& hdr, const uint8_t* config_dat
         // below is byte-identical to a legacy QUA1 file.
         uint32_t ver = QUANTMAGIC_VERSION;
         uint32_t hlen = (uint32_t)QUANTMAGIC_PREFIX_BYTES;
-        uint32_t pflags = QUANT_FLAG_QUANTMAGIC;
+        uint32_t pflags = QUANTMAGIC_PREFIX_FLAG;
         uint64_t total_len = 0;
         file_.write(QUANTMAGIC_MAGIC, 4);
         file_.write((const char*)&ver, sizeof(ver));
@@ -401,7 +401,7 @@ void QuantWriter::close() {
         uint64_t total_len = (uint64_t)(end + QUANT_SHA256_TAG_BYTES);
         io.seekp(16);
         io.write((const char*)&total_len, sizeof(total_len));
-        uint32_t pflags = QUANT_FLAG_QUANTMAGIC;
+        uint32_t pflags = QUANTMAGIC_PREFIX_FLAG;
         if (cell_table_written_) pflags |= QUANT_FLAG_HAS_CELL_TABLE;
         io.seekp(12);
         io.write((const char*)&pflags, sizeof(pflags));

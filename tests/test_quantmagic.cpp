@@ -94,6 +94,12 @@ int main() {
         TEST_CHECK(r.is_quantmagic(), "sniffed as QuantMagic");
         TEST_CHECK(r.quantmagic_version() == QUANTMAGIC_VERSION, "version == v1 packed");
         TEST_CHECK(r.header().flags & QUANT_FLAG_QUANTMAGIC, "QuantHeader QUANTMAGIC bit set");
+        // Collision regression (2026-12-13): QuantMagic header bit must NOT
+        // alias QUANT_FLAG_WIRE_SECTION (quant_wire reader keys off bit1).
+        TEST_CHECK((r.header().flags & QUANT_FLAG_WIRE_SECTION) == 0,
+                   "QuantMagic file does not set WIRE_SECTION bit");
+        TEST_CHECK(QUANT_FLAG_QUANTMAGIC != QUANT_FLAG_WIRE_SECTION,
+                   "flag bits are distinct constants");
         TEST_CHECK(r.has_sha256_tag(), "D-45 tag present on QuantMagic file");
         TEST_CHECK(r.verify_integrity(), "verify_integrity passes clean QuantMagic");
         TEST_CHECK(r.num_blocks() == 1, "block count intact");
