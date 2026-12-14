@@ -2459,7 +2459,9 @@ extern "C" {
     *  If lower = false, assumes upper triangular instead
     *  If uni = true, assumes diagonal of A to be all ones (will override actual values)
     *
-    *  QT-UNSUPPORTED-VARIANT: currently only lower, right, non-unitriangular variant is implemented
+    *  All left/right x lower/upper x uni combinations are implemented by
+    *  the CPU backend; other backends reject non-default (left/lower/non-uni)
+    *  variants loudly.
     */
     QUANT_TENSOR_API struct quant_tensor_tensor * quant_tensor_solve_tri(
             struct quant_tensor_context * ctx,

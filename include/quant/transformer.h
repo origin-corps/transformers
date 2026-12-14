@@ -5,6 +5,7 @@
 #include "quant/kernel.h"
 #include "quant/kv_cache.h"
 #include <optional>
+#include "quant/constants.h"
 #include <vector>
 #include <memory>
 
@@ -41,6 +42,45 @@ struct TransformerConfig {
     // FP8 mixed precision
     bool use_fp8 = false;
     bool fp8_use_e4m3 = true;  // true = E4M3 (activations), false = E5M2 (gradients)
+
+    // ── EXPERIMENTAL (ARCH-07 depth axis, HANDOVER R-17) ─────────────────────
+    // Depth attention: each TransformerBlock may blend its block output with
+    // an earlier layer's output through a gated residual (AttentionResidual).
+    // Opt-in; default OFF and bit-identical to the legacy forward (no
+    // depth-attention weights allocated, layer outputs untouched). When on,
+    // zero-init gate bias (-8) makes every blend start as an exact identity
+    // (gate ~3.4e-4), so enabling never perturbs a loaded checkpoint.
+    // depth_after_norm: blend the post-attention residual stream (false,
+    // default, AttentionResidual's documented operating point) or the
+    // post-FFN block output (true).
+    bool use_depth_attention = false;
+    int64_t depth_attention_lookback = 1;  // blend with layer (idx - lookback)
+    bool depth_after_norm = false;
+
+    // ── EXPERIMENTAL (4M native context, HANDOVER R-18 / Wave-4 4.5) ────────
+    // Declared context window. 0 = legacy behaviour (max_seq_len, dense
+    // pre-allocation). KV_4M_MAX_TOKENS (2^22) opts into the 4M path: the
+    // dense KVCache is NOT pre-allocated at the declared size; it grows by
+    // doubling (initial window = cache_initial_window, default 2048) up to
+    // min(declared, KV_4M_MAX_TOKENS) and NEVER compacts/truncates — a
+    // position past the current capacity doubles the window instead of
+    // dropping history. lazy_context_index (.idx) defers the dense window
+    // to first append; the full sparse/lazy machinery is a named gap.
+    int64_t declared_max_tokens = 0;
+    bool lazy_context_index = false;
+    int64_t cache_initial_window = 2048;
+    int64_t kv_max_tokens() const {
+        return declared_max_tokens > 0
+                   ? std::min(declared_max_tokens, KV_4M_MAX_TOKENS)
+                   : max_seq_len;
+    }
+    int64_t kv_initial_capacity() const {
+        int64_t cap_max = kv_max_tokens();
+        int64_t cap0 = cache_initial_window > 0 ? cache_initial_window : 2048;
+        if (cap0 > cap_max) cap0 = cap_max;
+        if (lazy_context_index) return 0;  // defer allocation to first append
+        return cap0;
+    }
 };
 
 class Embedding {
@@ -146,10 +186,27 @@ public:
     RMSNorm ffn_norm;
     FFN ffn;
     bool use_parallel_residual = false;  // GPT-NeoX style: attn+ffn run on same pre-norm input
+    // EXPERIMENTAL depth attention (R-17): owns a gate projection
+    // (2*hidden -> hidden) and blends this block's output with an earlier
+    // layer's output. Empty unless cfg.use_depth_attention; forward is
+    // bit-identical to legacy when empty. See TransformerConfig.
+    struct DepthAttention {
+        Linear gate_proj;       // empty weight => disabled (legacy path)
+        bool enabled = false;
+        int64_t lookback = 1;   // blend with stream of layer (idx - lookback)
+        bool after_norm = false; // false: post-attention stream; true: post-FFN output
+    };
+    DepthAttention depth_attention;
     TransformerBlock() = default;
     explicit TransformerBlock(const TransformerConfig& cfg);
     Tensor forward(const Tensor& x, const Tensor& positions,
                    const Tensor& mask, KVCache& cache, int layer_idx) const;
+    // EXPERIMENTAL depth-attention blend (exposed for tests): elementwise
+    // gated interpolation current*(1-g) + earlier*g, g = sigmoid(gate_proj(
+    // concat([current, earlier]))). No-op (returns current) when disabled or
+    // earlier_layer_output is empty.
+    Tensor depth_blend(const Tensor& current_output,
+                       const Tensor& earlier_layer_output) const;
 };
 
 } // namespace quant

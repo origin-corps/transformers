@@ -223,7 +223,7 @@ public:
     const RMSNorm& moe_norm() const { return moe_norm_; }
     TopKRouter& router() { return router_; }
     const TopKRouter& router() const { return router_; }
-    std::vector<ModalityExpertFFN>& experts() { return experts_; }      
+    std::vector<ModalityExpertFFN>& experts() { return experts_; }
     const std::vector<ModalityExpertFFN>& experts() const { return experts_; }
 
 private:

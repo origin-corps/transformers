@@ -476,7 +476,7 @@ void DistributionWatchdog::track_layer(int layer_id, const float* weights, std::
     }
     double mean = sum / n;
     double var = (sum2 / n) - (mean * mean);
-    
+
     double m4 = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         double diff = weights[i] - mean;
@@ -487,12 +487,12 @@ void DistributionWatchdog::track_layer(int layer_id, const float* weights, std::
     if (var > 1e-8) {
         kurtosis = m4 / (var * var);
     }
-    
+
     if (known_good_.find(layer_id) == known_good_.end()) {
         known_good_[layer_id] = std::vector<float>(weights, weights + n);
         baseline_stats_[layer_id] = { static_cast<float>(mean), static_cast<float>(var), static_cast<float>(kurtosis), true };
     }
-    
+
     auto baseline = baseline_stats_[layer_id];
     bool healthy = true;
     if (baseline.variance > 1e-8) {
@@ -500,9 +500,9 @@ void DistributionWatchdog::track_layer(int layer_id, const float* weights, std::
         if (ratio > threshold_ || ratio < (1.0f / threshold_)) healthy = false;
     }
     if (std::abs(static_cast<float>(mean) - baseline.mean) > threshold_) healthy = false;
-    
+
     current_stats_[layer_id] = { static_cast<float>(mean), static_cast<float>(var), static_cast<float>(kurtosis), healthy };
-    
+
     if (healthy) {
         known_good_[layer_id].assign(weights, weights + n);
         baseline_stats_[layer_id] = current_stats_[layer_id];
@@ -525,19 +525,19 @@ void DistributionWatchdog::rollback(int layer_id, float* weights, std::size_t n)
 }
 
 void apply_entropy_floor(float output_entropy, float* weights, const float* importance, std::size_t n, float noise_scale) {
-    float entropy_floor = 2.0f; 
+    float entropy_floor = 2.0f;
     if (output_entropy < entropy_floor && n > 0) {
         std::vector<float> imp_copy(importance, importance + n);
         std::size_t k = n / 10;
         if (k == 0) return;
         std::nth_element(imp_copy.begin(), imp_copy.begin() + k, imp_copy.end());
         float thresh = imp_copy[k];
-        
+
         thread_local std::mt19937 gen(
             static_cast<std::mt19937::result_type>(
                 make_seed(resolve_base_seed(0), SeedStream::ContinualEntropy, 0)));
         std::normal_distribution<float> dist(0.0f, noise_scale);
-        
+
         for (std::size_t i = 0; i < n; ++i) {
             if (importance[i] <= thresh) {
                 weights[i] += dist(gen);

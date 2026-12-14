@@ -427,14 +427,14 @@ specs in partial files, ernie, arctic, minicpm3) now also convert from a
 
 | File | Done | Deferred in that file |
 |---|---|---|
-| `llama.py` | LlamaModel (llama, dense Mistral, Mixtral incl. expert stacking), Arcee, SmolLM3, LlamaEmbedNemotron | Llama4, Eagle3 draft handling (exact blocker: no `eagle3` arch builder at integrator tip in `src/model/arch` — builder exists only on unintegrated `slice/archs-w4a`/`archs-w4b`; pinned conversion also requires `--target-model-dir` for target config + tokenizer, and `HfConversionOptions` takes a single input dir); FP8 checkpoints go through the existing fp8 checkpoint adapter; NVFP4 compressed-tensors repack is an exact blocker (no adapter repack machinery; see category-(c)) |
+| `llama.py` | LlamaModel (llama, dense Mistral, Mixtral incl. expert stacking), Arcee, SmolLM3, LlamaEmbedNemotron, Eagle3 draft (target-model-dir channel, midlayer/speculator renames, fc + enc.output_norm + attn_norm_2, d2t I64 offsets with range/dup checks, t2d drop, target_layers/hidden metadata) | Llama4 vision; FP8 checkpoints go through the existing fp8 checkpoint adapter; NVFP4 compressed-tensors/ModelOpt checkpoints go through the nvfp4 repack adapter (wire type 40 + scale sidecars; Qwen3.5 linear-attention NVFP4 reorder hook and mixed FP8+NVFP4 checkpoints loud-fail by name) |
 | `qwen.py` | Qwen, Qwen2, Qwen2Moe, Qwen3, Qwen3Moe, Qwen3Next, Qwen3.5 dense+MoE (V-head tiled reorder, shared-input merges, MTP remap, default mrope sections) | Qwen VL vision, DFlash draft, RND1 bidirectional, MiniCPM-OCR/OpenJev decision heads (classifier/decision metadata family), Qwen3.5 sentence-transformers pooling checkpoints (loud-fail by name) |
 | `gemma.py` | Gemma, Gemma2, Gemma3 text | Gemma3 vision/mmproj, Gemma3n, Gemma4 family, EmbeddingGemma |
 | `phi.py` | Phi2, Phi3, PhiMoE | Phi4 vision mmproj |
 | `granite.py` | Granite dense, GraniteSWA (incl. sinks), GraniteMoe, GraniteMoeSWA, GraniteHybrid/Bamba, GraniteSwitch | Granite speech + Granite4 vision mmproj |
 | `exaone.py` | Exaone (v1), Exaone4, ExaoneMoE (incl. MTP remapping) | Exaone4.5 vision |
 | `minicpm.py` | MiniCPM dense, MiniCPM3, MiniCPM5MoE | MiniCPM-V 4.6/4.7 + OCR text towers (Qwen3.5 linear attention) and all MiniCPM vision mmproj classes |
-| `mistral.py` | dense MistralForCausalLM via the llama wire arch; MistralMoe HF-format (deepseek2 wire, MLA/MoE tensors, mistral renames + yarn metadata) | mistral-format consolidated checkpoints (`params.json`/`consolidated.*` shards: checkpoint reader has no consolidated shard loading — exact blocker) |
+| `mistral.py` | dense MistralForCausalLM via the llama wire arch; MistralMoe HF-format (deepseek2 wire, MLA/MoE tensors, mistral renames + yarn metadata); consolidated format (params.json remap, consolidated.* shard loading, native tensor names for MistralMoe + dense mistral3 wire, tokenizer.model.v3/v7 SPM fallback) | tekken.json tokenizer import (loud-fail by name; needs mistral-common vocab semantics); MistralMoe consolidated checkpoints without MLA fields in params (loud validation failure) |
 | `ernie.py` | Ernie4.5 dense, Ernie4.5-MoE (text; SPM vocab, fused qkv/up_gate splits) | PaddleOCR text+vision classes |
 | `nemotron.py` | NemotronModel (layernorm1p norm shift; partial RoPE `rope.dimension_count`; linear/none rope scaling; `layer_norm_epsilon`; `vocab_size`; sentencepiece `pad`=0/`unknown`=1 + GPT2 vocab selection) + NemotronH/NemotronH-MoE (backbone rules, SSM transforms, MTP remap) | NemotronHPuzzle, NemotronTranscribe, NemotronNanoV2VL/NemotronOmni vision+audio, LiLiCorr draft, SPM-style BPE `<0xXX>` byte retype |
 | `command_r.py` | CommandR2Model/Cohere (integrator) + Cohere2 dense (zero-bias loud drop; tied lm_head; logit_scale/sliding_window/vocab/rope-dim; rope scaling none) + Cohere2Moe (expert stacking; shared experts; leading-dense; sliding pattern; nextn block count) | Cohere2Vision Mmproj |
@@ -486,13 +486,9 @@ engram/per-layer families (catalog `HyV4Flash` exists; no builder);
 `lfm2.py`/`lfm3.py` remaining ColBERT/OMNI/VL/audio variants (text
 classes done in wave 21; those classes are category-(a) vision/audio);
 `granite.py` speech/Granite4 vision (category-(a));
-`llama.py` Eagle3 (exact blocker in row above); NVFP4
-compressed-tensors checkpoints (checkpoint adapter rejects
-`quant_method: compressed-tensors` — no `_nvfp4_pack` equivalent in
-`src/adapters`; wire type 40 exists but repack/sidecar machinery
-absent; FP8 adapter path exists); `mistral.py` consolidated-checkpoint
-handling only (`params.json` + `consolidated.*` shard loading absent
-from checkpoint reader; HF-format MistralMoe done);
+`mistral.py` tekken.json tokenizer import (loud-fail by name in the
+tokenizer stage; SPM v3/v7 and tokenizer.json consolidated dirs
+convert);
 `vllm_d3.py`/`vllm_decision2.py`/`pplx_decider.py`/`lev.py`/
 `inkling2.py` (decision/draft-head wire families outside the causal
 text family).

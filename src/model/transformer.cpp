@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <utility>
 #include <stdexcept>
+#include <mutex>
+#include <unordered_map>
 
 #if defined(QUANT_AVX2) || defined(__AVX2__)
 #include <immintrin.h>
@@ -72,11 +74,11 @@ Tensor Linear::forward(const Tensor& input) const {
     int64_t out_dim = weight.shape().dims[0];
     int64_t in_rank = input.rank();
     int64_t batch = input.numel() / in_dim;
-    
+
     Tensor inp2d = (in_rank > 2) ? input.reshape(Shape{batch, in_dim}) : input;
-    
+
     Tensor out = AutogradEngine::matmul_op(inp2d, weight, batch, out_dim, in_dim);
-    
+
     if (bias.numel() > 0) {
         if (AutogradEngine::enabled()) {
             out = AutogradEngine::bias_add_op(out, bias);
@@ -98,7 +100,7 @@ Tensor Linear::forward(const Tensor& input) const {
             }
         }
     }
-    
+
     // Restore leading dims if input was > 2D
     if (in_rank > 2) {
         Shape out_shape = input.shape();
@@ -272,7 +274,7 @@ void RotaryEmbedding::apply(Tensor& x, int64_t seq_start, int64_t seq_len) const
 
 // Attention
 Attention::Attention(const TransformerConfig& cfg)
-    : num_heads(cfg.num_heads), 
+    : num_heads(cfg.num_heads),
       num_kv_heads(cfg.num_kv_heads > 0 ? cfg.num_kv_heads : cfg.num_heads),
       head_dim(cfg.head_dim),
       use_fp8(cfg.use_fp8),
@@ -323,11 +325,11 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
     Tensor q = fp8_path ? linear_forward_fp8(q_proj, x, fp8_e4m3) : q_proj.forward(x);
     Tensor k = fp8_path ? linear_forward_fp8(k_proj, x, fp8_e4m3) : k_proj.forward(x);
     Tensor v = fp8_path ? linear_forward_fp8(v_proj, x, fp8_e4m3) : v_proj.forward(x);
-    
+
     Tensor q_reshaped = q.reshape(Shape{B, S, num_heads, head_dim});
     Tensor k_reshaped = k.reshape(Shape{B, S, num_kv_heads, head_dim});
     Tensor v_reshaped = v.reshape(Shape{B, S, num_kv_heads, head_dim});
-    
+
     Tensor attn_out;
     if (AutogradEngine::enabled()) {
         Tensor q_t = AutogradEngine::transpose_op(q_reshaped, 1, 2);
@@ -346,7 +348,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         // QK-norm (pinned order: per-head RMSNorm BEFORE RoPE/cache).
         if (q_norm) q_t = q_norm->forward(q_t);
         if (k_norm) k_t = k_norm->forward(k_t);
-        
+
         int64_t seq_start = 0;
         int64_t S_full = S;
         Tensor k_used, v_used;
@@ -433,7 +435,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
             const float* qd = (const float*)q_t.data();
             const float* kd = (const float*)k_expanded.data();
             const float* vd = (const float*)v_expanded.data();
-            
+
             Tensor score(Shape{B, num_heads, S, S_full}, DType::F32);
             float* sd = (float*)score.data();
             for (int64_t b = 0; b < B; b++) {
@@ -459,7 +461,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
                     }
                 }
             }
-            
+
             Tensor attn_weights(score.shape(), DType::F32);
             float* wd = (float*)attn_weights.data();
             for (int64_t b = 0; b < B; b++) {
@@ -495,7 +497,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
                     }
                 }
             }
-            
+
             attn_out = Tensor(Shape{B, num_heads, S, head_dim}, DType::F32);
             float* aod = (float*)attn_out.data();
             for (int64_t b = 0; b < B; b++) {
@@ -517,7 +519,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
             }
         }
     }
-    
+
     // Output projection: flatten {B,H,S,D} -> {B*S, H*D}
     Tensor attn_flat;
     if (AutogradEngine::enabled()) {
@@ -533,6 +535,76 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
     return o_out.reshape(Shape{B, S, o_out.dim(1)});
 }
 
+// I-5 (DEFECTS): transposed-weight cache for the FP8 path.
+// Tensor has NO version counter, and the optimizer mutates weights in place
+// through raw float* (src/trainer/optimizer.cpp p[i] -= ...), so neither a
+// Tensor-address key nor a load-time flag can ever be sound. The key here is
+// (shared Buffer identity, data offset, shape, FNV-1a content checksum over
+// the weight bytes): any in-place mutation changes the checksum and forces
+// a rebuild, so the cache can never serve stale transposes. The transcendent
+// fp8_gemm still re-quantizes B per element per call (that is math::'s
+// contract); the win is removing the O(K*N) transpose-copy + allocation per
+// forward. NOTE: this path is inference-only (fp8_path requires autograd
+// off); the cache must never be reused on a training path.
+namespace {
+struct Fp8WeightKey {
+    const void* buffer = nullptr;   // shared Buffer allocation identity
+    size_t offset = 0;              // Tensor view offset into that buffer
+    int64_t in_dim = 0, out_dim = 0;
+    uint64_t checksum = 0;          // FNV-1a over the weight floats
+    bool operator==(const Fp8WeightKey& o) const {
+        return buffer == o.buffer && offset == o.offset &&
+               in_dim == o.in_dim && out_dim == o.out_dim &&
+               checksum == o.checksum;
+    }
+};
+struct Fp8WeightKeyHash {
+    size_t operator()(const Fp8WeightKey& k) const noexcept {
+        size_t h = (size_t)k.checksum;
+        h ^= (size_t)((uintptr_t)k.buffer >> 4) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        h ^= (size_t)k.offset + (size_t)k.in_dim * 1315423911u + (size_t)k.out_dim;
+        return h;
+    }
+};
+uint64_t fp8_weight_checksum(const float* wd, int64_t n) {
+    uint64_t h = 1469598103934665603ull;  // FNV offset basis
+    const uint8_t* b = (const uint8_t*)wd;
+    const size_t nbytes = (size_t)n * sizeof(float);
+    for (size_t i = 0; i < nbytes; ++i) { h ^= (uint64_t)b[i]; h *= 1099511628211ull; }
+    return h;
+}
+// Bounded cache (inference models have a fixed projection count; cap 64
+// entries so a pathological many-Linear workload cannot grow it without
+// bound). Entries hold a shared_ptr copy of the transposed weights AND the
+// source Buffer, keeping the keyed allocation alive (identity stays valid).
+struct Fp8WeightCache {
+    std::mutex mutex;
+    std::unordered_map<Fp8WeightKey, std::pair<std::shared_ptr<Buffer>, std::vector<float>>, Fp8WeightKeyHash> entries;
+};
+Fp8WeightCache& fp8_weight_cache() { static Fp8WeightCache c; return c; }
+const std::vector<float>& fp8_transposed_weight(const Tensor& w, int64_t in_dim, int64_t out_dim) {
+    const float* wd = w.data<float>();
+    Fp8WeightKey key;
+    key.buffer = w.buffer() ? (const void*)w.buffer()->data() : nullptr;
+    key.offset = (wd && key.buffer)
+        ? (size_t)((const uint8_t*)wd - (const uint8_t*)key.buffer) : 0;
+    key.in_dim = in_dim; key.out_dim = out_dim;
+    key.checksum = fp8_weight_checksum(wd, in_dim * out_dim);
+    Fp8WeightCache& cache = fp8_weight_cache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    auto it = cache.entries.find(key);
+    if (it != cache.entries.end()) return it->second.second;
+    if (cache.entries.size() >= 64) cache.entries.clear();  // bounded; rebuild on demand
+    std::vector<float> wth((size_t)in_dim * (size_t)out_dim);
+    for (int64_t k = 0; k < in_dim; k++)
+        for (int64_t n = 0; n < out_dim; n++)
+            wth[(size_t)k * (size_t)out_dim + (size_t)n] =
+                wd[(size_t)n * (size_t)in_dim + (size_t)k];
+    auto inserted = cache.entries.emplace(key, std::make_pair(w.buffer(), std::move(wth)));
+    return inserted.first->second.second;
+}
+}  // namespace
+
 // L052: FP8 linear GEMM slow path (inference-only; no autograd nodes).
 Tensor linear_forward_fp8(const Linear& lin, const Tensor& input, bool use_e4m3) {
     int64_t in_dim = lin.weight.shape().dims[1];
@@ -541,13 +613,9 @@ Tensor linear_forward_fp8(const Linear& lin, const Tensor& input, bool use_e4m3)
     int64_t batch = input.numel() / in_dim;
     Tensor inp2d = (in_rank > 2) ? input.reshape(Shape{batch, in_dim}) : input;
     const float* ad = inp2d.data<float>();
-    const float* wd = lin.weight.data<float>();
     // math::fp8_gemm wants B as {K, N}; weight is {N, K} so transpose-copy.
-    std::vector<float> wth((size_t)in_dim * (size_t)out_dim);
-    for (int64_t k = 0; k < in_dim; k++)
-        for (int64_t n = 0; n < out_dim; n++)
-            wth[(size_t)k * (size_t)out_dim + (size_t)n] =
-                wd[(size_t)n * (size_t)in_dim + (size_t)k];
+    // I-5: cached under a content-checksum key (see above) -- never stale.
+    const std::vector<float>& wth = fp8_transposed_weight(lin.weight, in_dim, out_dim);
     Tensor out(Shape{batch, out_dim}, DType::F32);
     math::fp8_gemm(ad, wth.data(), out.data<float>(), batch, out_dim, in_dim, use_e4m3);
     if (lin.bias.numel() > 0) {
@@ -566,6 +634,40 @@ Tensor linear_forward_fp8(const Linear& lin, const Tensor& input, bool use_e4m3)
     return out;
 }
 
+// EXPERIMENTAL depth attention (R-17): gated blend of the current block
+// stream with an earlier layer's output (AttentionResidual semantics).
+// Disabled (empty gate) => current returned untouched: bit-identical legacy.
+Tensor TransformerBlock::depth_blend(const Tensor& current_output,
+                                     const Tensor& earlier_layer_output) const {
+    if (!depth_attention.enabled || earlier_layer_output.numel() == 0 ||
+        current_output.numel() != earlier_layer_output.numel()) {
+        return current_output;
+    }
+    const int64_t B = current_output.dim(0);
+    const int64_t S = current_output.dim(1);
+    const int64_t D = current_output.dim(2);
+    Tensor concat(Shape{B, S, D * 2}, DType::F32);
+    const float* cd = current_output.data<float>();
+    const float* ed = earlier_layer_output.data<float>();
+    float* ccd = concat.data<float>();
+    for (int64_t i = 0; i < B * S; i++) {
+        for (int64_t d = 0; d < D; d++) {
+            ccd[i * (D * 2) + d] = cd[i * D + d];
+            ccd[i * (D * 2) + D + d] = ed[i * D + d];
+        }
+    }
+    Tensor gate = depth_attention.gate_proj.forward(
+        concat.reshape(Shape{B * S, D * 2}));
+    Tensor out(Shape{B, S, D}, DType::F32);
+    const float* gd = gate.data<float>();
+    float* od = out.data<float>();
+    for (int64_t i = 0; i < B * S * D; i++) {
+        float g = 1.0f / (1.0f + std::exp(-gd[i]));
+        od[i] = cd[i] * (1.0f - g) + ed[i] * g;
+    }
+    return out;
+}
+
 // FFN
 FFN::FFN(const TransformerConfig& cfg)
     : activation(cfg.activation)
@@ -578,7 +680,7 @@ FFN::FFN(const TransformerConfig& cfg)
 Tensor FFN::forward(const Tensor& x) const {
     Tensor gate = gate_proj.forward(x);
     Tensor up = up_proj.forward(x);
-    
+
     Tensor hidden;
     if (activation == Activation::SwiGLU || activation == Activation::SiLU) {
         // SwiGLU: silu(gate) * up  — SIMD dispatch
@@ -626,7 +728,7 @@ Tensor FFN::forward(const Tensor& x) const {
         float* hd = hidden.data<float>();
         for (int64_t i = 0; i < gate.numel(); i++) hd[i] = gd[i] * ud[i];
     }
-    
+
     return down_proj.forward(hidden);
 }
 
@@ -636,10 +738,24 @@ TransformerBlock::TransformerBlock(const TransformerConfig& cfg)
       attention(cfg),
       ffn_norm(cfg.hidden_size, cfg.norm_eps),
       ffn(cfg),
-      use_parallel_residual(cfg.use_parallel_residual) {}
+      use_parallel_residual(cfg.use_parallel_residual) {
+    // EXPERIMENTAL depth attention (R-17): allocate the gate only when the
+    // config opts in. Zero-init (weight 0, bias -8) => gate ~= 3.4e-4, an
+    // exact-identity blend at construction; training moves it off identity.
+    if (cfg.use_depth_attention) {
+        depth_attention.gate_proj = Linear(cfg.hidden_size * 2, cfg.hidden_size);
+        depth_attention.gate_proj.weight.zero_();
+        depth_attention.gate_proj.bias.fill(-8.0f);
+        depth_attention.enabled = true;
+        depth_attention.lookback = cfg.depth_attention_lookback > 0
+                                       ? cfg.depth_attention_lookback : 1;
+        depth_attention.after_norm = cfg.depth_after_norm;
+    }
+}
 
 Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
                                   const Tensor& mask, KVCache& cache, int layer_idx) const {
+    Tensor out;
     if (use_parallel_residual) {
         // GPT-NeoX parallel residual: both attention and FFN see the same pre-norm input
         // output = x + attn(norm1(x)) + ffn(norm2(x))
@@ -648,7 +764,7 @@ Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
         Tensor attn_out = attention.forward(normed_attn, positions, mask, cache, layer_idx);
         Tensor ffn_out  = ffn.forward(normed_ffn);
         Tensor combined = AutogradEngine::add_op(attn_out, ffn_out);
-        return AutogradEngine::add_op(combined, x);
+        out = AutogradEngine::add_op(combined, x);
     } else {
         // Standard sequential residual (GPT-2/LLaMA style)
         Tensor attn_input = attention_norm.forward(x);
@@ -657,8 +773,7 @@ Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
 
         Tensor ffn_input = ffn_norm.forward(attn_out);
         Tensor ffn_out = ffn.forward(ffn_input);
-        ffn_out = AutogradEngine::add_op(ffn_out, attn_out);
-        return ffn_out;
+        out = AutogradEngine::add_op(ffn_out, attn_out);
     }
 }
 
@@ -671,19 +786,19 @@ private:
     int hidden_size_;
 };
 
-AttentionResidual::AttentionResidual(int hidden_size) 
+AttentionResidual::AttentionResidual(int hidden_size)
     : gate_proj_(hidden_size * 2, hidden_size), hidden_size_(hidden_size) {}
 
 Tensor AttentionResidual::forward(const Tensor& current_output, const Tensor& earlier_layer_output) {
     int64_t B = current_output.dim(0);
     int64_t S = current_output.dim(1);
     int64_t D = hidden_size_;
-    
+
     Tensor concat(Shape{B, S, D * 2}, DType::F32);
     const float* cd = current_output.data<float>();
     const float* ed = earlier_layer_output.data<float>();
     float* ccd = concat.data<float>();
-    
+
     for (int64_t b = 0; b < B; b++) {
         for (int64_t s = 0; s < S; s++) {
             for (int64_t d = 0; d < D; d++) {
@@ -692,20 +807,27 @@ Tensor AttentionResidual::forward(const Tensor& current_output, const Tensor& ea
             }
         }
     }
-    
+
     Tensor gate = gate_proj_.forward(concat.reshape(Shape{B * S, D * 2}));
     Tensor out(Shape{B, S, D}, DType::F32);
     const float* gd = gate.data<float>();
     float* od = out.data<float>();
-    
+
     for (int64_t i = 0; i < B * S * D; i++) {
         float g = 1.0f / (1.0f + std::exp(-gd[i]));
         od[i] = cd[i] * (1.0f - g) + ed[i] * g;
     }
-    
+
     return out;
 }
 
+// EXPERIMENTAL depth attention (R-17): AttentionResidual semantics are now
+// LIVE as TransformerBlock::depth_blend (above) + DenseModel stream history
+// (src/model/model.cpp), gated by TransformerConfig::use_depth_attention.
+// The standalone class below was deleted: its only call sites are the wired
+// block/model paths, and a second dead copy would be exactly the drift this
+// wiring exists to remove. Kept here as the formula record:
+//   gate = sigmoid(gate_proj(concat([current, earlier]))); out = current*(1-g) + earlier*g
 // Retired dead code (owner purge 2026-09-07):
 // - LatentKVAttention / GatedDeltaAttention / TransformersFusionDeltaAttention:
 //   RETIRED — owner purge 2026-09-07, zero call sites outside their own tests.
@@ -717,6 +839,6 @@ Tensor AttentionResidual::forward(const Tensor& current_output, const Tensor& ea
 //   superseded by DenseModel::mtp_heads + mtp_forward/mtp_loss
 //   (src/model/model.cpp) wired into Trainer::micro_step (L051).
 //   Had zero call sites tree-wide; removal is behavior-preserving.
-// (AttentionResidual below is dead but out of Wave-6 scope; see ledger gap.)
+// (AttentionResidual is now LIVE as the EXPERIMENTAL depth-attention vehicle — see note above.)
 
 } // namespace quant

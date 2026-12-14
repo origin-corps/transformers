@@ -147,7 +147,7 @@ precisely rather than half-built:
   dense additive-mask *semantics* for band/local patterns are verified
   (cases E/F: out-of-window perturbations bitwise invisible, in-window
   perturbations move outputs); remaining is the sparse execution op
-  (index routing without dense K/V materialization) — executor-gaps. 
+  (index routing without dense K/V materialization) — executor-gaps.
 - `T5 relative-position bucketing` — NOT a blocked op: pure integer
   bucketing (`relative_position_bucket`); caller computes `rel_pos` +
   `score_bias = emb(bucketed_rel_pos)` per layer/head and passes it in.
@@ -344,4 +344,3 @@ Columns: family | status | covering graph / verification | evidence / blocker.
 | `t5gemma` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU + qk-norm + softcap + window-mask config) | wire provisioning pending at integrator; sliding-window semantics verified via dense additive mask, sparse/ring execution not claimed |
 | `t5gemma2` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU + qk-norm + softcap + window-mask config) | wire provisioning pending at integrator; sliding-window semantics verified via dense additive mask, sparse/ring execution not claimed |
 | `umt5` | VERIFIED_GENERIC_BUILDER | fusion_mtmd_hf_build_encoder_stack + fusion_mtmd_hf_build_decoder_stack (RMS_PRE/gated-GELU config) | T5 relative-position bucketing must be precomputed by the caller into score_bias (no bucketing op); per-layer bias in UMT5; wire provisioning pending |
-

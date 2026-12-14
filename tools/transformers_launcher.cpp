@@ -30,7 +30,7 @@ static std::string self_dir() {
 #endif
     return fs::current_path().string();
 }
-static std::string exe_name(const std::string& n){ 
+static std::string exe_name(const std::string& n){
 #ifdef _WIN32
     if(n.size()>=4&&n.substr(n.size()-4)==".exe")return n; return n+".exe";
 #else

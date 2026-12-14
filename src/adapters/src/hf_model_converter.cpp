@@ -137,7 +137,7 @@ bool read_safetensors_file(const std::string& path, std::vector<SourceTensor>& t
     if (!header || header->type != Json::Type::Object) { error = "safetensors header is not valid JSON object"; return false; }
     const uint64_t data_base = 8 + header_len;
 
-    for (const auto& entry : header->object) {
+    for (const auto& entry : header->object_entries()) {
         if (entry.first == "__metadata__") continue;
         const Json* dtype = entry.second.find("dtype");
         const Json* shape = entry.second.find("shape");
@@ -282,18 +282,47 @@ bool read_safetensors_dir(const std::string& input_dir, std::vector<SourceTensor
     const std::string index_path = input_dir + "/model.safetensors.index.json";
     auto index_text = read_text_file(index_path);
     if (!index_text) {
+        // Mistral consolidated format (pinned index_local_tensors with
+        // prefix "consolidated"): every consolidated*.safetensors part in
+        // sorted order; duplicates across parts are an error here.
+        std::vector<std::string> part_names;
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(input_dir, ec)) {
+            if (!entry.is_regular_file()) continue;
+            const std::string fname = entry.path().filename().string();
+            if (fname.rfind("consolidated", 0) == 0 &&
+                ends_with(fname, ".safetensors")) {
+                part_names.push_back(fname);
+            }
+        }
+        std::sort(part_names.begin(), part_names.end());
+        if (!part_names.empty()) {
+            std::set<std::string> seen;
+            for (const std::string& shard : part_names) {
+                std::vector<SourceTensor> part;
+                if (!read_safetensors_file(input_dir + "/" + shard, part, error)) return false;
+                for (SourceTensor& tensor : part) {
+                    if (!seen.insert(tensor.name).second) {
+                        error = "duplicate tensor across consolidated shards: " + tensor.name;
+                        return false;
+                    }
+                    tensors.push_back(std::move(tensor));
+                }
+            }
+            return true;
+        }
         error = "missing model.safetensors (and no model.safetensors.index.json) in input directory: " + input_dir;
         return false;
     }
     auto index = parse_json_text(*index_text);
     if (!index || index->type != Json::Type::Object) { error = "model.safetensors.index.json is not a valid JSON object"; return false; }
     const Json* weight_map = index->find("weight_map");
-    if (weight_map == nullptr || weight_map->type != Json::Type::Object || weight_map->object.empty()) {
+    if (weight_map == nullptr || weight_map->type != Json::Type::Object || weight_map->object_entries().empty()) {
         error = "model.safetensors.index.json weight_map is missing or empty";
         return false;
     }
     std::set<std::string> shards;
-    for (const auto& entry : weight_map->object) {
+    for (const auto& entry : weight_map->object_entries()) {
         if (entry.second.type != Json::Type::String || entry.second.str.empty()) {
             error = "model.safetensors.index.json weight_map entry is not a shard filename: " + entry.first;
             return false;
@@ -312,7 +341,7 @@ bool read_safetensors_dir(const std::string& input_dir, std::vector<SourceTensor
             tensors.push_back(std::move(tensor));
         }
     }
-    if (tensors.size() != weight_map->object.size()) {
+    if (tensors.size() != weight_map->object_entries().size()) {
         error = "sharded safetensors tensor count disagrees with weight_map";
         return false;
     }
@@ -382,7 +411,7 @@ bool read_safetensors_dir_grok(const std::string& input_dir, std::vector<SourceT
 // docs/hf-quant-adapters.md — never guessed values.
 
 struct QuantConfigInfo {
-    enum class Kind { None, Gptq, Awq, AwqGemv, AwqGemvFast, Bnb4, Bnb8, Fp8, Exl3 };
+    enum class Kind { None, Gptq, Awq, AwqGemv, AwqGemvFast, Bnb4, Bnb8, Fp8, Exl3, Nvfp4 };
     Kind kind = Kind::None;
     int bits = 0;
     int64_t group_size = 128;
@@ -392,6 +421,8 @@ struct QuantConfigInfo {
     bool nf4 = true;            // bitsandbytes quant type
     bool double_quant = false;  // bitsandbytes
     int64_t bnb_blocksize = 64;
+    bool nvfp4_compressed = false; // compressed-tensors naming (reciprocal globals)
+    bool nvfp4_w4a16 = false;      // quant_algo W4A16_NVFP4 (prec_a4 tags)
     std::optional<std::pair<uint64_t, uint64_t>> weight_block; // FP8 block hint
 };
 
@@ -541,12 +572,56 @@ bool parse_quantization_config(const HfConfigView& cfg, QuantConfigInfo& out, st
         }
         return true;
     }
+    // NVFP4 (pinned prepare_tensors detection): quant_algo NVFP4 /
+    // W4A16_NVFP4, compressed-tensors nvfp4-pack-quantized (global,
+    // mixed-precision groups, or moe_quant_format), or any per-layer
+    // quantized_layers quant_algo ending in NVFP4.
+    {
+        const std::string algo = quant_str_field(qc, "quant_algo");
+        const std::string format = quant_str_field(qc, "format");
+        bool compressed = false;
+        if (method == "compressed-tensors") {
+            if (format == "nvfp4-pack-quantized") compressed = true;
+            if (quant_str_field(qc, "moe_quant_format") == "nvfp4-pack-quantized") {
+                compressed = true;
+            }
+            if (format == "mixed-precision") {
+                if (const Json* groups = qc->find("config_groups");
+                    groups != nullptr && groups->type == Json::Type::Object) {
+                    for (const auto& entry : groups->object_entries()) {
+                        if (entry.second.type == Json::Type::Object &&
+                            quant_str_field(&entry.second, "format") == "nvfp4-pack-quantized") {
+                            compressed = true;
+                        }
+                    }
+                }
+            }
+        }
+        bool layer_nvfp4 = false;
+        if (const Json* layers = qc->find("quantized_layers");
+            layers != nullptr && layers->type == Json::Type::Object) {
+            for (const auto& entry : layers->object_entries()) {
+                if (entry.second.type == Json::Type::Object) {
+                    const std::string la = quant_str_field(&entry.second, "quant_algo");
+                    if (la.size() >= 5 && la.compare(la.size() - 5, 5, "NVFP4") == 0) {
+                        layer_nvfp4 = true;
+                    }
+                }
+            }
+        }
+        if (algo == "NVFP4" || algo == "W4A16_NVFP4" || compressed || layer_nvfp4) {
+            out.kind = QuantConfigInfo::Kind::Nvfp4;
+            out.nvfp4_compressed = compressed;
+            out.nvfp4_w4a16 = algo == "W4A16_NVFP4";
+            return true;
+        }
+    }
     if (method.empty()) {
         error = "config.json quantization_config present but quant_method is missing";
         return false;
     }
     error = "unsupported quantization_config quant_method '" + method +
-            "' (checkpoint adapters: gptq, awq, bitsandbytes 4-bit, fp8; "
+            "' (checkpoint adapters: gptq, awq, bitsandbytes 4-bit, fp8, nvfp4; "
             "see docs/hf-quant-adapters.md)";
     return false;
 }
@@ -667,7 +742,8 @@ bool select_fp8_scale_mode(uint64_t rows, uint64_t cols, const std::vector<uint6
 bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& cfg,
                           std::vector<SourceTensor>& output, std::vector<std::string>& dropped,
                           std::string& adapter_name, std::string& error,
-                          bool allow_mxfp4_parts = false) {
+                          bool allow_mxfp4_parts = false, bool allow_eagle3_d2t = false,
+                          bool nvfp4_permute_qk = false, bool nvfp4_qwen35_hook = false) {
     namespace qa = quant_format_adapters;
     output.clear();
     dropped.clear();
@@ -816,6 +892,278 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
         if (!saw_packed) {
             error = "exl3 adapter: quantization_config declares exl3 but no .trellis "
                     "tensors were found in the checkpoint";
+            return false;
+        }
+    } else if (info.kind == QuantConfigInfo::Kind::Nvfp4) {
+        // Pinned _generate_nvfp4_tensors: repack NVFP4 packed weights into
+        // ggml super-blocks [4x UE4M3 scales, 32 qs bytes] (36 B / 64 elems;
+        // the nibble unpack/repack is the identity on qs bytes), merge
+        // experts per (layer, proj), and stage .scale/.input_scale sidecars
+        // (trivial input_scale omitted, pinned _write_scale_tensor rule).
+        adapter_name = "nvfp4";
+        std::vector<std::string> eff_names(input.size());
+        std::vector<char> eff_reciprocal(input.size(), 0);
+        for (size_t i = 0; i < input.size(); ++i) {
+            std::string n = input[i].name;
+            if (info.nvfp4_compressed) {
+                if (ends_with(n, ".weight_packed")) {
+                    n = n.substr(0, n.size() - 7); // strip "_packed"
+                } else if (ends_with(n, ".weight_global_scale")) {
+                    n = n.substr(0, n.size() - 20) + ".weight_scale_2";
+                    eff_reciprocal[i] = 1;
+                } else if (ends_with(n, ".input_global_scale")) {
+                    n = n.substr(0, n.size() - 19) + ".input_scale";
+                    eff_reciprocal[i] = 1;
+                }
+            }
+            eff_names[i] = n;
+        }
+        std::map<std::string, size_t> eff_by_name;
+        for (size_t i = 0; i < input.size(); ++i) {
+            if (eff_by_name.count(eff_names[i]) == 0) eff_by_name[eff_names[i]] = i;
+        }
+        auto eff_find = [&](const std::string& n) -> const SourceTensor* {
+            const auto it = eff_by_name.find(n);
+            return it == eff_by_name.end() ? nullptr : &input[it->second];
+        };
+        auto read_global_floats = [&](size_t idx, std::vector<float>& out) -> bool {
+            if (!quant_tensor_floats(input[idx], out, error)) return false;
+            if (eff_reciprocal[idx]) {
+                for (float& v : out) v = 1.0f / v;
+            }
+            return true;
+        };
+        auto permute_byte_rows = [](std::vector<uint8_t>& data, uint64_t rows,
+                                     uint64_t row_bytes, uint64_t eff) -> bool {
+            if (eff == 0 || rows % (2 * eff) != 0) return false;
+            const uint64_t mid = rows / (2 * eff);
+            std::vector<uint8_t> out(data.size());
+            for (uint64_t e = 0; e < eff; ++e) {
+                for (uint64_t p = 0; p < 2; ++p) {
+                    for (uint64_t s = 0; s < mid; ++s) {
+                        const uint64_t src = e * 2 * mid + p * mid + s;
+                        const uint64_t dst = e * 2 * mid + s * 2 + p;
+                        std::copy(data.begin() + static_cast<std::ptrdiff_t>(src * row_bytes),
+                                  data.begin() + static_cast<std::ptrdiff_t>((src + 1) * row_bytes),
+                                  out.begin() + static_cast<std::ptrdiff_t>(dst * row_bytes));
+                    }
+                }
+            }
+            data = std::move(out);
+            return true;
+        };
+        const uint64_t nvfp4_heads = cfg.u64({"n_heads", "num_attention_heads"}).value_or(0);
+        const uint64_t nvfp4_kv = cfg.u64({"n_kv_heads", "num_key_value_heads"}).value_or(0);
+        struct Nvfp4ExpertAccum {
+            std::vector<std::pair<uint64_t, std::vector<uint8_t>>> blocks;
+            std::vector<std::pair<uint64_t, float>> scales;
+            std::vector<std::pair<uint64_t, float>> input_scales;
+            uint64_t out_f = 0;
+            uint64_t in_f = 0;
+        };
+        std::map<std::pair<uint64_t, std::string>, Nvfp4ExpertAccum> expert_accum;
+        auto stage_sidecar = [&](const std::string& weight_eff_name, const char* marker,
+                                 const std::vector<float>& values) {
+            const std::string base = weight_eff_name.substr(0, weight_eff_name.size() - 7);
+            output.push_back(make_f32_source(base + marker, {values.size()},
+                                             std::vector<float>(values)));
+        };
+        auto is_trivial_scale = [](const std::vector<float>& values) {
+            if (values.size() > 1) return false;
+            double sum = 0;
+            for (float v : values) sum += v;
+            return std::fabs(sum - 1.0) < 1e-6;
+        };
+        for (size_t ti = 0; ti < input.size(); ++ti) {
+            const std::string& name = eff_names[ti];
+            if (!ends_with(name, ".weight")) continue;
+            const SourceTensor& weight_t = input[ti];
+            const std::string stem = name.substr(0, name.size() - 7);
+            const SourceTensor* scale_t = eff_find(stem + ".weight_scale");
+            if (scale_t == nullptr) {
+                if (weight_t.dtype == "U8") {
+                    error = "nvfp4 adapter: Cannot convert NVFP4 weight '" + name +
+                            "': source block scale '" + stem + ".weight_scale' is missing";
+                    return false;
+                }
+                continue;
+            }
+            if (weight_t.dtype == "F8_E4M3" || weight_t.dtype == "F8_E5M2") {
+                error = "nvfp4 adapter ('" + name + "'): mixed FP8 weights in an NVFP4 "
+                        "checkpoint are a named deferred sub-path";
+                return false;
+            }
+            if (scale_t->shape.size() < 2) continue;
+            if (weight_t.dtype != "U8") continue;
+            if (weight_t.shape.size() != 2 || scale_t->shape.size() != 2 ||
+                scale_t->shape[0] != weight_t.shape[0] ||
+                scale_t->shape[1] * 8 != weight_t.shape[1]) {
+                error = "nvfp4 adapter: NVFP4 weight '" + name + "' has incompatible shapes";
+                return false;
+            }
+            const uint64_t out_f = weight_t.shape[0];
+            const uint64_t n_blocks = scale_t->shape[1];
+            const uint64_t in_f = n_blocks * 16; // logical in-features (2 FP4/byte)
+            if (n_blocks % 4 != 0) {
+                error = "nvfp4 adapter: NVFP4 weight '" + name +
+                        "' block count is not a multiple of 4 (super-block grouping)";
+                return false;
+            }
+            const size_t scale2_idx = eff_by_name.count(stem + ".weight_scale_2")
+                                          ? eff_by_name[stem + ".weight_scale_2"]
+                                          : input.size();
+            if (scale2_idx == input.size()) {
+                error = "nvfp4 adapter: Cannot convert NVFP4 weight '" + name +
+                        "': source weight scale is missing ('" + stem + ".weight_scale_2')";
+                return false;
+            }
+            std::vector<float> scale2_values;
+            if (!read_global_floats(scale2_idx, scale2_values)) return false;
+            std::vector<float> input_values = {1.0f};
+            size_t input_idx = input.size();
+            if (eff_by_name.count(stem + ".input_scale")) {
+                input_idx = eff_by_name[stem + ".input_scale"];
+                if (!read_global_floats(input_idx, input_values)) return false;
+            }
+            if (nvfp4_qwen35_hook &&
+                (name.find(".linear_attn.in_proj_qkv.") != std::string::npos ||
+                 name.find(".linear_attn.in_proj_z.") != std::string::npos ||
+                 name.find(".linear_attn.in_proj_a.") != std::string::npos ||
+                 name.find(".linear_attn.in_proj_b.") != std::string::npos ||
+                 name.find(".linear_attn.out_proj.") != std::string::npos ||
+                 name.find(".linear_attn.in_proj_qkvz.") != std::string::npos)) {
+                error = "nvfp4 adapter ('" + name + "'): Qwen3.5 linear-attention NVFP4 "
+                        "reorder hook (_transform_nvfp4_weight) is a named deferred sub-path";
+                return false;
+            }
+            std::vector<uint8_t> packed = weight_t.raw_bytes;
+            std::vector<uint8_t> scale_bytes = scale_t->raw_bytes;
+            if (nvfp4_permute_qk && nvfp4_heads != 0 &&
+                (ends_with(name, "q_proj.weight") || ends_with(name, "k_proj.weight"))) {
+                const bool is_q = ends_with(name, "q_proj.weight");
+                const uint64_t eff = is_q ? nvfp4_heads
+                                           : (nvfp4_kv != 0 ? nvfp4_kv : nvfp4_heads);
+                if (!permute_byte_rows(packed, out_f, in_f / 2, eff) ||
+                    !permute_byte_rows(scale_bytes, out_f, n_blocks, eff)) {
+                    error = "nvfp4 adapter: Q/K RoPE permutation failed for '" + name + "'";
+                    return false;
+                }
+            }
+            const uint64_t n_super = n_blocks / 4;
+            std::vector<uint8_t> raw;
+            raw.reserve(static_cast<size_t>(out_f * n_super * 36));
+            for (uint64_t o = 0; o < out_f; ++o) {
+                for (uint64_t s = 0; s < n_super; ++s) {
+                    for (uint64_t k = 0; k < 4; ++k) {
+                        raw.push_back(scale_bytes[static_cast<size_t>(o * n_blocks + s * 4 + k)] &
+                                      0x7F);
+                    }
+                    for (uint64_t k = 0; k < 4; ++k) {
+                        const uint8_t* src = packed.data() +
+                                             static_cast<size_t>((o * n_blocks + s * 4 + k) * 8);
+                        raw.insert(raw.end(), src, src + 8);
+                    }
+                }
+            }
+            consumed.insert(weight_t.name);
+            consumed.insert(scale_t->name);
+            consumed.insert(input[scale2_idx].name);
+            if (input_idx != input.size()) consumed.insert(input[input_idx].name);
+            saw_packed = true;
+            // Per-expert tensors merge per (layer, proj) before mapping.
+            uint64_t expert_id = 0;
+            uint64_t expert_bid = 0;
+            std::string expert_proj;
+            bool is_expert = false;
+            if (const size_t ep = name.rfind(".experts."); ep != std::string::npos) {
+                const std::string rest = name.substr(ep + 9);
+                const size_t dot = rest.find('.');
+                if (dot != std::string::npos && dot > 0) {
+                    const std::string eid = rest.substr(0, dot);
+                    const bool digits = std::all_of(eid.begin(), eid.end(),
+                                                    [](char c) { return c >= '0' && c <= '9'; });
+                    std::string proj = rest.substr(dot + 1);
+                    if (ends_with(proj, ".weight")) proj = proj.substr(0, proj.size() - 7);
+                    if (proj == "w1" || proj == "gate_proj") proj = "gate_proj";
+                    else if (proj == "w2" || proj == "down_proj") proj = "down_proj";
+                    else if (proj == "w3" || proj == "up_proj") proj = "up_proj";
+                    else proj.clear();
+                    if (digits && !proj.empty()) {
+                        is_expert = true;
+                        expert_id = std::stoull(eid);
+                        expert_proj = proj;
+                        if (const size_t lp = name.rfind(".layers.");
+                            lp != std::string::npos && lp < ep) {
+                            uint64_t parsed_bid = 0;
+                            for (size_t ci = lp + 8; ci < name.size() &&
+                                 name[ci] >= '0' && name[ci] <= '9'; ++ci) {
+                                parsed_bid = parsed_bid * 10 +
+                                             static_cast<uint64_t>(name[ci] - '0');
+                            }
+                            expert_bid = parsed_bid;
+                        }
+                    }
+                }
+            }
+            float scale2_sum = 0;
+            for (float v : scale2_values) scale2_sum += v;
+            float input_sum = 0;
+            for (float v : input_values) input_sum += v;
+            if (is_expert) {
+                Nvfp4ExpertAccum& acc = expert_accum[{expert_bid, expert_proj}];
+                acc.blocks.push_back({expert_id, std::move(raw)});
+                acc.scales.push_back({expert_id, scale2_sum});
+                acc.input_scales.push_back({expert_id, input_sum});
+                acc.out_f = out_f;
+                acc.in_f = in_f;
+            } else {
+                SourceTensor staged;
+                staged.name = name;
+                staged.dtype = "NVFP4";
+                staged.shape = {out_f, in_f};
+                staged.raw_bytes = std::move(raw);
+                output.push_back(std::move(staged));
+                stage_sidecar(name, ".nvfp4_scale", scale2_values);
+                if (!is_trivial_scale(input_values)) {
+                    stage_sidecar(name, ".nvfp4_input_scale", input_values);
+                }
+            }
+        }
+        for (auto& entry : expert_accum) {
+            Nvfp4ExpertAccum& acc = entry.second;
+            auto by_id = [](const auto& a, const auto& b) { return a.first < b.first; };
+            std::sort(acc.blocks.begin(), acc.blocks.end(), by_id);
+            std::sort(acc.scales.begin(), acc.scales.end(), by_id);
+            std::sort(acc.input_scales.begin(), acc.input_scales.end(), by_id);
+            const std::string merged_name = "model.layers." + std::to_string(entry.first.first) +
+                                            ".mlp.experts." + entry.first.second + ".weight";
+            SourceTensor staged;
+            staged.name = merged_name;
+            staged.dtype = "NVFP4";
+            staged.shape = {acc.blocks.size(), acc.out_f, acc.in_f};
+            for (auto& block : acc.blocks) {
+                staged.raw_bytes.insert(staged.raw_bytes.end(),
+                                        block.second.begin(), block.second.end());
+            }
+            output.push_back(staged);
+            std::vector<float> scale_values;
+            for (const auto& kv : acc.scales) scale_values.push_back(kv.second);
+            stage_sidecar(merged_name, ".nvfp4_scale", scale_values);
+            std::vector<float> input_values;
+            for (const auto& kv : acc.input_scales) input_values.push_back(kv.second);
+            // Pinned _write_scales_tensor: skip when every per-expert
+            // input scale is 1.0 (allclose), unlike the single-tensor rule.
+            bool all_trivial = true;
+            for (float v : input_values) {
+                if (std::fabs(static_cast<double>(v) - 1.0) >= 1e-6) all_trivial = false;
+            }
+            if (!all_trivial) {
+                stage_sidecar(merged_name, ".nvfp4_input_scale", input_values);
+            }
+        }
+        if (!saw_packed) {
+            error = "nvfp4 adapter: quantization_config declares NVFP4 but no packed "
+                    "weight/scale tensors were found in the checkpoint";
             return false;
         }
     } else if (info.kind == QuantConfigInfo::Kind::Gptq) {
@@ -1303,6 +1651,11 @@ bool apply_quant_adapters(std::vector<SourceTensor> input, const HfConfigView& c
             // MXFP4 packed blocks/scales pass through verbatim; the
             // gpt-oss/ergo converters repack them in their pre-passes.
             output.push_back(std::move(tensor));
+        } else if (allow_eagle3_d2t && tensor.name == "d2t" &&
+                   (tensor.dtype == "I64" || tensor.dtype == "I32")) {
+            // Eagle3 d2t vocab mapping passes through verbatim; the
+            // eagle3 converter offsets/range-checks it in its emit path.
+            output.push_back(std::move(tensor));
         } else {
             error = "unsupported safetensors dtype '" + tensor.dtype + "' for tensor " +
                     tensor.name +
@@ -1642,7 +1995,7 @@ enum class SpecId {
     KimiLinear,
     Lfm2, Lfm2Moe, Lfm3,
     GraniteSwitch,
-    NemotronH, MinimaxM3, MistralMoe,
+    NemotronH, MinimaxM3, MistralMoe, Eagle3, MistralDense,
 };
 
 // Per-expert tensor pattern: hf contains "{bid}" and "{eid}"; wire contains "{bid}".
@@ -1749,6 +2102,25 @@ const std::vector<ArchSpec>& specs() {
             spec.gen_rope_freqs = true;
             out.push_back(std::move(spec));
         }
+        {   // eagle3 (LlamaModel eagle3 branch: 1-layer draft head on the
+            // llama base; fc + enc.output_norm + attn_norm_2 extras;
+            // detection by draft_vocab_size requires --target-model-dir)
+            ArchSpec spec;
+            spec.id = SpecId::Eagle3;
+            spec.wire_arch = "eagle3";
+            spec.hf_archs = {"LlamaForCausalLMEagle3", "Eagle3LlamaForCausalLM",
+                             "Eagle3Speculator", "Eagle3DraftModel", "eagle3"};
+            spec.rules = llama_family_rules(false, false, false);
+            spec.rules.push_back({"model.layers.{bid}.hidden_norm", "blk.{bid}.attn_norm_2"});
+            spec.rules.push_back({"fc", "fc"});
+            spec.rules.push_back({"input_norm", "enc.output_norm"});
+            spec.rules.push_back({"embed_tokens", "token_embd"});
+            spec.rules.push_back({"norm", "output_norm"});
+            spec.tokenizer_model = "llama";
+            spec.permute_qk = true;
+            spec.gen_rope_freqs = true;
+            out.push_back(std::move(spec));
+        }
         {   // qwen2 (legacy L8 emission preserved)
             ArchSpec spec;
             spec.id = SpecId::Qwen2;
@@ -1846,6 +2218,31 @@ const std::vector<ArchSpec>& specs() {
             spec.tokenizer_model = "llama";
             spec.generic_meta = false;
             spec.permute_qk = true;
+            out.push_back(std::move(spec));
+        }
+        {   // mistral consolidated dense (MistralModel on consolidated
+            // shards: native tok_embeddings/layers.* names, no q/k
+            // permute; mistral3 wire carries yarn + temperature metadata)
+            ArchSpec spec;
+            spec.id = SpecId::MistralDense;
+            spec.wire_arch = "mistral3";
+            spec.hf_archs = {"MistralConsolidatedDense"};
+            spec.rules = {
+                {"tok_embeddings", "token_embd"},
+                {"norm", "output_norm"},
+                {"output", "output"},
+                {"layers.{bid}.attention_norm", "blk.{bid}.attn_norm"},
+                {"layers.{bid}.ffn_norm", "blk.{bid}.ffn_norm"},
+                {"layers.{bid}.attention.wq", "blk.{bid}.attn_q"},
+                {"layers.{bid}.attention.wk", "blk.{bid}.attn_k"},
+                {"layers.{bid}.attention.wv", "blk.{bid}.attn_v"},
+                {"layers.{bid}.attention.wo", "blk.{bid}.attn_output"},
+                {"layers.{bid}.feed_forward.w1", "blk.{bid}.ffn_gate"},
+                {"layers.{bid}.feed_forward.w3", "blk.{bid}.ffn_up"},
+                {"layers.{bid}.feed_forward.w2", "blk.{bid}.ffn_down"},
+            };
+            spec.tokenizer_model = "llama";
+            spec.generic_meta = false;
             out.push_back(std::move(spec));
         }
         {   // gemma3 text (conditional-generation checkpoints: vision tensors
@@ -5369,11 +5766,43 @@ const std::vector<ArchSpec>& specs() {
                 {"model.layers.{bid}.enorm", "blk.{bid}.nextn.enorm"},
                 {"model.layers.{bid}.hnorm", "blk.{bid}.nextn.hnorm"},
                 {"model.layers.{bid}.shared_head.norm", "blk.{bid}.nextn.shared_head_norm"},
+                // Mistral consolidated native names (pinned tensor_map
+                // mistral-large patterns; experts arrive via the spec
+                // pre-pass renames to model.layers.*.mlp.experts.* form).
+                {"tok_embeddings", "token_embd"},
+                {"norm", "output_norm"},
+                {"output", "output"},
+                {"layers.{bid}.attention_norm", "blk.{bid}.attn_norm"},
+                {"layers.{bid}.ffn_norm", "blk.{bid}.ffn_norm"},
+                {"layers.{bid}.attention.wq_a", "blk.{bid}.attn_q_a"},
+                {"layers.{bid}.attention.wq_b", "blk.{bid}.attn_q_b"},
+                {"layers.{bid}.attention.wkv_a_with_mqa", "blk.{bid}.attn_kv_a_mqa"},
+                {"layers.{bid}.attention.kv_b_proj", "blk.{bid}.attn_kv_b"},
+                {"layers.{bid}.attention.k_b_proj", "blk.{bid}.attn_k_b"},
+                {"layers.{bid}.attention.v_b_proj", "blk.{bid}.attn_v_b"},
+                {"layers.{bid}.attention.wo", "blk.{bid}.attn_output"},
+                {"layers.{bid}.attention.q_a_norm", "blk.{bid}.attn_q_a_norm"},
+                {"layers.{bid}.attention.kv_a_norm", "blk.{bid}.attn_kv_a_norm"},
+                {"layers.{bid}.gate", "blk.{bid}.ffn_gate_inp"},
+                {"layers.{bid}.block_sparse_moe.gate", "blk.{bid}.ffn_gate_inp"},
+                {"layers.{bid}.block_sparse_moe.gate.e_score_correction", "blk.{bid}.exp_probs_b"},
+                {"layers.{bid}.feed_forward.w1", "blk.{bid}.ffn_gate"},
+                {"layers.{bid}.feed_forward.w3", "blk.{bid}.ffn_up"},
+                {"layers.{bid}.feed_forward.w2", "blk.{bid}.ffn_down"},
+                {"layers.{bid}.shared_experts.w1", "blk.{bid}.ffn_gate_shexp"},
+                {"layers.{bid}.shared_experts.w3", "blk.{bid}.ffn_up_shexp"},
+                {"layers.{bid}.shared_experts.w2", "blk.{bid}.ffn_down_shexp"},
+                {"model.layers.{bid}.block_sparse_moe.mlp.experts.gate_proj", "blk.{bid}.ffn_gate_exps"},
+                {"model.layers.{bid}.block_sparse_moe.mlp.experts.down_proj", "blk.{bid}.ffn_down_exps"},
+                {"model.layers.{bid}.block_sparse_moe.mlp.experts.up_proj", "blk.{bid}.ffn_up_exps"},
             };
             spec.experts = {
                 {"model.layers.{bid}.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
                 {"model.layers.{bid}.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
                 {"model.layers.{bid}.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.mlp.experts.{eid}.gate_proj", "blk.{bid}.ffn_gate_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.mlp.experts.{eid}.down_proj", "blk.{bid}.ffn_down_exps", {"n_routed_experts"}},
+                {"model.layers.{bid}.block_sparse_moe.mlp.experts.{eid}.up_proj", "blk.{bid}.ffn_up_exps", {"n_routed_experts"}},
             };
             spec.tokenizer_model = "gpt2";
             out.push_back(std::move(spec));
@@ -5507,6 +5936,17 @@ bool is_multimodal_skipped(const std::string& hf_name) {
     }
     return false;
 }
+
+// Eagle3 target-model facts (pinned --target-model-dir): target layers
+// feeding the draft head, target hidden size, target vocab size, and the
+// two norm-placement flags from the draft config.
+struct EagleTargetInfo {
+    std::vector<uint32_t> layers;
+    uint64_t hidden = 0;
+    uint64_t vocab = 0;
+    bool norm_before_residual = false;
+    bool norm_before_fc = false;
+};
 
 struct Geometry {
     std::optional<uint64_t> hidden;
@@ -5769,7 +6209,8 @@ std::optional<std::vector<bool>> cfg_bool_pattern(const HfConfigView& cfg, const
 // architecture-specific set. `rope_attn_factor` is the phi3 long-context
 // factor computed by the caller (nullopt otherwise).
 void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geometry& geom,
-                        ModelWireFile& file, std::optional<double> rope_attn_factor) {
+                        ModelWireFile& file, std::optional<double> rope_attn_factor,
+                        const EagleTargetInfo* eagle_target = nullptr) {
     const std::string arch = spec.wire_arch;
     switch (spec.id) {
         case SpecId::Granite:
@@ -5978,7 +6419,8 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
-        case SpecId::Ministral3: {
+        case SpecId::Ministral3:
+        case SpecId::MistralDense: {
             if (geom.layers) meta_u32(file, arch_key(arch, ".block_count"), *geom.layers);
             if (auto ctx = cfg.u64({"max_position_embeddings"})) meta_u32(file, arch_key(arch, ".context_length"), *ctx);
             if (geom.hidden) meta_u32(file, arch_key(arch, ".embedding_length"), *geom.hidden);
@@ -5993,7 +6435,9 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             double theta = cfg.rope_f64({"rope_theta"}).value_or(cfg.f64({"rope_theta"}).value_or(10000.0));
             meta_f32(file, arch_key(arch, ".rope.freq_base"), theta);
-            meta_str(file, arch_key(arch, ".rope.scaling.type"), "yarn");
+            if (spec.id == SpecId::Ministral3 || cfg.rope_obj() != nullptr) {
+                meta_str(file, arch_key(arch, ".rope.scaling.type"), "yarn");
+            }
             if (auto v = cfg.rope_f64({"factor"})) meta_f32(file, arch_key(arch, ".rope.scaling.factor"), *v);
             if (auto v = cfg.rope_u64({"original_max_position_embeddings"})) {
                 meta_u32(file, arch_key(arch, ".rope.scaling.original_context_length"), *v);
@@ -6001,6 +6445,9 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             if (auto v = cfg.rope_f64({"mscale_all_dim"})) meta_f32(file, arch_key(arch, ".rope.scaling.attn_factor"), *v);
             if (auto v = cfg.rope_f64({"beta_fast"})) meta_f32(file, arch_key(arch, ".rope.scaling.beta_fast"), *v);
             if (auto v = cfg.rope_f64({"beta_slow"})) meta_f32(file, arch_key(arch, ".rope.scaling.beta_slow"), *v);
+            if (auto v = cfg.rope_f64({"yarn_log_multiplier"})) {
+                meta_f32(file, arch_key(arch, ".rope.scaling.yarn_log_multiplier"), *v);
+            }
             if (auto v = cfg.rope_f64({"llama_4_scaling_beta"})) {
                 meta_f32(file, arch_key(arch, ".attention.temperature_scale"), *v);
             }
@@ -7328,7 +7775,7 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
                     }
                     meta_u32(file, arch_key(arch, ".mudd.tap_count"), n_taps);
                     std::vector<uint32_t> indices(static_cast<size_t>(layers * n_taps), static_cast<uint32_t>(-1));
-                    for (const auto& entry : taps->object) {
+                    for (const auto& entry : taps->object_entries()) {
                         uint64_t ok = 0;
                         bool digits = !entry.first.empty();
                         for (char ch : entry.first) {
@@ -9133,6 +9580,20 @@ void emit_arch_metadata(const ArchSpec& spec, const HfConfigView& cfg, const Geo
             }
             break;
         }
+        case SpecId::Eagle3: {
+            // Pinned LlamaModel eagle3 extras (target facts resolved by
+            // the caller from --target-model-dir); vocab_size overwritten
+            // with the target tokenizer vocab (writer overwrite semantics).
+            if (eagle_target != nullptr) {
+                meta_u32_array(file, arch_key(arch, ".target_layers"), eagle_target->layers);
+                meta_u32(file, arch_key(arch, ".target_hidden_size"), eagle_target->hidden);
+                meta_bool(file, arch_key(arch, ".norm_before_residual"),
+                          eagle_target->norm_before_residual);
+                meta_bool(file, arch_key(arch, ".norm_before_fc"), eagle_target->norm_before_fc);
+                meta_u32(file, arch_key(arch, ".vocab_size"), eagle_target->vocab);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -9190,9 +9651,104 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     auto fail = [&report](std::string message) { report.errors.push_back(std::move(message)); };
 
     auto config_text = read_text_file(input_dir + "/config.json");
+    bool params_style = false;
+    if (!config_text) {
+        // Mistral consolidated format: params.json replaces config.json
+        // (pinned load_hparams with is_mistral_format=True).
+        config_text = read_text_file(input_dir + "/params.json");
+        params_style = config_text.has_value();
+    }
     if (!config_text) { fail("missing config.json in input directory: " + input_dir); return; }
     auto config = parse_json_text(*config_text);
     if (!config || config->type != Json::Type::Object) { fail("config.json is not a valid JSON object"); return; }
+
+    // Mistral params remap (pinned MistralMoeModel.__init__): mistral
+    // native keys promoted to the HF names the converter specs read.
+    // rope_parameters is synthesized from the native yarn object
+    // (beta/alpha -> beta_fast/beta_slow, apply_scale -> log multiplier)
+    // plus llama_4_scaling_beta, for the mistral3 metadata path.
+    if (config->find("dim") != nullptr && config->find("hidden_size") == nullptr) {
+        params_style = true;
+        auto set_key = [](Json& obj, const std::string& key, const Json& value) {
+            for (auto& entry : obj.object_entries()) {
+                if (entry.first == key) { entry.second = value; return; }
+            }
+            obj.object_emplace(key, value);
+        };
+        auto copy_key = [&](const char* from, const char* to) {
+            if (const Json* v = config->find(from)) set_key(*config, to, *v);
+        };
+        copy_key("dim", "hidden_size");
+        copy_key("norm_eps", "rms_norm_eps");
+        copy_key("n_kv_heads", "num_key_value_heads");
+        copy_key("n_layers", "num_hidden_layers");
+        copy_key("n_heads", "num_attention_heads");
+        copy_key("hidden_dim", "intermediate_size");
+        if (config->find("model_type") == nullptr) {
+            Json v; v.type = Json::Type::String; v.str = "transformer";
+            set_key(*config, "model_type", v);
+        }
+        if (config->find("tie_word_embeddings") == nullptr) {
+            Json v; v.type = Json::Type::Bool;
+            const Json* tied = config->find("tied_embeddings");
+            v.boolean = tied != nullptr && tied->type == Json::Type::Bool && tied->boolean;
+            set_key(*config, "tie_word_embeddings", v);
+        }
+        if (config->find("max_position_embeddings") == nullptr) {
+            Json v; v.type = Json::Type::Number; v.number = 128000.0;
+            set_key(*config, "max_position_embeddings", v);
+        }
+        if (const Json* moe = config->find("moe");
+            moe != nullptr && moe->type == Json::Type::Object) {
+            auto copy_moe = [&](const char* from, const char* to) {
+                if (const Json* v = moe->find(from)) set_key(*config, to, *v);
+            };
+            copy_moe("route_every_n", "moe_layer_freq");
+            copy_moe("first_k_dense_replace", "first_k_dense_replace");
+            copy_moe("num_experts_per_tok", "num_experts_per_tok");
+            copy_moe("num_experts", "n_routed_experts");
+            copy_moe("expert_hidden_dim", "moe_intermediate_size");
+            copy_moe("routed_scale", "routed_scaling_factor");
+            copy_moe("num_shared_experts", "n_shared_experts");
+            copy_moe("num_expert_groups", "n_group");
+            copy_moe("num_expert_groups_per_tok", "topk_group");
+            Json ntp; ntp.type = Json::Type::Bool; ntp.boolean = true;
+            set_key(*config, "norm_topk_prob", ntp);
+            Json sf; sf.type = Json::Type::String; sf.str = "softmax";
+            set_key(*config, "scoring_func", sf);
+        }
+        Json rope_params;
+        rope_params.type = Json::Type::Object;
+        bool have_rope_params = false;
+        if (const Json* yarn = config->find("yarn");
+            yarn != nullptr && yarn->type == Json::Type::Object) {
+            have_rope_params = true;
+            set_key(rope_params, "rope_type", [&] {
+                Json v; v.type = Json::Type::String; v.str = "yarn"; return v;
+            }());
+            auto copy_yarn = [&](const char* from, const char* to) {
+                if (const Json* v = yarn->find(from)) set_key(rope_params, to, *v);
+            };
+            copy_yarn("factor", "factor");
+            copy_yarn("beta", "beta_fast");
+            copy_yarn("alpha", "beta_slow");
+            copy_yarn("original_max_position_embeddings", "original_max_position_embeddings");
+            const Json* apply = yarn->find("apply_scale");
+            Json lm; lm.type = Json::Type::Number;
+            lm.number = (apply != nullptr && apply->type == Json::Type::Bool && apply->boolean)
+                            ? 0.0
+                            : 1.0;
+            set_key(rope_params, "yarn_log_multiplier", lm);
+        }
+        if (const Json* l4 = config->find("llama_4_scaling");
+            l4 != nullptr && l4->type == Json::Type::Object) {
+            if (const Json* beta = l4->find("beta")) {
+                have_rope_params = true;
+                set_key(rope_params, "llama_4_scaling_beta", *beta);
+            }
+        }
+        if (have_rope_params) set_key(*config, "rope_parameters", rope_params);
+    }
 
     HfConfigView cfg;
     cfg.root = &*config;
@@ -9201,6 +9757,16 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         // Mamba2 checkpoints nest the LLM config under llm_config (pinned
         // Mamba2Model.__init__ maps it onto text_config).
         cfg.text = config->find("llm_config");
+    }
+    // Eagle3Speculator checkpoints nest the layer config (pinned
+    // index_tensors merges transformer_layer_config over hparams).
+    if (const Json* archs0 = config->find("architectures");
+        archs0 != nullptr && archs0->type == Json::Type::Array && !archs0->array.empty() &&
+        archs0->array[0].type == Json::Type::String && archs0->array[0].str == "Eagle3Speculator") {
+        if (const Json* tlc = config->find("transformer_layer_config");
+            tlc != nullptr && tlc->type == Json::Type::Object) {
+            cfg.text = tlc;
+        }
     }
 
     const ArchSpec* spec = nullptr;
@@ -9224,6 +9790,14 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             if (mt->type == Json::Type::String) model_type = mt->str;
         }
         spec = find_spec_by_hf(hf_arch, model_type);
+        if (spec == nullptr && params_style) {
+            // Mistral consolidated checkpoints carry no architectures list:
+            // route by shape (moe object -> MistralMoe, else dense mistral).
+            const bool has_moe = config->find("moe") != nullptr &&
+                                 config->find("moe")->type == Json::Type::Object;
+            spec = find_spec_by_hf(has_moe ? "MistralMoeForCausalLM"
+                                           : "MistralConsolidatedDense", "");
+        }
         if (spec == nullptr) {
             fail("unsupported or missing architectures[0] in config.json: '" + hf_arch +
                  "' (model_type '" + model_type + "'; other architectures are tracked follow-ups)");
@@ -9231,6 +9805,76 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
     report.architecture = spec->wire_arch;
+
+    // Eagle3 detection (pinned LlamaModel.__init__): draft_vocab_size in
+    // hparams and exactly one hidden layer switches the wire arch to
+    // eagle3 and requires the target model directory; without those
+    // fields an eagle-named checkpoint converts as plain llama.
+    bool is_eagle = false;
+    EagleTargetInfo eagle_target;
+    {
+        const bool eagle_fields = cfg.find("draft_vocab_size") != nullptr &&
+                                  cfg.u64({"num_hidden_layers"}).value_or(0) == 1;
+        if (eagle_fields && (spec->id == SpecId::Eagle3 || spec->id == SpecId::Llama)) {
+            is_eagle = true;
+        } else if (spec->id == SpecId::Eagle3) {
+            spec = find_spec_by_wire("llama");
+        }
+        if (is_eagle) {
+            spec = find_spec_by_wire("eagle3");
+            report.architecture = spec->wire_arch;
+            if (options.target_model_dir.empty()) {
+                fail("eagle3: EAGLE-3 model requires a target model directory "
+                     "(HfConversionOptions.target_model_dir) to read the target config");
+                return;
+            }
+            auto target_text = read_text_file(options.target_model_dir + "/config.json");
+            if (!target_text) {
+                fail("eagle3: missing config.json in target model directory: " +
+                     options.target_model_dir);
+                return;
+            }
+            auto target_config = parse_json_text(*target_text);
+            if (!target_config || target_config->type != Json::Type::Object) {
+                fail("eagle3: target config.json is not a valid JSON object");
+                return;
+            }
+            HfConfigView tcfg;
+            tcfg.root = &*target_config;
+            tcfg.text = target_config->find("text_config");
+            const auto target_vocab = tcfg.u64({"vocab_size"});
+            const auto target_layers_n = tcfg.u64({"num_hidden_layers"});
+            if (!target_vocab || !target_layers_n) {
+                fail("eagle3: target config.json missing vocab_size/num_hidden_layers");
+                return;
+            }
+            auto target_hidden = cfg.u64({"target_hidden_size"});
+            if (!target_hidden) target_hidden = tcfg.u64({"hidden_size"});
+            if (!target_hidden) {
+                fail("eagle3: no target_hidden_size in draft config and no hidden_size in target config");
+                return;
+            }
+            eagle_target.vocab = *target_vocab;
+            eagle_target.hidden = *target_hidden;
+            if (const Json* aux = cfg.find("eagle_aux_hidden_state_layer_ids");
+                aux != nullptr && aux->type == Json::Type::Array) {
+                for (const Json& item : aux->array) {
+                    eagle_target.layers.push_back(
+                        static_cast<uint32_t>(json_u64(&item).value_or(0)));
+                }
+            } else {
+                const int64_t n = static_cast<int64_t>(*target_layers_n);
+                eagle_target.layers = {2, static_cast<uint32_t>(n / 2),
+                                       static_cast<uint32_t>(n - 3)};
+            }
+            const Json* nbr = cfg.find("norm_before_residual");
+            eagle_target.norm_before_residual =
+                nbr != nullptr && nbr->type == Json::Type::Bool && nbr->boolean;
+            const Json* nbf = cfg.find("norm_before_fc");
+            eagle_target.norm_before_fc =
+                nbf != nullptr && nbf->type == Json::Type::Bool && nbf->boolean;
+        }
+    }
 
     // Pinned Qwen3_5TextModel._try_set_pooling_type reads a
     // sentence-transformers modules.json Pooling module; this converter
@@ -9413,7 +10057,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 fail("Limite: mudd config missing mudd_tap_idx/mudd_taps");
                 return;
             }
-            for (const auto& entry : taps->object) {
+            for (const auto& entry : taps->object_entries()) {
                 if (entry.second.type != Json::Type::Array || entry.second.array.size() != *n_taps) {
                     fail("Limite: mudd tap list length disagrees with mudd_taps");
                     return;
@@ -9868,6 +10512,12 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             return;
         }
     }
+    if (spec->id == SpecId::Eagle3) {
+        if (geom.layers.value_or(0) != 1) {
+            fail("eagle3: exactly one decoder layer required (num_hidden_layers == 1)");
+            return;
+        }
+    }
     if (spec->id == SpecId::Qwen3Next || spec->id == SpecId::CloverMoe ||
         spec->id == SpecId::Qwen35 || spec->id == SpecId::Qwen35Moe) {
         if (!cfg.u64({"linear_conv_kernel_dim"}) || !cfg.u64({"linear_key_head_dim"}) ||
@@ -10312,13 +10962,33 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     }
     // tokenizer.json spec (shared loader, hf_tokenizer_spec.h): vocab
     // by id, merges as strings, added-token ids. Error strings for the
-    auto tokenizer_text = read_text_file(input_dir + "/tokenizer.json");
-    const bool have_spm_file = file_exists(input_dir + "/tokenizer.model");
+    // Eagle3 takes its vocab from the target model (pinned set_vocab
+    // switches dir_model to the target directory).
+    const std::string tokenizer_dir =
+        (is_eagle && !options.target_model_dir.empty()) ? options.target_model_dir : input_dir;
+    auto tokenizer_text = read_text_file(tokenizer_dir + "/tokenizer.json");
+    // Mistral consolidated dirs ship the sentencepiece model as
+    // tokenizer.model.v3 / .v7 instead of tokenizer.model.
+    std::string spm_path = tokenizer_dir + "/tokenizer.model";
+    if (!file_exists(spm_path)) {
+        for (const char* cand : {"tokenizer.model.v3", "tokenizer.model.v7"}) {
+            const std::string probe = tokenizer_dir + "/" + cand;
+            if (file_exists(probe)) { spm_path = probe; break; }
+        }
+    }
+    const bool have_spm_file = file_exists(spm_path);
     const bool plamo_jsonl_vocab_early = (spec->id == SpecId::Plamo2 || spec->id == SpecId::Plamo3) &&
-                                         file_exists(input_dir + "/tokenizer.jsonl");
+                                         file_exists(tokenizer_dir + "/tokenizer.jsonl");
     const bool use_spm = plamo_jsonl_vocab_early ||
                          (have_spm_file &&
                           (spec->spm_tokenizer || spec->id == SpecId::Gemma3 || !tokenizer_text));
+    if (!use_spm && !tokenizer_text && !have_spm_file &&
+        file_exists(tokenizer_dir + "/tekken.json")) {
+        fail("mistral tekken.json tokenizer import is a named deferred sub-path "
+             "(pinned _set_vocab_mistral needs mistral-common; spm tokenizer.model.v3/v7 "
+             "and tokenizer.json checkpoints are supported)");
+        return;
+    }
     // tokenizer.json spec (shared loader, hf_tokenizer_spec.h): vocab
     // by id, merges as strings, added-token ids. Error strings for the
     // object-vocab form are unchanged from the previous inline parser.
@@ -10334,7 +11004,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     const auto vocab_size_config = cfg.u64({"vocab_size"});
     const bool mamba_vocab_pad = spec->id == SpecId::Mamba || spec->id == SpecId::Mamba2 ||
                                  spec->id == SpecId::Zaya1;
-    if (!use_spm && !mamba_vocab_pad && spec->id != SpecId::Zaya1 && vocab_size_config &&
+    if (!use_spm && !mamba_vocab_pad && spec->id != SpecId::Zaya1 &&
+        spec->id != SpecId::Eagle3 && vocab_size_config &&
         *vocab_size_config != tokens.size()) {
         fail("config vocab_size disagrees with tokenizer.json vocab size");
         return;
@@ -10375,10 +11046,10 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if (use_spm && plamo_jsonl_vocab) {
         // Pinned _set_vocab_plamo: tokenizer.jsonl rows [token, score, type],
         // padded to vocab_size with [PADi]/-1000/UNUSED.
-        auto jsonl_bytes = read_text_file(input_dir + "/tokenizer.jsonl");
+        auto jsonl_bytes = read_text_file(tokenizer_dir + "/tokenizer.jsonl");
         if (!jsonl_bytes) { fail("cannot read tokenizer.jsonl in input directory"); return; }
         std::string tc_class;
-        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             if (auto tc = parse_json_text(*tc_text); tc && tc->type == Json::Type::Object) {
                 tc_class = json_str(tc->find("tokenizer_class")).value_or("");
             }
@@ -10445,7 +11116,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
         (void)want_model;
     } else if (use_spm) {
-        auto spm_bytes = read_text_file(input_dir + "/tokenizer.model");
+        auto spm_bytes = read_text_file(spm_path);
         if (!spm_bytes) { fail("cannot read tokenizer.model in input directory"); return; }
         std::vector<SpmPiece> pieces;
         std::string spm_error;
@@ -10485,10 +11156,10 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             for (size_t gi = pieces.size(); gi < vocab_size; ++gi) spm_scores[gi] = 0.0f;
         }
         // added_tokens.json: text -> id overrides (pinned base sentencepiece).
-        if (auto added_text = read_text_file(input_dir + "/added_tokens.json")) {
+        if (auto added_text = read_text_file(tokenizer_dir + "/added_tokens.json")) {
             auto added = parse_json_text(*added_text);
             if (!added || added->type != Json::Type::Object) { fail("added_tokens.json is not a valid JSON object"); return; }
-            for (const auto& entry : added->object) {
+            for (const auto& entry : added->object_entries()) {
                 auto id = json_u64(&entry.second);
                 if (!id) { fail("added_tokens.json entry id is not an integer: " + entry.first); return; }
                 added_token_ids[entry.first] = *id;
@@ -10502,7 +11173,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         // tokenizer_config.json added_tokens_decoder overrides (pinned base).
         std::string tc_unk_token;
         bool have_tc_unk = false;
-        if (auto tc_text2 = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text2 = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             auto tc2 = parse_json_text(*tc_text2);
             if (tc2 && tc2->type == Json::Type::Object) {
                 if (const Json* unk = tc2->find("unk_token");
@@ -10512,7 +11183,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 }
                 if (const Json* dec = tc2->find("added_tokens_decoder")) {
                     if (dec->type != Json::Type::Object) { fail("tokenizer_config.json added_tokens_decoder is not an object"); return; }
-                    for (const auto& entry : dec->object) {
+                    for (const auto& entry : dec->object_entries()) {
                         uint64_t id = 0;
                         bool digits = !entry.first.empty();
                         for (char c : entry.first) {
@@ -10589,8 +11260,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             fail("tokenizer.json model.vocab is missing or not an object");
             return;
         }
-        tokens.assign(vocab_obj->object.size(), "");
-        for (const auto& entry : vocab_obj->object) {
+        tokens.assign(vocab_obj->object_entries().size(), "");
+        for (const auto& entry : vocab_obj->object_entries()) {
             auto id = json_u64(&entry.second);
             if (!id || *id >= tokens.size()) { fail("tokenizer.json vocab id out of range for token: " + entry.first); return; }
             if (!tokens[static_cast<size_t>(*id)].empty()) { fail("tokenizer.json vocab has duplicate id for token: " + entry.first); return; }
@@ -10617,7 +11288,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                     tokens.push_back("[PAD" + std::to_string(i) + "]");
                 }
             }
-        } else if (vocab_size_config && *vocab_size_config != tokens.size() && spec->id != SpecId::Zaya1) {
+        } else if (vocab_size_config && *vocab_size_config != tokens.size() &&
+                   spec->id != SpecId::Zaya1 && spec->id != SpecId::Eagle3) {
             fail("config vocab_size disagrees with tokenizer.json vocab size");
             return;
         }
@@ -10661,7 +11333,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     }
 
     std::optional<uint32_t> bos_id, eos_id, unknown_id, sep_id, pad_id, mask_id;
-    if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+    if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
         auto tc = parse_json_text(*tc_text);
         if (tc && tc->type == Json::Type::Object) {
             // Pinned SpecialVocab resolves tokenizer_config strings through
@@ -10719,7 +11391,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     // Phi3: GPT2Tokenizer checkpoints use the gpt2 vocab export instead of SPM.
     // Gemma3: sentencepiece when tokenizer.model is present, gpt2 otherwise.
     std::string tokenizer_model = spec->tokenizer_model;
-    if (spec->id == SpecId::Gemma3 && !file_exists(input_dir + "/tokenizer.model")) {
+    if (spec->id == SpecId::Gemma3 && !file_exists(tokenizer_dir + "/tokenizer.model")) {
         tokenizer_model = "gpt2";
     }
     if (chatglm3) {
@@ -10737,7 +11409,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         tokenizer_model = "gpt2";
     }
     if (spec->id == SpecId::Phi3 || spec->id == SpecId::PhiMoe) {
-        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             if (auto tc = parse_json_text(*tc_text)) {
                 if (const Json* tc_class = tc->find("tokenizer_class")) {
                     if (!use_spm && tc_class->type == Json::Type::String && tc_class->str == "GPT2Tokenizer") {
@@ -10786,7 +11458,9 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if (!apply_quant_adapters(std::move(raw_tensors), cfg, source_tensors, adapter_dropped,
                               report.quant_adapter, adapter_error,
                               spec->id == SpecId::GptOss || spec->id == SpecId::Ergo ||
-                              spec->id == SpecId::Mimo2)) {
+                              spec->id == SpecId::Mimo2,
+                              spec->id == SpecId::Eagle3, spec->permute_qk,
+                              spec->id == SpecId::Qwen35 || spec->id == SpecId::Qwen35Moe)) {
         fail(adapter_error);
         return;
     }
@@ -11274,6 +11948,22 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
             }
         }
     }
+    // Eagle3 index renames (pinned LlamaModel.index_tensors): midlayer.*
+    // and Eagle3Speculator layers.0.* land on model.layers.0.*; t2d dropped.
+    if (spec->id == SpecId::Eagle3) {
+        for (size_t i = 0; i < source_tensors.size(); ++i) {
+            std::string& n = source_tensors[i].name;
+            if (n == "t2d") {
+                zaya_consumed.insert(i);
+                report.skipped_tensors.push_back(n);
+            } else if (starts_with(n, "midlayer.")) {
+                n = "model.layers.0." + n.substr(9);
+            } else if (starts_with(n, "layers.0.")) {
+                n = "model." + n;
+            }
+        }
+    }
+
     // Qwen MTP remap (pinned _QwenMtpMixin.filter_tensors): model.mtp.*
     // loses the model. prefix; mtp.layers.{i}.* lands on trunk block
     // n_main+i; shared fc/norm tensors land on the first MTP block.
@@ -12690,6 +13380,17 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
     }
 
+    // NVFP4 W4A16 precision tags (pinned _tag_prec_a4): wire names of
+    // repacked tensors when quant_algo is W4A16_NVFP4.
+    bool nvfp4_w4a16 = false;
+    if (const Json* qc0 = cfg.find("quantization_config");
+        qc0 != nullptr && qc0->type == Json::Type::Object) {
+        const Json* algo0 = qc0->find("quant_algo");
+        nvfp4_w4a16 = algo0 != nullptr && algo0->type == Json::Type::String &&
+                      algo0->str == "W4A16_NVFP4";
+    }
+    std::vector<std::string> nvfp4_prec_names;
+
     for (size_t tensor_index = 0; tensor_index < source_tensors.size(); ++tensor_index) {
         if (consumed.count(tensor_index) != 0) continue;
         SourceTensor& tensor = source_tensors[tensor_index];
@@ -12824,7 +13525,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 std::map<uint64_t, std::vector<uint64_t>> taps;
                 if (const Json* arr = cfg.find("mudd_tap_idx");
                     arr != nullptr && arr->type == Json::Type::Object) {
-                    for (const auto& entry : arr->object) {
+                    for (const auto& entry : arr->object_entries()) {
                         uint64_t il = 0;
                         bool digits = !entry.first.empty();
                         for (char ch : entry.first) {
@@ -13033,6 +13734,97 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
 
         // --- per-class fused splits (pinned modify_tensors) ---
         bool split_handled = false;
+        if (spec->id == SpecId::Eagle3 && name == "d2t") {
+            // Pinned prepare_tensors: d2t stored as I64 absolute target ids
+            // (source offsets + arange), range-checked and deduplicated.
+            split_handled = true;
+            std::vector<int64_t> ids;
+            if (tensor.dtype == "I64" && !tensor.raw_bytes.empty()) {
+                ids.resize(tensor.raw_bytes.size() / sizeof(int64_t));
+                if (!ids.empty()) {
+                    std::memcpy(ids.data(), tensor.raw_bytes.data(),
+                                ids.size() * sizeof(int64_t));
+                }
+            } else if (tensor.dtype == "I32" && !tensor.raw_bytes.empty()) {
+                const size_t n = tensor.raw_bytes.size() / sizeof(int32_t);
+                ids.resize(n);
+                for (size_t i = 0; i < n; ++i) {
+                    int32_t v = 0;
+                    std::memcpy(&v, tensor.raw_bytes.data() + i * sizeof(int32_t), sizeof(v));
+                    ids[i] = v;
+                }
+            } else {
+                const std::vector<float> floats = to_floats(tensor);
+                ids.resize(floats.size());
+                for (size_t i = 0; i < floats.size(); ++i) {
+                    ids[i] = static_cast<int64_t>(floats[i]);
+                }
+            }
+            for (size_t i = 0; i < ids.size(); ++i) {
+                ids[i] += static_cast<int64_t>(i);
+                if (ids[i] < 0 ||
+                    static_cast<uint64_t>(ids[i]) >= eagle_target.vocab) {
+                    fail("eagle3: d2t target ids out of range for target vocab size " +
+                         std::to_string(eagle_target.vocab));
+                    return;
+                }
+            }
+            {
+                std::vector<int64_t> sorted = ids;
+                std::sort(sorted.begin(), sorted.end());
+                if (std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end()) {
+                    fail("eagle3: d2t contains duplicate target ids");
+                    return;
+                }
+            }
+            ModelWireTensor wire_tensor;
+            wire_tensor.name = "d2t";
+            wire_tensor.data_type = 27; // I64
+            wire_tensor.dimensions = {static_cast<uint64_t>(ids.size())};
+            wire_tensor.bytes.resize(ids.size() * sizeof(int64_t));
+            if (!ids.empty()) {
+                std::memcpy(wire_tensor.bytes.data(), ids.data(),
+                            ids.size() * sizeof(int64_t));
+            }
+            out_file.tensors.push_back(std::move(wire_tensor));
+            report.mapped.push_back({name, "d2t"});
+        }
+        if (tensor.dtype == "NVFP4") {
+            // NVFP4 repack staged by the checkpoint adapter: emit verbatim
+            // as wire type 40 under the mapped name (logical dims reversed).
+            split_handled = true;
+            std::string wire_name;
+            if (!map_with_rules(name, spec->rules, wire_name)) {
+                fail("nvfp4: unmapped packed tensor: " + name);
+                return;
+            }
+            ModelWireTensor wire_tensor;
+            wire_tensor.name = wire_name;
+            wire_tensor.data_type = 40; // NVFP4 (36 bytes / 64 elements)
+            wire_tensor.dimensions.assign(tensor.shape.rbegin(), tensor.shape.rend());
+            wire_tensor.bytes = std::move(tensor.raw_bytes);
+            out_file.tensors.push_back(std::move(wire_tensor));
+            report.mapped.push_back({name, wire_name});
+            if (nvfp4_w4a16) nvfp4_prec_names.push_back(wire_name);
+            ++emitted;
+        }
+        if (ends_with(name, ".nvfp4_scale") || ends_with(name, ".nvfp4_input_scale")) {
+            // Staged .scale/.input_scale sidecar: wire name mirrors the
+            // pinned replace(".weight", ".scale"/".input_scale") rule.
+            split_handled = true;
+            const bool is_input = ends_with(name, ".nvfp4_input_scale");
+            const std::string base = name.substr(0, name.size() -
+                                                  (is_input ? 18 : 12));
+            std::string wire_weight;
+            if (!map_with_rules(base + ".weight", spec->rules, wire_weight) ||
+                !ends_with(wire_weight, ".weight")) {
+                fail("nvfp4: unmapped sidecar tensor: " + name);
+                return;
+            }
+            const std::string wire_name = wire_weight.substr(0, wire_weight.size() - 7) +
+                                          (is_input ? ".input_scale" : ".scale");
+            emit_wire(tensor, wire_name, tensor.shape, emitted);
+        }
         if (spec->id == SpecId::InternLm2 && name.find(".attention.wqkv") != std::string::npos) {
             split_handled = true;
             auto bid = extract_block_id(name);
@@ -13678,7 +14470,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                     spec->id == SpecId::Xing40 || spec->id == SpecId::Dots3Note ||
                     spec->id == SpecId::Raon1Mini || spec->id == SpecId::HyV4 ||
                     spec->id == SpecId::KimiLinear || spec->id == SpecId::MistralMoe) &&
-                   name.find(".self_attn.kv_b_proj.weight") != std::string::npos) {
+                   (name.find(".self_attn.kv_b_proj.weight") != std::string::npos ||
+                    name.find(".attention.kv_b_proj.weight") != std::string::npos)) {
             // Pinned DeepseekV2Model: fused kv_b_proj split into k_b
             // (transposed per head) and v_b along the head-dim axis.
             split_handled = true;
@@ -15638,7 +16431,8 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
                 return;
             }
         }
-        emit_arch_metadata(*spec, cfg, geom, out_file, rope_attn_factor);
+        emit_arch_metadata(*spec, cfg, geom, out_file, rope_attn_factor,
+                           is_eagle ? &eagle_target : nullptr);
         if (spec->xielu_scalars && geom.layers) {
             // Pinned emits each array only once every layer's scalar was seen.
             auto emit_xielu = [&out_file, &geom](const char* key, const std::map<uint64_t, float>& values) {
@@ -15677,7 +16471,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
     if ((spec->id == SpecId::Ernie4_5 || spec->id == SpecId::Ernie4_5_Moe) && use_spm) {
         // Pinned Ernie4_5Model.set_vocab forwards add_prefix_space from
         // tokenizer_config.json after the sentencepiece vocab.
-        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             if (auto tc = parse_json_text(*tc_text); tc && tc->type == Json::Type::Object) {
                 if (const Json* flag = tc->find("add_prefix_space");
                     flag != nullptr && flag->type == Json::Type::Bool) {
@@ -15735,7 +16529,7 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         }
         out_file.metadata.emplace_back("tokenizer.ggml.add_space_prefix",
                                        ModelWireValue::make_bool(false));
-        if (auto tc_text = read_text_file(input_dir + "/tokenizer_config.json")) {
+        if (auto tc_text = read_text_file(tokenizer_dir + "/tokenizer_config.json")) {
             if (auto tc = parse_json_text(*tc_text); tc && tc->type == Json::Type::Object) {
                 if (const Json* ab = tc->find("add_bos_token");
                     ab != nullptr && ab->type == Json::Type::Bool) {
@@ -15853,6 +16647,19 @@ void convert_hf_dir_to_model_wire(const std::string& input_dir, const std::strin
         // middle/fsep registrations have no writer handler and are dropped
         // by the pinned writer with a warning, so they are not emitted here).
         add_u32_meta("tokenizer.ggml.eot_token_id", 107);
+    }
+
+    if (nvfp4_w4a16 && !nvfp4_prec_names.empty()) {
+        // Pinned _tag_prec_a4 emission (W4A16_NVFP4 tensors cannot use
+        // 4-bit activations): sorted names + false flags.
+        std::sort(nvfp4_prec_names.begin(), nvfp4_prec_names.end());
+        nvfp4_prec_names.erase(std::unique(nvfp4_prec_names.begin(), nvfp4_prec_names.end()),
+                               nvfp4_prec_names.end());
+        erase_meta_key(out_file, "general.tensor_extra.name");
+        out_file.metadata.emplace_back("general.tensor_extra.name",
+                                       ModelWireValue::make_string_array(nvfp4_prec_names));
+        meta_bool_array(out_file, "general.tensor_extra.prec_a4",
+                        std::vector<bool>(nvfp4_prec_names.size(), false));
     }
 
     // .quant is the primary native output: an output path ending in ".quant"

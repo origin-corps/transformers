@@ -216,7 +216,7 @@ Tensor MoEModel::forward(const Tensor& input_ids, const Tensor& positions,
         h = layers[i].forward(h, positions, causal_mask, *active_cache, (int)i);
         total_load_balance_loss += layers[i].load_balance_loss;
         total_z_loss += layers[i].z_loss;
-        
+
         if (i + 1 < config.num_layers && prefetcher) {
             if (moe::should_prefetch_all_experts((int)B)) {
                 std::vector<int> exp_ids(layers[i+1].num_stored_experts());

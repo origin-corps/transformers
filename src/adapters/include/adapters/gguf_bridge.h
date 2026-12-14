@@ -49,6 +49,13 @@ struct GgufHadamardInfo {
 //   * Reader supports GGUF v2 + v3 (magic "GGUF", LE). v1 unsupported.
 //   * QUANT_TENSOR types: F32(0), F16(1), Q4_0(2), Q4_1(3), Q5_0(6), Q5_1(7),
 //     Q8_0(8), Q8_1(9), Q2_K(10), Q6_K(14), and Q2_0(42).
+//   * GGML tensor types: F32(0), F16(1), Q4_0(2), Q4_1(3), Q5_0(6), Q5_1(7),
+//     Q8_0(8), Q8_1(9), Q2_K(10), Q4_K(12), Q5_K(13), Q6_K(14), Q8_K(15),
+//     IQ2_XXS(16), IQ2_XS(17), IQ3_XXS(18), IQ1_S(19), IQ4_NL(20), IQ3_S(21),
+//     IQ2_S(22), IQ4_XS(23), IQ1_M(29), and Q2_0(42). I-5 (2026-12-11):
+//     K-quant and IQ decoders ported from llama.cpp ggml-quants.c with the
+//     ggml-common.h grid codebooks verbatim (MIT). Q8_K bsums are ignored on
+//     decode (they only feed dot products in reference).
 //   * Q2_0 (GGML type id 42) is the PrismML stock 2-bit type ("q2_0"):
 //     block 64 elements / 18 bytes = fp16 scale `d` + 16 packed bytes
 //     (2 bits/elem LSB-first, codes 0..3); dequant y = (code-1)*d.

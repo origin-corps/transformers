@@ -125,4 +125,3 @@ Follow Fusion superproject `AGENTS.md` + `.plan/docs/operation-clean/DECISIONS.m
 - **Transformers-Fusion issues:** target `origin-labs-ai/transformers`; source
   `.plan/telemetry/TODO-TREE.md`; no Code/Fusion issue repo; no duplicate already-open issue; no
   auto-close/auto-merge; manual issues with evidence + acceptance + labels.
-

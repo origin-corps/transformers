@@ -1,0 +1,48 @@
+name: Gate ALL GREEN
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  gate-all-green:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Fusion superproject
+        uses: actions/checkout@v4
+        with:
+          repository: origin-labs-ai/fusion
+          path: fusion
+      - name: Checkout Transformers-Fusion (PR head under test)
+        uses: actions/checkout@v4
+        with:
+          repository: origin-labs-ai/transformers
+          path: fusion/transformers
+          # Only use PR head for pull_request runs. For push/workflow_dispatch,
+          # force a trusted default-branch ref to avoid executing untrusted code
+          # in a default-branch privileged context.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'main' }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Regenerate dashboard; require Gate ALL GREEN
+        # No-skip: not fake-green. gen_dashboard.py writes the Gate line
+        # into .plan/telemetry/DASHBOARD.md and prints only
+        # "wrote <path>" to stdout, so grep the generated file (grepping
+        # stdout matched nothing and failed even a green local run).
+        # Honest RED remains possible and intended until the fusion-repo
+        # verifiers are portable to a fresh runner checkout and real
+        # measured staircheck data exists (D-41 NO_DATA); this workflow
+        # must never be weakened to fake green.
+        run: |
+          cd fusion
+          python .plan/telemetry/gen_dashboard.py | tee /tmp/gate.txt
+          cat .plan/telemetry/DASHBOARD.md
+          grep -q 'Gate: ALL GREEN' .plan/telemetry/DASHBOARD.md

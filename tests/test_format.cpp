@@ -159,10 +159,10 @@ static void test_format_roundtrip(quant::Format fmt, const char* name) {
 
     std::vector<uint8_t> idx, cb;
     quant::quantize_block_all(fmt, original.data(), N, idx, cb);
-    
+
     std::vector<float> decoded(N, 0.0f);
     quant::dequantize_block_all(fmt, idx.data(), idx.size(), cb.data(), cb.size(), N, decoded.data());
-    
+
     double mse = 0.0;
     for (int i = 0; i < N; i++) {
         double d = original[i] - decoded[i];
