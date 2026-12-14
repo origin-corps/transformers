@@ -5,7 +5,7 @@ Thanks for considering a contribution. Focused changes with reproducible tests a
 ## Before starting
 
 1. Read the project [README](README.md) and check the [good first issues board](docs/GOOD_FIRST_ISSUES.md).
-2. Read the Fusion Superproject context in this order: [Dashboard](https://github.com/origin-labs-ai/fusion/blob/main/.plan/telemetry/DASHBOARD.md) → [Grind To-Do Tree](https://github.com/origin-labs-ai/fusion/blob/main/.plan/telemetry/TODO-TREE.md) → [Decision Log](https://github.com/origin-labs-ai/fusion/blob/main/.plan/docs/operation-clean/DECISIONS.md) → the OPERATOR REMINDER and relevant sections in the [Architecture Master Plan](https://github.com/origin-labs-ai/fusion/blob/main/.plan/pasted-content-id-43ed-ye-aur-melodic-puddle.md). Use the [Development Blueprint](https://github.com/origin-labs-ai/fusion/blob/main/.plan/BLUEPRINT.md) for the broader workflow.
+2. Read the Fusion Superproject context in this order: [Dashboard](https://github.com/origin-corps/fusion/blob/main/.plan/telemetry/DASHBOARD.md) → [Grind To-Do Tree](https://github.com/origin-corps/fusion/blob/main/.plan/telemetry/TODO-TREE.md) → [Decision Log](https://github.com/origin-corps/fusion/blob/main/.plan/docs/operation-clean/DECISIONS.md) → the OPERATOR REMINDER and relevant sections in the [Architecture Master Plan](https://github.com/origin-corps/fusion/blob/main/.plan/pasted-content-id-43ed-ye-aur-melodic-puddle.md). Use the [Development Blueprint](https://github.com/origin-corps/fusion/blob/main/.plan/BLUEPRINT.md) for the broader workflow.
 3. For a listed starter task, inspect the issue discussion and linked pull requests, then comment **taking GF-XX**. This is a coordination signal, not a permission request. Once you have checked that nobody is already actively implementing the same task, start work immediately; **no maintainer acknowledgment or approval is required to begin**.
 4. Work on one starter task at a time. If another contributor already has an active implementation, coordinate in the issue thread to avoid duplicate work.
 5. For work outside the listed tasks, open a focused issue first so the expected behavior and scope are clear. Ask in the issue when requirements conflict or a proposed change would alter a public API, file format, or serialized layout.
@@ -58,10 +58,10 @@ This project follows Fusion Discipline v1. See `AGENTS.md`, `../AGENTS.md`, and 
   safety, wire/persistence contracts, measured-quality tradeoffs. Issue comments for evidence,
   status, blockers, scope, duplicate/stale reconciliation, closure.
 - **Global collaboration docs.** `pandacode`, `origin-site`, `origin-router`, `PandaCode`,
-  `OriginRouter`, `_colab`; `origin-site` canonical `https://github.com/origin-labs-ai/origin-site.git`;
+  `OriginRouter`, `_colab`; `origin-site` canonical `https://github.com/origin-corps/origin-site.git`;
   `origin-router` stale external reference; `pandacode` unverified; no invented provenance.
 - **Labels.** Explicit non-default colors; no `#BFD4F2`/`BFD4F2`; no empty color; no missing
   template label; `triage`; valid `area:*`, `kind:*`, `severity:*`, `source:*`, `verdict:*`,
-  `repo:*`, `collaboration:*`, `merged-from-*`; no stale `origin-labs-ai/transformers-fusion`.
-- **Issues.** `origin-labs-ai/transformers`; source `.plan/telemetry/TODO-TREE.md`; no Code/Fusion
+  `repo:*`, `collaboration:*`, `merged-from-*`; no stale `origin-corps/transformers-fusion`.
+- **Issues.** `origin-corps/transformers`; source `.plan/telemetry/TODO-TREE.md`; no Code/Fusion
   issue repo; no duplicate; no auto-close/auto-merge; manual issue with evidence + acceptance.

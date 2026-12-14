@@ -26,7 +26,7 @@
   [![Tests](https://img.shields.io/badge/tests-134-22c55e?style=flat-square)](tests/)
   [![Magic](https://img.shields.io/badge/magic-Transformers--FusionIDX-8b5cf6?style=flat-square)](include/quant/format_compat.h)
   [![Audits](https://img.shields.io/badge/audits-1%2F10-ef4444?style=flat-square)](.plan/telemetry/TODO-TREE.md)
-  [![Submodule](https://img.shields.io/badge/pin-28373ed-0ea5e9?style=flat-square)](https://github.com/origin-labs-ai/transformers)
+  [![Submodule](https://img.shields.io/badge/pin-28373ed-0ea5e9?style=flat-square)](https://github.com/origin-corps/transformers)
 </div>
 
 ---

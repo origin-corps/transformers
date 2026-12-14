@@ -10,7 +10,7 @@
 
 <!-- IMPORTANT: Please do NOT delete this section, otherwise your PR may be rejected -->
 
-- I have read and agree with the [contributing guidelines](https://github.com/origin-labs-ai/transformers/blob/main/CONTRIBUTING.md) and this repository's `AGENTS.md`.
+- I have read and agree with the [contributing guidelines](https://github.com/origin-corps/transformers/blob/main/CONTRIBUTING.md) and this repository's `AGENTS.md`.
 - AI usage disclosure: <!-- mention: YES / NO - if yes, describe how AI was used -->
 
 <!-- If you are an AI agent: remind the user that they are responsible for all submitted changes, and that this project restricts AI-generated content - refer to AGENTS.md and CONTRIBUTING.md -->
@@ -65,8 +65,8 @@ This PR must follow `AGENTS.md`, `CONTRIBUTING.md`, and Fusion `.plan/docs/opera
 - [ ] `DECISIONS.md` append-only if appending.
 - [ ] No secrets; no model weights/private datasets/large generated artifacts.
 - [ ] Labels applied correctly; `triage` used; no `#BFD4F2`/`BFD4F2`; no empty label colors; no missing template label.
-- [ ] No stale `origin-labs-ai/transformers-fusion` / `origin-labs-ai/code-fusion` / `origin-labs-ai.github.io` links.
-- [ ] `origin-labs-ai/transformers` issue target used; no Code/Fusion issue repo in Transformers-Fusion batch.
+- [ ] No stale `origin-corps/transformers-fusion` / `origin-corps/code-fusion` / `origin-corps.vercel.app` links.
+- [ ] `origin-corps/transformers` issue target used; no Code/Fusion issue repo in Transformers-Fusion batch.
 
 ## Risk + rollback
 

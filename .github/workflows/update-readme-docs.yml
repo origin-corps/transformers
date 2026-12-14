@@ -149,7 +149,7 @@ jobs:
         # workflow file contains them in the pattern below - grepping .github
         # made this step fail unconditionally.
         run: |
-          if grep -R "origin-labs-ai/transformers-fusion\|origin-labs-ai/code-fusion\|BFD4F2" README.md docs 2>/dev/null; then
+          if grep -R "origin-corps/transformers-fusion\|origin-corps/code-fusion\|BFD4F2" README.md docs 2>/dev/null; then
             echo "Stale provenance or forbidden label color found"
             exit 1
           fi
