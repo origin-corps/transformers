@@ -6,6 +6,7 @@
 #include "quant/kv_cache.h"
 #include <optional>
 #include "quant/constants.h"
+#include "quant/attention_gate.h"
 #include <vector>
 #include <memory>
 
@@ -20,7 +21,12 @@ struct TransformerConfig {
     int64_t ffn_hidden_size = 3072;
     float norm_eps = 1e-5f;
     float rope_theta = 10000.0f;
+    // R-18 (2026-12-11): 4M native context target. Default stays 2048 for
+    // existing checkpoints/tests (config compat); callers opt into the
+    // 4M window via TransformerConfig::kNative4M or by setting this field.
+    // KV_4M_MAX_TOKENS (kv_cache.h) is the hard ceiling the cache enforces.
     int64_t max_seq_len = 2048;
+    static constexpr int64_t kNative4M = 4194304;  // 4M tokens
     Activation activation = Activation::SiLU;
     int64_t num_kv_heads = 0;
     bool use_parallel_residual = false;
@@ -148,6 +154,12 @@ public:
     // Wired from TransformerConfig::use_fp8 / fp8_use_e4m3.
     bool use_fp8 = false;
     bool fp8_e4m3 = true;
+    // Fusion Attention G gate (R-11): per-head selector weights (size
+    // num_heads). Disabled by default; w=0 + mean-normalise == identity.
+    bool gate_enabled_ = false;
+    std::vector<float> gate_weights_;
+    AttentionGateConfig gate_cfg_{};
+    void set_gate_weights(const std::vector<float>& w, const AttentionGateConfig& cfg = {});
     Attention() = default;
     explicit Attention(const TransformerConfig& cfg);
     Tensor forward(const Tensor& x, const Tensor& positions,

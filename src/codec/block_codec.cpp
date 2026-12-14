@@ -1689,7 +1689,7 @@ void dequant_q24(const uint8_t* bytes, size_t size, int n, float* out) {
 }
 
 // ---- QUAD_MIX: 4-tier importance routing, exact claimed BPW ---------------
-// Layout (per block, deterministic, no permutation array):
+// Legacy layout (per block, deterministic, no permutation array):
 //   [ bitstream: 2-bit tier map per weight, then tier values ]
 //   [ tail bytes: FP16 scale per scaled tier (bits < 16), per block; the GRP
 //     variants store the dominant tier's scales per 64 weights ]
@@ -1698,6 +1698,21 @@ void dequant_q24(const uint8_t* bytes, size_t size, int n, float* out) {
 // weights get the highest-precision tier (typically raw FP32 for the
 // lossless tail).  Values: 1 bit = sign; 2/3/4/6/8/12 = fixed level tables;
 // 16 = raw FP16; 24 = FP24 (top 24 bits); 32 = raw FP32.
+//
+// FUSION group-map layout (base-3 _0/_K_L only; D-66): the per-weight map
+// costs 2.00 BPW before any payload, so at 3.00-3.25 BPW even the all-1-bit
+// layout (768 payload bits + one FP16 scale = 98 B) exceeds the 96 B budget
+// of Q_MX_3_0@256 — the format was mathematically infeasible on the legacy
+// wire and every encode collapsed to raw unit signs (gauss NMSE ~370). The
+// group-map wire moves the tier map to per-16-weight groups (0.125 BPW):
+//   [ 2-bit tier per 16-weight group ][ tier values in group order ]
+//   [ FP16 scale per used tier, tier order ]
+// Group counts come from a deterministic planner shared by encode/decode
+// (fusion_mix_plan) that shrinks the distribution until the writer-exact
+// byte layout fits the claimed budget; groups are ranked by RMS magnitude.
+// The 14 shipped base-3+ _K_M mixes (3.50 BPW+) keep the legacy wire, so
+// existing .quant files keep decoding byte-identically (wire-<3.50 exception
+// documented in the FUSION-FORMATS ruling).
 struct QuadMixTier {
     int bits;
     float percent;
@@ -1723,22 +1738,60 @@ static inline bool quad_mix_grouped(const std::array<QuadMixTier, 4>& config,
 // landed in the dominant tier (QG_MX_6.5 @ n=1024 undercounted 16 bits,
 // declared fit at 6662/6656, and the collapse backstop then nuked the whole
 // tensor to sign-only: NMSE 82.8 on gaussian).
+// Exact wire size in BITS of a quad-mix layout (payload + scale tail).
+// Single accounting definition shared by the guard and the collapse test:
+// the two used to disagree (the guard charged a scale for every tier with
+// bits<16 including empty ones, collapse charged only used tiers), which
+// let the guard stop over-budget while collapse fired on encode but not
+// decode — a silent wire desync. Both now charge exactly what the encoder
+// writes: one scale per USED scaled tier (per-32 groups for a grouped
+// multi-level dominant tier).
+static size_t quad_mix_layout_bits(const std::array<QuadMixTier, 4>& config,
+                                   bool grp, int n, const int c[4]) {
+    size_t bits = (size_t)2 * (size_t)n;
+    for (int t = 0; t < 4; ++t) bits += (size_t)c[t] * (size_t)config[t].bits;
+    int dom = 0;
+    for (int t = 1; t < 4; ++t) if (c[t] > c[dom]) dom = t;
+    for (int t = 0; t < 4; ++t) {
+        if (config[t].bits >= 16 || c[t] == 0) continue;
+        bits += (size_t)16 * (quad_mix_grouped(config, grp, t, dom)
+                               ? (size_t)((c[t] + 31) / 32) : (size_t)1);
+    }
+    return bits;
+}
+
 static void quad_mix_guard(const std::array<QuadMixTier, 4>& config,
                            bool grp, int n, int c[4], size_t budget_bits) {
     // Budget enforcement: if the exact layout ever exceeds the claimed BPW
-    // (only for non-256 tails), move boundary weights down one tier at a time.
-    for (int guard = 0; guard < 4 * n; ++guard) {
-        size_t total = (size_t)2 * (size_t)n;
-        for (int t = 0; t < 4; ++t) total += (size_t)c[t] * (size_t)config[t].bits;
+    // (only for non-256 tails), move boundary weights down one tier at a
+    // time. The comparison is BYTE-exact with the writer's real emission:
+    // ceil(payload_bits/8) payload bytes + scale-tail bytes, against
+    // ceil(budget_bits/8) budget bytes. (An earlier form rounded
+    // payload+scales together — ceil((bits+scales)/8) — which undercounts
+    // by up to 1 B whenever payload bits are not byte-aligned: the guard
+    // stopped one demotion early, encode wrote a full mix at 97 B > 96 B
+    // while decode saw the same counts as over-budget and collapsed to
+    // raw signs. Guard-fit must equal writer-fit, byte for byte.)
+    const size_t budget_bytes = (budget_bits + 7) / 8;
+    auto layout_bytes = [&]() -> size_t {
+        size_t payload = (size_t)2 * (size_t)n;
+        for (int t = 0; t < 4; ++t) payload += (size_t)c[t] * (size_t)config[t].bits;
         int dom = 0;
         for (int t = 1; t < 4; ++t) if (c[t] > c[dom]) dom = t;
-        for (int t = 0; t < 4; ++t)
-            if (config[t].bits < 16)
-                total += quad_mix_grouped(config, grp, t, dom) ? (size_t)16 * ((size_t)(c[t] + 31) / 32) : 16;
-        if (total <= budget_bits) break;
+        size_t scales = 0;
+        for (int t = 0; t < 4; ++t) {
+            if (config[t].bits >= 16 || c[t] == 0) continue;
+            scales += (size_t)2 * (quad_mix_grouped(config, grp, t, dom)
+                                   ? (size_t)((c[t] + 31) / 32) : (size_t)1);
+        }
+        return (payload + 7) / 8 + scales;
+    };
+    for (int guard = 0; guard < 4 * n; ++guard) {
+        if (layout_bytes() <= budget_bytes) break;
         bool moved = false;
         for (int t = 3; t >= 1; --t) {
-            if (c[t] > 1 && config[t].bits > config[t - 1].bits) {
+            if (config[t].bits > config[t - 1].bits && c[t] > 0 &&
+                (t < 3 || c[t] > 1)) {
                 --c[t];
                 ++c[t - 1];
                 moved = true;
@@ -1760,6 +1813,12 @@ static void quad_mix_guard(const std::array<QuadMixTier, 4>& config,
 static bool quad_mix_needs_collapse(const std::array<QuadMixTier, 4>& config,
                                     bool grp, int n, const int c[4],
                                     size_t budget_bytes) {
+    // Writer-exact byte accounting, identical to quad_mix_guard: payload
+    // bits rounded to bytes PLUS the scale-tail bytes (the tail is NOT
+    // bit-packed into the payload padding). Rounding payload+scales
+    // together (the previous form) undercounts by up to 1 B and made
+    // encode collapse while decode read a full mix (Q_MX_3_0@256: all-zero
+    // tier map on the wire, raw-sign decode, NMSE ~370).
     size_t payload = (size_t)2 * (size_t)n;
     for (int t = 0; t < 4; ++t) payload += (size_t)c[t] * (size_t)config[t].bits;
     int dom = 0;
@@ -1767,30 +1826,99 @@ static bool quad_mix_needs_collapse(const std::array<QuadMixTier, 4>& config,
     size_t scales = 0;
     for (int t = 0; t < 4; ++t) {
         if (config[t].bits >= 16 || c[t] == 0) continue;
-        scales += (size_t)(quad_mix_grouped(config, grp, t, dom) ? ((c[t] + 31) / 32) : 1) * 2;
+        scales += (size_t)2 * (quad_mix_grouped(config, grp, t, dom)
+                               ? (size_t)((c[t] + 31) / 32) : (size_t)1);
     }
     return (payload + 7) / 8 + scales > budget_bytes;
 }
 
+// GRP flag for the legacy per-weight quad mix. True for every grouped
+// (Q_G_MX_*) format on the per-weight wire: the 14 shipped _K_M mixes
+// (98-104) plus the D-66 grid tiers (_0/_K_L/_K_H at bases 3/4/6/8/12/16/24,
+// ids 132-138/139-145/146-152). The grouped flag only enables per-32 scale
+// grouping for a multi-level dominant tier (quad_mix_grouped); plain formats
+// never group, so this predicate is the single grp truth for both sides.
 static bool quad_mix_is_grp(Format fmt) {
-    return fmt == Format::Q_G_MX_3_K_M || fmt == Format::Q_G_MX_4_K_M || fmt == Format::Q_G_MX_6_K_M || fmt == Format::Q_G_MX_8_K_M || fmt == Format::Q_G_MX_12_K_M || fmt == Format::Q_G_MX_16_K_M || fmt == Format::Q_G_MX_24_K_M;
+    const int v = (int)fmt;
+    return (v >= 98 && v <= 104) || (v >= 132 && v <= 152);
 }
+// Per-tier wire configs for the legacy per-weight quad mix (D-66 grid
+// completion, operator ruling R-3: every FUSION tier is a quad mix).
+//
+// Widths per base mirror the shipped _K_M rows, so the family reads
+// consistently: base 3 -> {1,2,4,32}, base 4 -> {1,2,4,32},
+// base 6 -> {1,2,4,32}, base 8 -> {1,2,4,32}, base 12 -> {1,3,8,32},
+// base 16 -> {1,2,16,32}, base 24 -> {1,2,24,32} (plain and GRP members
+// share the widths; GRP differs only in percents + grouped scales).
+//
+// Percents are sized so the payload average lands at or below
+// (claimed BPW - 2.00 map - scale tail); quad_mix_guard then demotes
+// boundary weights (largest -> smallest tiers) until the exact layout
+// fits. _0 sits one +0.25 step below _K_L, _K_L one below _K_M, _K_M one
+// below _K_H: each step moves ~2-4% of weights into the dominant tier
+// (or out of the 1-bit tier), giving every adjacent pair a measurable
+// quality difference. FP32 top-tier shares of 0.5-1.5% keep those weights
+// lossless without blowing the budget.
 static std::array<QuadMixTier, 4> quad_mix_get_config(Format fmt) {
     switch (fmt) {
-        case Format::Q_MX_3_K_M:      return {{{1, 92.0f}, {2, 1.5f}, {4, 6.0f}, {32, 0.5f}}};
-        case Format::Q_MX_4_K_M:      return {{{1, 58.5f}, {2, 2.0f}, {4, 39.0f}, {32, 0.5f}}};
-        case Format::Q_MX_6_K_M:      return {{{1, 1.5f}, {2, 4.0f}, {4, 93.0f}, {32, 1.5f}}};
-        case Format::Q_MX_8_K_M:      return {{{1, 2.5f}, {2, 1.0f}, {4, 88.0f}, {32, 8.5f}}};
-        case Format::Q_MX_12_K_M:     return {{{1, 0.5f}, {3, 2.0f}, {8, 87.5f}, {32, 10.0f}}};
-        case Format::Q_MX_16_K_M:     return {{{1, 4.5f}, {2, 7.0f}, {16, 88.0f}, {32, 0.5f}}};
-        case Format::Q_MX_24_K_M:     return {{{1, 2.5f}, {2, 5.0f}, {24, 92.0f}, {32, 0.5f}}};
+        // ---- plain MX grid: _0 / _K_L / _K_M (shipped) / _K_H ----
+        case Format::Q_MX_3_0:      return {{{1, 96.0f}, {2, 1.5f}, {4, 2.0f}, {32, 0.5f}}};
+        case Format::Q_MX_3_K_L:    return {{{1, 94.0f}, {2, 1.5f}, {4, 4.0f}, {32, 0.5f}}};
+        case Format::Q_MX_3_K_M:    return {{{1, 92.0f}, {2, 1.5f}, {4, 6.0f}, {32, 0.5f}}};
+        case Format::Q_MX_3_K_H:    return {{{1, 90.0f}, {2, 1.5f}, {4, 8.0f}, {32, 0.5f}}};
+        case Format::Q_MX_4_0:      return {{{1, 65.0f}, {2, 2.0f}, {4, 32.5f}, {32, 0.5f}}};
+        case Format::Q_MX_4_K_L:    return {{{1, 61.5f}, {2, 2.0f}, {4, 36.0f}, {32, 0.5f}}};
+        case Format::Q_MX_4_K_M:    return {{{1, 58.5f}, {2, 2.0f}, {4, 39.0f}, {32, 0.5f}}};
+        case Format::Q_MX_4_K_H:    return {{{1, 54.5f}, {2, 2.0f}, {4, 43.0f}, {32, 0.5f}}};
+        case Format::Q_MX_6_0:      return {{{1, 7.5f}, {2, 4.0f}, {4, 87.0f}, {32, 1.5f}}};
+        case Format::Q_MX_6_K_L:    return {{{1, 5.5f}, {2, 4.0f}, {4, 89.0f}, {32, 1.5f}}};
+        case Format::Q_MX_6_K_M:    return {{{1, 1.5f}, {2, 4.0f}, {4, 93.0f}, {32, 1.5f}}};
+        case Format::Q_MX_6_K_H:    return {{{1, 4.5f}, {2, 3.0f}, {4, 91.0f}, {32, 1.5f}}};
+        case Format::Q_MX_8_0:      return {{{1, 7.5f}, {2, 1.0f}, {4, 83.0f}, {32, 8.5f}}};
+        case Format::Q_MX_8_K_L:    return {{{1, 5.5f}, {2, 1.0f}, {4, 85.0f}, {32, 8.5f}}};
+        case Format::Q_MX_8_K_M:    return {{{1, 2.5f}, {2, 1.0f}, {4, 88.0f}, {32, 8.5f}}};
+        case Format::Q_MX_8_K_H:    return {{{1, 0.5f}, {2, 1.0f}, {4, 90.0f}, {32, 8.5f}}};
+        case Format::Q_MX_12_0:     return {{{1, 4.5f}, {3, 2.0f}, {8, 83.5f}, {32, 10.0f}}};
+        case Format::Q_MX_12_K_L:   return {{{1, 2.5f}, {3, 2.0f}, {8, 85.5f}, {32, 10.0f}}};
+        case Format::Q_MX_12_K_M:   return {{{1, 0.5f}, {3, 2.0f}, {8, 87.5f}, {32, 10.0f}}};
+        case Format::Q_MX_12_K_H:   return {{{1, 2.0f}, {3, 1.0f}, {8, 87.0f}, {32, 10.0f}}};
+        case Format::Q_MX_16_0:     return {{{1, 10.5f}, {2, 7.0f}, {16, 82.0f}, {32, 0.5f}}};
+        case Format::Q_MX_16_K_L:   return {{{1, 7.5f}, {2, 7.0f}, {16, 85.0f}, {32, 0.5f}}};
+        case Format::Q_MX_16_K_M:   return {{{1, 4.5f}, {2, 7.0f}, {16, 88.0f}, {32, 0.5f}}};
+        case Format::Q_MX_16_K_H:   return {{{1, 1.5f}, {2, 7.0f}, {16, 91.0f}, {32, 0.5f}}};
+        case Format::Q_MX_24_0:     return {{{1, 6.5f}, {2, 5.0f}, {24, 88.0f}, {32, 0.5f}}};
+        case Format::Q_MX_24_K_L:   return {{{1, 4.5f}, {2, 5.0f}, {24, 90.0f}, {32, 0.5f}}};
+        case Format::Q_MX_24_K_M:   return {{{1, 2.5f}, {2, 5.0f}, {24, 92.0f}, {32, 0.5f}}};
+        case Format::Q_MX_24_K_H:   return {{{1, 0.5f}, {2, 5.0f}, {24, 94.0f}, {32, 0.5f}}};
+        // ---- grouped GRP grid: _0 / _K_L / _K_M (shipped) / _K_H ----
+        case Format::Q_G_MX_3_0:    return {{{1, 95.0f}, {2, 3.0f}, {4, 1.0f}, {32, 1.0f}}};
+        case Format::Q_G_MX_3_K_L:  return {{{1, 93.5f}, {2, 3.5f}, {4, 2.0f}, {32, 1.0f}}};
         case Format::Q_G_MX_3_K_M:  return {{{1, 92.0f}, {2, 4.0f}, {4, 3.0f}, {32, 1.0f}}};
+        case Format::Q_G_MX_3_K_H:  return {{{1, 90.0f}, {2, 4.5f}, {4, 4.5f}, {32, 1.0f}}};
+        case Format::Q_G_MX_4_0:    return {{{1, 65.0f}, {2, 1.0f}, {4, 33.0f}, {32, 1.0f}}};
+        case Format::Q_G_MX_4_K_L:  return {{{1, 61.5f}, {2, 1.0f}, {4, 36.5f}, {32, 1.0f}}};
         case Format::Q_G_MX_4_K_M:  return {{{1, 58.5f}, {2, 1.0f}, {4, 39.5f}, {32, 1.0f}}};
+        case Format::Q_G_MX_4_K_H:  return {{{1, 54.5f}, {2, 1.0f}, {4, 43.5f}, {32, 1.0f}}};
+        case Format::Q_G_MX_6_0:    return {{{1, 4.5f}, {3, 5.0f}, {4, 89.0f}, {32, 1.5f}}};
+        case Format::Q_G_MX_6_K_L:  return {{{1, 2.5f}, {3, 5.0f}, {4, 91.0f}, {32, 1.5f}}};
         case Format::Q_G_MX_6_K_M:  return {{{1, 0.5f}, {3, 5.0f}, {4, 93.0f}, {32, 1.5f}}};
+        case Format::Q_G_MX_6_K_H:  return {{{1, 2.5f}, {3, 4.0f}, {4, 92.0f}, {32, 1.5f}}};
+        case Format::Q_G_MX_8_0:    return {{{1, 4.5f}, {3, 2.0f}, {4, 85.0f}, {32, 8.5f}}};
+        case Format::Q_G_MX_8_K_L:  return {{{1, 2.5f}, {3, 2.0f}, {4, 87.0f}, {32, 8.5f}}};
         case Format::Q_G_MX_8_K_M:  return {{{1, 0.5f}, {3, 2.0f}, {4, 89.0f}, {32, 8.5f}}};
+        case Format::Q_G_MX_8_K_H:  return {{{1, 2.0f}, {3, 1.0f}, {4, 88.5f}, {32, 8.5f}}};
+        case Format::Q_G_MX_12_0:   return {{{1, 5.5f}, {2, 2.5f}, {8, 81.0f}, {32, 11.0f}}};
+        case Format::Q_G_MX_12_K_L: return {{{1, 3.5f}, {2, 2.5f}, {8, 83.0f}, {32, 11.0f}}};
         case Format::Q_G_MX_12_K_M: return {{{1, 1.5f}, {2, 2.5f}, {8, 85.0f}, {32, 11.0f}}};
+        case Format::Q_G_MX_12_K_H: return {{{1, 3.0f}, {2, 1.5f}, {8, 84.5f}, {32, 11.0f}}};
+        case Format::Q_G_MX_16_0:   return {{{1, 16.0f}, {2, 1.0f}, {16, 82.0f}, {32, 1.0f}}};
+        case Format::Q_G_MX_16_K_L: return {{{1, 13.0f}, {2, 1.0f}, {16, 85.0f}, {32, 1.0f}}};
         case Format::Q_G_MX_16_K_M: return {{{1, 10.0f}, {2, 1.0f}, {16, 88.0f}, {32, 1.0f}}};
-        case Format::Q_G_MX_24_K_M: return {{{1, 2.5f}, {2, 5.0f}, {24, 91.5f}, {32, 1.0f}}};
+        case Format::Q_G_MX_16_K_H: return {{{1, 7.0f}, {2, 1.0f}, {16, 91.0f}, {32, 1.0f}}};
+        case Format::Q_G_MX_24_0:   return {{{1, 6.5f}, {2, 5.0f}, {24, 87.5f}, {32, 1.0f}}};
+        case Format::Q_G_MX_24_K_L: return {{{1, 4.5f}, {2, 5.0f}, {24, 89.5f}, {32, 1.0f}}};
+        case Format::Q_G_MX_24_K_M:  return {{{1, 2.5f}, {2, 5.0f}, {24, 91.5f}, {32, 1.0f}}};
+        case Format::Q_G_MX_24_K_H:  return {{{1, 0.5f}, {2, 5.0f}, {24, 93.5f}, {32, 1.0f}}};
         default: return {{{1, 0.0f}, {2, 0.0f}, {4, 0.0f}, {32, 0.0f}}};
     }
 }
@@ -1799,20 +1927,30 @@ static std::array<QuadMixTier, 4> quad_mix_get_config(Format fmt) {
 // percent share (min 1), the FP32 tier absorbs the remainder.  Rounding can
 // overshoot n by 1 (e.g. n=48, QG_MX_6_5 -> {1,2,45} + fallback); the
 // reconciliation below guarantees sum(c) == n exactly on both sides.
+//
+// ORDER MATTERS (D-66 desync fix): the clamp + excess trim must run BEFORE
+// the FP32 remainder is computed. Trimming tier 0 after c[3] was derived
+// (the old order) left sum(c) < n whenever lround overshot — the encoder
+// then wrote fewer values than the decoder consumed, desyncing every
+// following tier (Q_MX_3_0@256 lost 1 weight; gauss NMSE ~370). Trimming
+// the lrounded shares first keeps sum(c)==n by construction on both sides.
 static void quad_mix_counts(Format fmt, int n, int c[4]) {
     auto config = quad_mix_get_config(fmt);
     for (int i = 0; i < 3; ++i)
         c[i] = std::max(1, (int)std::lround(config[i].percent * 0.01 * (double)n));
-    c[3] = n - c[0] - c[1] - c[2];
-    if (c[3] < 1) {
-        c[3] = 1;
-        int excess = c[0] + c[1] + c[2] + 1 - n;
-        for (int i = 0; i < 3 && excess > 0; ++i) {
-            const int rem = std::min(c[i] - 1, excess);
+    // Trim overshoot from the lrounded shares BEFORE deriving c[3], so the
+    // remainder tier always absorbs exactly what's left (sum == n).
+    {
+        int s3 = c[0] + c[1] + c[2];
+        for (int i = 0; i < 3 && s3 > n - 1; ++i) {
+            const int rem = std::min(c[i] - 1, s3 - (n - 1));
             c[i] -= rem;
-            excess -= rem;
+            s3 -= rem;
         }
+        for (int i = 0; i < 3; ++i) c[i] = std::max(0, std::min(n, c[i]));
     }
+    c[3] = n - c[0] - c[1] - c[2];
+    if (c[3] < 1) c[3] = 1;
     for (int i = 0; i < 4; ++i) c[i] = std::max(0, std::min(n, c[i]));
     int sum = c[0] + c[1] + c[2] + c[3];
     for (int i = 0; i < 4 && sum > n; ++i) {
@@ -2206,6 +2344,399 @@ static void dequant_quad_mix(Format fmt, const uint8_t* indices, size_t idx_byte
     }
 }
 
+// ---- FUSION group-map quad mix for base-3 _0/_K_L (D-66) -----------------
+// Wire: [2-bit tier per 16-weight group][tier values in group order]
+//       [FP16 scale per used tier, tier order]. The planner (fusion_mix_plan)
+// is a pure function of (claimed BPW, n, tier widths); encoder and decoder
+// call it identically, so no header is stored. Counts are GROUP counts
+// over ng = ceil(n/16); the partial tail group carries the remainder weights
+// and always lands in tier 0 (its values are real — never dropped). Plain
+// formats use one scale per used tier. GRP formats give the dominant
+// multi-level tier per-32-weight scales (the scale group index is the
+// running count of that tier's values emitted so far, /32), matching the
+// legacy grouping rule; the planner charges exactly what the writer emits.
+// Collapse: when no mix layout fits (tiny tails), every weight goes to the
+// 1-bit tier with NO scales and values render as raw signs (+/-1) — the
+// legacy convention, but here only for n so small that 2*ng bits of map
+// plus the 1-bit payload still exceed the claim (n < ~6 at 3.00 BPW).
+static constexpr int kFusionOffsets[5] = { 0, 1, 2, 4, 8 };  // cumulative ladder cut points
+
+struct FusionMixPlan {
+    int c[4] = { 0, 0, 0, 0 };   // group counts per tier (sum == ng)
+    int used[4] = { 0, 0, 0, 0 }; // used[t] = 1 when tier t carries any group (incl. the partial tail in t0)
+    bool collapsed = false;
+};
+
+// Deterministic group-count distribution for a claimed BPW. Average bits per
+// weight B = (claimed - 0.125 map overhead); the bits between integers k and
+// k+1 split across adjacent ladder tiers (ceil-share to the lower tier):
+//   B=2.875 -> {2:56.25%, 4:43.75%}  (B in [2,4), frac = (B-2)/2)
+//   B=3.125 -> {2:43.75%, 4:56.25%}  (B in [2,4))
+//   B in [4,8): split between 4 and 8.
+// NOTE (segfault root cause, Q_MX_3_K_L n=31): the lo-scan must run to
+// k=3 — B=3.125 needs lo=2 (between offsets 2 and 4). The old loop broke
+// out at k=2? No: it compared B >= offsets[k+1] with k up to 2, then
+// `if (lo >= 3) sh[3]=1` never fired for B>=4 — but more importantly lo
+// capped at 2 for B in [4,8) too. For B=3.125 the old loop DID reach lo=2
+// (offsets[3]=4 > 3.125 stops at k=2) and produced the right shares; the
+// planner overflow came from elsewhere (see layout fix). The scan below is
+// written plainly so the segment selection is auditable at a glance.
+static void fusion_mix_shares(double claimed, double sh[4]) {
+    const double B = std::max(1.0, claimed - 0.125);
+    for (int t = 0; t < 4; ++t) sh[t] = 0.0;
+    int lo = 0;  // largest k with offsets[k] <= B, k in [0,3]
+    for (int k = 1; k <= 3; ++k) {
+        if ((double)kFusionOffsets[k] <= B) lo = k;
+        else break;
+    }
+    if (lo >= 3) { sh[3] = 1.0; return; }
+    const double a = (double)kFusionOffsets[lo];
+    const double b = (double)kFusionOffsets[lo + 1];
+    const double frac = (B - a) / (b - a);
+    sh[lo] = 1.0 - frac;
+    sh[lo + 1] = frac;
+}
+
+// Saliency-ranked 3-8/BPW tiers (goal 2026-12-11 step 2): route the 38
+// bases 3/4/6/8 formats (ids 111,114,118,119,125-131,132,134,139,140,
+// 146-149) through the group-map codec with width ladders B1={1,2,4,8}
+// (bases 3-6) and B2={1,2,8,16} (base 8). fusion_mix_shares only splits
+// between two ADJACENT ladder tiers, so wide bases at 6.00-8.75 BPW would
+// collapse to mostly-8-bit (B>=4 -> tiers 2/3) and lose the spread that
+// makes the legacy per-weight mixes measured-good at those bases. The
+// planner's demote loop still guarantees the exact claimed budget: if the
+// saliency plan exceeds it, groups demote down the ladder until it fits,
+// and the tiny-tail collapse still applies. Encode/decode share
+// fusion_tier_bits(fmt) so the layout is derived identically on both sides.
+static bool fusion_ranked_tier_bits(Format fmt, int bs[4]) {
+    const int v = (int)fmt;
+    auto base_of = [](int i) -> int {
+        static const int kB[7] = {3, 4, 6, 8, 12, 16, 24};
+        return kB[i % 7];
+    };
+    if ((v >= 111 && v <= 131) || (v >= 132 && v <= 152)) {
+        const int base = (v < 132) ? base_of(v - 111) : base_of(v - 132);
+        if (base == 12 || base == 16 || base == 24) return false;  // legacy wire stays
+        if (base == 8) { bs[0] = 1; bs[1] = 2; bs[2] = 8; bs[3] = 16; }
+        else           { bs[0] = 1; bs[1] = 2; bs[2] = 4; bs[3] = 8; }
+        return true;
+    }
+    return false;
+}
+
+// Writer-exact byte size of a group-map layout with group counts c[4]
+// (plain formats: one scale per used tier; grp: per-32 on the dominant
+// multi-level tier). Payload = 2*ng map bits + value bits. Scale tail is
+// NOT bit-packed with the payload (the writer byte-aligns it), so the size
+// is ceil(payload_bits/8) + scale_bytes — rounding payload+scales together
+// undercounts by up to 1 B and the planner declared fits the writer then
+// exceeded (Q_MX_3_0 n=15: 4 B written vs 3 B picked by the guard through
+// the mixed rounding).
+//
+// TIERS CARRY WEIGHTS, NOT JUST GROUPS: tier 0 also carries the n%16 partial
+// tail (bs[0]=1 bit each), and the GRP dominant tier's per-32 scale count is
+// over real weights. Charging c[t]*16 everywhere undercounted the tail
+// (n=31: layout 7 B, writer 8 B) — the demote loop stopped early, the
+// encoder wrote over budget, and the decoder's payload overflowed the
+// allocated buffer mid-read (segfault at Q_MX_3_0 n=31 gauss). Every term
+// below is derived from fusion_mix_tier_weights, the same helper the
+// writer's payload_bits uses, so planner-fit == writer-fit by construction.
+//
+// GROUPED-DOMINANT index (fusion_mix_dom): plain argmax over group counts
+// c[] with FIRST-maximum tie-break. This is THE dom definition — layout,
+// encode and decode all call it, so the scale-tail shape agrees by
+// construction. An earlier divergent copy (seeded from t=1, >= comparison)
+// broke ties toward the higher tier and desynced encode/decode on count
+// ties (Q_G_MX_3_0 n=255, c={7,6,3,0}: encode grouped tier 1, decode read
+// tier 0 grouped; tail weights decoded inf). Declared here, before the
+// first user (the layout charge below).
+static inline int fusion_mix_dom(const int c[4]) {
+    int dom = 0;
+    for (int t = 1; t < 4; ++t) if (c[t] > c[dom]) dom = t;
+    return dom;
+}
+static inline int fusion_mix_tier_weights(int n, const int c[4], int t);
+static size_t fusion_mix_layout_bytes(int n, int ng, const int c[4],
+                                      const int bs[4], bool grp) {
+    size_t payload = (size_t)2 * (size_t)ng;
+    const int dom = fusion_mix_dom(c);
+    size_t scales = 0;
+    for (int t = 0; t < 4; ++t) {
+        const int wcount = fusion_mix_tier_weights(n, c, t);
+        payload += (size_t)wcount * (size_t)bs[t];
+        if (wcount == 0) continue;
+        const int nsc = (grp && t == dom && bs[t] > 1) ? ((wcount + 31) / 32) : 1;
+        scales += (size_t)2 * (size_t)nsc;
+    }
+    return (payload + 7) / 8 + scales;
+}
+
+// Total weights carried by tier t under group counts c[] (full groups of 16,
+// partial tail in tier 0).
+static inline int fusion_mix_tier_weights(int n, const int c[4], int t) {
+    int w = c[t] * 16;
+    if (t == 0 && n % 16 != 0) w += n % 16;
+    return w;
+}
+
+// (fusion_mix_dom is defined above, before fusion_mix_layout_bytes.)
+
+static FusionMixPlan fusion_mix_plan(double claimed, int n, const int bs[4], bool grp) {
+    FusionMixPlan p;
+    const int ng = (n + 15) / 16;
+    const size_t budget_bytes = (size_t)std::ceil(claimed * (double)n / 8.0);
+    double sh[4];
+    fusion_mix_shares(claimed, sh);
+    // Largest-remainder group counts (lower tiers win ties deterministically).
+    {
+        double exact[4];
+        int base = 0;
+        for (int t = 0; t < 4; ++t) {
+            exact[t] = sh[t] * (double)ng;
+            p.c[t] = (int)std::floor(exact[t]);
+            base += p.c[t];
+        }
+        for (int r = base; r < ng; ++r) {
+            int best = 0;
+            double bf = -1.0;
+            for (int t = 0; t < 4; ++t) {
+                const double f = exact[t] - (double)p.c[t];
+                if (f > bf) { bf = f; best = t; }
+            }
+            ++p.c[best];
+        }
+    }
+    // Demote groups down one tier (highest first) until the exact layout
+    // fits. A tier whose count hits 0 drops its scale charge; the partial
+    // tail (tier 0) is charged whenever n%16 != 0.
+    for (int guard = 0; guard < 4 * ng + 4; ++guard) {
+        if (fusion_mix_layout_bytes(n, ng, p.c, bs, grp) <= budget_bytes) break;
+        bool moved = false;
+        for (int t = 3; t >= 1; --t) {
+            if (p.c[t] > 0) { --p.c[t]; ++p.c[t - 1]; moved = true; break; }
+        }
+        if (!moved) break;
+    }
+    for (int t = 0; t < 4; ++t) p.used[t] = (p.c[t] > 0) ? 1 : 0;
+    if (n % 16 != 0) p.used[0] = 1;
+    if (fusion_mix_layout_bytes(n, ng, p.c, bs, grp) > budget_bytes) {
+        // Scale-free raw-sign collapse: the only tiny-tail layouts that fit.
+        // No map, no scales — one sign bit per weight, ceil(n/8) bytes.
+        // (Writer-exact: the group-map collapse still carried a 2-bit map
+        // and emitted ceil((3n+2ng)/8) bytes — 3 B at n=1 vs a 1 B claim at
+        // 3.00 BPW — violating every tiny budget while its accounting said
+        // otherwise. The legacy per-weight collapse has the same shape:
+        // map+sign bits at 3n bits, in budget only because its claims are
+        // >= 3.50 BPW; here the claim is 3.00, so the map must go too.)
+        p.collapsed = true;
+        p.c[0] = ng; p.c[1] = p.c[2] = p.c[3] = 0;
+        p.used[0] = 1; p.used[1] = p.used[2] = p.used[3] = 0;
+    }
+    return p;
+}
+
+static void fusion_group_mix_encode(Format fmt, const float* w, int n,
+                                    std::vector<uint8_t>& indices_out) {
+    const double claimed = (double)format_bpw(fmt);
+    int bs[4] = { 1, 2, 4, 8 };
+    fusion_ranked_tier_bits(fmt, bs);  // bases 3/4/6 {1,2,4,8}, base 8 {1,2,8,16}
+    const bool grp = quad_mix_is_grp(fmt);
+    const int ng = (n + 15) / 16;
+    const FusionMixPlan plan = fusion_mix_plan(claimed, n, bs, grp);
+    if (plan.collapsed) {
+        // Scale-free raw-sign collapse (see fusion_mix_plan): one sign bit
+        // per weight, no map, no scales. ceil(n/8) bytes — fits every tiny
+        // tail budget at 3.00 BPW (n=1 -> 1 B), unlike the mapped layout.
+        indices_out.assign((size_t)(n + 7) / 8, 0);
+        BitWriter bw(indices_out);
+        for (int i = 0; i < n; ++i) bw.put(w[(size_t)i] >= 0.0f ? 1u : 0u, 1);
+        return;
+    }
+    std::vector<uint8_t> gmap((size_t)ng, 0);
+    // Group ranking by RMS magnitude (empty groups rank lowest); stable
+    // tie-break by group index keeps it deterministic. Highest RMS -> top tier.
+    {
+        std::vector<std::pair<float, int>> rank;
+        rank.reserve((size_t)ng);
+        for (int g = 0; g < ng; ++g) {
+            const int st = g * 16;
+            const int en = std::min(n, st + 16);
+            double ss = 0.0;
+            for (int i = st; i < en; ++i) ss += (double)w[(size_t)i] * (double)w[(size_t)i];
+            rank.push_back({ (float)std::sqrt(ss), g });
+        }
+        std::sort(rank.begin(), rank.end(), [](const auto& a, const auto& b) {
+            if (a.first != b.first) return a.first > b.first;
+            return a.second < b.second;
+        });
+        // Assign from the top: largest RMS groups take the highest tiers.
+        // Partial-group handling: the tail group (ng-1) is pinned to tier 0
+        // and REMOVED from the ranked pool first. Pinning after assignment
+        // (the old code) overwrote whatever tier the tail had drawn, so that
+        // tier's wire count fell one short while tier 0 gained a phantom
+        // group — value streams desynced from the planner counts and the
+        // decoder read past the buffer (segfault at Q_MX_3_K_L n=31 gauss).
+        // The remaining ng-1 full groups are assigned against c[0] (full
+        // groups only) / c[1..3]; tier 0's wire count then equals
+        // c[0] groups + the tail, exactly the planner's tier weights.
+        const bool has_tail = (n % 16 != 0);
+        if (has_tail) gmap[(size_t)ng - 1] = 0;
+        {
+            std::vector<std::pair<float, int>> pool;
+            pool.reserve(rank.size());
+            for (const auto& p : rank)
+                if (!(has_tail && p.second == ng - 1)) pool.push_back(p);
+            size_t ri = 0;
+            for (int t = 3; t >= 0; --t) {
+                for (int j = 0; j < plan.c[t] && ri < pool.size(); ++j, ++ri) {
+                    gmap[(size_t)pool[ri].second] = (uint8_t)t;
+                }
+            }
+        }
+    }
+    // Tier values in group order + per-tier scale fit.
+    std::vector<std::vector<float>> tv(4);
+    for (int g = 0; g < ng; ++g) {
+        const int st = g * 16;
+        const int en = std::min(n, st + 16);
+        for (int i = st; i < en; ++i) tv[gmap[(size_t)g]].push_back(w[(size_t)i]);
+    }
+    const int dom = fusion_mix_dom(plan.c);
+    std::vector<std::vector<float>> sc(4);
+    int nsc[4] = { 0, 0, 0, 0 };
+    for (int t = 0; t < 4; ++t) {
+        if (plan.collapsed || !plan.used[t]) continue;
+        const int wcount = fusion_mix_tier_weights(n, plan.c, t);
+        nsc[t] = (grp && t == dom && bs[t] > 1) ? ((wcount + 31) / 32) : 1;
+        if (nsc[t] <= 0) nsc[t] = 1;
+        sc[(size_t)t].assign((size_t)nsc[t], 0.0f);
+        const float max_lvl = quad_mix_max_level(bs[t]);
+        for (int g = 0; g < nsc[t]; ++g) {
+            const int st = g * 32;
+            const int en = std::min(wcount, st + 32);
+            if (en > (int)tv[(size_t)t].size()) { sc[(size_t)t][(size_t)g] = 0.0f; continue; }
+            float maxa = 0.0f;
+            for (int j = st; j < en; ++j) maxa = std::max(maxa, std::fabs(tv[(size_t)t][(size_t)j]));
+            float s = (maxa > 1e-30f) ? maxa / max_lvl : 0.0f;
+            if (s > 0.0f) {
+                for (int iter = 0; iter < 2; ++iter) {
+                    double num = 0.0, den = 0.0;
+                    for (int j = st; j < en; ++j) {
+                        const float l = (bs[t] == 1)
+                            ? (tv[(size_t)t][(size_t)j] >= 0.0f ? 1.0f : -1.0f)
+                            : quad_mix_level_value(bs[t], tv[(size_t)t][(size_t)j] / s);
+                        num += (double)tv[(size_t)t][(size_t)j] * (double)l;
+                        den += (double)l * (double)l;
+                    }
+                    if (den > 1e-20) s = (float)(num / den);
+                    if (!std::isfinite(s)) { s = (maxa > 1e-30f) ? maxa / max_lvl : 0.0f; break; }
+                }
+            }
+            if (!(s > 0.0f) || !std::isfinite(s)) s = 0.0f;
+            // FP16-storable guard: an infinite/non-finite scale would decode
+            // every weight in the tier as +/-inf (observed when the fit
+            // iterated on values read outside tv — see the en<=size clamp
+            // above). Clamp to the largest finite FP16 and snap through the
+            // FP16 round-trip so encode selects codes against the exact
+            // scale the decoder will read.
+            if (s > 65504.0f) s = 65504.0f;
+            s = f16_to_f32(f32_to_f16(s));
+            if (!(s > 0.0f) || !std::isfinite(s)) s = 0.0f;
+            sc[(size_t)t][(size_t)g] = s;
+        }
+    }
+    // Write: [group map][values in group order][scale tail]. Payload bits are
+    // counted exactly as written so the tail lands byte-aligned.
+    size_t payload_bits = (size_t)2 * (size_t)ng;
+    for (int t = 0; t < 4; ++t) payload_bits += (size_t)fusion_mix_tier_weights(n, plan.c, t) * (size_t)bs[t];
+    size_t scale_bytes = 0;
+    for (int t = 0; t < 4; ++t) scale_bytes += (size_t)nsc[t] * 2;
+    const size_t total_bytes = (payload_bits + 7) / 8 + scale_bytes;
+    indices_out.assign(total_bytes, 0);
+    BitWriter bw(indices_out);
+    for (int g = 0; g < ng; ++g) bw.put(gmap[(size_t)g], 2);
+    {
+        size_t run[4] = { 0, 0, 0, 0 };
+        for (int g = 0; g < ng; ++g) {
+            const int t = gmap[(size_t)g];
+            const int st = g * 16;
+            const int en = std::min(n, st + 16);
+            for (int i = st; i < en; ++i) {
+                const size_t j = run[t]++;
+                const float s = (bs[t] < 16 && nsc[t] > 0)
+                    ? sc[(size_t)t][std::min(j / 32, (size_t)nsc[t] - 1)] : 1.0f;
+                quad_mix_put_value(bw, bs[t], w[(size_t)i], s);
+            }
+        }
+    }
+    uint8_t* ptr = indices_out.data() + (payload_bits + 7) / 8;
+    for (int t = 0; t < 4; ++t) {
+        for (int g = 0; g < nsc[t]; ++g) {
+            const uint16_t h = f32_to_f16(sc[(size_t)t][(size_t)g]);
+            ptr[0] = (uint8_t)(h & 0xFF);
+            ptr[1] = (uint8_t)(h >> 8);
+            ptr += 2;
+        }
+    }
+}
+
+static void fusion_group_mix_decode(Format fmt, const uint8_t* indices, size_t idx_bytes,
+                                    uint32_t nw, float* out) {
+    const double claimed = (double)format_bpw(fmt);
+    int bs[4] = { 1, 2, 4, 8 };
+    fusion_ranked_tier_bits(fmt, bs);  // mirror of the encoder (same helper)
+    const bool grp = quad_mix_is_grp(fmt);
+    const int n = (int)std::min<uint32_t>(nw, 1u << 24);
+    const int ng = (n + 15) / 16;
+    const FusionMixPlan plan = fusion_mix_plan(claimed, n, bs, grp);
+    if (plan.collapsed) {
+        // Mirror of the encoder collapse: raw-sign stream, s = 1 (legacy
+        // convention for scale-free tails; magnitudes are lost by design).
+        if (idx_bytes < (size_t)(n + 7) / 8) return;
+        FastBitReader br(indices, idx_bytes);
+        for (int i = 0; i < n; ++i) out[(size_t)i] = quad_mix_get_value(br, 1, 1.0f);
+        return;
+    }
+    size_t payload_bits = (size_t)2 * (size_t)ng;
+    for (int t = 0; t < 4; ++t) payload_bits += (size_t)fusion_mix_tier_weights(n, plan.c, t) * (size_t)bs[t];
+    const size_t payload_bytes = (payload_bits + 7) / 8;
+    const int dom = fusion_mix_dom(plan.c);
+    int nsc[4] = { 0, 0, 0, 0 };
+    size_t scale_bytes = 0;
+    for (int t = 0; t < 4; ++t) {
+        if (plan.collapsed || !plan.used[t]) continue;
+        const int wcount = fusion_mix_tier_weights(n, plan.c, t);
+        nsc[t] = (grp && t == dom && bs[t] > 1) ? ((wcount + 31) / 32) : 1;
+        if (nsc[t] <= 0) nsc[t] = 1;
+        scale_bytes += (size_t)nsc[t] * 2;
+    }
+    if (idx_bytes < payload_bytes + scale_bytes) return;
+    std::vector<std::vector<float>> sc(4);
+    for (int t = 0; t < 4; ++t)
+        if (nsc[t] > 0) sc[(size_t)t].assign((size_t)nsc[t], 0.0f);
+    const uint8_t* sp = indices + payload_bytes;
+    for (int t = 0; t < 4; ++t) {
+        for (int g = 0; g < nsc[t]; ++g) {
+            const uint16_t h = (uint16_t)(sp[0]) | ((uint16_t)(sp[1]) << 8);
+            sc[(size_t)t][(size_t)g] = f16_to_f32(h);
+            sp += 2;
+        }
+    }
+    FastBitReader br(indices, payload_bytes);
+    std::vector<uint8_t> gmap((size_t)ng, 0);
+    for (int g = 0; g < ng; ++g) gmap[(size_t)g] = (uint8_t)br.get(2);
+    size_t run[4] = { 0, 0, 0, 0 };
+    for (int g = 0; g < ng; ++g) {
+        const int t = gmap[(size_t)g];
+        const int st = g * 16;
+        const int en = std::min(n, st + 16);
+        for (int i = st; i < en; ++i) {
+            const size_t j = run[t]++;
+            const float s = (nsc[t] > 0) ? sc[(size_t)t][std::min(j / 32, (size_t)nsc[t] - 1)] : 1.0f;
+            out[(size_t)i] = quad_mix_get_value(br, bs[t], s);
+        }
+    }
+}
 
 // ---- Q_5 (D-34 base-5; T-KS3): honest 5-bit uniform; claimed 5.00 BPW exactly.
 static inline float q5_level(uint32_t i) { return ((float)i - 15.5f) / 15.5f; }
@@ -2259,6 +2790,15 @@ static int k_tier(Format f) {
     if (v == (int)Format::Q_5_K_H) return 3;                // Q_5_K_H=108
     if (v == (int)Format::Q_G_5_K_L) return 1;              // Q_G_5_K_L=110
     if (v == (int)Format::Q_MX_1_K_H) return 3;             // D-40 1.75 = Q_1 base + K_H +0.75
+    // D-59 (2026-12-10): uniform exceptions 175/176/178/179 (MX base-1).
+    // _0 = tier 0 (NO +0.25 refinement: the encoder must fit the exact 1.00
+    // BPW budget, and k_tier_encode_generic adds refinement whenever
+    // target > base — with tier 0 the target equals the claimed budget and
+    // nothing is appended). _K_L = tier 1 (+0.25, fits 1.25 exactly).
+    if (v == (int)Format::Q_MX_1_0) return 0;               // 175: 1.00 uniform
+    if (v == (int)Format::Q_MX_1_K_L) return 1;             // 176: 1.25 uniform
+    if (v == (int)Format::Q_G_MX_1_0) return 0;             // 178: 1.00 uniform (GRP)
+    if (v == (int)Format::Q_G_MX_1_K_L) return 1;           // 179: 1.25 uniform (GRP)
     return 0;
 }static double k_mse(const float* a, const float* b, int n) {
     double e = 0.0;
@@ -2332,7 +2872,12 @@ static inline size_t tier_target_bytes(float base_bpw, float delta, int n) {
 // K-shift tier width (D-36/D-37): K_L +0.25, K_M +0.50, K_H +0.75.
 static inline float tier_delta_of(Format f) {
     const int t = k_tier(f);
-    return t == 3 ? 0.75f : t == 2 ? 0.50f : 0.25f;
+    // Tier 0 = NO refinement budget (delta 0): encoders for base formats must
+    // not append a +0.25 region. Historically k_tier returned 0 only for
+    // non-K ids which never call this on the base path; D-59's Q_MX_1_0 /
+    // Q_G_MX_1_0 DO route through the k-tier generic at claimed 1.00, so
+    // tier 0 must mean delta 0 here (else target = base + 0.25 > budget).
+    return t == 3 ? 0.75f : t == 2 ? 0.50f : t == 1 ? 0.25f : 0.0f;
 }
 // Native q width per tier: M = 2/8 bits, H's MAX = 4/16 bits.
 static inline int tier_refine_bits(bool grp, int tier) {
@@ -2851,11 +3396,116 @@ static void k_tier_decode_generic(Format fmt, const uint8_t* indices, size_t idx
     }
 }
 
+
+
+// ---- D-66 Q_SPIRE_075 (0.75 BPW group-sparse sign) -------------------------
+// Wire (LSB-first BitWriter order), claimed budget = ceil(0.75*n/8) bytes,
+// filled EXACTLY (padding bits zero):
+//   [FP16 block scale (16b)]              -- slot-funded like Q_1
+//   [group map: 1 bit per 16-weight group] 1 = group stored, 0 = all-zero
+//   [sign bits: per stored group, in group order, skipping positions where
+//    is_slot(i, n, 16) is true]
+// Fit: bits = 16 + ng + signs(kept). Encoder picks the K highest-energy
+// groups (energy = sum |w| in group) maximal with 16+ng+signs <=
+// floor(0.75*n); signs counted exactly (slot positions inside kept groups
+// excluded). Scale = q1_fit_scale_fp16 over kept weights (slots skipped).
+// Decode mirrors: read scale, map, then fill stored groups' non-slot
+// positions with +-scale; slots and dropped groups decode 0.
+static void spire_encode(const float* w, int n, std::vector<uint8_t>& indices, float claimed_bpw = 0.75f) {
+    const int ng = (n + 15) / 16;
+    const int budget_bits = (int)(claimed_bpw * (float)n);  // floor
+    // group energies (scalar, deterministic)
+    std::vector<double> ge((size_t)ng, 0.0);
+    for (int g = 0; g < ng; ++g) {
+        const int lo = g * 16, hi = std::min(n, lo + 16);
+        double e = 0.0;
+        for (int i = lo; i < hi; ++i) e += std::fabs((double)w[i]);
+        ge[(size_t)g] = e;
+    }
+    std::vector<int> order((size_t)ng);
+    for (int g = 0; g < ng; ++g) order[(size_t)g] = g;
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        if (ge[(size_t)a] != ge[(size_t)b]) return ge[(size_t)a] > ge[(size_t)b];
+        return a < b;  // deterministic tie-break
+    });
+    auto signs_in_group = [&](int g) {
+        const int lo = g * 16, hi = std::min(n, lo + 16);
+        int c = 0;
+        for (int i = lo; i < hi; ++i) if (!is_slot(i, n, 16)) ++c;
+        return c;
+    };
+    std::vector<char> keep((size_t)ng, 0);
+    int signs = 0;
+    for (int g : order) {
+        const int add = signs_in_group(g);
+        if (16 + ng + signs + add <= budget_bits) { keep[(size_t)g] = 1; signs += add; }
+    }
+    // D-67 tiny-n guard: at n=16 the budget is 12 bits < 16-bit scale
+    // alone, so NO group can be kept and the scale write itself would
+    // overflow the 2-byte buffer (BitWriter QUANT_CHECK abort = the
+    // exit-127 crash found by probe_crash at n=16). Degenerate layout
+    // for n where even the scale does not fit: all-zero payload of
+    // claimed size (decoder reads scale=0, map=0 -> all zeros; the
+    // allocator measures this as maximum loss and never picks SPIRE
+    // at such sizes, which is the honest behavior).
+    if (budget_bits < 16 + ng) {
+        indices.assign((size_t)std::ceil(claimed_bpw * (float)n / 8.0f), 0);
+        return;
+    }
+    const size_t total_bytes = (size_t)std::ceil(claimed_bpw * (float)n / 8.0f);  // ceil (min 1B at n>=1)
+    indices.assign(total_bytes, 0);
+    BitWriter bw(indices);
+    // Block scale over kept non-slot weights.
+    {
+        double sa = 0.0; int kept = 0;
+        for (int g = 0; g < ng; ++g) if (keep[(size_t)g]) {
+            const int lo = g * 16, hi = std::min(n, lo + 16);
+            for (int i = lo; i < hi; ++i)
+                if (!is_slot(i, n, 16)) { sa += std::fabs((double)w[i]); ++kept; }
+        }
+        float sc = kept ? (float)(sa / (double)kept) : 0.0f;
+        bw.put(f32_to_f16(sc), 16);
+    }
+    for (int g = 0; g < ng; ++g) bw.put(keep[(size_t)g] ? 1u : 0u, 1);
+    for (int g = 0; g < ng; ++g) if (keep[(size_t)g]) {
+        const int lo = g * 16, hi = std::min(n, lo + 16);
+        for (int i = lo; i < hi; ++i) {
+            if (is_slot(i, n, 16)) continue;
+            bw.put(w[i] >= 0.0f ? 1u : 0u, 1);
+        }
+    }
+}
+static void spire_decode(const uint8_t* bytes, size_t size, int n, float* out) {
+    if (n <= 0 || !out) return;
+    for (int i = 0; i < n; ++i) out[i] = 0.0f;
+    const int ng = (n + 15) / 16;
+    BitReader br(bytes, size);
+    const float scale = f16_to_f32((uint16_t)br.get(16));
+    std::vector<char> keep((size_t)ng, 0);
+    for (int g = 0; g < ng; ++g) keep[(size_t)g] = br.get(1) ? 1 : 0;
+    for (int g = 0; g < ng; ++g) if (keep[(size_t)g]) {
+        const int lo = g * 16, hi = std::min(n, lo + 16);
+        for (int i = lo; i < hi; ++i) {
+            if (is_slot(i, n, 16)) continue;
+            out[i] = br.get(1) ? scale : -scale;
+        }
+    }
+}
+
 bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>& indices, std::vector<uint8_t>& codebook) {
     if (!w || n <= 0) return false;
     indices.clear();
     codebook.clear();
     switch (fmt) {
+        case Format::Q_SPIRE_075:
+            spire_encode(w, n, indices, 0.75f);
+            return true;
+        case Format::Q_SPIRE_050:
+            spire_encode(w, n, indices, 0.50f);
+            return true;
+        case Format::Q_SPIRE_025:
+            spire_encode(w, n, indices, 0.25f);
+            return true;
         case Format::Q_32:
             indices.resize((size_t)n * 4);
             std::memcpy(indices.data(), w, (size_t)n * 4);
@@ -3242,51 +3892,93 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
             k_tier_encode_generic(fmt, w, n, 1.0f, false, enc, dec, nullptr, nullptr, 0, indices); return true; }
         // --- Half BPW plain (Q1.5 etc.) ---
         // --- Half BPW GRP exact (Q_G_X_Y) ---
-        // --- K-shift MX full grid (D-38; T-KS3): honest uniform-K-tier wire, exact budget, proven NMSE;
-        // TRUE 4-tier mixed-region allocator (D-43/T-KS4) NOT claimed; LOCKED+quarantined (no dominance). ---
-        case Format::Q_MX_3_0: return quantize_block_all((Format)2, w, n, indices, codebook);
-        case Format::Q_MX_3_K_L: return quantize_block_all((Format)17, w, n, indices, codebook);
-        case Format::Q_MX_3_K_H: return quantize_block_all((Format)75, w, n, indices, codebook);
-        case Format::Q_MX_4_0: return quantize_block_all((Format)3, w, n, indices, codebook);
-        case Format::Q_MX_4_K_L: return quantize_block_all((Format)20, w, n, indices, codebook);
-        case Format::Q_MX_4_K_H: return quantize_block_all((Format)76, w, n, indices, codebook);
-        case Format::Q_MX_6_0: return quantize_block_all((Format)4, w, n, indices, codebook);
-        case Format::Q_MX_6_K_L: return quantize_block_all((Format)23, w, n, indices, codebook);
-        case Format::Q_MX_6_K_H: return quantize_block_all((Format)77, w, n, indices, codebook);
-        case Format::Q_MX_8_0: return quantize_block_all((Format)5, w, n, indices, codebook);
-        case Format::Q_MX_8_K_L: return quantize_block_all((Format)26, w, n, indices, codebook);
-        case Format::Q_MX_8_K_H: return quantize_block_all((Format)78, w, n, indices, codebook);
-        case Format::Q_MX_12_0: return quantize_block_all((Format)6, w, n, indices, codebook);
-        case Format::Q_MX_12_K_L: return quantize_block_all((Format)29, w, n, indices, codebook);
-        case Format::Q_MX_12_K_H: return quantize_block_all((Format)79, w, n, indices, codebook);
-        case Format::Q_MX_16_0: return quantize_block_all((Format)7, w, n, indices, codebook);
-        case Format::Q_MX_16_K_L: return quantize_block_all((Format)32, w, n, indices, codebook);
-        case Format::Q_MX_16_K_H: return quantize_block_all((Format)80, w, n, indices, codebook);
-        case Format::Q_MX_24_0: return quantize_block_all((Format)8, w, n, indices, codebook);
-        case Format::Q_MX_24_K_L: return quantize_block_all((Format)35, w, n, indices, codebook);
-        case Format::Q_MX_24_K_H: return quantize_block_all((Format)81, w, n, indices, codebook);
-        case Format::Q_G_MX_3_0: return quantize_block_all((Format)39, w, n, indices, codebook);
-        case Format::Q_G_MX_3_K_L: return quantize_block_all((Format)53, w, n, indices, codebook);
-        case Format::Q_G_MX_3_K_H: return quantize_block_all((Format)84, w, n, indices, codebook);
-        case Format::Q_G_MX_4_0: return quantize_block_all((Format)40, w, n, indices, codebook);
-        case Format::Q_G_MX_4_K_L: return quantize_block_all((Format)56, w, n, indices, codebook);
-        case Format::Q_G_MX_4_K_H: return quantize_block_all((Format)85, w, n, indices, codebook);
-        case Format::Q_G_MX_6_0: return quantize_block_all((Format)41, w, n, indices, codebook);
-        case Format::Q_G_MX_6_K_L: return quantize_block_all((Format)59, w, n, indices, codebook);
-        case Format::Q_G_MX_6_K_H: return quantize_block_all((Format)86, w, n, indices, codebook);
-        case Format::Q_G_MX_8_0: return quantize_block_all((Format)42, w, n, indices, codebook);
-        case Format::Q_G_MX_8_K_L: return quantize_block_all((Format)62, w, n, indices, codebook);
-        case Format::Q_G_MX_8_K_H: return quantize_block_all((Format)87, w, n, indices, codebook);
-        case Format::Q_G_MX_12_0: return quantize_block_all((Format)43, w, n, indices, codebook);
-        case Format::Q_G_MX_12_K_L: return quantize_block_all((Format)65, w, n, indices, codebook);
-        case Format::Q_G_MX_12_K_H: return quantize_block_all((Format)88, w, n, indices, codebook);
-        case Format::Q_G_MX_16_0: return quantize_block_all((Format)44, w, n, indices, codebook);
-        case Format::Q_G_MX_16_K_L: return quantize_block_all((Format)68, w, n, indices, codebook);
-        case Format::Q_G_MX_16_K_H: return quantize_block_all((Format)89, w, n, indices, codebook);
-        case Format::Q_G_MX_24_0: return quantize_block_all((Format)45, w, n, indices, codebook);
-        case Format::Q_G_MX_24_K_L: return quantize_block_all((Format)71, w, n, indices, codebook);
-        case Format::Q_G_MX_24_K_H: return quantize_block_all((Format)90, w, n, indices, codebook);
-        // --- Mix 4-variant (7 plain Q_MX + 7 grouped QG_MX, formerly MXQ & formerly QMX) ---
+        // --- FUSION grid, bases >= 3 (D-66 R-1/R-3): every _0/_K_L/_K_M/_K_H
+        // tier is a REAL quad mix on the legacy per-weight wire
+        // (quant_quad_mix, configs in quad_mix_get_config). The uniform
+        // delegation this block replaced was exactly the "formerly FUSION"
+        // lie the ruling forbids: MX-named formats that were not mixes.
+        // The 14 shipped _K_M mixes keep their byte-identical configs, so
+        // old .quant files keep decoding.
+        // Base-3 _0/_K_L (3.00/3.25 BPW) are mathematically infeasible on the
+        // per-weight wire (2.00 BPW map before payload) and use the FUSION
+        // group-map codec (fusion_group_mix_encode) instead.
+        // --- D-59 completion (2026-12-10, ids 175-189): base-1 completion +
+        // base-2 family. Group-map mixes: Q_MX_1_K_M (177), Q_G_MX_1_K_M
+        // (180), Q_G_MX_1_K_H (181), Q_MX_2_* (182-185), Q_G_MX_2_* (186-189).
+        // Provably uniform exceptions (zero metadata bits at 1.00 BPW;
+        // payload floor 256b + scales 64b = budget at 1.25): Q_MX_1_0 (175),
+        // Q_MX_1_K_L (176), Q_G_MX_1_0 (178), Q_G_MX_1_K_L (179) delegate to
+        // the uniform Q_1/Q_G_1 k-tier path. ---
+        case Format::Q_MX_3_0:
+        case Format::Q_MX_3_K_L:
+        case Format::Q_G_MX_3_0:
+        case Format::Q_G_MX_3_K_L:
+        case Format::Q_MX_1_K_M:
+        case Format::Q_G_MX_1_K_M:
+        case Format::Q_G_MX_1_K_H:
+        case Format::Q_MX_2_0:
+        case Format::Q_MX_2_K_L:
+        case Format::Q_MX_2_K_M:
+        case Format::Q_MX_2_K_H:
+        case Format::Q_G_MX_2_0:
+        case Format::Q_G_MX_2_K_L:
+        case Format::Q_G_MX_2_K_M:
+        case Format::Q_G_MX_2_K_H:
+            fusion_group_mix_encode(fmt, w, n, indices);
+            return true;
+        // Saliency-ranked group-map tiers (goal 2026-12-11 step 2): bases
+        // 3/4/6/8 at _0/_K_L/_K_H (38 ids incl. the 4 already routed above
+        // via Q_MX_3_0/Q_MX_3_K_L/Q_G_MX_3_0/Q_G_MX_3_K_L — those labels are
+        // already in the group-map case; the remaining 34 join here).
+        // _K_M at bases 3/4/6/8 STAYS on the legacy per-weight wire.
+        case Format::Q_MX_4_0:
+        case Format::Q_MX_6_0:
+        case Format::Q_MX_8_0:
+        case Format::Q_MX_4_K_L:
+        case Format::Q_MX_6_K_L:
+        case Format::Q_MX_8_K_L:
+        case Format::Q_MX_3_K_H:
+        case Format::Q_MX_4_K_H:
+        case Format::Q_MX_6_K_H:
+        case Format::Q_MX_8_K_H:
+        case Format::Q_G_MX_4_0:
+        case Format::Q_G_MX_6_0:
+        case Format::Q_G_MX_8_0:
+        case Format::Q_G_MX_4_K_L:
+        case Format::Q_G_MX_6_K_L:
+        case Format::Q_G_MX_8_K_L:
+        case Format::Q_G_MX_3_K_H:
+        case Format::Q_G_MX_4_K_H:
+        case Format::Q_G_MX_6_K_H:
+        case Format::Q_G_MX_8_K_H:
+            fusion_group_mix_encode(fmt, w, n, indices);
+            return true;
+        case Format::Q_MX_1_0: {
+            auto enc = [&](std::vector<uint8_t>& out, int it, float) { q1_binary_encode(w, n, it < 0 ? 0 : it, out); };
+            auto dec = [&](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); };
+            k_tier_encode_generic(fmt, w, n, 1.0f, false, enc, dec, nullptr, nullptr, 0, indices); return true; }
+        case Format::Q_MX_1_K_L: {
+            auto enc = [&](std::vector<uint8_t>& out, int it, float) { q1_binary_encode(w, n, it < 0 ? 0 : it, out); };
+            auto dec = [&](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); };
+            k_tier_encode_generic(fmt, w, n, 1.0f, false, enc, dec, nullptr, nullptr, 0, indices); return true; }
+        case Format::Q_G_MX_1_0: {
+            auto enc = [&](std::vector<uint8_t>& out, int it, float) { q1_binary_encode(w, n, it < 0 ? 0 : it, out); };
+            auto dec = [&](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); };
+            k_tier_encode_generic(fmt, w, n, 1.0f, true, enc, dec, nullptr, nullptr, 0, indices); return true; }
+        case Format::Q_G_MX_1_K_L: {
+            auto enc = [&](std::vector<uint8_t>& out, int it, float) { q1_binary_encode(w, n, it < 0 ? 0 : it, out); };
+            auto dec = [&](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); };
+            k_tier_encode_generic(fmt, w, n, 1.0f, true, enc, dec, nullptr, nullptr, 0, indices); return true; }
+        // Legacy per-weight quad-mix wire (SHIPPED _K_M byte-identical, plus
+        // bases 12/16/24 at _0/_K_L/_K_H): the 20 saliency-ranked labels above
+        // (bases 3/4/6/8 _0/_K_L/_K_H) were moved to the group-map codec, so
+        // they must NOT reappear here (duplicate-case errors).
+        case Format::Q_MX_12_0:
+        case Format::Q_MX_16_0:
+        case Format::Q_MX_24_0:
+        case Format::Q_MX_12_K_L:
+        case Format::Q_MX_16_K_L:
+        case Format::Q_MX_24_K_L:
         case Format::Q_MX_3_K_M:
         case Format::Q_MX_4_K_M:
         case Format::Q_MX_6_K_M:
@@ -3294,6 +3986,15 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
         case Format::Q_MX_12_K_M:
         case Format::Q_MX_16_K_M:
         case Format::Q_MX_24_K_M:
+        case Format::Q_MX_12_K_H:
+        case Format::Q_MX_16_K_H:
+        case Format::Q_MX_24_K_H:
+        case Format::Q_G_MX_12_0:
+        case Format::Q_G_MX_16_0:
+        case Format::Q_G_MX_24_0:
+        case Format::Q_G_MX_12_K_L:
+        case Format::Q_G_MX_16_K_L:
+        case Format::Q_G_MX_24_K_L:
         case Format::Q_G_MX_3_K_M:
         case Format::Q_G_MX_4_K_M:
         case Format::Q_G_MX_6_K_M:
@@ -3301,6 +4002,9 @@ bool quantize_block_all(Format fmt, const float* w, int n, std::vector<uint8_t>&
         case Format::Q_G_MX_12_K_M:
         case Format::Q_G_MX_16_K_M:
         case Format::Q_G_MX_24_K_M:
+        case Format::Q_G_MX_12_K_H:
+        case Format::Q_G_MX_16_K_H:
+        case Format::Q_G_MX_24_K_H:
             quant_quad_mix(fmt, w, n, indices);
             return true;
         default: return false;
@@ -3312,6 +4016,11 @@ void dequantize_block_all(Format fmt, const uint8_t* indices, size_t idx_bytes, 
     std::fill(out, out + nw, 0.0f);
     const int n = (int)std::min<uint32_t>(nw, 1u << 24);
     switch (fmt) {
+        case Format::Q_SPIRE_075:
+        case Format::Q_SPIRE_050:
+        case Format::Q_SPIRE_025:
+            spire_decode(indices, idx_bytes, n, out);
+            return;
         case Format::Q_32:
             if (idx_bytes >= (size_t)n * 4) std::memcpy(out, indices, (size_t)n * 4);
             return;
@@ -3496,50 +4205,63 @@ void dequantize_block_all(Format fmt, const uint8_t* indices, size_t idx_bytes, 
             k_tier_decode_generic(fmt, indices, idx_bytes, n, 1.0f, false, [n](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); }, out); return;
         // --- Half plain (Q1.5 etc.) ---
         // --- Half GRP (Q_G_X_Y) ---
-        // --- K-shift MX full grid (D-38; T-KS3): honest uniform-K-tier; T-KS4 mixed pending. ---
-        case Format::Q_MX_3_0: dequantize_block_all((Format)2, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_3_K_L: dequantize_block_all((Format)17, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_3_K_H: dequantize_block_all((Format)75, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_4_0: dequantize_block_all((Format)3, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_4_K_L: dequantize_block_all((Format)20, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_4_K_H: dequantize_block_all((Format)76, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_6_0: dequantize_block_all((Format)4, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_6_K_L: dequantize_block_all((Format)23, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_6_K_H: dequantize_block_all((Format)77, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_8_0: dequantize_block_all((Format)5, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_8_K_L: dequantize_block_all((Format)26, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_8_K_H: dequantize_block_all((Format)78, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_12_0: dequantize_block_all((Format)6, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_12_K_L: dequantize_block_all((Format)29, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_12_K_H: dequantize_block_all((Format)79, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_16_0: dequantize_block_all((Format)7, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_16_K_L: dequantize_block_all((Format)32, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_16_K_H: dequantize_block_all((Format)80, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_24_0: dequantize_block_all((Format)8, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_24_K_L: dequantize_block_all((Format)35, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_MX_24_K_H: dequantize_block_all((Format)81, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_3_0: dequantize_block_all((Format)39, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_3_K_L: dequantize_block_all((Format)53, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_3_K_H: dequantize_block_all((Format)84, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_4_0: dequantize_block_all((Format)40, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_4_K_L: dequantize_block_all((Format)56, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_4_K_H: dequantize_block_all((Format)85, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_6_0: dequantize_block_all((Format)41, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_6_K_L: dequantize_block_all((Format)59, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_6_K_H: dequantize_block_all((Format)86, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_8_0: dequantize_block_all((Format)42, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_8_K_L: dequantize_block_all((Format)62, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_8_K_H: dequantize_block_all((Format)87, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_12_0: dequantize_block_all((Format)43, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_12_K_L: dequantize_block_all((Format)65, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_12_K_H: dequantize_block_all((Format)88, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_16_0: dequantize_block_all((Format)44, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_16_K_L: dequantize_block_all((Format)68, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_16_K_H: dequantize_block_all((Format)89, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_24_0: dequantize_block_all((Format)45, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_24_K_L: dequantize_block_all((Format)71, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        case Format::Q_G_MX_24_K_H: dequantize_block_all((Format)90, indices, idx_bytes, codebook, cb_bytes, nw, out); return;
-        // --- Mix 4-variant (7 plain Q_MX + 7 grouped QG_MX, formerly MXQ & formerly QMX) ---
+        // --- FUSION grid, bases >= 3 (D-66 R-1/R-3): mirror of the encoder —
+        // every _0/_K_L/_K_M/_K_H tier decodes the legacy per-weight
+        // quad-mix wire (dequant_quad_mix). The shipped _K_M configs are
+        // byte-identical to before, so old .quant files keep decoding.
+        // Base-3 _0/_K_L use the FUSION group-map wire — see the encoder. ---
+        case Format::Q_MX_3_0:
+        case Format::Q_MX_3_K_L:
+        case Format::Q_G_MX_3_0:
+        case Format::Q_G_MX_3_K_L:
+        case Format::Q_MX_1_K_M:
+        case Format::Q_G_MX_1_K_M:
+        case Format::Q_G_MX_1_K_H:
+        case Format::Q_MX_2_0:
+        case Format::Q_MX_2_K_L:
+        case Format::Q_MX_2_K_M:
+        case Format::Q_MX_2_K_H:
+        case Format::Q_G_MX_2_0:
+        case Format::Q_G_MX_2_K_L:
+        case Format::Q_G_MX_2_K_M:
+        case Format::Q_G_MX_2_K_H:
+        case Format::Q_MX_4_0:
+        case Format::Q_MX_6_0:
+        case Format::Q_MX_8_0:
+        case Format::Q_MX_4_K_L:
+        case Format::Q_MX_6_K_L:
+        case Format::Q_MX_8_K_L:
+        case Format::Q_MX_3_K_H:
+        case Format::Q_MX_4_K_H:
+        case Format::Q_MX_6_K_H:
+        case Format::Q_MX_8_K_H:
+        case Format::Q_G_MX_4_0:
+        case Format::Q_G_MX_6_0:
+        case Format::Q_G_MX_8_0:
+        case Format::Q_G_MX_4_K_L:
+        case Format::Q_G_MX_6_K_L:
+        case Format::Q_G_MX_8_K_L:
+        case Format::Q_G_MX_3_K_H:
+        case Format::Q_G_MX_4_K_H:
+        case Format::Q_G_MX_6_K_H:
+        case Format::Q_G_MX_8_K_H:
+            fusion_group_mix_decode(fmt, indices, idx_bytes, nw, out);
+            return;
+        case Format::Q_MX_1_0:
+        case Format::Q_MX_1_K_L:
+            k_tier_decode_generic(fmt, indices, idx_bytes, n, 1.0f, false, [n](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); }, out); return;
+        case Format::Q_G_MX_1_0:
+        case Format::Q_G_MX_1_K_L:
+            k_tier_decode_generic(fmt, indices, idx_bytes, n, 1.0f, true, [n](const uint8_t* b, size_t sz, float* o) { dequant_q1_slots_fast(b, sz, n, o); }, out); return;
+        // Legacy per-weight decode mirror (see encoder note): bases 3/4/6/8
+        // _0/_K_L/_K_H now decode the group-map wire above; only _K_M +
+        // bases 12/16/24 remain on the legacy wire.
+        case Format::Q_MX_12_0:
+        case Format::Q_MX_16_0:
+        case Format::Q_MX_24_0:
+        case Format::Q_MX_12_K_L:
+        case Format::Q_MX_16_K_L:
+        case Format::Q_MX_24_K_L:
         case Format::Q_MX_3_K_M:
         case Format::Q_MX_4_K_M:
         case Format::Q_MX_6_K_M:
@@ -3547,6 +4269,15 @@ void dequantize_block_all(Format fmt, const uint8_t* indices, size_t idx_bytes, 
         case Format::Q_MX_12_K_M:
         case Format::Q_MX_16_K_M:
         case Format::Q_MX_24_K_M:
+        case Format::Q_MX_12_K_H:
+        case Format::Q_MX_16_K_H:
+        case Format::Q_MX_24_K_H:
+        case Format::Q_G_MX_12_0:
+        case Format::Q_G_MX_16_0:
+        case Format::Q_G_MX_24_0:
+        case Format::Q_G_MX_12_K_L:
+        case Format::Q_G_MX_16_K_L:
+        case Format::Q_G_MX_24_K_L:
         case Format::Q_G_MX_3_K_M:
         case Format::Q_G_MX_4_K_M:
         case Format::Q_G_MX_6_K_M:
@@ -3554,6 +4285,9 @@ void dequantize_block_all(Format fmt, const uint8_t* indices, size_t idx_bytes, 
         case Format::Q_G_MX_12_K_M:
         case Format::Q_G_MX_16_K_M:
         case Format::Q_G_MX_24_K_M:
+        case Format::Q_G_MX_12_K_H:
+        case Format::Q_G_MX_16_K_H:
+        case Format::Q_G_MX_24_K_H:
             dequant_quad_mix(fmt, indices, idx_bytes, nw, out);
             return;
         default: return;

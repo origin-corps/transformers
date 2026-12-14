@@ -199,6 +199,15 @@ set_tests_properties(test_mx_quarantine PROPERTIES LABELS "core")
 # T-KS4 MX-HA (D-43) hybrid edge-seeking adaptive allocator.
 add_quant_test_full(test_mx_ha test_mx_ha.cpp quant_format ${_default_timeout})
 set_tests_properties(test_mx_ha PROPERTIES LABELS "core")
+# fusion-imatrix 16-format adaptive allocation (operator goal 2026-12-11).
+add_quant_test_full(test_fusion_imatrix test_fusion_imatrix.cpp quant_format ${_default_timeout})
+set_tests_properties(test_fusion_imatrix PROPERTIES LABELS "core")
+# R-7 (D-61): executable monotonicity alarm over the measured ladder.
+add_quant_test_full(test_monotonicity test_monotonicity.cpp quant_format ${_default_timeout})
+set_tests_properties(test_monotonicity PROPERTIES LABELS "core")
+# R-13: Fusion Attention G(GS) operator (V10 identity + V19 gradient parity).
+add_quant_test_full(test_fusion_attention test_fusion_attention.cpp quant_format ${_default_timeout})
+set_tests_properties(test_fusion_attention PROPERTIES LABELS "core")
 # T-KS5 staircheck D-41 Staircase verifier (honest no-data; no fabricated PPL).
 add_quant_test_full(test_staircheck test_staircheck.cpp quant_format ${_default_timeout})
 set_tests_properties(test_staircheck PROPERTIES LABELS "core;codec")
@@ -415,6 +424,9 @@ add_quant_test_full(test_sha256_corrupt test_sha256_corrupt.cpp quant_core quant
 set_tests_properties(test_sha256_corrupt PROPERTIES LABELS "core")
 add_quant_test_full(test_quant_sha256_tag test_quant_sha256_tag.cpp quant_format quant_kernel ${_default_timeout})
 set_tests_properties(test_quant_sha256_tag PROPERTIES LABELS "core")
+# QuantMagic container (spec 2026-12-10): QMGC prefix + cell table + fail-closed.
+add_quant_test_full(test_quantmagic test_quantmagic.cpp quant_format quant_kernel ${_default_timeout})
+set_tests_properties(test_quantmagic PROPERTIES LABELS "core")
 
 add_quant_test_full(test_hash_digest test_hash_digest.cpp quant_format quant_core ${_default_timeout})
 set_tests_properties(test_hash_digest PROPERTIES LABELS "core")

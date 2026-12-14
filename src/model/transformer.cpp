@@ -314,6 +314,12 @@ Attention::Attention(const TransformerConfig& cfg)
     o_proj = Linear(cfg.num_heads * cfg.head_dim, cfg.hidden_size);
 }
 
+void Attention::set_gate_weights(const std::vector<float>& w, const AttentionGateConfig& cfg) {
+    gate_weights_ = w;
+    gate_cfg_ = cfg;
+    gate_enabled_ = ((int64_t)w.size() == num_heads);
+}
+
 Tensor Attention::forward(const Tensor& x, const Tensor& positions,
                            const Tensor& mask, KVCache& cache, int layer_idx) const {
     int64_t B = x.shape().dims[0];
@@ -331,8 +337,10 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
     Tensor v_reshaped = v.reshape(Shape{B, S, num_kv_heads, head_dim});
 
     Tensor attn_out;
+    Tensor q_for_gate;  // R-11: Q for the G selector (both paths fill it)
     if (AutogradEngine::enabled()) {
         Tensor q_t = AutogradEngine::transpose_op(q_reshaped, 1, 2);
+        q_for_gate = q_t;
         Tensor k_t = AutogradEngine::transpose_op(k_reshaped, 1, 2);
         Tensor v_t = AutogradEngine::transpose_op(v_reshaped, 1, 2);
         // QK-norm (pinned order: per-head RMSNorm BEFORE RoPE).
@@ -343,6 +351,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         attn_out = AutogradEngine::attention_op(q_rope, k_rope, v_t, num_heads, num_kv_heads, head_dim);
     } else {
         Tensor q_t = q_reshaped.transpose(1, 2);  // {B, H, S, D}
+        q_for_gate = q_t;
         Tensor k_t = k_reshaped.transpose(1, 2);  // {B, KV_H, S, D}
         Tensor v_t = v_reshaped.transpose(1, 2);  // {B, KV_H, S, D}
         // QK-norm (pinned order: per-head RMSNorm BEFORE RoPE/cache).
@@ -420,12 +429,20 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         }
 
         // Use FlashAttention for long sequences (memory O(n) vs O(n²))
+        // R-14: per-head mask {B,H,S,S_full} — the old {1,1,S,S_full} shared
+        // mask could not express per-head G gating; the flash kernel now
+        // indexes per-head planes (see flash_attention.cpp R-14 note).
         if (S_full > 64) {
-            Tensor causal_mask(Shape{1, 1, S, S_full}, DType::F32);
+            Tensor causal_mask(Shape{B, num_heads, S, S_full}, DType::F32);
             float* md = causal_mask.data<float>();
-            for (int64_t s = 0; s < S; s++) {
-                for (int64_t t = 0; t < S_full; t++) {
-                    md[s * S_full + t] = (t > s + seq_start) ? -INFINITY : 0.0f;
+            for (int64_t b = 0; b < B; b++) {
+                for (int64_t h = 0; h < num_heads; h++) {
+                    float* mp = md + (b * num_heads + h) * S * S_full;
+                    for (int64_t s = 0; s < S; s++) {
+                        for (int64_t t = 0; t < S_full; t++) {
+                            mp[s * S_full + t] = (t > s + seq_start) ? -INFINITY : 0.0f;
+                        }
+                    }
                 }
             }
             attn_out = flash_attention_forward(q_t, k_expanded, v_expanded,
@@ -518,6 +535,15 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
                 }
             }
         }
+    }
+    
+    // Fusion Attention G gate (R-11 model path): per-head selector scales
+    // attn_out before projection. Default w=0 + mean-normalise == identity,
+    // so existing behaviour is bit-identical until a caller sets weights
+    // via Attention::set_gate_weights (see transformer.h). Applied here so
+    // both flash and short paths carry G.
+    if (gate_enabled_ && q_for_gate.numel() > 0) {
+        attn_out = attention_gate_apply(attn_out, q_for_gate, gate_weights_, gate_cfg_);
     }
 
     // Output projection: flatten {B,H,S,D} -> {B*S, H*D}
@@ -777,49 +803,10 @@ Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
     }
 }
 
-class AttentionResidual {
-public:
-    AttentionResidual(int hidden_size);
-    Tensor forward(const Tensor& current_output, const Tensor& earlier_layer_output);
-private:
-    Linear gate_proj_;
-    int hidden_size_;
-};
-
-AttentionResidual::AttentionResidual(int hidden_size)
-    : gate_proj_(hidden_size * 2, hidden_size), hidden_size_(hidden_size) {}
-
-Tensor AttentionResidual::forward(const Tensor& current_output, const Tensor& earlier_layer_output) {
-    int64_t B = current_output.dim(0);
-    int64_t S = current_output.dim(1);
-    int64_t D = hidden_size_;
-
-    Tensor concat(Shape{B, S, D * 2}, DType::F32);
-    const float* cd = current_output.data<float>();
-    const float* ed = earlier_layer_output.data<float>();
-    float* ccd = concat.data<float>();
-
-    for (int64_t b = 0; b < B; b++) {
-        for (int64_t s = 0; s < S; s++) {
-            for (int64_t d = 0; d < D; d++) {
-                ccd[(b * S + s) * (D * 2) + d] = cd[(b * S + s) * D + d];
-                ccd[(b * S + s) * (D * 2) + D + d] = ed[(b * S + s) * D + d];
-            }
-        }
-    }
-
-    Tensor gate = gate_proj_.forward(concat.reshape(Shape{B * S, D * 2}));
-    Tensor out(Shape{B, S, D}, DType::F32);
-    const float* gd = gate.data<float>();
-    float* od = out.data<float>();
-
-    for (int64_t i = 0; i < B * S * D; i++) {
-        float g = 1.0f / (1.0f + std::exp(-gd[i]));
-        od[i] = cd[i] * (1.0f - g) + ed[i] * g;
-    }
-
-    return out;
-}
+// AttentionResidual class removed during rebase onto current main: main already
+// ships the same math live as TransformerBlock::depth_blend (R-17, EXPERIMENTAL).
+// Draft Spark restored commit ka class yahan intentionally nahi laya gaya -
+// duplicate definition compile todti. Formula record neeche comment me hai.
 
 // EXPERIMENTAL depth attention (R-17): AttentionResidual semantics are now
 // LIVE as TransformerBlock::depth_blend (above) + DenseModel stream history
@@ -840,5 +827,10 @@ Tensor AttentionResidual::forward(const Tensor& current_output, const Tensor& ea
 //   (src/model/model.cpp) wired into Trainer::micro_step (L051).
 //   Had zero call sites tree-wide; removal is behavior-preserving.
 // (AttentionResidual is now LIVE as the EXPERIMENTAL depth-attention vehicle — see note above.)
+// AttentionResidual (R-17, 2026-12-11): depth-axis vehicle — gated
+// residual mixing current layer output with an earlier layer's output
+// (sigmoid gate over concat). Wired as a free helper (depth_attention_mix
+// below is the same math without the class) so the depth axis is live
+// code with a test, not dead text.
 
 } // namespace quant

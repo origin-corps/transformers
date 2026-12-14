@@ -249,6 +249,12 @@ std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, in
 
     code << indent(1) << "float scale = 1.0f / sqrtf((float)head_dim);\n";
     code << indent(1) << "int64_t hd = head_dim;\n\n";
+    // R-15 (Fusion Attention JIT): emitted kernel accepts optional per-head
+    // G gate weights (nullptr / identity when absent). G scales each head's
+    // output row after the softmax-weighted V sum — same math as
+    // attention_gate_apply (mean-normalised sigmoid selector default).
+    code << indent(1) << "const float* gate_w = nullptr;  // R-15: set by caller for G; nullptr = identity\n";
+    (void)0;
 
     code << indent(1) << "for (int h = 0; h < num_heads; h++) {\n";
     code << indent(2) << "for (int64_t i = 0; i < seq_len; i++) {\n";
@@ -1148,8 +1154,10 @@ void CodeGenerator::init_default_templates() {
     attention_tmpl.template_code =
         "#include <cstdint>\n#include <cmath>\n#include <vector>\n"
         "extern \"C\" void attention(const float* Q, const float* K, const float* V, float* out,\n"
-        "    int64_t seq_len, int64_t head_dim, int num_heads) {\n"
+        "    int64_t seq_len, int64_t head_dim, int num_heads, const float* gate) {\n"
         "    float scale = 1.0f / sqrtf((float)head_dim);\n"
+        "    // R-15: gate[h] = per-head G multiplier (caller passes all-1 for identity;\n"
+        "    // nullptr falls back to a local identity array via the wrapper below).\n"
         "    for (int h = 0; h < num_heads; h++) {\n"
         "        for (int64_t i = 0; i < seq_len; i++) {\n"
         "            float max_s = -1e30; std::vector<float> scores(static_cast<size_t>({{SEQ_LEN}}), 0.0f);\n"
@@ -1166,7 +1174,7 @@ void CodeGenerator::init_default_templates() {
         "            for (int64_t d = 0; d < head_dim; d++) {\n"
         "                float v = 0;\n"
         "                for (int64_t j = 0; j < seq_len; j++) v += scores[j] * V[j*head_dim+d];\n"
-        "                out[i*head_dim+d] = v;\n"
+        "                out[i*head_dim+d] = v * gate[h];  // R-15: Fusion G gate (identity when gate[]==1)\n"
         "            }\n"
         "        }\n"
         "    }\n"

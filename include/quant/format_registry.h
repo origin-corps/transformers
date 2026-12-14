@@ -51,6 +51,12 @@ enum class RegFormat : uint32_t {
     Q_5, Q_5_K_L, Q_5_K_M, Q_5_K_H, Q_G_5, Q_G_5_K_L,                 // D-34 ExoSpanFormats
     Q_MX_1_K_H,                                                       // D-40 1.75 mixed target
     Q_F8_E4M3, Q_F8_E5M2,                                             // D-39 native FP8
+    // D-59 completion (2026-12-10): Format ids 175-189. Registration only;
+    // LOCKED until the codec wave lands (same lifecycle as other LOCKED ids).
+    Q_MX_1_0, Q_MX_1_K_L, Q_MX_1_K_M,
+    Q_G_MX_1_0, Q_G_MX_1_K_L, Q_G_MX_1_K_M, Q_G_MX_1_K_H,
+    Q_MX_2_0, Q_MX_2_K_L, Q_MX_2_K_M, Q_MX_2_K_H,
+    Q_G_MX_2_0, Q_G_MX_2_K_L, Q_G_MX_2_K_M, Q_G_MX_2_K_H,
 
 };
 
@@ -231,6 +237,21 @@ inline RegFormat format_to_regformat(Format f) {
         case Format::Q_MX_1_K_H: return RegFormat::Q_MX_1_K_H;
         case Format::Q_F8_E4M3: return RegFormat::Q_F8_E4M3;
         case Format::Q_F8_E5M2: return RegFormat::Q_F8_E5M2;
+        case Format::Q_MX_1_0: return RegFormat::Q_MX_1_0;
+        case Format::Q_MX_1_K_L: return RegFormat::Q_MX_1_K_L;
+        case Format::Q_MX_1_K_M: return RegFormat::Q_MX_1_K_M;
+        case Format::Q_G_MX_1_0: return RegFormat::Q_G_MX_1_0;
+        case Format::Q_G_MX_1_K_L: return RegFormat::Q_G_MX_1_K_L;
+        case Format::Q_G_MX_1_K_M: return RegFormat::Q_G_MX_1_K_M;
+        case Format::Q_G_MX_1_K_H: return RegFormat::Q_G_MX_1_K_H;
+        case Format::Q_MX_2_0: return RegFormat::Q_MX_2_0;
+        case Format::Q_MX_2_K_L: return RegFormat::Q_MX_2_K_L;
+        case Format::Q_MX_2_K_M: return RegFormat::Q_MX_2_K_M;
+        case Format::Q_MX_2_K_H: return RegFormat::Q_MX_2_K_H;
+        case Format::Q_G_MX_2_0: return RegFormat::Q_G_MX_2_0;
+        case Format::Q_G_MX_2_K_L: return RegFormat::Q_G_MX_2_K_L;
+        case Format::Q_G_MX_2_K_M: return RegFormat::Q_G_MX_2_K_M;
+        case Format::Q_G_MX_2_K_H: return RegFormat::Q_G_MX_2_K_H;
         case Format::Q_MX_3_K_M: case Format::Q_G_MX_3_K_M: return RegFormat::Q_G_MX_3_K_M;
         case Format::Q_MX_4_K_M: case Format::Q_G_MX_4_K_M: return RegFormat::Q_G_MX_4_K_M;
         case Format::Q_MX_6_K_M: case Format::Q_G_MX_6_K_M: return RegFormat::Q_G_MX_6_K_M;
@@ -303,6 +324,21 @@ inline Format regformat_to_format(RegFormat rf) {
         case RegFormat::Q_MX_1_K_H: return Format::Q_MX_1_K_H;
         case RegFormat::Q_F8_E4M3: return Format::Q_F8_E4M3;
         case RegFormat::Q_F8_E5M2: return Format::Q_F8_E5M2;
+        case RegFormat::Q_MX_1_0: return Format::Q_MX_1_0;
+        case RegFormat::Q_MX_1_K_L: return Format::Q_MX_1_K_L;
+        case RegFormat::Q_MX_1_K_M: return Format::Q_MX_1_K_M;
+        case RegFormat::Q_G_MX_1_0: return Format::Q_G_MX_1_0;
+        case RegFormat::Q_G_MX_1_K_L: return Format::Q_G_MX_1_K_L;
+        case RegFormat::Q_G_MX_1_K_M: return Format::Q_G_MX_1_K_M;
+        case RegFormat::Q_G_MX_1_K_H: return Format::Q_G_MX_1_K_H;
+        case RegFormat::Q_MX_2_0: return Format::Q_MX_2_0;
+        case RegFormat::Q_MX_2_K_L: return Format::Q_MX_2_K_L;
+        case RegFormat::Q_MX_2_K_M: return Format::Q_MX_2_K_M;
+        case RegFormat::Q_MX_2_K_H: return Format::Q_MX_2_K_H;
+        case RegFormat::Q_G_MX_2_0: return Format::Q_G_MX_2_0;
+        case RegFormat::Q_G_MX_2_K_L: return Format::Q_G_MX_2_K_L;
+        case RegFormat::Q_G_MX_2_K_M: return Format::Q_G_MX_2_K_M;
+        case RegFormat::Q_G_MX_2_K_H: return Format::Q_G_MX_2_K_H;
         default: return Format::Q_32;
     }
 }
