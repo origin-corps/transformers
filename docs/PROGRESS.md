@@ -163,7 +163,7 @@ TF-side review findings (R1-R3) fixed to 100%.
 
 - **2026-11-12 — workspace rename sweep + deleted-docs archive + full re-verification
   (merged from both DeepAI threads).** Folders renamed `code-fusion/` → `code/` and
-  `transformers-fusion/` → `transformers/`; remotes now `origin-labs-ai/{code,transformers}.git`.
+  `transformers-fusion/` → `transformers/`; remotes now `origin-corps/{code,transformers}.git`.
   **Path-shaped references swept across 93 live files** (verbatim quotes / alias-vocabulary table /
   historical evidence dumps untouched; backup `.plan/.rea-tmp/rename-sweep-backup-20261112-182006/`).
   `.plan/_archive/` populated (288 files, reference-only; `InNova.png` stays deleted per ruling).

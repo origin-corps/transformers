@@ -15,7 +15,7 @@ If another contributor already has an active implementation, coordinate in the i
 
 ### GF-01 — Expand block-codec boundary tests
 
-**Issue:** [#1](https://github.com/origin-labs-ai/transformers/issues/1)
+**Issue:** [#1](https://github.com/origin-corps/transformers/issues/1)
 
 **Area:** **tests/test_block_codec.cpp** and the relevant codec implementation.
 
@@ -29,7 +29,7 @@ The existing test exercises Q24 encode/decode and Q3, Q6 and Q12 GEMM paths. Add
 
 ### GF-02 — Improve autograd regression coverage
 
-**Issue:** [#2](https://github.com/origin-labs-ai/transformers/issues/2)
+**Issue:** [#2](https://github.com/origin-corps/transformers/issues/2)
 
 **Area:** **tests/test_autograd.cpp**.
 
@@ -43,7 +43,7 @@ Use the existing finite-difference checking approach to add a missing gradient r
 
 ### GF-03 — Make backend test evidence easier to interpret
 
-**Issue:** [#3](https://github.com/origin-labs-ai/transformers/issues/3)
+**Issue:** [#3](https://github.com/origin-corps/transformers/issues/3)
 
 **Area:** **tests/test_backends_realonly.cpp**.
 
@@ -56,7 +56,7 @@ Improve one narrowly scoped diagnostic or regression assertion in the real-backe
 
 ### GF-04 — Add a small, reproducible quantization benchmark note
 
-**Issue:** [#4](https://github.com/origin-labs-ai/transformers/issues/4)
+**Issue:** [#4](https://github.com/origin-corps/transformers/issues/4)
 
 **Area:** **bench/** and project documentation.
 
@@ -69,7 +69,7 @@ Document how to run one existing benchmark and report enough environment details
 
 ### GF-05 — Research EAIN and document the evidence boundary
 
-**Issue:** [#6](https://github.com/origin-labs-ai/transformers/issues/6)
+**Issue:** [#6](https://github.com/origin-corps/transformers/issues/6)
 
 **Area:** EAIN research references in the Fusion Superproject’s research index/master plan, plus the relevant Transformers-Fusion research documentation.
 
