@@ -17,12 +17,12 @@ jobs:
       - name: Checkout Fusion superproject
         uses: actions/checkout@v4
         with:
-          repository: origin-labs-ai/fusion
+          repository: origin-corps/fusion
           path: fusion
       - name: Checkout Transformers-Fusion (PR head under test)
         uses: actions/checkout@v4
         with:
-          repository: origin-labs-ai/transformers
+          repository: origin-corps/transformers
           path: fusion/transformers
           # Only use PR head for pull_request runs. For push/workflow_dispatch,
           # force a trusted default-branch ref to avoid executing untrusted code
