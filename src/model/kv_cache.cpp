@@ -262,43 +262,6 @@ void KVCache::validate_layer_locked(int layer) const {
         throw std::out_of_range("KVCache: layer " + std::to_string(layer) +
                                 " out of range [0," + std::to_string(num_layers_) + ")");
 }
-void KVCache::append(int layer, const Tensor& k, const Tensor& v) {
-    if (layer >= num_layers_) return;
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto& c = caches_[layer];
-    // A1 HIGH (DEFECTS.md): append stores exactly cache-head planes; a tensor
-    // with a different head count (e.g. cache sized with num_heads while the
-    // model is GQA / num_kv_heads) used to be read past its buffer. Fail loud.
-    const auto& ks = k.shape();
-    const auto& vs = v.shape();
-    if (k.rank() != 4 || v.rank() != 4 ||
-        ks.dims[0] != 1 || vs.dims[0] != 1 ||
-        ks.dims[1] != num_heads_ || vs.dims[1] != num_heads_ ||
-        ks.dims[3] != head_dim_ || vs.dims[3] != head_dim_) {
-        throw std::invalid_argument(
-            "KVCache::append: K/V must be shaped {1, cache heads, S, head_dim}; "
-            "for GQA size the cache with num_kv_heads and pass KV-head tensors");
-    }
-    int64_t seq_len = k.shape().dims[2];
-    int64_t pos = c.current_pos;
-    // EXPERIMENTAL (R-18): lazy caches grow by doubling instead of silently
-    // dropping. Non-lazy caches keep the legacy clamp below.
-    if (lazy_) {
-        const int64_t need = pos + seq_len;
-        if (need > capacity_) grow_to(need);
-        if (need > capacity_) {
-            // At the declared ceiling: fail loud, never silently truncate.
-            throw std::runtime_error(
-                "KVCache::append: position " + std::to_string(need) +
-                " exceeds declared capacity " +
-                std::to_string(declared_max_tokens_));
-        }
-    }
-    if (pos >= max_seq_len_) return;
-    seq_len = std::min(seq_len, max_seq_len_ - pos);
-    int64_t h = num_heads_;
-    int64_t d = head_dim_;
-
 void KVCache::validate_kv(const Tensor& k, const Tensor& v, int64_t& seq_len) const {
     auto bad = [](const char* w) {
         return std::invalid_argument(std::string("KVCache: ") + w);

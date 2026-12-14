@@ -98,10 +98,6 @@ struct FusionKvLayerState {
     int64_t head_dim_v = 0;
     int64_t n_head_kv = 0;
     int64_t n_tokens = 0;
-    // Value head dim when decoupled from K (MLA-style, head_v != head_k);
-    // 0 means "same as head_dim" (legacy states, incl. manually built
-    // test states that only set head_dim).
-    int64_t head_dim_v = 0;
     std::vector<float> k;
     std::vector<float> v;
     int64_t eff_head_dim_v() const { return head_dim_v != 0 ? head_dim_v : head_dim; }
