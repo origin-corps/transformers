@@ -132,12 +132,6 @@ Tensor DenseModel::forward(const Tensor& input_ids, const Tensor& positions,
         // GQA full forwards previously wrote out-of-shape rows into it
         // (same sizing rule as generator.cpp's kv_heads_for; DEFECTS I-3).
         const int64_t kv_heads = config.num_kv_heads > 0 ? config.num_kv_heads : config.num_heads;
-        local_cache.init((int)config.num_layers, config.max_seq_len,
-                         kv_heads, config.head_dim);
-        // GQA: cache must be sized by KV heads, not query heads (same
-        // sizing rule as generator.cpp's kv_heads_for; DEFECTS I-3).
-        const int64_t kv_heads =
-            config.num_kv_heads > 0 ? config.num_kv_heads : config.num_heads;
         // EXPERIMENTAL 4M path (R-18): a declared window opts into the lazy
         // grow-by-doubling cache (never pre-allocates the full window,
         // never compacts). Legacy configs keep the dense init untouched.
