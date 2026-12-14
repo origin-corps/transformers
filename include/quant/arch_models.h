@@ -1758,6 +1758,11 @@ void load_k3_tensors(Derived& base, bool is31) {
 class FusionKimiK31Model final : public FusionKimiK3Model {
 public:
     FusionKimiK31Model() : FusionKimiK3Model() { arch_ = QuantArch::KimiK31; }
+    void load_arch_hparams(FusionArchLoader& ml) override;
+    void load_arch_tensors(FusionArchLoader& ml) override;
+    std::unique_ptr<FusionArchGraphContext> build_arch_graph(FusionUbatch ubatch, FusionArchCparams cparams) const override;
+};
+
 class FusionGemma4Model final : public FusionArchModelBase {
 public:
     FusionGemma4Model() : FusionArchModelBase(QuantArch::Gemma4) {}
