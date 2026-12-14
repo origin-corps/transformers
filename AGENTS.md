@@ -116,12 +116,12 @@ Follow Fusion superproject `AGENTS.md` + `.plan/docs/operation-clean/DECISIONS.m
   constraints; issue comments for evidence/status/blockers/scope/duplicate/stale reconciliation/
   closure. No silent resolve/dismiss.
 - **Global docs + collaborations:** `pandacode`, `origin-site`, `origin-router`, `PandaCode`,
-  `OriginRouter`; `origin-site` canonical `https://github.com/origin-labs-ai/origin-site.git`;
+  `OriginRouter`; `origin-site` canonical `https://github.com/origin-corps/origin-site.git`;
   `origin-router` external reference stale; `pandacode` unverified; `_colab` not found; no invented
-  provenance; no stale `origin-labs-ai/transformers-fusion`.
+  provenance; no stale `origin-corps/transformers-fusion`.
 - **Labels:** explicit non-default hex colors; no `#BFD4F2`/`BFD4F2`; no empty colors; no missing
   template label; `triage`; valid `area:*`, `kind:*`, `severity:*`, `source:*`, `verdict:*`,
   `repo:*`, `collaboration:*`, `merged-from-*`.
-- **Transformers-Fusion issues:** target `origin-labs-ai/transformers`; source
+- **Transformers-Fusion issues:** target `origin-corps/transformers`; source
   `.plan/telemetry/TODO-TREE.md`; no Code/Fusion issue repo; no duplicate already-open issue; no
   auto-close/auto-merge; manual issues with evidence + acceptance + labels.

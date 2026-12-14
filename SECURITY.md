@@ -8,7 +8,7 @@ If you discover a security vulnerability in Transformers-Fusion, report it priva
 
 Use GitHub private security advisories for this repository:
 
-- `https://github.com/origin-labs-ai/transformers/security/advisories/new`
+- `https://github.com/origin-corps/transformers/security/advisories/new`
 
 Do not send secrets, model weights, private datasets, or proprietary prompts in a report. Include a working proof-of-concept script or attached files that reproduces the issue. State whether you used any AI assistance; AI is not a substitute for a working reproducer.
 
