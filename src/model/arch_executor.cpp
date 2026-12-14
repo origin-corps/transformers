@@ -17,9 +17,6 @@
 #if defined(FUSION_ARCH_EXECUTOR_HAS_TENSOR_CORE)
 
 #include "quant/arch_model.h" // complete FusionArchModelBase for hparams checks
-#include "quant/arch_model.h"  // complete FusionArchModelBase for hparams checks
-
-#if defined(FUSION_ARCH_EXECUTOR_HAS_TENSOR_CORE)
 #    include "quant_tensor.h"
 #    include "quant_tensor_backend.h"
 #    include "quant_tensor_cpu.h"
@@ -1073,10 +1070,6 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
                         const int64_t pne_v[4] = {past->eff_head_dim_v(), past->n_head_kv, past->n_tokens, 1};
                         auto * past_k = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne);
                         auto * past_v = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne_v);
-                        const int64_t pne_v[4] = {(past->head_dim_v != 0 ? past->head_dim_v : past->head_dim),
-                                                  past->n_head_kv, past->n_tokens, 1};
-                        auto * past_k = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne);
-                        auto * past_v = quant_tensor_new_tensor(ctx, QUANT_TENSOR_TYPE_F32, 4, pne_v);
                         if (past_k && !past->k.empty()) {
                             st.pending_copies.emplace_back(past_k, past->k.data());
                         }
@@ -2089,7 +2082,6 @@ case FusionOp::kMulMatId: {
             }
             const int64_t cap_hdv = cap.head_dim_v != 0 ? cap.head_dim_v : cap.head_dim;
             if (static_cast<int64_t>(ck.size()) != cap.head_dim * cap.n_head_kv * cap.n_tokens ||
-                static_cast<int64_t>(cv.size()) != cap.head_dim_v * cap.n_head_kv * cap.n_tokens) {
                 static_cast<int64_t>(cv.size()) != cap_hdv * cap.n_head_kv * cap.n_tokens) {
                 return fail("executor: kv-cache capture shape mismatch");
             }
@@ -2111,13 +2103,6 @@ case FusionOp::kMulMatId: {
             const int64_t cap_hdv_pre = cap.head_dim_v != 0 ? cap.head_dim_v : cap.head_dim;
             const int64_t tgt_hdv = (target && target->head_dim_v != 0) ? target->head_dim_v : (target ? target->head_dim : 0);
             if (target && (target->n_tokens != 0 || !target->k.empty() || !target->v.empty()) &&
-                (target->head_dim != cap.head_dim || target->n_head_kv != cap.n_head_kv ||
-                 target->eff_head_dim_v() != cap.head_dim_v ||
-                 static_cast<int64_t>(target->k.size()) !=
-                     target->head_dim * target->n_head_kv * target->n_tokens ||
-                 static_cast<int64_t>(target->v.size()) !=
-                     target->eff_head_dim_v() * target->n_head_kv * target->n_tokens)) {
-                return fail("executor: kv-cache layer " + std::to_string(o) +
                 (target->head_dim != cap.head_dim || tgt_hdv != cap_hdv_pre || target->n_head_kv != cap.n_head_kv ||
                  static_cast<int64_t>(target->k.size()) !=
                      target->head_dim * target->n_head_kv * target->n_tokens ||
