@@ -16,8 +16,8 @@ void test_format_enum_properties() {
     std::cout << "[Test 1] Testing Format enum properties and helpers..." << std::endl;
 
     // Verify format count
-    assert(quant::FORMAT_COUNT == 138);  // T-KS1 K-shift ladder (was 69); not weakening, matching implemented
-    assert(quant::FORMAT_ID_SLOTS == 180);
+    assert(quant::FORMAT_COUNT == 156);  // D-59 completion (was 138); not weakening, matching implemented
+    assert(quant::FORMAT_ID_SLOTS == 195);
 
     // L2d: the 36 retired ids are addressable but NEVER valid. Pinning the
     // exact retired set (not just the total) makes this a real invariant:

@@ -92,6 +92,7 @@ add_library(quant_format
   src/codec/hash_digest.cpp
   src/codec/research_outlier.cpp
   src/codec/research_codebook_merger.cpp
+  src/codec/fusion_imatrix.cpp
   src/codec/vector_quantizer.cpp
   src/codec/quant_engines_core.cpp
   src/codec/quant_engines_fp.cpp

@@ -29,8 +29,8 @@ int main() {
 
     // 1. Format Registry Verification
     std::cout << "[Subsystem 1] Q-Series Format System Verification...\n";
-    SYS_CHECK(quant::FORMAT_COUNT == 138, "FORMAT_COUNT == 138");  // T-KS1 K-shift (was 69)
-    SYS_CHECK(quant::FORMAT_ID_SLOTS == 180, "FORMAT_ID_SLOTS == 180");
+    SYS_CHECK(quant::FORMAT_COUNT == 156, "FORMAT_COUNT == 156");  // D-59 (was 138 T-KS1, was 69)
+    SYS_CHECK(quant::FORMAT_ID_SLOTS == 195, "FORMAT_ID_SLOTS == 195");
     int live_formats = 0;
     for (int i = 0; i < quant::FORMAT_ID_SLOTS; i++) {
         auto fmt = static_cast<quant::Format>(i);
@@ -42,8 +42,9 @@ int main() {
         }
     }
     SYS_CHECK(live_formats == quant::FORMAT_COUNT, "live format count matches FORMAT_COUNT");
-    std::cout << "  -> PASSED: All 69 live formats verified (base + plain M/H + GRP base + GRP M/H + MX); "
-              << quant::FORMAT_ID_SLOTS << " id slots, 36 retired!\n\n";
+    std::cout << "  -> PASSED: All " << quant::FORMAT_COUNT << " live formats verified (base + plain M/H + GRP base + GRP M/H + MX); "
+              << quant::FORMAT_ID_SLOTS << " id slots, "
+              << (quant::FORMAT_ID_SLOTS - quant::FORMAT_COUNT) << " retired!\n\n";
 
     // 2. Hardware Backend Verification
     std::cout << "[Subsystem 2] Hardware Compute Backend & CUDA Probing...\n";
