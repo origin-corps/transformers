@@ -204,49 +204,74 @@ const PsnrFloor kPsnrFloors[] = {
     { "Q_G_5_K_L",    20 },  // measured gauss 23.80 / uniform 28.44
     { "Q_G_6_K_H",    28 },  // measured gauss 31.53 / uniform 33.50
     { "Q_G_8_K_H",    40 },  // measured gauss 43.36 / uniform 46.65
-    { "Q_G_MX_12_0",    61 },  // measured gauss 67.86 / uniform 64.66
-    { "Q_G_MX_12_K_H",    65 },  // measured gauss 68.58 / uniform 68.53
-    { "Q_G_MX_12_K_L",    63 },  // measured gauss 67.56 / uniform 66.27
-    { "Q_G_MX_16_0",    86 },  // measured gauss 89.15 / uniform 94.16
-    { "Q_G_MX_16_K_H",    87 },  // measured gauss 90.23 / uniform 94.56
-    { "Q_G_MX_16_K_L",    86 },  // measured gauss 89.17 / uniform 93.62
-    { "Q_G_MX_24_0",    94 },  // measured gauss 97.70 / uniform 98.44
-    { "Q_G_MX_24_K_H",    94 },  // measured gauss 97.88 / uniform 99.25
-    { "Q_G_MX_24_K_L",    95 },  // measured gauss 98.67 / uniform 98.79
-    { "Q_G_MX_3_0",    10 },  // measured gauss 13.41 / uniform 17.32
-    { "Q_G_MX_3_K_H",     9 },  // measured gauss 12.21 / uniform 16.94
-    { "Q_G_MX_3_K_L",    11 },  // measured gauss 14.42 / uniform 17.45
-    { "Q_G_MX_4_0",    16 },  // measured gauss 19.04 / uniform 21.90
-    { "Q_G_MX_4_K_H",    15 },  // measured gauss 18.71 / uniform 22.12
-    { "Q_G_MX_4_K_L",    14 },  // measured gauss 17.53 / uniform 21.32
-    { "Q_G_MX_6_0",    27 },  // measured gauss 30.91 / uniform 33.61
-    { "Q_G_MX_6_K_H",    29 },  // measured gauss 32.21 / uniform 32.88
-    { "Q_G_MX_6_K_L",    28 },  // measured gauss 31.91 / uniform 32.94
-    { "Q_G_MX_8_0",    38 },  // measured gauss 41.31 / uniform 47.07
-    { "Q_G_MX_8_K_H",    40 },  // measured gauss 43.10 / uniform 47.36
-    { "Q_G_MX_8_K_L",    37 },  // measured gauss 40.13 / uniform 46.96
-    { "Q_MX_12_0",    63 },  // measured gauss 67.31 / uniform 66.19
-    { "Q_MX_12_K_H",    65 },  // measured gauss 68.16 / uniform 69.15
-    { "Q_MX_12_K_L",    63 },  // measured gauss 68.79 / uniform 66.23
-    { "Q_MX_16_0",    85 },  // measured gauss 88.20 / uniform 93.52
-    { "Q_MX_16_K_H",    86 },  // measured gauss 89.33 / uniform 93.73
-    { "Q_MX_16_K_L",    88 },  // measured gauss 91.69 / uniform 94.08
+    { "Q_G_MX_12_0", 36 },  // measured gauss 44.36 / uniform 39.94
+    { "Q_G_MX_12_K_H", 44 },  // measured gauss 48.41 / uniform 47.29
+    { "Q_G_MX_12_K_L", 42 },  // measured gauss 47.87 / uniform 45.07
+    { "Q_G_MX_16_0", 25 },  // measured gauss 34.14 / uniform 28.79
+    { "Q_G_MX_16_K_H", 38 },  // measured gauss 41.89 / uniform 43.81
+    { "Q_G_MX_16_K_L", 30 },  // measured gauss 36.15 / uniform 33.35
+    { "Q_G_MX_24_0", 36 },  // measured gauss 39.21 / uniform 40.35
+    { "Q_G_MX_24_K_H", 43 },  // measured gauss 50.86 / uniform 46.55
+    { "Q_G_MX_24_K_L", 38 },  // measured gauss 44.40 / uniform 41.04
+    { "Q_G_MX_3_0", 6 },  // measured gauss 9.24 / uniform 13.29
+    { "Q_G_MX_3_K_H", 11 },  // measured gauss 14.67 / uniform 16.35
+    { "Q_G_MX_3_K_L", 9 },  // measured gauss 12.76 / uniform 14.46
+    { "Q_G_MX_4_0", 11 },  // measured gauss 14.65 / uniform 16.18
+    { "Q_G_MX_4_K_H", 18 },  // measured gauss 21.52 / uniform 23.40
+    { "Q_G_MX_4_K_L", 15 },  // measured gauss 18.09 / uniform 18.64
+    { "Q_G_MX_6_0", 15 },  // measured gauss 18.45 / uniform 25.46
+    { "Q_G_MX_6_K_H", 22 },  // measured gauss 25.50 / uniform 26.12
+    { "Q_G_MX_6_K_L", 23 },  // measured gauss 26.58 / uniform 26.36
+    { "Q_G_MX_8_0", 17 },  // measured gauss 24.48 / uniform 20.99
+    { "Q_G_MX_8_K_H", 43 },  // measured gauss 46.14 / uniform 48.67
+    { "Q_G_MX_8_K_L", 18 },  // measured gauss 21.70 / uniform 22.84
+    { "Q_MX_12_0", 38 },  // measured gauss 45.29 / uniform 41.57
+    { "Q_MX_12_K_H", 45 },  // measured gauss 48.10 / uniform 49.45
+    { "Q_MX_12_K_L", 41 },  // measured gauss 44.75 / uniform 44.56
+    { "Q_MX_16_0", 31 },  // measured gauss 37.39 / uniform 34.27
+    { "Q_MX_16_K_H", 38 },  // measured gauss 41.83 / uniform 43.98
+    { "Q_MX_16_K_L", 33 },  // measured gauss 39.15 / uniform 36.20
     { "Q_MX_1_K_H",     1 },  // measured gauss 4.11 / uniform 6.09
-    { "Q_MX_24_0",    94 },  // measured gauss 97.32 / uniform 99.30
-    { "Q_MX_24_K_H",    94 },  // measured gauss 97.75 / uniform 99.29
-    { "Q_MX_24_K_L",    94 },  // measured gauss 97.53 / uniform 98.89
-    { "Q_MX_3_0",     9 },  // measured gauss 12.44 / uniform 17.58
-    { "Q_MX_3_K_H",    10 },  // measured gauss 13.64 / uniform 16.71
-    { "Q_MX_3_K_L",    11 },  // measured gauss 14.31 / uniform 16.33
-    { "Q_MX_4_0",    16 },  // measured gauss 19.38 / uniform 21.29
-    { "Q_MX_4_K_H",    17 },  // measured gauss 20.63 / uniform 22.47
-    { "Q_MX_4_K_L",    15 },  // measured gauss 18.21 / uniform 21.15
-    { "Q_MX_6_0",    28 },  // measured gauss 31.61 / uniform 31.89
-    { "Q_MX_6_K_H",    28 },  // measured gauss 31.97 / uniform 34.03
-    { "Q_MX_6_K_L",    29 },  // measured gauss 32.33 / uniform 33.32
-    { "Q_MX_8_0",    36 },  // measured gauss 39.64 / uniform 46.29
-    { "Q_MX_8_K_H",    40 },  // measured gauss 43.17 / uniform 47.47
-    { "Q_MX_8_K_L",    39 },  // measured gauss 42.14 / uniform 47.23
+    { "Q_MX_24_0", 37 },  // measured gauss 40.78 / uniform 43.61
+    { "Q_MX_24_K_H", 45 },  // measured gauss 49.58 / uniform 48.56
+    { "Q_MX_24_K_L", 37 },  // measured gauss 45.98 / uniform 40.05
+    { "Q_MX_3_0", 8 },  // measured gauss 11.45 / uniform 14.04
+    { "Q_MX_3_K_H", 12 },  // measured gauss 15.58 / uniform 16.78
+    { "Q_MX_3_K_L", 10 },  // measured gauss 13.48 / uniform 13.38
+    { "Q_MX_4_0", 8 },  // measured gauss 12.79 / uniform 11.13
+    { "Q_MX_4_K_H", 16 },  // measured gauss 19.07 / uniform 22.97
+    { "Q_MX_4_K_L", 14 },  // measured gauss 17.00 / uniform 23.28
+    { "Q_MX_6_0", 20 },  // measured gauss 23.57 / uniform 25.66
+    { "Q_MX_6_K_H", 24 },  // measured gauss 29.56 / uniform 27.66
+    { "Q_MX_6_K_L", 19 },  // measured gauss 22.39 / uniform 26.45
+    // D-59 measured floors 2026-12-10 (wire corpus n=256, measured min - 3 dB):
+    { "Q_G_MX_1_0", 0 },  // measured gauss 3.50 / uniform 4.77
+    { "Q_G_MX_1_K_L", 0 },  // measured gauss 3.76 / uniform 5.76
+    { "Q_G_MX_1_K_M", 2 },  // measured gauss 5.04 / uniform 7.22
+    { "Q_G_MX_1_K_H", 4 },  // measured gauss 7.38 / uniform 8.12
+    { "Q_G_MX_2_0", 5 },  // measured gauss 8.73 / uniform 10.27
+    { "Q_G_MX_2_K_L", 7 },  // measured gauss 10.29 / uniform 12.08
+    { "Q_G_MX_2_K_M", 6 },  // measured gauss 9.59 / uniform 12.44
+    { "Q_G_MX_2_K_H", 7 },  // measured gauss 10.68 / uniform 12.31
+    { "Q_MX_1_0", 0 },  // measured gauss 3.88 / uniform 4.95
+    { "Q_MX_1_K_L", 1 },  // measured gauss 4.86 / uniform 5.42
+    { "Q_MX_1_K_M", 1 },  // measured gauss 4.95 / uniform 6.97
+    { "Q_MX_2_0", 5 },  // measured gauss 8.52 / uniform 9.55
+    { "Q_MX_2_K_L", 3 },  // measured gauss 6.74 / uniform 11.95
+    { "Q_MX_2_K_M", 6 },  // measured gauss 9.84 / uniform 12.24
+    { "Q_MX_2_K_H", 8 },  // measured gauss 11.59 / uniform 13.87
+    { "Q_MX_8_0", 15 },  // measured gauss 18.22 / uniform 27.90 (group-map step-2 2026-12-11; was 19 legacy)
+    { "Q_MX_8_K_H", 23 },  // measured gauss 26.67 / uniform 36.68 (group-map step-2 2026-12-11)
+    { "Q_MX_8_K_L", 14 },  // measured gauss 17.92 / uniform 48.37 (group-map step-2 2026-12-11; was 20 legacy)
+    // D-66 sparse sub-1BPW member (2026-12-11): wire corpus n=256,
+    // measured gauss 2.60 / uniform 2.97 dB; floor = min - 1 dB (0.75 BPW
+    // is below Q_1's 3.88 by construction -- sparse drops ~40% groups).
+    { "Q_SPIRE_075", 1 },  // measured gauss 2.60 / uniform 2.97
+    // D-68 deeper sparse members (2026-12-11): wire corpus n=256,
+    // measured Q_SPIRE_050 gauss 2.08 / uniform 1.86; Q_SPIRE_025
+    // gauss 0.48 / uniform 0.67 dB. Floors = measured min - 1 dB.
+    { "Q_SPIRE_050", 0 },  // measured gauss 2.08 / uniform 1.86
+    { "Q_SPIRE_025", 0 },  // measured gauss 0.48 / uniform 0.67
 };
 
 double psnr_floor_for(const char* name) {

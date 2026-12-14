@@ -127,9 +127,10 @@ void test_flash_attention_reference() {
     }
     Tensor mask({B, H, N, N});
     mask.fill(-INFINITY);
-    for (int i = 0; i < N; i++)
-        for (int j = 0; j <= i; j++)
-            mask.data<float>()[i * N + j] = 0.0f;
+    for (int h = 0; h < H; h++)
+        for (int i = 0; i < N; i++)
+            for (int j = 0; j <= i; j++)
+                mask.data<float>()[((0 * H + h) * N + i) * N + j] = 0.0f;
 
     Tensor fa_out = flash_attention_forward(Q, K, V, mask, 0.0f);
 

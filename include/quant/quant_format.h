@@ -56,6 +56,35 @@ constexpr uint32_t QUANT_FLAG_WIRE_SECTION = 1u << 1;
 constexpr uint32_t QUANT_CONTRACT_GENERATION = 1u;
 constexpr size_t QUANT_SHA256_TAG_BYTES = 32;
 
+// ===========================================================================
+// QuantMagic container v1 (spec: .plan/docs/operation-clean/
+// QUANTMAGIC-SPEC-2026-12-10.md). Optional fixed-size prefix before
+// QuantHeader, GGUF-style: "QMGC" magic + packed version + header_len +
+// flags + total_len. The QuantHeader payload underneath is byte-identical
+// to a legacy QUA1 file; readers sniff the first 4 bytes and accept both.
+// Format ids are never renumbered — versioning lives here (container) and
+// in the per-format cell-table codec generation.
+// ===========================================================================
+constexpr char QUANTMAGIC_MAGIC[4] = {'Q', 'M', 'G', 'C'};
+constexpr uint32_t QUANTMAGIC_VERSION = (1u << 22); // major 1, minor 0, patch 0
+constexpr uint32_t QUANTMAGIC_MAX_SUPPORTED_MAJOR = 1u;
+constexpr size_t QUANTMAGIC_PREFIX_BYTES = 24; // magic4 ver4 hlen4 flags4 totlen8
+constexpr uint32_t QUANT_FLAG_QUANTMAGIC = 1u << 1;
+constexpr uint32_t QUANT_FLAG_HAS_CELL_TABLE = 1u << 2;
+
+#pragma pack(push, 1)
+// One QuantMagic cell-table record (16 bytes): codec generation per format.
+struct QuantCellRecord {
+    uint8_t  format_id;
+    uint8_t  codec_gen;     // 0 = legacy generation (all current codecs)
+    uint16_t reserved;      // must be 0 in v1
+    uint32_t block_count;
+    uint32_t payload_bytes; // sum of codebook + indices bytes for this format
+    uint32_t reserved2;     // must be 0 in v1
+};
+#pragma pack(pop)
+static_assert(sizeof(QuantCellRecord) == 16, "QuantCellRecord is 16 bytes on disk in v1");
+
 class QuantWriter {
 public:
     explicit QuantWriter(const std::string& path);
@@ -71,6 +100,16 @@ public:
                             const std::vector<std::string>& names);
     void close();
 
+    // QuantMagic container opt-in (see QUANTMAGIC_* constants above): when
+    // true, write_header emits the 24-byte "QMGC" prefix before QuantHeader.
+    // Default false = byte-identical legacy QUA1 output. Call before
+    // write_header.
+    void set_quantmagic(bool on) { quantmagic_ = on; }
+    // Optional QuantMagic cell table: call after write_header, before
+    // write_format_table. Records per-format codec generation + payload
+    // accounting. The D-45 hashed payload starts after the cell table.
+    void write_cell_table(const std::vector<QuantCellRecord>& cells);
+    
 private:
     std::ofstream file_;
     struct BlobIndex { size_t offset; size_t size; };
@@ -79,6 +118,10 @@ private:
     std::string path_;
     size_t payload_start_ = 0;
     uint32_t flags_ = 0;
+    // QuantMagic: opt-in flag, cell-table marker, QuantHeader offset (0 legacy).
+    bool quantmagic_ = false;
+    bool cell_table_written_ = false;
+    size_t header_start_ = 0;
 };
 
 class QuantReader {
@@ -159,6 +202,18 @@ public:
     // True when a D-45 SHA256 trailer is present.
     bool has_sha256_tag() const { return (header_.flags & QUANT_FLAG_SHA256_TAG) != 0; }
 
+    // QuantMagic container (spec QUANTMAGIC-SPEC-2026-12-10.md): true when the
+    // file carries a "QMGC" prefix. Legacy QUA1 files report false.
+    bool is_quantmagic() const { return is_quantmagic_; }
+    uint32_t quantmagic_version() const { return quantmagic_version_; }
+    const std::vector<QuantCellRecord>& cell_table() const { return cells_; }
+    // Codec generation recorded for a format in the cell table (0 = legacy
+    // generation; also returned for files without a cell table).
+    uint8_t codec_gen(Format f) const {
+        for (const auto& c : cells_) if (c.format_id == (uint8_t)f) return c.codec_gen;
+        return 0;
+    }
+
     // Get format info for a tensor
     std::vector<Format> tensor_formats(const std::string& name) const;
 
@@ -180,6 +235,13 @@ private:
     mutable std::vector<FormatBlockEntry> cached_ft_;
     std::vector<size_t> block_offsets_;   // per-block byte offset from file start
     bool valid_ = false; // P0: set true only after full header walk succeeds
+    // QuantMagic: QuantHeader offset (0 legacy, header_len for QMGC), prefix
+    // flags/version, and the parsed cell table (empty for legacy files).
+    size_t header_start_ = 0;
+    uint32_t prefix_flags_ = 0;
+    uint32_t quantmagic_version_ = 0;
+    bool is_quantmagic_ = false;
+    std::vector<QuantCellRecord> cells_;
 };
 
 // ===========================================================================

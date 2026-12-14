@@ -194,12 +194,48 @@ enum class Format : uint8_t {
     // --- retired/reserved ids gap ---
     Q_F8_E4M3        = 173,   // 8.00  LOCKED
     Q_F8_E5M2        = 174,   // 8.00  LOCKED
+    // --- D-59 completion (2026-12-10): ids appended after 174, no renumber.
+    // MX base-1 completion + MX base-2 full family (plain + GRP). 1.00/1.25
+    // at base-1 are provably uniform (zero metadata bits at 1.00 BPW); the
+    // rest are group-map quad mixes (see block_codec.cpp fusion_group_mix).
+    Q_MX_1_0         = 175,   // 1.00 (uniform by proof)
+    Q_MX_1_K_L       = 176,   // 1.25 (uniform by proof)
+    Q_MX_1_K_M       = 177,   // 1.50 (group-map mix)
+    Q_G_MX_1_0       = 178,   // 1.00 (uniform by proof)
+    Q_G_MX_1_K_L     = 179,   // 1.25 (uniform by proof)
+    Q_G_MX_1_K_M     = 180,   // 1.50 (group-map mix)
+    Q_G_MX_1_K_H     = 181,   // 1.75 (group-map mix)
+    Q_MX_2_0         = 182,   // 2.00 (group-map mix)
+    Q_MX_2_K_L       = 183,   // 2.25 (group-map mix)
+    Q_MX_2_K_M       = 184,   // 2.50 (group-map mix)
+    Q_MX_2_K_H       = 185,   // 2.75 (group-map mix)
+    Q_G_MX_2_0       = 186,   // 2.00 (group-map mix)
+    Q_G_MX_2_K_L     = 187,   // 2.25 (group-map mix)
+    Q_G_MX_2_K_M     = 188,   // 2.50 (group-map mix)
+    Q_G_MX_2_K_H     = 189,   // 2.75 (group-map mix)
+    // --- D-66 sparse sub-1BPW member (2026-12-11): ids appended after 189.
+    // Q_SPIRE_075 (0.75 BPW): 16-group zero-map (1 bit/group) + per-16w
+    // RMS scale (FP16, slot-funded) + 1 sign bit per kept weight. Exists so
+    // fusion-imatrix has a member CHEAPER than Q_1: at target 1.00 BPW the
+    // allocator can now spend ~0.25 BPW of downgrade savings on real
+    // upgrades (Q_2/Q_3) instead of collapsing every block to uniform Q_1.
+    Q_SPIRE_075      = 190,   // 0.75 (group-sparse sign)
+    // --- D-68 deeper sparse members (2026-12-11, operator order): same
+    // spire wire at lower claimed BPW (0.50 / 0.25). The claimed BPW only
+    // changes how many groups the encoder keeps under the budget guard;
+    // the wire layout is identical, so decode is rate-agnostic. Exists so
+    // the allocator can spend LESS on near-irrelevant groups and more on
+    // the sensitive ones (0.001-class members are the same idea at the
+    // limit: keep almost nothing).
+    Q_SPIRE_050      = 191,   // 0.50 (group-sparse sign, deeper)
+    Q_SPIRE_025      = 192,   // 0.25 (group-sparse sign, deepest)
 };
 
 // FORMAT_ID_SLOTS: size of the raw id address space - never shrinks.
-// FORMAT_COUNT: number of LIVE formats (the ladder).
-constexpr int FORMAT_ID_SLOTS = 180;
-constexpr int FORMAT_COUNT    = 138;
+// FORMAT_COUNT: number of LIVE formats (the ladder). D-59: 138 -> 153
+// (ids 175-189 appended after 174; no renumbering; slots 180 -> 195).
+constexpr int FORMAT_ID_SLOTS = 195;
+constexpr int FORMAT_COUNT    = 156;  // D-68: +Q_SPIRE_050/025 (was 154 D-66, was 153 D-59)
 
 // Validity table - the single truth for "is this a live format". Replaces
 // every id-range predicate and every `wire_fmt < FORMAT_COUNT` clamp site.
@@ -221,13 +257,23 @@ constexpr bool kFormatValid[FORMAT_ID_SLOTS] = {
     true, true, true, true, true, true, true, true, true, true,
     true, true, true, true, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false, false, false,
-    false, false, false, true, true, false, false, false, false, false,
+    false, false, false, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true,
+    true, true, true, false, false,
 };
 inline bool format_is_valid(Format f) {
     const int v = (int)f;
     return v >= 0 && v < FORMAT_ID_SLOTS && kFormatValid[v];
 }
 
+// FUSION naming layer (R-3, 2026-12-11; ruling FUSION-FORMATS-2026-12-09):
+// the MX family is named FUSION because more than one format is mixed
+// inside it. Naming layer ONLY: ids and wire layouts are unchanged
+// (ids are raw bytes in .quant with no version tag). format_name()
+// returns the canonical MX spelling (wire truth, unchanged — every
+// existing test/file keeps working); format_fusion_name() returns the
+// FUSION display name; format_name_is_fusion_alias() accepts the MX
+// spelling as a formerly-known-as alias for FUSION names in parsers.
 inline const char* format_name(Format f) {
     switch (f) {
         case Format::Q_1: return "Q_1";
@@ -368,8 +414,45 @@ inline const char* format_name(Format f) {
         case Format::Q_MX_1_K_H: return "Q_MX_1_K_H";
         case Format::Q_F8_E4M3: return "Q_F8_E4M3";
         case Format::Q_F8_E5M2: return "Q_F8_E5M2";
+        case Format::Q_MX_1_0: return "Q_MX_1_0";
+        case Format::Q_MX_1_K_L: return "Q_MX_1_K_L";
+        case Format::Q_MX_1_K_M: return "Q_MX_1_K_M";
+        case Format::Q_G_MX_1_0: return "Q_G_MX_1_0";
+        case Format::Q_G_MX_1_K_L: return "Q_G_MX_1_K_L";
+        case Format::Q_G_MX_1_K_M: return "Q_G_MX_1_K_M";
+        case Format::Q_G_MX_1_K_H: return "Q_G_MX_1_K_H";
+        case Format::Q_MX_2_0: return "Q_MX_2_0";
+        case Format::Q_MX_2_K_L: return "Q_MX_2_K_L";
+        case Format::Q_MX_2_K_M: return "Q_MX_2_K_M";
+        case Format::Q_MX_2_K_H: return "Q_MX_2_K_H";
+        case Format::Q_G_MX_2_0: return "Q_G_MX_2_0";
+        case Format::Q_G_MX_2_K_L: return "Q_G_MX_2_K_L";
+        case Format::Q_G_MX_2_K_M: return "Q_G_MX_2_K_M";
+        case Format::Q_G_MX_2_K_H: return "Q_G_MX_2_K_H";
+        case Format::Q_SPIRE_075: return "Q_SPIRE_075";
+        case Format::Q_SPIRE_050: return "Q_SPIRE_050";
+        case Format::Q_SPIRE_025: return "Q_SPIRE_025";
         default: return nullptr;
     }
+}
+
+// FUSION display name (R-3): identical to format_name() except the MX
+// family reads FUSION. Returns nullptr for retired/unknown ids (same
+// contract as format_name). Wire truth unchanged.
+inline const char* format_fusion_name(Format f) {
+    const char* n = format_name(f);
+    if (!n) return nullptr;
+    // Strip "Q_" prefix, replace "_MX_" with "_FUSION_".
+    static thread_local char buf[64];
+    const char* mx = std::strstr(n, "_MX_");
+    if (!mx) return n;
+    const size_t pre = (size_t)(mx - n);  // e.g. "Q" or "Q_G"
+    std::snprintf(buf, sizeof(buf), "%.*s_FUSION_%s", (int)pre, n, mx + 4);
+    return buf;
+}
+inline bool format_is_fusion_family(Format f) {
+    const char* n = format_name(f);
+    return n && std::strstr(n, "_MX_") != nullptr;
 }
 
 // format_bpw = WIRE truth (G-5: the name says X => the wire costs exactly
@@ -514,6 +597,24 @@ inline float format_bpw(Format f) {
         case Format::Q_MX_1_K_H: return 1.75f;
         case Format::Q_F8_E4M3: return 8.00f;
         case Format::Q_F8_E5M2: return 8.00f;
+        case Format::Q_MX_1_0: return 1.00f;
+        case Format::Q_MX_1_K_L: return 1.25f;
+        case Format::Q_MX_1_K_M: return 1.50f;
+        case Format::Q_G_MX_1_0: return 1.00f;
+        case Format::Q_G_MX_1_K_L: return 1.25f;
+        case Format::Q_G_MX_1_K_M: return 1.50f;
+        case Format::Q_G_MX_1_K_H: return 1.75f;
+        case Format::Q_MX_2_0: return 2.00f;
+        case Format::Q_MX_2_K_L: return 2.25f;
+        case Format::Q_MX_2_K_M: return 2.50f;
+        case Format::Q_MX_2_K_H: return 2.75f;
+        case Format::Q_G_MX_2_0: return 2.00f;
+        case Format::Q_G_MX_2_K_L: return 2.25f;
+        case Format::Q_G_MX_2_K_M: return 2.50f;
+        case Format::Q_G_MX_2_K_H: return 2.75f;
+        case Format::Q_SPIRE_075: return 0.75f;
+        case Format::Q_SPIRE_050: return 0.50f;
+        case Format::Q_SPIRE_025: return 0.25f;
         default: return 0.0f;
     }
 }
@@ -553,7 +654,8 @@ inline bool format_is_locked(Format f) {
     const int v = (int)f;
     if (!format_is_valid(f)) return false;
     return (v >= 73 && v <= 90) || (v >= 91 && v <= 104) ||
-           (v >= 105 && v <= 153) || v == 173 || v == 174;
+           (v >= 105 && v <= 153) || v == 173 || v == 174 ||
+           (v >= 175 && v <= 189);
 }
 
 // Is a real quantize_block_all / dequantize_block_all codec wired for this id?
@@ -617,6 +719,10 @@ inline int format_base_bits(Format f) {
     if (v >= 146 && v <= 152) return kMxB[(v - 146) % 7];   // Q_G_MX_*_K_H (D-38)
     if (v == 153) return 1;                             // Q_MX_1_K_H (D-40)
     if (v == 173 || v == 174) return 8;                 // Q_F8_E4M3 / Q_F8_E5M2 (D-39)
+    // D-59 (2026-12-10): base-1 completion + base-2 family.
+    if (v >= 175 && v <= 181) return 1;                 // Q_MX_1_* / Q_G_MX_1_*
+    if (v >= 182 && v <= 189) return 2;                 // Q_MX_2_* / Q_G_MX_2_*
+    if (v >= 190 && v <= 192) return 1;                 // Q_SPIRE_* (D-66/D-68): sign bit on kept weights
     return 0;                                            // retired / unknown
 }
 

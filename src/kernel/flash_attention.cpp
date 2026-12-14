@@ -41,6 +41,23 @@ Tensor flash_attention_forward(const Tensor& Q, const Tensor& K, const Tensor& V
     static thread_local std::uniform_real_distribution<float> drop_dist(0.0f, 1.0f);
 
     int64_t B = Q.dim(0), H = Q.dim(1), N = Q.dim(2), D = Q.dim(3);
+    // R-14 (Fusion Attention): K/V sequence length M may EXCEED N (KV cache:
+    // Q is the new chunk, K/V hold the full history). The old kernel assumed
+    // M == N everywhere (k_ptr stride, mask index i*N+j, causal j>i), so any
+    // cached long-context call read garbage. M is derived from K here and
+    // every stride/index below uses M for K/V and N for Q.
+    const int64_t M = K.dim(2);
+    // Per-head mask support (R-14): mask may be {1,1,N,M} (shared, legacy),
+    // {B,H,N,M} (per-head), or {N,M} (flattened shared). Anything else is
+    // treated as shared-{1,1} only when its numel matches N*M or B*H*N*M;
+    // otherwise the mask is ignored beyond the causal rule (fail-safe:
+    // never read OOB). mask_stride selects the plane offset per (b,h).
+    int64_t mask_stride = N * M;  // bytes-per-plane in floats for shared
+    bool mask_per_head = false;
+    if (mask.numel() > 0 && mask.rank() >= 4 && mask.dim(2) == N && mask.dim(3) == M) {
+        if (mask.dim(0) == B && mask.dim(1) == H) { mask_per_head = true; mask_stride = N * M; }
+        else if (mask.dim(0) == 1 && mask.dim(1) == 1) { mask_per_head = false; mask_stride = N * M; }
+    }
     // BUGFIX: guard head_dim==0 / seq==0 (and non-positive batch/heads):
     // sqrt(0) scale would be +INF and the output/normalize math would
     // divide by zero. Return an empty tensor instead of NaN-poisoning.
@@ -76,11 +93,12 @@ Tensor flash_attention_forward(const Tensor& Q, const Tensor& K, const Tensor& V
         for (int64_t h = 0; h < H; ++h) {
             int64_t bh_off = (b * H + h) * N * D;
             const float* q_ptr = q + (b * H + h) * N * D;
-            const float* k_ptr = k + (b * H + h) * N * D;
-            const float* v_ptr = v + (b * H + h) * N * D;
+            const float* k_ptr = k + (b * H + h) * M * D;
+            const float* v_ptr = v + (b * H + h) * M * D;
+            const float* m_ptr = m ? (m + (mask_per_head ? (b * H + h) * mask_stride : 0)) : nullptr;
 
-            for (int64_t jb = 0; jb < N; jb += block) {
-                int64_t j_end = std::min(jb + block, N);
+            for (int64_t jb = 0; jb < M; jb += block) {
+                int64_t j_end = std::min(jb + block, M);
                 int64_t k_block = j_end - jb;
 
                 std::vector<float> k_block_data(k_block * D);
@@ -109,11 +127,25 @@ Tensor flash_attention_forward(const Tensor& Q, const Tensor& K, const Tensor& V
                         float masked = dot * scale;
                         // BUGFIX: NaN mask guard — NaN mask entries would
                         // propagate NaN into scores; treat as -INF (masked).
-                        if (m) {
-                            float mv = m[i * N + (jb + j)];
-                            masked += std::isfinite(mv) ? mv : -INFINITY;
+                        if (m_ptr) {
+                            float mv = m_ptr[i * M + (jb + j)];
+                            // Mask REPLACES the score (additive-mask API):
+                            // -INF/NaN entries mean "masked out"; any finite
+                            // entry is an additive bias. Adding -INF to
+                            // `masked` turned a biased score into -INF only
+                            // when the bias itself was -INF, but a finite bias
+                            // (e.g. 0.0 allowed position in a causal mask)
+                            // must NOT also keep the raw score — the caller's
+                            // reference defines allowed = score, blocked =
+                            // excluded. Previous `masked += mv` double-counted
+                            // the causal rule below (masked AND additive).
+                            if (!std::isfinite(mv)) masked = -INFINITY;
+                            else masked += mv;
                         }
-                        if (causal && (jb + j) > i) masked = -INFINITY;
+                        // Causal with cache offset: query i attends keys
+                        // [0, M-N+i]; key j > M-N+i is future. When M==N
+                        // this reduces to the classic j>i rule.
+                        if (causal && (jb + j) > (M - N + i)) masked = -INFINITY;
                         if (do_drop) {
                             // Element-wise attention dropout on the raw
                             // scores: one Bernoulli draw per (i, j) element.

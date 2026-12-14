@@ -231,15 +231,35 @@ QuantWriter::~QuantWriter() {
 
 void QuantWriter::write_header(const QuantHeader& hdr, const uint8_t* config_data) {
     if (!file_.is_open()) return;
-    file_.write(hdr.magic, 4);
-    file_.write((const char*)&hdr.version, sizeof(hdr.version));
-    file_.write((const char*)&hdr.flags, sizeof(hdr.flags));
-    file_.write((const char*)&hdr.config_size, sizeof(hdr.config_size));
-    if (config_data && hdr.config_size > 0) {
-        file_.write((const char*)config_data, hdr.config_size);
+    QuantHeader h = hdr;
+    if (quantmagic_) {
+        // QuantMagic v1 prefix (QUANTMAGIC-SPEC-2026-12-10.md §3): magic,
+        // packed version, header_len, flags, total_len placeholder (patched
+        // in close() once the final size is known). The QuantHeader payload
+        // below is byte-identical to a legacy QUA1 file.
+        uint32_t ver = QUANTMAGIC_VERSION;
+        uint32_t hlen = (uint32_t)QUANTMAGIC_PREFIX_BYTES;
+        uint32_t pflags = QUANT_FLAG_QUANTMAGIC;
+        uint64_t total_len = 0;
+        file_.write(QUANTMAGIC_MAGIC, 4);
+        file_.write((const char*)&ver, sizeof(ver));
+        file_.write((const char*)&hlen, sizeof(hlen));
+        file_.write((const char*)&pflags, sizeof(pflags));
+        file_.write((const char*)&total_len, sizeof(total_len));
+        h.flags |= QUANT_FLAG_QUANTMAGIC;
+        header_start_ = (size_t)file_.tellp();
+    }
+    file_.write(h.magic, 4);
+    file_.write((const char*)&h.version, sizeof(h.version));
+    file_.write((const char*)&h.flags, sizeof(h.flags));
+    file_.write((const char*)&h.config_size, sizeof(h.config_size));
+    if (config_data && h.config_size > 0) {
+        file_.write((const char*)config_data, h.config_size);
     }
     // D-45: remember payload start + written flags for the SHA256 trailer.
-    flags_ = hdr.flags;
+    // Payload = bytes after QuantHeader+config (QuantMagic prefix excluded,
+    // cell table included — see write_cell_table).
+    flags_ = h.flags;
     file_.flush();
     payload_start_ = (size_t)file_.tellp();
 }
@@ -372,11 +392,34 @@ void QuantWriter::close() {
     if (!io) return;
     io.seekp((std::streamoff)end);
     io.write((const char*)tag, (std::streamsize)QUANT_SHA256_TAG_BYTES);
-    // set D-45 flag bit (offset 8 = after magic[4] + version[4])
+    // set D-45 flag bit (offset header_start+8 = after magic[4] + version[4])
     uint32_t flags = flags_ | QUANT_FLAG_SHA256_TAG;
-    io.seekp(8);
+    io.seekp((std::streamoff)(header_start_ + 8));
     io.write((const char*)&flags, sizeof(flags));
+    if (quantmagic_) {
+        // QuantMagic: patch total_len (offset 16) + prefix flags (offset 12).
+        uint64_t total_len = (uint64_t)(end + QUANT_SHA256_TAG_BYTES);
+        io.seekp(16);
+        io.write((const char*)&total_len, sizeof(total_len));
+        uint32_t pflags = QUANT_FLAG_QUANTMAGIC;
+        if (cell_table_written_) pflags |= QUANT_FLAG_HAS_CELL_TABLE;
+        io.seekp(12);
+        io.write((const char*)&pflags, sizeof(pflags));
+    }
     io.close();
+}
+
+void QuantWriter::write_cell_table(const std::vector<QuantCellRecord>& cells) {
+    if (!file_.is_open()) return;
+    // QuantMagic cell table (spec §4): u32 count + 16-byte records. Written
+    // after write_header (i.e. after QuantHeader+config), before the format
+    // table. Part of the D-45 hashed payload (payload_start_ unchanged).
+    uint32_t num = (uint32_t)cells.size();
+    file_.write((const char*)&num, sizeof(num));
+    for (const auto& c : cells) {
+        file_.write((const char*)&c, sizeof(QuantCellRecord));
+    }
+    cell_table_written_ = true;
 }
 
 // ===========================================================================
@@ -398,7 +441,30 @@ QuantReader::QuantReader(const std::string& path)
     file_size_ = mapped_file_->size();
 
     if (file_size_ < sizeof(QuantHeader)) return;
-    memcpy(&header_, data_, sizeof(QuantHeader));
+
+    // QuantMagic sniff (spec QUANTMAGIC-SPEC-2026-12-10.md §3): "QMGC"
+    // prefix before QuantHeader. Fail closed on unknown major version,
+    // truncated prefix, or total_len mismatch. Legacy "QUA1" path unchanged.
+    header_start_ = 0;
+    if (file_size_ >= QUANTMAGIC_PREFIX_BYTES &&
+        memcmp(data_, QUANTMAGIC_MAGIC, 4) == 0) {
+        uint32_t ver, hlen, pflags;
+        uint64_t total_len;
+        memcpy(&ver, data_ + 4, sizeof(ver));
+        memcpy(&hlen, data_ + 8, sizeof(hlen));
+        memcpy(&pflags, data_ + 12, sizeof(pflags));
+        memcpy(&total_len, data_ + 16, sizeof(total_len));
+        const uint32_t major = ver >> 22;
+        if (major > QUANTMAGIC_MAX_SUPPORTED_MAJOR) return;
+        if (hlen < QUANTMAGIC_PREFIX_BYTES) return;
+        if ((size_t)hlen + sizeof(QuantHeader) > file_size_) return;
+        if (total_len != 0 && total_len != (uint64_t)file_size_) return;
+        is_quantmagic_ = true;
+        quantmagic_version_ = ver;
+        prefix_flags_ = pflags;
+        header_start_ = hlen;
+    }
+    memcpy(&header_, data_ + header_start_, sizeof(QuantHeader));
 
     if (memcmp(header_.magic, "QUA1", 4) != 0) return;
 
@@ -407,8 +473,24 @@ QuantReader::QuantReader(const std::string& path)
     if ((header_.flags & QUANT_FLAG_SHA256_TAG) && eff_size >= QUANT_SHA256_TAG_BYTES)
         eff_size -= QUANT_SHA256_TAG_BYTES;
 
-    format_table_offset_ = sizeof(QuantHeader) + header_.config_size;
+    format_table_offset_ = header_start_ + sizeof(QuantHeader) + header_.config_size;
     if (format_table_offset_ + sizeof(uint32_t) > eff_size) return;
+
+    // QuantMagic cell table (spec §4): sits between config and format table.
+    // Bounded by eff_size; a truncated/corrupt table fails closed.
+    if (is_quantmagic_ && (prefix_flags_ & QUANT_FLAG_HAS_CELL_TABLE)) {
+        uint32_t num_cells;
+        memcpy(&num_cells, data_ + format_table_offset_, sizeof(num_cells));
+        size_t cells_bytes = 4 + (size_t)num_cells * sizeof(QuantCellRecord);
+        if (format_table_offset_ + cells_bytes > eff_size) return;
+        cells_.resize(num_cells);
+        const uint8_t* cp = data_ + format_table_offset_ + 4;
+        for (uint32_t i = 0; i < num_cells; ++i) {
+            memcpy(&cells_[i], cp + (size_t)i * sizeof(QuantCellRecord), sizeof(QuantCellRecord));
+        }
+        format_table_offset_ += cells_bytes;
+        if (format_table_offset_ + sizeof(uint32_t) > eff_size) return;
+    }
 
     const uint8_t* p = data_ + format_table_offset_;
     memcpy(&num_format_blocks_, p, sizeof(num_format_blocks_)); p += sizeof(uint32_t);
@@ -481,9 +563,12 @@ bool QuantReader::verify_integrity() const {
     if (!has_sha256_tag()) return true;
     if (file_size_ < format_table_offset_ + QUANT_SHA256_TAG_BYTES) return false;
     const size_t payload_end = file_size_ - QUANT_SHA256_TAG_BYTES;
-    if (payload_end < format_table_offset_) return false;
-    const size_t payload_len = payload_end - format_table_offset_;
-    const uint8_t* payload = data_ + format_table_offset_;
+    // D-45 hashed payload starts after QuantHeader+config: the QuantMagic
+    // prefix is excluded, the cell table (if any) is included.
+    const size_t payload_start = header_start_ + sizeof(QuantHeader) + header_.config_size;
+    if (payload_end < payload_start) return false;
+    const size_t payload_len = payload_end - payload_start;
+    const uint8_t* payload = data_ + payload_start;
     const uint8_t* tag = data_ + payload_end;
 
     SHA256Ctx c;
@@ -513,9 +598,9 @@ const QuantHeader& QuantReader::header() const {
 std::vector<uint8_t> QuantReader::read_config() const {
     // Guard against a corrupt/truncated header: config must fit in the file.
     if (header_.config_size == 0 || !data_) return {};
-    if (sizeof(QuantHeader) + header_.config_size > file_size_) return {};
+    if (header_start_ + sizeof(QuantHeader) + header_.config_size > file_size_) return {};
     std::vector<uint8_t> cfg(header_.config_size);
-    memcpy(cfg.data(), data_ + sizeof(QuantHeader), header_.config_size);
+    memcpy(cfg.data(), data_ + header_start_ + sizeof(QuantHeader), header_.config_size);
     return cfg;
 }
 

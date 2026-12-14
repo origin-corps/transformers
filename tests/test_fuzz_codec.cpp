@@ -278,6 +278,27 @@ const CapRow kCaps[] = {
     { quant::Format::Q_G_MX_24_K_H, 2.00, false },
     // Q_MX_1_K_H (D-40, 1.75; T-KS3): honest 1.75 wire.
     { quant::Format::Q_MX_1_K_H, 4.00, false },
+    // D-59 completion (2026-12-10, ids 175-189): caps = 2x measured worst
+    // NMSE on the fuzz corpus pass-1 sequence (probe_d59_nmse, same seed).
+    // NOTE honest non-monotonicity: Q_MX_2_K_L (2.25) worst 2.3896 > Q_MX_2_0
+    // (2.00) worst 1.8700 — the outlier-tensor physics bound, same shape as
+    // the base-3 _K_H < _K_L PSNR inversion already pinned in wire floors.
+    // Quality Iteration wave owns fixing this; caps pin measured truth.
+    { quant::Format::Q_MX_1_0, 2.00, false },  // measured worst NMSE 1.0000 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_MX_1_K_L, 2.00, false },  // measured worst NMSE 0.9997 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_MX_1_K_M, 2.00, false },  // measured worst NMSE 0.9979 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_G_MX_1_0, 2.00, false },  // measured worst NMSE 1.0000 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_G_MX_1_K_L, 2.00, false },  // measured worst NMSE 0.9969 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_G_MX_1_K_M, 2.00, false },  // measured worst NMSE 0.9979 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_G_MX_1_K_H, 2.71, false },  // measured worst NMSE 1.3518 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_MX_2_0, 3.74, false },  // measured worst NMSE 1.8700 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_MX_2_K_L, 4.78, false },  // measured worst NMSE 2.3896 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_MX_2_K_M, 1.94, false },  // measured worst NMSE 0.9686 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_MX_2_K_H, 2.00, false },  // measured worst NMSE 0.9974 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_G_MX_2_0, 3.74, false },  // measured worst NMSE 1.8700 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_G_MX_2_K_L, 4.78, false },  // measured worst NMSE 2.3896 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_G_MX_2_K_M, 1.94, false },  // measured worst NMSE 0.9686 (probe_d59_nmse, fuzz corpus pass1)
+    { quant::Format::Q_G_MX_2_K_H, 2.00, false },  // measured worst NMSE 0.9974 (probe_d59_nmse, fuzz corpus pass1)
     // QUAD_MIX GRP — dominant tier governs the cap
     { quant::Format::Q_G_MX_3_K_M,      4.00, false },  // 92% sign tier
     { quant::Format::Q_G_MX_4_K_M,      4.00, false },  // 58.5% sign tier
@@ -286,6 +307,13 @@ const CapRow kCaps[] = {
     { quant::Format::Q_G_MX_12_K_M,     2.00, false },
     { quant::Format::Q_G_MX_16_K_M,     2.00, false },
     { quant::Format::Q_G_MX_24_K_M,     2.00, false },
+    // D-66/D-68 sparse members: worst NMSE bounded by the all-zero
+    // reconstruction (NMSE 1.0) plus scale-fit overshoot on adversarial
+    // tensors; cap 2.00 is the honest envelope (same as D-59 uniform
+    // proofs). Measured passive: fuzz pass-1 will print worst values.
+    { quant::Format::Q_SPIRE_075,       2.00, false },
+    { quant::Format::Q_SPIRE_050,       2.00, false },
+    { quant::Format::Q_SPIRE_025,       2.00, false },
 };
 
 const CapRow& cap_for(quant::Format f) {
