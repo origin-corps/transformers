@@ -239,7 +239,7 @@ int main() {
                 CHECK(finite(n.eh_proj), "eh_proj finite (Q4_0 dequant)");
                 CHECK(finite(n.enorm) && finite(n.hnorm) && finite(n.shared_head_norm) && finite(n.output_norm), "norms finite (F32)");
                 // sanity: RMSNorm weights are near 1
-                double s=0; for (float x : n.enorm) s+=x; 
+                double s=0; for (float x : n.enorm) s+=x;
                 std::printf("  enorm mean=%.4f\n", s / n.enorm.size());
             }
             // honest error path

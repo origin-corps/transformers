@@ -11,9 +11,11 @@ bool model_file_is_gguf(const std::string& path);
 // Runtime GGUF loading (plug-and-play, no conversion step):
 // parses GGUF v2/v3 metadata + tensor infos, dequantizes via the existing
 // gguf_bridge loader, maps llama-arch tensor names onto a DenseModel, and
-// strict-assigns weights. Supported GGML types are exactly the bridge's:
-// F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, Q2_K, Q6_K, Q2_0.
-// Anything else (incl. Q4_K/Q5_K/Q8_K/IQ types), a non-"llama"
+// strict-assigns weights. Supported GGML types are exactly the bridge's
+// (I-5 extended 2026-12-11): F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1,
+// Q2_K, Q4_K, Q5_K, Q6_K, Q8_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S,
+// IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, Q2_0.
+// Anything else, a non-"llama"
 // general.architecture, or a missing required tensor fails loud with a
 // precise error instead of silently loading zeroed weights.
 // On success `out` fully replaces any previous contents.

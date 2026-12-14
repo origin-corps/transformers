@@ -90,6 +90,8 @@ add_library(quant_format
   src/codec/staircheck.cpp
   src/codec/mx_ha.cpp
   src/codec/hash_digest.cpp
+  src/codec/research_outlier.cpp
+  src/codec/research_codebook_merger.cpp
   src/codec/vector_quantizer.cpp
   src/codec/quant_engines_core.cpp
   src/codec/quant_engines_fp.cpp
@@ -123,6 +125,8 @@ add_library(quant_model
   src/model/hybrid_block.cpp
   src/model/hybrid_expert.cpp
   src/model/hybrid_moe_model.cpp
+  src/model/research_mor.cpp
+  src/model/research_ncm.cpp
   src/model/model.cpp
   src/model/kv_cache.cpp
   src/model/kv_cache_quant4.cpp
@@ -285,6 +289,12 @@ add_library(quant_arch_models STATIC
   src/model/arch/deepseek4.cpp
   src/model/arch/hy_v4.cpp
   src/model/arch/xing4.cpp
+  src/model/arch/gemma4.cpp
+  src/model/arch/gemma4_assistant.cpp
+  src/model/arch/qwen2vl.cpp
+  src/model/arch/paddleocr.cpp
+  src/model/arch/hunyuan_vl.cpp
+  src/model/arch/cogvlm.cpp
   src/model/arch_factory.cpp
   src/model/quant_arch_load.cpp
 )
@@ -378,6 +388,7 @@ add_library(quant_trainer
   src/codec/qat.cpp
   src/trainer/finetune.cpp
   src/trainer/fine_tuning.cpp
+  src/trainer/research_eain.cpp
   src/core/log_writer.cpp
   src/trainer/distributed.cpp
   src/trainer/native_weight.cpp
@@ -767,6 +778,13 @@ if(QUANT_BUILD_TOOLS)
     src/server/json_parser.cpp
   )
   target_link_libraries(quant_server PRIVATE quant_model quant_tokenizer)
+  # tools/quant_server.cpp is a full HTTP server (QuantHTTPServer over
+  # Winsock); it needs ws2_32 on Windows. quant_serve gets it transitively
+  # via quant_production PUBLIC ws2_32, but quant_server links neither
+  # quant_production nor quant_cpp_httplib, so declare it directly.
+  if(WIN32)
+    target_link_libraries(quant_server PRIVATE ws2_32)
+  endif()
 
   add_executable(quant_evaluate tools/evaluate.cpp
     src/tokenizer/qwen35_tokenizer.cpp

@@ -113,7 +113,7 @@ bool GPUComputeCann::init(int64_t device_id) {
     if (impl_->api.aclInit(nullptr) != 0) return false;
     if (impl_->api.aclrtSetDevice((int32_t)device_id) != 0) return false;
     if (impl_->api.aclrtCreateStream(&impl_->stream) != 0) return false;
-    
+
     impl_->device_id = (int32_t)device_id;
     impl_->initialized = true;
     return true;

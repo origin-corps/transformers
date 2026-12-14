@@ -119,22 +119,22 @@ Ret msgSend(id obj, SEL op, Args... args) {
 struct GPUComputeMetal::Impl {
     bool ok = false;
     std::mutex mtx;
-    
+
 #if defined(__APPLE__)
     void* libobjc = nullptr;
     void* libmetal = nullptr;
-    
+
     id device = nullptr;
     id command_queue = nullptr;
     id library = nullptr;
-    
+
     id f_gemm = nullptr, f_relu = nullptr, f_silu = nullptr, f_gelu = nullptr;
     id f_add = nullptr, f_mul = nullptr, f_scale = nullptr, f_fill = nullptr, f_copy = nullptr;
     id f_softmax = nullptr, f_rmsnorm = nullptr;
-    
+
     std::vector<id> bufs;
     std::vector<id> active_cmd_bufs;
-    
+
     SEL sel_stringWithUTF8String;
     SEL sel_newLibraryWithSource;
     SEL sel_newFunctionWithName;
@@ -161,7 +161,7 @@ struct GPUComputeMetal::Impl {
     static void dispatch_kernel(Impl* impl, id pipeline, MTLSize grid, MTLSize block,
         const std::vector<std::pair<id, size_t>>& buffers,
         const std::vector<std::pair<const void*, size_t>>& bytes_args);
-    
+
     Class cls_NSString;
 
     id get_function(const char* name) {
@@ -177,13 +177,13 @@ struct GPUComputeMetal::Impl {
         libobjc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW);
         libmetal = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_NOW);
         if (!libobjc || !libmetal) return false;
-        
+
         PFN_MTLCreateSystemDefaultDevice createDevice = (PFN_MTLCreateSystemDefaultDevice)dlsym(libmetal, "MTLCreateSystemDefaultDevice");
         if (!createDevice) return false;
-        
+
         device = createDevice();
         if (!device) return false;
-        
+
         sel_stringWithUTF8String = sel_registerName("stringWithUTF8String:");
         sel_newLibraryWithSource = sel_registerName("newLibraryWithSource:options:error:");
         sel_newFunctionWithName = sel_registerName("newFunctionWithName:");
@@ -200,17 +200,17 @@ struct GPUComputeMetal::Impl {
         sel_waitUntilCompleted = sel_registerName("waitUntilCompleted");
         sel_contents = sel_registerName("contents");
         sel_didModifyRange = sel_registerName("didModifyRange:");
-        
+
         cls_NSString = objc_getClass("NSString");
-        
+
         id src_str = msgSend(cls_NSString, sel_stringWithUTF8String, METAL_MSL_CODE);
         id err = nullptr;
         library = msgSend(device, sel_newLibraryWithSource, src_str, nullptr, &err);
         if (!library) return false;
-        
+
         command_queue = msgSend(device, sel_registerName("newCommandQueue"));
         if (!command_queue) return false;
-        
+
         f_gemm = get_function("gemm_kernel");
         f_relu = get_function("relu_kernel");
         f_silu = get_function("silu_kernel");
@@ -222,11 +222,11 @@ struct GPUComputeMetal::Impl {
         f_copy = get_function("copy_kernel");
         f_softmax = get_function("softmax_kernel");
         f_rmsnorm = get_function("rmsnorm_kernel");
-        
+
         ok = true;
         return true;
     }
-    
+
     void shutdown() {
         if (!ok) return;
         ok = false;
@@ -309,9 +309,9 @@ void GPUComputeMetal::Impl::dispatch_kernel(Impl* impl, id pipeline, MTLSize gri
 {
     id cmd_buf = msgSend(impl->command_queue, impl->sel_commandBuffer);
     id encoder = msgSend(cmd_buf, impl->sel_computeCommandEncoder);
-    
+
     msgSend<void>(encoder, impl->sel_setComputePipelineState, pipeline);
-    
+
     size_t idx = 0;
     for (auto& buf : buffers) {
         msgSend<void>(encoder, impl->sel_setBuffer, buf.first, buf.second, idx++);
@@ -319,12 +319,12 @@ void GPUComputeMetal::Impl::dispatch_kernel(Impl* impl, id pipeline, MTLSize gri
     for (auto& bytes : bytes_args) {
         msgSend<void>(encoder, impl->sel_setBytes, bytes.first, bytes.second, idx++);
     }
-    
+
     msgSend<void>(encoder, impl->sel_dispatchThreads, grid, block);
     msgSend<void>(encoder, impl->sel_endEncoding);
-    
+
     msgSend<void>(cmd_buf, impl->sel_commit);
-    
+
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->active_cmd_bufs.push_back(cmd_buf);
 }

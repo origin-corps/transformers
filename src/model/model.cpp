@@ -77,6 +77,15 @@ void DenseModel::init_weights(uint64_t seed) {
         l->attention_norm.weight.fill(1.0f);
         l->ffn_norm.weight.fill(1.0f);
     }
+    // EXPERIMENTAL depth attention (R-17): keep the identity gate init
+    // (weight 0, bias -8) across random re-init so enabling the feature
+    // never perturbs a checkpoint; training moves it off identity.
+    for (auto& l : layers) {
+        if (l->depth_attention.enabled) {
+            l->depth_attention.gate_proj.weight.zero_();
+            l->depth_attention.gate_proj.bias.fill(-8.0f);
+        }
+    }
     rand_fill(lm_head->weight);
     for (auto& h : mtp_heads) rand_fill(h->weight);
     norm->weight.fill(1.0f);
@@ -87,6 +96,11 @@ void DenseModel::get_parameters(std::vector<Tensor*>& params) {
     params.clear();
     params.push_back(&tok_embeddings->weight);
     for (auto& l : layers) {
+        // EXPERIMENTAL depth gate (R-17) trains with the model when enabled.
+        if (l->depth_attention.enabled) {
+            params.push_back(&l->depth_attention.gate_proj.weight);
+            params.push_back(&l->depth_attention.gate_proj.bias);
+        }
         params.push_back(&l->attention.q_proj.weight);
         params.push_back(&l->attention.k_proj.weight);
         params.push_back(&l->attention.v_proj.weight);
@@ -120,6 +134,22 @@ Tensor DenseModel::forward(const Tensor& input_ids, const Tensor& positions,
         const int64_t kv_heads = config.num_kv_heads > 0 ? config.num_kv_heads : config.num_heads;
         local_cache.init((int)config.num_layers, config.max_seq_len,
                          kv_heads, config.head_dim);
+        // GQA: cache must be sized by KV heads, not query heads (same
+        // sizing rule as generator.cpp's kv_heads_for; DEFECTS I-3).
+        const int64_t kv_heads =
+            config.num_kv_heads > 0 ? config.num_kv_heads : config.num_heads;
+        // EXPERIMENTAL 4M path (R-18): a declared window opts into the lazy
+        // grow-by-doubling cache (never pre-allocates the full window,
+        // never compacts). Legacy configs keep the dense init untouched.
+        if (config.declared_max_tokens > 0) {
+            local_cache.init_lazy((int)config.num_layers,
+                                  config.kv_max_tokens(), kv_heads,
+                                  config.head_dim,
+                                  config.kv_initial_capacity());
+        } else {
+            local_cache.init((int)config.num_layers, config.max_seq_len,
+                             kv_heads, config.head_dim);
+        }
         active_cache = &local_cache;
     }
 
@@ -131,8 +161,33 @@ Tensor DenseModel::forward(const Tensor& input_ids, const Tensor& positions,
         }
     }
 
+    // EXPERIMENTAL depth attention (R-17): retain each layer's output
+    // stream so layer i can blend with layer (i - lookback). History is
+    // only materialized when the feature is on; otherwise the loop below
+    // is the legacy path, bit-identical.
+    std::vector<Tensor> depth_history;
+    const bool depth_on = config.use_depth_attention;
+    if (depth_on) depth_history.reserve((size_t)config.num_layers + 1);
+
     for (int64_t i = 0; i < config.num_layers; i++) {
         h = layers[i]->forward(h, positions, causal_mask, *active_cache, (int)i);
+        if (depth_on) {
+            auto& blk = *layers[i];
+            if (blk.depth_attention.enabled) {
+                const int64_t src = i - blk.depth_attention.lookback;
+                if (src >= 0 && src < (int64_t)depth_history.size()) {
+                    h = blk.depth_blend(h, depth_history[(size_t)src]);
+                }
+                // src < 0 (lookback past the embedding stream): identity —
+                // the block output passes through unchanged (documented
+                // no-op, never a blend with a fabricated tensor).
+                if (blk.depth_attention.after_norm) {
+                    // Post-FFN stream recorded below is already the blended
+                    // block output; nothing extra to do.
+                }
+            }
+            depth_history.push_back(h);
+        }
     }
 
     h = norm->forward(h);

@@ -21,7 +21,7 @@ public:
     void download(const void* src, void* dst, size_t size);
 
     void gemm(float alpha, const void* A, const void* B, float beta, void* C, int64_t M, int64_t N, int64_t K);
-    
+
     int64_t memory_free() const;
     int64_t memory_total() const;
     void synchronize();

@@ -38,7 +38,7 @@ public:
 
 private:
     void* lib_handle_;
-    
+
     // Function pointers
     int (*clGetPlatformIDs_)(unsigned int, void*, unsigned int*);
     int (*clGetDeviceIDs_)(void*, unsigned long long, unsigned int, void*, unsigned int*);

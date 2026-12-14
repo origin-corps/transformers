@@ -1,0 +1,23 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer BufIn { float data[]; } bufs_in;
+layout(std430, binding = 1) buffer BufOut { float data[]; } bufs_out;
+layout(push_constant) uniform Params { uint rows; uint cols; } pc;
+shared float sh[256];
+shared float red[8];
+void main() {
+    uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows) return;
+    uint lid = gl_LocalInvocationID.x;
+    float m = -3.4028235e38;
+    for (uint c = lid; c < pc.cols; c += 256u) m = max(m, bufs_in.data[row * pc.cols + c]);
+    sh[lid] = m; barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) { if (lid < s) sh[lid] = max(sh[lid], sh[lid + s]); barrier(); }
+    float mx = sh[0];
+    float v = 0.0;
+    for (uint c = lid; c < pc.cols; c += 256u) v += exp(bufs_in.data[row * pc.cols + c] - mx);
+    sh[lid] = v; barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) { if (lid < s) sh[lid] += sh[lid + s]; barrier(); }
+    float inv = 1.0 / (sh[0] + 1e-10);
+    for (uint c = lid; c < pc.cols; c += 256u) bufs_out.data[row * pc.cols + c] = exp(bufs_in.data[row * pc.cols + c] - mx) * inv;
+}
