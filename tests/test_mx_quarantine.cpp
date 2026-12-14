@@ -69,15 +69,18 @@ int main() {
     TEST_CHECK(format_bpw(Format::Q_MX_3_K_M) == 3.50f,
                "Q_MX_3_K_M wire BPW is exactly 3.50");
 
-    // 5. The registry carries the mark, and it marks every MX row.
+    // 5. The registry carries the mark, and it marks every shipped MX row.
+    //    D-59 (2026-12-11, R-2) added 11 group-map rows (ids 177,180-189):
+    //    quarantined=false, so the D-13 count stays exactly 14 while the
+    //    mix table grows to 25. The quarantine axis is unchanged.
     {
         const auto& mixes = FormatRegistry::get_all_mixes();
         int n_reg_q = 0;
         for (const auto& m : mixes) {
             if (m.quarantined) ++n_reg_q;
         }
-        TEST_CHECK(n_reg_q == 14, "the registry marks all 14 MX rows as quarantined");
-        TEST_CHECK(mixes.size() == 14, "the mix table has exactly 14 rows");
+        TEST_CHECK(n_reg_q == 14, "the registry marks all 14 shipped MX rows as quarantined");
+        TEST_CHECK(mixes.size() == 25, "the mix table has 25 rows (14 shipped + 11 D-59 group-map)");
     }
 
     // 6. The base bit width (the STE level count) comes from the single

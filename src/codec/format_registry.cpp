@@ -115,6 +115,29 @@ static std::vector<MixDescriptor> build_four_mixes() {
     return v;
 }
 
+// D-59 group-map mixes (2026-12-11, R-2): registry rows for the 11
+// group-map formats (ids 177, 180-189). These are FUSION quad mixes on
+// the group-map wire (fusion_group_mix_* in block_codec.cpp), NOT the
+// legacy per-weight mixes above, and NOT quarantined (D-13 covers only
+// the shipped 14): their measured caps are pinned in test_fuzz_codec.
+// Tier ratios are design-point priors (the allocator spends by measured
+// benefit-per-byte under the hard claimed budget regardless).
+static std::vector<MixDescriptor> build_d59_mixes() {
+    std::vector<MixDescriptor> v;
+    v.push_back({"Q_MX_1_K_M",    RegFormat::Q_MX_1_K_M,    4, RegFormat::Q_1,    0.88f, RegFormat::Q_2,    0.12f, RegFormat::Q_4,    0.00f, RegFormat::Q_8,    0.00f, 1.50f, false});
+    v.push_back({"Q_G_MX_1_K_M",  RegFormat::Q_G_MX_1_K_M,  4, RegFormat::Q_G_1,  0.88f, RegFormat::Q_G_2,  0.12f, RegFormat::Q_G_4,  0.00f, RegFormat::Q_8,    0.00f, 1.50f, true});
+    v.push_back({"Q_G_MX_1_K_H",  RegFormat::Q_G_MX_1_K_H,  4, RegFormat::Q_G_1,  0.80f, RegFormat::Q_G_2,  0.15f, RegFormat::Q_G_4,  0.05f, RegFormat::Q_8,    0.00f, 1.75f, true});
+    v.push_back({"Q_MX_2_0",      RegFormat::Q_MX_2_0,      4, RegFormat::Q_1,    0.50f, RegFormat::Q_2,    0.40f, RegFormat::Q_4,    0.10f, RegFormat::Q_8,    0.00f, 2.00f, false});
+    v.push_back({"Q_MX_2_K_L",    RegFormat::Q_MX_2_K_L,    4, RegFormat::Q_1,    0.44f, RegFormat::Q_2,    0.40f, RegFormat::Q_4,    0.16f, RegFormat::Q_8,    0.00f, 2.25f, false});
+    v.push_back({"Q_MX_2_K_M",    RegFormat::Q_MX_2_K_M,    4, RegFormat::Q_1,    0.38f, RegFormat::Q_2,    0.40f, RegFormat::Q_4,    0.22f, RegFormat::Q_8,    0.00f, 2.50f, false});
+    v.push_back({"Q_MX_2_K_H",    RegFormat::Q_MX_2_K_H,    4, RegFormat::Q_1,    0.32f, RegFormat::Q_2,    0.38f, RegFormat::Q_4,    0.24f, RegFormat::Q_8,    0.06f, 2.75f, false});
+    v.push_back({"Q_G_MX_2_0",    RegFormat::Q_G_MX_2_0,    4, RegFormat::Q_G_1,  0.50f, RegFormat::Q_G_2,  0.40f, RegFormat::Q_G_4,  0.10f, RegFormat::Q_8,    0.00f, 2.00f, true});
+    v.push_back({"Q_G_MX_2_K_L",  RegFormat::Q_G_MX_2_K_L,  4, RegFormat::Q_G_1,  0.44f, RegFormat::Q_G_2,  0.40f, RegFormat::Q_G_4,  0.16f, RegFormat::Q_8,    0.00f, 2.25f, true});
+    v.push_back({"Q_G_MX_2_K_M",  RegFormat::Q_G_MX_2_K_M,  4, RegFormat::Q_G_1,  0.38f, RegFormat::Q_G_2,  0.40f, RegFormat::Q_G_4,  0.22f, RegFormat::Q_8,    0.00f, 2.50f, true});
+    v.push_back({"Q_G_MX_2_K_H",  RegFormat::Q_G_MX_2_K_H,  4, RegFormat::Q_G_1,  0.32f, RegFormat::Q_G_2,  0.38f, RegFormat::Q_G_4,  0.24f, RegFormat::Q_8,    0.06f, 2.75f, true});
+    return v;  // quarantined=false (D-13 is exactly the shipped 14)
+}
+
 const std::vector<FormatDescriptor>& FormatRegistry::get_all_singles() {
     static const std::vector<FormatDescriptor> s = build_singles();
     return s;
@@ -131,12 +154,16 @@ const std::vector<MixDescriptor>& FormatRegistry::get_all_four_mixes() {
 }
 
 const std::vector<MixDescriptor>& FormatRegistry::get_all_mixes() {
-    // All MX mixes: concatenation of the twi + four tables (twi is currently
-    // empty; kept separate so new rows land in exactly one table).
+    // All MX mixes: concatenation of the twi + four + D-59 group-map
+    // tables (twi is currently empty; kept separate so new rows land in
+    // exactly one table). D-59 rows added 2026-12-11 (R-2): 11 rows,
+    // quarantined=false (D-13 stays exactly the shipped 14).
     static const std::vector<MixDescriptor> s = [] {
         std::vector<MixDescriptor> v = get_all_twi_mixes();
         const auto& four = get_all_four_mixes();
         v.insert(v.end(), four.begin(), four.end());
+        const auto& d59 = build_d59_mixes();
+        v.insert(v.end(), d59.begin(), d59.end());
         return v;
     }();
     return s;
