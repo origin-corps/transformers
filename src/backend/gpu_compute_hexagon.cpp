@@ -47,7 +47,7 @@ bool GpuComputeHexagon::init() {
     if (!lib_handle_) return false;
 
     hexagon_nn_init_ = (decltype(hexagon_nn_init_))get_sym(lib_handle_, "hexagon_nn_init");
-    
+
     if (hexagon_nn_init_) {
         hexagon_nn_init_();
         return true;

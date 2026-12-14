@@ -743,7 +743,12 @@ bool fusion_server_prompt_cache_import_safetensors(const std::string & path, std
     const uint8_t* payload = file_bytes.data() + 8 + header_len;
     const size_t payload_size = file_bytes.size() - 8 - size_t(header_len);
 
-    auto read_tensor = [&](const std::string & name, const char* want_dtype, std::vector<uint8_t> & bytes, std::string & dtype_out) -> bool {
+    // Generic byte-vector parameter: fusion_common_state_data uses the
+    // mmap no-init allocator on __APPLE__ (model_shim_common.h), so a
+    // plain std::vector<uint8_t>& parameter cannot bind it there
+    // (Apple Clang error at the data_main/data_tgt call sites). Templating
+    // the destination keeps both allocator flavors on every platform.
+    auto read_tensor = [&](const std::string & name, const char* want_dtype, auto & bytes, std::string & dtype_out) -> bool {
         if (!header.contains(name)) { error = "missing tensor: " + name; return false; }
         const auto & t = header[name];
         dtype_out = t.value("dtype", std::string());

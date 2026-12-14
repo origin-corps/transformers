@@ -167,4 +167,3 @@ void quant_gemm_quant_avx2(const float* ad, float* cd,
 
 } // namespace engines
 } // namespace quant
-

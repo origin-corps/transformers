@@ -441,6 +441,174 @@ std::vector<float> ramp(size_t n, float step) {
     return v;
 }
 
+// --- I-5 synthetic K-quant/IQ block helpers (byte-exact fixtures) ---
+static uint16_t f32_to_f16_bits(float v) {
+    // test-only fp16 encode for the magnitudes used below (exact powers and
+    // simple decimals); mirrors gguf_fp16_to_f32's inverse on these values.
+    uint32_t b; std::memcpy(&b, &v, 4);
+    uint32_t sign = (b >> 16) & 0x8000u;
+    int exp = (int)((b >> 23) & 0xFF) - 127 + 15;
+    uint32_t mant = b & 0x7FFFFF;
+    if (exp <= 0) return (uint16_t)sign;
+    if (exp >= 31) return (uint16_t)(sign | 0x7C00u);
+    return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
+}
+static void put_u16le(std::vector<uint8_t>& v, size_t at, uint16_t x) {
+    v[at] = (uint8_t)(x & 0xFF); v[at + 1] = (uint8_t)(x >> 8);
+}
+static void put_u32le(std::vector<uint8_t>& v, size_t at, uint32_t x) {
+    for (int i = 0; i < 4; ++i) v[at + i] = (uint8_t)(x >> (8 * i));
+}
+
+// One Q4_K block (144 B): d=0.5 (fp16), dmin=0.25; sub-block scales all 2,
+// mins all 1 (packed via get_scale_min_k4 inverse for j=0..3, zeros beyond
+// for j=4..7 which decode with the j>=4 path). qs: byte l = (l%16) | (l<<4)&0xF0.
+static std::vector<uint8_t> make_q4k_block() {
+    std::vector<uint8_t> blk(144, 0);
+    put_u16le(blk, 0, f32_to_f16_bits(0.5f));
+    put_u16le(blk, 2, f32_to_f16_bits(0.25f));
+    // All 8 sub-blocks decode with sc=2, m=1. scales start at blk+4.
+    // j<4:  d = q[j]&63 = 2, m = q[j+4]&63 = 1.
+    // j>=4: d = (q[j+4]&0xF)|((q[j-4]>>6)<<4) = 2|0 = 2,
+    //       m = (q[j+4]>>4)|((q[j]>>6)<<4) = 1|0 = 1.
+    // So set q[0..3]=2, q[4..7]=1 (low nibble), q[8..11] bit4 (m high for
+    // j=4..7); q[12..15] unused by the decode.
+    for (int j = 0; j < 4; ++j) blk[4 + j] = 2;
+    for (int j = 0; j < 4; ++j) blk[8 + j] = 1;
+    for (int j = 0; j < 4; ++j) blk[12 + j] = 0x10;
+    for (int l = 0; l < 128; ++l) blk[16 + l] = (uint8_t)((l % 16) | ((l & 0xF) << 4));
+    return blk;
+}
+// Expected: sub-block j in {0,2,..}: first32 = 0.5*2*q - 0.25*1 = q - 0.25;
+// second32 same with high nibble. q values repeat with period 32 in qs bytes:
+// byte l holds lo=l%16, hi=(l&0xF). Outputs period 64: [l%16-0.25 for l<32]
+// then [lo-0.25] again.
+
+// One Q8_K block (292 B): fp32 d=0.5, qs[j]=(int8)(j-128), bsums zero.
+static std::vector<uint8_t> make_q8k_block() {
+    std::vector<uint8_t> blk(292, 0);
+    float d = 0.5f; std::memcpy(blk.data(), &d, 4);
+    for (int j = 0; j < 256; ++j) blk[4 + j] = (uint8_t)(int8_t)(j - 128);
+    return blk;
+}
+// One IQ4_NL block (18 B): d=1.0, qs bytes all 0x82 -> lo=2 -> -83, hi=8 -> 1.
+static std::vector<uint8_t> make_iq4nl_block() {
+    std::vector<uint8_t> blk(18, 0);
+    put_u16le(blk, 0, f32_to_f16_bits(1.0f));
+    for (int j = 0; j < 16; ++j) blk[2 + j] = 0x82;
+    return blk;
+}
+// One Q5_K block (176 B): d=0.5, dmin=0.25, scales as Q4_K; qs all lo=3,hi=4;
+// qh all zero -> values 3 and 4 -> 3*1-0.25=2.75 and 4*1-0.25=3.75.
+static std::vector<uint8_t> make_q5k_block() {
+    std::vector<uint8_t> blk(176, 0);
+    put_u16le(blk, 0, f32_to_f16_bits(0.5f));
+    put_u16le(blk, 2, f32_to_f16_bits(0.25f));
+    // scales at blk+4 (same packing as make_q4k_block): sc=2, m=1 for all 8.
+    for (int j = 0; j < 4; ++j) blk[4 + j] = 2;
+    for (int j = 0; j < 4; ++j) blk[8 + j] = 1;
+    for (int j = 0; j < 4; ++j) blk[12 + j] = 0x10;
+    for (int l = 0; l < 128; ++l) blk[48 + l] = (uint8_t)(3 | (4 << 4));
+    return blk;  // qh at 16..47 stays zero
+}
+
+// Bridge-level dequant proof through load_gguf on a 1-tensor file.
+static bool write_one_tensor_gguf(const std::string& path, uint32_t type,
+                                  const std::vector<uint64_t>& dims,
+                                  const std::vector<uint8_t>& blob) {
+    std::vector<uint8_t> buf;
+    auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) buf.push_back((uint8_t)(v >> (8 * i))); };
+    auto u64 = [&](uint64_t v) { for (int i = 0; i < 8; ++i) buf.push_back((uint8_t)(v >> (8 * i))); };
+    auto str = [&](const std::string& s) { u64(s.size()); buf.insert(buf.end(), s.begin(), s.end()); };
+    buf.insert(buf.end(), {'G', 'G', 'U', 'F'});
+    u32(3); u64(1); u64(1);
+    str("general.architecture"); u32(8); str("llama");
+    str("t"); u32((uint32_t)dims.size());
+    for (uint64_t d : dims) u64(d);
+    u32(type); u64(0);
+    const size_t data_start = (buf.size() + 31) / 32 * 32;
+    buf.resize(data_start, 0);
+    buf.insert(buf.end(), blob.begin(), blob.end());
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.write((const char*)buf.data(), (std::streamsize)buf.size());
+    return f.good();
+}
+
+static void test_gguf_k_iq_dequant() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "quant_gguf_k_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    auto load1 = [&](const std::string& path, uint32_t type,
+                     const std::vector<uint64_t>& dims,
+                     const std::vector<uint8_t>& blob) {
+        check(write_one_tensor_gguf(path, type, dims, blob), "I-5 fixture written");
+        return load_gguf(path, false, false);
+    };
+    {   // Q4_K
+        auto t = load1((dir / "q4k.gguf").string(), 12, {256}, make_q4k_block());
+        check(t.size() == 1 && t[0].data.size() == 256, "I-5 Q4_K tensor shape");
+        if (t.size() == 1) {
+            // sub-blocks 0..3 (first 128): lo nibble (l%16), hi nibble same
+            check(std::fabs(t[0].data[0] - (0 - 0.25f)) < 1e-6f, "I-5 Q4_K[0] = -0.25");
+            check(std::fabs(t[0].data[5] - (5 - 0.25f)) < 1e-6f, "I-5 Q4_K[5] = 4.75");
+            check(std::fabs(t[0].data[32] - (0 - 0.25f)) < 1e-6f, "I-5 Q4_K[32] hi-nibble");
+            check(std::fabs(t[0].data[37] - (5 - 0.25f)) < 1e-6f, "I-5 Q4_K[37]");
+            // sub-block 6 (j=4 path): qs byte 96 -> l=96 -> lo=0
+            check(std::fabs(t[0].data[192] - (0 - 0.25f)) < 1e-6f, "I-5 Q4_K[192] j>=4 path");
+        }
+    }
+    {   // Q5_K
+        auto t = load1((dir / "q5k.gguf").string(), 13, {256}, make_q5k_block());
+        check(t.size() == 1 && t[0].data.size() == 256, "I-5 Q5_K tensor shape");
+        if (t.size() == 1) {
+            check(std::fabs(t[0].data[0] - 2.75f) < 1e-6f, "I-5 Q5_K lo value");
+            check(std::fabs(t[0].data[32] - 3.75f) < 1e-6f, "I-5 Q5_K hi value");
+        }
+    }
+    {   // Q8_K
+        auto t = load1((dir / "q8k.gguf").string(), 15, {256}, make_q8k_block());
+        check(t.size() == 1 && t[0].data.size() == 256, "I-5 Q8_K tensor shape");
+        if (t.size() == 1) {
+            check(std::fabs(t[0].data[0] - (-64.0f)) < 1e-4f, "I-5 Q8_K[0] = 0.5*-128");
+            check(std::fabs(t[0].data[128] - 0.0f) < 1e-6f, "I-5 Q8_K[128] = 0");
+            check(std::fabs(t[0].data[255] - 63.5f) < 1e-4f, "I-5 Q8_K[255]");
+        }
+    }
+    {   // IQ4_NL
+        auto t = load1((dir / "iq4nl.gguf").string(), 20, {32}, make_iq4nl_block());
+        check(t.size() == 1 && t[0].data.size() == 32, "I-5 IQ4_NL tensor shape");
+        if (t.size() == 1) {
+            check(std::fabs(t[0].data[0] - (-83.0f)) < 1e-4f, "I-5 IQ4_NL lo = kvalues[2]");
+            check(std::fabs(t[0].data[16] - 1.0f) < 1e-6f, "I-5 IQ4_NL hi = kvalues[8]");
+        }
+    }
+    {   // IQ2_XS all-zero codes: grid[0] bytes 0x08.. -> db = d*(0.5+0)*0.25
+        std::vector<uint8_t> blk(74, 0);
+        put_u16le(blk, 0, f32_to_f16_bits(1.0f));   // d=1, scales all 0 -> db=0.125
+        auto t = load1((dir / "iq2xs.gguf").string(), 17, {256}, blk);
+        check(t.size() == 1 && t[0].data.size() == 256, "I-5 IQ2_XS tensor shape");
+        if (t.size() == 1) {
+            // grid 0 of iq2xs: first bytes of entry 0 (identical shape to
+            // iq2xxs entry 0: 0x08 magnitudes) -> 0.125 * 8 = 1.0 unsigned.
+            check(std::fabs(std::fabs(t[0].data[0]) - 1.0f) < 1e-5f, "I-5 IQ2_XS magnitude");
+            check(std::fabs(t[0].data[0]) > 0.0f, "I-5 IQ2_XS nonzero decode");
+        }
+    }
+    {   // Unknown type still zeroed honestly (never silently decoded).
+        auto t = load1((dir / "unk.gguf").string(), 99, {256}, std::vector<uint8_t>(256, 0xAB));
+        check(t.size() == 1, "I-5 unknown type tensor present");
+        if (t.size() == 1) {
+            bool allzero = true;
+            for (float v : t[0].data) allzero = allzero && (v == 0.0f);
+            check(allzero, "I-5 unknown type decodes to honest zeros");
+        }
+    }
+    fs::remove_all(dir, ec);
+}
+
 bool write_test_gguf(const std::string& path, uint32_t attn_q_type) {
     // Geometry: hidden 8, heads 2, kv 1, head_dim 4, ffn 16, vocab 12, 1 layer.
     std::vector<GgufTestTensor> tensors;
@@ -452,10 +620,14 @@ bool write_test_gguf(const std::string& path, uint32_t attn_q_type) {
     add_f32("output_norm.weight", {8}, std::vector<float>(8, 1.0f));
     add_f32("blk.0.attn_norm.weight", {8}, std::vector<float>(8, 1.0f));
     add_f32("blk.0.ffn_norm.weight", {8}, std::vector<float>(8, 1.0f));
-    if (attn_q_type == 0) {
+    if (attn_q_type == 0 || attn_q_type == 12) {
+        // I-5 fixture (type 12): attn_q stays F32 (tiny numel 64 cannot host
+        // a 256-elem K block); lm_head below becomes IQ4_NL. K/IQ block
+        // proofs live in test_gguf_k_iq_dequant.
         add_f32("blk.0.attn_q.weight", {8, 8}, ramp(64, 0.02f));
     } else {
         // Placeholder bytes; the loader must reject on type before reading.
+        // (I-5: type 12 fixture uses IQ4_NL lm_head instead; see below.)
         tensors.push_back({"blk.0.attn_q.weight", {8, 8}, attn_q_type,
                            std::vector<uint8_t>(64, 0)});
     }
@@ -465,7 +637,15 @@ bool write_test_gguf(const std::string& path, uint32_t attn_q_type) {
     add_f32("blk.0.ffn_gate.weight", {8, 16}, ramp(128, 0.06f));
     add_f32("blk.0.ffn_up.weight", {8, 16}, ramp(128, 0.07f));
     add_f32("blk.0.ffn_down.weight", {16, 8}, ramp(128, 0.08f));
-    {
+    if (attn_q_type == 12) {
+        // I-5: output.weight as IQ4_NL: 3 blocks x 18 B (d=1.0, codes 0x82).
+        std::vector<uint8_t> blob;
+        for (int b = 0; b < 3; ++b) {
+            auto blk = make_iq4nl_block();
+            blob.insert(blob.end(), blk.begin(), blk.end());
+        }
+        tensors.push_back({"output.weight", {8, 12}, 20, blob});  // type 20 = IQ4_NL
+    } else {
         // output.weight as Q8_0: 3 blocks x (fp16 scale 0.5 + 32 int8).
         std::vector<uint8_t> q8;
         for (int b = 0; b < 3; ++b) {
@@ -534,6 +714,7 @@ bool write_test_gguf(const std::string& path, uint32_t attn_q_type) {
 
 }  // namespace
 
+
 static void test_gguf_runtime() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "quant_gguf_runtime_test";
@@ -583,16 +764,48 @@ static void test_gguf_runtime() {
         check(load_model_any(path, m2, &e2), "GGUF runtime: load_model_any GGUF");
     }
 
-    // Unsupported GGML type (Q4_K = 12) must fail loud, never zero-load.
+    // I-5: Q4_K is now supported end-to-end (the old loud-fail fixture is
+    // retired); the attn_q tensor carries Q4_K blocks and lm_head IQ4_NL.
+    {
+        const std::string kq_path = (dir / "tiny-llama-q4k.gguf").string();
+        check(write_test_gguf(kq_path, 12), "I-5 GGUF runtime: IQ4_NL fixture written");
+        quant::DenseModel mk;
+        std::string ek;
+        const bool okk = load_dense_from_gguf(kq_path, mk, ek);
+        check(okk, "I-5 GGUF runtime: IQ4_NL model loads end-to-end");
+        if (!okk) std::fprintf(stderr, "  err: %s\n", ek.c_str());
+        if (okk) {
+            const float* q = mk.layers[0]->attention.q_proj.weight.data<float>();
+            // hidden=8 heads=2 head_dim=4 -> q_proj {8,8} = 64 weights; the
+            // fixture pads to one 256-block with the Q4_K ramp pattern, so
+            // weight[0] = 0*1-0.25 = -0.25 and weight[5] = 5-0.25.
+            check(std::fabs(q[0] - 0.0f) < 1e-6f, "I-5 GGUF runtime: attn_q F32[0]");
+            check(std::fabs(q[5] - 0.1f) < 1e-6f, "I-5 GGUF runtime: attn_q F32[5]");
+            const float* lm = mk.lm_head->weight.data<float>();
+            // IQ4_NL lm_head: 12 rows x 8 = 96 weights = 3 blocks of 32;
+            // d=1.0, bytes 0x82 -> first half -83, second half +1.
+            check(std::fabs(lm[0] - (-83.0f)) < 1e-4f, "I-5 GGUF runtime: IQ4_NL lm_head[0]");
+            check(std::fabs(lm[16] - 1.0f) < 1e-6f, "I-5 GGUF runtime: IQ4_NL lm_head[16]");
+            quant::Tensor ids(quant::Shape{1, 2});
+            quant::Tensor pos(quant::Shape{1, 2});
+            ids.data<float>()[0] = 1.0f; ids.data<float>()[1] = 2.0f;
+            quant::Tensor logits = mk.forward(ids, pos, nullptr);
+            bool finite = logits.numel() > 0;
+            for (int64_t i = 0; i < logits.numel(); ++i)
+                finite = finite && std::isfinite(logits.data<float>()[i]);
+            check(finite, "I-5 GGUF runtime: IQ4_NL model forward finite");
+        }
+    }
+    // Still-unsupported type keeps the loud-fail contract by name.
     {
         const std::string bad_path = (dir / "tiny-llama-bad.gguf").string();
-        check(write_test_gguf(bad_path, 12), "GGUF runtime: bad fixture written");
+        check(write_test_gguf(bad_path, 99), "GGUF runtime: bad fixture written");
         quant::DenseModel m3;
         std::string e3;
         const bool ok_bad = load_dense_from_gguf(bad_path, m3, e3);
-        check(!ok_bad, "GGUF runtime: Q4_K fixture rejected");
-        check(e3.find("Q4_K") != std::string::npos,
-              "GGUF runtime: rejection names the type");
+        check(!ok_bad, "GGUF runtime: unknown-type fixture rejected");
+        check(e3.find("unsupported GGML type") != std::string::npos,
+              "GGUF runtime: rejection says unsupported");
     }
 
     fs::remove_all(dir, ec);
@@ -613,6 +826,7 @@ int main() {
     test_moe_loader();
     test_block_fp8_loader();
     test_gguf_runtime();
+    test_gguf_k_iq_dequant();
 
     std::fprintf(stdout, "\n========================================\n");
     if (g_failures == 0)

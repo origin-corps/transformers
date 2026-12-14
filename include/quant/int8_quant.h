@@ -21,7 +21,7 @@ std::vector<Int8QuantParams> quantize_per_token(const float* src, int8_t* dst,
                                                   int64_t rows, int64_t cols);
 
 // Dequantize: float = int8 * inv_scale
-void dequantize_per_tensor(const int8_t* src, float* dst, 
+void dequantize_per_tensor(const int8_t* src, float* dst,
                            int64_t n, float inv_scale);
 
 // Quantize Tensor (convenience)

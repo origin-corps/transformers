@@ -1,0 +1,25 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer BufX { float data[]; } bin;
+layout(std430, binding = 1) readonly buffer BufG { float data[]; } bg;
+layout(std430, binding = 2) readonly buffer BufB { float data[]; } bb;
+layout(std430, binding = 3) buffer BufY { float data[]; } bout;
+layout(push_constant) uniform Params { uint n; uint d; float eps; uint pad; } pc;
+shared float sh[256];
+shared float sh2[256];
+void main() {
+    uint row = gl_WorkGroupID.x;
+    if (row >= pc.n) return;
+    uint lid = gl_LocalInvocationID.x;
+    float s = 0.0;
+    for (uint c = lid; c < pc.d; c += 256u) s += bin.data[row * pc.d + c];
+    sh[lid] = s; barrier();
+    for (uint t = 128u; t > 0u; t >>= 1u) { if (lid < t) sh[lid] += sh[lid + t]; barrier(); }
+    float mean = sh[0] / float(pc.d);
+    float v = 0.0;
+    for (uint c = lid; c < pc.d; c += 256u) { float df = bin.data[row * pc.d + c] - mean; v += df * df; }
+    sh2[lid] = v; barrier();
+    for (uint t = 128u; t > 0u; t >>= 1u) { if (lid < t) sh2[lid] += sh2[lid + t]; barrier(); }
+    float iv = inversesqrt(sh2[0] / float(pc.d) + pc.eps);
+    for (uint c = lid; c < pc.d; c += 256u) bout.data[row * pc.d + c] = (bin.data[row * pc.d + c] - mean) * iv * bg.data[c] + bb.data[c];
+}
