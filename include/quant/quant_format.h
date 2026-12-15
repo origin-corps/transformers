@@ -117,7 +117,7 @@ public:
     // write_format_table. Records per-format codec generation + payload
     // accounting. The D-45 hashed payload starts after the cell table.
     void write_cell_table(const std::vector<QuantCellRecord>& cells);
-    
+
 private:
     std::ofstream file_;
     struct BlobIndex { size_t offset; size_t size; };
