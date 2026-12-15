@@ -1833,36 +1833,6 @@ public:
     // (The gemm refusal this replaced was stale: gpu::VulkanBackend::gemm
     // dispatches g_gemm_spirv for real when compute_ready().)
     void gemm(float alpha, const Tensor& A, const Tensor& B, float beta, Tensor& C) override {
-        require_available(is_available(), "GPU_VULKAN", "gemm", "no compute-ready Vulkan device on this host");
-        void* dA = vk_->allocate((size_t)A.numel() * sizeof(float));
-        void* dB = vk_->allocate((size_t)B.numel() * sizeof(float));
-        void* dC = vk_->allocate((size_t)C.numel() * sizeof(float));
-        if (!dA || !dB || !dC) {
-            if (dA) vk_->free(dA);
-            if (dB) vk_->free(dB);
-            if (dC) vk_->free(dC);
-            throw_unavailable("GPU_VULKAN", "gemm", "device alloc failed");
-        }
-        vk_->upload(A, dA);
-        vk_->upload(B, dB);
-        if (beta != 0.0f) vk_->upload(C, dC);
-        int64_t M = A.numel() / A.dim(A.rank() - 1);
-        int64_t N = B.dim(B.rank() - 1);
-        int64_t K = A.dim(A.rank() - 1);
-        vk_->gemm(alpha, dA, dB, beta, dC, M, N, K);
-        vk_->download(dC, C);
-        vk_->free(dA);
-        vk_->free(dB);
-        vk_->free(dC);
-    // REAL ONLY verdict REAL, updated I-5 (2026-12-11): all embedded SPIR-V
-    // blobs validate (spirv-val --target-env vulkan1.0) and
-    // gemm/gemv/softmax/rms_norm/layer_norm/scale have real shaders
-    // (src/backend/shaders/). is_available() gates on compute_ready().
-    // On-device execution PROVEN on this host 2026-12-11:
-    // test_backends_realonly reports GPU_VULKAN live gemm max-abs-err
-    // 2.38e-07 vs naive (tol 1e-3). Dispatch failures still throw
-    // fail-loud via VulkanBackend, never silent CPU substitution.
-    void gemm(float alpha, const Tensor& A, const Tensor& B, float beta, Tensor& C) override {
         require_available(vk_ && vk_->is_initialized() && vk_->compute_ready(), "GPU_VULKAN", "gemm", "no compute-ready Vulkan device on this host");
         int64_t M = A.numel() / A.dim(A.rank() - 1);
         int64_t K = A.dim(A.rank() - 1);

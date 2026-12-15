@@ -536,7 +536,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
             }
         }
     }
-    
+
     // Fusion Attention G gate (R-11 model path): per-head selector scales
     // attn_out before projection. Default w=0 + mean-normalise == identity,
     // so existing behaviour is bit-identical until a caller sets weights

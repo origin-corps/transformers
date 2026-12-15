@@ -12448,7 +12448,7 @@ void case_quant_load_deepseek4v_family(fusion_mtmd_backends & backends, fusion_m
         m.hparams.n_merge = 4; // loader: scale_factor required, image_min_pixels required
         m.hparams.image_min_pixels = 1024;
         m.hparams.image_max_pixels = 384 * kPatch * kPatch * 16; // loader derives max = 384 * patch_area
-        
+
         m.layers.resize(1);
         auto mk = [&](const std::string & name, FillKind k, std::initializer_list<int64_t> dims) {
             auto * t = s.make(name.c_str(), k, dims);
