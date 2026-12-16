@@ -18,6 +18,7 @@
 
 #include <quant/arch_models.h>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
