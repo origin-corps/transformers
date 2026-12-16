@@ -8,6 +8,7 @@
 #include "model_context.h"
 #include "model_http.h"
 #include "model_models.h"
+#include "model_quantize.h"
 #include "model_cors_proxy.h"
 #include "model_stream.h"
 #include "model_tools.h"
@@ -601,6 +602,13 @@ static void fusion_server_register_routes(fusion_server_http_context & ctx_http,
     ctx_http.get ("/v2",       fusion_server_ex_wrapper([&routes](const fusion_server_http_req & req) { return pull_handle_registry_root(req, routes.fusion_server_get_params()); }));
     ctx_http.get ("/v2/:name/manifests/:tag", fusion_server_ex_wrapper([&routes](const fusion_server_http_req & req) { return pull_handle_manifest(req, routes.fusion_server_get_params()); }));
     ctx_http.get ("/v2/:name/blobs/:digest",  fusion_server_ex_wrapper([&routes](const fusion_server_http_req & req) { return pull_handle_blob(req, routes.fusion_server_get_params()); }));
+
+    // Quantize: POST /quantize re-quantizes a server-local .quant file into a
+    // target format (model_quantize.cpp); GET /quantize/formats lists the
+    // live format ladder for pickers. Registered for every role so the UI
+    // page works against both a single-model instance and a router.
+    ctx_http.post("/quantize",         fusion_server_ex_wrapper(fusion_server_handle_quantize));
+    ctx_http.get ("/quantize/formats", fusion_server_ex_wrapper(fusion_server_handle_quantize_formats));
 }
 
 // resumable streaming, see server-stream.h: an instance binds the local session factories,
