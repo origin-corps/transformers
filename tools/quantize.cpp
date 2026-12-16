@@ -156,6 +156,7 @@ int main(int argc, char** argv) {
     std::vector<FormatBlockEntry> ft_entries;
     std::vector<TensorEntry> tensor_entries;
     std::vector<std::string> names;
+    std::vector<BlockData> blocks;
     uint32_t block_id = 0;
 
     for (const auto& name : tensor_names) {
@@ -209,8 +210,8 @@ int main(int argc, char** argv) {
                 }
             }
 
-            writer.write_block(block);
             qbytes += block.indices.size() + block.codebook.size();
+            blocks.push_back(std::move(block));
 
             FormatBlockEntry entry;
             entry.block_id = block_id;
@@ -234,8 +235,14 @@ int main(int argc, char** argv) {
                   << args.format << ")\n";
     }
 
+    // Layout order matters: QuantReader places block data after BOTH tables,
+    // so the tables go first and the blocks after them. Writing each block as
+    // it was encoded (the old order) produced a file the reader rejects.
     writer.write_format_table(ft_entries);
     writer.write_tensor_table(tensor_entries, names);
+    for (const auto& block : blocks) {
+        writer.write_block(block);
+    }
     writer.close();
 
     std::cout << "Quantization complete. Output: " << args.output_path << "\n";

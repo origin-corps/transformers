@@ -257,6 +257,11 @@ if(QUANT_BUILD_MODEL_SERVER)
       ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
       ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
   set_tests_properties(test_server_prompt_cache_export PROPERTIES LABELS "inference")
+
+  # Quantize routes: POST /quantize round-trip + GET /quantize/formats ladder.
+  add_quant_test_full(test_server_quantize test_server_quantize.cpp quant_model_server ${_default_timeout})
+  target_include_directories(test_server_quantize PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server)
+  set_tests_properties(test_server_quantize PROPERTIES LABELS "inference")
 endif()
 add_quant_test_full(test_hf_converter test_hf_converter.cpp quant_model_wire ${_default_timeout})
 set_tests_properties(test_hf_converter PROPERTIES LABELS "core;wire")
