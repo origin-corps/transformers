@@ -20,6 +20,14 @@ option(QUANT_BUILD_MODEL_SERVER "Build the Fusion model server (fusion-model-ser
 option(QUANT_BUILD_ADAPTERS "Build adapter bridge tree (src/adapters, EXCLUDE_FROM_ALL, default OFF until QUANT_ names migrated)" OFF)
 option(QUANT_SANITIZE "Enable address sanitizer" OFF)
 option(QUANT_COVERAGE "Enable code coverage (GCC/Clang only)" OFF)
+option(QUANT_TENSOR_CUDA "Build vendored tensor-core with its CUDA backend (implies QUANT_TENSOR_CORE)" OFF)
+if(QUANT_TENSOR_CUDA)
+  # Implied here, before quant_arch_models reads QUANT_TENSOR_CORE for its
+  # compile definition and link below. Normal-variable set (not cache):
+  # re-configuring without QUANT_TENSOR_CUDA restores the OFF default
+  # instead of sticking ON in the cache.
+  set(QUANT_TENSOR_CORE ON)
+endif()
 
 if(QUANT_COVERAGE)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -1107,6 +1115,13 @@ if(QUANT_TENSOR_CORE)
   if(QUANT_TENSOR_VULKAN AND TARGET quant-tensor-vulkan)
     target_link_libraries(quant_arch_models PRIVATE quant-tensor-vulkan)
     target_compile_definitions(quant_arch_models PRIVATE QUANT_TENSOR_HAS_VULKAN_BACKEND=1)
+  endif()
+  # CUDA mirror of the Vulkan wiring above: the executor selects the CUDA
+  # backend only when compiled in (QUANT_TENSOR_HAS_CUDA_BACKEND);
+  # requesting it in other builds fails loudly in arch_executor.cpp.
+  if(QUANT_TENSOR_CUDA AND TARGET quant-tensor-cuda)
+    target_link_libraries(quant_arch_models PRIVATE quant-tensor-cuda)
+    target_compile_definitions(quant_arch_models PRIVATE QUANT_TENSOR_HAS_CUDA_BACKEND=1)
   endif()
 endif()
 
