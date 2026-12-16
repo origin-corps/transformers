@@ -6045,6 +6045,9 @@ static fusion_server_json fusion_server_get_res_props(const fusion_server_contex
 
     fusion_server_json props = {
         { "default_generation_settings", default_generation_settings_for_props },
+        // UI role detection (ServerRole in apps/chat): a single-model instance
+        // reports "model"; the router reports "router" from get_router_props.
+        { "role",                        "model" },
         { "total_slots",                 params.n_parallel },
         { "model_alias",                 meta.model_name },
         { "model_ftype",                 meta.model_ftype },

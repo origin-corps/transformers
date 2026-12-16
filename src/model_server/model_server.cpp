@@ -1105,6 +1105,36 @@ static int fusion_server_run_instance(fusion_common_params & params, fusion_serv
         })));
     }
 
+    // Single-model instance: the one model is already loaded by this process,
+    // so load/unload are acknowledgement-only. The UI's ModelsService.load /
+    // unload POST {model} and reads {success}; a mismatched name is a 400,
+    // never a silent success. Router mode keeps the real handlers
+    // (post_router_models_load/unload); router children never see browsers.
+    if (!managed) {
+        auto instance_model_ack = [&params, &model_name](const fusion_server_http_req & req) -> fusion_server_http_res_ptr {
+            auto res = std::make_unique<fusion_server_http_res>();
+            fusion_server_json body = fusion_server_json::parse(req.body);
+            const std::string name = fusion_server_json_value(body, "model", std::string());
+            if (name.empty()) {
+                res->status = 400;
+                res->data = fusion_server_safe_json_to_str(fusion_server_format_error_response("\"model\" is required", FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
+            if (name != model_name && name != params.model.path && name != fusion_server_get_model_name(params)) {
+                res->status = 400;
+                res->data = fusion_server_safe_json_to_str(fusion_server_format_error_response(
+                    "model '" + name + "' is not the loaded model of this single-model server (use a router to load other models)",
+                    FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
+            res->status = 200;
+            res->data = fusion_server_safe_json_to_str({{"success", true}, {"model", model_name}});
+            return res;
+        };
+        ctx_http.post("/models/load",   fusion_server_ex_wrapper(instance_model_ack));
+        ctx_http.post("/models/unload", fusion_server_ex_wrapper(instance_model_ack));
+    }
+
     if (!fusion_server_setup_features(ctx_http, params, mcp_mgr, tools, FUSION_SERVER_ROLE_INSTANCE)) {
         return 1;
     }
