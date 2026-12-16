@@ -91,26 +91,9 @@ void fusion_common_set_env(const std::string & name, const std::string & value) 
 
 // fs_validate_filename / fs_is_directory: provided by fusion-common.
 
-// wstring_to_utf8: provided by fusion-common on Windows; keep the
-// portable fallback for other platforms.
-#if !defined(_WIN32)
-std::string wstring_to_utf8(const std::wstring & str) {
-    std::string out;
-    for (wchar_t wc : str) {
-        if (wc < 0x80) {
-            out += (char) wc;
-        } else if (wc < 0x800) {
-            out += (char) (0xC0 | (wc >> 6));
-            out += (char) (0x80 | (wc & 0x3F));
-        } else {
-            out += (char) (0xE0 | (wc >> 12));
-            out += (char) (0x80 | ((wc >> 6) & 0x3F));
-            out += (char) (0x80 | (wc & 0x3F));
-        }
-    }
-    return out;
-}
-#endif
+// wstring_to_utf8: provided by fusion-common on every platform (the POSIX
+// branch was completed in fusion_common.cpp); the previous portable fallback
+// here became a duplicate symbol when both objects are linked together.
 
 // fs_write_atomic: provided by fusion-common.
 
