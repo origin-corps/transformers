@@ -24,6 +24,8 @@
 #if defined(_WIN32)
 #    include <windows.h>
 #    include <io.h>
+#else
+#    include <unistd.h>
 #endif
 
 void fusion_common_adapter_lora_deleter::operator()(fusion_model_adapter_lora * val) {
