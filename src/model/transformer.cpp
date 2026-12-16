@@ -801,12 +801,14 @@ Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
         Tensor ffn_out = ffn.forward(ffn_input);
         out = AutogradEngine::add_op(ffn_out, attn_out);
     }
+    return out;
 }
 
-// AttentionResidual class removed during rebase onto current main: main already
-// ships the same math live as TransformerBlock::depth_blend (R-17, EXPERIMENTAL).
-// Draft Spark restored commit ka class yahan intentionally nahi laya gaya -
-// duplicate definition compile todti. Formula record neeche comment me hai.
+// AttentionResidual class removed during the rebase onto current main: main
+// already ships the same math live as TransformerBlock::depth_blend (R-17,
+// EXPERIMENTAL). The Draft Spark restored commit's class is intentionally not
+// included here - a duplicate definition would break the build. The formula is
+// recorded in the comment block below.
 
 // EXPERIMENTAL depth attention (R-17): AttentionResidual semantics are now
 // LIVE as TransformerBlock::depth_blend (above) + DenseModel stream history
@@ -826,11 +828,5 @@ Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
 //   superseded by DenseModel::mtp_heads + mtp_forward/mtp_loss
 //   (src/model/model.cpp) wired into Trainer::micro_step (L051).
 //   Had zero call sites tree-wide; removal is behavior-preserving.
-// (AttentionResidual is now LIVE as the EXPERIMENTAL depth-attention vehicle — see note above.)
-// AttentionResidual (R-17, 2026-12-11): depth-axis vehicle — gated
-// residual mixing current layer output with an earlier layer's output
-// (sigmoid gate over concat). Wired as a free helper (depth_attention_mix
-// below is the same math without the class) so the depth axis is live
-// code with a test, not dead text.
 
 } // namespace quant
