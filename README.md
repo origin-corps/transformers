@@ -5,8 +5,8 @@
 
   **The C++20 quantization engine of the Fusion superproject.**
 
-  138 live formats, every name == nominal == wire BPW on the .0/.25/.50/.75 grid, one registry,
-  one wire identity, and 134 registered tests (`ctest -N`). Verify any count in this document
+  156 live formats, every name == nominal == wire BPW on the .0/.25/.50/.75 grid, one registry,
+  one wire identity, and 140 registered tests (`ctest -N`). Verify any count in this document
   from the live tree with the build commands above and `grep FORMAT_COUNT include/quant/types.h`.
 
   <p>
@@ -22,8 +22,8 @@
     <a href="#-catalogs--inventories"><b>Catalogs</b></a>
   </p>
 
-  [![Formats](https://img.shields.io/badge/formats-138-f59e0b?style=flat-square)](include/quant/types.h)
-  [![Tests](https://img.shields.io/badge/tests-134-22c55e?style=flat-square)](tests/)
+  [![Formats](https://img.shields.io/badge/formats-156-f59e0b?style=flat-square)](include/quant/types.h)
+  [![Tests](https://img.shields.io/badge/tests-140-22c55e?style=flat-square)](tests/)
   [![Magic](https://img.shields.io/badge/magic-Transformers--FusionIDX-8b5cf6?style=flat-square)](include/quant/format_compat.h)
   [![Audits](https://img.shields.io/badge/audits-1%2F10-ef4444?style=flat-square)](.plan/telemetry/TODO-TREE.md)
   [![Submodule](https://img.shields.io/badge/pin-28373ed-0ea5e9?style=flat-square)](https://github.com/origin-corps/transformers)
@@ -130,7 +130,7 @@ encoder is written.
 ## 🧠 What the engine is
 
 The engine is a C++20 workspace: `include/quant/` (133 public headers), `src/` (14 subsystem
-directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (134 registered tests),
+directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (140 registered tests),
 `bench/` (13 benchmarks), `inferno/` (the kernel + training engine), `tools/` (the CLI).
 
 | Layer | Path | Job |
@@ -195,7 +195,7 @@ Inferno's deep breakdown (T8.1) is queued after T1–T7; security audits 4–10 
 
 ### The test suite overview
 
-134 registered tests — the conformance surface. The full catalog with per-file line counts is
+140 registered tests — the conformance surface. The full catalog with per-file line counts is
 in the catalogs section; the named gates:
 
 | Test | Guards |
@@ -238,8 +238,8 @@ Every tensor knows its dtype at every stage. The contract:
 
 | Count | Value | Source |
 |---|---|---|
-| id space | `FORMAT_ID_SLOTS = 180` | `types.h` |
-| live formats | `FORMAT_COUNT = 138` | `types.h` |
+| id space | `FORMAT_ID_SLOTS = 195` | `types.h` |
+| live formats | `FORMAT_COUNT = 156` | `types.h` |
 
 180 slots, 138 live: the remaining ids are retired holes (see the ladder section) remapped by
 `legacy_format_id_remap()` with one log line per file (D-08). A renumber would silently
@@ -247,7 +247,7 @@ reinterpret old checkpoints; the id space stays frozen.
 
 ## 🧾 The format registry
 
-`include/quant/types.h` carries the registry: the enum, `kFormatValid[180]` marking exactly 138
+`include/quant/types.h` carries the registry: the enum, `kFormatValid[195]` marking exactly 156
 ids live, `format_bpw()` reporting the true wire BPW per format (the wire-truth function —
 audit 0 violations), and the parse helpers. `format_compat.h` adds `wire_format_valid()` +
 `legacy_format_id_remap()` as the single truth for persistence (D-08/D-23).
@@ -1513,6 +1513,6 @@ span, never on earlier corrections.
 | Counts verified | 2026-12-06 against the live tree |
 
 Verify the headline counts yourself: `grep -E "FORMAT_COUNT|FORMAT_ID_SLOTS" include/quant/types.h`
-(138 live formats in a 180-slot id space) and `ctest --test-dir <build> -N` (134 registered tests)
+(138 live formats in a 180-slot id space) and `ctest --test-dir <build> -N` (140 registered tests)
 after configuring with the build commands at the top of this document. Format identities and
 wire arithmetic are defined by `include/quant/types.h` and the ladder contract, not by this README.
