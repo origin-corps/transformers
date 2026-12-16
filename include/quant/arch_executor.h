@@ -107,11 +107,14 @@ using FusionKvCache = std::vector<FusionKvLayerState>;
 
 // Which tensor-core backend executes the graph. Cpu is the default and
 // always available; Vulkan requires the tensor-core Vulkan backend to be
-// compiled in (QUANT_TENSOR_VULKAN) and a Vulkan device at runtime -
-// requesting it without them fails loudly, never silently falls back.
+// compiled in (QUANT_TENSOR_VULKAN) and a Vulkan device at runtime, and
+// Cuda requires the tensor-core CUDA backend compiled in
+// (QUANT_TENSOR_CUDA) and a CUDA device at runtime - requesting either
+// without them fails loudly, never silently falls back.
 enum class FusionExecutorBackend {
     Cpu,
     Vulkan,
+    Cuda,
 };
 
 struct FusionExecutorRunOptions {
