@@ -2149,15 +2149,21 @@ void fusion_server_models_routes::fusion_server_init_routes() {
             // main instance
             auto res = std::make_unique<fusion_server_http_res>();
             fusion_server_json props = {
-                // NOT-IMPLEMENTED-TRACKED[E-105]: Fusion Chat router-props support
-                // needs a chat-props contract (fields the UI reads); blocked on
-                // that contract, dummy router props stay.
+                // Router props contract (UI: ApiTransformersServerProps in
+                // apps/chat/src/lib/types/api.d.ts). Global /props carries no
+                // per-model data: modalities/chat_template belong to
+                // /props?model=<id>, which proxies to the owning child.
                 {"role",                 "router"},
                 {"max_instances",        params.models_max},
                 {"models_autoload",      params.models_autoload},
-                // this is a dummy response to make sure the UI doesn't break
+                {"total_slots",          0},
                 {"model_alias", "fusion-model-server"},
                 {"model_path",  "none"},
+                {"modalities", fusion_server_json {
+                    {"vision", false},
+                    {"video",  false},
+                    {"audio",  false},
+                }},
                 {"default_generation_settings", {
                     {"params", fusion_server_json{}},
                     {"n_ctx",  0},
