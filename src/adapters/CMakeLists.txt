@@ -133,6 +133,11 @@ if(QUANT_ADAPTER_BUILD_TOOLS)
     if(MSVC)
         target_compile_options(quant_chat PRIVATE /O2 /arch:AVX2)
     endif()
+    add_adapter_tool(quant_ppl "tools/quant_ppl.cpp" "tools/qwen35_engine.cpp"
+        "../../src/tokenizer/qwen35_tokenizer.cpp" "../../src/server/json_parser.cpp")
+    if(MSVC)
+        target_compile_options(quant_ppl PRIVATE /O2 /arch:AVX2)
+    endif()
 endif()
 
 # ── Tests ──────────────────────────────────────────────────────────────────
