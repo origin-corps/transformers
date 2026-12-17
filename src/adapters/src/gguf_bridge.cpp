@@ -2469,7 +2469,7 @@ bool gguf_to_quant_streaming(const std::string & input_path, const BridgeConfig 
         // block plan + quantize + stream
         quant::FormatRegistry::MixBlockPlan plan;
         const std::vector<quant::Format> fmts =
-            allocate_tensor_formats(at.name, numel, at.data.data(), bs, base_fmt, mix, &plan, &at.shape);
+            allocate_tensor_formats(at.name, numel, at.data.data(), bs, base_fmt, mix, &plan, &at.shape, cfg.force_format);
         int num_blocks = (int) plan.block_starts.size();
         if (num_blocks == 0) {
             quant::TensorEntry te;

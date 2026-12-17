@@ -66,6 +66,14 @@ struct BridgeConfig {
     // Set to <= 0 to disable the target and use `format` verbatim.
     float target_bpw = 2.0f;
 
+    // Exact-format mode: write `format` verbatim for every non-critical
+    // tensor (no target picker, no GRP-sibling remap in
+    // select_tensor_format). For explicit requests of a specific tier,
+    // including LOCKED ones (e.g. Q_1_K_H at exactly 1.75 BPW) that the
+    // budget picker + GRP remap would otherwise silently replace.
+    // Critical-small tensors still go Q_32. Requires a non-mix compound.
+    bool force_format = false;
+
     // Weights per block (block-shared scale / codebook granularity).
     int block_size = 256;
 
@@ -122,7 +130,8 @@ std::vector<Format> allocate_tensor_formats(const std::string& name, int64_t num
                                             const float* data, int block_size,
                                             Format base, const MixDescriptor* mix,
                                             FormatRegistry::MixBlockPlan* plan_out = nullptr,
-                                            const std::vector<int64_t>* shape = nullptr);
+                                            const std::vector<int64_t>* shape = nullptr,
+                                            bool preserve_base = false);
 
 // Look up a compound (Q_MX_*/QG_MX_*) descriptor by RegFormat id; returns null
 // when `rf` is a single format or unknown.

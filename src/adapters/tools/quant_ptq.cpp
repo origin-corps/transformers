@@ -10,6 +10,7 @@
 #include "adapters/gguf_bridge.h"
 #include "adapters/safetensors_bridge.h"
 #include "quant/detail/cli_parse.h"
+#include "quant/types.h"
 
 #include <iostream>
 #include <cstring>
@@ -30,6 +31,8 @@ int main(int argc, char** argv) {
             "  --bpw <float>       Target bits-per-weight (default: 1.50 = Q1_5)\n"
             "                      1.00 = all Q1, 1.50 = all Q1_5, 4.0 = all Q4,\n"
             "                       8.0 = all Q8, 16.0 = fp16, 32.0 = fp32\n"
+            "  --out-format <f>    Write exactly this single format (e.g. Q_1_K_H);\n"
+            "                      overrides --bpw; critical small tensors stay Q_32\n"
             "  --block-size <N>    Block size for mixed allocation (default: 256)\n"
             "  --verbose           Print per-tensor stats\n"
             "  -h, --help          Show this help\n\n"
@@ -52,6 +55,23 @@ int main(int argc, char** argv) {
             cfg.output_path = argv[++i];
         else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc)
             fmt_str = argv[++i];
+        else if (strcmp(argv[i], "--out-format") == 0 && i + 1 < argc) {
+            const char * out_name = argv[++i];
+            bool found = false;
+            for (int id = 0; id < quant::FORMAT_ID_SLOTS; ++id) {
+                const quant::Format f = static_cast<quant::Format>(id);
+                if (quant::format_is_valid(f) && strcmp(quant::format_name(f), out_name) == 0) {
+                    cfg.format = f;
+                    cfg.force_format = true;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                std::fprintf(stderr, "Error: unknown --out-format '%s' (names are case-sensitive, e.g. Q_1_K_H).\n", out_name);
+                return 2;
+            }
+        }
         else if (strcmp(argv[i], "--bpw") == 0 && i + 1 < argc) {
             // BUGFIX (bug census): bare atof fail-open (garbage → 1.5 default
             // silently kept... actually garbage → 0.0). Validated.
@@ -72,6 +92,14 @@ int main(int argc, char** argv) {
             // Already printed help above.
             return 0;
         }
+    }
+
+    if (cfg.force_format) {
+        // Exact-format mode: disable the target picker so cfg.format is
+        // written verbatim (see BridgeConfig::force_format).
+        cfg.target_bpw = 0.0f;
+        std::fprintf(stdout, "Quant PTQ: --out-format %s (exact single format, target picker disabled)\n",
+                     quant::format_name(cfg.format));
     }
 
     if (input_path.empty() || cfg.output_path.empty()) {
