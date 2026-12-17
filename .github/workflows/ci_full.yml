@@ -10,7 +10,7 @@ on:
     - cron: '0 6 * * 1'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-run-${{ github.run_id }}
   cancel-in-progress: false
 
 env:
