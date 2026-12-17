@@ -79,9 +79,12 @@ struct FusionStateTensor {
     std::vector<uint8_t> bytes;
     int64_t elem_count = 0;
     int64_t n_elements() const {
-        if (type == ArchElemType::I32) return static_cast<int64_t>(i32.size());
-        if (type == ArchElemType::F16 || type == ArchElemType::BF16) return static_cast<int64_t>(h16.size());
-        if (!bytes.empty()) return elem_count;
+        if (type == ArchElemType::I32)
+            return static_cast<int64_t>(i32.size());
+        if (type == ArchElemType::F16 || type == ArchElemType::BF16)
+            return static_cast<int64_t>(h16.size());
+        if (!bytes.empty())
+            return elem_count;
         return static_cast<int64_t>(f32.size());
     }
 };
@@ -165,10 +168,15 @@ public:
              const FusionExecutorRunOptions & options);
 
 private:
-    void * ctx_ = nullptr;     // quant_tensor_context*
-    void * backend_ = nullptr; // quant_tensor_backend_t
+    void * ctx_ = nullptr;      // quant_tensor_context*
+    void * backend_ = nullptr;  // quant_tensor_backend_t
     FusionExecutorBackend backend_kind_ = FusionExecutorBackend::Cpu;
     bool backend_initialized_ = false;
+    // CUDA multi-device only: scheduler spanning every CUDA device plus a
+    // CPU fallback (backend_ stays nullptr on this path; ownership lives
+    // in sched_backends_). Null on every other backend path.
+    void * sched_ = nullptr;  // quant_tensor_backend_sched_t
+    std::vector<void *> sched_backends_;
 };
 
-} // namespace quant
+}  // namespace quant
