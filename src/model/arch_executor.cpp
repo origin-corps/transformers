@@ -23,6 +23,12 @@
 #    if defined(QUANT_TENSOR_HAS_VULKAN_BACKEND)
 #        include "quant_tensor_vulkan.h"
 #    endif
+#    if defined(QUANT_TENSOR_HAS_CUDA_BACKEND)
+#        include "quant_tensor_cuda.h"
+#    endif
+#    if defined(QUANT_TENSOR_HAS_TPU_BACKEND)
+#        include "quant_tensor_tpu.h"
+#    endif
 
 #    include <cmath>
 #    include <cstdio>
@@ -272,6 +278,24 @@ bool FusionExecutor::run(const FusionArchGraphContext & graph,
             }
 #else
             return fail("executor: vulkan backend requested but tensor-core Vulkan is not compiled in (QUANT_TENSOR_VULKAN=OFF)");
+#endif
+        } else if (options.backend == FusionExecutorBackend::Cuda) {
+#if defined(QUANT_TENSOR_HAS_CUDA_BACKEND)
+            backend_ = quant_tensor_backend_cuda_init(0);
+            if (!backend_) {
+                return fail("executor: cuda backend init failed (no CUDA device)");
+            }
+#else
+            return fail("executor: cuda backend requested but tensor-core CUDA is not compiled in (QUANT_TENSOR_CUDA=OFF)");
+#endif
+        } else if (options.backend == FusionExecutorBackend::Tpu) {
+#if defined(QUANT_TENSOR_HAS_TPU_BACKEND)
+            backend_ = quant_tensor_backend_tpu_init();
+            if (!backend_) {
+                return fail("executor: tpu backend init failed (no TPU device)");
+            }
+#else
+            return fail("executor: tpu backend requested but tensor-core TPU is not compiled in (QUANT_TENSOR_TPU=OFF)");
 #endif
         } else {
             backend_ = quant_tensor_backend_cpu_init();

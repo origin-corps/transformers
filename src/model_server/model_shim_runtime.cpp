@@ -73,6 +73,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -1925,6 +1926,24 @@ bool run_one_gguf(fusion_model_context * ctx, FusionSeqState & ss, fusion_model_
     std::string error;
     const int64_t t0 = now_us();
     quant::FusionExecutorRunOptions opts;
+    // Backend selection is explicit (never silent fallback):
+    // FUSION_EXECUTOR_BACKEND=cuda|cpu|vulkan|tpu, unset/empty = cpu. The
+    // executor fails loudly when a non-CPU backend is not compiled in
+    // or no device is present, so requesting cuda on a CPU-only build
+    // errors by name instead of silently running on CPU.
+    if (const char * fusion_be = std::getenv("FUSION_EXECUTOR_BACKEND")) {
+        const std::string fusion_be_str(fusion_be);
+        if (fusion_be_str == "cuda") {
+            opts.backend = quant::FusionExecutorBackend::Cuda;
+        } else if (fusion_be_str == "vulkan") {
+            opts.backend = quant::FusionExecutorBackend::Vulkan;
+        } else if (fusion_be_str == "tpu") {
+            opts.backend = quant::FusionExecutorBackend::Tpu;
+        } else if (!fusion_be_str.empty() && fusion_be_str != "cpu") {
+            std::fprintf(stderr, "fusion_model_process: unknown FUSION_EXECUTOR_BACKEND '%s' (expected cpu|cuda|vulkan|tpu)\n", fusion_be);
+            return false;
+        }
+    }
     opts.state_in = &ss.state;
     opts.state_out = &ss.state;
     opts.kv_in = &ss.kv;
