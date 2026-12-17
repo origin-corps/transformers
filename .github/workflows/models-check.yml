@@ -78,4 +78,4 @@ jobs:
 
       - name: Test (model label)
         run: |
-          ctest --test-dir build -L model -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900 --no-tests=error
+          ctest --test-dir build -L model -LE tc -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900 --no-tests=error

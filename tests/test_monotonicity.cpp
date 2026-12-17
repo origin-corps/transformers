@@ -91,7 +91,7 @@ int main() {
     // platforms' values below are MEASURED — Windows from the original
     // 2026-12-11 run, Linux from CI runs 49829543346 (gcc-15) and
     // 49829543177 (clang-18), identical on both Linux compilers.
-#if defined(_WIN32)
+#if defined(_MSC_VER)
     struct Fam {
         const char * name;
         Format f[4];

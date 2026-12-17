@@ -51,6 +51,7 @@ concurrency:
 jobs:
   ubuntu:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - build: x64
@@ -91,4 +92,4 @@ jobs:
 
       - name: Test
         run: |
-          ctest --test-dir build -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900
+          ctest --test-dir build -LE tc -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900

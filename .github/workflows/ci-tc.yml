@@ -1,0 +1,62 @@
+# Tensor-core executor CI: the tests that REQUIRE a real FusionExecutor.
+#
+# Round-10 history: test_server_quant_serving, test_runtime_blockers,
+# test_arch_executor, test_quant_arch_load, test_quant_first_backends,
+# test_fusion_context_path, test_arch07_4m and test_kv_server_lifecycle
+# exercise real decode/executor paths. Every other workflow configures
+# QUANT_TENSOR_CORE=OFF, where the server shim is a loud-fail stub by
+# design, so those units failed (or segfaulted on the stub) there. They
+# now carry the `tc` label; TC=OFF workflows run with `-LE tc`, and this
+# workflow is the one place they execute against the real executor.
+name: CI (tensor-core)
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'tests/**'
+      - 'third_party/tensor-core/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/ci-tc.yml'
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  ubuntu-tc:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            jobs: "-j2"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Build (QUANT_TENSOR_CORE=ON)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQUANT_BUILD_TESTS=ON \
+            -DQUANT_BUILD_BENCHMARKS=OFF \
+            -DQUANT_BUILD_TOOLS=ON \
+            -DQUANT_TENSOR_CORE=ON \
+            -DQUANT_CUDA=OFF \
+            -DQUANT_VULKAN=OFF
+          cmake --build build --config Release ${{ matrix.jobs }}
+
+      - name: Executor-dependent tests (tc label)
+        run: |
+          ctest --test-dir build -L tc --output-on-failure --timeout 900 --no-tests=error
