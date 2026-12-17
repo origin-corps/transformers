@@ -1582,9 +1582,13 @@ int main() {
             { "eagle3", 1, { "token_embd.weight" }, FUSION_SPECULATIVE_TYPE_DRAFT_EAGLE3 },
             { "llama", 1, { "token_embd.weight" }, FUSION_SPECULATIVE_TYPE_NONE },
         };
-        for (const auto & c : cases) {
-            const std::string base =
-                (std::filesystem::path(tmp) / "draft_").string() + c.arch + "_" + std::to_string(c.bc);
+        for (size_t ci = 0; ci < cases.size(); ++ci) {
+            const auto & c = cases[ci];
+            // case index in the base name: two llama cases share arch+bc but
+            // differ in tensors, so a shared name let the second overwrite
+            // the first and broke the section-(12) fixtures.
+            const std::string base = (std::filesystem::path(tmp) / "draft_").string() + c.arch + "_" +
+                                     std::to_string(c.bc) + "_" + std::to_string(ci);
             const std::string g_path = base + ".gguf";
             const std::string f_path = base + "_fqm1.quant";
             const std::string q_path = base + "_qw01.quant";
@@ -1608,12 +1612,14 @@ int main() {
 
     // =============== (12) shim speculative delegate + QW01 LoRA adapter ===============
     {
-        // Shim twin delegates to the common (QUA1-aware) detector.
+        // Shim twin delegates to the common (QUA1-aware) detector. Fixture
+        // names follow section (11)'s base scheme: draft_<arch>_<bc>_<idx>_<kind>.quant
+        // (case 1 = dflash, case 0 = llama + nextn/MTP).
         auto shim_types = fusion_common_speculative_types_from_gguf(
-            (std::filesystem::path(tmp) / "draft_1_dflash_qw01.quant").string());
+            (std::filesystem::path(tmp) / "draft_dflash_1_1_qw01.quant").string());
         CHECK(shim_types.size() == 1 && shim_types[0] == FUSION_COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH);
         CHECK(fusion_common_speculative_types_from_gguf(
-                  (std::filesystem::path(tmp) / "draft_0_llama_fqm1.quant").string())
+                  (std::filesystem::path(tmp) / "draft_llama_1_0_fqm1.quant").string())
                   .size() == 1);
 
         // QW01 .quant LoRA adapter (write_quant_wire_file) applies
