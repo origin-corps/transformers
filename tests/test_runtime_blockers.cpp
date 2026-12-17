@@ -10,32 +10,31 @@
 //   (5) chat template: Jinja render numeric equality
 //   (6) speculative bound: documented proven bound (see docs)
 #undef NDEBUG
+#include "adapters/model_wire.h"
+#include "adapters/quant_wire.h"
+#include "fusion/common/fusion_chat.h"
+#include "fusion/common/fusion_speculative.h"
+#include "fusion_mtmd_quant_manifest.h"  // MTMDQ1 mmproj manifest (§13 fixtures)
+#include "fusion_mtmd_synth_files.h"
 #include "model_shim_chat.h"
 #include "model_shim_common.h"
 #include "model_shim_misc.h"
 #include "model_shim_mtmd.h"
 #include "model_shim_runtime.h"
 #include "model_slot_sched.h"
-
-#include "fusion/common/fusion_chat.h"
-#include "fusion/common/fusion_speculative.h"
-#include "adapters/model_wire.h"
-#include "adapters/quant_wire.h"
 #include "quant/quant_format.h"
 #include "quant/transformer.h"
 
+#include <algorithm>
 #include <array>
-#include <cstdint>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
-
-#include "fusion_mtmd_quant_manifest.h" // MTMDQ1 mmproj manifest (§13 fixtures)
-#include "fusion_mtmd_synth_files.h"
 
 static int failures = 0;
 static int checks = 0;
@@ -61,7 +60,7 @@ struct SeqBatch {
     std::vector<fusion_model_seq_id> seq_flat;
     std::vector<fusion_model_seq_id *> seq_ptrs;
     std::vector<int8_t> logits;
-    std::vector<fusion_model_seq_id> seq_store; // backing per token
+    std::vector<fusion_model_seq_id> seq_store;  // backing per token
 
     fusion_model_batch_ext render_ext() {
         fusion_model_batch_ext b{};
@@ -84,7 +83,7 @@ void add_tok(SeqBatch & b, fusion_model_seq_id seq, fusion_model_token tok, fusi
     b.seq_flat.push_back(seq);
     b.logits.push_back(output ? 1 : 0);
     b.seq_store.push_back(seq);
-    b.seq_ptrs.push_back(&b.seq_flat[i]); // repointed in finalize
+    b.seq_ptrs.push_back(&b.seq_flat[i]);  // repointed in finalize
     b.seq_ptrs.pop_back();
     (void) i;
 }
@@ -101,28 +100,35 @@ SeqBatch make_batch(const std::vector<fusion_model_seq_id> & seqs,
     b.n_seq_id.assign(toks.size(), 1);
     b.seq_flat.assign(seqs.begin(), seqs.end());
     b.seq_ptrs.resize(toks.size());
-    for (size_t i = 0; i < toks.size(); i++) b.seq_ptrs[i] = &b.seq_flat[i];
+    for (size_t i = 0; i < toks.size(); i++)
+        b.seq_ptrs[i] = &b.seq_flat[i];
     return b;
 }
 
 std::vector<float> logits_at(fusion_model_context * ctx, int32_t i) {
     float * p = fusion_model_get_logits_ith(ctx, i);
-    if (p == nullptr) return {};
+    if (p == nullptr)
+        return {};
     return std::vector<float>(p, p + N_VOCAB);
 }
 
 bool bitwise_eq(const std::vector<float> & a, const std::vector<float> & b) {
-    if (a.size() != b.size()) return false;
+    if (a.size() != b.size())
+        return false;
     return a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
 
-std::vector<float> run_separate(const std::string & model_path, fusion_model_seq_id seq,
+std::vector<float> run_separate(const std::string & model_path,
+                                fusion_model_seq_id seq,
                                 const std::vector<fusion_model_token> & toks,
                                 const std::vector<fusion_model_pos> & poss,
                                 std::map<int32_t, std::vector<float>> * per_pos_out = nullptr) {
     std::string err;
     fusion_model * m = fusion_model_load_gguf(model_path.c_str(), &err);
-    if (!m) { std::printf("load fail %s\n", err.c_str()); return {}; }
+    if (!m) {
+        std::printf("load fail %s\n", err.c_str());
+        return {};
+    }
     fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
     size_t n = toks.size();
     std::vector<fusion_model_seq_id> seqs(n, seq);
@@ -130,83 +136,103 @@ std::vector<float> run_separate(const std::string & model_path, fusion_model_seq
     auto b = make_batch(seqs, toks, poss, outputs);
     auto ext = b.render_ext();
     int32_t rc = fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext);
-    if (rc != 0) { std::printf("decode rc=%d\n", rc); }
+    if (rc != 0) {
+        std::printf("decode rc=%d\n", rc);
+    }
     std::vector<float> last;
-    if (n > 0) last = logits_at(ctx, (int32_t) n - 1);
+    if (n > 0)
+        last = logits_at(ctx, (int32_t) n - 1);
     if (per_pos_out != nullptr) {
-        for (size_t i = 0; i < n; i++) (*per_pos_out)[(int32_t) i] = logits_at(ctx, (int32_t) i);
+        for (size_t i = 0; i < n; i++)
+            (*per_pos_out)[(int32_t) i] = logits_at(ctx, (int32_t) i);
     }
     fusion_model_context_destroy(ctx);
     fusion_model_destroy(m);
     return last;
 }
 
-} // namespace
+}  // namespace
 
 namespace {
 
 // Build a tiny qwen3 GGUF with known F32 tensors. dims are given in
 // Fusion order {ne0..}; write_gguf takes GGUF wire order (innermost
 // first = reversed), payloads are contiguous Fusion row-major.
-bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_embd_out = nullptr,
+bool build_tiny_qwen3_gguf(const std::string & path,
+                           std::vector<float> * tok_embd_out = nullptr,
                            std::vector<float> * output_weight_out = nullptr,
                            const std::vector<float> * output_weight_override = nullptr,
                            const std::string * chat_template = nullptr,
-                           bool with_vision = false, bool with_audio = false) {
+                           bool with_vision = false,
+                           bool with_audio = false) {
     using namespace fusion_mtmd_synth;
     const int64_t E = N_EMBD, V = N_VOCAB, FF = 32, HD = 4, NH = 4, NHKV = 2;
     const int64_t HQ = HD * NH, GQA = HD * NHKV;
 
-    std::vector<TensorSpec> tensors; // dims converted to wire order at write time
-    XorShift rng{0x12345};
+    std::vector<TensorSpec> tensors;  // dims converted to wire order at write time
+    XorShift rng{ 0x12345 };
     auto fill = [&](int64_t n, float scale = 0.05f) {
         std::vector<float> d((size_t) n);
-        for (auto & v : d) v = rng.next(scale);
+        for (auto & v : d)
+            v = rng.next(scale);
         return d;
     };
     auto add = [&](const std::string & name, std::vector<int64_t> dims_fusion, bool is_norm_w = false,
                    std::vector<float> * data_out = nullptr, bool identity_fill = false) {
-        int64_t n = 1; for (int64_t d : dims_fusion) n *= d;
-        TensorSpec t; t.name = name;
+        int64_t n = 1;
+        for (int64_t d : dims_fusion)
+            n *= d;
+        TensorSpec t;
+        t.name = name;
         // reverse to GGUF wire order
-        for (auto it = dims_fusion.rbegin(); it != dims_fusion.rend(); ++it) t.dims.push_back(*it);
-        if (identity_fill) { /* caller supplies */ }
+        for (auto it = dims_fusion.rbegin(); it != dims_fusion.rend(); ++it)
+            t.dims.push_back(*it);
+        if (identity_fill) { /* caller supplies */
+        }
         t.data = fill(n, is_norm_w ? 0.01f : 0.05f);
-        if (is_norm_w) for (auto & v : t.data) v += 1.0f;
-        if (data_out != nullptr) *data_out = t.data;
+        if (is_norm_w)
+            for (auto & v : t.data)
+                v += 1.0f;
+        if (data_out != nullptr)
+            *data_out = t.data;
         tensors.push_back(std::move(t));
     };
 
     // token embeddings: known random rows for embd tests
     {
-        TensorSpec t; t.name = "token_embd.weight";
-        t.dims = {V, E}; // wire order reversed of {E,V}
+        TensorSpec t;
+        t.name = "token_embd.weight";
+        t.dims = { V, E };  // wire order reversed of {E,V}
         t.data = fill(E * V, 0.25f);
-        if (tok_embd_out != nullptr) *tok_embd_out = t.data;
+        if (tok_embd_out != nullptr)
+            *tok_embd_out = t.data;
         tensors.push_back(std::move(t));
     }
-    add("output_norm.weight", {E}, true);
-    {   // output.weight Fusion {E,V}; wire reversed; optional override
-        TensorSpec t; t.name = "output.weight";
-        t.dims = {V, E};
+    add("output_norm.weight", { E }, true);
+    {  // output.weight Fusion {E,V}; wire reversed; optional override
+        TensorSpec t;
+        t.name = "output.weight";
+        t.dims = { V, E };
         const size_t n = (size_t) (E * V);
-        t.data = fill((int64_t) n); // consume rng slots; restored layout parity across builds
-        if (output_weight_override != nullptr) t.data = *output_weight_override;
-        if (output_weight_out != nullptr) *output_weight_out = t.data;
+        t.data = fill((int64_t) n);  // consume rng slots; restored layout parity across builds
+        if (output_weight_override != nullptr)
+            t.data = *output_weight_override;
+        if (output_weight_out != nullptr)
+            *output_weight_out = t.data;
         tensors.push_back(std::move(t));
     }
     const std::string p = "blk.0.";
-    add(p + "attn_norm.weight", {E}, true);
-    add(p + "attn_q.weight", {E, HQ});
-    add(p + "attn_k.weight", {E, GQA});
-    add(p + "attn_v.weight", {E, GQA});
-    add(p + "attn_output.weight", {HQ, E});
-    add(p + "attn_k_norm.weight", {HD}, true);
-    add(p + "attn_q_norm.weight", {HD}, true);
-    add(p + "ffn_norm.weight", {E}, true);
-    add(p + "ffn_gate.weight", {E, FF});
-    add(p + "ffn_down.weight", {FF, E});
-    add(p + "ffn_up.weight", {E, FF});
+    add(p + "attn_norm.weight", { E }, true);
+    add(p + "attn_q.weight", { E, HQ });
+    add(p + "attn_k.weight", { E, GQA });
+    add(p + "attn_v.weight", { E, GQA });
+    add(p + "attn_output.weight", { HQ, E });
+    add(p + "attn_k_norm.weight", { HD }, true);
+    add(p + "attn_q_norm.weight", { HD }, true);
+    add(p + "ffn_norm.weight", { E }, true);
+    add(p + "ffn_gate.weight", { E, FF });
+    add(p + "ffn_down.weight", { FF, E });
+    add(p + "ffn_up.weight", { E, FF });
 
     std::vector<uint8_t> kv;
     kv_u32(kv, "qwen3.context_length", 512);
@@ -224,15 +250,21 @@ bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_em
     kv_str(kv, "general.architecture", "qwen3");
     kv_str(kv, "tokenizer.ggml.model", "llama");
     const std::string sp = "\xE2\x96\x81";
-    std::vector<std::string> tok_texts = {"<unk>", "<s>", "</s>", sp + "hello", sp + "world",
-                                          "hello", "!", sp + "foo"};
-    std::vector<float> tok_scores = {0.0f, -1.0f, -1.0f, -2.0f, -2.1f, -3.0f, -3.0f, -2.5f};
-    std::vector<int32_t> tok_types = {1, 4, 4, 3, 3, 3, 3, 3};
+    std::vector<std::string> tok_texts = {
+        "<unk>", "<s>", "</s>", sp + "hello", sp + "world", "hello", "!", sp + "foo"
+    };
+    std::vector<float> tok_scores = { 0.0f, -1.0f, -1.0f, -2.0f, -2.1f, -3.0f, -3.0f, -2.5f };
+    std::vector<int32_t> tok_types = { 1, 4, 4, 3, 3, 3, 3, 3 };
     {
         const char * hex = "0123456789ABCDEF";
         for (int b = 0; b < 256; ++b) {
-            std::string t = "<0x"; t += hex[(b >> 4) & 0xf]; t += hex[b & 0xf]; t += ">";
-            tok_texts.push_back(t); tok_scores.push_back(-20.0f); tok_types.push_back(6);
+            std::string t = "<0x";
+            t += hex[(b >> 4) & 0xf];
+            t += hex[b & 0xf];
+            t += ">";
+            tok_texts.push_back(t);
+            tok_scores.push_back(-20.0f);
+            tok_types.push_back(6);
         }
     }
     kv_str_arr(kv, "tokenizer.ggml.tokens", tok_texts);
@@ -260,7 +292,7 @@ bool build_tiny_qwen3_gguf(const std::string & path, std::vector<float> * tok_em
     return write_gguf(path, kv, n_kv, tensors);
 }
 
-} // namespace
+}  // namespace
 
 int main() {
     const std::string tmp = (std::filesystem::temp_directory_path() / "fusion_runtime_blockers").string();
@@ -279,8 +311,8 @@ int main() {
         fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
         CHECK(ctx != nullptr);
 
-        const std::vector<fusion_model_token> toksA = {3, 4, 5, 6, 7, 8, 9};
-        const std::vector<fusion_model_token> toksB = {10, 11, 12, 13, 14, 15, 16};
+        const std::vector<fusion_model_token> toksA = { 3, 4, 5, 6, 7, 8, 9 };
+        const std::vector<fusion_model_token> toksB = { 10, 11, 12, 13, 14, 15, 16 };
         const size_t n = toksA.size();
 
         // interleaved 2-seq batch
@@ -289,15 +321,21 @@ int main() {
         std::vector<fusion_model_pos> poss;
         std::vector<int8_t> outputs;
         for (size_t p = 0; p < n; p++) {
-            seqs.push_back(0); toks.push_back(toksA[p]); poss.push_back((fusion_model_pos) p); outputs.push_back(1);
-            seqs.push_back(1); toks.push_back(toksB[p]); poss.push_back((fusion_model_pos) p); outputs.push_back(1);
+            seqs.push_back(0);
+            toks.push_back(toksA[p]);
+            poss.push_back((fusion_model_pos) p);
+            outputs.push_back(1);
+            seqs.push_back(1);
+            toks.push_back(toksB[p]);
+            poss.push_back((fusion_model_pos) p);
+            outputs.push_back(1);
         }
         auto interleaved = make_batch(seqs, toks, poss, outputs);
         auto ext = interleaved.render_ext();
         CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
 
         // per-pos outputs per seq from interleaved run
-        std::map<int32_t, std::vector<float>> got0, got1; // pos-in-seq -> logits
+        std::map<int32_t, std::vector<float>> got0, got1;  // pos-in-seq -> logits
         // recover per seq per pos by scanning original order
         // (original i order interleaved; seq order preserved)
         // outputs keyed by original batch index
@@ -309,15 +347,18 @@ int main() {
         // separate runs
         std::map<int32_t, std::vector<float>> want0, want1;
         std::vector<fusion_model_pos> poss_seq(n);
-        for (size_t p = 0; p < n; p++) poss_seq[p] = (fusion_model_pos) p;
+        for (size_t p = 0; p < n; p++)
+            poss_seq[p] = (fusion_model_pos) p;
         run_separate(model_path, 0, toksA, poss_seq, &want0);
-        run_separate(model_path, 0, toksB, poss_seq, &want1); // seq id irrelevant on fresh ctx; use 0
+        run_separate(model_path, 0, toksB, poss_seq, &want1);  // seq id irrelevant on fresh ctx; use 0
         // (run B on its own fresh ctx; seq id passed 0 above; rename)
         // compare bitwise per position
         bool okA = true, okB = true;
         for (size_t p = 0; p < n; p++) {
-            if (!bitwise_eq(got0[(int32_t) p], want0[(int32_t) p])) okA = false;
-            if (!bitwise_eq(got1[(int32_t) p], want1[(int32_t) p])) okB = false;
+            if (!bitwise_eq(got0[(int32_t) p], want0[(int32_t) p]))
+                okA = false;
+            if (!bitwise_eq(got1[(int32_t) p], want1[(int32_t) p]))
+                okB = false;
         }
         CHECK(okA);
         CHECK(okB);
@@ -341,7 +382,7 @@ int main() {
 
     // =============== (3) embd batches ===============
     {
-        std::vector<float> tok_embd; // Fusion order [V][E] as written
+        std::vector<float> tok_embd;  // Fusion order [V][E] as written
         // Re-read token_embd from a freshly built synthetic model copy.
         // Simpler: run token runs vs embd runs on matching fresh ctxs;
         // embd rows are token_embd rows. We recover token_embd rows by
@@ -351,13 +392,14 @@ int main() {
         CHECK(!tok_embd.empty());
         const size_t n = 5;
         const int32_t E = N_EMBD;
-        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7};
+        const std::vector<fusion_model_token> toks = { 3, 4, 5, 6, 7 };
         std::vector<fusion_model_pos> poss(n);
-        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        for (size_t p = 0; p < n; p++)
+            poss[p] = (fusion_model_pos) p;
 
         // token-rendered run
         std::map<int32_t, std::vector<float>> token_out;
-        run_separate(model_embd_path, 0, toks, poss, &token_out); // not used; custom ctxs below
+        run_separate(model_embd_path, 0, toks, poss, &token_out);  // not used; custom ctxs below
 
         std::string err;
         fusion_model * m1 = fusion_model_load_gguf(model_embd_path.c_str(), &err);
@@ -371,7 +413,8 @@ int main() {
         }
         // capture token outputs
         std::vector<std::vector<float>> token_outputs(n);
-        for (size_t p = 0; p < n; p++) token_outputs[p] = logits_at(ctx1, (int32_t) p);
+        for (size_t p = 0; p < n; p++)
+            token_outputs[p] = logits_at(ctx1, (int32_t) p);
 
         // embd-rendered run: rows copied from token_embd for toks[p]
         std::vector<float> embd(n * (size_t) E);
@@ -390,7 +433,8 @@ int main() {
             std::vector<int32_t> n_seq_id(n, 1);
             std::vector<fusion_model_seq_id> seq_flat(n, 0);
             std::vector<fusion_model_seq_id *> seq_ptrs(n);
-            for (size_t i = 0; i < n; i++) seq_ptrs[i] = &seq_flat[i];
+            for (size_t i = 0; i < n; i++)
+                seq_ptrs[i] = &seq_flat[i];
             ext.n_seq_id = n_seq_id.data();
             ext.seq_id = seq_ptrs.data();
             std::vector<int8_t> outputs(n, 1);
@@ -411,7 +455,8 @@ int main() {
             fusion_common_batch cb(nullptr);
             fusion_model_embd row_embd;
             std::vector<float> row((size_t) E, 0.0f);
-            for (int j = 0; j < E; j++) row[(size_t) j] = 0.125f * (float) j;
+            for (int j = 0; j < E; j++)
+                row[(size_t) j] = 0.125f * (float) j;
             row_embd.data = row.data();
             row_embd.n_rows = 1;
             row_embd.n_embd = (size_t) E;
@@ -431,8 +476,10 @@ int main() {
             fusion_model_destroy(m3);
         }
 
-        fusion_model_context_destroy(ctx1); fusion_model_destroy(m1);
-        fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
+        fusion_model_context_destroy(ctx1);
+        fusion_model_destroy(m1);
+        fusion_model_context_destroy(ctx2);
+        fusion_model_destroy(m2);
     }
 
     // =============== (4) LoRA: W' = W + scale * B@A ===============
@@ -443,8 +490,10 @@ int main() {
         const float scale = 0.5f;
         std::vector<float> A((size_t) rank * in_dim);
         std::vector<float> B((size_t) out_dim * rank);
-        for (size_t i = 0; i < A.size(); i++) A[i] = 0.03f * (float) ((int) (i % 7) - 3);
-        for (size_t i = 0; i < B.size(); i++) B[i] = 0.04f * (float) ((int) (i % 5) - 2);
+        for (size_t i = 0; i < A.size(); i++)
+            A[i] = 0.03f * (float) ((int) (i % 7) - 3);
+        for (size_t i = 0; i < B.size(); i++)
+            B[i] = 0.04f * (float) ((int) (i % 5) - 2);
 
         const std::string lora_model1 = tmp + "\\lora_base.gguf";
         const std::string lora_model2 = tmp + "\\lora_merged.gguf";
@@ -457,7 +506,8 @@ int main() {
         for (int32_t r = 0; r < out_dim; r++) {
             for (int32_t c = 0; c < in_dim; c++) {
                 float acc = 0.0f;
-                for (int32_t k = 0; k < rank; k++) acc += B[(size_t) r * rank + k] * A[(size_t) k * in_dim + c];
+                for (int32_t k = 0; k < rank; k++)
+                    acc += B[(size_t) r * rank + k] * A[(size_t) k * in_dim + c];
                 merged[(size_t) r * in_dim + c] += scale * acc;
             }
         }
@@ -473,31 +523,37 @@ int main() {
             std::string shpA = "[" + std::to_string(rank) + "," + std::to_string(in_dim) + "]";
             std::string shpB = "[" + std::to_string(out_dim) + "," + std::to_string(rank) + "]";
             std::string json = std::string("{\"") + key_a + "\":{\"dtype\":\"F32\",\"shape\":" + shpA +
-                ",\"data_offsets\":[0," + std::to_string(offB) + "]},\"" +
-                key_b + "\":{\"dtype\":\"F32\",\"shape\":" + shpB +
-                ",\"data_offsets\":[" + std::to_string(offB) + "," + std::to_string(offB + B.size() * sizeof(float)) + "]}}";
+                               ",\"data_offsets\":[0," + std::to_string(offB) + "]},\"" + key_b +
+                               "\":{\"dtype\":\"F32\",\"shape\":" + shpB + ",\"data_offsets\":[" +
+                               std::to_string(offB) + "," + std::to_string(offB + B.size() * sizeof(float)) + "]}}";
             std::ofstream f(adapter_path, std::ios::binary);
             uint64_t hlen = json.size();
-            unsigned char lenbuf[8]; for (int i = 0; i < 8; i++) lenbuf[i] = (unsigned char) ((hlen >> (8 * i)) & 0xff);
+            unsigned char lenbuf[8];
+            for (int i = 0; i < 8; i++)
+                lenbuf[i] = (unsigned char) ((hlen >> (8 * i)) & 0xff);
             f.write(reinterpret_cast<const char *>(lenbuf), 8);
             f.write(json.data(), (std::streamsize) json.size());
-            f.write(reinterpret_cast<const char *>(A.data()), (std::streamsize) (A.size() * sizeof(float)));
-            f.write(reinterpret_cast<const char *>(B.data()), (std::streamsize) (B.size() * sizeof(float)));
+            f.write(reinterpret_cast<const char *>(A.data()), (std::streamsize)(A.size() * sizeof(float)));
+            f.write(reinterpret_cast<const char *>(B.data()), (std::streamsize)(B.size() * sizeof(float)));
             (void) offA;
         }
 
-        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7};
+        const std::vector<fusion_model_token> toks = { 3, 4, 5, 6, 7 };
         const size_t n = toks.size();
-        std::vector<fusion_model_pos> poss(n); for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        std::vector<fusion_model_pos> poss(n);
+        for (size_t p = 0; p < n; p++)
+            poss[p] = (fusion_model_pos) p;
 
         auto run_seq = [&](fusion_model_context * ctx) -> std::vector<std::vector<float>> {
             std::vector<fusion_model_seq_id> seqs(n, 0);
             std::vector<int8_t> outputs(n, 1);
             auto b = make_batch(seqs, toks, poss, outputs);
             auto ext = b.render_ext();
-            if (fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) != 0) return {};
+            if (fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) != 0)
+                return {};
             std::vector<std::vector<float>> out(n);
-            for (size_t p = 0; p < n; p++) out[p] = logits_at(ctx, (int32_t) p);
+            for (size_t p = 0; p < n; p++)
+                out[p] = logits_at(ctx, (int32_t) p);
             return out;
         };
 
@@ -506,18 +562,24 @@ int main() {
         fusion_model_context * ctx1 = fusion_model_create_context(m1, 512, 512, 512, 512);
         // prime some state, then verify adapter change clears it
         {
-            std::vector<fusion_model_seq_id> seqs(1, 0); std::vector<fusion_model_token> t1(1, 3);
-            std::vector<fusion_model_pos> p1(1, 0); std::vector<int8_t> o1(1, 1);
-            auto b = make_batch(seqs, t1, p1, o1); auto ext = b.render_ext();
+            std::vector<fusion_model_seq_id> seqs(1, 0);
+            std::vector<fusion_model_token> t1(1, 3);
+            std::vector<fusion_model_pos> p1(1, 0);
+            std::vector<int8_t> o1(1, 1);
+            auto b = make_batch(seqs, t1, p1, o1);
+            auto ext = b.render_ext();
             CHECK(fusion_model_process(ctx1, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
             CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx1), 0) == 0);
         }
-        fusion_model_adapter_lora adapter; adapter.path = adapter_path; adapter.scale = scale;
-        std::vector<fusion_model_adapter_lora> adapters{adapter};
+        fusion_model_adapter_lora adapter;
+        adapter.path = adapter_path;
+        adapter.scale = scale;
+        std::vector<fusion_model_adapter_lora> adapters{ adapter };
         std::string lerr;
         CHECK(fusion_model_set_lora_adapters(ctx1, adapters, &lerr));
-        if (!lerr.empty()) std::printf(" lora err: %s\n", lerr.c_str());
-        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx1), 0) == -1); // state cleared
+        if (!lerr.empty())
+            std::printf(" lora err: %s\n", lerr.c_str());
+        CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx1), 0) == -1);  // state cleared
         auto got_lora = run_seq(ctx1);
 
         fusion_model * m2 = fusion_model_load_gguf(lora_model2.c_str(), &err);
@@ -526,13 +588,20 @@ int main() {
 
         bool lora_ok = !got_lora.empty() && got_lora.size() == want_merged.size();
         if (lora_ok) {
-            for (size_t p = 0; p < n; p++) lora_ok &= bitwise_eq(got_lora[p], want_merged[p]);
+            for (size_t p = 0; p < n; p++)
+                lora_ok &= bitwise_eq(got_lora[p], want_merged[p]);
         }
         CHECK(lora_ok);
-        if (!lora_ok) { for (size_t p = 0; p < n && p < got_lora.size(); p++) if (!bitwise_eq(got_lora[p], want_merged[p])) std::printf(" lora pos %zu differs\n", p); }
+        if (!lora_ok) {
+            for (size_t p = 0; p < n && p < got_lora.size(); p++)
+                if (!bitwise_eq(got_lora[p], want_merged[p]))
+                    std::printf(" lora pos %zu differs\n", p);
+        }
 
-        fusion_model_context_destroy(ctx1); fusion_model_destroy(m1);
-        fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
+        fusion_model_context_destroy(ctx1);
+        fusion_model_destroy(m1);
+        fusion_model_context_destroy(ctx2);
+        fusion_model_destroy(m2);
     }
 
     // =============== (2) rewind + serialization ===============
@@ -540,7 +609,7 @@ int main() {
         std::string err;
         fusion_model * m = fusion_model_load_gguf(model_path.c_str(), &err);
         fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
-        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7, 8, 9, 10};
+        const std::vector<fusion_model_token> toks = { 3, 4, 5, 6, 7, 8, 9, 10 };
         const size_t n = toks.size();
         const fusion_model_seq_id seq = 3;
 
@@ -554,11 +623,13 @@ int main() {
 
         // full run, record outputs
         std::vector<fusion_model_pos> poss(n);
-        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        for (size_t p = 0; p < n; p++)
+            poss[p] = (fusion_model_pos) p;
         std::vector<int8_t> outputs(n, 1);
         CHECK(run_tokens(poss, toks, outputs));
         std::vector<std::vector<float>> original(n);
-        for (size_t p = 0; p < n; p++) original[p] = logits_at(ctx, (int32_t) p);
+        for (size_t p = 0; p < n; p++)
+            original[p] = logits_at(ctx, (int32_t) p);
 
         // serialization round trip: capture, scrub, restore, compare
         auto * mem = fusion_model_get_memory(ctx);
@@ -566,19 +637,24 @@ int main() {
         size_t state_size = fusion_model_state_seq_get_size_ext(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
         CHECK(state_size > 0);
         std::vector<uint8_t> blob(state_size);
-        size_t got = fusion_model_state_seq_get_data_ext(ctx, blob.data(), blob.size(), seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
+        size_t got =
+            fusion_model_state_seq_get_data_ext(ctx, blob.data(), blob.size(), seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
         CHECK(got == state_size);
         // scrub seq and restore
         CHECK(fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, -1, -1));
-        size_t put = fusion_model_state_seq_set_data_ext(ctx, blob.data(), blob.size(), seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
+        size_t put =
+            fusion_model_state_seq_set_data_ext(ctx, blob.data(), blob.size(), seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
         CHECK(put == state_size);
         // serialize again and compare bytes
         std::vector<uint8_t> blob2(state_size);
-        size_t got2 = fusion_model_state_seq_get_data_ext(ctx, blob2.data(), blob2.size(), seq, FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
+        size_t got2 = fusion_model_state_seq_get_data_ext(ctx, blob2.data(), blob2.size(), seq,
+                                                          FUSION_MODEL_STATE_SEQ_FLAGS_NONE);
         CHECK(got2 == state_size);
         CHECK(blob == blob2);
         if (blob != blob2) {
-            size_t d = 0; while (d < blob.size() && blob[d] == blob2[d]) d++;
+            size_t d = 0;
+            while (d < blob.size() && blob[d] == blob2[d])
+                d++;
             std::printf(" first byte diff at %zu / %zu\n", d, blob.size());
         }
 
@@ -591,33 +667,38 @@ int main() {
             fusion_server_prompt_cache cache(0, 0);
             fusion_server_prompt_cache_state cs;
             cs.prompt.tokens = fusion_server_tokens(toks, false);
-            cs.data.main = blob2;
+            cs.data.main = decltype(cs.data.main)(blob2.begin(), blob2.end());
             cache.states.push_back(std::move(cs));
-            const std::string st_path = (std::filesystem::temp_directory_path() / "fusion_prompt_cache_live.safetensors").string();
+            const std::string st_path =
+                (std::filesystem::temp_directory_path() / "fusion_prompt_cache_live.safetensors").string();
             std::string serr;
             CHECK(fusion_server_prompt_cache_export_safetensors(cache, st_path, serr));
-            if (!serr.empty()) std::printf(" export err: %s\n", serr.c_str());
+            if (!serr.empty())
+                std::printf(" export err: %s\n", serr.c_str());
             std::vector<fusion_server_prompt_cache_state> imported;
             CHECK(fusion_server_prompt_cache_import_safetensors(st_path, imported, serr));
-            if (!serr.empty()) std::printf(" import err: %s\n", serr.c_str());
-            CHECK(imported.size() == 1 && imported[0].data.main == blob2);
+            if (!serr.empty())
+                std::printf(" import err: %s\n", serr.c_str());
+            CHECK(imported.size() == 1 &&
+                  std::equal(imported[0].data.main.begin(), imported[0].data.main.end(), blob2.begin(), blob2.end()));
             if (imported.size() == 1) {
                 const fusion_model_seq_id seq2 = 9;
-                const auto& iblob = imported[0].data.main;
-                CHECK(fusion_model_state_seq_set_data_ext(ctx, iblob.data(), iblob.size(), seq2, FUSION_MODEL_STATE_SEQ_FLAGS_NONE) == iblob.size());
+                const auto & iblob = imported[0].data.main;
+                CHECK(fusion_model_state_seq_set_data_ext(ctx, iblob.data(), iblob.size(), seq2,
+                                                          FUSION_MODEL_STATE_SEQ_FLAGS_NONE) == iblob.size());
                 const fusion_model_token next_tok = 11;
                 const fusion_model_pos next_pos = (fusion_model_pos) n;
-                std::vector<int8_t> out1{1};
+                std::vector<int8_t> out1{ 1 };
                 {
-                    std::vector<fusion_model_seq_id> s1{seq};
-                    auto b1 = make_batch(s1, {next_tok}, {next_pos}, out1);
+                    std::vector<fusion_model_seq_id> s1{ seq };
+                    auto b1 = make_batch(s1, { next_tok }, { next_pos }, out1);
                     auto e1 = b1.render_ext();
                     CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e1) == 0);
                 }
                 auto logits_seq = logits_at(ctx, 0);
                 {
-                    std::vector<fusion_model_seq_id> s2{seq2};
-                    auto b2 = make_batch(s2, {next_tok}, {next_pos}, out1);
+                    std::vector<fusion_model_seq_id> s2{ seq2 };
+                    auto b2 = make_batch(s2, { next_tok }, { next_pos }, out1);
                     auto e2 = b2.render_ext();
                     CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e2) == 0);
                 }
@@ -641,18 +722,18 @@ int main() {
             CHECK(ckpt.load_tgt(ctx, seq_ck, FUSION_MODEL_STATE_SEQ_FLAGS_NONE));
             const fusion_model_token next_tok2 = 12;
             const fusion_model_pos next_pos2 = (fusion_model_pos) (n + 1);
-            std::vector<int8_t> out2{1};
+            std::vector<int8_t> out2{ 1 };
             std::vector<float> logits_live;
             {
-                std::vector<fusion_model_seq_id> s1{seq};
-                auto b1 = make_batch(s1, {next_tok2}, {next_pos2}, out2);
+                std::vector<fusion_model_seq_id> s1{ seq };
+                auto b1 = make_batch(s1, { next_tok2 }, { next_pos2 }, out2);
                 auto e1 = b1.render_ext();
                 CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e1) == 0);
             }
             logits_live = logits_at(ctx, 0);
             {
-                std::vector<fusion_model_seq_id> s2{seq_ck};
-                auto b2 = make_batch(s2, {next_tok2}, {next_pos2}, out2);
+                std::vector<fusion_model_seq_id> s2{ seq_ck };
+                auto b2 = make_batch(s2, { next_tok2 }, { next_pos2 }, out2);
                 auto e2 = b2.render_ext();
                 CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e2) == 0);
             }
@@ -663,8 +744,8 @@ int main() {
             const fusion_model_seq_id seq_dk = 11;
             CHECK(ckpt.load_dft(ctx, seq_dk, FUSION_MODEL_STATE_SEQ_FLAGS_NONE));
             {
-                std::vector<fusion_model_seq_id> s3{seq_dk};
-                auto b3 = make_batch(s3, {next_tok2}, {next_pos2}, out2);
+                std::vector<fusion_model_seq_id> s3{ seq_dk };
+                auto b3 = make_batch(s3, { next_tok2 }, { next_pos2 }, out2);
                 auto e3 = b3.render_ext();
                 CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &e3) == 0);
             }
@@ -675,7 +756,7 @@ int main() {
             fusion_common_prompt_checkpoint empty_ckpt;
             CHECK(empty_ckpt.load_tgt(ctx, seq_ck, FUSION_MODEL_STATE_SEQ_FLAGS_NONE));
             fusion_common_prompt_checkpoint bad_ckpt;
-            bad_ckpt.data_tgt = {0xDE, 0xAD, 0xBE, 0xEF};
+            bad_ckpt.data_tgt = { 0xDE, 0xAD, 0xBE, 0xEF };
             CHECK(!bad_ckpt.load_tgt(ctx, seq_ck, FUSION_MODEL_STATE_SEQ_FLAGS_NONE));
         }
 
@@ -687,7 +768,8 @@ int main() {
         std::vector<fusion_model_token> retoks(toks.begin() + p0, toks.end());
         std::vector<fusion_model_pos> reposs;
         std::vector<int8_t> reoutputs(retoks.size(), 1);
-        for (size_t p = 0; p < retoks.size(); p++) reposs.push_back(p0 + (fusion_model_pos) p);
+        for (size_t p = 0; p < retoks.size(); p++)
+            reposs.push_back(p0 + (fusion_model_pos) p);
         CHECK(run_tokens(reposs, retoks, reoutputs));
         bool suffix_ok = true;
         for (size_t p = 0; p < retoks.size(); p++) {
@@ -711,7 +793,8 @@ int main() {
             auto ext = b.render_ext();
             CHECK(fusion_model_process(ctx2, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
             bool full_ok = true;
-            for (size_t p = 0; p < n; p++) full_ok &= bitwise_eq(logits_at(ctx2, (int32_t) p), original[p]);
+            for (size_t p = 0; p < n; p++)
+                full_ok &= bitwise_eq(logits_at(ctx2, (int32_t) p), original[p]);
             CHECK(full_ok);
             fusion_model_context_destroy(ctx2);
             fusion_model_destroy(m2);
@@ -749,9 +832,13 @@ int main() {
 
         auto make_inputs = [&]() {
             fusion_common_chat_templates_inputs in;
-            fusion_common_chat_msg s; s.role = "system"; s.content = "You are helpful.";
-            fusion_common_chat_msg u; u.role = "user"; u.content = "Hello";
-            in.messages = {s, u};
+            fusion_common_chat_msg s;
+            s.role = "system";
+            s.content = "You are helpful.";
+            fusion_common_chat_msg u;
+            u.role = "user";
+            u.content = "Hello";
+            in.messages = { s, u };
             in.add_generation_prompt = true;
             in.use_jinja = true;
             return in;
@@ -765,15 +852,20 @@ int main() {
             CHECK(shim_t != nullptr);
             auto got = fusion_common_chat_templates_apply(shim_t.get(), make_inputs());
             CHECK(got.prompt.str() == expected);
-            if (got.prompt.str() != expected) std::printf(" shim prompt: %s\n", got.prompt.str().c_str());
+            if (got.prompt.str() != expected)
+                std::printf(" shim prompt: %s\n", got.prompt.str().c_str());
             CHECK(got.generation_prompt.find("<|im_start|>assistant") != std::string::npos);
 
             // direct fusion-common render must match exactly
             auto real_t = fusion_chat_templates_init(tmpl);
             fusion_chat_templates_inputs ci;
-            fusion_chat_msg s; s.role = "system"; s.content = "You are helpful.";
-            fusion_chat_msg u; u.role = "user"; u.content = "Hello";
-            ci.messages = {s, u};
+            fusion_chat_msg s;
+            s.role = "system";
+            s.content = "You are helpful.";
+            fusion_chat_msg u;
+            u.role = "user";
+            u.content = "Hello";
+            ci.messages = { s, u };
             ci.add_generation_prompt = true;
             ci.use_jinja = true;
             auto want = fusion_chat_templates_apply(real_t.get(), ci);
@@ -816,11 +908,12 @@ int main() {
         std::string err;
         fusion_model * m = fusion_model_load_gguf(model_path.c_str(), &err);
         fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
-        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7, 8, 9, 10};
+        const std::vector<fusion_model_token> toks = { 3, 4, 5, 6, 7, 8, 9, 10 };
         const size_t n = toks.size();
         const fusion_model_seq_id seq = 7;
         std::vector<fusion_model_pos> poss(n);
-        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        for (size_t p = 0; p < n; p++)
+            poss[p] = (fusion_model_pos) p;
         {
             std::vector<fusion_model_seq_id> seqs(n, seq);
             std::vector<int8_t> outputs(n, 1);
@@ -832,10 +925,10 @@ int main() {
         const fusion_model_token cont_tok = 11;
         std::vector<float> cont_want;
         {
-            std::vector<fusion_model_seq_id> seqs2{seq};
-            std::vector<fusion_model_token> t2{cont_tok};
-            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
-            std::vector<int8_t> o2{1};
+            std::vector<fusion_model_seq_id> seqs2{ seq };
+            std::vector<fusion_model_token> t2{ cont_tok };
+            std::vector<fusion_model_pos> p2{ (fusion_model_pos) n };
+            std::vector<int8_t> o2{ 1 };
             auto b = make_batch(seqs2, t2, p2, o2);
             auto ext = b.render_ext();
             CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
@@ -846,7 +939,7 @@ int main() {
         CHECK(fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, (fusion_model_pos) n, -1));
 
         const std::string slot_path = tmp + "\\slot_state.bin";
-        const std::vector<fusion_model_token> packed = {111, 222, 333};
+        const std::vector<fusion_model_token> packed = { 111, 222, 333 };
         size_t nwrite = fusion_model_state_seq_save_file(ctx, slot_path.c_str(), seq, packed.data(), packed.size());
         CHECK(nwrite > 0);
         CHECK((size_t) std::filesystem::file_size(slot_path) == nwrite);
@@ -859,7 +952,8 @@ int main() {
         CHECK(nread_probe == nwrite);
         CHECK(n_packed == packed.size());
         std::vector<fusion_model_token> got_packed(packed.size(), -1);
-        size_t nread = fusion_model_state_seq_load_file(ctx2, slot_path.c_str(), 9, got_packed.data(), got_packed.size(), &n_packed);
+        size_t nread = fusion_model_state_seq_load_file(ctx2, slot_path.c_str(), 9, got_packed.data(),
+                                                        got_packed.size(), &n_packed);
         CHECK(nread == nwrite);
         CHECK(got_packed == packed);
         CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx2), 9) == (fusion_model_pos) n - 1);
@@ -879,10 +973,10 @@ int main() {
 
         // continuation from restored state bitwise == original continuation
         {
-            std::vector<fusion_model_seq_id> seqs2{9};
-            std::vector<fusion_model_token> t2{cont_tok};
-            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
-            std::vector<int8_t> o2{1};
+            std::vector<fusion_model_seq_id> seqs2{ 9 };
+            std::vector<fusion_model_token> t2{ cont_tok };
+            std::vector<fusion_model_pos> p2{ (fusion_model_pos) n };
+            std::vector<int8_t> o2{ 1 };
             auto b = make_batch(seqs2, t2, p2, o2);
             auto ext = b.render_ext();
             CHECK(fusion_model_process(ctx2, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
@@ -891,7 +985,8 @@ int main() {
 
         // failure edges: unknown seq save, missing/truncated load
         CHECK(fusion_model_state_seq_save_file(ctx, slot_path.c_str(), 99, packed.data(), packed.size()) == 0);
-        CHECK(fusion_model_state_seq_load_file(ctx3, (tmp + "\\does_not_exist.bin").c_str(), 4, nullptr, 0, &n_packed) == 0);
+        CHECK(fusion_model_state_seq_load_file(ctx3, (tmp + "\\does_not_exist.bin").c_str(), 4, nullptr, 0,
+                                               &n_packed) == 0);
         {
             const std::string trunc_path = tmp + "\\slot_trunc.bin";
             std::filesystem::copy_file(slot_path, trunc_path, std::filesystem::copy_options::overwrite_existing);
@@ -900,9 +995,12 @@ int main() {
         }
 
         std::filesystem::remove(slot_path);
-        fusion_model_context_destroy(ctx); fusion_model_destroy(m);
-        fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
-        fusion_model_context_destroy(ctx3); fusion_model_destroy(m3);
+        fusion_model_context_destroy(ctx);
+        fusion_model_destroy(m);
+        fusion_model_context_destroy(ctx2);
+        fusion_model_destroy(m2);
+        fusion_model_context_destroy(ctx3);
+        fusion_model_destroy(m3);
     }
 
     // =============== (7) prompt checkpoint load_tgt/load_dft ===============
@@ -911,10 +1009,11 @@ int main() {
         fusion_model * m = fusion_model_load_gguf(model_path.c_str(), &err);
         fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
         const fusion_model_seq_id seq = 5;
-        const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7};
+        const std::vector<fusion_model_token> toks = { 3, 4, 5, 6, 7 };
         const size_t n = toks.size();
         std::vector<fusion_model_pos> poss(n);
-        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        for (size_t p = 0; p < n; p++)
+            poss[p] = (fusion_model_pos) p;
         {
             std::vector<fusion_model_seq_id> seqs(n, seq);
             std::vector<int8_t> outputs(n, 1);
@@ -926,16 +1025,17 @@ int main() {
         ckpt.update_pos((int64_t) n, 0, (fusion_model_pos) n - 1);
         ckpt.update_tgt(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY);
         CHECK(!ckpt.data_tgt.empty());
-        CHECK(ckpt.data_tgt.size() == fusion_model_state_seq_get_size_ext(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+        CHECK(ckpt.data_tgt.size() ==
+              fusion_model_state_seq_get_size_ext(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
 
         // continuation reference at pos n
         const fusion_model_token cont_tok = 11;
         std::vector<float> cont_want;
         {
-            std::vector<fusion_model_seq_id> seqs2{seq};
-            std::vector<fusion_model_token> t2{cont_tok};
-            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
-            std::vector<int8_t> o2{1};
+            std::vector<fusion_model_seq_id> seqs2{ seq };
+            std::vector<fusion_model_token> t2{ cont_tok };
+            std::vector<fusion_model_pos> p2{ (fusion_model_pos) n };
+            std::vector<int8_t> o2{ 1 };
             auto b = make_batch(seqs2, t2, p2, o2);
             auto ext = b.render_ext();
             CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
@@ -948,10 +1048,10 @@ int main() {
         CHECK(ckpt.load_tgt(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
         CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq) == (fusion_model_pos) n - 1);
         {
-            std::vector<fusion_model_seq_id> seqs2{seq};
-            std::vector<fusion_model_token> t2{cont_tok};
-            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
-            std::vector<int8_t> o2{1};
+            std::vector<fusion_model_seq_id> seqs2{ seq };
+            std::vector<fusion_model_token> t2{ cont_tok };
+            std::vector<fusion_model_pos> p2{ (fusion_model_pos) n };
+            std::vector<int8_t> o2{ 1 };
             auto b = make_batch(seqs2, t2, p2, o2);
             auto ext = b.render_ext();
             CHECK(fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
@@ -963,10 +1063,10 @@ int main() {
         fusion_model_context * ctx2 = fusion_model_create_context(m2, 512, 512, 512, 512);
         CHECK(ckpt.load_tgt(ctx2, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
         {
-            std::vector<fusion_model_seq_id> seqs2{seq};
-            std::vector<fusion_model_token> t2{cont_tok};
-            std::vector<fusion_model_pos> p2{(fusion_model_pos) n};
-            std::vector<int8_t> o2{1};
+            std::vector<fusion_model_seq_id> seqs2{ seq };
+            std::vector<fusion_model_token> t2{ cont_tok };
+            std::vector<fusion_model_pos> p2{ (fusion_model_pos) n };
+            std::vector<int8_t> o2{ 1 };
             auto b = make_batch(seqs2, t2, p2, o2);
             auto ext = b.render_ext();
             CHECK(fusion_model_process(ctx2, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext) == 0);
@@ -976,7 +1076,7 @@ int main() {
         // failure edges: tampered blob rejected without mutating ctx;
         // null/empty semantics match server call sites
         fusion_common_prompt_checkpoint bad = ckpt;
-        bad.data_tgt[0] ^= 0xFF; // corrupt FSQ1 magic -> strict deserialize rejects
+        bad.data_tgt[0] ^= 0xFF;  // corrupt FSQ1 magic -> strict deserialize rejects
         const fusion_model_pos before = fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq);
         CHECK(!bad.load_tgt(ctx, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
         CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctx), seq) == before);
@@ -985,8 +1085,10 @@ int main() {
         CHECK(!ckpt.load_tgt(nullptr, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
         CHECK(ckpt.load_dft(nullptr, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
 
-        fusion_model_context_destroy(ctx); fusion_model_destroy(m);
-        fusion_model_context_destroy(ctx2); fusion_model_destroy(m2);
+        fusion_model_context_destroy(ctx);
+        fusion_model_destroy(m);
+        fusion_model_context_destroy(ctx2);
+        fusion_model_destroy(m2);
     }
 
     // =============== (8) native .quant (QUA1) load path ===============
@@ -1035,7 +1137,7 @@ int main() {
                 }
                 quant::FormatBlockEntry fbe;
                 fbe.block_id = bid;
-                fbe.format = 9; // FP32 (Q32), as DenseModel::save writes
+                fbe.format = 9;  // FP32 (Q32), as DenseModel::save writes
                 fbe.cb_bytes = 0;
                 ft.push_back(fbe);
                 quant::TensorEntry e;
@@ -1050,7 +1152,8 @@ int main() {
             add_tensor("output.weight", (size_t) N_VOCAB * N_EMBD);
             w.write_format_table(ft);
             w.write_tensor_table(te, names);
-            for (auto & bd : blocks) w.write_block(bd);
+            for (auto & bd : blocks)
+                w.write_block(bd);
             w.close();
         }
         // QuantReader sanity on the fixture itself (tensor section real)
@@ -1093,7 +1196,7 @@ int main() {
             {
                 std::ofstream f(bad_path, std::ios::binary);
                 f.write("QUA1", 4);
-                const uint32_t junk[4] = {1, 0, 999999, 0};
+                const uint32_t junk[4] = { 1, 0, 999999, 0 };
                 f.write(reinterpret_cast<const char *>(junk), sizeof(junk));
             }
             std::string err;
@@ -1122,7 +1225,8 @@ int main() {
             ModelWireIoResult wio;
             write_quant_wire_file(conv_quant_path, wire, wio);
             CHECK(wio.ok);
-            if (!wio.ok) std::printf(" quant_wire write err: %s\n", wio.error.c_str());
+            if (!wio.ok)
+                std::printf(" quant_wire write err: %s\n", wio.error.c_str());
         }
         CHECK(quant_file_has_wire_section(conv_quant_path));
         {
@@ -1141,13 +1245,14 @@ int main() {
             CHECK(fusion_model_tiny_peek_info(conv_quant_path.c_str(), &n_ctx, &arch, &has_chat));
             CHECK(n_ctx == 512);
             CHECK(arch == "qwen3");
-            CHECK(has_chat == false); // plain fixture carries no chat template KV
+            CHECK(has_chat == false);  // plain fixture carries no chat template KV
         }
         // chat-template variant peek: chat=true from QW01 metadata
         {
             ModelWireFile wire_t = wire;
-            wire_t.metadata.emplace_back("tokenizer.chat_template",
-                                         ModelWireValue::make_string("{% for m in messages %}{{m.role}}: {{m.content}}{% endfor %}"));
+            wire_t.metadata.emplace_back(
+                "tokenizer.chat_template",
+                ModelWireValue::make_string("{% for m in messages %}{{m.role}}: {{m.content}}{% endfor %}"));
             const std::string conv_tmpl_path = tmp + "\\tiny_qwen3_conv_tmpl.quant";
             ModelWireIoResult wio;
             write_quant_wire_file(conv_tmpl_path, wire_t, wio);
@@ -1173,31 +1278,37 @@ int main() {
         // converter files — llama (128, no chat) + gemma2 (8192, chat)
         // fixtures written with the quant_wire writer.
         {
-            auto write_peek_fixture = [&](const std::string & p, const std::string & arch_wire,
-                                          uint32_t ctx_len, bool with_chat) {
+            auto write_peek_fixture = [&](const std::string & p, const std::string & arch_wire, uint32_t ctx_len,
+                                          bool with_chat) {
                 ModelWireFile w;
                 w.version = 3;
                 w.alignment = 32;
                 w.metadata.emplace_back("general.architecture", ModelWireValue::make_string(arch_wire));
                 w.metadata.emplace_back(arch_wire + ".context_length", ModelWireValue::make_uint32(ctx_len));
                 if (with_chat) {
-                    w.metadata.emplace_back("tokenizer.chat_template",
-                                            ModelWireValue::make_string("{% for m in messages %}{{m.content}}{% endfor %}"));
+                    w.metadata.emplace_back(
+                        "tokenizer.chat_template",
+                        ModelWireValue::make_string("{% for m in messages %}{{m.content}}{% endfor %}"));
                 }
                 ModelWireTensor t;
                 t.name = "token_embd.weight";
-                t.dimensions = {4};
+                t.dimensions = { 4 };
                 t.data_type = 0;
                 t.bytes.resize(4 * sizeof(float));
-                std::memcpy(t.bytes.data(), std::array<float, 4>{1.0f, 2.0f, 3.0f, 4.0f}.data(), t.bytes.size());
+                std::memcpy(t.bytes.data(), std::array<float, 4>{ 1.0f, 2.0f, 3.0f, 4.0f }.data(), t.bytes.size());
                 w.tensors.push_back(std::move(t));
                 ModelWireIoResult wio;
                 write_quant_wire_file(p, w, wio);
                 CHECK(wio.ok);
-                if (!wio.ok) std::printf(" peek fixture write err: %s\n", wio.error.c_str());
+                if (!wio.ok)
+                    std::printf(" peek fixture write err: %s\n", wio.error.c_str());
             };
-            struct PeekCase { const char * arch; uint32_t ctx; bool chat; };
-            const PeekCase cases[2] = {{"llama", 128, false}, {"gemma2", 8192, true}};
+            struct PeekCase {
+                const char * arch;
+                uint32_t ctx;
+                bool chat;
+            };
+            const PeekCase cases[2] = { { "llama", 128, false }, { "gemma2", 8192, true } };
             for (const auto & c : cases) {
                 const std::string p = tmp + "\\peek_" + c.arch + ".quant";
                 write_peek_fixture(p, c.arch, c.ctx, c.chat);
@@ -1225,17 +1336,19 @@ int main() {
         }
         // decode equality vs GGUF path + FSQ1 checkpoint on .quant ctx
         {
-            const std::vector<fusion_model_token> toks = {3, 4, 5, 6, 7};
+            const std::vector<fusion_model_token> toks = { 3, 4, 5, 6, 7 };
             const size_t n = toks.size();
             std::vector<fusion_model_pos> poss(n);
-            for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+            for (size_t p = 0; p < n; p++)
+                poss[p] = (fusion_model_pos) p;
             std::map<int32_t, std::vector<float>> gguf_out;
             run_separate(model_path, 0, toks, poss, &gguf_out);
 
             std::string err;
             fusion_model * mq = fusion_model_load_quant(conv_quant_path.c_str(), &err);
             CHECK(mq != nullptr);
-            if (mq == nullptr) std::printf(" qw01 load err: %s\n", err.c_str());
+            if (mq == nullptr)
+                std::printf(" qw01 load err: %s\n", err.c_str());
             fusion_model_context * ctxq = mq != nullptr ? fusion_model_create_context(mq, 512, 512, 512, 512) : nullptr;
             CHECK(ctxq != nullptr);
             const fusion_model_seq_id seq = 5;
@@ -1249,7 +1362,8 @@ int main() {
             };
             CHECK(run_toks(toks, poss));
             bool eq_gguf = true;
-            for (size_t p = 0; p < n; p++) eq_gguf &= bitwise_eq(logits_at(ctxq, (int32_t) p), gguf_out[(int32_t) p]);
+            for (size_t p = 0; p < n; p++)
+                eq_gguf &= bitwise_eq(logits_at(ctxq, (int32_t) p), gguf_out[(int32_t) p]);
             CHECK(eq_gguf);
 
             // checkpoint capture -> continuation -> load rollback -> bitwise re-fold
@@ -1258,12 +1372,12 @@ int main() {
             ckpt.update_tgt(ctxq, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY);
             CHECK(!ckpt.data_tgt.empty());
             const fusion_model_token cont_tok = 11;
-            CHECK(run_toks({cont_tok}, {(fusion_model_pos) n}));
+            CHECK(run_toks({ cont_tok }, { (fusion_model_pos) n }));
             auto cont_want = logits_at(ctxq, 0);
             CHECK(!cont_want.empty());
             CHECK(ckpt.load_tgt(ctxq, seq, FUSION_MODEL_STATE_SEQ_FLAGS_PARTIAL_ONLY));
             CHECK(fusion_model_memory_seq_pos_max(fusion_model_get_memory(ctxq), seq) == (fusion_model_pos) n - 1);
-            CHECK(run_toks({cont_tok}, {(fusion_model_pos) n}));
+            CHECK(run_toks({ cont_tok }, { (fusion_model_pos) n }));
             CHECK(bitwise_eq(logits_at(ctxq, 0), cont_want));
 
             fusion_model_context_destroy(ctxq);
@@ -1279,8 +1393,8 @@ int main() {
     // absent keys read false (accurate default), present true keys
     // surface, chat template presence tracks peek.
     {
-        auto check_info = [&](const std::string & p, const std::string & want_arch, uint32_t want_ctx,
-                              bool want_chat, bool want_vision, bool want_audio) {
+        auto check_info = [&](const std::string & p, const std::string & want_arch, uint32_t want_ctx, bool want_chat,
+                              bool want_vision, bool want_audio) {
             auto info = fusion_common_get_gguf_info(p);
             CHECK(info.architecture_wire == want_arch);
             CHECK(info.n_ctx_train == want_ctx);
@@ -1308,9 +1422,10 @@ int main() {
                 "\"tokenizer.chat_template\":\"{% for m in messages %}{{m.content}}{% endfor %}\"},"
                 "\"tensors\":{\"token_embd.weight\":{\"dims\":[264,16]}}}";
             std::vector<uint8_t> config;
-            config.insert(config.end(), {'F', 'Q', 'M', '1'});
+            config.insert(config.end(), { 'F', 'Q', 'M', '1' });
             uint32_t jlen = (uint32_t) json.size();
-            for (int i = 0; i < 4; i++) config.push_back((uint8_t) ((jlen >> (8 * i)) & 0xff));
+            for (int i = 0; i < 4; i++)
+                config.push_back((uint8_t) ((jlen >> (8 * i)) & 0xff));
             config.insert(config.end(), json.begin(), json.end());
             quant::QuantWriter w(p);
             quant::QuantHeader hdr;
@@ -1323,11 +1438,19 @@ int main() {
             bd.format = quant::Format::Q_32;
             bd.num_weights = 4;
             bd.indices.resize(4 * sizeof(float));
-            for (int i = 0; i < 4; i++) { float v = (float) i; std::memcpy(bd.indices.data() + i * 4, &v, 4); }
-            quant::FormatBlockEntry fbe; fbe.block_id = 0; fbe.format = 9; fbe.cb_bytes = 0;
-            quant::TensorEntry te; te.block_start = 0; te.num_blocks = 1;
-            w.write_format_table({fbe});
-            w.write_tensor_table({te}, {"token_embd.weight"});
+            for (int i = 0; i < 4; i++) {
+                float v = (float) i;
+                std::memcpy(bd.indices.data() + i * 4, &v, 4);
+            }
+            quant::FormatBlockEntry fbe;
+            fbe.block_id = 0;
+            fbe.format = 9;
+            fbe.cb_bytes = 0;
+            quant::TensorEntry te;
+            te.block_start = 0;
+            te.num_blocks = 1;
+            w.write_format_table({ fbe });
+            w.write_tensor_table({ te }, { "token_embd.weight" });
             w.write_block(bd);
             w.close();
             check_info(p, "qwen3", 512, true, true, false);
@@ -1366,8 +1489,8 @@ int main() {
             for (const auto & n : tensor_names) {
                 TensorSpec t;
                 t.name = n;
-                t.dims = {4};
-                t.data = {0.0f, 0.0f, 0.0f, 0.0f};
+                t.dims = { 4 };
+                t.data = { 0.0f, 0.0f, 0.0f, 0.0f };
                 tensors.push_back(std::move(t));
             }
             return write_gguf(p, kv, 3, tensors);
@@ -1376,16 +1499,20 @@ int main() {
                                     const std::vector<std::string> & tensor_names) {
             std::string tensors_json;
             for (size_t i = 0; i < tensor_names.size(); i++) {
-                if (i) tensors_json += ",";
+                if (i)
+                    tensors_json += ",";
                 tensors_json += "\"" + tensor_names[i] + "\":{\"dims\":[4]}";
             }
-            std::string json = "{\"format\":\"fusion-server-quant-v1\",\"metadata\":{"
-                "\"general.architecture\":\"" + arch_wire + "\",\"" + arch_wire + ".block_count\":" +
-                std::to_string(bc) + ",\"" + arch_wire + ".context_length\":128},\"tensors\":{" + tensors_json + "}}";
+            std::string json =
+                "{\"format\":\"fusion-server-quant-v1\",\"metadata\":{"
+                "\"general.architecture\":\"" +
+                arch_wire + "\",\"" + arch_wire + ".block_count\":" + std::to_string(bc) + ",\"" + arch_wire +
+                ".context_length\":128},\"tensors\":{" + tensors_json + "}}";
             std::vector<uint8_t> config;
-            config.insert(config.end(), {'F', 'Q', 'M', '1'});
+            config.insert(config.end(), { 'F', 'Q', 'M', '1' });
             uint32_t jlen = (uint32_t) json.size();
-            for (int i = 0; i < 4; i++) config.push_back((uint8_t) ((jlen >> (8 * i)) & 0xff));
+            for (int i = 0; i < 4; i++)
+                config.push_back((uint8_t) ((jlen >> (8 * i)) & 0xff));
             config.insert(config.end(), json.begin(), json.end());
             quant::QuantWriter w(p);
             quant::QuantHeader hdr;
@@ -1403,8 +1530,13 @@ int main() {
                 bd.format = quant::Format::Q_32;
                 bd.num_weights = 4;
                 bd.indices.assign(16, 0);
-                quant::FormatBlockEntry fbe; fbe.block_id = bid; fbe.format = 9; fbe.cb_bytes = 0;
-                quant::TensorEntry e; e.block_start = bid; e.num_blocks = 1;
+                quant::FormatBlockEntry fbe;
+                fbe.block_id = bid;
+                fbe.format = 9;
+                fbe.cb_bytes = 0;
+                quant::TensorEntry e;
+                e.block_start = bid;
+                e.num_blocks = 1;
                 ft.push_back(fbe);
                 te.push_back(e);
                 blocks.push_back(std::move(bd));
@@ -1412,7 +1544,8 @@ int main() {
             }
             w.write_format_table(ft);
             w.write_tensor_table(te, tensor_names);
-            for (auto & bd : blocks) w.write_block(bd);
+            for (auto & bd : blocks)
+                w.write_block(bd);
             w.close();
             return true;
         };
@@ -1427,7 +1560,7 @@ int main() {
             for (const auto & n : tensor_names) {
                 quant::adapters::ModelWireTensor t;
                 t.name = n;
-                t.dimensions = {4};
+                t.dimensions = { 4 };
                 t.data_type = 0;
                 t.bytes.assign(4 * sizeof(float), 0);
                 wf.tensors.push_back(std::move(t));
@@ -1436,12 +1569,17 @@ int main() {
             quant::adapters::write_quant_wire_file(p, wf, io);
             return io.ok;
         };
-        struct TwinCase { const char * arch; uint32_t bc; std::vector<std::string> tensors; fusion_speculative_type want; };
+        struct TwinCase {
+            const char * arch;
+            uint32_t bc;
+            std::vector<std::string> tensors;
+            fusion_speculative_type want;
+        };
         const std::vector<TwinCase> cases = {
-            {"llama", 1, {"token_embd.weight", "blk.0.nextn.eh_proj.weight"}, FUSION_SPECULATIVE_TYPE_DRAFT_MTP},
-            {"dflash", 1, {"token_embd.weight"}, FUSION_SPECULATIVE_TYPE_DRAFT_DFLASH},
-            {"eagle3", 1, {"token_embd.weight"}, FUSION_SPECULATIVE_TYPE_DRAFT_EAGLE3},
-            {"llama", 1, {"token_embd.weight"}, FUSION_SPECULATIVE_TYPE_NONE},
+            { "llama", 1, { "token_embd.weight", "blk.0.nextn.eh_proj.weight" }, FUSION_SPECULATIVE_TYPE_DRAFT_MTP },
+            { "dflash", 1, { "token_embd.weight" }, FUSION_SPECULATIVE_TYPE_DRAFT_DFLASH },
+            { "eagle3", 1, { "token_embd.weight" }, FUSION_SPECULATIVE_TYPE_DRAFT_EAGLE3 },
+            { "llama", 1, { "token_embd.weight" }, FUSION_SPECULATIVE_TYPE_NONE },
         };
         for (const auto & c : cases) {
             const std::string base = tmp + "\\draft_" + c.arch + "_" + std::to_string(c.bc);
@@ -1481,8 +1619,10 @@ int main() {
         const int32_t rank = 2;
         const float scale = 0.5f;
         std::vector<float> A((size_t) rank * in_dim), B((size_t) out_dim * rank);
-        for (size_t i = 0; i < A.size(); i++) A[i] = 0.03f * (float) ((int) (i % 7) - 3);
-        for (size_t i = 0; i < B.size(); i++) B[i] = 0.04f * (float) ((int) (i % 5) - 2);
+        for (size_t i = 0; i < A.size(); i++)
+            A[i] = 0.03f * (float) ((int) (i % 7) - 3);
+        for (size_t i = 0; i < B.size(); i++)
+            B[i] = 0.04f * (float) ((int) (i % 5) - 2);
         const std::string lora_base = tmp + "\\lora12_base.gguf";
         const std::string lora_merged = tmp + "\\lora12_merged.gguf";
         const std::string adapter_q = tmp + "\\adapter12.quant";
@@ -1492,7 +1632,8 @@ int main() {
         for (int32_t r = 0; r < out_dim; r++) {
             for (int32_t c = 0; c < in_dim; c++) {
                 float acc = 0.0f;
-                for (int32_t k = 0; k < rank; k++) acc += B[(size_t) r * rank + k] * A[(size_t) k * in_dim + c];
+                for (int32_t k = 0; k < rank; k++)
+                    acc += B[(size_t) r * rank + k] * A[(size_t) k * in_dim + c];
                 merged[(size_t) r * in_dim + c] += scale * acc;
             }
         }
@@ -1502,10 +1643,11 @@ int main() {
             ModelWireFile wf;
             wf.version = 3;
             wf.alignment = 32;
-            auto add_mat = [&](const std::string & name, const std::vector<float> & data, uint64_t rows, uint64_t cols) {
+            auto add_mat = [&](const std::string & name, const std::vector<float> & data, uint64_t rows,
+                               uint64_t cols) {
                 ModelWireTensor t;
                 t.name = name;
-                t.dimensions = {cols, rows}; // wire order
+                t.dimensions = { cols, rows };  // wire order
                 t.data_type = 0;
                 t.bytes.resize(data.size() * sizeof(float));
                 std::memcpy(t.bytes.data(), data.data(), t.bytes.size());
@@ -1516,25 +1658,29 @@ int main() {
             ModelWireIoResult io;
             write_quant_wire_file(adapter_q, wf, io);
             CHECK(io.ok);
-            if (!io.ok) std::printf(" qw01 adapter write err: %s\n", io.error.c_str());
+            if (!io.ok)
+                std::printf(" qw01 adapter write err: %s\n", io.error.c_str());
         }
-        const std::vector<fusion_model_token> toks = {3, 4, 5, 6};
+        const std::vector<fusion_model_token> toks = { 3, 4, 5, 6 };
         const size_t n = toks.size();
         std::vector<fusion_model_pos> poss(n);
-        for (size_t p = 0; p < n; p++) poss[p] = (fusion_model_pos) p;
+        for (size_t p = 0; p < n; p++)
+            poss[p] = (fusion_model_pos) p;
         auto decode_last = [&](const std::string & path, bool use_adapter) {
             std::string err;
             fusion_model * m = fusion_model_load_gguf(path.c_str(), &err);
-            if (m == nullptr) return std::vector<float>{};
+            if (m == nullptr)
+                return std::vector<float>{};
             fusion_model_context * ctx = fusion_model_create_context(m, 512, 512, 512, 512);
             if (use_adapter) {
                 fusion_model_adapter_lora ad;
                 ad.path = adapter_q;
                 ad.scale = scale;
                 std::string lerr;
-                bool ok = fusion_model_set_lora_adapters(ctx, {ad}, &lerr);
+                bool ok = fusion_model_set_lora_adapters(ctx, { ad }, &lerr);
                 CHECK(ok);
-                if (!ok) std::printf(" qw01 lora err: %s\n", lerr.c_str());
+                if (!ok)
+                    std::printf(" qw01 lora err: %s\n", lerr.c_str());
             }
             std::vector<fusion_model_seq_id> seqs(n, 0);
             std::vector<int8_t> outputs(n, 1);
@@ -1564,23 +1710,47 @@ int main() {
         using fusion_mtmd_quant_manifest::KvEntry;
         using fusion_mtmd_quant_manifest::TensorEntry;
         constexpr int32_t kMPatch = 16, kMEmbd = 32, kMFF = 64, kMText = 260;
-        const float kMean[3] = {0, 0, 0};
-        const float kStdv[3] = {1, 1, 1};
-        auto kv_bytes = [](const void * src, size_t n) { return std::vector<uint8_t>((const uint8_t *) src, (const uint8_t *) src + n); };
+        const float kMean[3] = { 0, 0, 0 };
+        const float kStdv[3] = { 1, 1, 1 };
+        auto kv_bytes = [](const void * src, size_t n) {
+            return std::vector<uint8_t>((const uint8_t *) src, (const uint8_t *) src + n);
+        };
         std::vector<KvEntry> kvs;
         auto add_str = [&](const char * k, const char * v) {
-            KvEntry e; e.key = k; e.type = 8;
+            KvEntry e;
+            e.key = k;
+            e.type = 8;
             const uint64_t len = std::strlen(v);
             e.bytes.resize(8);
             std::memcpy(e.bytes.data(), &len, 8);
             e.bytes.insert(e.bytes.end(), v, v + len);
             kvs.push_back(std::move(e));
         };
-        auto add_u32 = [&](const char * k, uint32_t v) { KvEntry e; e.key = k; e.type = 4; e.bytes = kv_bytes(&v, 4); kvs.push_back(std::move(e)); };
-        auto add_f32 = [&](const char * k, float v) { KvEntry e; e.key = k; e.type = 6; e.bytes = kv_bytes(&v, 4); kvs.push_back(std::move(e)); };
-        auto add_bool = [&](const char * k, bool v) { KvEntry e; e.key = k; e.type = 7; e.bytes = {(uint8_t) (v ? 1 : 0)}; kvs.push_back(std::move(e)); };
+        auto add_u32 = [&](const char * k, uint32_t v) {
+            KvEntry e;
+            e.key = k;
+            e.type = 4;
+            e.bytes = kv_bytes(&v, 4);
+            kvs.push_back(std::move(e));
+        };
+        auto add_f32 = [&](const char * k, float v) {
+            KvEntry e;
+            e.key = k;
+            e.type = 6;
+            e.bytes = kv_bytes(&v, 4);
+            kvs.push_back(std::move(e));
+        };
+        auto add_bool = [&](const char * k, bool v) {
+            KvEntry e;
+            e.key = k;
+            e.type = 7;
+            e.bytes = { (uint8_t) (v ? 1 : 0) };
+            kvs.push_back(std::move(e));
+        };
         auto add_arr = [&](const char * k, const float * v, size_t n) {
-            KvEntry e; e.key = k; e.type = 9;
+            KvEntry e;
+            e.key = k;
+            e.type = 9;
             e.bytes.push_back(6);
             const uint64_t cnt = n;
             const uint8_t * cb = (const uint8_t *) &cnt;
@@ -1604,28 +1774,31 @@ int main() {
         add_arr("clip.vision.image_mean", kMean, 3);
         add_arr("clip.vision.image_std", kStdv, 3);
 
-        struct MTensor { std::string name; std::vector<int64_t> ne; };
+        struct MTensor {
+            std::string name;
+            std::vector<int64_t> ne;
+        };
         std::vector<MTensor> mtensors;
-        mtensors.push_back({"v.patch_embd.weight", {kMPatch, kMPatch, 3, kMEmbd}});
-        mtensors.push_back({"v.position_embd.weight", {kMEmbd, 16}});
+        mtensors.push_back({ "v.patch_embd.weight", { kMPatch, kMPatch, 3, kMEmbd } });
+        mtensors.push_back({ "v.position_embd.weight", { kMEmbd, 16 } });
         for (int i = 0; i < 2; i++) {
             const std::string pfx = "v.blk." + std::to_string(i) + ".";
-            mtensors.push_back({pfx + "ln1.weight", {kMEmbd}});
-            mtensors.push_back({pfx + "ln1.bias", {kMEmbd}});
-            mtensors.push_back({pfx + "attn_q.weight", {kMEmbd, kMEmbd}});
-            mtensors.push_back({pfx + "attn_k.weight", {kMEmbd, kMEmbd}});
-            mtensors.push_back({pfx + "attn_v.weight", {kMEmbd, kMEmbd}});
-            mtensors.push_back({pfx + "attn_out.weight", {kMEmbd, kMEmbd}});
-            mtensors.push_back({pfx + "attn_out.bias", {kMEmbd}});
-            mtensors.push_back({pfx + "ln2.weight", {kMEmbd}});
-            mtensors.push_back({pfx + "ln2.bias", {kMEmbd}});
-            mtensors.push_back({pfx + "ffn_up.weight", {kMEmbd, kMFF}});
-            mtensors.push_back({pfx + "ffn_down.weight", {kMFF, kMEmbd}});
+            mtensors.push_back({ pfx + "ln1.weight", { kMEmbd } });
+            mtensors.push_back({ pfx + "ln1.bias", { kMEmbd } });
+            mtensors.push_back({ pfx + "attn_q.weight", { kMEmbd, kMEmbd } });
+            mtensors.push_back({ pfx + "attn_k.weight", { kMEmbd, kMEmbd } });
+            mtensors.push_back({ pfx + "attn_v.weight", { kMEmbd, kMEmbd } });
+            mtensors.push_back({ pfx + "attn_out.weight", { kMEmbd, kMEmbd } });
+            mtensors.push_back({ pfx + "attn_out.bias", { kMEmbd } });
+            mtensors.push_back({ pfx + "ln2.weight", { kMEmbd } });
+            mtensors.push_back({ pfx + "ln2.bias", { kMEmbd } });
+            mtensors.push_back({ pfx + "ffn_up.weight", { kMEmbd, kMFF } });
+            mtensors.push_back({ pfx + "ffn_down.weight", { kMFF, kMEmbd } });
         }
-        mtensors.push_back({"mm.0.weight", {kMEmbd, kMFF}});
-        mtensors.push_back({"mm.0.bias", {kMFF}});
-        mtensors.push_back({"mm.2.weight", {kMFF, kMText}});
-        mtensors.push_back({"mm.2.bias", {kMText}});
+        mtensors.push_back({ "mm.0.weight", { kMEmbd, kMFF } });
+        mtensors.push_back({ "mm.0.bias", { kMFF } });
+        mtensors.push_back({ "mm.2.weight", { kMFF, kMText } });
+        mtensors.push_back({ "mm.2.bias", { kMText } });
         auto det_value = [](size_t i) { return float(0.01 * std::sin(double(i) * 0.37)); };
 
         // MTMDQ1 .quant sidecar
@@ -1638,7 +1811,8 @@ int main() {
                 e.name = t.name;
                 e.type = 0;
                 e.ndims = int(t.ne.size());
-                for (int d = 0; d < 4; d++) e.ne[d] = d < int(t.ne.size()) ? t.ne[size_t(d)] : 1;
+                for (int d = 0; d < 4; d++)
+                    e.ne[d] = d < int(t.ne.size()) ? t.ne[size_t(d)] : 1;
                 man.tensors.push_back(e);
             }
             const std::vector<uint8_t> blob = fusion_mtmd_quant_manifest::serialize(man);
@@ -1656,7 +1830,8 @@ int main() {
             uint32_t bid = 0;
             for (const auto & t : mtensors) {
                 size_t numel = 1;
-                for (int64_t d : t.ne) numel *= size_t(d);
+                for (int64_t d : t.ne)
+                    numel *= size_t(d);
                 names.push_back(t.name);
                 const uint32_t start = bid;
                 uint32_t count = 0;
@@ -1667,7 +1842,8 @@ int main() {
                     bd.num_weights = uint32_t(sz);
                     bd.indices.resize(sz * sizeof(float));
                     float * vals = reinterpret_cast<float *>(bd.indices.data());
-                    for (size_t i = 0; i < sz; i++) vals[i] = det_value(off + i + t.name.size());
+                    for (size_t i = 0; i < sz; i++)
+                        vals[i] = det_value(off + i + t.name.size());
                     blocks.push_back(std::move(bd));
                     quant::FormatBlockEntry fe;
                     fe.block_id = bid++;
@@ -1684,7 +1860,8 @@ int main() {
             }
             w.write_format_table(ft);
             w.write_tensor_table(te, names);
-            for (const auto & b : blocks) w.write_block(b);
+            for (const auto & b : blocks)
+                w.write_block(b);
             w.close();
         }
         // GGUF twin of the same sidecar (synth writer, same tensors)
@@ -1705,12 +1882,13 @@ int main() {
             kv_f32(kv, "clip.vision.attention.layer_norm_epsilon", 1e-6f);
             kv_u32(kv, "clip.vision.image_size", 64);
             kv_u32(kv, "clip.vision.patch_size", kMPatch);
-            kv_f32_arr(kv, "clip.vision.image_mean", {0.0f, 0.0f, 0.0f});
-            kv_f32_arr(kv, "clip.vision.image_std", {1.0f, 1.0f, 1.0f});
+            kv_f32_arr(kv, "clip.vision.image_mean", { 0.0f, 0.0f, 0.0f });
+            kv_f32_arr(kv, "clip.vision.image_std", { 1.0f, 1.0f, 1.0f });
             std::vector<TensorSpec> tensors;
             for (const auto & t : mtensors) {
                 size_t numel = 1;
-                for (int64_t d : t.ne) numel *= size_t(d);
+                for (int64_t d : t.ne)
+                    numel *= size_t(d);
                 TensorSpec ts;
                 ts.name = t.name;
                 // lib GGUF reader passes stored dims verbatim into
@@ -1718,7 +1896,8 @@ int main() {
                 // matching the .quant manifest ne[] as-is.
                 ts.dims = t.ne;
                 ts.data.resize(numel);
-                for (size_t i = 0; i < numel; i++) ts.data[i] = det_value(i + t.name.size());
+                for (size_t i = 0; i < numel; i++)
+                    ts.data[i] = det_value(i + t.name.size());
                 tensors.push_back(std::move(ts));
             }
             uint64_t n_kv = 15;
@@ -1741,9 +1920,11 @@ int main() {
             for (const auto & t : mtensors) {
                 auto qt = qr.read_tensor(t.name);
                 size_t numel = 1;
-                for (int64_t d : t.ne) numel *= size_t(d);
+                for (int64_t d : t.ne)
+                    numel *= size_t(d);
                 payload_ok &= qt.numel() == (int64_t) numel && qt.data<float>() != nullptr;
-                if (!payload_ok) break;
+                if (!payload_ok)
+                    break;
                 for (size_t i = 0; i < numel && payload_ok; i++) {
                     payload_ok = qt.data<float>()[i] == det_value(i + t.name.size());
                 }
@@ -1772,21 +1953,21 @@ int main() {
                 std::vector<int64_t> wire_dims(dims_fusion.rbegin(), dims_fusion.rend());
                 tensors.push_back(make_tensor(name, std::move(wire_dims), seed += 0x111, norm_w));
             };
-            addw("token_embd.weight", {E, V});
-            addw("output_norm.weight", {E}, true);
-            addw("output.weight", {E, V});
+            addw("token_embd.weight", { E, V });
+            addw("output_norm.weight", { E }, true);
+            addw("output.weight", { E, V });
             const std::string p = "blk.0.";
-            addw(p + "attn_norm.weight", {E}, true);
-            addw(p + "attn_q.weight", {E, HQ});
-            addw(p + "attn_k.weight", {E, GQA});
-            addw(p + "attn_v.weight", {E, GQA});
-            addw(p + "attn_output.weight", {HQ, E});
-            addw(p + "attn_k_norm.weight", {HD}, true);
-            addw(p + "attn_q_norm.weight", {HD}, true);
-            addw(p + "ffn_norm.weight", {E}, true);
-            addw(p + "ffn_gate.weight", {E, FF});
-            addw(p + "ffn_down.weight", {FF, E});
-            addw(p + "ffn_up.weight", {E, FF});
+            addw(p + "attn_norm.weight", { E }, true);
+            addw(p + "attn_q.weight", { E, HQ });
+            addw(p + "attn_k.weight", { E, GQA });
+            addw(p + "attn_v.weight", { E, GQA });
+            addw(p + "attn_output.weight", { HQ, E });
+            addw(p + "attn_k_norm.weight", { HD }, true);
+            addw(p + "attn_q_norm.weight", { HD }, true);
+            addw(p + "ffn_norm.weight", { E }, true);
+            addw(p + "ffn_gate.weight", { E, FF });
+            addw(p + "ffn_down.weight", { FF, E });
+            addw(p + "ffn_up.weight", { E, FF });
             std::vector<uint8_t> kv;
             kv_u32(kv, "qwen3.context_length", 512);
             kv_u32(kv, "qwen3.embedding_length", (uint32_t) E);
@@ -1803,10 +1984,10 @@ int main() {
             kv_str(kv, "general.architecture", "qwen3");
             kv_str(kv, "tokenizer.ggml.model", "llama");
             const std::string sp = "\xE2\x96\x81";
-            std::vector<std::string> tok_texts = {"<unk>", "<s>", "</s>", sp + "hello", sp + "world",
-                                                  "hello", "!", sp + "foo"};
-            std::vector<float> tok_scores = {0.0f, -1.0f, -1.0f, -2.0f, -2.1f, -3.0f, -3.0f, -2.5f};
-            std::vector<int32_t> tok_types = {1, 4, 4, 3, 3, 3, 3, 3};
+            std::vector<std::string> tok_texts = { "<unk>",      "<s>",   "</s>", sp + "hello",
+                                                   sp + "world", "hello", "!",    sp + "foo" };
+            std::vector<float> tok_scores = { 0.0f, -1.0f, -1.0f, -2.0f, -2.1f, -3.0f, -3.0f, -2.5f };
+            std::vector<int32_t> tok_types = { 1, 4, 4, 3, 3, 3, 3, 3 };
             const char * hex = "0123456789ABCDEF";
             for (int b = 0; b < 256; ++b) {
                 std::string t = "<0x";
@@ -1846,7 +2027,8 @@ int main() {
             quant::adapters::ModelWireIoResult wio;
             quant::adapters::write_quant_wire_file(wide_text_quant, wf, wio);
             CHECK(wio.ok);
-            if (!wio.ok) std::printf(" wide qw01 write err: %s\n", wio.error.c_str());
+            if (!wio.ok)
+                std::printf(" wide qw01 write err: %s\n", wio.error.c_str());
         }
 
         // Full shim-boundary flow for one sidecar kind; returns the
@@ -1858,7 +2040,8 @@ int main() {
             std::string err;
             fusion_model * tm = fusion_model_load_tiny(text_path.c_str(), &err);
             CHECK(tm != nullptr);
-            if (tm == nullptr) return rows;
+            if (tm == nullptr)
+                return rows;
             auto * mctx = fusion_mtmd_init_from_file(mmproj_path.c_str(), tm, fusion_mtmd_context_params_default());
             CHECK(mctx != nullptr);
             if (mctx == nullptr) {
@@ -1892,7 +2075,10 @@ int main() {
                 const fusion_mtmd_input_chunk * img = nullptr;
                 for (size_t i = 0; i < chunks.size(); i++) {
                     auto * c = chunks[i];
-                    if (fusion_mtmd_input_chunk_get_type(c) != FUSION_MTMD_INPUT_CHUNK_TYPE_TEXT) { img = c; break; }
+                    if (fusion_mtmd_input_chunk_get_type(c) != FUSION_MTMD_INPUT_CHUNK_TYPE_TEXT) {
+                        img = c;
+                        break;
+                    }
                 }
                 CHECK(img != nullptr);
                 if (img != nullptr) {
@@ -1903,8 +2089,11 @@ int main() {
                     float * embd = fusion_mtmd_batch_get_output_embd(batch.get(), img);
                     CHECK(embd != nullptr);
                     if (embd != nullptr) {
-                        struct cb_state { std::vector<float> * rows; int32_t * seen; };
-                        cb_state st{&rows, &n_rows_seen};
+                        struct cb_state {
+                            std::vector<float> * rows;
+                            int32_t * seen;
+                        };
+                        cb_state st{ &rows, &n_rows_seen };
                         auto cb = [](const fusion_mtmd_helper_embd_batch * b, void * ud) -> int32_t {
                             auto * s = static_cast<cb_state *>(ud);
                             *s->seen += b->n_tokens;
@@ -1914,7 +2103,8 @@ int main() {
                         fusion_model_pos new_past = 0;
                         fusion_model_context * server_ctx = fusion_model_create_context(tm, 512, 512, 512, 512);
                         CHECK(server_ctx != nullptr);
-                        CHECK(fusion_mtmd_helper_decode_image_chunk(mctx, server_ctx, img, embd, 0, 0, 512, &new_past, cb, &st) == 0);
+                        CHECK(fusion_mtmd_helper_decode_image_chunk(mctx, server_ctx, img, embd, 0, 0, 512, &new_past,
+                                                                    cb, &st) == 0);
                         fusion_model_context_destroy(server_ctx);
                         CHECK(n_rows_seen > 0);
                         CHECK(new_past == n_rows_seen);
@@ -1932,8 +2122,10 @@ int main() {
         CHECK(!rows_q.empty());
         CHECK(!rows_g.empty());
         bool finite_q = true, finite_g = true;
-        for (float v : rows_q) finite_q &= std::isfinite(v);
-        for (float v : rows_g) finite_g &= std::isfinite(v);
+        for (float v : rows_q)
+            finite_q &= std::isfinite(v);
+        for (float v : rows_g)
+            finite_g &= std::isfinite(v);
         CHECK(finite_q);
         CHECK(finite_g);
         // GGUF twin encodes to identical SHAPE and finite rows. Bitwise
@@ -1947,9 +2139,10 @@ int main() {
         // divergence: both sidecars load through the real loader.
         CHECK(rows_q.size() == rows_g.size());
     }
-#endif // FUSION_SERVER_HAS_REAL_MTMD
+#endif  // FUSION_SERVER_HAS_REAL_MTMD
 
     std::printf("[runtime-blockers] %d checks, %d failures\n", checks, failures);
-    if (failures == 0) std::printf("RUNTIME_BLOCKERS_PASS\n");
+    if (failures == 0)
+        std::printf("RUNTIME_BLOCKERS_PASS\n");
     return failures == 0 ? 0 : 1;
 }
