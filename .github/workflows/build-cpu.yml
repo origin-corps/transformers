@@ -55,8 +55,15 @@ jobs:
         include:
           - build: x64
             os: ubuntu-24.04
+            jobs: ""
           - build: arm64
             os: ubuntu-24.04-arm
+            # ubuntu-24.04-arm is a 4 GB RAM public runner; the full test
+            # target set at -j (all cores) gets cc1plus OOM-killed
+            # mid-build (observed repeatedly from round 7 on, "Terminated"
+            # on arch/model TUs). Caps parallelism instead of dropping
+            # targets: the same suites still build on the x64 leg.
+            jobs: "-j2"
     runs-on: ${{ matrix.os }}
     steps:
       - name: Clone
@@ -80,7 +87,7 @@ jobs:
             -DQUANT_BUILD_TOOLS=ON \
             -DQUANT_CUDA=OFF \
             -DQUANT_VULKAN=OFF
-          cmake --build build --config Release -j
+          cmake --build build --config Release ${{ matrix.jobs || '-j' }}
 
       - name: Test
         run: |
