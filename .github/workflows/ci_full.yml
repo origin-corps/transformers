@@ -194,7 +194,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
             -DQUANT_BUILD_TESTS=ON \
             -DQUANT_AVX2=ON
-          cmake --build build-asan --parallel 2>&1
+          cmake --build build-asan --parallel 2
           # D7 W5 aligned PR exclusion (speed only; full suite runs in nightly-full-asan, no excludes).
           # See the Quick-tests step above for what each pattern covers
           # (test_gpu/test_training/test_native_quant are substring patterns).

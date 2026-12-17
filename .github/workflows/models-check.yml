@@ -74,7 +74,7 @@ jobs:
             -DQUANT_BUILD_TOOLS=ON \
             -DQUANT_CUDA=OFF \
             -DQUANT_VULKAN=OFF
-          cmake --build build --config Release -j
+          cmake --build build --config Release -j2
 
       - name: Test (model label)
         run: |
