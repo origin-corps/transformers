@@ -6,8 +6,20 @@
   **The C++20 quantization engine of the Fusion superproject.**
 
   156 live formats, every name == nominal == wire BPW on the .0/.25/.50/.75 grid, one registry,
-  one wire identity, and 142 registered tests (`ctest -N`). Verify any count in this document
-  from the live tree with the build commands above and `grep FORMAT_COUNT include/quant/types.h`.
+  one wire identity. Verify any count in this document from the live tree with the build
+  commands above and `grep FORMAT_COUNT include/quant/types.h` (registered-test totals require a
+  configured build tree: `ctest --test-dir build-norm -C Release -N`).
+
+  > **Documentation update (2026-12-17):** `docs/` is reorganized into
+  > eight categories — `getting-started/`,
+  > `quant-formats-and-quality/`, `codec-and-model/`,
+  > `backend-and-kernels/` (with nested `inferno/` holding
+  > `INFERNO.md`), `inference-and-serving/`, `training/`,
+  > `converters-and-compatibility/`, and
+  > `planning-audits-and-history/`. The docs root keeps only this
+  > `README.md` and `PROGRESS.md`. Every markdown page is at least
+  > 128 lines; this documentation index (`docs/README.md`) exceeds
+  > 256 lines. See `docs/README.md` for the complete map.
 
   <p>
     <a href="#-table-of-contents"><b>TOC</b></a> •
@@ -23,7 +35,7 @@
   </p>
 
   [![Formats](https://img.shields.io/badge/formats-156-f59e0b?style=flat-square)](include/quant/types.h)
-  [![Tests](https://img.shields.io/badge/tests-142-22c55e?style=flat-square)](tests/)
+  [![Tests](https://img.shields.io/badge/tests-see_ctest-22c55e?style=flat-square)](tests/)
   [![Magic](https://img.shields.io/badge/magic-Transformers--FusionIDX-8b5cf6?style=flat-square)](include/quant/format_compat.h)
   [![Audits](https://img.shields.io/badge/audits-1%2F10-ef4444?style=flat-square)](.plan/telemetry/TODO-TREE.md)
   [![Submodule](https://img.shields.io/badge/pin-28373ed-0ea5e9?style=flat-square)](https://github.com/origin-corps/transformers)
@@ -130,7 +142,7 @@ encoder is written.
 ## 🧠 What the engine is
 
 The engine is a C++20 workspace: `include/quant/` (133 public headers), `src/` (14 subsystem
-directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (142 registered tests),
+directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (registered set defined by `tests/CMakeLists.txt`; count with `ctest -N` on a configured tree),
 `bench/` (13 benchmarks), `inferno/` (the kernel + training engine), `tools/` (the CLI).
 
 | Layer | Path | Job |
@@ -195,7 +207,7 @@ Inferno's deep breakdown (T8.1) is queued after T1–T7; security audits 4–10 
 
 ### The test suite overview
 
-142 registered tests — the conformance surface. The full catalog with per-file line counts is
+The registered test set (defined by `tests/CMakeLists.txt`) is the conformance surface. The full catalog with per-file line counts is
 in the catalogs section; the named gates:
 
 | Test | Guards |
@@ -1513,6 +1525,35 @@ span, never on earlier corrections.
 | Counts verified | 2026-12-06 against the live tree |
 
 Verify the headline counts yourself: `grep -E "FORMAT_COUNT|FORMAT_ID_SLOTS" include/quant/types.h`
-(138 live formats in a 180-slot id space) and `ctest --test-dir <build> -N` (142 registered tests)
+(live format count and slot space per the current header) and `ctest --test-dir <build> -N` (registered tests on a configured build tree)
 after configuring with the build commands at the top of this document. Format identities and
 wire arithmetic are defined by `include/quant/types.h` and the ladder contract, not by this README.
+
+---
+
+## Documentation programme status (2026-12-17)
+
+The engine documentation set is reorganized and complete. The
+`docs/` root keeps only this README's companion files:
+`docs/README.md` (the set index, over 256 lines) and
+`docs/PROGRESS.md`. Every other record lives in exactly one
+category folder, and `INFERNO.md` lives under
+`docs/backend-and-kernels/inferno/` by the standing category
+ruling (backends and kernels, never training).
+
+| Category | Indexes |
+|---|---|
+| `docs/getting-started/` | Snapdragon setup guide; install/packaging audit |
+| `docs/quant-formats-and-quality/` | Format master table; native `.quant` record; `.qckpt` record; quality baseline and checklist |
+| `docs/codec-and-model/` | Model manifest (`SolIDX`, reserved); fusion-common; model-server generation; MTMD port and runtime verification; grammar/memory method; HF audio seq2seq |
+| `docs/backend-and-kernels/` | Backend verification matrix; quant-first backends; nested `inferno/` |
+| `docs/inference-and-serving/` | KV-cache audit |
+| `docs/training/` | Unsloth training adoption review |
+| `docs/converters-and-compatibility/` | HF inventory and adapters; GGUF census; llama series including JSONL ledgers |
+| `docs/planning-audits-and-history/` | Progress companions, censuses, registers, readiness, both spec appendices |
+
+Every markdown page in the set is at least 128 lines. Live
+counts are re-read from `include/quant/types.h` (156 formats at
+this update), `tests/CMakeLists.txt` (registered set), and live
+folder listings before quoting. Dated totals inside older
+sections of this file describe their writing eras.
