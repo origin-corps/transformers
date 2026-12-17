@@ -16,6 +16,7 @@
 // ============================================================================
 #include "quant/qwen35_engine.h"
 #include "quant/qwen35_tokenizer.h"
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -29,7 +30,7 @@ static double now_s() {
     return duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
     if (argc < 4) {
         std::fprintf(stderr, "usage: quant_ppl <model_dir> <model_path> <text_file> [--max-tokens N]\n");
         return 1;
@@ -40,13 +41,13 @@ int main(int argc, char** argv) {
     int max_tokens = 256;
     for (int i = 4; i < argc; i++) {
         if (std::strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) {
-            char* end = nullptr;
+            char * end = nullptr;
             long v = std::strtol(argv[++i], &end, 10);
             if (!end || *end != '\0' || v < 2 || v > 1000000) {
                 std::fprintf(stderr, "Error: --max-tokens needs an integer in [2,1000000]\n");
                 return 2;
             }
-            max_tokens = (int)v;
+            max_tokens = (int) v;
         }
     }
 
@@ -59,7 +60,7 @@ int main(int argc, char** argv) {
         }
         // Bound encode work: at most the first 1 MiB of text is tokenized.
         std::vector<char> buf(1 << 20);
-        in.read(buf.data(), (std::streamsize)buf.size());
+        in.read(buf.data(), (std::streamsize) buf.size());
         text.assign(buf.data(), static_cast<size_t>(in.gcount()));
     }
 
@@ -71,7 +72,7 @@ int main(int argc, char** argv) {
         cands.push_back(model_dir + "/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf");
         cands.push_back(model_dir + "/Bonsai-2.5-27B.gguf");
         bool ok = false;
-        for (auto& c : cands) {
+        for (auto & c : cands) {
             if (tok.load_from_gguf(c)) {
                 std::fprintf(stderr, "tokenizer loaded from embedded GGUF (%s)\n", c.c_str());
                 ok = true;
@@ -79,7 +80,8 @@ int main(int argc, char** argv) {
             }
         }
         if (!ok) {
-            std::fprintf(stderr, "failed to load tokenizer (missing %s/tokenizer.json and no embedded GGUF tokenizer found)\n",
+            std::fprintf(stderr,
+                         "failed to load tokenizer (missing %s/tokenizer.json and no embedded GGUF tokenizer found)\n",
                          model_dir.c_str());
             return 1;
         }
@@ -99,47 +101,48 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "tokenized text too short (%zu tokens)\n", ids.size());
         return 1;
     }
-    if ((int)ids.size() > max_tokens) {
-        ids.resize((size_t)max_tokens);
+    if ((int) ids.size() > max_tokens) {
+        ids.resize((size_t) max_tokens);
     }
     std::fprintf(stderr, "scoring %zu tokens (first token unscored)\n", ids.size());
 
     const double t0 = now_s();
     eng.reset();
-    eng.prefill(std::vector<int>{ids[0]});
+    eng.prefill(std::vector<int>{ ids[0] });
     double total_nll = 0.0;
     int scored = 0;
-    const int want = (int)ids.size() - 1;
-    for (int i = 1; i < (int)ids.size(); ++i) {
-        const float* L = eng.logits();
-        const int tid = ids[(size_t)i];
+    const int want = (int) ids.size() - 1;
+    for (int i = 1; i < (int) ids.size(); ++i) {
+        const float * L = eng.logits();
+        const int tid = ids[(size_t) i];
         if (tid < 0 || tid >= eng.vocab()) {
             std::fprintf(stderr, "token id %d out of vocab range at %d\n", tid, i);
             return 1;
         }
         float mx = -1e30f;
         for (int v = 0; v < eng.vocab(); v++) {
-            if (L[v] > mx) mx = L[v];
+            if (L[v] > mx)
+                mx = L[v];
         }
         double sumexp = 0.0;
         for (int v = 0; v < eng.vocab(); v++) {
-            sumexp += std::exp((double)L[v] - (double)mx);
+            sumexp += std::exp((double) L[v] - (double) mx);
         }
-        const double logprob = (double)L[tid] - ((double)mx + std::log(sumexp));
+        const double logprob = (double) L[tid] - ((double) mx + std::log(sumexp));
         if (!std::isfinite(logprob)) {
-            std::fprintf(stderr, "non-finite logprob at token %d (logits mx=%.3f)\n", i, (double)mx);
+            std::fprintf(stderr, "non-finite logprob at token %d (logits mx=%.3f)\n", i, (double) mx);
             return 1;
         }
         total_nll -= logprob;
         ++scored;
         eng.append_token(tid);
         if (scored % 32 == 0 || scored == want) {
-            std::fprintf(stderr, "[ppl] %d/%d tokens scored, running PPL %.3f (%.1fs elapsed)\n",
-                         scored, want, std::exp(total_nll / (double)scored), now_s() - t0);
+            std::fprintf(stderr, "[ppl] %d/%d tokens scored, running PPL %.3f (%.1fs elapsed)\n", scored, want,
+                         std::exp(total_nll / (double) scored), now_s() - t0);
         }
     }
-    const double mean_nll = total_nll / (double)scored;
-    std::printf("PPL %.3f over %d scored tokens (mean NLL %.4f) from %s on %s\n",
-                std::exp(mean_nll), scored, mean_nll, text_path.c_str(), model_path.c_str());
+    const double mean_nll = total_nll / (double) scored;
+    std::printf("PPL %.3f over %d scored tokens (mean NLL %.4f) from %s on %s\n", std::exp(mean_nll), scored, mean_nll,
+                text_path.c_str(), model_path.c_str());
     return 0;
 }
