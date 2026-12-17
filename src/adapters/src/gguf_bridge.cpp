@@ -100,16 +100,11 @@ static TypeLayout type_layout(uint32_t t) {
         case QUANT_TENSOR_TYPE_Q2_K: return {256, 84};
         case QUANT_TENSOR_TYPE_Q6_K: return {256, 210};
         case QUANT_TENSOR_TYPE_Q2_0: return {64, 18};   // block_q2_0: fp16 d + 16 packed bytes
-        case GGML_TYPE_Q4_0: return {32, 18};
-        case GGML_TYPE_Q4_1: return {32, 20};
-        case GGML_TYPE_Q5_0: return {32, 22};
-        case GGML_TYPE_Q5_1: return {32, 24};
-        case GGML_TYPE_Q8_0: return {32, 34};
-        case GGML_TYPE_Q8_1: return {32, 36};
-        case GGML_TYPE_Q2_K: return {256, 84};
+        // GGML_TYPE_* aliases for the nine QUANT_TENSOR_TYPE_* types above
+        // carry identical values; listing them again would be duplicate
+        // case labels. Only the K-quant/IQ layouts below are GGML-only.
         case GGML_TYPE_Q4_K: return {256, 144};   // 2+2 fp16 + 12 scales + 128 qs
         case GGML_TYPE_Q5_K: return {256, 176};   // 2+2 fp16 + 12 scales + 32 qh + 128 qs
-        case GGML_TYPE_Q6_K: return {256, 210};
         case GGML_TYPE_Q8_K: return {256, 292};   // f32 d + 256 qs + 16 int16 bsums (bsums unused on decode)
         case GGML_TYPE_IQ2_XXS: return {256, 66};  // 2 + 64
         case GGML_TYPE_IQ2_XS:  return {256, 74};  // 2 + 64 + 8
@@ -120,7 +115,6 @@ static TypeLayout type_layout(uint32_t t) {
         case GGML_TYPE_IQ1_M:   return {256, 56};  // 16 + 32 + 8 (no d: scales carry it)
         case GGML_TYPE_IQ4_NL:  return {32, 18};   // 2 + 16
         case GGML_TYPE_IQ4_XS:  return {256, 136}; // 2 + 2 + 4 + 128
-        case GGML_TYPE_Q2_0: return {64, 18};   // block_q2_0: fp16 d + 16 packed bytes
         default:             return {0, 0};
     }
 }
@@ -1365,16 +1359,8 @@ std::vector<AdapterTensor> load_gguf(const std::string& path, bool verbose,
                     case QUANT_TENSOR_TYPE_Q2_K: dequant_q2_k(block.data(), at.data.data(), base); break;
                     case QUANT_TENSOR_TYPE_Q6_K: dequant_q6_k(block.data(), at.data.data(), base); break;
                     case QUANT_TENSOR_TYPE_Q2_0: dequant_q2_0(block.data(), at.data.data(), base); break;
-                switch (ti.ggml_type) {
-                    case GGML_TYPE_Q4_0: dequant_q4_0(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q4_1: dequant_q4_1(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q5_0: dequant_q5_0(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q5_1: dequant_q5_1(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q8_0: dequant_q8_0(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q8_1: dequant_q8_1(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q2_K: dequant_q2_k(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q6_K: dequant_q6_k(block.data(), at.data.data(), base); break;
-                    case GGML_TYPE_Q2_0: dequant_q2_0(block.data(), at.data.data(), base); break;
+                    // K-quant/IQ layouts exist only under GGML_TYPE_* values;
+                    // their QUANT_TENSOR aliases would be duplicate labels.
                     case GGML_TYPE_Q4_K: dequant_q4_k(block.data(), at.data.data(), base); break;
                     case GGML_TYPE_Q5_K: dequant_q5_k(block.data(), at.data.data(), base); break;
                     case GGML_TYPE_Q8_K: dequant_q8_k(block.data(), at.data.data(), base); break;
@@ -1533,12 +1519,8 @@ bool gguf_to_quant_streaming(const std::string& input_path, const BridgeConfig& 
                             case QUANT_TENSOR_TYPE_Q5_0: dequant_q5_0(block.data(), at.data.data(), base); break; case QUANT_TENSOR_TYPE_Q5_1: dequant_q5_1(block.data(), at.data.data(), base); break;
                             case QUANT_TENSOR_TYPE_Q8_0: dequant_q8_0(block.data(), at.data.data(), base); break; case QUANT_TENSOR_TYPE_Q8_1: dequant_q8_1(block.data(), at.data.data(), base); break;
                             case QUANT_TENSOR_TYPE_Q2_K: dequant_q2_k(block.data(), at.data.data(), base); break; case QUANT_TENSOR_TYPE_Q6_K: dequant_q6_k(block.data(), at.data.data(), base); break;
-                            case QUANT_TENSOR_TYPE_Q2_0: dequant_q2_0(block.data(), at.data.data(), base); break; default: break; } } }
-                        switch (ti.ggml_type) { case GGML_TYPE_Q4_0: dequant_q4_0(block.data(), at.data.data(), base); break; case GGML_TYPE_Q4_1: dequant_q4_1(block.data(), at.data.data(), base); break;
-                            case GGML_TYPE_Q5_0: dequant_q5_0(block.data(), at.data.data(), base); break; case GGML_TYPE_Q5_1: dequant_q5_1(block.data(), at.data.data(), base); break;
-                            case GGML_TYPE_Q8_0: dequant_q8_0(block.data(), at.data.data(), base); break; case GGML_TYPE_Q8_1: dequant_q8_1(block.data(), at.data.data(), base); break;
-                            case GGML_TYPE_Q2_K: dequant_q2_k(block.data(), at.data.data(), base); break; case GGML_TYPE_Q6_K: dequant_q6_k(block.data(), at.data.data(), base); break;
-                            case GGML_TYPE_Q2_0: dequant_q2_0(block.data(), at.data.data(), base); break;
+                            case QUANT_TENSOR_TYPE_Q2_0: dequant_q2_0(block.data(), at.data.data(), base); break;
+                            // K-quant/IQ layouts exist only under GGML_TYPE_* values.
                             case GGML_TYPE_Q4_K: dequant_q4_k(block.data(), at.data.data(), base); break; case GGML_TYPE_Q5_K: dequant_q5_k(block.data(), at.data.data(), base); break;
                             case GGML_TYPE_Q8_K: dequant_q8_k(block.data(), at.data.data(), base); break; case GGML_TYPE_IQ2_XXS: dequant_iq2_xxs(block.data(), at.data.data(), base); break;
                             case GGML_TYPE_IQ2_XS: dequant_iq2_xs(block.data(), at.data.data(), base); break; case GGML_TYPE_IQ2_S: dequant_iq2_s(block.data(), at.data.data(), base); break;
