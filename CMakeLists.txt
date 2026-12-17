@@ -506,6 +506,8 @@ if(WIN32)
   target_include_directories(quant_gpu PUBLIC ${FUSION_PUBLIC_INCLUDE})
   target_link_libraries(quant_gpu PUBLIC quant_core)
   target_link_libraries(quant_gpu PUBLIC d3d12 dxgi d3dcompiler)
+  # gpu_compute_rpc.cpp uses Winsock; MinGW needs the import library named.
+  target_link_libraries(quant_gpu PUBLIC ws2_32)
   target_compile_definitions(quant_gpu PRIVATE QUANT_USE_DIRECTX)
   target_sources(quant_gpu PRIVATE src/backend/gpu_extras.cpp)
 else()
