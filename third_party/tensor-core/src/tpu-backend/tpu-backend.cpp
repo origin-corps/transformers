@@ -9,17 +9,24 @@
 // TPU host (Colab TPU runtime / GCP TPU VM) with libtpu present.
 //
 // Design (v1, deliberately small but real):
-// - Runtime: libtpu.so is dlopen'ed (never linked); client + first
-//   addressable device are created once per process (singleton runtime).
+// - Runtime: libtpu.so is dlopen'ed (never linked); client + ALL
+//   addressable devices are created once per process (singleton runtime).
 // - Buffer type: one flat U8 PJRT buffer backs all tensors of a graph
 //   allocation (the framework's linear allocator carves tensors out of
 //   it). set/get stage through host copies of the flat buffer. This is
 //   correct but slow; per-tensor typed buffers + caching are a later
 //   optimization (see README.md "Roadmap").
-// - graph_compute: the quant_tensor graph is translated to an MHLO
-//   module (text), compiled with PJRT_Client_Compile (format "mlir"),
-//   executed once on device 0, and every compute-op result is copied
-//   back. Supported subset (anything else fails loudly by op name,
+// - graph_compute: the quant_tensor graph is partitioned into contiguous
+//   segments (balanced by output elements) - one segment per addressable
+//   device, cycling when segments outnumber devices - and each segment is
+//   translated to an MHLO module (text), compiled with
+//   PJRT_Client_Compile (format "mlir", cached process-wide by module
+//   text), executed on its device, and every compute-op result copied
+//   back through the flat staging buffer. Segments run sequentially in
+//   graph order (activation copies between segments go through host
+//   staging), so all chips are utilized across a run but a single graph
+//   does not execute truly in parallel; SPMD sharding is future work
+//   (see README.md). Supported subset (anything else fails loudly by op name,
 //   before any execution): NONE leaves, VIEW/RESHAPE, CPY/CONT,
 //   ADD/SUB/MUL/DIV, UNARY (SILU/NEG/ABS/RELU), SCALE, RMS_NORM,
 //   SOFT_MAX, MUL_MAT (float types). Compute is done in F32 (inputs are
@@ -59,8 +66,12 @@ struct tpu_runtime {
     void * dlhandle = nullptr;
     const PJRT_Api * api = nullptr;
     PJRT_Client * client = nullptr;
-    PJRT_Device * device = nullptr; // first addressable device (v1: single device)
+    PJRT_Device * device = nullptr; // devices[0]: staging buffer home
+    std::vector<PJRT_Device *> devices; // all addressable devices (logical id = index)
     size_t num_devices = 0;
+    // Compiled executables by module text; process-lifetime (never
+    // destroyed) so per-token decode does not recompile every run.
+    std::unordered_map<std::string, PJRT_LoadedExecutable *> exec_cache;
 };
 
 bool tpu_pjrt_ok(tpu_runtime * rt, PJRT_Error * err, const char * what) {
@@ -104,7 +115,7 @@ bool tpu_await_event(tpu_runtime * rt, PJRT_Event * event, const char * what) {
 
 // Create a typed PJRT buffer from a host copy. Awaits the transfer, so the
 // host bytes may be freed on return.
-PJRT_Buffer * tpu_buffer_from_host(tpu_runtime * rt, const void * data, size_t size,
+PJRT_Buffer * tpu_buffer_from_host(tpu_runtime * rt, PJRT_Device * device, const void * data, size_t size,
                                    PJRT_Buffer_Type type, const int64_t * dims, size_t num_dims,
                                    const char * what) {
     PJRT_Client_BufferFromHostBuffer_Args args{};
@@ -115,7 +126,7 @@ PJRT_Buffer * tpu_buffer_from_host(tpu_runtime * rt, const void * data, size_t s
     args.dims = dims;
     args.num_dims = num_dims;
     args.host_buffer_semantics = PJRT_HostBufferSemantics_kImmutableUntilTransferCompletes;
-    args.device = rt->device;
+    args.device = device != nullptr ? device : rt->device;
     if (!tpu_pjrt_ok(rt, rt->api->PJRT_Client_BufferFromHostBuffer(&args), what)) {
         return nullptr;
     }
@@ -242,6 +253,9 @@ tpu_runtime * tpu_runtime_try_load() {
                 return nullptr;
             }
             runtime->device = args.addressable_devices[0];
+            for (size_t di = 0; di < runtime->num_devices; ++di) {
+                runtime->devices.push_back(args.addressable_devices[di]);
+            }
         }
         return runtime;
     }();
@@ -305,7 +319,7 @@ struct tpu_buffer_ctx {
 #if QUANT_TENSOR_TPU_HAVE_PJRT
 PJRT_Buffer * tpu_flat_from_host(tpu_runtime * rt, const uint8_t * data, size_t size) {
     const int64_t dims[1] = { static_cast<int64_t>(size) };
-    return tpu_buffer_from_host(rt, data, size, PJRT_Buffer_Type_U8, dims, 1, "TPU buffer alloc (host->device)");
+    return tpu_buffer_from_host(rt, rt->device, data, size, PJRT_Buffer_Type_U8, dims, 1, "TPU buffer alloc (host->device)");
 }
 #endif
 
@@ -769,9 +783,8 @@ float tpu_op_param_f32(const struct quant_tensor_tensor * node, int idx) {
     return f;
 }
 
-bool tpu_translate(struct quant_tensor_cgraph * cgraph, tpu_translator & tr, std::string & module_out) {
-    for (int ni = 0; ni < cgraph->n_nodes; ++ni) {
-        struct quant_tensor_tensor * node = cgraph->nodes[ni];
+bool tpu_translate(const std::vector<struct quant_tensor_tensor *> & nodes, tpu_translator & tr, std::string & module_out) {
+    for (struct quant_tensor_tensor * node : nodes) {
         if ((node->flags & QUANT_TENSOR_TENSOR_FLAG_COMPUTE) == 0) {
             continue;
         }
@@ -1107,17 +1120,11 @@ static void quant_tensor_backend_tpu_free(quant_tensor_backend_t backend) {
 }
 
 #if QUANT_TENSOR_TPU_HAVE_PJRT
-static enum quant_tensor_status quant_tensor_backend_tpu_graph_compute_pjrt(quant_tensor_backend_t backend,
-                                                                               struct quant_tensor_cgraph * cgraph) {
-    auto * bctx = static_cast<quant_tensor_backend_tpu_context *>(backend->context);
-    tpu_runtime * rt = bctx->rt;
-    if (rt == nullptr) {
-        std::fprintf(stderr, "[quant-tensor-tpu] graph_compute called without a PJRT runtime\n");
-        return QUANT_TENSOR_STATUS_FAILED;
-    }
+static enum quant_tensor_status tpu_execute_nodes(tpu_runtime * rt, const std::vector<struct quant_tensor_tensor *> & nodes,
+                                                  PJRT_Device * device) {
     tpu_translator tr;
     std::string module_text;
-    if (!tpu_translate(cgraph, tr, module_text)) {
+    if (!tpu_translate(nodes, tr, module_text)) {
         std::fprintf(stderr, "[quant-tensor-tpu] graph translation failed: %s\n", tr.error.c_str());
         return QUANT_TENSOR_STATUS_FAILED;
     }
@@ -1152,7 +1159,7 @@ static enum quant_tensor_status quant_tensor_backend_tpu_graph_compute_pjrt(quan
             case QUANT_TENSOR_TYPE_I16: ptype = PJRT_Buffer_Type_S16; break;
             default: ptype = PJRT_Buffer_Type_F32; break; // unreachable: translator rejects
         }
-        PJRT_Buffer * buf = tpu_buffer_from_host(rt, host.data(), host.size(), ptype, mhlo_dims, static_cast<size_t>(rank),
+        PJRT_Buffer * buf = tpu_buffer_from_host(rt, device, host.data(), host.size(), ptype, mhlo_dims, static_cast<size_t>(rank),
                                                  "TPU graph param upload");
         if (buf == nullptr) {
             cleanup_params();
@@ -1161,7 +1168,10 @@ static enum quant_tensor_status quant_tensor_backend_tpu_graph_compute_pjrt(quan
         param_buffers.push_back(buf);
     }
     PJRT_LoadedExecutable * executable = nullptr;
-    {
+    auto cache_it = rt->exec_cache.find(module_text);
+    if (cache_it != rt->exec_cache.end()) {
+        executable = cache_it->second;
+    } else {
         PJRT_Program program{};
         program.struct_size = sizeof(program);
         program.code = const_cast<char *>(module_text.data());
@@ -1178,6 +1188,9 @@ static enum quant_tensor_status quant_tensor_backend_tpu_graph_compute_pjrt(quan
             return QUANT_TENSOR_STATUS_FAILED;
         }
         executable = args.executable;
+        // Process-lifetime compile cache: re-running the same graph (the
+        // per-token decode case) must not recompile every token.
+        rt->exec_cache.emplace(module_text, executable);
     }
     std::vector<PJRT_Buffer *> results(tr.outputs.size(), nullptr);
     bool ok = true;
@@ -1196,6 +1209,7 @@ static enum quant_tensor_status quant_tensor_backend_tpu_graph_compute_pjrt(quan
         args.num_devices = 1;
         args.num_args = param_buffers.size();
         args.output_lists = out_lists;
+        args.execute_device = device;
         ok = tpu_pjrt_ok(rt, rt->api->PJRT_LoadedExecutable_Execute(&args), "PJRT_LoadedExecutable_Execute");
     }
     if (ok) {
@@ -1217,14 +1231,79 @@ static enum quant_tensor_status quant_tensor_backend_tpu_graph_compute_pjrt(quan
     for (PJRT_Buffer * b : results) {
         tpu_buffer_destroy(rt, b);
     }
-    {
-        PJRT_LoadedExecutable_Destroy_Args args{};
-        args.struct_size = sizeof(args);
-        args.executable = executable;
-        rt->api->PJRT_LoadedExecutable_Destroy(&args);
-    }
+    // Executable intentionally not destroyed: it lives in the
+    // process-lifetime compile cache (rt->exec_cache) for reuse.
     cleanup_params();
     return ok ? QUANT_TENSOR_STATUS_SUCCESS : QUANT_TENSOR_STATUS_FAILED;
+}
+
+static enum quant_tensor_status quant_tensor_backend_tpu_graph_compute_pjrt(quant_tensor_backend_t backend,
+                                                                               struct quant_tensor_cgraph * cgraph) {
+    auto * bctx = static_cast<quant_tensor_backend_tpu_context *>(backend->context);
+    tpu_runtime * rt = bctx->rt;
+    if (rt == nullptr) {
+        std::fprintf(stderr, "[quant-tensor-tpu] graph_compute called without a PJRT runtime\n");
+        return QUANT_TENSOR_STATUS_FAILED;
+    }
+    std::vector<struct quant_tensor_tensor *> all_nodes;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        struct quant_tensor_tensor * node = cgraph->nodes[i];
+        if ((node->flags & QUANT_TENSOR_TENSOR_FLAG_COMPUTE) != 0) {
+            all_nodes.push_back(node);
+        }
+    }
+    if (all_nodes.empty()) {
+        return QUANT_TENSOR_STATUS_SUCCESS;
+    }
+    const size_t ndev = rt->devices.empty() ? 1 : rt->devices.size();
+    std::vector<std::vector<struct quant_tensor_tensor *>> segments;
+    if (ndev <= 1 || all_nodes.size() <= 1) {
+        segments.push_back(all_nodes);
+    } else {
+        // Contiguous segments balanced by output elements (proxy cost),
+        // one per device; segments run in graph order on successive
+        // devices, staging activations through host memory between them.
+        // All chips are utilized across a run; a single graph does not
+        // execute truly in parallel (SPMD sharding is future work).
+        std::vector<unsigned long long> costs;
+        unsigned long long total = 0;
+        for (struct quant_tensor_tensor * node : all_nodes) {
+            unsigned long long cost = 1;
+            for (int d = 0; d < QUANT_TENSOR_MAX_DIMS; ++d) {
+                const unsigned long long dim = static_cast<unsigned long long>(std::max<int64_t>(node->ne[d], 1));
+                if (cost <= (1ull << 62) / dim) {
+                    cost *= dim;
+                }
+            }
+            costs.push_back(cost);
+            total += cost;
+        }
+        const size_t want = std::min(ndev, all_nodes.size());
+        const unsigned long long target = total / want + 1;
+        std::vector<struct quant_tensor_tensor *> cur;
+        unsigned long long acc = 0;
+        for (size_t i = 0; i < all_nodes.size(); ++i) {
+            cur.push_back(all_nodes[i]);
+            acc += costs[i];
+            if (acc >= target && segments.size() + 1 < want && i + 1 < all_nodes.size()) {
+                segments.push_back(cur);
+                cur.clear();
+                acc = 0;
+            }
+        }
+        if (!cur.empty()) {
+            segments.push_back(cur);
+        }
+    }
+    for (size_t s = 0; s < segments.size(); ++s) {
+        PJRT_Device * dev = rt->devices.empty() ? rt->device : rt->devices[s % rt->devices.size()];
+        if (tpu_execute_nodes(rt, segments[s], dev) != QUANT_TENSOR_STATUS_SUCCESS) {
+            std::fprintf(stderr, "[quant-tensor-tpu] segment %zu/%zu (device %zu) failed\n", s + 1, segments.size(),
+                         rt->devices.empty() ? size_t(0) : s % rt->devices.size());
+            return QUANT_TENSOR_STATUS_FAILED;
+        }
+    }
+    return QUANT_TENSOR_STATUS_SUCCESS;
 }
 #endif
 
@@ -1338,13 +1417,16 @@ static void quant_tensor_backend_tpu_device_get_memory(quant_tensor_backend_dev_
 #if QUANT_TENSOR_TPU_HAVE_PJRT
     tpu_runtime * rt = tpu_runtime_get();
     if (rt != nullptr) {
-        PJRT_Device_MemoryStats_Args args{};
-        args.struct_size = sizeof(args);
-        args.device = rt->device;
-        if (rt->api->PJRT_Device_MemoryStats(&args) == nullptr && args.bytes_limit_is_set && args.bytes_limit > 0) {
-            *total = static_cast<size_t>(args.bytes_limit);
-            const int64_t used = std::max<int64_t>(args.bytes_in_use, 0);
-            *free = static_cast<size_t>(std::max<int64_t>(args.bytes_limit - used, 0));
+        // Aggregate across all addressable devices (e.g. all 8 v5e chips).
+        for (PJRT_Device * dev_i : rt->devices) {
+            PJRT_Device_MemoryStats_Args args{};
+            args.struct_size = sizeof(args);
+            args.device = dev_i;
+            if (rt->api->PJRT_Device_MemoryStats(&args) == nullptr && args.bytes_limit_is_set && args.bytes_limit > 0) {
+                *total += static_cast<size_t>(args.bytes_limit);
+                const int64_t used = std::max<int64_t>(args.bytes_in_use, 0);
+                *free += static_cast<size_t>(std::max<int64_t>(args.bytes_limit - used, 0));
+            }
         }
     }
 #endif

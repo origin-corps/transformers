@@ -7,7 +7,8 @@
 // src/tpu-backend/README.md). STATUS: implemented, UNVERIFIED on
 // hardware - this backend has never run on a TPU. It executes a
 // supported subset of ops by translating the graph to MHLO, compiling
-// via PJRT_Client_Compile, and running on the first addressable device;
+// via PJRT_Client_Compile, and running segmented across all addressable
+// devices (one segment per device, in graph order);
 // every unsupported op/type fails loudly by name before execution.
 // quant_tensor_backend_tpu_init returns NULL when no PJRT runtime /
 // TPU device is available (non-Linux hosts included), so callers must

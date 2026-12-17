@@ -18,18 +18,26 @@ unsupported op by name instead of returning fake success.
    (search: `$QUANT_TENSOR_TPU_LIB`, `libtpu.so`, `/usr/lib/libtpu.so`,
    `libtpu.so.0`, `/usr/local/lib/libtpu.so`), `GetPjrtApi` is resolved,
    the PJRT major version is checked, `PJRT_Plugin_Initialize` runs, a
-   `PJRT_Client` is created and the first addressable device is kept.
+   `PJRT_Client` is created and **all** addressable devices are kept
+   (index = logical device id, e.g. all 8 v5e-8 chips).
    The runtime is a process-lifetime singleton.
 2. **Buffer type.** One flat U8 PJRT buffer backs all tensors of a graph
    allocation; the framework's linear allocator carves tensors out of
    it. `set_tensor`/`get_tensor` stage through host copies of the flat
    buffer. Correct, but slow — see Roadmap.
-3. **Graph compute.** The quant_tensor graph is translated to one MHLO
-   module (text format "mlir"), compiled with `PJRT_Client_Compile`,
-   executed once on device 0, and every compute-op result is copied
-   back. Compute happens in F32; inputs/outputs are converted at the
-   tensor boundary. Executor weight inputs must therefore be
-   dequantized by the caller (the model server already feeds F32).
+3. **Graph compute (multi-device segmented).** The quant_tensor graph
+   is partitioned into contiguous segments balanced by output elements,
+   one segment per addressable device (cycling when segments outnumber
+   devices). Each segment is translated to an MHLO module (text format
+   "mlir"), compiled with `PJRT_Client_Compile` (cached process-wide by
+   module text, so decode does not recompile per token), executed on
+   its device, and every compute-op result copied back through the flat
+   staging buffer. Segments run sequentially in graph order — all
+   chips are utilized across a run, but a single graph does not execute
+   truly in parallel (SPMD sharding is roadmap step 4). Compute happens
+   in F32; inputs/outputs are converted at the tensor boundary.
+   Executor weight inputs must therefore be dequantized by the caller
+   (the model server already feeds F32).
 
 ## Supported subset (v1)
 
@@ -67,6 +75,8 @@ returns NULL), so CPU/GPU builds are unaffected.
 3. More ops: PERMUTE/TRANSPOSE (real permute semantics), ROPE, CONCAT,
    GET_ROWS, SUM/REPEAT, attention decompositions, quantized MUL_MAT
    (dequantize weights inside MHLO).
-4. Multi-device: v5e-8 has 8 chips; today only device 0 is used.
-   Sharding via PJRT compiled executable device assignment is future
-   work (the compiled program is single-device by construction).
+4. True parallel sharding (SPMD): segmented execution uses all chips
+   sequentially (activations staged through host memory between
+   segments). Simultaneous tensor-parallel execution via SPMD
+   annotations + compile options, and cross-device activation copies
+   without host staging, are the next step.
