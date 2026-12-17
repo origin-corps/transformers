@@ -100,6 +100,7 @@ private:
                         const std::vector<std::string>& inv_names,
                         const std::vector<int32_t>& sign_widths,
                         const std::vector<int32_t>& sign_values);
+    bool parse_folded_config(const std::vector<uint8_t>& cfg);  // FHM1 blob -> setup_hadamard
     void unrotate_row(float* row, uint32_t row_len, const std::string& name) const;
     void gm_gdn_perm_row(std::vector<float>& row, int64_t n_in, int64_t hd,
                          int64_t nk, int64_t rep) const;   // grouped -> tiled
@@ -136,6 +137,7 @@ private:
     bool gguf_hadamard_ = false;              // prism.hadamard.* present (contract matched -> streaming un-rotate)
     uint32_t gguf_hadamard_block_ = 0;
     bool gguf_hadamard_unsupported_ = false;  // present but contract mismatch -> load refuses (honest)
+    bool folded_native_ = false;              // native `.quant` stored Hadamard-folded (FHM1 config); un-rotate like GGUF loads
     bool hd_folded_tensor(const std::string& n) const { return hd_fold_.count(n) != 0; }
     bool hd_inverse_tensor(const std::string& n) const { return hd_inv_.count(n) != 0; }
     std::unordered_map<std::string, bool> hd_fold_, hd_inv_;  // name -> true (presence)

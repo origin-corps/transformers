@@ -51,6 +51,12 @@ constexpr uint32_t QUANT_FLAG_SHA256_TAG = 1u << 0;
 // inside the SHA256 payload. Legacy readers ignore trailing bytes after the
 // last block; new readers require this bit. See adapters/quant_wire.h.
 constexpr uint32_t QUANT_FLAG_WIRE_SECTION = 1u << 1;
+// Hadamard-folded native blocks: weights are stored in the pre-rotation
+// (folded) basis; readers that understand prism.hadamard un-rotate in
+// flight at load (the FHM1 config blob carries the metadata). Readers
+// that ignore this bit would run folded weights as primal (wrong
+// results), so engines must check this flag before serving such files.
+constexpr uint32_t QUANT_FLAG_HADAMARD_FOLDED = 1u << 2;
 // "format-contract generation" hashed into the D-45 tag; bump on any wire
 // format-contract change (FORMAT_COUNT / id-layout / codec contract).
 constexpr uint32_t QUANT_CONTRACT_GENERATION = 1u;

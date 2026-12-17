@@ -2157,7 +2157,9 @@ GgufHadamardInfo read_gguf_hadamard_info(const std::string & path) {
 
 bool gguf_to_quant(const std::string & input_path, const BridgeConfig & cfg) {
     // Memory-bounded streaming path (peak ~ one tensor). Honest NOT bit-exact.
-    return gguf_to_quant_streaming(input_path, cfg);
+    // keep_hadamard_folded: store weights in folded basis (+FHM1 config);
+    // otherwise un-rotate to primal before requantizing (default).
+    return gguf_to_quant_streaming(input_path, cfg, !cfg.keep_hadamard_folded);
 }
 
 // Streaming GGUF -> `.quant`. Parses header once, then per tensor seeks,
@@ -2289,7 +2291,53 @@ bool gguf_to_quant_streaming(const std::string & input_path, const BridgeConfig 
     hdr.version = 1;
     hdr.flags = 0;
     hdr.config_size = 0;
-    writer.write_header(hdr, nullptr);
+    std::vector<uint8_t> folded_cfg;
+    if (!hadamard_unrotate && hi.present) {
+        // FHM1 config blob: Hadamard metadata so engines can un-rotate
+        // folded-basis native blocks at load (QUANT_FLAG_HADAMARD_FOLDED).
+        auto put_u32 = [&](uint32_t v) {
+            const uint8_t b[4] = { static_cast<uint8_t>(v), static_cast<uint8_t>(v >> 8),
+                                   static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 24) };
+            folded_cfg.insert(folded_cfg.end(), b, b + 4);
+        };
+        auto put_i64 = [&](int64_t v) {
+            uint64_t u = static_cast<uint64_t>(v);
+            folded_cfg.insert(folded_cfg.end(), reinterpret_cast<uint8_t *>(&u), reinterpret_cast<uint8_t *>(&u) + 8);
+        };
+        auto put_str = [&](const std::string & s) {
+            put_u32(static_cast<uint32_t>(s.size()));
+            folded_cfg.insert(folded_cfg.end(), s.begin(), s.end());
+        };
+        folded_cfg.insert(folded_cfg.end(), { 'F', 'H', 'M', '1' });
+        put_u32(1); // version
+        put_u32(hi.block_size);
+        folded_cfg.push_back(hi.gdn_v_grouped ? 1 : 0);
+        folded_cfg.insert(folded_cfg.end(), { 0, 0, 0 });
+        put_i64(hi.ssm_time_step_rank);
+        put_i64(hi.ssm_group_count);
+        put_str(hi.transform);
+        put_str(hi.axis);
+        put_str(hi.sign_mode);
+        put_u32(static_cast<uint32_t>(hi.sign_widths.size()));
+        for (uint32_t w : hi.sign_widths) {
+            put_u32(w);
+        }
+        put_u32(static_cast<uint32_t>(hi.sign_values.size()));
+        for (int32_t v : hi.sign_values) {
+            put_u32(static_cast<uint32_t>(v));
+        }
+        put_u32(static_cast<uint32_t>(hi.weight_names.size()));
+        for (const std::string & n : hi.weight_names) {
+            put_str(n);
+        }
+        put_u32(static_cast<uint32_t>(hi.inverse_weight_names.size()));
+        for (const std::string & n : hi.inverse_weight_names) {
+            put_str(n);
+        }
+        hdr.flags |= quant::QUANT_FLAG_HADAMARD_FOLDED;
+        hdr.config_size = static_cast<uint32_t>(folded_cfg.size());
+    }
+    writer.write_header(hdr, folded_cfg.empty() ? nullptr : folded_cfg.data());
 
     // choose base format honoring target_bpw like write_quant_mixed
     quant::Format base_fmt = cfg.format;

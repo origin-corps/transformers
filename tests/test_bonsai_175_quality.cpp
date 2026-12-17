@@ -713,9 +713,21 @@ int main() {
                         ++failures;
                         continue;
                     }
+                    // Folded-basis output files store pre-rotation weights:
+                    // un-rotate the decoded side into the same primal basis
+                    // as the reference before comparing (orthogonal, so the
+                    // NMSE is the folded roundtrip NMSE preserved exactly).
+                    const bool folded_file =
+                        (reader.header().flags & quant::QUANT_FLAG_HADAMARD_FOLDED) != 0;
+                    if (folded_file) {
+                        unrotate_inplace(gotv, t.name, in_dim, meta);
+                    }
                     const float * gp = gotv.data();
-                    const int64_t n_cmp = std::min<int64_t>(static_cast<int64_t>(ref.size()),
-                                                            static_cast<int64_t>(gotv.size()));
+                    int64_t n_cmp = std::min<int64_t>(static_cast<int64_t>(ref.size()),
+                                                      static_cast<int64_t>(gotv.size()));
+                    if (folded_file && in_dim > 0) {
+                        n_cmp -= n_cmp % in_dim; // compare whole rows only
+                    }
                     for (int64_t i = 0; i < n_cmp; ++i) {
                         const double r = ref[static_cast<size_t>(i)];
                         const double d = r - static_cast<double>(gp[i]);

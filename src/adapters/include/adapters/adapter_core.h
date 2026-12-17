@@ -74,6 +74,14 @@ struct BridgeConfig {
     // Critical-small tensors still go Q_32. Requires a non-mix compound.
     bool force_format = false;
 
+    // Keep Hadamard-folded basis: do NOT un-rotate prism.hadamard tensors
+    // before requantizing (the streaming convert then writes QUANT_FLAG_
+    // HADAMARD_FOLDED + an FHM1 config blob; engines un-rotate at load).
+    // For models whose stored weights live on a quantization-friendly
+    // grid in folded basis (e.g. ternary Bonsai), this preserves the
+    // near-lossless roundtrip that primal-basis requantize destroys.
+    bool keep_hadamard_folded = false;
+
     // Weights per block (block-shared scale / codebook granularity).
     int block_size = 256;
 

@@ -163,6 +163,76 @@ void Qwen35Engine::setup_hadamard(const std::string& transform, const std::strin
         B, hd_fold_.size(), hd_inv_.size(), hd_signs_.size(), (int)gdn_grouped);
 }
 
+bool Qwen35Engine::parse_folded_config(const std::vector<uint8_t>& cfg) {
+    // FHM1 blob written by gguf_to_quant_streaming in folded mode (see
+    // gguf_bridge.cpp). Bounds-checked; any truncation refuses loudly.
+    const uint8_t* p = cfg.data();
+    const uint8_t* end = p + cfg.size();
+    auto need = [&](size_t n) { return static_cast<size_t>(end - p) >= n; };
+    auto get_u32 = [&](uint32_t& v) {
+        if (!need(4)) return false;
+        std::memcpy(&v, p, 4);
+        p += 4;
+        return true;
+    };
+    auto get_i64 = [&](int64_t& v) {
+        if (!need(8)) return false;
+        std::memcpy(&v, p, 8);
+        p += 8;
+        return true;
+    };
+    auto get_str = [&](std::string& s) {
+        uint32_t len = 0;
+        if (!get_u32(len) || !need(len)) return false;
+        s.assign(reinterpret_cast<const char*>(p), len);
+        p += len;
+        return true;
+    };
+    if (cfg.size() < 4 || std::memcmp(p, "FHM1", 4) != 0) {
+        std::fprintf(stderr, "qwen35_engine: folded .quant config missing FHM1 magic; refusing\n");
+        return false;
+    }
+    p += 4;
+    uint32_t version = 0, block = 0;
+    if (!get_u32(version) || version != 1 || !get_u32(block) || !need(4)) return false;
+    const bool grouped = p[0] != 0;
+    p += 4;
+    int64_t ssm_nv = 0, ssm_nk = 0;
+    if (!get_i64(ssm_nv) || !get_i64(ssm_nk)) return false;
+    std::string transform, axis, sign_mode;
+    if (!get_str(transform) || !get_str(axis) || !get_str(sign_mode)) return false;
+    uint32_t n_widths = 0, n_values = 0;
+    if (!get_u32(n_widths)) return false;
+    std::vector<int32_t> widths;
+    for (uint32_t i = 0; i < n_widths; ++i) {
+        uint32_t w = 0;
+        if (!get_u32(w)) return false;
+        widths.push_back(static_cast<int32_t>(w));
+    }
+    if (!get_u32(n_values)) return false;
+    std::vector<int32_t> values;
+    for (uint32_t i = 0; i < n_values; ++i) {
+        uint32_t bits = 0;
+        if (!get_u32(bits)) return false;
+        values.push_back(static_cast<int32_t>(bits));
+    }
+    auto get_names = [&](std::vector<std::string>& out) {
+        uint32_t n = 0;
+        if (!get_u32(n)) return false;
+        for (uint32_t i = 0; i < n; ++i) {
+            std::string s;
+            if (!get_str(s)) return false;
+            out.push_back(std::move(s));
+        }
+        return true;
+    };
+    std::vector<std::string> fold_names, inv_names;
+    if (!get_names(fold_names) || !get_names(inv_names)) return false;
+    setup_hadamard(transform, axis, sign_mode, block, grouped, ssm_nv, ssm_nk,
+                   fold_names, inv_names, widths, values);
+    return gguf_hadamard_;
+}
+
 void Qwen35Engine::gm_gdn_perm_row(std::vector<float>& row, int64_t n_in, int64_t hd,
                                    int64_t nk, int64_t rep) const {
     if (hd <= 0 || nk <= 0 || rep <= 0 || hd * nk * rep != n_in) return;
@@ -240,7 +310,7 @@ void Qwen35Engine::gemm(const Th& t, const float* X, float* Y, int B) {
     std::vector<float> scratch(nt * (size_t)bw);
     std::vector<float> acc(nt * MAX_BATCH);
     static const bool no_unrotate_output = getenv("QUANT_NO_UNROTATE_OUTPUT") != nullptr;
-    const bool do_unrotate = gguf_hadamard_ && t.gguf &&
+    const bool do_unrotate = gguf_hadamard_ && (t.gguf || folded_native_) &&
         (hd_fold_.count(t.name) != 0) &&
         !(no_unrotate_output && t.name == "output.weight");
     std::vector<float> rowbuf(do_unrotate ? (size_t)cols : 0);
@@ -346,6 +416,10 @@ void Qwen35Engine::load_const(const std::string& name, std::vector<float>& out) 
     if (!reader_) return;
     Tensor t = reader_->read_tensor(name);
     if (t.data() && t.numel() > 0) out.assign((const float*)t.data(), (const float*)t.data() + t.numel());
+    // Folded-basis native consts in the fold list (rare; matmul weights
+    // go through gemm): un-rotate as a single row over the full length.
+    if (folded_native_ && hd_fold_.count(name) && !out.empty())
+        unrotate_row(out.data(), (uint32_t)out.size(), name);
 }
 
 // read a full GGUF tensor to FP32 (F32/F16/Q2_0 supported; others honest-zero + note)
@@ -643,12 +717,12 @@ bool Qwen35Engine::load(const std::string& quant_path) {
     auto fail = [&]() -> bool {
         delete reader_; reader_ = nullptr;
         delete[] scratch_; scratch_ = nullptr;
-        ok_ = false; mode_blk_ = false; gguf_ = false; gguf_file_.reset();
+        ok_ = false; mode_blk_ = false; gguf_ = false; gguf_file_.reset(); folded_native_ = false;
         return false;
     };
     delete reader_; reader_ = nullptr;
     delete[] scratch_; scratch_ = nullptr;
-    ok_ = false; mode_blk_ = false; gguf_ = false; gguf_file_.reset();
+    ok_ = false; mode_blk_ = false; gguf_ = false; gguf_file_.reset(); folded_native_ = false;
 
     // ---- auto-detect GGUF vs `.quant` by magic bytes ----
     bool is_gguf = false;
@@ -729,6 +803,13 @@ bool Qwen35Engine::load(const std::string& quant_path) {
     // streamed decode over the mapping before the blk.* detection.
     if ((reader_->header().flags & 0x2u) != 0 && try_load_wire_section()) {
         // fall through to blk detection below (has() now sees wire tensors)
+    }
+
+    // Folded-basis native `.quant` (FHM1 config): register streaming
+    // un-rotation exactly like GGUF/wire loads, then fall through.
+    if ((reader_->header().flags & QUANT_FLAG_HADAMARD_FOLDED) != 0) {
+        if (!parse_folded_config(reader_->read_config())) return fail();
+        folded_native_ = true;
     }
 
     // Detect qwen35 GGUF `blk.*` layout.
