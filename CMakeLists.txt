@@ -28,6 +28,10 @@ if(QUANT_TENSOR_CUDA)
   # instead of sticking ON in the cache.
   set(QUANT_TENSOR_CORE ON)
 endif()
+option(QUANT_TENSOR_TPU "Build vendored tensor-core with its TPU (PJRT/libtpu) backend (implies QUANT_TENSOR_CORE)" OFF)
+if(QUANT_TENSOR_TPU)
+  set(QUANT_TENSOR_CORE ON)
+endif()
 
 if(QUANT_COVERAGE)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -1123,6 +1127,13 @@ if(QUANT_TENSOR_CORE)
     target_link_libraries(quant_arch_models PRIVATE quant-tensor-cuda)
     target_compile_definitions(quant_arch_models PRIVATE QUANT_TENSOR_HAS_CUDA_BACKEND=1)
   endif()
+  # TPU mirror of the CUDA wiring above: the executor selects the PJRT
+  # backend only when compiled in (QUANT_TENSOR_HAS_TPU_BACKEND);
+  # requesting it in other builds fails loudly in arch_executor.cpp.
+  if(QUANT_TENSOR_TPU AND TARGET quant-tensor-tpu)
+    target_link_libraries(quant_arch_models PRIVATE quant-tensor-tpu)
+    target_compile_definitions(quant_arch_models PRIVATE QUANT_TENSOR_HAS_TPU_BACKEND=1)
+  endif()
 endif()
 
 # L4 multimodal library (src/fusion_mtmd): projector graphs + media
@@ -1214,10 +1225,19 @@ endforeach()
 # ships its own quant-tensor package; this adds the static archives to this
 # export set so TransformersFusion::quant_arch_models links standalone.
 if(QUANT_TENSOR_CORE)
-  foreach(_fusion_tc
+  set(_fusion_tc_libs
       quant-tensor quant-tensor-base quant-tensor-cpu quant-tensor-rpc
       quant-tensor-cpu-extra quant-tensor-openmp-c quant-tensor-openmp-cxx
       quant-tensor-vulkan)
+  # quant-tensor links every backend PUBLIC, so each compiled backend lib
+  # must join the export set or generate fails ("not in any export set").
+  if(QUANT_TENSOR_CUDA AND TARGET quant-tensor-cuda)
+    list(APPEND _fusion_tc_libs quant-tensor-cuda)
+  endif()
+  if(QUANT_TENSOR_TPU AND TARGET quant-tensor-tpu)
+    list(APPEND _fusion_tc_libs quant-tensor-tpu)
+  endif()
+  foreach(_fusion_tc IN LISTS _fusion_tc_libs)
     fusion_install_library(${_fusion_tc})
   endforeach()
 endif()
