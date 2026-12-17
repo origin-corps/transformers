@@ -3,11 +3,15 @@
 #include "quant_tensor.h"
 #include "quant_tensor_backend.h"
 
-// Fusion-native backend header (new this wave).
-// HONESTY: STUB-UNVERIFIED: registration/interface only, no libtpu/PJRT execution path exists in this backend.
-// No compute path is claimed by this header beyond what the backend
-// translation unit actually implements; unsupported operations in the
-// backend fail loudly by operation name.
+// TPU backend via PJRT (libtpu dlopen'ed at runtime; see
+// src/tpu-backend/README.md). STATUS: implemented, UNVERIFIED on
+// hardware - this backend has never run on a TPU. It executes a
+// supported subset of ops by translating the graph to MHLO, compiling
+// via PJRT_Client_Compile, and running on the first addressable device;
+// every unsupported op/type fails loudly by name before execution.
+// quant_tensor_backend_tpu_init returns NULL when no PJRT runtime /
+// TPU device is available (non-Linux hosts included), so callers must
+// treat NULL as "no TPU device", never as success.
 
 #ifdef __cplusplus
 extern "C" {
