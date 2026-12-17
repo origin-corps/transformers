@@ -384,6 +384,85 @@ bool gguf_read_q2_0_prefix(const std::string & path, uint64_t data_start, const 
     return true;
 }
 
+// Range reader for the GGUF types present in Bonsai (F32=0, F16=1,
+// Q4_0=2, Q2_0=42): reads elements [elem_start, elem_end) dequantized.
+bool gguf_type_supported_full(uint32_t type) {
+    return type == 0 || type == 1 || type == 2 || type == 42;
+}
+
+bool gguf_read_range(const std::string & path, uint64_t data_start, const gguf_tensor_info & t,
+                     int64_t elem_start, int64_t elem_end, std::vector<float> & out) {
+    if (elem_start < 0 || elem_end < elem_start || elem_end > t.numel) {
+        return false;
+    }
+    const int64_t n = elem_end - elem_start;
+    out.assign(static_cast<size_t>(n), 0.0f);
+    if (n == 0) {
+        return true;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    const uint64_t base_off = data_start + t.offset;
+    auto seek_to = [&](uint64_t off) {
+        in.clear();
+        in.seekg(static_cast<std::streamoff>(off));
+        return static_cast<bool>(in);
+    };
+    if (t.type == 0) { // F32
+        return seek_to(base_off + static_cast<uint64_t>(elem_start) * 4) &&
+               static_cast<bool>(in.read(reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(n * 4)));
+    }
+    if (t.type == 1) { // F16
+        if (!seek_to(base_off + static_cast<uint64_t>(elem_start) * 2)) {
+            return false;
+        }
+        for (int64_t i = 0; i < n; ++i) {
+            uint16_t h = 0;
+            if (!in.read(reinterpret_cast<char *>(&h), 2)) {
+                return false;
+            }
+            out[static_cast<size_t>(i)] = half_to_float(h);
+        }
+        return true;
+    }
+    if (t.type == 42) { // Q2_0: block 64 / 18 B
+        const int64_t fb = elem_start / 64, lb = (elem_end + 63) / 64;
+        std::vector<uint8_t> raw(static_cast<size_t>(lb - fb) * 18);
+        if (!seek_to(base_off + static_cast<uint64_t>(fb) * 18) ||
+            !in.read(reinterpret_cast<char *>(raw.data()), static_cast<std::streamsize>(raw.size()))) {
+            return false;
+        }
+        for (int64_t i = elem_start; i < elem_end; ++i) {
+            const uint8_t * blk = raw.data() + static_cast<size_t>((i / 64) - fb) * 18;
+            const float d = half_to_float(static_cast<uint16_t>(blk[0] | (blk[1] << 8)));
+            const int j = static_cast<int>(i % 64);
+            const int code = (blk[2 + (j / 4)] >> ((j % 4) * 2)) & 3;
+            out[static_cast<size_t>(i - elem_start)] = static_cast<float>(code - 1) * d;
+        }
+        return true;
+    }
+    if (t.type == 2) { // Q4_0: block 32 / 18 B (fp16 scale + nibbles -8)
+        const int64_t fb = elem_start / 32, lb = (elem_end + 31) / 32;
+        std::vector<uint8_t> raw(static_cast<size_t>(lb - fb) * 18);
+        if (!seek_to(base_off + static_cast<uint64_t>(fb) * 18) ||
+            !in.read(reinterpret_cast<char *>(raw.data()), static_cast<std::streamsize>(raw.size()))) {
+            return false;
+        }
+        for (int64_t i = elem_start; i < elem_end; ++i) {
+            const uint8_t * blk = raw.data() + static_cast<size_t>((i / 32) - fb) * 18;
+            const float d = half_to_float(static_cast<uint16_t>(blk[0] | (blk[1] << 8)));
+            const int j = static_cast<int>(i % 32);
+            const uint8_t byte = blk[2 + (j % 16)];
+            const int code = ((j < 16) ? (byte & 0x0F) : (byte >> 4)) - 8;
+            out[static_cast<size_t>(i - elem_start)] = static_cast<float>(code) * d;
+        }
+        return true;
+    }
+    return false;
+}
+
 struct accum {
     double sig = 0.0;
     double se = 0.0;
@@ -576,7 +655,15 @@ bool wanted_tensor(const std::string & name) {
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0); // progress visible even on crash
     int failures = 0;
+    // BONSAI_PRIMAL_ONLY=1: skip encode-side sections (synthetic + as-stored
+    // roundtrip), measure only the shipped file vs GGUF un-rotated.
+    // BONSAI_FULL=1: primal section covers ALL supported GGUF tensors with
+    // no per-tensor element cap (chunked, bounded RAM) instead of the
+    // blk.0/1/32/63+embed subset.
+    const bool primal_only = std::getenv("BONSAI_PRIMAL_ONLY") != nullptr;
+    const bool full_mode = std::getenv("BONSAI_FULL") != nullptr;
 
+    if (!primal_only) {
     std::printf("=== exact-1.75 BPW formats: synthetic Gaussian cross-check (n=256 blocks) ===\n");
     {
         std::mt19937 rng(0x175175u);
@@ -602,6 +689,8 @@ int main() {
         }
     }
 
+    } // !primal_only (synthetic)
+
     const std::string path = find_bonsai();
     if (path.empty()) {
         std::printf("SKIP real-Bonsai section: no Bonsai GGUF found (set BONSAI_TEST_MODEL)\n");
@@ -617,6 +706,7 @@ int main() {
         std::printf("FAIL: could not parse GGUF tensor infos from %s\n", path.c_str());
         return 1;
     }
+    if (!primal_only) {
     std::vector<accum> accs(std::size(kFormats));
     size_t used_tensors = 0;
     int64_t total_elems = 0;
@@ -653,6 +743,7 @@ int main() {
             ++failures;
         }
     }
+    } // !primal_only (as-stored encode sections)
 
     // ---- primal-basis section: output .quant vs GGUF un-rotated ----
     {
@@ -670,72 +761,116 @@ int main() {
                 double sig = 0.0, se = 0.0;
                 int64_t compared = 0;
                 size_t used = 0;
+                int64_t excluded_elems = 0;
+                size_t excluded_tensors = 0;
+                // Folded-basis output files store pre-rotation weights:
+                // un-rotate the decoded side into the same primal basis as
+                // the reference before comparing (orthogonal, so the NMSE
+                // is the folded roundtrip NMSE preserved exactly).
+                const bool folded_file =
+                    (reader.header().flags & quant::QUANT_FLAG_HADAMARD_FOLDED) != 0;
+                int64_t planned_elems = 0;
                 for (const gguf_tensor_info & t : tensors) {
-                    if (!wanted_tensor(t.name) || t.type != 42 /* Q2_0 */) {
+                    const bool type_ok = gguf_type_supported_full(t.type);
+                    const bool wanted = full_mode ? type_ok : (wanted_tensor(t.name) && t.type == 42);
+                    if (!wanted) {
+                        if (full_mode && !type_ok) {
+                            excluded_elems += t.numel;
+                            ++excluded_tensors;
+                        }
+                        continue;
+                    }
+                    const int64_t in_dim0 = t.dims[0] > 0 ? t.dims[0] : 1;
+                    const int64_t rows_total0 = t.numel / in_dim0;
+                    const int64_t rows_cap0 =
+                        full_mode ? rows_total0 : std::max<int64_t>(1, kMaxElemsPerTensor / in_dim0);
+                    planned_elems += std::min(rows_total0, rows_cap0) * in_dim0;
+                }
+                int64_t next_progress = 500000000LL;
+                for (const gguf_tensor_info & t : tensors) {
+                    const bool type_ok = gguf_type_supported_full(t.type);
+                    const bool wanted = full_mode ? type_ok : (wanted_tensor(t.name) && t.type == 42);
+                    if (!wanted) {
                         continue;
                     }
                     const int64_t in_dim = t.dims[0] > 0 ? t.dims[0] : 1;
-                    const int64_t rows_cap = std::max<int64_t>(1, kMaxElemsPerTensor / in_dim);
-                    const int64_t want = std::min<int64_t>(t.numel, rows_cap * in_dim);
-                    std::vector<float> ref;
-                    if (!gguf_read_q2_0_prefix(path, data_start, t, want, ref)) {
-                        std::printf("FAIL primal: could not read tensor %s\n", t.name.c_str());
+                    if (in_dim <= 0 || t.numel % in_dim != 0) {
+                        std::printf("FAIL primal: tensor %s numel not divisible by in_dim\n", t.name.c_str());
                         ++failures;
                         continue;
                     }
-                    unrotate_inplace(ref, t.name, in_dim, meta);
+                    const int64_t rows_total = t.numel / in_dim;
+                    const int64_t rows_cap =
+                        full_mode ? rows_total : std::max<int64_t>(1, kMaxElemsPerTensor / in_dim);
+                    const int64_t rows_use = std::min(rows_total, rows_cap);
                     // Block-wise decode (not read_tensor): QuantReader caps
                     // whole-tensor reads at 256M weights, which token_embd
-                    // (1.27B) exceeds by design. Decode only needed blocks.
+                    // (1.27B) exceeds by design.
                     uint32_t blk_start = 0, blk_count = 0;
                     if (!reader.tensor_blocks(t.name, blk_start, blk_count)) {
                         std::printf("FAIL primal: output tensor %s missing/unreadable\n", t.name.c_str());
                         ++failures;
                         continue;
                     }
-                    std::vector<float> gotv;
-                    {
-                        const uint32_t need_blocks =
-                            static_cast<uint32_t>((want + 255) / 256);
-                        const uint32_t use_blocks = std::min(blk_count, need_blocks);
-                        gotv.reserve(static_cast<size_t>(use_blocks) * 256);
-                        for (uint32_t b = 0; b < use_blocks; ++b) {
+                    const int64_t rows_per_chunk = std::max<int64_t>(1, (64ll << 20) / in_dim);
+                    bool tensor_ok = true;
+                    std::vector<float> blkout(256);
+                    for (int64_t r0 = 0; r0 < rows_use && tensor_ok; r0 += rows_per_chunk) {
+                        const int64_t r1 = std::min(rows_use, r0 + rows_per_chunk);
+                        const int64_t e0 = r0 * in_dim, e1 = r1 * in_dim;
+                        std::vector<float> ref;
+                        if (!gguf_read_range(path, data_start, t, e0, e1, ref)) {
+                            std::printf("FAIL primal: could not read tensor %s range\n", t.name.c_str());
+                            ++failures;
+                            tensor_ok = false;
+                            break;
+                        }
+                        unrotate_inplace(ref, t.name, in_dim, meta);
+                        std::vector<float> gotv(static_cast<size_t>(e1 - e0), 0.0f);
+                        const uint32_t fb = static_cast<uint32_t>(e0 / 256);
+                        const uint32_t lb = static_cast<uint32_t>((e1 + 255) / 256);
+                        for (uint32_t b = fb; b < lb && b < blk_count; ++b) {
                             const quant::BlockData bd = reader.read_block(blk_start + b);
-                            const size_t base = gotv.size();
-                            gotv.resize(base + bd.num_weights);
+                            if (bd.num_weights == 0) {
+                                continue;
+                            }
                             quant::dequantize_block_all(bd.format, bd.indices.data(), bd.indices.size(),
                                                          bd.codebook.data(), bd.codebook.size(),
-                                                         bd.num_weights, gotv.data() + base);
+                                                         bd.num_weights, blkout.data());
+                            const int64_t boff = static_cast<int64_t>(b) * 256;
+                            const int64_t s0 = std::max<int64_t>(e0, boff);
+                            const int64_t s1 = std::min<int64_t>(e1, boff + static_cast<int64_t>(bd.num_weights));
+                            if (s1 > s0) {
+                                std::memcpy(gotv.data() + (s0 - e0), blkout.data() + (s0 - boff),
+                                            static_cast<size_t>(s1 - s0) * sizeof(float));
+                            }
+                        }
+                        if (folded_file) {
+                            unrotate_inplace(gotv, t.name, in_dim, meta);
+                        }
+                        for (int64_t i = 0; i < e1 - e0; ++i) {
+                            const double r = ref[static_cast<size_t>(i)];
+                            const double d = r - static_cast<double>(gotv[static_cast<size_t>(i)]);
+                            sig += r * r;
+                            se += d * d;
+                        }
+                        compared += (e1 - e0);
+                        if (compared >= next_progress) {
+                            std::fprintf(stderr, "[primal] %lld elems compared (%.2f%% of %lld)\n",
+                                         static_cast<long long>(compared),
+                                         100.0 * static_cast<double>(compared) /
+                                             static_cast<double>(std::max<int64_t>(planned_elems, 1)),
+                                         static_cast<long long>(planned_elems));
+                            next_progress += 500000000LL;
                         }
                     }
-                    if (gotv.empty()) {
-                        std::printf("FAIL primal: output tensor %s decoded empty\n", t.name.c_str());
-                        ++failures;
-                        continue;
+                    if (tensor_ok) {
+                        ++used;
                     }
-                    // Folded-basis output files store pre-rotation weights:
-                    // un-rotate the decoded side into the same primal basis
-                    // as the reference before comparing (orthogonal, so the
-                    // NMSE is the folded roundtrip NMSE preserved exactly).
-                    const bool folded_file =
-                        (reader.header().flags & quant::QUANT_FLAG_HADAMARD_FOLDED) != 0;
-                    if (folded_file) {
-                        unrotate_inplace(gotv, t.name, in_dim, meta);
-                    }
-                    const float * gp = gotv.data();
-                    int64_t n_cmp = std::min<int64_t>(static_cast<int64_t>(ref.size()),
-                                                      static_cast<int64_t>(gotv.size()));
-                    if (folded_file && in_dim > 0) {
-                        n_cmp -= n_cmp % in_dim; // compare whole rows only
-                    }
-                    for (int64_t i = 0; i < n_cmp; ++i) {
-                        const double r = ref[static_cast<size_t>(i)];
-                        const double d = r - static_cast<double>(gp[i]);
-                        sig += r * r;
-                        se += d * d;
-                    }
-                    compared += n_cmp;
-                    ++used;
+                }
+                if (full_mode && excluded_tensors > 0) {
+                    std::printf("  excluded (unsupported GGUF types): %zu tensors, %lld elems\n",
+                                excluded_tensors, static_cast<long long>(excluded_elems));
                 }
                 if (used == 0 || sig <= 0.0) {
                     std::printf("FAIL primal-basis: no tensors compared\n");
