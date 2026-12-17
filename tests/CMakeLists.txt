@@ -214,6 +214,8 @@ set_tests_properties(test_staircheck PROPERTIES LABELS "core;codec")
 
 add_quant_test_full(test_wire_budgets test_wire_budgets.cpp quant_format        ${_default_timeout})
 set_tests_properties(test_wire_budgets PROPERTIES LABELS "codec")
+add_quant_test_full(test_bonsai_175_quality test_bonsai_175_quality.cpp quant_format ${_default_timeout})
+set_tests_properties(test_bonsai_175_quality PROPERTIES LABELS "codec")
 add_quant_test_full(test_inferno_pin test_inferno_pin.cpp quant_format        ${_default_timeout})
 set_tests_properties(test_inferno_pin PROPERTIES LABELS "codec")
 
