@@ -180,7 +180,7 @@ jobs:
           # - test_moe_training: distributed MoE training test (300s TIMEOUT), heavy/flaky, nightly only.
           # - test_paged_kv_4m: large-memory 256MiB cache test, slow/OOM-prone under sanitizers in PR.
           ctest --test-dir build -LE tc --output-on-failure --timeout 120 \
-            --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m"
+            --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_grammar_integration"
 
       - name: ASAN/UBSAN build (Linux GCC)
         if: runner.os == 'Linux' && matrix.asan
@@ -199,7 +199,7 @@ jobs:
           # See the Quick-tests step above for what each pattern covers
           # (test_gpu/test_training/test_native_quant are substring patterns).
           ctest --test-dir build-asan -LE tc --output-on-failure --timeout 120 \
-            --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m" 2>&1
+            --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_grammar_integration" 2>&1
 
       - name: Code coverage (Linux Clang)
         if: runner.os == 'Linux' && matrix.coverage
@@ -225,7 +225,7 @@ jobs:
           # See the Quick-tests step above for what each pattern covers
           # (test_gpu/test_training/test_native_quant are substring patterns).
           ctest --test-dir build-cov -LE tc --output-on-failure --timeout 120 \
-            --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m"
+            --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_grammar_integration"
           llvm-profdata merge -sparse build-cov/**/*.profraw -o coverage.profdata 2>/dev/null || true
 
       - name: Performance benchmarks

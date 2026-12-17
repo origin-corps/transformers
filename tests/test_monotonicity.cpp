@@ -86,12 +86,13 @@ int main() {
     // then this alarm documents them with numbers, never hides them.
     //
     // Per-platform pins (measured, not assumed): the high-precision integer
-    // codec paths drift by up to ~1.3 dB between the MSVC and the
-    // libstdc++/libm runtimes on the same deterministic corpus. Both
-    // platforms' values below are MEASURED — Windows from the original
-    // 2026-12-11 run, Linux from CI runs 49829543346 (gcc-15) and
-    // 49829543177 (clang-18), identical on both Linux compilers.
-#if defined(_MSC_VER)
+    // codec paths drift by up to ~1.3 dB between the MSVC dynamics, the
+    // libc++ dynamics and the libstdc++ dynamics on the same deterministic
+    // corpus. Both sets below are MEASURED: macOS (libc++) CI reproduced the
+    // Windows values exactly (CI Full macOS leg, run 50069277583), so the
+    // MSVC and libc++ standard libraries share one set, and libstdc++ has
+    // its own (CI runs 49829543346 gcc-15 / 49829543177 clang-18).
+#if defined(_MSC_VER) || defined(__APPLE__)
     struct Fam {
         const char * name;
         Format f[4];
