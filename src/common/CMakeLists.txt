@@ -93,6 +93,16 @@ if(WIN32)
   target_link_libraries(fusion-common PUBLIC ws2_32)
 endif()
 target_compile_definitions(fusion-common PUBLIC FUSION_SUBPROCESS=1)
+# The vendored subprocess header's platform table predates Android: bionic
+# provides neither posix_spawn_file_actions_addchdir spelling, so on the
+# Android NDK the header's HAVE_CWD fallback selects an undeclared function.
+# Android gets the fork()+exec() path (the header's documented fallback for
+# platforms without that file action) and no cwd support.
+if(ANDROID)
+  target_compile_definitions(fusion-common PUBLIC
+    SUBPROCESS_SPAWN_VIA_FORK=1
+    SUBPROCESS_HAVE_CWD=0)
+endif()
 
 if(QUANT_BUILD_TESTS AND BUILD_TESTING)
   add_executable(test_fusion_common test_fusion_common.cpp)

@@ -46,10 +46,14 @@ RUN cmake -B build -G Ninja \
 # - test_moe_training: distributed MoE training test, heavy/flaky, nightly only.
 # - test_paged_kv_4m: large-memory 256MiB cache test, slow in image build.
 # - test_fuzz_codec: 1.05M-roundtrip fuzz (900s TIMEOUT in Debug), nightly only.
+# - test_grammar_integration: operator execution ban (RAM exhaustion, see
+#   tests/CMakeLists.txt); times out at the 300s limit in image builds.
+# - tc-labelled units (-LE tc): they exercise the real FusionExecutor, and
+#   this image configures QUANT_TENSOR_CORE=OFF; they run in ci-tc.yml.
 # NOTE: the union of the nightly-full-asan shards in .github/workflows/ci_full.yml
 # covers the full suite with NO excludes (shard-union gate fails loudly on orphans).
-RUN ctest --test-dir build --output-on-failure --timeout 300 \
-    --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_fuzz_codec"
+RUN ctest --test-dir build --output-on-failure --timeout 300 -LE tc \
+    --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_fuzz_codec|test_grammar_integration"
 
 # Ubuntu 24.04 already includes libstdc++6; do not run apt in the runtime stage.
 FROM ubuntu:24.04 AS runtime

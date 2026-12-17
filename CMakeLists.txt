@@ -1208,8 +1208,11 @@ endfunction()
 
 function(fusion_install_tool name)
   if(TARGET ${name})
+    # BUNDLE DESTINATION is required whenever the tool is a MACOSX_BUNDLE
+    # (iOS slices in the xcframework build); ignored on other platforms.
     install(TARGETS ${name}
-      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+      BUNDLE DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()
 endfunction()
 
