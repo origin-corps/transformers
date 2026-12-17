@@ -33,6 +33,8 @@ int main(int argc, char** argv) {
             "                       8.0 = all Q8, 16.0 = fp16, 32.0 = fp32\n"
             "  --out-format <f>    Write exactly this single format (e.g. Q_1_K_H);\n"
             "                      overrides --bpw; critical small tensors stay Q_32\n"
+            "  --folded            Keep prism.hadamard folded basis (no un-rotate\n"
+            "                      before requantize); writes FHM1 config + flag\n"
             "  --block-size <N>    Block size for mixed allocation (default: 256)\n"
             "  --verbose           Print per-tensor stats\n"
             "  -h, --help          Show this help\n\n"
@@ -88,6 +90,8 @@ int main(int argc, char** argv) {
             }
         } else if (strcmp(argv[i], "--verbose") == 0)
             cfg.verbose = true;
+        else if (strcmp(argv[i], "--folded") == 0)
+            cfg.keep_hadamard_folded = true;
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             // Already printed help above.
             return 0;
@@ -100,6 +104,9 @@ int main(int argc, char** argv) {
         cfg.target_bpw = 0.0f;
         std::fprintf(stdout, "Quant PTQ: --out-format %s (exact single format, target picker disabled)\n",
                      quant::format_name(cfg.format));
+    }
+    if (cfg.keep_hadamard_folded) {
+        std::fprintf(stdout, "Quant PTQ: --folded (weights stored Hadamard-folded; FHM1 config + flag set)\n");
     }
 
     if (input_path.empty() || cfg.output_path.empty()) {
