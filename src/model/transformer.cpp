@@ -1,81 +1,88 @@
 #include "quant/transformer.h"
-#include "quant/math.h"
+
 #include "quant/autograd.h"
+#include "quant/flash_attention.h"
+#include "quant/math.h"
 #include "quant/random.h"
 #include "quant/simd_math.h"
-#include "quant/flash_attention.h"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <vector>
-#include <algorithm>
-#include <utility>
-#include <stdexcept>
 #include <mutex>
+#include <stdexcept>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #if defined(QUANT_AVX2) || defined(__AVX2__)
-#include <immintrin.h>
+#    include <immintrin.h>
 #endif
 
 namespace quant {
 
 // Initialize weight with uniform random values in [-bound, bound]
-static void init_uniform(Tensor& t, float bound, int block_idx = 0) {
+static void init_uniform(Tensor & t, float bound, int block_idx = 0) {
     RNG rng(42 + block_idx * 7919);
-    float* d = t.data<float>();
+    float * d = t.data<float>();
     for (int64_t i = 0; i < t.numel(); i++)
         d[i] = (rng.uniform() * 2.0f - 1.0f) * bound;
 }
 
 // Embedding
-Embedding::Embedding(int64_t vocab_size, int64_t dim)
-    : weight(Tensor::zeros(Shape{vocab_size, dim})) {
+Embedding::Embedding(int64_t vocab_size, int64_t dim) : weight(Tensor::zeros(Shape{ vocab_size, dim })) {
     // BUGFIX: div-by-zero/sqrt-of-zero guard — dim<=0 would make
     // 1/sqrt(0)=+INF and poison init_uniform; fall back to scale 1.
-    float scale = (dim > 0) ? 1.0f / std::sqrt((float)dim) : 1.0f;
-    if (!std::isfinite(scale) || scale <= 0.0f) scale = 1.0f;
+    float scale = (dim > 0) ? 1.0f / std::sqrt((float) dim) : 1.0f;
+    if (!std::isfinite(scale) || scale <= 0.0f)
+        scale = 1.0f;
     init_uniform(weight, scale);
 }
 
-Tensor Embedding::forward(const Tensor& input_ids) const {
+Tensor Embedding::forward(const Tensor & input_ids) const {
     if (AutogradEngine::enabled())
         return AutogradEngine::embedding_op(input_ids, weight);
     int64_t batch = input_ids.numel();
     int64_t dim = weight.shape().dims[1];
     int64_t vocab = weight.shape().dims[0];
-    Tensor out(Shape{batch, dim}, DType::F32);
-    const float* ids = input_ids.data<float>();
-    const float* w = weight.data<float>();
-    float* od = out.data<float>();
+    Tensor out(Shape{ batch, dim }, DType::F32);
+    const float * ids = input_ids.data<float>();
+    const float * w = weight.data<float>();
+    float * od = out.data<float>();
     for (int64_t i = 0; i < batch; i++) {
-        int64_t id = (int64_t)ids[i];
-        if (id < 0) id = 0;
-        if (id >= vocab) id = 0;
+        int64_t id = (int64_t) ids[i];
+        if (id < 0)
+            id = 0;
+        if (id >= vocab)
+            id = 0;
         memcpy(od + i * dim, w + id * dim, dim * sizeof(float));
     }
     return out;
 }
 
-size_t Embedding::param_count() const { return weight.numel(); }
+size_t Embedding::param_count() const {
+    return weight.numel();
+}
 
 // Linear
-Linear::Linear(int64_t in_features, int64_t out_features)
-    : weight(Tensor::zeros(Shape{out_features, in_features})),
-      bias(Tensor::zeros(Shape{out_features})) {
+Linear::Linear(int64_t in_features, int64_t out_features) :
+    weight(Tensor::zeros(Shape{ out_features, in_features })),
+    bias(Tensor::zeros(Shape{ out_features })) {
     // BUGFIX: same sqrt/div-zero guard as Embedding for in_features<=0.
-    float scale = (in_features > 0) ? 1.0f / std::sqrt((float)in_features) : 1.0f;
-    if (!std::isfinite(scale) || scale <= 0.0f) scale = 1.0f;
+    float scale = (in_features > 0) ? 1.0f / std::sqrt((float) in_features) : 1.0f;
+    if (!std::isfinite(scale) || scale <= 0.0f)
+        scale = 1.0f;
     init_uniform(weight, scale);
 }
 
-Tensor Linear::forward(const Tensor& input) const {
+Tensor Linear::forward(const Tensor & input) const {
     int64_t in_dim = weight.shape().dims[1];
     int64_t out_dim = weight.shape().dims[0];
     int64_t in_rank = input.rank();
     int64_t batch = input.numel() / in_dim;
 
-    Tensor inp2d = (in_rank > 2) ? input.reshape(Shape{batch, in_dim}) : input;
+    Tensor inp2d = (in_rank > 2) ? input.reshape(Shape{ batch, in_dim }) : input;
 
     Tensor out = AutogradEngine::matmul_op(inp2d, weight, batch, out_dim, in_dim);
 
@@ -83,10 +90,10 @@ Tensor Linear::forward(const Tensor& input) const {
         if (AutogradEngine::enabled()) {
             out = AutogradEngine::bias_add_op(out, bias);
         } else {
-            float* od = (float*)out.data();
-            const float* bd = (const float*)bias.data();
+            float * od = (float *) out.data();
+            const float * bd = (const float *) bias.data();
             for (int64_t i = 0; i < batch; i++) {
-                float* row = od + i * out_dim;
+                float * row = od + i * out_dim;
                 int64_t j = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
                 for (; j + 8 <= out_dim; j += 8) {
@@ -110,30 +117,33 @@ Tensor Linear::forward(const Tensor& input) const {
     return out;
 }
 
-size_t Linear::param_count() const { return weight.numel() + bias.numel(); }
+size_t Linear::param_count() const {
+    return weight.numel() + bias.numel();
+}
 
 // RMSNorm
 RMSNorm::RMSNorm(int64_t size, float eps_val)
     // BUGFIX: sqrt-of-negative/zero-eps guard — a negative eps would poison
     // the rms sqrt (ss+eps could go negative) and eps==0 risks div-by-zero
     // on all-zero rows; clamp to a small positive floor.
-    : weight(Tensor::ones(Shape{size})), eps((std::isfinite(eps_val) && eps_val > 0.0f) ? eps_val : 1e-6f) {}
+    :
+    weight(Tensor::ones(Shape{ size })),
+    eps((std::isfinite(eps_val) && eps_val > 0.0f) ? eps_val : 1e-6f) {}
 
-Tensor RMSNorm::forward(const Tensor& input) const {
+Tensor RMSNorm::forward(const Tensor & input) const {
     return AutogradEngine::rms_norm_op(input, weight, eps);
 }
 
 // RotaryEmbedding
-RotaryEmbedding::RotaryEmbedding(int64_t hd, int64_t max_seq_len, float t)
-    : head_dim(hd), theta(t) {
-    cos_cached = Tensor(Shape{max_seq_len, hd / 2}, DType::F32);
-    sin_cached = Tensor(Shape{max_seq_len, hd / 2}, DType::F32);
-    float* cos_d = (float*)cos_cached.data();
-    float* sin_d = (float*)sin_cached.data();
+RotaryEmbedding::RotaryEmbedding(int64_t hd, int64_t max_seq_len, float t) : head_dim(hd), theta(t) {
+    cos_cached = Tensor(Shape{ max_seq_len, hd / 2 }, DType::F32);
+    sin_cached = Tensor(Shape{ max_seq_len, hd / 2 }, DType::F32);
+    float * cos_d = (float *) cos_cached.data();
+    float * sin_d = (float *) sin_cached.data();
     for (int64_t i = 0; i < max_seq_len; i++) {
         for (int64_t j = 0; j < hd / 2; j++) {
-            float inv_freq = 1.0f / std::pow(theta, (float)(2 * j) / hd);
-            float val = (float)i * inv_freq;
+            float inv_freq = 1.0f / std::pow(theta, (float) (2 * j) / hd);
+            float val = (float) i * inv_freq;
             cos_d[i * hd / 2 + j] = std::cos(val);
             sin_d[i * hd / 2 + j] = std::sin(val);
         }
@@ -141,49 +151,57 @@ RotaryEmbedding::RotaryEmbedding(int64_t hd, int64_t max_seq_len, float t)
 }
 
 // YARN / NTK-aware RoPE — long-context extension
-RotaryEmbedding::RotaryEmbedding(int64_t hd, int64_t max_seq_len, float t,
-                                 RoPEScalingMode mode, float factor,
+RotaryEmbedding::RotaryEmbedding(int64_t hd,
+                                 int64_t max_seq_len,
+                                 float t,
+                                 RoPEScalingMode mode,
+                                 float factor,
                                  int64_t original_max_seq_len,
                                  float yarn_beta_fast,
                                  float yarn_beta_slow,
-                                 float yarn_attn_factor)
-    : head_dim(hd), theta(t), scaling_mode(mode), scaling_factor(factor),
-      mscale(1.0f), yarn_attn_factor(yarn_attn_factor) {
+                                 float yarn_attn_factor) :
+    head_dim(hd),
+    theta(t),
+    scaling_mode(mode),
+    scaling_factor(factor),
+    mscale(1.0f),
+    yarn_attn_factor(yarn_attn_factor) {
     // Effective YARN scale derives from the context-window extension ratio.
     // original_max_seq_len == 0 means "no separate original window" → fall
     // back to max_seq_len (ratio 1), so `factor` alone drives the scale.
     int64_t orig_len = original_max_seq_len > 0 ? original_max_seq_len : max_seq_len;
-    float len_ratio = (orig_len > 0) ? (float)max_seq_len / (float)orig_len : 1.0f;
+    float len_ratio = (orig_len > 0) ? (float) max_seq_len / (float) orig_len : 1.0f;
     float effective_scale = factor;
-    if (len_ratio > effective_scale) effective_scale = len_ratio;
+    if (len_ratio > effective_scale)
+        effective_scale = len_ratio;
     if (mode == RoPEScalingMode::YARN && effective_scale > 1.0f) {
         mscale = 0.1f * std::log(effective_scale) + 1.0f;
     }
-    cos_cached = Tensor(Shape{max_seq_len, hd / 2}, DType::F32);
-    sin_cached = Tensor(Shape{max_seq_len, hd / 2}, DType::F32);
-    float* cos_d = (float*)cos_cached.data();
-    float* sin_d = (float*)sin_cached.data();
+    cos_cached = Tensor(Shape{ max_seq_len, hd / 2 }, DType::F32);
+    sin_cached = Tensor(Shape{ max_seq_len, hd / 2 }, DType::F32);
+    float * cos_d = (float *) cos_cached.data();
+    float * sin_d = (float *) sin_cached.data();
 
     for (int64_t i = 0; i < max_seq_len; i++) {
         for (int64_t j = 0; j < hd / 2; j++) {
-            float inv_freq_base = 1.0f / std::pow(theta, (float)(2 * j) / hd);
+            float inv_freq_base = 1.0f / std::pow(theta, (float) (2 * j) / hd);
             float freq = inv_freq_base;
-            float v_pos = (float)i;
+            float v_pos = (float) i;
 
             if (mode == RoPEScalingMode::Linear) {
                 v_pos /= factor;
             } else if (mode == RoPEScalingMode::NTK) {
                 float alpha = factor;
-                float base = std::pow(alpha, (float)hd / (hd - 2.0f));
+                float base = std::pow(alpha, (float) hd / (hd - 2.0f));
                 float ntK_theta = theta * base;
-                float ntK_inv_freq = 1.0f / std::pow(ntK_theta, (float)(2 * j) / hd);
+                float ntK_inv_freq = 1.0f / std::pow(ntK_theta, (float) (2 * j) / hd);
                 freq = ntK_inv_freq;
             } else if (mode == RoPEScalingMode::YARN) {
                 // YARN ramp over normalized dim coordinate w ∈ [0,1] inclusive:
                 // j = 0 → 0, j = half-1 → 1. Guarded against degenerate
                 // beta config (beta_fast == 0 or == beta_slow → denom 0).
                 int64_t half = hd / 2;
-                float w = (half <= 1) ? 1.0f : (float)j / (float)(half - 1);
+                float w = (half <= 1) ? 1.0f : (float) j / (float) (half - 1);
                 float ext_f = (factor > 0.0f) ? 1.0f / factor : 1.0f;
                 float lo = 0.0f;
                 float denom = 1.0f;
@@ -213,15 +231,15 @@ RotaryEmbedding::RotaryEmbedding(int64_t hd, int64_t max_seq_len, float t,
     }
 }
 
-void RotaryEmbedding::apply(Tensor& x, int64_t seq_start, int64_t seq_len) const {
+void RotaryEmbedding::apply(Tensor & x, int64_t seq_start, int64_t seq_len) const {
     int64_t B = x.shape().dims[0];
     int64_t H = x.shape().dims[1];
     int64_t S = x.shape().dims[2];
     int64_t D = x.shape().dims[3];
     int64_t half_D = D / 2;
-    float* xd = (float*)x.data();
-    const float* cos_d = (const float*)cos_cached.data();
-    const float* sin_d = (const float*)sin_cached.data();
+    float * xd = (float *) x.data();
+    const float * cos_d = (const float *) cos_cached.data();
+    const float * sin_d = (const float *) sin_cached.data();
     int64_t HS = H * S;
     int64_t HSD = HS * D;
     int64_t cos_stride = cos_cached.shape().dims[1];
@@ -234,10 +252,13 @@ void RotaryEmbedding::apply(Tensor& x, int64_t seq_start, int64_t seq_len) const
     // (cos/sin of angle), so wrapping is the numerically faithful fallback;
     // degenerate (empty cache) → no-op instead of OOB.
     int64_t cache_rows = cos_cached.shape().dims[0];
-    if (cache_rows <= 0 || cos_stride <= 0) return;
+    if (cache_rows <= 0 || cos_stride <= 0)
+        return;
     auto clamp_pos = [&](int64_t p) -> int64_t {
-        if (p < 0) return 0;
-        if (p >= cache_rows) return p % cache_rows;
+        if (p < 0)
+            return 0;
+        if (p >= cache_rows)
+            return p % cache_rows;
         return p;
     };
     for (int64_t b = 0; b < B; b++) {
@@ -253,10 +274,9 @@ void RotaryEmbedding::apply(Tensor& x, int64_t seq_start, int64_t seq_len) const
                     __m256 x2v = _mm256_loadu_ps(xd + x_off + d + half_D);
                     __m256 cosv = _mm256_loadu_ps(cos_d + c_off + d);
                     __m256 sinv = _mm256_loadu_ps(sin_d + c_off + d);
-                    _mm256_storeu_ps(xd + x_off + d,
-                        _mm256_sub_ps(_mm256_mul_ps(x1v, cosv), _mm256_mul_ps(x2v, sinv)));
+                    _mm256_storeu_ps(xd + x_off + d, _mm256_sub_ps(_mm256_mul_ps(x1v, cosv), _mm256_mul_ps(x2v, sinv)));
                     _mm256_storeu_ps(xd + x_off + d + half_D,
-                        _mm256_add_ps(_mm256_mul_ps(x1v, sinv), _mm256_mul_ps(x2v, cosv)));
+                                     _mm256_add_ps(_mm256_mul_ps(x1v, sinv), _mm256_mul_ps(x2v, cosv)));
                 }
 #endif
                 for (; d < half_D; d++) {
@@ -273,18 +293,17 @@ void RotaryEmbedding::apply(Tensor& x, int64_t seq_start, int64_t seq_len) const
 }
 
 // Attention
-Attention::Attention(const TransformerConfig& cfg)
-    : num_heads(cfg.num_heads),
-      num_kv_heads(cfg.num_kv_heads > 0 ? cfg.num_kv_heads : cfg.num_heads),
-      head_dim(cfg.head_dim),
-      use_fp8(cfg.use_fp8),
-      fp8_e4m3(cfg.fp8_use_e4m3)
-{
+Attention::Attention(const TransformerConfig & cfg) :
+    num_heads(cfg.num_heads),
+    num_kv_heads(cfg.num_kv_heads > 0 ? cfg.num_kv_heads : cfg.num_heads),
+    head_dim(cfg.head_dim),
+    use_fp8(cfg.use_fp8),
+    fp8_e4m3(cfg.fp8_use_e4m3) {
     // A1 HIGH (DEFECTS.md): GQA head mapping was unchecked. `kh = h /
     // group_size` silently read past num_kv_heads whenever num_heads was not a
     // multiple of num_kv_heads. Fail loud at construction.
-    if (num_heads <= 0 || head_dim <= 0 || num_kv_heads <= 0 ||
-        num_kv_heads > num_heads || num_heads % num_kv_heads != 0) {
+    if (num_heads <= 0 || head_dim <= 0 || num_kv_heads <= 0 || num_kv_heads > num_heads ||
+        num_heads % num_kv_heads != 0) {
         throw std::invalid_argument(
             "Attention: num_heads must be positive and divisible by num_kv_heads "
             "(0 < num_kv_heads <= num_heads)");
@@ -292,19 +311,16 @@ Attention::Attention(const TransformerConfig& cfg)
     // GQA assigns each query head to a fixed-size group of KV heads. A
     // non-divisible head count makes integer group mapping produce a KV
     // index outside [0, num_kv_heads), so reject the invalid config early.
-    if (num_heads <= 0 || num_kv_heads <= 0 || num_kv_heads > num_heads ||
-        num_heads % num_kv_heads != 0) {
+    if (num_heads <= 0 || num_kv_heads <= 0 || num_kv_heads > num_heads || num_heads % num_kv_heads != 0) {
         throw std::invalid_argument(
             "Attention: num_heads must be positive and evenly divisible by "
             "num_kv_heads (with 0 num_kv_heads meaning num_heads)");
     }
 
     if (cfg.rope_scaling_mode != RoPEScalingMode::None) {
-        rope = RotaryEmbedding(cfg.head_dim, cfg.max_seq_len, cfg.rope_theta,
-                               cfg.rope_scaling_mode, cfg.rope_scaling_factor,
-                               cfg.rope_original_max_seq_len,
-                               cfg.yarn_beta_fast, cfg.yarn_beta_slow,
-                               cfg.yarn_attn_factor);
+        rope = RotaryEmbedding(cfg.head_dim, cfg.max_seq_len, cfg.rope_theta, cfg.rope_scaling_mode,
+                               cfg.rope_scaling_factor, cfg.rope_original_max_seq_len, cfg.yarn_beta_fast,
+                               cfg.yarn_beta_slow, cfg.yarn_attn_factor);
     } else {
         rope = RotaryEmbedding(cfg.head_dim, cfg.max_seq_len, cfg.rope_theta);
     }
@@ -314,14 +330,14 @@ Attention::Attention(const TransformerConfig& cfg)
     o_proj = Linear(cfg.num_heads * cfg.head_dim, cfg.hidden_size);
 }
 
-void Attention::set_gate_weights(const std::vector<float>& w, const AttentionGateConfig& cfg) {
+void Attention::set_gate_weights(const std::vector<float> & w, const AttentionGateConfig & cfg) {
     gate_weights_ = w;
     gate_cfg_ = cfg;
-    gate_enabled_ = ((int64_t)w.size() == num_heads);
+    gate_enabled_ = ((int64_t) w.size() == num_heads);
 }
 
-Tensor Attention::forward(const Tensor& x, const Tensor& positions,
-                           const Tensor& mask, KVCache& cache, int layer_idx) const {
+Tensor Attention::forward(
+    const Tensor & x, const Tensor & positions, const Tensor & mask, KVCache & cache, int layer_idx) const {
     int64_t B = x.shape().dims[0];
     int64_t S = x.shape().dims[1];
 
@@ -332,9 +348,9 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
     Tensor k = fp8_path ? linear_forward_fp8(k_proj, x, fp8_e4m3) : k_proj.forward(x);
     Tensor v = fp8_path ? linear_forward_fp8(v_proj, x, fp8_e4m3) : v_proj.forward(x);
 
-    Tensor q_reshaped = q.reshape(Shape{B, S, num_heads, head_dim});
-    Tensor k_reshaped = k.reshape(Shape{B, S, num_kv_heads, head_dim});
-    Tensor v_reshaped = v.reshape(Shape{B, S, num_kv_heads, head_dim});
+    Tensor q_reshaped = q.reshape(Shape{ B, S, num_heads, head_dim });
+    Tensor k_reshaped = k.reshape(Shape{ B, S, num_kv_heads, head_dim });
+    Tensor v_reshaped = v.reshape(Shape{ B, S, num_kv_heads, head_dim });
 
     Tensor attn_out;
     Tensor q_for_gate;  // R-11: Q for the G selector (both paths fill it)
@@ -344,8 +360,10 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         Tensor k_t = AutogradEngine::transpose_op(k_reshaped, 1, 2);
         Tensor v_t = AutogradEngine::transpose_op(v_reshaped, 1, 2);
         // QK-norm (pinned order: per-head RMSNorm BEFORE RoPE).
-        if (q_norm) q_t = q_norm->forward(q_t);
-        if (k_norm) k_t = k_norm->forward(k_t);
+        if (q_norm)
+            q_t = q_norm->forward(q_t);
+        if (k_norm)
+            k_t = k_norm->forward(k_t);
         Tensor q_rope = AutogradEngine::rotary_op(q_t, rope.cos_cached, rope.sin_cached, 0, S);
         Tensor k_rope = AutogradEngine::rotary_op(k_t, rope.cos_cached, rope.sin_cached, 0, S);
         attn_out = AutogradEngine::attention_op(q_rope, k_rope, v_t, num_heads, num_kv_heads, head_dim);
@@ -355,8 +373,10 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         Tensor k_t = k_reshaped.transpose(1, 2);  // {B, KV_H, S, D}
         Tensor v_t = v_reshaped.transpose(1, 2);  // {B, KV_H, S, D}
         // QK-norm (pinned order: per-head RMSNorm BEFORE RoPE/cache).
-        if (q_norm) q_t = q_norm->forward(q_t);
-        if (k_norm) k_t = k_norm->forward(k_t);
+        if (q_norm)
+            q_t = q_norm->forward(q_t);
+        if (k_norm)
+            k_t = k_norm->forward(k_t);
 
         int64_t seq_start = 0;
         int64_t S_full = S;
@@ -384,15 +404,18 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         float mult = rope.attn_scale_mult();
         if (mult != 1.0f) {
             // BUGFIX: NaN/INF guard — a corrupt attn mult must not poison Q.
-            if (!std::isfinite(mult)) mult = 1.0f;
-            float* qd = q_t.data<float>();
-            for (int64_t i = 0; i < q_t.numel(); ++i) qd[i] *= mult;
+            if (!std::isfinite(mult))
+                mult = 1.0f;
+            float * qd = q_t.data<float>();
+            for (int64_t i = 0; i < q_t.numel(); ++i)
+                qd[i] *= mult;
         }
         // BUGFIX: div-by-zero/sqrt guard for head_dim<=0 (1/sqrt(0)=+INF
         // would NaN-poison every score); degenerate configs get scale 0
         // so the masked softmax below yields a safe uniform/zero row.
-        float scale = (head_dim > 0) ? 1.0f / std::sqrt((float)head_dim) : 0.0f;
-        if (!std::isfinite(scale)) scale = 0.0f;
+        float scale = (head_dim > 0) ? 1.0f / std::sqrt((float) head_dim) : 0.0f;
+        if (!std::isfinite(scale))
+            scale = 0.0f;
 
         // For GQA: expand K/V from {B, KV_H, S_full, D} to {B, H, S, D}.
         // A1 HIGH (DEFECTS.md): derive KV_H from the tensor the cache actually
@@ -408,18 +431,18 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         }
         if (kv_h < num_heads) {
             int64_t group_size = num_heads / kv_h;
-            k_expanded = Tensor(Shape{B, num_heads, S_full, head_dim}, DType::F32);
-            v_expanded = Tensor(Shape{B, num_heads, S_full, head_dim}, DType::F32);
+            k_expanded = Tensor(Shape{ B, num_heads, S_full, head_dim }, DType::F32);
+            v_expanded = Tensor(Shape{ B, num_heads, S_full, head_dim }, DType::F32);
             for (int64_t b = 0; b < B; b++) {
                 for (int64_t h = 0; h < num_heads; h++) {
                     int64_t kh = h / group_size;
                     for (int64_t s = 0; s < S_full; s++) {
                         int64_t src_off = ((b * kv_h + kh) * S_full + s) * head_dim;
                         int64_t dst_off = ((b * num_heads + h) * S_full + s) * head_dim;
-                        memcpy(k_expanded.data<float>() + dst_off,
-                               k_used.data<float>() + src_off, head_dim * sizeof(float));
-                        memcpy(v_expanded.data<float>() + dst_off,
-                               v_used.data<float>() + src_off, head_dim * sizeof(float));
+                        memcpy(k_expanded.data<float>() + dst_off, k_used.data<float>() + src_off,
+                               head_dim * sizeof(float));
+                        memcpy(v_expanded.data<float>() + dst_off, v_used.data<float>() + src_off,
+                               head_dim * sizeof(float));
                     }
                 }
             }
@@ -433,11 +456,11 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
         // mask could not express per-head G gating; the flash kernel now
         // indexes per-head planes (see flash_attention.cpp R-14 note).
         if (S_full > 64) {
-            Tensor causal_mask(Shape{B, num_heads, S, S_full}, DType::F32);
-            float* md = causal_mask.data<float>();
+            Tensor causal_mask(Shape{ B, num_heads, S, S_full }, DType::F32);
+            float * md = causal_mask.data<float>();
             for (int64_t b = 0; b < B; b++) {
                 for (int64_t h = 0; h < num_heads; h++) {
-                    float* mp = md + (b * num_heads + h) * S * S_full;
+                    float * mp = md + (b * num_heads + h) * S * S_full;
                     for (int64_t s = 0; s < S; s++) {
                         for (int64_t t = 0; t < S_full; t++) {
                             mp[s * S_full + t] = (t > s + seq_start) ? -INFINITY : 0.0f;
@@ -445,32 +468,32 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
                     }
                 }
             }
-            attn_out = flash_attention_forward(q_t, k_expanded, v_expanded,
-                                               causal_mask, 0.0f, true);
+            attn_out = flash_attention_forward(q_t, k_expanded, v_expanded, causal_mask, 0.0f, true);
         } else {
             // Short sequence: use standard attention (simpler, no block overhead)
-            const float* qd = (const float*)q_t.data();
-            const float* kd = (const float*)k_expanded.data();
-            const float* vd = (const float*)v_expanded.data();
+            const float * qd = (const float *) q_t.data();
+            const float * kd = (const float *) k_expanded.data();
+            const float * vd = (const float *) v_expanded.data();
 
-            Tensor score(Shape{B, num_heads, S, S_full}, DType::F32);
-            float* sd = (float*)score.data();
+            Tensor score(Shape{ B, num_heads, S, S_full }, DType::F32);
+            float * sd = (float *) score.data();
             for (int64_t b = 0; b < B; b++) {
                 for (int64_t h = 0; h < num_heads; h++) {
                     int64_t q_base = ((b * num_heads + h) * S) * head_dim;
                     int64_t k_base = ((b * num_heads + h)) * S_full * head_dim;
                     int64_t s_base = (b * num_heads + h) * S * S_full;
                     for (int64_t s = 0; s < S; s++) {
-                        const float* qptr = qd + q_base + s * head_dim;
+                        const float * qptr = qd + q_base + s * head_dim;
                         for (int64_t t = 0; t < S_full; t++) {
-                            const float* kptr = kd + k_base + t * head_dim;
+                            const float * kptr = kd + k_base + t * head_dim;
                             float sum = 0;
                             for (int64_t d = 0; d < head_dim; d++)
                                 sum += qptr[d] * kptr[d];
                             // BUGFIX: NaN propagation guard — NaN q/k would
                             // poison the score row and then the softmax max;
                             // collapse to -INF (zero weight after softmax).
-                            if (!std::isfinite(sum)) sum = -INFINITY;
+                            if (!std::isfinite(sum))
+                                sum = -INFINITY;
                             sd[s_base + s * S_full + t] = sum * scale;
                             if (t > s + seq_start)
                                 sd[s_base + s * S_full + t] = -INFINITY;
@@ -480,7 +503,7 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
             }
 
             Tensor attn_weights(score.shape(), DType::F32);
-            float* wd = (float*)attn_weights.data();
+            float * wd = (float *) attn_weights.data();
             for (int64_t b = 0; b < B; b++) {
                 for (int64_t h = 0; h < num_heads; h++) {
                     int64_t base = (b * num_heads + h) * S * S_full;
@@ -493,30 +516,30 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
                         float max_v = -1e30f;
                         for (int64_t t = 0; t < S_full; t++) {
                             float v = sd[row + t];
-                            if (std::isfinite(v) && v > max_v) max_v = v;
+                            if (std::isfinite(v) && v > max_v)
+                                max_v = v;
                         }
                         float sum_exp = 0;
                         for (int64_t t = 0; t < S_full; t++) {
                             // BUGFIX: non-finite scores get zero weight;
                             // exp(-INF-max_v) underflows to 0 safely.
-                            float e = std::isfinite(sd[row + t])
-                                ? std::exp(sd[row + t] - max_v) : 0.0f;
-                            if (!std::isfinite(e)) e = 0.0f;
+                            float e = std::isfinite(sd[row + t]) ? std::exp(sd[row + t] - max_v) : 0.0f;
+                            if (!std::isfinite(e))
+                                e = 0.0f;
                             wd[row + t] = e;
                             sum_exp += e;
                         }
                         // BUGFIX: div-by-zero guard — fully-masked rows have
                         // sum_exp==0; keep weights at 0 instead of 1/1=uniform.
-                        float inv_sum = (sum_exp > 0.0f && std::isfinite(sum_exp))
-                            ? 1.0f / sum_exp : 0.0f;
+                        float inv_sum = (sum_exp > 0.0f && std::isfinite(sum_exp)) ? 1.0f / sum_exp : 0.0f;
                         for (int64_t t = 0; t < S_full; t++)
                             wd[row + t] *= inv_sum;
                     }
                 }
             }
 
-            attn_out = Tensor(Shape{B, num_heads, S, head_dim}, DType::F32);
-            float* aod = (float*)attn_out.data();
+            attn_out = Tensor(Shape{ B, num_heads, S, head_dim }, DType::F32);
+            float * aod = (float *) attn_out.data();
             for (int64_t b = 0; b < B; b++) {
                 for (int64_t h = 0; h < num_heads; h++) {
                     int64_t w_base = (b * num_heads + h) * S * S_full;
@@ -525,8 +548,8 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
                     for (int64_t s = 0; s < S; s++) {
                         for (int64_t d = 0; d < head_dim; d++) {
                             float sum = 0;
-                            const float* wptr = wd + w_base + s * S_full;
-                            const float* vptr = vd + v_base + d;
+                            const float * wptr = wd + w_base + s * S_full;
+                            const float * vptr = vd + v_base + d;
                             for (int64_t t = 0; t < S_full; t++)
                                 sum += wptr[t] * vptr[t * head_dim];
                             aod[o_base + s * head_dim + d] = sum;
@@ -553,12 +576,10 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
     } else {
         // Transpose {B,H,S,D} -> {B,S,H,D} then flatten
         Tensor attn_t = attn_out.transpose(1, 2);
-        attn_flat = attn_t.reshape(Shape{B * S, num_heads * head_dim});
+        attn_flat = attn_t.reshape(Shape{ B * S, num_heads * head_dim });
     }
-    Tensor o_out = fp8_path
-        ? linear_forward_fp8(o_proj, attn_flat, fp8_e4m3)
-        : o_proj.forward(attn_flat);
-    return o_out.reshape(Shape{B, S, o_out.dim(1)});
+    Tensor o_out = fp8_path ? linear_forward_fp8(o_proj, attn_flat, fp8_e4m3) : o_proj.forward(attn_flat);
+    return o_out.reshape(Shape{ B, S, o_out.dim(1) });
 }
 
 // I-5 (DEFECTS): transposed-weight cache for the FP8 path.
@@ -574,29 +595,31 @@ Tensor Attention::forward(const Tensor& x, const Tensor& positions,
 // off); the cache must never be reused on a training path.
 namespace {
 struct Fp8WeightKey {
-    const void* buffer = nullptr;   // shared Buffer allocation identity
+    const void * buffer = nullptr;  // shared Buffer allocation identity
     size_t offset = 0;              // Tensor view offset into that buffer
     int64_t in_dim = 0, out_dim = 0;
-    uint64_t checksum = 0;          // FNV-1a over the weight floats
-    bool operator==(const Fp8WeightKey& o) const {
-        return buffer == o.buffer && offset == o.offset &&
-               in_dim == o.in_dim && out_dim == o.out_dim &&
+    uint64_t checksum = 0;  // FNV-1a over the weight floats
+    bool operator==(const Fp8WeightKey & o) const {
+        return buffer == o.buffer && offset == o.offset && in_dim == o.in_dim && out_dim == o.out_dim &&
                checksum == o.checksum;
     }
 };
 struct Fp8WeightKeyHash {
-    size_t operator()(const Fp8WeightKey& k) const noexcept {
-        size_t h = (size_t)k.checksum;
-        h ^= (size_t)((uintptr_t)k.buffer >> 4) + 0x9e3779b9u + (h << 6) + (h >> 2);
-        h ^= (size_t)k.offset + (size_t)k.in_dim * 1315423911u + (size_t)k.out_dim;
+    size_t operator()(const Fp8WeightKey & k) const noexcept {
+        size_t h = (size_t) k.checksum;
+        h ^= (size_t) ((uintptr_t) k.buffer >> 4) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        h ^= (size_t) k.offset + (size_t) k.in_dim * 1315423911u + (size_t) k.out_dim;
         return h;
     }
 };
-uint64_t fp8_weight_checksum(const float* wd, int64_t n) {
+uint64_t fp8_weight_checksum(const float * wd, int64_t n) {
     uint64_t h = 1469598103934665603ull;  // FNV offset basis
-    const uint8_t* b = (const uint8_t*)wd;
-    const size_t nbytes = (size_t)n * sizeof(float);
-    for (size_t i = 0; i < nbytes; ++i) { h ^= (uint64_t)b[i]; h *= 1099511628211ull; }
+    const uint8_t * b = (const uint8_t *) wd;
+    const size_t nbytes = (size_t) n * sizeof(float);
+    for (size_t i = 0; i < nbytes; ++i) {
+        h ^= (uint64_t) b[i];
+        h *= 1099511628211ull;
+    }
     return h;
 }
 // Bounded cache (inference models have a fixed projection count; cap 64
@@ -607,49 +630,54 @@ struct Fp8WeightCache {
     std::mutex mutex;
     std::unordered_map<Fp8WeightKey, std::pair<std::shared_ptr<Buffer>, std::vector<float>>, Fp8WeightKeyHash> entries;
 };
-Fp8WeightCache& fp8_weight_cache() { static Fp8WeightCache c; return c; }
-const std::vector<float>& fp8_transposed_weight(const Tensor& w, int64_t in_dim, int64_t out_dim) {
-    const float* wd = w.data<float>();
+Fp8WeightCache & fp8_weight_cache() {
+    static Fp8WeightCache c;
+    return c;
+}
+const std::vector<float> & fp8_transposed_weight(const Tensor & w, int64_t in_dim, int64_t out_dim) {
+    const float * wd = w.data<float>();
     Fp8WeightKey key;
-    key.buffer = w.buffer() ? (const void*)w.buffer()->data() : nullptr;
-    key.offset = (wd && key.buffer)
-        ? (size_t)((const uint8_t*)wd - (const uint8_t*)key.buffer) : 0;
-    key.in_dim = in_dim; key.out_dim = out_dim;
+    key.buffer = w.buffer() ? (const void *) w.buffer()->data() : nullptr;
+    key.offset = (wd && key.buffer) ? (size_t) ((const uint8_t *) wd - (const uint8_t *) key.buffer) : 0;
+    key.in_dim = in_dim;
+    key.out_dim = out_dim;
     key.checksum = fp8_weight_checksum(wd, in_dim * out_dim);
-    Fp8WeightCache& cache = fp8_weight_cache();
+    Fp8WeightCache & cache = fp8_weight_cache();
     std::lock_guard<std::mutex> lock(cache.mutex);
     auto it = cache.entries.find(key);
-    if (it != cache.entries.end()) return it->second.second;
-    if (cache.entries.size() >= 64) cache.entries.clear();  // bounded; rebuild on demand
-    std::vector<float> wth((size_t)in_dim * (size_t)out_dim);
+    if (it != cache.entries.end())
+        return it->second.second;
+    if (cache.entries.size() >= 64)
+        cache.entries.clear();  // bounded; rebuild on demand
+    std::vector<float> wth((size_t) in_dim * (size_t) out_dim);
     for (int64_t k = 0; k < in_dim; k++)
         for (int64_t n = 0; n < out_dim; n++)
-            wth[(size_t)k * (size_t)out_dim + (size_t)n] =
-                wd[(size_t)n * (size_t)in_dim + (size_t)k];
+            wth[(size_t) k * (size_t) out_dim + (size_t) n] = wd[(size_t) n * (size_t) in_dim + (size_t) k];
     auto inserted = cache.entries.emplace(key, std::make_pair(w.buffer(), std::move(wth)));
     return inserted.first->second.second;
 }
 }  // namespace
 
 // L052: FP8 linear GEMM slow path (inference-only; no autograd nodes).
-Tensor linear_forward_fp8(const Linear& lin, const Tensor& input, bool use_e4m3) {
+Tensor linear_forward_fp8(const Linear & lin, const Tensor & input, bool use_e4m3) {
     int64_t in_dim = lin.weight.shape().dims[1];
     int64_t out_dim = lin.weight.shape().dims[0];
     int64_t in_rank = input.rank();
     int64_t batch = input.numel() / in_dim;
-    Tensor inp2d = (in_rank > 2) ? input.reshape(Shape{batch, in_dim}) : input;
-    const float* ad = inp2d.data<float>();
+    Tensor inp2d = (in_rank > 2) ? input.reshape(Shape{ batch, in_dim }) : input;
+    const float * ad = inp2d.data<float>();
     // math::fp8_gemm wants B as {K, N}; weight is {N, K} so transpose-copy.
     // I-5: cached under a content-checksum key (see above) -- never stale.
-    const std::vector<float>& wth = fp8_transposed_weight(lin.weight, in_dim, out_dim);
-    Tensor out(Shape{batch, out_dim}, DType::F32);
+    const std::vector<float> & wth = fp8_transposed_weight(lin.weight, in_dim, out_dim);
+    Tensor out(Shape{ batch, out_dim }, DType::F32);
     math::fp8_gemm(ad, wth.data(), out.data<float>(), batch, out_dim, in_dim, use_e4m3);
     if (lin.bias.numel() > 0) {
-        float* od = out.data<float>();
-        const float* bd = lin.bias.data<float>();
+        float * od = out.data<float>();
+        const float * bd = lin.bias.data<float>();
         for (int64_t i = 0; i < batch; i++) {
-            float* row = od + i * out_dim;
-            for (int64_t j = 0; j < out_dim; j++) row[j] += bd[j];
+            float * row = od + i * out_dim;
+            for (int64_t j = 0; j < out_dim; j++)
+                row[j] += bd[j];
         }
     }
     if (in_rank > 2) {
@@ -663,8 +691,7 @@ Tensor linear_forward_fp8(const Linear& lin, const Tensor& input, bool use_e4m3)
 // EXPERIMENTAL depth attention (R-17): gated blend of the current block
 // stream with an earlier layer's output (AttentionResidual semantics).
 // Disabled (empty gate) => current returned untouched: bit-identical legacy.
-Tensor TransformerBlock::depth_blend(const Tensor& current_output,
-                                     const Tensor& earlier_layer_output) const {
+Tensor TransformerBlock::depth_blend(const Tensor & current_output, const Tensor & earlier_layer_output) const {
     if (!depth_attention.enabled || earlier_layer_output.numel() == 0 ||
         current_output.numel() != earlier_layer_output.numel()) {
         return current_output;
@@ -672,21 +699,20 @@ Tensor TransformerBlock::depth_blend(const Tensor& current_output,
     const int64_t B = current_output.dim(0);
     const int64_t S = current_output.dim(1);
     const int64_t D = current_output.dim(2);
-    Tensor concat(Shape{B, S, D * 2}, DType::F32);
-    const float* cd = current_output.data<float>();
-    const float* ed = earlier_layer_output.data<float>();
-    float* ccd = concat.data<float>();
+    Tensor concat(Shape{ B, S, D * 2 }, DType::F32);
+    const float * cd = current_output.data<float>();
+    const float * ed = earlier_layer_output.data<float>();
+    float * ccd = concat.data<float>();
     for (int64_t i = 0; i < B * S; i++) {
         for (int64_t d = 0; d < D; d++) {
             ccd[i * (D * 2) + d] = cd[i * D + d];
             ccd[i * (D * 2) + D + d] = ed[i * D + d];
         }
     }
-    Tensor gate = depth_attention.gate_proj.forward(
-        concat.reshape(Shape{B * S, D * 2}));
-    Tensor out(Shape{B, S, D}, DType::F32);
-    const float* gd = gate.data<float>();
-    float* od = out.data<float>();
+    Tensor gate = depth_attention.gate_proj.forward(concat.reshape(Shape{ B * S, D * 2 }));
+    Tensor out(Shape{ B, S, D }, DType::F32);
+    const float * gd = gate.data<float>();
+    float * od = out.data<float>();
     for (int64_t i = 0; i < B * S * D; i++) {
         float g = 1.0f / (1.0f + std::exp(-gd[i]));
         od[i] = cd[i] * (1.0f - g) + ed[i] * g;
@@ -695,15 +721,13 @@ Tensor TransformerBlock::depth_blend(const Tensor& current_output,
 }
 
 // FFN
-FFN::FFN(const TransformerConfig& cfg)
-    : activation(cfg.activation)
-{
+FFN::FFN(const TransformerConfig & cfg) : activation(cfg.activation) {
     gate_proj = Linear(cfg.hidden_size, cfg.ffn_hidden_size);
     up_proj = Linear(cfg.hidden_size, cfg.ffn_hidden_size);
     down_proj = Linear(cfg.ffn_hidden_size, cfg.hidden_size);
 }
 
-Tensor FFN::forward(const Tensor& x) const {
+Tensor FFN::forward(const Tensor & x) const {
     Tensor gate = gate_proj.forward(x);
     Tensor up = up_proj.forward(x);
 
@@ -712,9 +736,9 @@ Tensor FFN::forward(const Tensor& x) const {
         // SwiGLU: silu(gate) * up  — SIMD dispatch
         if (activation == Activation::SwiGLU) {
             hidden = Tensor(gate.shape(), DType::F32);
-            const float* gd = gate.data<float>();
-            const float* ud = up.data<float>();
-            float* hd = hidden.data<float>();
+            const float * gd = gate.data<float>();
+            const float * ud = up.data<float>();
+            float * hd = hidden.data<float>();
             int64_t n = gate.numel();
             for (int64_t i = 0; i < n; i++) {
                 float g = gd[i];
@@ -728,9 +752,9 @@ Tensor FFN::forward(const Tensor& x) const {
     } else if (activation == Activation::GeGLU || activation == Activation::GELU) {
         if (activation == Activation::GeGLU) {
             hidden = Tensor(gate.shape(), DType::F32);
-            const float* gd = gate.data<float>();
-            const float* ud = up.data<float>();
-            float* hd = hidden.data<float>();
+            const float * gd = gate.data<float>();
+            const float * ud = up.data<float>();
+            float * hd = hidden.data<float>();
             int64_t n = gate.numel();
             const float s = 0.7071067811865475f;
             for (int64_t i = 0; i < n; i++) {
@@ -741,30 +765,32 @@ Tensor FFN::forward(const Tensor& x) const {
         } else {
             math::gelu(gate, gate);
             hidden = Tensor(gate.shape(), DType::F32);
-            const float* gd = gate.data<float>();
-            const float* ud = up.data<float>();
-            float* hd = hidden.data<float>();
-            for (int64_t i = 0; i < gate.numel(); i++) hd[i] = gd[i] * ud[i];
+            const float * gd = gate.data<float>();
+            const float * ud = up.data<float>();
+            float * hd = hidden.data<float>();
+            for (int64_t i = 0; i < gate.numel(); i++)
+                hd[i] = gd[i] * ud[i];
         }
     } else {
         math::relu(gate, gate);
         hidden = Tensor(gate.shape(), DType::F32);
-        const float* gd = gate.data<float>();
-        const float* ud = up.data<float>();
-        float* hd = hidden.data<float>();
-        for (int64_t i = 0; i < gate.numel(); i++) hd[i] = gd[i] * ud[i];
+        const float * gd = gate.data<float>();
+        const float * ud = up.data<float>();
+        float * hd = hidden.data<float>();
+        for (int64_t i = 0; i < gate.numel(); i++)
+            hd[i] = gd[i] * ud[i];
     }
 
     return down_proj.forward(hidden);
 }
 
 // TransformerBlock
-TransformerBlock::TransformerBlock(const TransformerConfig& cfg)
-    : attention_norm(cfg.hidden_size, cfg.norm_eps),
-      attention(cfg),
-      ffn_norm(cfg.hidden_size, cfg.norm_eps),
-      ffn(cfg),
-      use_parallel_residual(cfg.use_parallel_residual) {
+TransformerBlock::TransformerBlock(const TransformerConfig & cfg) :
+    attention_norm(cfg.hidden_size, cfg.norm_eps),
+    attention(cfg),
+    ffn_norm(cfg.hidden_size, cfg.norm_eps),
+    ffn(cfg),
+    use_parallel_residual(cfg.use_parallel_residual) {
     // EXPERIMENTAL depth attention (R-17): allocate the gate only when the
     // config opts in. Zero-init (weight 0, bias -8) => gate ~= 3.4e-4, an
     // exact-identity blend at construction; training moves it off identity.
@@ -773,22 +799,21 @@ TransformerBlock::TransformerBlock(const TransformerConfig& cfg)
         depth_attention.gate_proj.weight.zero_();
         depth_attention.gate_proj.bias.fill(-8.0f);
         depth_attention.enabled = true;
-        depth_attention.lookback = cfg.depth_attention_lookback > 0
-                                       ? cfg.depth_attention_lookback : 1;
+        depth_attention.lookback = cfg.depth_attention_lookback > 0 ? cfg.depth_attention_lookback : 1;
         depth_attention.after_norm = cfg.depth_after_norm;
     }
 }
 
-Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
-                                  const Tensor& mask, KVCache& cache, int layer_idx) const {
+Tensor TransformerBlock::forward(
+    const Tensor & x, const Tensor & positions, const Tensor & mask, KVCache & cache, int layer_idx) const {
     Tensor out;
     if (use_parallel_residual) {
         // GPT-NeoX parallel residual: both attention and FFN see the same pre-norm input
         // output = x + attn(norm1(x)) + ffn(norm2(x))
         Tensor normed_attn = attention_norm.forward(x);
-        Tensor normed_ffn  = ffn_norm.forward(x);
+        Tensor normed_ffn = ffn_norm.forward(x);
         Tensor attn_out = attention.forward(normed_attn, positions, mask, cache, layer_idx);
-        Tensor ffn_out  = ffn.forward(normed_ffn);
+        Tensor ffn_out = ffn.forward(normed_ffn);
         Tensor combined = AutogradEngine::add_op(attn_out, ffn_out);
         out = AutogradEngine::add_op(combined, x);
     } else {
@@ -829,4 +854,4 @@ Tensor TransformerBlock::forward(const Tensor& x, const Tensor& positions,
 //   (src/model/model.cpp) wired into Trainer::micro_step (L051).
 //   Had zero call sites tree-wide; removal is behavior-preserving.
 
-} // namespace quant
+}  // namespace quant
