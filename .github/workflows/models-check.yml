@@ -46,7 +46,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-run-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:

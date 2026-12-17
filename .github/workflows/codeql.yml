@@ -34,7 +34,7 @@ permissions:
 
 concurrency:
   # Superseded runs on the same ref are cancelled; main always completes.
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-run-${{ github.run_id }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
