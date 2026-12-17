@@ -1,19 +1,21 @@
 #include "quant/kv_cache.h"
+
 #include "quant/constants.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <chrono>
-#include <iostream>
-#include <cmath>
-#include <algorithm>
 #include <fstream>
-#include <sstream>
-#include <cstdio>
+#include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #ifndef _WIN32
-#include <sys/stat.h>
+#    include <sys/stat.h>
 #endif
 #include <filesystem>
 
@@ -25,36 +27,50 @@
 namespace {
 inline bool paged_kv_debug_enabled() {
 #ifndef NDEBUG
-    const char* f = std::getenv("QUANT_PAGED_KV_DEBUG");
+    const char * f = std::getenv("QUANT_PAGED_KV_DEBUG");
     return f && f[0] != '\0' && f[0] != '0';
 #else
     return false;
 #endif
 }
-#define PAGED_KV_DLOG(msg) do { if (paged_kv_debug_enabled()) { std::cerr << msg; } } while (0)
+#define PAGED_KV_DLOG(msg)              \
+    do {                                \
+        if (paged_kv_debug_enabled()) { \
+            std::cerr << msg;           \
+        }                               \
+    } while (0)
 // load_from_disk→bool helper: exact-size read; false keeps caller state intact.
-inline bool read_exact_bytes(std::ifstream& ifs, char* dst, std::streamsize n) {
-    if (n < 0) return false;
-    if (n == 0) return static_cast<bool>(ifs);
-    if (dst == nullptr) return false;
+inline bool read_exact_bytes(std::ifstream & ifs, char * dst, std::streamsize n) {
+    if (n < 0)
+        return false;
+    if (n == 0)
+        return static_cast<bool>(ifs);
+    if (dst == nullptr)
+        return false;
     ifs.read(dst, n);
     return static_cast<bool>(ifs) && ifs.gcount() == n;
 }
 // evict_to_disk helper: exact-size write; false keeps caller state intact.
-inline bool write_exact_bytes(std::ofstream& ofs, const char* src, std::streamsize n) {
-    if (n < 0) return false;
-    if (n == 0) return static_cast<bool>(ofs);
-    if (src == nullptr) return false;
+inline bool write_exact_bytes(std::ofstream & ofs, const char * src, std::streamsize n) {
+    if (n < 0)
+        return false;
+    if (n == 0)
+        return static_cast<bool>(ofs);
+    if (src == nullptr)
+        return false;
     ofs.write(src, n);
     return static_cast<bool>(ofs);
 }
 // Resident-size gate before any memcpy (never OOB).
-inline bool block_resident_ok(const std::vector<float>& k,
-                              const std::vector<float>& v, int64_t need) {
-    if (need <= 0) return false;
-    if (k.data() == nullptr || v.data() == nullptr) return false;
-    if ((int64_t)k.size() < need) return false;
-    if ((int64_t)v.size() < need) return false;
+inline bool block_resident_ok(const std::vector<float> & k, const std::vector<float> & v, int64_t need) {
+    if (need <= 0)
+        return false;
+    if (k.data() == nullptr || v.data() == nullptr)
+        return false;
+    if ((int64_t) k.size() < need)
+        return false;
+    if ((int64_t) v.size() < need)
+        return false;
     return true;
 }
 }  // namespace
@@ -68,9 +84,9 @@ namespace quant {
 // row — no compaction, ever). Dense layout stays {1, H, capacity, D} per
 // head plane, so growth copies head-plane rows at the new stride.
 void KVCache::alloc_layer(int i, int64_t cap) {
-    auto& c = caches_[i];
-    c.k = Tensor::zeros(Shape{1, num_heads_, cap, head_dim_});
-    c.v = Tensor::zeros(Shape{1, num_heads_, cap, head_dim_});
+    auto & c = caches_[i];
+    c.k = Tensor::zeros(Shape{ 1, num_heads_, cap, head_dim_ });
+    c.v = Tensor::zeros(Shape{ 1, num_heads_, cap, head_dim_ });
 }
 
 void KVCache::grow_to(int64_t needed) {
@@ -78,28 +94,29 @@ void KVCache::grow_to(int64_t needed) {
     // window) until it covers `needed`, capped at the declared ceiling.
     int64_t ceiling = declared_max_tokens_ > 0 ? declared_max_tokens_ : needed;
     int64_t target = capacity_ > 0 ? capacity_ : initial_window_;
-    while (target < needed && target < ceiling) target *= 2;
-    if (target > ceiling) target = ceiling;
-    if (target <= capacity_) return;
+    while (target < needed && target < ceiling)
+        target *= 2;
+    if (target > ceiling)
+        target = ceiling;
+    if (target <= capacity_)
+        return;
     const int64_t old_cap = capacity_;
     for (int i = 0; i < num_layers_; i++) {
-        auto& c = caches_[i];
+        auto & c = caches_[i];
         // Flat layout is per-head planes: head h rows live at h*cap*D.
         // Copy each head's [0, current_pos) rows to the new stride.
         const int64_t h = num_heads_, d = head_dim_;
         const int64_t keep = std::min<int64_t>(c.current_pos, target);
-        Tensor nk = Tensor::zeros(Shape{1, h, target, d});
-        Tensor nv = Tensor::zeros(Shape{1, h, target, d});
+        Tensor nk = Tensor::zeros(Shape{ 1, h, target, d });
+        Tensor nv = Tensor::zeros(Shape{ 1, h, target, d });
         if (old_cap > 0 && keep > 0) {
-            const float* ks = c.k.data<float>();
-            const float* vs = c.v.data<float>();
-            float* kd = nk.data<float>();
-            float* vd = nv.data<float>();
+            const float * ks = c.k.data<float>();
+            const float * vs = c.v.data<float>();
+            float * kd = nk.data<float>();
+            float * vd = nv.data<float>();
             for (int64_t hh = 0; hh < h; hh++) {
-                std::memcpy(kd + hh * target * d, ks + hh * old_cap * d,
-                            (size_t)(keep * d) * sizeof(float));
-                std::memcpy(vd + hh * target * d, vs + hh * old_cap * d,
-                            (size_t)(keep * d) * sizeof(float));
+                std::memcpy(kd + hh * target * d, ks + hh * old_cap * d, (size_t) (keep * d) * sizeof(float));
+                std::memcpy(vd + hh * target * d, vs + hh * old_cap * d, (size_t) (keep * d) * sizeof(float));
             }
         }
         c.k = nk;
@@ -110,18 +127,19 @@ void KVCache::grow_to(int64_t needed) {
     grow_events_++;
 }
 
-void KVCache::init_lazy(int num_layers, int64_t declared_max_tokens,
-                        int64_t num_heads, int64_t head_dim,
-                        int64_t initial_window, bool quantized) {
+void KVCache::init_lazy(int num_layers,
+                        int64_t declared_max_tokens,
+                        int64_t num_heads,
+                        int64_t head_dim,
+                        int64_t initial_window,
+                        bool quantized) {
     num_layers_ = num_layers;
     num_heads_ = num_heads;
     head_dim_ = head_dim;
     quantized_ = quantized;
     lazy_ = true;
-    declared_max_tokens_ =
-        std::min(std::max<int64_t>(declared_max_tokens, 1), KV_4M_MAX_TOKENS);
-    initial_window_ =
-        std::min(std::max<int64_t>(initial_window, 1), declared_max_tokens_);
+    declared_max_tokens_ = std::min(std::max<int64_t>(declared_max_tokens, 1), KV_4M_MAX_TOKENS);
+    initial_window_ = std::min(std::max<int64_t>(initial_window, 1), declared_max_tokens_);
     capacity_ = 0;
     max_seq_len_ = 0;
     grow_events_ = 0;
@@ -131,10 +149,12 @@ void KVCache::init_lazy(int num_layers, int64_t declared_max_tokens,
 void KVCache::ensure_capacity(int64_t needed_len) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!lazy_) {
-        if (needed_len > max_seq_len_) grow_to(needed_len);
+        if (needed_len > max_seq_len_)
+            grow_to(needed_len);
         return;
     }
-    if (needed_len > capacity_) grow_to(needed_len);
+    if (needed_len > capacity_)
+        grow_to(needed_len);
 }
 
 int64_t KVCache::analytic_bytes(int64_t tokens) const {
@@ -143,21 +163,21 @@ int64_t KVCache::analytic_bytes(int64_t tokens) const {
     const int64_t vals = num_heads_ * tokens * head_dim_;
     if (quantized_) {
         const int64_t blocks = (vals + FP8_BLOCK_SIZE - 1) / FP8_BLOCK_SIZE;
-        return 2 * (vals + blocks * (int64_t)sizeof(float));
+        return 2 * (vals + blocks * (int64_t) sizeof(float));
     }
-    return 2 * vals * (int64_t)sizeof(float);
+    return 2 * vals * (int64_t) sizeof(float);
 }
 
-void KVCache::quantize_fp8_block(const float* src, uint8_t* dst, float* scale,
-                                  int64_t n) {
+void KVCache::quantize_fp8_block(const float * src, uint8_t * dst, float * scale, int64_t n) {
     float max_abs = 0.0f;
     for (int64_t i = 0; i < n; i++) {
         float a = std::fabs(src[i]);
-        if (a > max_abs) max_abs = a;
+        if (a > max_abs)
+            max_abs = a;
     }
     if (max_abs < 1e-10f) {
         *scale = 1.0f;
-        std::memset(dst, 0, (size_t)n);
+        std::memset(dst, 0, (size_t) n);
         return;
     }
     *scale = max_abs / FP8_MAX;
@@ -165,28 +185,27 @@ void KVCache::quantize_fp8_block(const float* src, uint8_t* dst, float* scale,
     for (int64_t i = 0; i < n; i++) {
         float q = src[i] * inv_scale;
         q = std::max(-FP8_MAX, std::min(FP8_MAX, q));
-        dst[i] = (uint8_t)(int8_t)std::round(q);
+        dst[i] = (uint8_t) (int8_t) std::round(q);
     }
 }
 
-void KVCache::dequantize_fp8_block(const uint8_t* src, float scale,
-                                     float* dst, int64_t n) {
+void KVCache::dequantize_fp8_block(const uint8_t * src, float scale, float * dst, int64_t n) {
     if (scale < 1e-10f) {
-        std::memset(dst, 0, (size_t)n * sizeof(float));
+        std::memset(dst, 0, (size_t) n * sizeof(float));
         return;
     }
     for (int64_t i = 0; i < n; i++)
-        dst[i] = (float)(int8_t)src[i] * scale;
+        dst[i] = (float) (int8_t) src[i] * scale;
 }
 
-KVCache::KVCache(KVCache&& other) noexcept
-    : caches_(std::move(other.caches_)),
-      seq_caches_(std::move(other.seq_caches_)),
-      num_layers_(other.num_layers_),
-      max_seq_len_(other.max_seq_len_),
-      num_heads_(other.num_heads_),
-      head_dim_(other.head_dim_),
-      quantized_(other.quantized_) {
+KVCache::KVCache(KVCache && other) noexcept :
+    caches_(std::move(other.caches_)),
+    seq_caches_(std::move(other.seq_caches_)),
+    num_layers_(other.num_layers_),
+    max_seq_len_(other.max_seq_len_),
+    num_heads_(other.num_heads_),
+    head_dim_(other.head_dim_),
+    quantized_(other.quantized_) {
     other.num_layers_ = 0;
     other.max_seq_len_ = 0;
     other.num_heads_ = 0;
@@ -195,7 +214,7 @@ KVCache::KVCache(KVCache&& other) noexcept
     other.seq_caches_.clear();
 }
 
-KVCache& KVCache::operator=(KVCache&& other) noexcept {
+KVCache & KVCache::operator=(KVCache && other) noexcept {
     if (this != &other) {
         caches_ = std::move(other.caches_);
         seq_caches_ = std::move(other.seq_caches_);
@@ -214,39 +233,35 @@ KVCache& KVCache::operator=(KVCache&& other) noexcept {
     return *this;
 }
 
-KVCache::KVCache(int num_layers, int64_t max_seq_len, int64_t num_heads,
-                  int64_t head_dim, bool quantized)
-{
+KVCache::KVCache(int num_layers, int64_t max_seq_len, int64_t num_heads, int64_t head_dim, bool quantized) {
     init(num_layers, max_seq_len, num_heads, head_dim, quantized);
 }
 
 std::vector<KVCache::LayerCache> KVCache::allocate_layers_locked() const {
     std::vector<LayerCache> layers;
-    layers.resize(num_layers_ > 0 ? (size_t)num_layers_ : 0);
+    layers.resize(num_layers_ > 0 ? (size_t) num_layers_ : 0);
     for (int i = 0; i < num_layers_; i++) {
-        auto& c = layers[(size_t)i];
-        c.k = Tensor::zeros(Shape{1, num_heads_, max_seq_len_, head_dim_});
-        c.v = Tensor::zeros(Shape{1, num_heads_, max_seq_len_, head_dim_});
+        auto & c = layers[(size_t) i];
+        c.k = Tensor::zeros(Shape{ 1, num_heads_, max_seq_len_, head_dim_ });
+        c.v = Tensor::zeros(Shape{ 1, num_heads_, max_seq_len_, head_dim_ });
         c.current_pos = 0;
         if (quantized_) {
             // Token-major flat storage: ((pos * num_heads) + head) * head_dim.
             // One FP8 scale per (position, head) row (see header contract).
             int64_t total_vals = num_heads_ * max_seq_len_ * head_dim_;
-            c.k_quant.assign((size_t)std::max<int64_t>(total_vals, 0), 0);
-            c.v_quant.assign((size_t)std::max<int64_t>(total_vals, 0), 0);
+            c.k_quant.assign((size_t) std::max<int64_t>(total_vals, 0), 0);
+            c.v_quant.assign((size_t) std::max<int64_t>(total_vals, 0), 0);
             int64_t rows = num_heads_ * max_seq_len_;
-            c.k_scales.assign((size_t)std::max<int64_t>(rows, 0), 0.0f);
-            c.v_scales.assign((size_t)std::max<int64_t>(rows, 0), 0.0f);
+            c.k_scales.assign((size_t) std::max<int64_t>(rows, 0), 0.0f);
+            c.v_scales.assign((size_t) std::max<int64_t>(rows, 0), 0.0f);
         }
     }
     return layers;
 }
 
-void KVCache::init(int num_layers, int64_t max_seq_len, int64_t num_heads,
-                    int64_t head_dim, bool quantized) {
+void KVCache::init(int num_layers, int64_t max_seq_len, int64_t num_heads, int64_t head_dim, bool quantized) {
     if (num_layers < 0 || max_seq_len <= 0 || num_heads <= 0 || head_dim <= 0)
-        throw std::invalid_argument(
-            "KVCache::init: num_layers>=0, max_seq_len>0, num_heads>0, head_dim>0 required");
+        throw std::invalid_argument("KVCache::init: num_layers>=0, max_seq_len>0, num_heads>0, head_dim>0 required");
     std::lock_guard<std::mutex> lock(mutex_);
     num_layers_ = num_layers;
     max_seq_len_ = max_seq_len;
@@ -259,13 +274,11 @@ void KVCache::init(int num_layers, int64_t max_seq_len, int64_t num_heads,
 
 void KVCache::validate_layer_locked(int layer) const {
     if (layer < 0 || layer >= num_layers_)
-        throw std::out_of_range("KVCache: layer " + std::to_string(layer) +
-                                " out of range [0," + std::to_string(num_layers_) + ")");
+        throw std::out_of_range("KVCache: layer " + std::to_string(layer) + " out of range [0," +
+                                std::to_string(num_layers_) + ")");
 }
-void KVCache::validate_kv(const Tensor& k, const Tensor& v, int64_t& seq_len) const {
-    auto bad = [](const char* w) {
-        return std::invalid_argument(std::string("KVCache: ") + w);
-    };
+void KVCache::validate_kv(const Tensor & k, const Tensor & v, int64_t & seq_len) const {
+    auto bad = [](const char * w) { return std::invalid_argument(std::string("KVCache: ") + w); };
     if (k.rank() != 4 || v.rank() != 4)
         throw bad("k/v tensors must be rank-4 {1,num_heads,seq,head_dim}");
     if (k.dim(0) != 1 || v.dim(0) != 1)
@@ -281,59 +294,64 @@ void KVCache::validate_kv(const Tensor& k, const Tensor& v, int64_t& seq_len) co
     seq_len = k.dim(2);
 }
 
-void KVCache::append_into_locked(std::vector<LayerCache>& caches, int layer, int64_t pos,
-                                 const Tensor& k, const Tensor& v) {
+void KVCache::append_into_locked(
+    std::vector<LayerCache> & caches, int layer, int64_t pos, const Tensor & k, const Tensor & v) {
     validate_layer_locked(layer);
     int64_t seq_len = 0;
     validate_kv(k, v, seq_len);
-    auto& c = caches[(size_t)layer];
-    const int64_t write_pos = pos < 0 ? c.current_pos : pos;
+    const int64_t write_pos = pos < 0 ? caches[(size_t) layer].current_pos : pos;
     if (write_pos < 0)
         throw std::out_of_range("KVCache: negative write position");
+    // Lazy (R-18) caches start with capacity 0 and must grow by doubling on
+    // demand; the dense path keeps its fixed ceiling. grow_to() rebuilds
+    // caches_ only (the R-18 path does not cover per-seq lanes), so it runs
+    // before the layer reference below is taken and only for the main lane.
+    if (lazy_ && write_pos + seq_len > max_seq_len_ && &caches == &caches_) {
+        grow_to(write_pos + seq_len);
+    }
+    auto & c = caches[(size_t) layer];
     if (write_pos + seq_len > max_seq_len_)
-        throw std::out_of_range("KVCache: append of " + std::to_string(seq_len) +
-                                " tokens at position " + std::to_string(write_pos) +
-                                " exceeds max_seq_len " + std::to_string(max_seq_len_));
+        throw std::out_of_range("KVCache: append of " + std::to_string(seq_len) + " tokens at position " +
+                                std::to_string(write_pos) + " exceeds max_seq_len " + std::to_string(max_seq_len_));
     const int64_t h = num_heads_;
     const int64_t d = head_dim_;
-    const float* ksrc = k.data<float>();
-    const float* vsrc = v.data<float>();
+    const float * ksrc = k.data<float>();
+    const float * vsrc = v.data<float>();
     if (quantized_) {
         // Token-major rows: flat index ((pos*h)+head)*d, one scale per row.
         for (int64_t s = 0; s < seq_len; s++) {
             for (int64_t hh = 0; hh < h; hh++) {
                 const int64_t row = (write_pos + s) * h + hh;
                 const int64_t src_off = hh * seq_len * d + s * d;
-                quantize_fp8_block(ksrc + src_off,
-                                   &c.k_quant[(size_t)(row * d)], &c.k_scales[(size_t)row], d);
-                quantize_fp8_block(vsrc + src_off,
-                                   &c.v_quant[(size_t)(row * d)], &c.v_scales[(size_t)row], d);
+                quantize_fp8_block(ksrc + src_off, &c.k_quant[(size_t) (row * d)], &c.k_scales[(size_t) row], d);
+                quantize_fp8_block(vsrc + src_off, &c.v_quant[(size_t) (row * d)], &c.v_scales[(size_t) row], d);
             }
         }
     } else {
-        float* kdst = c.k.data<float>();
-        float* vdst = c.v.data<float>();
+        float * kdst = c.k.data<float>();
+        float * vdst = c.v.data<float>();
         if (kdst == nullptr || vdst == nullptr)
             throw std::runtime_error("KVCache: layer storage has no data buffer");
         for (int64_t s = 0; s < seq_len; s++) {
             for (int64_t hh = 0; hh < h; hh++) {
                 const int64_t dst_off = hh * max_seq_len_ * d + (write_pos + s) * d;
                 const int64_t src_off = hh * seq_len * d + s * d;
-                std::memcpy(kdst + dst_off, ksrc + src_off, (size_t)d * sizeof(float));
-                std::memcpy(vdst + dst_off, vsrc + src_off, (size_t)d * sizeof(float));
+                std::memcpy(kdst + dst_off, ksrc + src_off, (size_t) d * sizeof(float));
+                std::memcpy(vdst + dst_off, vsrc + src_off, (size_t) d * sizeof(float));
             }
         }
     }
     const int64_t end_pos = write_pos + seq_len;
-    if (end_pos > c.current_pos) c.current_pos = (int)end_pos;
+    if (end_pos > c.current_pos)
+        c.current_pos = (int) end_pos;
 }
 
-void KVCache::append(int layer, const Tensor& k, const Tensor& v) {
+void KVCache::append(int layer, const Tensor & k, const Tensor & v) {
     std::lock_guard<std::mutex> lock(mutex_);
     append_into_locked(caches_, layer, -1, k, v);
 }
 
-void KVCache::append_at(int layer, int64_t pos, const Tensor& k, const Tensor& v) {
+void KVCache::append_at(int layer, int64_t pos, const Tensor & k, const Tensor & v) {
     if (pos < 0)
         throw std::out_of_range("KVCache::append_at: negative position");
     std::lock_guard<std::mutex> lock(mutex_);
@@ -345,24 +363,27 @@ void KVCache::drop_oldest(int64_t n) {
     drop_oldest_into_locked(caches_, n);
 }
 
-std::pair<Tensor, Tensor> KVCache::get_range_from_locked(const std::vector<LayerCache>& caches,
-                                                         int layer, int64_t start, int64_t end) const {
+std::pair<Tensor, Tensor>
+KVCache::get_range_from_locked(const std::vector<LayerCache> & caches, int layer, int64_t start, int64_t end) const {
     auto empty_pair = [this]() {
-        return std::pair<Tensor, Tensor>{Tensor(Shape{1, num_heads_, 0, head_dim_}),
-                                         Tensor(Shape{1, num_heads_, 0, head_dim_})};
+        return std::pair<Tensor, Tensor>{ Tensor(Shape{ 1, num_heads_, 0, head_dim_ }),
+                                          Tensor(Shape{ 1, num_heads_, 0, head_dim_ }) };
     };
-    if (end <= start) return empty_pair();
+    if (end <= start)
+        return empty_pair();
     if (start < 0)
         throw std::invalid_argument("KVCache::get_range: negative start position");
     validate_layer_locked(layer);
-    if (end > max_seq_len_) end = max_seq_len_;
-    if (end <= start) return empty_pair();
-    const auto& c = caches[(size_t)layer];
+    if (end > max_seq_len_)
+        end = max_seq_len_;
+    if (end <= start)
+        return empty_pair();
+    const auto & c = caches[(size_t) layer];
     const int64_t len = end - start;
-    Tensor k_out(Shape{1, num_heads_, len, head_dim_});
-    Tensor v_out(Shape{1, num_heads_, len, head_dim_});
-    float* kdst = k_out.data<float>();
-    float* vdst = v_out.data<float>();
+    Tensor k_out(Shape{ 1, num_heads_, len, head_dim_ });
+    Tensor v_out(Shape{ 1, num_heads_, len, head_dim_ });
+    float * kdst = k_out.data<float>();
+    float * vdst = v_out.data<float>();
     if (kdst == nullptr || vdst == nullptr)
         throw std::runtime_error("KVCache::get_range: output tensor allocation failed");
     const int64_t h = num_heads_;
@@ -371,37 +392,37 @@ std::pair<Tensor, Tensor> KVCache::get_range_from_locked(const std::vector<Layer
         for (int64_t s = 0; s < len; s++) {
             for (int64_t hh = 0; hh < h; hh++) {
                 const int64_t row = (start + s) * h + hh;
-                const float ks = c.k_scales[(size_t)row];
-                const float vs = c.v_scales[(size_t)row];
-                const uint8_t* krow = &c.k_quant[(size_t)(row * d)];
-                const uint8_t* vrow = &c.v_quant[(size_t)(row * d)];
-                float* kd = kdst + hh * len * d + s * d;
-                float* vd = vdst + hh * len * d + s * d;
+                const float ks = c.k_scales[(size_t) row];
+                const float vs = c.v_scales[(size_t) row];
+                const uint8_t * krow = &c.k_quant[(size_t) (row * d)];
+                const uint8_t * vrow = &c.v_quant[(size_t) (row * d)];
+                float * kd = kdst + hh * len * d + s * d;
+                float * vd = vdst + hh * len * d + s * d;
                 for (int64_t i = 0; i < d; i++) {
-                    kd[i] = (float)(int8_t)krow[i] * ks;
-                    vd[i] = (float)(int8_t)vrow[i] * vs;
+                    kd[i] = (float) (int8_t) krow[i] * ks;
+                    vd[i] = (float) (int8_t) vrow[i] * vs;
                 }
             }
         }
     } else {
-        const float* ksrc = c.k.data<float>();
-        const float* vsrc = c.v.data<float>();
+        const float * ksrc = c.k.data<float>();
+        const float * vsrc = c.v.data<float>();
         if (ksrc == nullptr || vsrc == nullptr)
             throw std::runtime_error("KVCache::get_range: layer storage has no data buffer");
         for (int64_t s = 0; s < len; s++) {
             for (int64_t hh = 0; hh < h; hh++) {
                 const int64_t src_off = hh * max_seq_len_ * d + (start + s) * d;
                 const int64_t dst_off = hh * len * d + s * d;
-                std::memcpy(kdst + dst_off, ksrc + src_off, (size_t)d * sizeof(float));
-                std::memcpy(vdst + dst_off, vsrc + src_off, (size_t)d * sizeof(float));
+                std::memcpy(kdst + dst_off, ksrc + src_off, (size_t) d * sizeof(float));
+                std::memcpy(vdst + dst_off, vsrc + src_off, (size_t) d * sizeof(float));
             }
         }
     }
-    return {k_out, v_out};
+    return { k_out, v_out };
 }
 
 std::pair<Tensor, Tensor> KVCache::get_range(int layer, int start, int end) const {
-    return get_range(layer, (int64_t)start, (int64_t)end);
+    return get_range(layer, (int64_t) start, (int64_t) end);
 }
 
 std::pair<Tensor, Tensor> KVCache::get_range(int layer, int64_t start, int64_t end) const {
@@ -412,7 +433,7 @@ std::pair<Tensor, Tensor> KVCache::get_range(int layer, int64_t start, int64_t e
 std::pair<Tensor, Tensor> KVCache::get_all(int layer) const {
     std::lock_guard<std::mutex> lock(mutex_);
     validate_layer_locked(layer);
-    const int64_t cur = caches_.empty() ? 0 : caches_[(size_t)layer].current_pos;
+    const int64_t cur = caches_.empty() ? 0 : caches_[(size_t) layer].current_pos;
     return get_range_from_locked(caches_, layer, 0, cur);
 }
 
@@ -423,16 +444,18 @@ int KVCache::context_len() const {
 
 int KVCache::context_len(int layer) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return (layer >= 0 && layer < (int)caches_.size()) ? caches_[(size_t)layer].current_pos : 0;
+    return (layer >= 0 && layer < (int) caches_.size()) ? caches_[(size_t) layer].current_pos : 0;
 }
 
-int KVCache::max_seq_len() const { return (int)max_seq_len_; }
+int KVCache::max_seq_len() const {
+    return (int) max_seq_len_;
+}
 
 size_t KVCache::size_bytes() const {
     std::lock_guard<std::mutex> lock(mutex_);
     size_t total = 0;
-    auto accumulate = [this, &total](const std::vector<LayerCache>& caches) {
-        for (const auto& c : caches) {
+    auto accumulate = [this, &total](const std::vector<LayerCache> & caches) {
+        for (const auto & c : caches) {
             if (quantized_) {
                 total += c.k_quant.size() + c.v_quant.size();
                 total += c.k_scales.size() * sizeof(float);
@@ -443,18 +466,18 @@ size_t KVCache::size_bytes() const {
         }
     };
     accumulate(caches_);
-    for (const auto& [id, caches] : seq_caches_) {
+    for (const auto & [id, caches] : seq_caches_) {
         (void) id;
         accumulate(caches);
     }
     return total;
 }
 
-void KVCache::zero_into_locked(std::vector<LayerCache>& caches) {
-    for (auto& c : caches) {
+void KVCache::zero_into_locked(std::vector<LayerCache> & caches) {
+    for (auto & c : caches) {
         if (quantized_) {
-            std::fill(c.k_quant.begin(), c.k_quant.end(), (uint8_t)0);
-            std::fill(c.v_quant.begin(), c.v_quant.end(), (uint8_t)0);
+            std::fill(c.k_quant.begin(), c.k_quant.end(), (uint8_t) 0);
+            std::fill(c.v_quant.begin(), c.v_quant.end(), (uint8_t) 0);
             std::fill(c.k_scales.begin(), c.k_scales.end(), 0.0f);
             std::fill(c.v_scales.begin(), c.v_scales.end(), 0.0f);
         } else {
@@ -468,7 +491,7 @@ void KVCache::zero_into_locked(std::vector<LayerCache>& caches) {
 void KVCache::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     zero_into_locked(caches_);
-    for (auto& [id, caches] : seq_caches_) {
+    for (auto & [id, caches] : seq_caches_) {
         (void) id;
         zero_into_locked(caches);
     }
@@ -480,47 +503,47 @@ void KVCache::resize(int64_t new_max_seq_len) {
     std::lock_guard<std::mutex> lock(mutex_);
     max_seq_len_ = new_max_seq_len;
     caches_ = allocate_layers_locked();
-    for (auto& [id, caches] : seq_caches_) {
+    for (auto & [id, caches] : seq_caches_) {
         (void) id;
         caches = allocate_layers_locked();
     }
 }
 
-void KVCache::truncate_into_locked(std::vector<LayerCache>& caches, int64_t new_len) {
-    if (new_len < 0) new_len = 0;
-    for (auto& c : caches) {
-        if (new_len >= c.current_pos) continue;  // beyond pos: no-op
+void KVCache::truncate_into_locked(std::vector<LayerCache> & caches, int64_t new_len) {
+    if (new_len < 0)
+        new_len = 0;
+    for (auto & c : caches) {
+        if (new_len >= c.current_pos)
+            continue;  // beyond pos: no-op
         const int64_t h = num_heads_;
         const int64_t d = head_dim_;
         if (quantized_) {
             const int64_t dst_off = new_len * h * d;
-            const int64_t n = (int64_t)c.current_pos * h * d - dst_off;
-            if (n > 0 && dst_off >= 0 && (size_t)(dst_off + n) <= c.k_quant.size()) {
-                std::memset(c.k_quant.data() + (size_t)dst_off, 0, (size_t)n);
-                std::memset(c.v_quant.data() + (size_t)dst_off, 0, (size_t)n);
+            const int64_t n = (int64_t) c.current_pos * h * d - dst_off;
+            if (n > 0 && dst_off >= 0 && (size_t) (dst_off + n) <= c.k_quant.size()) {
+                std::memset(c.k_quant.data() + (size_t) dst_off, 0, (size_t) n);
+                std::memset(c.v_quant.data() + (size_t) dst_off, 0, (size_t) n);
                 const int64_t scale_off = new_len * h;
-                const int64_t n_scales = ((int64_t)c.current_pos - new_len) * h;
-                if (scale_off >= 0 && (size_t)(scale_off + n_scales) <= c.k_scales.size()) {
-                    std::memset(c.k_scales.data() + (size_t)scale_off, 0,
-                                (size_t)n_scales * sizeof(float));
-                    std::memset(c.v_scales.data() + (size_t)scale_off, 0,
-                                (size_t)n_scales * sizeof(float));
+                const int64_t n_scales = ((int64_t) c.current_pos - new_len) * h;
+                if (scale_off >= 0 && (size_t) (scale_off + n_scales) <= c.k_scales.size()) {
+                    std::memset(c.k_scales.data() + (size_t) scale_off, 0, (size_t) n_scales * sizeof(float));
+                    std::memset(c.v_scales.data() + (size_t) scale_off, 0, (size_t) n_scales * sizeof(float));
                 }
             }
         } else {
-            float* kdst = c.k.data<float>();
-            float* vdst = c.v.data<float>();
+            float * kdst = c.k.data<float>();
+            float * vdst = c.v.data<float>();
             if (kdst != nullptr && vdst != nullptr) {
                 for (int64_t s = new_len; s < c.current_pos; s++) {
                     for (int64_t hh = 0; hh < h; hh++) {
                         const int64_t off = hh * max_seq_len_ * d + s * d;
-                        std::memset(kdst + off, 0, (size_t)d * sizeof(float));
-                        std::memset(vdst + off, 0, (size_t)d * sizeof(float));
+                        std::memset(kdst + off, 0, (size_t) d * sizeof(float));
+                        std::memset(vdst + off, 0, (size_t) d * sizeof(float));
                     }
                 }
             }
         }
-        c.current_pos = (int)new_len;
+        c.current_pos = (int) new_len;
     }
 }
 
@@ -529,66 +552,63 @@ void KVCache::truncate(int64_t new_len) {
     truncate_into_locked(caches_, new_len);
 }
 
-void KVCache::drop_oldest_into_locked(std::vector<LayerCache>& caches, int64_t n) {
+void KVCache::drop_oldest_into_locked(std::vector<LayerCache> & caches, int64_t n) {
     if (n < 0)
         throw std::out_of_range("KVCache::drop_oldest: negative drop count");
-    if (n == 0) return;
-    for (const auto& c : caches) {
+    if (n == 0)
+        return;
+    for (const auto & c : caches) {
         if (n > c.current_pos)
-            throw std::out_of_range("KVCache::drop_oldest: drop count exceeds a layer's "
-                                    "current position (no layer mutated)");
+            throw std::out_of_range(
+                "KVCache::drop_oldest: drop count exceeds a layer's "
+                "current position (no layer mutated)");
     }
     const int64_t h = num_heads_;
     const int64_t d = head_dim_;
-    for (auto& c : caches) {
+    for (auto & c : caches) {
         const int64_t cur = c.current_pos;
         const int64_t keep = cur - n;
         if (quantized_) {
             const int64_t vals_per_token = h * d;
-            std::memmove(c.k_quant.data(), c.k_quant.data() + (size_t)(n * vals_per_token),
-                         (size_t)(keep * vals_per_token));
-            std::memmove(c.v_quant.data(), c.v_quant.data() + (size_t)(n * vals_per_token),
-                         (size_t)(keep * vals_per_token));
-            std::memmove(c.k_scales.data(), c.k_scales.data() + (size_t)(n * h),
-                         (size_t)(keep * h) * sizeof(float));
-            std::memmove(c.v_scales.data(), c.v_scales.data() + (size_t)(n * h),
-                         (size_t)(keep * h) * sizeof(float));
-            std::memset(c.k_quant.data() + (size_t)(keep * vals_per_token), 0,
-                        (size_t)(n * vals_per_token));
-            std::memset(c.v_quant.data() + (size_t)(keep * vals_per_token), 0,
-                        (size_t)(n * vals_per_token));
-            std::memset(c.k_scales.data() + (size_t)(keep * h), 0,
-                        (size_t)(n * h) * sizeof(float));
-            std::memset(c.v_scales.data() + (size_t)(keep * h), 0,
-                        (size_t)(n * h) * sizeof(float));
+            std::memmove(c.k_quant.data(), c.k_quant.data() + (size_t) (n * vals_per_token),
+                         (size_t) (keep * vals_per_token));
+            std::memmove(c.v_quant.data(), c.v_quant.data() + (size_t) (n * vals_per_token),
+                         (size_t) (keep * vals_per_token));
+            std::memmove(c.k_scales.data(), c.k_scales.data() + (size_t) (n * h), (size_t) (keep * h) * sizeof(float));
+            std::memmove(c.v_scales.data(), c.v_scales.data() + (size_t) (n * h), (size_t) (keep * h) * sizeof(float));
+            std::memset(c.k_quant.data() + (size_t) (keep * vals_per_token), 0, (size_t) (n * vals_per_token));
+            std::memset(c.v_quant.data() + (size_t) (keep * vals_per_token), 0, (size_t) (n * vals_per_token));
+            std::memset(c.k_scales.data() + (size_t) (keep * h), 0, (size_t) (n * h) * sizeof(float));
+            std::memset(c.v_scales.data() + (size_t) (keep * h), 0, (size_t) (n * h) * sizeof(float));
         } else {
-            float* kdst = c.k.data<float>();
-            float* vdst = c.v.data<float>();
+            float * kdst = c.k.data<float>();
+            float * vdst = c.v.data<float>();
             if (kdst != nullptr && vdst != nullptr) {
                 for (int64_t hh = 0; hh < h; hh++) {
-                    float* kh = kdst + hh * max_seq_len_ * d;
-                    float* vh = vdst + hh * max_seq_len_ * d;
-                    std::memmove(kh, kh + (size_t)(n * d), (size_t)(keep * d) * sizeof(float));
-                    std::memmove(vh, vh + (size_t)(n * d), (size_t)(keep * d) * sizeof(float));
-                    std::memset(kh + (size_t)(keep * d), 0, (size_t)(n * d) * sizeof(float));
-                    std::memset(vh + (size_t)(keep * d), 0, (size_t)(n * d) * sizeof(float));
+                    float * kh = kdst + hh * max_seq_len_ * d;
+                    float * vh = vdst + hh * max_seq_len_ * d;
+                    std::memmove(kh, kh + (size_t) (n * d), (size_t) (keep * d) * sizeof(float));
+                    std::memmove(vh, vh + (size_t) (n * d), (size_t) (keep * d) * sizeof(float));
+                    std::memset(kh + (size_t) (keep * d), 0, (size_t) (n * d) * sizeof(float));
+                    std::memset(vh + (size_t) (keep * d), 0, (size_t) (n * d) * sizeof(float));
                 }
             }
         }
-        c.current_pos = (int)keep;
+        c.current_pos = (int) keep;
     }
 }
 
 // ---- Multi-sequence store -------------------------------------------------
 
-const std::vector<KVCache::LayerCache>* KVCache::find_seq_locked(int64_t seq) const {
+const std::vector<KVCache::LayerCache> * KVCache::find_seq_locked(int64_t seq) const {
     auto it = seq_caches_.find(seq);
     return it == seq_caches_.end() ? nullptr : &it->second;
 }
 
-std::vector<KVCache::LayerCache>& KVCache::require_seq_locked(int64_t seq) {
+std::vector<KVCache::LayerCache> & KVCache::require_seq_locked(int64_t seq) {
     auto it = seq_caches_.find(seq);
-    if (it != seq_caches_.end()) return it->second;
+    if (it != seq_caches_.end())
+        return it->second;
     auto [inserted, ok] = seq_caches_.emplace(seq, allocate_layers_locked());
     (void) ok;
     return inserted->second;
@@ -596,7 +616,8 @@ std::vector<KVCache::LayerCache>& KVCache::require_seq_locked(int64_t seq) {
 
 bool KVCache::alloc_seq(int64_t seq) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (seq_caches_.count(seq) != 0) return false;
+    if (seq_caches_.count(seq) != 0)
+        return false;
     (void) require_seq_locked(seq);
     return true;
 }
@@ -615,7 +636,7 @@ std::vector<int64_t> KVCache::seq_ids() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<int64_t> ids;
     ids.reserve(seq_caches_.size());
-    for (const auto& [id, caches] : seq_caches_) {
+    for (const auto & [id, caches] : seq_caches_) {
         (void) caches;
         ids.push_back(id);
     }
@@ -623,12 +644,12 @@ std::vector<int64_t> KVCache::seq_ids() const {
     return ids;
 }
 
-void KVCache::append_seq(int64_t seq, int layer, const Tensor& k, const Tensor& v) {
+void KVCache::append_seq(int64_t seq, int layer, const Tensor & k, const Tensor & v) {
     std::lock_guard<std::mutex> lock(mutex_);
     append_into_locked(require_seq_locked(seq), layer, -1, k, v);
 }
 
-void KVCache::append_at_seq(int64_t seq, int layer, int64_t pos, const Tensor& k, const Tensor& v) {
+void KVCache::append_at_seq(int64_t seq, int layer, int64_t pos, const Tensor & k, const Tensor & v) {
     if (pos < 0)
         throw std::out_of_range("KVCache::append_at_seq: negative position");
     std::lock_guard<std::mutex> lock(mutex_);
@@ -637,11 +658,10 @@ void KVCache::append_at_seq(int64_t seq, int layer, int64_t pos, const Tensor& k
 
 std::pair<Tensor, Tensor> KVCache::get_range_seq(int64_t seq, int layer, int64_t start, int64_t end) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto* caches = find_seq_locked(seq);
+    const auto * caches = find_seq_locked(seq);
     if (caches == nullptr) {
         if (end <= start)
-            return {Tensor(Shape{1, num_heads_, 0, head_dim_}),
-                    Tensor(Shape{1, num_heads_, 0, head_dim_})};
+            return { Tensor(Shape{ 1, num_heads_, 0, head_dim_ }), Tensor(Shape{ 1, num_heads_, 0, head_dim_ }) };
         throw std::out_of_range("KVCache: seq " + std::to_string(seq) + " is not allocated");
     }
     return get_range_from_locked(*caches, layer, start, end);
@@ -650,30 +670,33 @@ std::pair<Tensor, Tensor> KVCache::get_range_seq(int64_t seq, int layer, int64_t
 std::pair<Tensor, Tensor> KVCache::get_all_seq(int64_t seq, int layer) const {
     std::lock_guard<std::mutex> lock(mutex_);
     validate_layer_locked(layer);
-    const auto* caches = find_seq_locked(seq);
+    const auto * caches = find_seq_locked(seq);
     if (caches == nullptr)
         throw std::out_of_range("KVCache: seq " + std::to_string(seq) + " is not allocated");
-    return get_range_from_locked(*caches, layer, 0, (*caches)[(size_t)layer].current_pos);
+    return get_range_from_locked(*caches, layer, 0, (*caches)[(size_t) layer].current_pos);
 }
 
 int KVCache::context_len_seq(int64_t seq) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto* caches = find_seq_locked(seq);
-    if (caches == nullptr || caches->empty()) return 0;
+    const auto * caches = find_seq_locked(seq);
+    if (caches == nullptr || caches->empty())
+        return 0;
     return (*caches)[0].current_pos;
 }
 
 int KVCache::context_len_seq(int64_t seq, int layer) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto* caches = find_seq_locked(seq);
-    if (caches == nullptr) return 0;
-    return (layer >= 0 && layer < (int)caches->size()) ? (*caches)[(size_t)layer].current_pos : 0;
+    const auto * caches = find_seq_locked(seq);
+    if (caches == nullptr)
+        return 0;
+    return (layer >= 0 && layer < (int) caches->size()) ? (*caches)[(size_t) layer].current_pos : 0;
 }
 
 bool KVCache::clear_seq(int64_t seq) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = seq_caches_.find(seq);
-    if (it == seq_caches_.end()) return false;
+    if (it == seq_caches_.end())
+        return false;
     zero_into_locked(it->second);
     return true;
 }
@@ -698,14 +721,21 @@ void KVCache::drop_oldest_seq(int64_t seq, int64_t n) {
 // PagedKVCacheBase — shared implementation
 // ===========================================================================
 
-PagedKVCacheBase::PagedKVCacheBase(int num_layers, int64_t num_heads, int64_t head_dim,
-                                   int64_t block_size, size_t physical_memory_bytes,
-                                   const std::string& disk_path)
-    : num_layers_(num_layers), num_heads_(num_heads), head_dim_(head_dim),
-      block_size_(block_size), physical_memory_limit_(physical_memory_bytes),
-      current_memory_used_(0), disk_path_(disk_path), access_counter_(0),
-      next_block_id_(0)
-{
+PagedKVCacheBase::PagedKVCacheBase(int num_layers,
+                                   int64_t num_heads,
+                                   int64_t head_dim,
+                                   int64_t block_size,
+                                   size_t physical_memory_bytes,
+                                   const std::string & disk_path) :
+    num_layers_(num_layers),
+    num_heads_(num_heads),
+    head_dim_(head_dim),
+    block_size_(block_size),
+    physical_memory_limit_(physical_memory_bytes),
+    current_memory_used_(0),
+    disk_path_(disk_path),
+    access_counter_(0),
+    next_block_id_(0) {
     layers_.resize(num_layers);
     async_worker_ = std::thread(&PagedKVCacheBase::async_worker_loop, this);
 }
@@ -716,7 +746,8 @@ PagedKVCacheBase::~PagedKVCacheBase() {
         async_stop_ = true;
     }
     async_cv_.notify_all();
-    if (async_worker_.joinable()) async_worker_.join();
+    if (async_worker_.joinable())
+        async_worker_.join();
 }
 
 // ===========================================================================
@@ -730,7 +761,8 @@ void PagedKVCacheBase::async_worker_loop() {
             std::unique_lock<std::mutex> lk(async_mtx_);
             async_cv_.wait(lk, [this] { return async_stop_ || !async_queue_.empty(); });
             if (async_queue_.empty()) {
-                if (async_stop_) return;   // drained and told to stop
+                if (async_stop_)
+                    return;  // drained and told to stop
                 continue;
             }
             req = async_queue_.front();
@@ -749,8 +781,9 @@ void PagedKVCacheBase::async_worker_loop() {
 
         {
             std::lock_guard<std::mutex> lk(async_mtx_);
-            async_inflight_.erase({req.layer, req.block_id});
-            if (!req.evict) ++async_loads_;
+            async_inflight_.erase({ req.layer, req.block_id });
+            if (!req.evict)
+                ++async_loads_;
         }
         async_done_cv_.notify_all();
     }
@@ -760,51 +793,60 @@ bool PagedKVCacheBase::block_is_resident(int layer, int64_t block_id) const {
     // BUGFIX (bug census): lock-free read of layers_/blocks/on_disk while
     // evict/load mutate them (data race). Lookup under async_mtx_.
     std::lock_guard<std::mutex> lock(async_mtx_);
-    if (layer < 0 || layer >= num_layers_) return false;
-    auto& ls = layers_[(size_t)layer];
+    if (layer < 0 || layer >= num_layers_)
+        return false;
+    auto & ls = layers_[(size_t) layer];
     auto it = ls.blocks.find(block_id);
-    if (it == ls.blocks.end()) return false;
+    if (it == ls.blocks.end())
+        return false;
     return !it->second.on_disk;
 }
 
 bool PagedKVCacheBase::enqueue_async(int layer, int64_t block_id, bool evict) const {
-    if (layer < 0 || layer >= num_layers_ || block_id < 0) return false;
+    if (layer < 0 || layer >= num_layers_ || block_id < 0)
+        return false;
     std::lock_guard<std::mutex> lk(async_mtx_);
     auto key = std::make_pair(layer, block_id);
-    if (async_inflight_.count(key)) return false;   // already on its way
+    if (async_inflight_.count(key))
+        return false;  // already on its way
     async_inflight_.insert(key);
-    async_queue_.push_back(AsyncRequest{layer, block_id, evict});
+    async_queue_.push_back(AsyncRequest{ layer, block_id, evict });
     async_cv_.notify_one();
     return true;
 }
 
 void PagedKVCacheBase::prefetch(int layer, int64_t block_id) const {
-    if (block_is_resident(layer, block_id)) return;
+    if (block_is_resident(layer, block_id))
+        return;
     enqueue_async(layer, block_id, false);
 }
 
 void PagedKVCacheBase::prefetch_range(int layer, int64_t start, int64_t end) const {
-    if (layer < 0 || layer >= num_layers_ || block_size_ <= 0) return;
-    if (start < 0) start = 0;
-    if (end <= start) return;
+    if (layer < 0 || layer >= num_layers_ || block_size_ <= 0)
+        return;
+    if (start < 0)
+        start = 0;
+    if (end <= start)
+        return;
     const int64_t first = start / block_size_;
     const int64_t last = (end - 1) / block_size_;
     for (int64_t b = first; b <= last; ++b) {
         int64_t block_id = resolve_block_id(layer, b * block_size_);
-        if (block_id >= 0) prefetch(layer, block_id);
+        if (block_id >= 0)
+            prefetch(layer, block_id);
     }
 }
 
 bool PagedKVCacheBase::ensure_resident(int layer, int64_t block_id, int timeout_ms) const {
-    if (block_is_resident(layer, block_id)) return true;
+    if (block_is_resident(layer, block_id))
+        return true;
 
     const auto key = std::make_pair(layer, block_id);
-    enqueue_async(layer, block_id, false);   // false if already in flight
+    enqueue_async(layer, block_id, false);  // false if already in flight
 
     std::unique_lock<std::mutex> lk(async_mtx_);
-    const bool ok = async_done_cv_.wait_for(
-        lk, std::chrono::milliseconds(timeout_ms),
-        [this, &key] { return async_inflight_.count(key) == 0; });
+    const bool ok = async_done_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms),
+                                            [this, &key] { return async_inflight_.count(key) == 0; });
     lk.unlock();
     // Either the worker finished (ok) or we gave up. Re-check the block itself:
     // a completed-but-failed load leaves on_disk == true, which must be reported
@@ -834,7 +876,7 @@ void PagedKVCacheBase::init_layer_roots() {
 }
 
 void PagedKVCacheBase::cleanup_layer_roots() {
-    for (auto& ls : layers_) {
+    for (auto & ls : layers_) {
         destroy_root(ls.root);
         ls.root = nullptr;
     }
@@ -850,15 +892,17 @@ int64_t PagedKVCacheBase::logical_capacity() const {
 
 int64_t PagedKVCacheBase::num_physical_blocks() const {
     int64_t total = 0;
-    for (auto& ls : layers_) total += (int64_t)ls.blocks.size();
+    for (auto & ls : layers_)
+        total += (int64_t) ls.blocks.size();
     return total;
 }
 
 int64_t PagedKVCacheBase::num_disk_blocks() const {
     int64_t total = 0;
-    for (auto& ls : layers_) {
-        for (auto& [id, blk] : ls.blocks) {
-            if (blk.on_disk) total++;
+    for (auto & ls : layers_) {
+        for (auto & [id, blk] : ls.blocks) {
+            if (blk.on_disk)
+                total++;
         }
     }
     return total;
@@ -873,13 +917,16 @@ size_t PagedKVCacheBase::physical_memory_limit() const {
 }
 
 int PagedKVCacheBase::context_len() const {
-    return layers_.empty() ? 0 : (int)layers_[0].current_pos;
+    return layers_.empty() ? 0 : (int) layers_[0].current_pos;
 }
 
-void PagedKVCacheBase::append(int layer, int64_t logical_pos, const Tensor& k, const Tensor& v) {
-    if (layer < 0 || layer >= num_layers_) return;
-    if (logical_pos < 0) return;
-    if (num_heads_ <= 0 || head_dim_ <= 0 || block_size_ <= 0) return;
+void PagedKVCacheBase::append(int layer, int64_t logical_pos, const Tensor & k, const Tensor & v) {
+    if (layer < 0 || layer >= num_layers_)
+        return;
+    if (logical_pos < 0)
+        return;
+    if (num_heads_ <= 0 || head_dim_ <= 0 || block_size_ <= 0)
+        return;
 
     // Input contract: {1,H,T,D} or {H,T,D}, head-major flat (the Tensor
     // layout every other KV surface uses). Block storage is token-major
@@ -888,19 +935,28 @@ void PagedKVCacheBase::append(int layer, int64_t logical_pos, const Tensor& k, c
     // silently dropped tokens past the first block.
     int64_t h_in = 0, t_in = 0, d_in = 0;
     if (k.rank() == 4 && v.rank() == 4) {
-        if (k.dim(0) != 1 || v.dim(0) != 1) return;
-        h_in = k.dim(1); t_in = k.dim(2); d_in = k.dim(3);
-        if (v.dim(1) != h_in || v.dim(2) != t_in || v.dim(3) != d_in) return;
+        if (k.dim(0) != 1 || v.dim(0) != 1)
+            return;
+        h_in = k.dim(1);
+        t_in = k.dim(2);
+        d_in = k.dim(3);
+        if (v.dim(1) != h_in || v.dim(2) != t_in || v.dim(3) != d_in)
+            return;
     } else if (k.rank() == 3 && v.rank() == 3) {
-        h_in = k.dim(0); t_in = k.dim(1); d_in = k.dim(2);
-        if (v.dim(0) != h_in || v.dim(1) != t_in || v.dim(2) != d_in) return;
+        h_in = k.dim(0);
+        t_in = k.dim(1);
+        d_in = k.dim(2);
+        if (v.dim(0) != h_in || v.dim(1) != t_in || v.dim(2) != d_in)
+            return;
     } else {
         return;
     }
-    if (h_in != num_heads_ || d_in != head_dim_ || t_in < 1) return;
-    const float* ksrc = k.data<float>();
-    const float* vsrc = v.data<float>();
-    if (ksrc == nullptr || vsrc == nullptr) return;
+    if (h_in != num_heads_ || d_in != head_dim_ || t_in < 1)
+        return;
+    const float * ksrc = k.data<float>();
+    const float * vsrc = v.data<float>();
+    if (ksrc == nullptr || vsrc == nullptr)
+        return;
 
     const int64_t per_block_floats = num_heads_ * block_size_ * head_dim_;
     for (int64_t s = 0; s < t_in; s++) {
@@ -908,100 +964,117 @@ void PagedKVCacheBase::append(int layer, int64_t logical_pos, const Tensor& k, c
         int64_t block_id = resolve_block_id(layer, pos);
         if (block_id < 0) {
             block_id = alloc_block_id(layer, pos);
-            if (block_id < 0) return;
+            if (block_id < 0)
+                return;
         }
-        auto& ls = layers_[(size_t)layer];
+        auto & ls = layers_[(size_t) layer];
         auto it = ls.blocks.find(block_id);
-        if (it == ls.blocks.end()) return;
-        auto& blk = it->second;
+        if (it == ls.blocks.end())
+            return;
+        auto & blk = it->second;
         if (blk.on_disk) {
             // C-20: the load runs on the async worker, not inline here. We wait only
             // for this one block, and a prefetch_range() issued ahead of the access
             // normally means there is nothing to wait for.
             // D6 W6/W7: void ABI -> state is the return proxy. Failure keeps
             // on_disk==true; never touch buffers after failed load.
-            if (!ensure_resident(layer, block_id)) return;
-            if (blk.on_disk) return;
+            if (!ensure_resident(layer, block_id))
+                return;
+            if (blk.on_disk)
+                return;
         }
-        if (!block_resident_ok(blk.k_data, blk.v_data, per_block_floats)) return;
+        if (!block_resident_ok(blk.k_data, blk.v_data, per_block_floats))
+            return;
         const int64_t offset_in_block = pos % block_size_;
-        if (offset_in_block < 0 || offset_in_block >= block_size_) return;
+        if (offset_in_block < 0 || offset_in_block >= block_size_)
+            return;
         blk.last_access = ++access_counter_;
         blk.dirty = true;
         for (int64_t hh = 0; hh < num_heads_; hh++) {
             const int64_t dst_off = offset_in_block * num_heads_ * head_dim_ + hh * head_dim_;
             const int64_t src_off = hh * t_in * head_dim_ + s * head_dim_;
-            std::memcpy(blk.k_data.data() + dst_off, ksrc + src_off,
-                        (size_t)head_dim_ * sizeof(float));
-            std::memcpy(blk.v_data.data() + dst_off, vsrc + src_off,
-                        (size_t)head_dim_ * sizeof(float));
+            std::memcpy(blk.k_data.data() + dst_off, ksrc + src_off, (size_t) head_dim_ * sizeof(float));
+            std::memcpy(blk.v_data.data() + dst_off, vsrc + src_off, (size_t) head_dim_ * sizeof(float));
         }
-        if (pos + 1 > ls.current_pos) ls.current_pos = pos + 1;
+        if (pos + 1 > ls.current_pos)
+            ls.current_pos = pos + 1;
     }
 }
 
 std::pair<Tensor, Tensor> PagedKVCacheBase::get_range(int layer, int64_t start, int64_t end) const {
-    if (layer < 0 || layer >= num_layers_) return {Tensor(), Tensor()};
-    if (start < 0) start = 0;
+    if (layer < 0 || layer >= num_layers_)
+        return { Tensor(), Tensor() };
+    if (start < 0)
+        start = 0;
     int64_t current = layers_[layer].current_pos;
-    if (end > current) end = current;
-    if (end <= start) return {Tensor(), Tensor()};
+    if (end > current)
+        end = current;
+    if (end <= start)
+        return { Tensor(), Tensor() };
     if (num_heads_ <= 0 || head_dim_ <= 0 || block_size_ <= 0)
-        return {Tensor(), Tensor()};
+        return { Tensor(), Tensor() };
 
     int64_t len = end - start;
-    Tensor k_out(Shape{1, num_heads_, len, head_dim_});
-    Tensor v_out(Shape{1, num_heads_, len, head_dim_});
-    float* k_base = k_out.data<float>();
-    float* v_base = v_out.data<float>();
+    Tensor k_out(Shape{ 1, num_heads_, len, head_dim_ });
+    Tensor v_out(Shape{ 1, num_heads_, len, head_dim_ });
+    float * k_base = k_out.data<float>();
+    float * v_base = v_out.data<float>();
     // D6 W6/W7: empty (never partial-OOB) if outputs not resident.
-    if (k_base == nullptr || v_base == nullptr) return {Tensor(), Tensor()};
-    if (k_out.numel() < len * num_heads_ * head_dim_ ||
-        v_out.numel() < len * num_heads_ * head_dim_)
-        return {Tensor(), Tensor()};
+    if (k_base == nullptr || v_base == nullptr)
+        return { Tensor(), Tensor() };
+    if (k_out.numel() < len * num_heads_ * head_dim_ || v_out.numel() < len * num_heads_ * head_dim_)
+        return { Tensor(), Tensor() };
 
     for (int64_t pos = start; pos < end; pos++) {
         int64_t block_id = resolve_block_id(layer, pos);
-        if (block_id < 0) continue;
+        if (block_id < 0)
+            continue;
 
-        auto& ls = layers_[layer];
+        auto & ls = layers_[layer];
         auto it = ls.blocks.find(block_id);
-        if (it == ls.blocks.end()) continue;
-        auto& blk = it->second;
+        if (it == ls.blocks.end())
+            continue;
+        auto & blk = it->second;
 
         if (blk.on_disk) {
             load_from_disk(layer, block_id);
             // D6 W6/W7: check state-as-return + resident size; skip on failure.
-            if (blk.on_disk) continue;
+            if (blk.on_disk)
+                continue;
         }
         int64_t max_floats = num_heads_ * block_size_ * head_dim_;
-        if (!block_resident_ok(blk.k_data, blk.v_data, max_floats)) continue;
+        if (!block_resident_ok(blk.k_data, blk.v_data, max_floats))
+            continue;
         blk.last_access = ++access_counter_;
 
         int64_t offset_in_block = pos % block_size_;
-        if (offset_in_block < 0 || offset_in_block >= block_size_) continue;
+        if (offset_in_block < 0 || offset_in_block >= block_size_)
+            continue;
         // Storage is token-major, the output tensor is {1,H,len,D}
         // head-major: scatter per head (previously a token-major flat
         // memcpy into a head-major tensor, scrambling multi-token reads).
         const int64_t token_off = offset_in_block * num_heads_ * head_dim_;
         const int64_t token_floats = num_heads_ * head_dim_;
-        if (token_off < 0 || token_off + token_floats > max_floats) continue;
+        if (token_off < 0 || token_off + token_floats > max_floats)
+            continue;
         // D6 W6/W7: resident + output gates before memcpy (never OOB).
-        if (token_off + token_floats > (int64_t)blk.k_data.size()) continue;
-        if (token_off + token_floats > (int64_t)blk.v_data.size()) continue;
+        if (token_off + token_floats > (int64_t) blk.k_data.size())
+            continue;
+        if (token_off + token_floats > (int64_t) blk.v_data.size())
+            continue;
         for (int64_t hh = 0; hh < num_heads_; hh++) {
             const int64_t src_off = token_off + hh * head_dim_;
             const int64_t dst_off = hh * len * head_dim_ + (pos - start) * head_dim_;
-            if (dst_off < 0 || dst_off + head_dim_ > k_out.numel()) continue;
-            if (dst_off + head_dim_ > v_out.numel()) continue;
-            std::memcpy(k_base + dst_off, blk.k_data.data() + src_off,
-                        (size_t)head_dim_ * sizeof(float));
-            std::memcpy(v_base + dst_off, blk.v_data.data() + src_off,
-                        (size_t)head_dim_ * sizeof(float));
+            if (dst_off < 0 || dst_off + head_dim_ > k_out.numel())
+                continue;
+            if (dst_off + head_dim_ > v_out.numel())
+                continue;
+            std::memcpy(k_base + dst_off, blk.k_data.data() + src_off, (size_t) head_dim_ * sizeof(float));
+            std::memcpy(v_base + dst_off, blk.v_data.data() + src_off, (size_t) head_dim_ * sizeof(float));
         }
     }
 
-    return {k_out, v_out};
+    return { k_out, v_out };
 }
 
 void PagedKVCacheBase::evict_to_disk(int layer, int64_t block_id) const {
@@ -1014,17 +1087,22 @@ void PagedKVCacheBase::evict_to_disk(int layer, int64_t block_id) const {
 // Internal: caller MUST hold async_mtx_ (nested-locking the non-recursive
 // mutex is UB — MSVC aborts 0xc0000409, caught by J5-eviction_stress).
 void PagedKVCacheBase::evict_to_disk_locked(int layer, int64_t block_id) const {
-    if (layer < 0 || layer >= num_layers_) return;
-    auto& ls = layers_[layer];
+    if (layer < 0 || layer >= num_layers_)
+        return;
+    auto & ls = layers_[layer];
     auto it = ls.blocks.find(block_id);
-    if (it == ls.blocks.end()) return;
-    auto& blk = it->second;
-    if (blk.on_disk) return;
+    if (it == ls.blocks.end())
+        return;
+    auto & blk = it->second;
+    if (blk.on_disk)
+        return;
     int64_t per_block_floats = num_heads_ * block_size_ * head_dim_;
-    if (per_block_floats <= 0) return;
+    if (per_block_floats <= 0)
+        return;
     // D6 W6/W7: only resident, fully-sized blocks are evictable; otherwise keep
     // state (never write partial buffers to disk).
-    if (!block_resident_ok(blk.k_data, blk.v_data, per_block_floats)) return;
+    if (!block_resident_ok(blk.k_data, blk.v_data, per_block_floats))
+        return;
 
     std::string path = block_disk_path(layer, block_id);
     size_t parent_end = path.find_last_of("/\\");
@@ -1032,37 +1110,39 @@ void PagedKVCacheBase::evict_to_disk_locked(int layer, int64_t block_id) const {
         std::string dir = path.substr(0, parent_end);
         try {
 #ifdef _WIN32
-        std::filesystem::create_directories(dir);
+            std::filesystem::create_directories(dir);
 #else
-        if (!dir.empty()) std::filesystem::create_directories(dir);
+            if (!dir.empty())
+                std::filesystem::create_directories(dir);
 #endif
         } catch (...) {
             return;  // Failure keeps state consistent: still resident.
         }
     }
     std::ofstream ofs(path, std::ios::binary);
-    if (!ofs) return;  // D6 W6/W7: ofs error -> keep resident state.
+    if (!ofs)
+        return;  // D6 W6/W7: ofs error -> keep resident state.
 
-    int64_t ksize = (int64_t)blk.k_data.size();
-    int64_t vsize = (int64_t)blk.v_data.size();
+    int64_t ksize = (int64_t) blk.k_data.size();
+    int64_t vsize = (int64_t) blk.v_data.size();
     // D6 W6/W7: check every write; on any failure remove partial file and keep
     // block resident (no memory/size mutation).
-    if (!write_exact_bytes(ofs, (const char*)&ksize, sizeof(ksize))) {
+    if (!write_exact_bytes(ofs, (const char *) &ksize, sizeof(ksize))) {
         ofs.close();
         std::remove(path.c_str());
         return;
     }
-    if (!write_exact_bytes(ofs, (const char*)blk.k_data.data(), ksize * (std::streamsize)sizeof(float))) {
+    if (!write_exact_bytes(ofs, (const char *) blk.k_data.data(), ksize * (std::streamsize) sizeof(float))) {
         ofs.close();
         std::remove(path.c_str());
         return;
     }
-    if (!write_exact_bytes(ofs, (const char*)&vsize, sizeof(vsize))) {
+    if (!write_exact_bytes(ofs, (const char *) &vsize, sizeof(vsize))) {
         ofs.close();
         std::remove(path.c_str());
         return;
     }
-    if (!write_exact_bytes(ofs, (const char*)blk.v_data.data(), vsize * (std::streamsize)sizeof(float))) {
+    if (!write_exact_bytes(ofs, (const char *) blk.v_data.data(), vsize * (std::streamsize) sizeof(float))) {
         ofs.close();
         std::remove(path.c_str());
         return;
@@ -1073,10 +1153,12 @@ void PagedKVCacheBase::evict_to_disk_locked(int layer, int64_t block_id) const {
         return;
     }
 
-    size_t block_bytes = (size_t)per_block_floats * 2 * sizeof(float);
+    size_t block_bytes = (size_t) per_block_floats * 2 * sizeof(float);
     // Saturating subtract (never wrap to huge on double-evict paths).
-    if (current_memory_used_ >= block_bytes) current_memory_used_ -= block_bytes;
-    else current_memory_used_ = 0;
+    if (current_memory_used_ >= block_bytes)
+        current_memory_used_ -= block_bytes;
+    else
+        current_memory_used_ = 0;
 
     blk.k_data.clear();
     blk.v_data.clear();
@@ -1098,46 +1180,57 @@ void PagedKVCacheBase::load_from_disk_locked(int layer, int64_t block_id) const 
     // this wrapper reports status via block state (on_disk==false + resident
     // buffers == success). Every failure path below returns WITHOUT mutating
     // blk/memory/disk_file — state stays consistent for caller retry/skip.
-    if (layer < 0 || layer >= num_layers_) return;
-    auto& ls = layers_[layer];
+    if (layer < 0 || layer >= num_layers_)
+        return;
+    auto & ls = layers_[layer];
     auto it = ls.blocks.find(block_id);
-    if (it == ls.blocks.end()) return;
-    auto& blk = it->second;
-    if (!blk.on_disk) return;
-    if (blk.disk_file.empty()) return;  // Missing-file: keep on_disk==true.
-    if (num_heads_ <= 0 || block_size_ <= 0 || head_dim_ <= 0) return;
+    if (it == ls.blocks.end())
+        return;
+    auto & blk = it->second;
+    if (!blk.on_disk)
+        return;
+    if (blk.disk_file.empty())
+        return;  // Missing-file: keep on_disk==true.
+    if (num_heads_ <= 0 || block_size_ <= 0 || head_dim_ <= 0)
+        return;
 
     int64_t per_block_floats = num_heads_ * block_size_ * head_dim_;
-    if (per_block_floats <= 0) return;
-    size_t block_bytes = (size_t)per_block_floats * 2 * sizeof(float);
+    if (per_block_floats <= 0)
+        return;
+    size_t block_bytes = (size_t) per_block_floats * 2 * sizeof(float);
     // D6 W6/W7: evict loop must break when no evictable block remains.
     while (physical_memory_limit_ > 0 && current_memory_used_ + block_bytes > physical_memory_limit_) {
         size_t prev_mem = current_memory_used_;
         evict_lru_locked(layer);
-        if (current_memory_used_ >= prev_mem) break;
+        if (current_memory_used_ >= prev_mem)
+            break;
     }
     // Still over budget and no progress possible -> keep on disk (failure).
     if (physical_memory_limit_ > 0 && current_memory_used_ + block_bytes > physical_memory_limit_)
         return;
 
     std::ifstream ifs(blk.disk_file, std::ios::binary);
-    if (!ifs) return;  // D6 W6/W7: missing-file proof: no mutation here.
+    if (!ifs)
+        return;  // D6 W6/W7: missing-file proof: no mutation here.
 
     // D6 W6/W7: stage into temps first; mutate blk only after ALL reads verify.
     int64_t ksize = 0, vsize = 0;
-    if (!read_exact_bytes(ifs, (char*)&ksize, sizeof(ksize))) return;
-    if (ksize != per_block_floats) return;  // Size mismatch -> keep state.
-    std::vector<float> k_tmp((size_t)ksize);
-    if (ksize > 0 &&
-        !read_exact_bytes(ifs, (char*)k_tmp.data(), ksize * (std::streamsize)sizeof(float)))
+    if (!read_exact_bytes(ifs, (char *) &ksize, sizeof(ksize)))
         return;
-    if (!read_exact_bytes(ifs, (char*)&vsize, sizeof(vsize))) return;
-    if (vsize != per_block_floats) return;
-    std::vector<float> v_tmp((size_t)vsize);
-    if (vsize > 0 &&
-        !read_exact_bytes(ifs, (char*)v_tmp.data(), vsize * (std::streamsize)sizeof(float)))
+    if (ksize != per_block_floats)
+        return;  // Size mismatch -> keep state.
+    std::vector<float> k_tmp((size_t) ksize);
+    if (ksize > 0 && !read_exact_bytes(ifs, (char *) k_tmp.data(), ksize * (std::streamsize) sizeof(float)))
         return;
-    if (!ifs) return;  // D6 W6/W7: any ifs error -> keep on_disk state.
+    if (!read_exact_bytes(ifs, (char *) &vsize, sizeof(vsize)))
+        return;
+    if (vsize != per_block_floats)
+        return;
+    std::vector<float> v_tmp((size_t) vsize);
+    if (vsize > 0 && !read_exact_bytes(ifs, (char *) v_tmp.data(), vsize * (std::streamsize) sizeof(float)))
+        return;
+    if (!ifs)
+        return;  // D6 W6/W7: any ifs error -> keep on_disk state.
     ifs.close();
 
     // Success path only: commit, account memory, then unlink backing file.
@@ -1149,16 +1242,21 @@ void PagedKVCacheBase::load_from_disk_locked(int layer, int64_t block_id) const 
     blk.disk_file.clear();
 }
 
-void PagedKVCacheBase::evict_lru(int layer) const { std::lock_guard<std::mutex> lock(async_mtx_); evict_lru_locked(layer); }
+void PagedKVCacheBase::evict_lru(int layer) const {
+    std::lock_guard<std::mutex> lock(async_mtx_);
+    evict_lru_locked(layer);
+}
 
 void PagedKVCacheBase::evict_lru_locked(int layer) const {
-    if (layer < 0 || layer >= num_layers_) return;
-    auto& ls = layers_[layer];
-    if (ls.blocks.empty()) return;
+    if (layer < 0 || layer >= num_layers_)
+        return;
+    auto & ls = layers_[layer];
+    if (ls.blocks.empty())
+        return;
 
     int64_t lru_id = -1;
     int64_t oldest_access = INT64_MAX;
-    for (auto& [id, blk] : ls.blocks) {
+    for (auto & [id, blk] : ls.blocks) {
         if (!blk.on_disk && blk.last_access < oldest_access) {
             oldest_access = blk.last_access;
             lru_id = id;
@@ -1177,7 +1275,7 @@ std::string PagedKVCacheBase::block_disk_path(int layer, int64_t block_id) const
             ss << "/";
     } else {
 #ifdef _WIN32
-        const char* tmp = std::getenv("TEMP");
+        const char * tmp = std::getenv("TEMP");
         ss << (tmp ? tmp : "C:\\Temp") << "\\Transformers-Fusion_" << disk_name() << "\\";
 #else
         ss << "/tmp/Transformers-Fusion_" << disk_name() << "/";
@@ -1196,12 +1294,14 @@ void PagedKVCacheBase::flush_to_disk() {
     {
         std::lock_guard<std::mutex> lock(async_mtx_);
         for (int layer = 0; layer < num_layers_; layer++) {
-            for (auto& [id, blk] : layers_[(size_t)layer].blocks) {
-                if (!blk.on_disk && blk.dirty) targets.emplace_back(layer, id);
+            for (auto & [id, blk] : layers_[(size_t) layer].blocks) {
+                if (!blk.on_disk && blk.dirty)
+                    targets.emplace_back(layer, id);
             }
         }
     }
-    for (auto& [layer, id] : targets) evict_to_disk(layer, id);
+    for (auto & [layer, id] : targets)
+        evict_to_disk(layer, id);
 }
 
 void PagedKVCacheBase::load_from_disk() {
@@ -1214,13 +1314,15 @@ void PagedKVCacheBase::load_from_disk() {
     {
         std::lock_guard<std::mutex> lock(async_mtx_);
         for (int layer = 0; layer < num_layers_; layer++) {
-            for (auto& [id, blk] : layers_[(size_t)layer].blocks) {
-                if (blk.on_disk) targets.emplace_back(layer, id);
+            for (auto & [id, blk] : layers_[(size_t) layer].blocks) {
+                if (blk.on_disk)
+                    targets.emplace_back(layer, id);
             }
         }
     }
-    for (auto& [layer, id] : targets) {
-        if (id >= 0) load_from_disk(layer, id);
+    for (auto & [layer, id] : targets) {
+        if (id >= 0)
+            load_from_disk(layer, id);
     }
     PAGED_KV_DLOG("D-lfd-exit" << std::endl);
 }
@@ -1231,9 +1333,9 @@ void PagedKVCacheBase::clear() {
     // mid-clear (it loads under the same mutex via the public wrappers).
     std::lock_guard<std::mutex> lock(async_mtx_);
     PAGED_KV_DLOG("D-clear-enter" << std::endl);
-    for (auto& ls : layers_) {
+    for (auto & ls : layers_) {
         PAGED_KV_DLOG("D-clear-blocks n=" << ls.blocks.size() << std::endl);
-        for (auto& [id, blk] : ls.blocks) {
+        for (auto & [id, blk] : ls.blocks) {
             if (blk.on_disk && !blk.disk_file.empty()) {
                 std::remove(blk.disk_file.c_str());
             }
@@ -1262,10 +1364,12 @@ void PagedKVCacheBase::unload_memory() {
     {
         std::lock_guard<std::mutex> lock(async_mtx_);
         for (int layer = 0; layer < num_layers_; layer++) {
-            for (auto& kv : layers_[(size_t)layer].blocks) ids.emplace_back(layer, kv.first);
+            for (auto & kv : layers_[(size_t) layer].blocks)
+                ids.emplace_back(layer, kv.first);
         }
     }
-    for (auto& [layer, id] : ids) evict_to_disk(layer, id);
+    for (auto & [layer, id] : ids)
+        evict_to_disk(layer, id);
 }
 
 // ===========================================================================
@@ -1273,23 +1377,27 @@ void PagedKVCacheBase::unload_memory() {
 // ===========================================================================
 
 PagedKVCache4M::L2Table::L2Table() {
-    for (int i = 0; i < TABLE_ENTRIES; i++) entries[i] = -1;
+    for (int i = 0; i < TABLE_ENTRIES; i++)
+        entries[i] = -1;
 }
 
 PagedKVCache4M::L1Table::L1Table() {
-    for (int i = 0; i < TABLE_ENTRIES; i++) entries[i] = nullptr;
+    for (int i = 0; i < TABLE_ENTRIES; i++)
+        entries[i] = nullptr;
 }
 
 PagedKVCache4M::L1Table::~L1Table() {
-    for (int i = 0; i < TABLE_ENTRIES; i++) delete entries[i];
+    for (int i = 0; i < TABLE_ENTRIES; i++)
+        delete entries[i];
 }
 
-PagedKVCache4M::PagedKVCache4M(int num_layers, int64_t num_heads, int64_t head_dim,
-                                int64_t block_size, size_t physical_memory_bytes,
-                                const std::string& disk_path)
-    : PagedKVCacheBase(num_layers, num_heads, head_dim, block_size,
-                       physical_memory_bytes, disk_path)
-{
+PagedKVCache4M::PagedKVCache4M(int num_layers,
+                               int64_t num_heads,
+                               int64_t head_dim,
+                               int64_t block_size,
+                               size_t physical_memory_bytes,
+                               const std::string & disk_path) :
+    PagedKVCacheBase(num_layers, num_heads, head_dim, block_size, physical_memory_bytes, disk_path) {
     init_layer_roots();
 }
 
@@ -1297,12 +1405,12 @@ PagedKVCache4M::~PagedKVCache4M() {
     cleanup_layer_roots();
 }
 
-void* PagedKVCache4M::create_root() const {
+void * PagedKVCache4M::create_root() const {
     return new L1Table();
 }
 
-void PagedKVCache4M::destroy_root(void* root) const {
-    delete static_cast<L1Table*>(root);
+void PagedKVCache4M::destroy_root(void * root) const {
+    delete static_cast<L1Table *>(root);
 }
 
 int64_t PagedKVCache4M::max_logical_tokens_per_layer() const {
@@ -1310,74 +1418,92 @@ int64_t PagedKVCache4M::max_logical_tokens_per_layer() const {
 }
 
 int64_t PagedKVCache4M::resolve_block_id(int layer, int64_t logical_pos) const {
-    if (layer < 0 || layer >= num_layers_) return -1;
-    if (logical_pos < 0 || block_size_ <= 0) return -1;
+    if (layer < 0 || layer >= num_layers_)
+        return -1;
+    if (logical_pos < 0 || block_size_ <= 0)
+        return -1;
     int64_t block_idx = logical_pos / block_size_;
-    if (block_idx < 0) return -1;
+    if (block_idx < 0)
+        return -1;
     int64_t l1_idx = block_idx / TABLE_ENTRIES;
     int64_t l2_idx = block_idx % TABLE_ENTRIES;
 
-    if (l1_idx < 0 || l1_idx >= TABLE_ENTRIES) return -1;
-    if (l2_idx < 0 || l2_idx >= TABLE_ENTRIES) return -1;
+    if (l1_idx < 0 || l1_idx >= TABLE_ENTRIES)
+        return -1;
+    if (l2_idx < 0 || l2_idx >= TABLE_ENTRIES)
+        return -1;
 
-    const auto& ls = layers_[layer];
-    if (ls.root == nullptr) return -1;  // D6 W6/W7: null-check ls.root.
-    L1Table* l1 = static_cast<L1Table*>(ls.root);
-    if (l1 == nullptr) return -1;
-    L2Table* l2 = l1->entries[(size_t)l1_idx];
-    if (!l2) return -1;
-    return l2->entries[(size_t)l2_idx];
+    const auto & ls = layers_[layer];
+    if (ls.root == nullptr)
+        return -1;  // D6 W6/W7: null-check ls.root.
+    L1Table * l1 = static_cast<L1Table *>(ls.root);
+    if (l1 == nullptr)
+        return -1;
+    L2Table * l2 = l1->entries[(size_t) l1_idx];
+    if (!l2)
+        return -1;
+    return l2->entries[(size_t) l2_idx];
 }
 
 int64_t PagedKVCache4M::alloc_block_id(int layer, int64_t logical_pos) {
-    if (layer < 0 || layer >= num_layers_) return -1;
-    if (logical_pos < 0 || block_size_ <= 0) return -1;
-    if (num_heads_ <= 0 || head_dim_ <= 0) return -1;
+    if (layer < 0 || layer >= num_layers_)
+        return -1;
+    if (logical_pos < 0 || block_size_ <= 0)
+        return -1;
+    if (num_heads_ <= 0 || head_dim_ <= 0)
+        return -1;
     int64_t block_idx = logical_pos / block_size_;
-    if (block_idx < 0) return -1;
+    if (block_idx < 0)
+        return -1;
     int64_t l1_idx = block_idx / TABLE_ENTRIES;
     int64_t l2_idx = block_idx % TABLE_ENTRIES;
 
-    if (l1_idx < 0 || l1_idx >= TABLE_ENTRIES) return -1;
-    if (l2_idx < 0 || l2_idx >= TABLE_ENTRIES) return -1;
-    // D6 W6/W7: bound next_block_id_ (overflow + capacity cap).
-    if (next_block_id_ < 0 || next_block_id_ == INT64_MAX ||
-        next_block_id_ == std::numeric_limits<int64_t>::max())
+    if (l1_idx < 0 || l1_idx >= TABLE_ENTRIES)
         return -1;
-    if (block_idx * block_size_ >= max_logical_tokens_per_layer()) return -1;
+    if (l2_idx < 0 || l2_idx >= TABLE_ENTRIES)
+        return -1;
+    // D6 W6/W7: bound next_block_id_ (overflow + capacity cap).
+    if (next_block_id_ < 0 || next_block_id_ == INT64_MAX || next_block_id_ == std::numeric_limits<int64_t>::max())
+        return -1;
+    if (block_idx * block_size_ >= max_logical_tokens_per_layer())
+        return -1;
 
-    auto& ls = layers_[layer];
-    if (ls.root == nullptr) return -1;  // D6 W6/W7: null-check ls.root.
-    L1Table* l1 = static_cast<L1Table*>(ls.root);
-    if (l1 == nullptr) return -1;
-    L2Table*& l2 = l1->entries[(size_t)l1_idx];
-    if (!l2) l2 = new L2Table();
+    auto & ls = layers_[layer];
+    if (ls.root == nullptr)
+        return -1;  // D6 W6/W7: null-check ls.root.
+    L1Table * l1 = static_cast<L1Table *>(ls.root);
+    if (l1 == nullptr)
+        return -1;
+    L2Table *& l2 = l1->entries[(size_t) l1_idx];
+    if (!l2)
+        l2 = new L2Table();
 
     int64_t id = next_block_id_++;
-    l2->entries[(size_t)l2_idx] = id;
+    l2->entries[(size_t) l2_idx] = id;
 
     PhysicalBlock blk;
     blk.id = id;
     int64_t per_block_floats = num_heads_ * block_size_ * head_dim_;
     if (per_block_floats <= 0) {
-        l2->entries[(size_t)l2_idx] = -1;
+        l2->entries[(size_t) l2_idx] = -1;
         return -1;
     }
-    blk.k_data.resize((size_t)per_block_floats, 0.0f);
-    blk.v_data.resize((size_t)per_block_floats, 0.0f);
+    blk.k_data.resize((size_t) per_block_floats, 0.0f);
+    blk.v_data.resize((size_t) per_block_floats, 0.0f);
     blk.last_access = ++access_counter_;
 
-    size_t block_bytes = (size_t)per_block_floats * 2 * sizeof(float);
+    size_t block_bytes = (size_t) per_block_floats * 2 * sizeof(float);
     // D6 W6/W7: evict loop breaks when no evictable block remains.
     if (physical_memory_limit_ > 0) {
         while (current_memory_used_ + block_bytes > physical_memory_limit_) {
             size_t prev = current_memory_used_;
             evict_lru_locked(layer);
-            if (current_memory_used_ >= prev) break;
+            if (current_memory_used_ >= prev)
+                break;
         }
         if (current_memory_used_ + block_bytes > physical_memory_limit_) {
             // Keep state consistent: roll back page-table slot, no insert.
-            l2->entries[(size_t)l2_idx] = -1;
+            l2->entries[(size_t) l2_idx] = -1;
             return -1;
         }
     }
@@ -1388,35 +1514,41 @@ int64_t PagedKVCache4M::alloc_block_id(int layer, int64_t logical_pos) {
 }
 
 std::pair<Tensor, Tensor> PagedKVCache4M::get_block(int layer, int64_t logical_pos) const {
-    if (layer < 0 || layer >= num_layers_) return {Tensor(), Tensor()};
-    if (logical_pos < 0) return {Tensor(), Tensor()};
+    if (layer < 0 || layer >= num_layers_)
+        return { Tensor(), Tensor() };
+    if (logical_pos < 0)
+        return { Tensor(), Tensor() };
     int64_t block_id = resolve_block_id(layer, logical_pos);
-    if (block_id < 0) return {Tensor(), Tensor()};
+    if (block_id < 0)
+        return { Tensor(), Tensor() };
 
-    auto& ls = layers_[layer];
+    auto & ls = layers_[layer];
     auto it = ls.blocks.find(block_id);
-    if (it == ls.blocks.end()) return {Tensor(), Tensor()};
-    auto& blk = it->second;
+    if (it == ls.blocks.end())
+        return { Tensor(), Tensor() };
+    auto & blk = it->second;
 
     if (blk.on_disk) {
         load_from_disk(layer, block_id);
         // D6 W6/W7: check state-as-return; empty (never OOB) on failure.
-        if (blk.on_disk) return {Tensor(), Tensor()};
+        if (blk.on_disk)
+            return { Tensor(), Tensor() };
     }
     if (num_heads_ <= 0 || block_size_ <= 0 || head_dim_ <= 0)
-        return {Tensor(), Tensor()};
+        return { Tensor(), Tensor() };
     int64_t per_head = block_size_ * head_dim_;
     int64_t need = num_heads_ * per_head;
     // D6 W6/W7: resident-size gate before memcpy (never OOB).
     if (!block_resident_ok(blk.k_data, blk.v_data, need))
-        return {Tensor(), Tensor()};
-    Tensor k_out(Shape{1, num_heads_, block_size_, head_dim_});
-    Tensor v_out(Shape{1, num_heads_, block_size_, head_dim_});
-    float* k_dst = k_out.data<float>();
-    float* v_dst = v_out.data<float>();
-    if (k_dst == nullptr || v_dst == nullptr) return {Tensor(), Tensor()};
+        return { Tensor(), Tensor() };
+    Tensor k_out(Shape{ 1, num_heads_, block_size_, head_dim_ });
+    Tensor v_out(Shape{ 1, num_heads_, block_size_, head_dim_ });
+    float * k_dst = k_out.data<float>();
+    float * v_dst = v_out.data<float>();
+    if (k_dst == nullptr || v_dst == nullptr)
+        return { Tensor(), Tensor() };
     if (k_out.numel() < need || v_out.numel() < need)
-        return {Tensor(), Tensor()};
+        return { Tensor(), Tensor() };
 
     // Block storage is token-major; the returned tensor is {1,H,block,D}
     // head-major (same layout get_range produces). Scatter per (token,head)
@@ -1425,43 +1557,45 @@ std::pair<Tensor, Tensor> PagedKVCache4M::get_block(int layer, int64_t logical_p
         for (int64_t hh = 0; hh < num_heads_; hh++) {
             const int64_t src_off = t * num_heads_ * head_dim_ + hh * head_dim_;
             const int64_t dst_off = hh * block_size_ * head_dim_ + t * head_dim_;
-            std::memcpy(k_dst + dst_off, blk.k_data.data() + src_off,
-                        (size_t)head_dim_ * sizeof(float));
-            std::memcpy(v_dst + dst_off, blk.v_data.data() + src_off,
-                        (size_t)head_dim_ * sizeof(float));
+            std::memcpy(k_dst + dst_off, blk.k_data.data() + src_off, (size_t) head_dim_ * sizeof(float));
+            std::memcpy(v_dst + dst_off, blk.v_data.data() + src_off, (size_t) head_dim_ * sizeof(float));
         }
     }
 
     blk.last_access = ++access_counter_;
-    return {k_out, v_out};
+    return { k_out, v_out };
 }
 
-bool PagedKVCache4M::verify_retrieval(int layer, int64_t pos,
-                                       const Tensor& expected_k,
-                                       const Tensor& expected_v) const {
+bool PagedKVCache4M::verify_retrieval(int layer,
+                                      int64_t pos,
+                                      const Tensor & expected_k,
+                                      const Tensor & expected_v) const {
     auto [k, v] = get_range(layer, pos, pos + 1);
-    if (k.numel() == 0 || v.numel() == 0) return false;
+    if (k.numel() == 0 || v.numel() == 0)
+        return false;
 
-    const float* kd = k.data<float>();
-    const float* vd = v.data<float>();
-    const float* ek = expected_k.data<float>();
-    const float* ev = expected_v.data<float>();
+    const float * kd = k.data<float>();
+    const float * vd = v.data<float>();
+    const float * ek = expected_k.data<float>();
+    const float * ev = expected_v.data<float>();
     // D6 W6/W7: null-gate before compare (never OOB on empty tensors).
     if (kd == nullptr || vd == nullptr || ek == nullptr || ev == nullptr)
         return false;
 
     int64_t n = std::min(k.numel(), expected_k.numel());
     for (int64_t i = 0; i < n; i++) {
-        if (std::fabs(kd[i] - ek[i]) > 1e-5f) return false;
+        if (std::fabs(kd[i] - ek[i]) > 1e-5f)
+            return false;
     }
     n = std::min(v.numel(), expected_v.numel());
     for (int64_t i = 0; i < n; i++) {
-        if (std::fabs(vd[i] - ev[i]) > 1e-5f) return false;
+        if (std::fabs(vd[i] - ev[i]) > 1e-5f)
+            return false;
     }
     return true;
 }
 
-const char* PagedKVCache4M::disk_name() const {
+const char * PagedKVCache4M::disk_name() const {
     return "paged_kv";
 }
 
@@ -1470,31 +1604,37 @@ const char* PagedKVCache4M::disk_name() const {
 // ===========================================================================
 
 PagedKVCache1T::L3Table::L3Table() {
-    for (int i = 0; i < TABLE_ENTRIES; i++) entries[i] = -1;
+    for (int i = 0; i < TABLE_ENTRIES; i++)
+        entries[i] = -1;
 }
 
 PagedKVCache1T::L2Table::L2Table() {
-    for (int i = 0; i < TABLE_ENTRIES; i++) entries[i] = nullptr;
+    for (int i = 0; i < TABLE_ENTRIES; i++)
+        entries[i] = nullptr;
 }
 
 PagedKVCache1T::L2Table::~L2Table() {
-    for (int i = 0; i < TABLE_ENTRIES; i++) delete entries[i];
+    for (int i = 0; i < TABLE_ENTRIES; i++)
+        delete entries[i];
 }
 
 PagedKVCache1T::L1Table::L1Table() {
-    for (int i = 0; i < TABLE_ENTRIES; i++) entries[i] = nullptr;
+    for (int i = 0; i < TABLE_ENTRIES; i++)
+        entries[i] = nullptr;
 }
 
 PagedKVCache1T::L1Table::~L1Table() {
-    for (int i = 0; i < TABLE_ENTRIES; i++) delete entries[i];
+    for (int i = 0; i < TABLE_ENTRIES; i++)
+        delete entries[i];
 }
 
-PagedKVCache1T::PagedKVCache1T(int num_layers, int64_t num_heads, int64_t head_dim,
-                                int64_t block_size, size_t physical_memory_bytes,
-                                const std::string& disk_path)
-    : PagedKVCacheBase(num_layers, num_heads, head_dim, block_size,
-                       physical_memory_bytes, disk_path)
-{
+PagedKVCache1T::PagedKVCache1T(int num_layers,
+                               int64_t num_heads,
+                               int64_t head_dim,
+                               int64_t block_size,
+                               size_t physical_memory_bytes,
+                               const std::string & disk_path) :
+    PagedKVCacheBase(num_layers, num_heads, head_dim, block_size, physical_memory_bytes, disk_path) {
     init_layer_roots();
 }
 
@@ -1502,12 +1642,12 @@ PagedKVCache1T::~PagedKVCache1T() {
     cleanup_layer_roots();
 }
 
-void* PagedKVCache1T::create_root() const {
+void * PagedKVCache1T::create_root() const {
     return new L1Table();
 }
 
-void PagedKVCache1T::destroy_root(void* root) const {
-    delete static_cast<L1Table*>(root);
+void PagedKVCache1T::destroy_root(void * root) const {
+    delete static_cast<L1Table *>(root);
 }
 
 int64_t PagedKVCache1T::max_logical_tokens_per_layer() const {
@@ -1515,84 +1655,106 @@ int64_t PagedKVCache1T::max_logical_tokens_per_layer() const {
 }
 
 int64_t PagedKVCache1T::resolve_block_id(int layer, int64_t logical_pos) const {
-    if (layer < 0 || layer >= num_layers_) return -1;
-    if (logical_pos < 0 || block_size_ <= 0) return -1;
+    if (layer < 0 || layer >= num_layers_)
+        return -1;
+    if (logical_pos < 0 || block_size_ <= 0)
+        return -1;
     int64_t block_idx = logical_pos / block_size_;
-    if (block_idx < 0) return -1;
+    if (block_idx < 0)
+        return -1;
     int64_t l1_idx = block_idx / (TABLE_ENTRIES * TABLE_ENTRIES);
     int64_t rem = block_idx % (TABLE_ENTRIES * TABLE_ENTRIES);
     int64_t l2_idx = rem / TABLE_ENTRIES;
     int64_t l3_idx = rem % TABLE_ENTRIES;
 
-    if (l1_idx < 0 || l1_idx >= TABLE_ENTRIES) return -1;
-    if (l2_idx < 0 || l2_idx >= TABLE_ENTRIES) return -1;
-    if (l3_idx < 0 || l3_idx >= TABLE_ENTRIES) return -1;
+    if (l1_idx < 0 || l1_idx >= TABLE_ENTRIES)
+        return -1;
+    if (l2_idx < 0 || l2_idx >= TABLE_ENTRIES)
+        return -1;
+    if (l3_idx < 0 || l3_idx >= TABLE_ENTRIES)
+        return -1;
 
-    const auto& ls = layers_[layer];
-    if (ls.root == nullptr) return -1;  // D6 W6/W7: null-check ls.root.
-    L1Table* l1 = static_cast<L1Table*>(ls.root);
-    if (l1 == nullptr) return -1;
-    L2Table* l2 = l1->entries[(size_t)l1_idx];
-    if (!l2) return -1;
-    L3Table* l3 = l2->entries[(size_t)l2_idx];
-    if (!l3) return -1;
-    return l3->entries[(size_t)l3_idx];
+    const auto & ls = layers_[layer];
+    if (ls.root == nullptr)
+        return -1;  // D6 W6/W7: null-check ls.root.
+    L1Table * l1 = static_cast<L1Table *>(ls.root);
+    if (l1 == nullptr)
+        return -1;
+    L2Table * l2 = l1->entries[(size_t) l1_idx];
+    if (!l2)
+        return -1;
+    L3Table * l3 = l2->entries[(size_t) l2_idx];
+    if (!l3)
+        return -1;
+    return l3->entries[(size_t) l3_idx];
 }
 
 int64_t PagedKVCache1T::alloc_block_id(int layer, int64_t logical_pos) {
-    if (layer < 0 || layer >= num_layers_) return -1;
-    if (logical_pos < 0 || block_size_ <= 0) return -1;
-    if (num_heads_ <= 0 || head_dim_ <= 0) return -1;
+    if (layer < 0 || layer >= num_layers_)
+        return -1;
+    if (logical_pos < 0 || block_size_ <= 0)
+        return -1;
+    if (num_heads_ <= 0 || head_dim_ <= 0)
+        return -1;
     int64_t block_idx = logical_pos / block_size_;
-    if (block_idx < 0) return -1;
+    if (block_idx < 0)
+        return -1;
     int64_t l1_idx = block_idx / (TABLE_ENTRIES * TABLE_ENTRIES);
     int64_t rem = block_idx % (TABLE_ENTRIES * TABLE_ENTRIES);
     int64_t l2_idx = rem / TABLE_ENTRIES;
     int64_t l3_idx = rem % TABLE_ENTRIES;
 
-    if (l1_idx < 0 || l1_idx >= TABLE_ENTRIES) return -1;
-    if (l2_idx < 0 || l2_idx >= TABLE_ENTRIES) return -1;
-    if (l3_idx < 0 || l3_idx >= TABLE_ENTRIES) return -1;
-    // D6 W6/W7: bound next_block_id_ (overflow + capacity cap).
-    if (next_block_id_ < 0 || next_block_id_ == INT64_MAX ||
-        next_block_id_ == std::numeric_limits<int64_t>::max())
+    if (l1_idx < 0 || l1_idx >= TABLE_ENTRIES)
         return -1;
-    if (block_idx * block_size_ >= max_logical_tokens_per_layer()) return -1;
+    if (l2_idx < 0 || l2_idx >= TABLE_ENTRIES)
+        return -1;
+    if (l3_idx < 0 || l3_idx >= TABLE_ENTRIES)
+        return -1;
+    // D6 W6/W7: bound next_block_id_ (overflow + capacity cap).
+    if (next_block_id_ < 0 || next_block_id_ == INT64_MAX || next_block_id_ == std::numeric_limits<int64_t>::max())
+        return -1;
+    if (block_idx * block_size_ >= max_logical_tokens_per_layer())
+        return -1;
 
-    auto& ls = layers_[layer];
-    if (ls.root == nullptr) return -1;  // D6 W6/W7: null-check ls.root.
-    L1Table* l1 = static_cast<L1Table*>(ls.root);
-    if (l1 == nullptr) return -1;
-    L2Table*& l2 = l1->entries[(size_t)l1_idx];
-    if (!l2) l2 = new L2Table();
-    L3Table*& l3 = l2->entries[(size_t)l2_idx];
-    if (!l3) l3 = new L3Table();
+    auto & ls = layers_[layer];
+    if (ls.root == nullptr)
+        return -1;  // D6 W6/W7: null-check ls.root.
+    L1Table * l1 = static_cast<L1Table *>(ls.root);
+    if (l1 == nullptr)
+        return -1;
+    L2Table *& l2 = l1->entries[(size_t) l1_idx];
+    if (!l2)
+        l2 = new L2Table();
+    L3Table *& l3 = l2->entries[(size_t) l2_idx];
+    if (!l3)
+        l3 = new L3Table();
 
     int64_t id = next_block_id_++;
-    l3->entries[(size_t)l3_idx] = id;
+    l3->entries[(size_t) l3_idx] = id;
 
     PhysicalBlock blk;
     blk.id = id;
     int64_t per_block_floats = num_heads_ * block_size_ * head_dim_;
     if (per_block_floats <= 0) {
-        l3->entries[(size_t)l3_idx] = -1;
+        l3->entries[(size_t) l3_idx] = -1;
         return -1;
     }
-    blk.k_data.resize((size_t)per_block_floats, 0.0f);
-    blk.v_data.resize((size_t)per_block_floats, 0.0f);
+    blk.k_data.resize((size_t) per_block_floats, 0.0f);
+    blk.v_data.resize((size_t) per_block_floats, 0.0f);
     blk.last_access = ++access_counter_;
 
-    size_t block_bytes = (size_t)per_block_floats * 2 * sizeof(float);
+    size_t block_bytes = (size_t) per_block_floats * 2 * sizeof(float);
     // D6 W6/W7: evict loop breaks when no evictable block remains.
     if (physical_memory_limit_ > 0) {
         while (current_memory_used_ + block_bytes > physical_memory_limit_) {
             size_t prev = current_memory_used_;
             evict_lru_locked(layer);
-            if (current_memory_used_ >= prev) break;
+            if (current_memory_used_ >= prev)
+                break;
         }
         if (current_memory_used_ + block_bytes > physical_memory_limit_) {
             // Keep state consistent: roll back page-table slot, no insert.
-            l3->entries[(size_t)l3_idx] = -1;
+            l3->entries[(size_t) l3_idx] = -1;
             return -1;
         }
     }
@@ -1602,19 +1764,17 @@ int64_t PagedKVCache1T::alloc_block_id(int layer, int64_t logical_pos) {
     return id;
 }
 
-const char* PagedKVCache1T::disk_name() const {
+const char * PagedKVCache1T::disk_name() const {
     return "paged_kv1t";
 }
 
-void PagedKVCache::init(int num_layers, int64_t max_seq_len, int64_t num_heads,
-                        int64_t head_dim) {
+void PagedKVCache::init(int num_layers, int64_t max_seq_len, int64_t num_heads, int64_t head_dim) {
     max_seq_len_ = max_seq_len;
-    cache_ = std::make_unique<PagedKVCache4M>(num_layers, num_heads, head_dim,
-                                              PagedKVCache4M::DEFAULT_BLOCK_SIZE);
+    cache_ = std::make_unique<PagedKVCache4M>(num_layers, num_heads, head_dim, PagedKVCache4M::DEFAULT_BLOCK_SIZE);
 }
 
 int64_t PagedKVCache::logical_capacity() const {
     return cache_ ? cache_->logical_capacity() : 0;
 }
 
-} // namespace quant
+}  // namespace quant

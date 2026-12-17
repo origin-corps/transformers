@@ -3,12 +3,12 @@
 // test: it proves wiring + parity + growth invariants, NOT production
 // quality. No real 4M-token buffers are allocated (declared-config +
 // analytic size checks + small-scale equivalence only).
-#include "quant/transformer.h"
-#include "quant/model.h"
-#include "quant/kv_cache.h"
-#include "quant/constants.h"
 #include "quant/autograd.h"
+#include "quant/constants.h"
+#include "quant/kv_cache.h"
+#include "quant/model.h"
 #include "quant/test.h"
+#include "quant/transformer.h"
 
 #include <cmath>
 #include <cstdio>
@@ -16,40 +16,43 @@
 
 using namespace quant;
 
-static bool all_finite(const Tensor& t) {
-    const float* d = t.data<float>();
+static bool all_finite(const Tensor & t) {
+    const float * d = t.data<float>();
     for (int64_t i = 0; i < t.numel(); i++)
-        if (!std::isfinite(d[i])) return false;
+        if (!std::isfinite(d[i]))
+            return false;
     return true;
 }
 
-static float max_abs_diff(const Tensor& a, const Tensor& b) {
+static float max_abs_diff(const Tensor & a, const Tensor & b) {
     float m = 0.0f;
     const int64_t n = std::min<int64_t>(a.numel(), b.numel());
-    const float* ad = a.data<float>();
-    const float* bd = b.data<float>();
+    const float * ad = a.data<float>();
+    const float * bd = b.data<float>();
     for (int64_t i = 0; i < n; i++) {
         float d = std::fabs(ad[i] - bd[i]);
-        if (d > m) m = d;
+        if (d > m)
+            m = d;
     }
     return m;
 }
 
 static Tensor make_seq(int64_t B, int64_t S, int64_t H, unsigned seed) {
-    Tensor x(Shape{B, S, H}, DType::F32);
-    float* d = x.data<float>();
+    Tensor x(Shape{ B, S, H }, DType::F32);
+    float * d = x.data<float>();
     unsigned s = seed;
     for (int64_t i = 0; i < x.numel(); i++) {
         s = s * 1103515245u + 12345u;
-        d[i] = (float)(((s >> 16) % 2000) / 1000.0 - 1.0) * 0.5f;
+        d[i] = (float) (((s >> 16) % 2000) / 1000.0 - 1.0) * 0.5f;
     }
     return x;
 }
 
 static Tensor make_kv(int64_t H, int64_t S, int64_t D, float base) {
-    Tensor t(Shape{1, H, S, D}, DType::F32);
-    float* d = t.data<float>();
-    for (int64_t i = 0; i < t.numel(); i++) d[i] = base + (float)i * 0.01f;
+    Tensor t(Shape{ 1, H, S, D }, DType::F32);
+    float * d = t.data<float>();
+    for (int64_t i = 0; i < t.numel(); i++)
+        d[i] = base + (float) i * 0.01f;
     return t;
 }
 
@@ -79,8 +82,8 @@ static void t_depth_off_parity() {
     // Copy every legacy weight across so only the depth path differs.
     m_on.tok_embeddings->weight.copy_from(m_off.tok_embeddings->weight);
     for (size_t i = 0; i < m_off.layers.size(); i++) {
-        auto& a = *m_off.layers[i];
-        auto& b = *m_on.layers[i];
+        auto & a = *m_off.layers[i];
+        auto & b = *m_on.layers[i];
         b.attention.q_proj.weight.copy_from(a.attention.q_proj.weight);
         b.attention.k_proj.weight.copy_from(a.attention.k_proj.weight);
         b.attention.v_proj.weight.copy_from(a.attention.v_proj.weight);
@@ -93,12 +96,14 @@ static void t_depth_off_parity() {
     m_on.norm->weight.copy_from(m_off.norm->weight);
     m_on.lm_head->weight.copy_from(m_off.lm_head->weight);
 
-    Tensor ids(Shape{1, 6}, DType::F32);
-    float* idd = ids.data<float>();
-    for (int i = 0; i < 6; i++) idd[i] = (float)((i * 7) % 64);
-    Tensor pos(Shape{1, 6}, DType::F32);
-    float* pd = pos.data<float>();
-    for (int i = 0; i < 6; i++) pd[i] = (float)i;
+    Tensor ids(Shape{ 1, 6 }, DType::F32);
+    float * idd = ids.data<float>();
+    for (int i = 0; i < 6; i++)
+        idd[i] = (float) ((i * 7) % 64);
+    Tensor pos(Shape{ 1, 6 }, DType::F32);
+    float * pd = pos.data<float>();
+    for (int i = 0; i < 6; i++)
+        pd[i] = (float) i;
 
     // Zero gate bias (-8, weight 0): blend is ~identity (sigmoid(-8)=3.4e-4).
     Tensor y_off = m_off.forward(ids, pos);
@@ -119,19 +124,21 @@ static void t_depth_on_blends() {
     DenseModel m(cfg);
     m.init_weights(11);
     // Move every gate off identity: weight random, bias +2 (~sigmoid .88).
-    for (auto& l : m.layers) {
+    for (auto & l : m.layers) {
         TEST_CHECK(l->depth_attention.enabled, "gate allocated when on");
-        float* w = l->depth_attention.gate_proj.weight.data<float>();
+        float * w = l->depth_attention.gate_proj.weight.data<float>();
         for (int64_t i = 0; i < l->depth_attention.gate_proj.weight.numel(); i++)
-            w[i] = 0.05f * (float)((i % 7) - 3);
+            w[i] = 0.05f * (float) ((i % 7) - 3);
         l->depth_attention.gate_proj.bias.fill(2.0f);
     }
-    Tensor ids(Shape{1, 5}, DType::F32);
-    float* idd = ids.data<float>();
-    for (int i = 0; i < 5; i++) idd[i] = (float)((i * 3) % 64);
-    Tensor pos(Shape{1, 5}, DType::F32);
-    float* pd = pos.data<float>();
-    for (int i = 0; i < 5; i++) pd[i] = (float)i;
+    Tensor ids(Shape{ 1, 5 }, DType::F32);
+    float * idd = ids.data<float>();
+    for (int i = 0; i < 5; i++)
+        idd[i] = (float) ((i * 3) % 64);
+    Tensor pos(Shape{ 1, 5 }, DType::F32);
+    float * pd = pos.data<float>();
+    for (int i = 0; i < 5; i++)
+        pd[i] = (float) i;
     Tensor y = m.forward(ids, pos);
     TEST_CHECK(all_finite(y), "depth forward finite");
 
@@ -148,11 +155,12 @@ static void t_depth_on_blends() {
     Tensor passthrough = offblk.depth_blend(cur, ear);
     TEST_CHECK(max_abs_diff(passthrough, cur) == 0.0f, "disabled blend is identity");
     // Param registration: depth gate params join get_parameters when on.
-    std::vector<Tensor*> params;
+    std::vector<Tensor *> params;
     m.get_parameters(params);
     bool found = false;
-    for (auto* p : params)
-        if (p == &m.layers[1]->depth_attention.gate_proj.weight) found = true;
+    for (auto * p : params)
+        if (p == &m.layers[1]->depth_attention.gate_proj.weight)
+            found = true;
     TEST_CHECK(found, "depth gate weight in optimizer params");
 }
 
@@ -167,11 +175,15 @@ static void t_lazy_growth() {
     TEST_CHECK(lazyc.declared_max_tokens() == KV_4M_MAX_TOKENS, "declared 4M ceiling");
     TEST_CHECK(lazyc.capacity() == 0, "no dense allocation before first append");
 
-    // Append 40 tokens one-by-one through the 16->32->64 doublings.
+    // Append 40 tokens one-by-one through the 16->32->64 doublings. The
+    // dense twin is capped at 16 by construction (init(2,16,2,8)) and must
+    // only receive the first 16 appends; feeding it 40 made append() throw
+    // std::out_of_range, which aborted the process before any TEST_REPORT.
     for (int64_t p = 0; p < 40; p++) {
-        Tensor k = make_kv(2, 1, 8, (float)p);
-        Tensor v = make_kv(2, 1, 8, (float)(1000 + p));
-        dense.append(0, k, v);
+        Tensor k = make_kv(2, 1, 8, (float) p);
+        Tensor v = make_kv(2, 1, 8, (float) (1000 + p));
+        if (p < 16)
+            dense.append(0, k, v);
         lazyc.append(0, k, v);
     }
     TEST_CHECK(lazyc.context_len(0) == 40, "lazy holds 40 tokens");
@@ -185,9 +197,8 @@ static void t_lazy_growth() {
         auto [lk16, lv16] = lazyc.get_range(0, 0, 16);
         early = max_abs_diff(dk, lk16);
     }
-    std::printf("  lazy vs dense rows[0,16) maxdiff=%.2e grow=%llu cap=%lld\n",
-                early, (unsigned long long)lazyc.grow_events(),
-                (long long)lazyc.capacity());
+    std::printf("  lazy vs dense rows[0,16) maxdiff=%.2e grow=%llu cap=%lld\n", early,
+                (unsigned long long) lazyc.grow_events(), (long long) lazyc.capacity());
     TEST_CHECK(early == 0.0f, "early rows preserved across doubling (no compaction)");
 
     // Position correctness: token p row equals make_kv base p.
@@ -197,7 +208,9 @@ static void t_lazy_growth() {
     auto [k39, v39] = lazyc.get_range(0, 39, 40);
     Tensor expect39 = make_kv(2, 1, 8, 39.0f);
     TEST_CHECK(max_abs_diff(k39, expect39) == 0.0f, "position 39 row intact");
-    (void)dv; (void)v5; (void)v39;
+    (void) dv;
+    (void) v5;
+    (void) v39;
 }
 
 // ---- R-18: model-level 4M declaration selects lazy path, never truncates --
@@ -213,26 +226,25 @@ static void t_model_declared_4m() {
     // Forward a window past the legacy-style 32-token config cap via an
     // explicitly initialized lazy cache (model uses the caller's cache).
     KVCache cache;
-    cache.init_lazy((int)cfg.num_layers, KV_4M_MAX_TOKENS, cfg.num_heads,
-                    cfg.head_dim, 8);
-    Tensor ids(Shape{1, 20}, DType::F32);
-    float* idd = ids.data<float>();
-    for (int i = 0; i < 20; i++) idd[i] = (float)((i * 5) % 64);
-    Tensor pos(Shape{1, 20}, DType::F32);
-    float* pd = pos.data<float>();
-    for (int i = 0; i < 20; i++) pd[i] = (float)i;
+    cache.init_lazy((int) cfg.num_layers, KV_4M_MAX_TOKENS, cfg.num_heads, cfg.head_dim, 8);
+    Tensor ids(Shape{ 1, 20 }, DType::F32);
+    float * idd = ids.data<float>();
+    for (int i = 0; i < 20; i++)
+        idd[i] = (float) ((i * 5) % 64);
+    Tensor pos(Shape{ 1, 20 }, DType::F32);
+    float * pd = pos.data<float>();
+    for (int i = 0; i < 20; i++)
+        pd[i] = (float) i;
     Tensor y = m.forward(ids, pos, &cache);
     TEST_CHECK(all_finite(y), "declared-4M forward finite");
-    std::printf("  4M cache after 20 tokens: cap=%lld ctx=%d grow=%llu\n",
-                (long long)cache.capacity(), cache.context_len(),
-                (unsigned long long)cache.grow_events());
+    std::printf("  4M cache after 20 tokens: cap=%lld ctx=%d grow=%llu\n", (long long) cache.capacity(),
+                cache.context_len(), (unsigned long long) cache.grow_events());
     TEST_CHECK(cache.context_len() == 20, "all 20 positions retained (no truncation)");
     TEST_CHECK(cache.capacity() >= 32, "window doubled past initial 8");
     // Analytic dense footprint at the full 4M ceiling (never allocated).
     int64_t dense4m = cache.analytic_bytes(KV_4M_MAX_TOKENS);
     int64_t expect = 2LL * cfg.num_heads * KV_4M_MAX_TOKENS * cfg.head_dim * 4;
-    std::printf("  analytic dense 4M bytes=%lld (expected %lld)\n",
-                (long long)dense4m, (long long)expect);
+    std::printf("  analytic dense 4M bytes=%lld (expected %lld)\n", (long long) dense4m, (long long) expect);
     TEST_CHECK(dense4m == expect, "analytic 4M size matches dense formula");
 }
 
