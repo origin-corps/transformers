@@ -574,7 +574,7 @@ target_include_directories(test_server_base64_tokens PRIVATE
     ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
     ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
 target_include_directories(test_kv_server_lifecycle PRIVATE ${CMAKE_SOURCE_DIR}/src/model_server)
-set_tests_properties(test_kv_server_lifecycle PROPERTIES LABELS "inference")
+set_tests_properties(test_kv_server_lifecycle PROPERTIES LABELS "inference;tc")
 
 # .quant-first slice: native QUA1 serving (boot/tokenize/decode/checkpoint)
 # on the model-server shim runtime.
@@ -584,7 +584,7 @@ target_include_directories(test_server_quant_serving PRIVATE
     ${CMAKE_SOURCE_DIR}/src/model_server
     ${CMAKE_SOURCE_DIR}/third_party/subprocess/include
     ${CMAKE_SOURCE_DIR}/third_party/subprocess/include/sheredom)
-set_tests_properties(test_server_quant_serving PROPERTIES LABELS "inference")
+set_tests_properties(test_server_quant_serving PROPERTIES LABELS "inference;tc")
 
 # Runtime blockers slice (slice/runtime-blockers): multi-seq, recurrent
 # rewind, embd batches, LoRA, chat template numeric proofs.
@@ -595,7 +595,7 @@ if(QUANT_FUSION_MTMD)
   target_compile_definitions(test_runtime_blockers PRIVATE FUSION_SERVER_HAS_REAL_MTMD=1)
   target_link_libraries(test_runtime_blockers PRIVATE quant-tensor)
 endif()
-set_tests_properties(test_runtime_blockers PROPERTIES LABELS "inference")
+set_tests_properties(test_runtime_blockers PROPERTIES LABELS "inference;tc")
 
 # ── Phase 11 missing tests B (J7) ──
 add_quant_test_full(test_autograd test_autograd.cpp quant_model ${_long_timeout})
@@ -622,13 +622,13 @@ set_tests_properties(test_unified_trainer PROPERTIES LABELS "training")
 add_quant_test_full(test_arch_models test_arch_models.cpp quant_arch_models ${_default_timeout})
 set_tests_properties(test_arch_models PROPERTIES LABELS "core")
 add_quant_test_full(test_arch_executor test_arch_executor.cpp quant_arch_models quant_inference ${_default_timeout})
-set_tests_properties(test_arch_executor PROPERTIES LABELS "core")
+set_tests_properties(test_arch_executor PROPERTIES LABELS "core;tc")
 add_quant_test_full(test_quant_arch_load test_quant_arch_load.cpp quant_arch_models quant_format quant_inference ${_default_timeout})
-set_tests_properties(test_quant_arch_load PROPERTIES LABELS "core")
+set_tests_properties(test_quant_arch_load PROPERTIES LABELS "core;tc")
 add_quant_test_full(test_quant_first_backends test_quant_first_backends.cpp quant_arch_models quant_backend quant_format ${_default_timeout})
-set_tests_properties(test_quant_first_backends PROPERTIES LABELS "core;backend")
+set_tests_properties(test_quant_first_backends PROPERTIES LABELS "core;backend;tc")
 add_quant_test_full(test_fusion_context_path test_fusion_context_path.cpp quant_arch_models quant_inference ${_default_timeout})
-set_tests_properties(test_fusion_context_path PROPERTIES LABELS "core")
+set_tests_properties(test_fusion_context_path PROPERTIES LABELS "core;tc")
 
 # ── Phase 15 Wave 6 model-features evidence (L050-L061, Wave-6 owner) ──
 add_quant_test_full(test_wave6_model_feats test_wave6_model_feats.cpp quant_trainer quant_model quant_moe_variants quant_inference quant_format quant_math quant_core ${_long_timeout})
@@ -636,7 +636,7 @@ set_tests_properties(test_wave6_model_feats PROPERTIES LABELS "training")
 
 # ── EXPERIMENTAL ARCH-07 depth axis + 4M lazy context (R-17/R-18) ──
 add_quant_test_full(test_arch07_4m test_arch07_4m.cpp quant_model ${_default_timeout})
-set_tests_properties(test_arch07_4m PROPERTIES LABELS "core")
+set_tests_properties(test_arch07_4m PROPERTIES LABELS "core;tc")
 
 # ── P1-P73 merged set (owner order: wired into tree, single-dir layout) ──
 add_quant_test_full(test_data_trust test_data_trust.cpp quant_core ${_default_timeout})

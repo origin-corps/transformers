@@ -1,7 +1,7 @@
 profile: openvino-main
 labels: main
-exclude-regex: test_cuda_backend|test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training
-command: ctest -L "main" -E "test_cuda_backend|test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training" --output-on-failure
+exclude-regex: test_cuda_backend|test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training|test_grammar_integration
+command: ctest -L "main" -E "test_cuda_backend|test_fuzz_codec|test_gpu|test_moe_training|test_native_quant|test_paged_kv_4m|test_protected|test_training|test_grammar_integration" --output-on-failure
 exclusions:
   - test_cuda_backend :: openvino-main profile has no CUDA device
   - test_fuzz_codec :: PR-speed heavies on openvino-main profile
@@ -11,3 +11,4 @@ exclusions:
   - test_paged_kv_4m :: PR-speed heavies on openvino-main profile
   - test_protected :: PR-speed heavies on openvino-main profile
   - test_training :: PR-speed heavies on openvino-main profile
+  - test_grammar_integration :: operator execution ban (tests/CMakeLists.txt: repeated RAM exhaustion; final-phase only) and it times out at the 300s limit on CI runners
