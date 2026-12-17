@@ -11,9 +11,9 @@
 // quant_model_server; the previous duplicate definitions lived here.
 
 #include "model_shim_common.h"
-#include "model_shim_sampling.h"
 
 #include "fusion/common/fusion_core_seam_bindings.h"
+#include "model_shim_sampling.h"
 
 #include <chrono>
 #include <cmath>
@@ -22,8 +22,8 @@
 #include <regex>
 
 #if defined(_WIN32)
-#    include <windows.h>
 #    include <io.h>
+#    include <windows.h>
 #else
 #    include <unistd.h>
 #endif
@@ -47,8 +47,7 @@ void fusion_common_lr_opt::init() {
 std::string fusion_common_params_sampling::print() const {
     return fusion_common_string_format(
         "sampling params: temp=%.3f top_k=%d top_p=%.3f min_p=%.3f penalty_repeat=%.3f penalty_last_n=%d seed=%u\n",
-        (double) temp, top_k, (double) top_p, (double) min_p, (double) penalty_repeat,
-        penalty_last_n, seed);
+        (double) temp, top_k, (double) top_p, (double) min_p, (double) penalty_repeat, penalty_last_n, seed);
 }
 
 void fusion_common_init() {
@@ -58,8 +57,8 @@ void fusion_common_init() {
 void fusion_common_params_print_info(const fusion_common_params & params, bool print_devices) {
     (void) print_devices;
     FUSION_LOG_INF("model loading: FTINY001 tiny runtime (path='%s')\n", params.model.path.c_str());
-    FUSION_LOG_INF("hostnames=%zu port=%d n_parallel=%d n_ctx=%d\n",
-                   params.hostnames.size(), params.port, params.n_parallel, params.n_ctx);
+    FUSION_LOG_INF("hostnames=%zu port=%d n_parallel=%d n_ctx=%d\n", params.hostnames.size(), params.port,
+                   params.n_parallel, params.n_ctx);
 }
 
 std::string fusion_common_params_get_system_info(const fusion_common_params & /*params*/) {
@@ -297,13 +296,19 @@ const fusion_model_vocab * vocab_of_ctx(const fusion_model_context * ctx) {
     return model != nullptr ? fusion_model_model_get_vocab(model) : nullptr;
 }
 
-} // namespace
+}  // namespace
 
-std::vector<fusion_model_token> fusion_common_tokenize(const fusion_model_context * ctx, const std::string & text, bool add_special, bool parse_special) {
+std::vector<fusion_model_token> fusion_common_tokenize(const fusion_model_context * ctx,
+                                                       const std::string & text,
+                                                       bool add_special,
+                                                       bool parse_special) {
     return fusion_common_tokenize(vocab_of_ctx(ctx), text, add_special, parse_special);
 }
 
-std::vector<fusion_model_token> fusion_common_tokenize(const fusion_model_vocab * vocab, const std::string & text, bool add_special, bool parse_special) {
+std::vector<fusion_model_token> fusion_common_tokenize(const fusion_model_vocab * vocab,
+                                                       const std::string & text,
+                                                       bool add_special,
+                                                       bool parse_special) {
     if (vocab == nullptr) {
         return {};
     }
@@ -314,12 +319,12 @@ std::vector<fusion_model_token> fusion_common_tokenize(const fusion_model_vocab 
     const fusion_vocab * seam_vocab = fusion_model_vocab_seam(vocab);
     std::vector<fusion_model_token> tokens;
     tokens.resize(std::max<size_t>(text.size() + 16, 64));
-    int32_t n = vops->tokenize(seam_vocab, text.data(), text.size(), tokens.data(),
-                               (int32_t) tokens.size(), add_special, parse_special);
+    int32_t n = vops->tokenize(seam_vocab, text.data(), text.size(), tokens.data(), (int32_t) tokens.size(),
+                               add_special, parse_special);
     if (n < 0) {
         tokens.resize((size_t) -n);
-        n = vops->tokenize(seam_vocab, text.data(), text.size(), tokens.data(),
-                           (int32_t) tokens.size(), add_special, parse_special);
+        n = vops->tokenize(seam_vocab, text.data(), text.size(), tokens.data(), (int32_t) tokens.size(), add_special,
+                           parse_special);
         if (n < 0) {
             return {};
         }
@@ -336,11 +341,15 @@ std::string fusion_common_token_to_piece(const fusion_model_vocab * vocab, fusio
     return seam_token_to_piece(vocab, token, special);
 }
 
-std::string fusion_common_detokenize(const fusion_model_context * ctx, const std::vector<fusion_model_token> & tokens, bool special) {
+std::string fusion_common_detokenize(const fusion_model_context * ctx,
+                                     const std::vector<fusion_model_token> & tokens,
+                                     bool special) {
     return fusion_common_detokenize(vocab_of_ctx(ctx), tokens, special);
 }
 
-std::string fusion_common_detokenize(const fusion_model_vocab * vocab, const std::vector<fusion_model_token> & tokens, bool special) {
+std::string fusion_common_detokenize(const fusion_model_vocab * vocab,
+                                     const std::vector<fusion_model_token> & tokens,
+                                     bool special) {
     std::string out;
     out.reserve(tokens.size() * 4);
     for (fusion_model_token token : tokens) {
@@ -410,14 +419,14 @@ fusion_common_decision_type fusion_common_get_decision_type(const fusion_model *
 fusion_common_gguf_info fusion_common_get_gguf_info(const std::string & fname) {
     fusion_common_gguf_info info;
     uint32_t n_ctx_train = 0;
-    if (fusion_model_tiny_peek_info(fname.c_str(), &n_ctx_train, &info.architecture_wire,
-                                    &info.has_chat_tmpl, &info.has_vision, &info.has_audio)) {
+    if (fusion_model_tiny_peek_info(fname.c_str(), &n_ctx_train, &info.architecture_wire, &info.has_chat_tmpl,
+                                    &info.has_vision, &info.has_audio)) {
         info.n_ctx_train = n_ctx_train;
     } else {
         info.architecture_wire.clear();
         info.has_chat_tmpl = false;
-        info.has_vision  = false;
-        info.has_audio   = false;
+        info.has_vision = false;
+        info.has_audio = false;
     }
     return info;
 }
@@ -458,13 +467,19 @@ void fusion_common_memory::seq_rm(fusion_model_seq_id seq_id, fusion_model_pos p
     }
 }
 
-void fusion_common_memory::seq_add(fusion_model_seq_id seq_id, fusion_model_pos p0, fusion_model_pos p1, fusion_model_pos delta) const {
+void fusion_common_memory::seq_add(fusion_model_seq_id seq_id,
+                                   fusion_model_pos p0,
+                                   fusion_model_pos p1,
+                                   fusion_model_pos delta) const {
     if (ctx_tgt != nullptr) {
         fusion_model_memory_seq_add(fusion_model_get_memory(ctx_tgt), seq_id, p0, p1, delta);
     }
 }
 
-void fusion_common_memory::seq_cp(fusion_model_seq_id seq_id_src, fusion_model_seq_id seq_id_dst, fusion_model_pos p0, fusion_model_pos p1) const {
+void fusion_common_memory::seq_cp(fusion_model_seq_id seq_id_src,
+                                  fusion_model_seq_id seq_id_dst,
+                                  fusion_model_pos p0,
+                                  fusion_model_pos p1) const {
     if (ctx_tgt != nullptr) {
         fusion_model_memory_seq_cp(fusion_model_get_memory(ctx_tgt), seq_id_src, seq_id_dst, p0, p1);
     }
@@ -535,7 +550,10 @@ fusion_model_batch_ext * fusion_common_batch::get_sub_batch(int32_t off, int32_t
         bool all_embd = count > 0;
         for (int32_t i = 0; i < count; ++i) {
             const token & t = tokens[static_cast<size_t>(off + i)];
-            if (t.embd.data == nullptr || t.embd.n_embd == 0) { all_embd = false; break; }
+            if (t.embd.data == nullptr || t.embd.n_embd == 0) {
+                all_embd = false;
+                break;
+            }
         }
         if (all_embd) {
             for (int32_t i = 0; i < count; ++i) {
@@ -577,7 +595,10 @@ int32_t fusion_common_batch::add(fusion_model_token id, fusion_model_pos pos, fu
     return (int32_t) tokens.size() - 1;
 }
 
-int32_t fusion_common_batch::add(fusion_model_token id, fusion_model_pos pos, const std::vector<fusion_model_seq_id> & seq_ids, bool output) {
+int32_t fusion_common_batch::add(fusion_model_token id,
+                                 fusion_model_pos pos,
+                                 const std::vector<fusion_model_seq_id> & seq_ids,
+                                 bool output) {
     int32_t idx = add(id, pos, seq_ids.empty() ? -1 : seq_ids[0], output);
     if (seq_ids.size() > 1) {
         tokens[idx].seq_ids_extra.assign(seq_ids.begin() + 1, seq_ids.end());
@@ -625,7 +646,10 @@ bool fusion_common_batch::set_embd_state_row(int32_t idx, int32_t row) {
     return true;
 }
 
-int32_t fusion_common_batch::add_embd(fusion_model_embd embd, const fusion_model_pos * pos, fusion_model_seq_id seq_id, bool output) {
+int32_t fusion_common_batch::add_embd(fusion_model_embd embd,
+                                      const fusion_model_pos * pos,
+                                      fusion_model_seq_id seq_id,
+                                      bool output) {
     token t;
     t.id = FUSION_MODEL_TOKEN_NULL;
     t.embd = embd;
@@ -640,7 +664,8 @@ int32_t fusion_common_batch::add_embd(fusion_model_embd embd, const fusion_model
     return (int32_t) tokens.size() - 1;
 }
 
-int32_t fusion_common_batch::add_embd_row(int32_t row, const fusion_model_pos * pos, fusion_model_seq_id seq_id, bool output) {
+int32_t
+fusion_common_batch::add_embd_row(int32_t row, const fusion_model_pos * pos, fusion_model_seq_id seq_id, bool output) {
     fusion_model_embd embd;
     embd.data = nullptr;
     int32_t idx = add_embd(embd, pos, seq_id, output);
@@ -648,7 +673,8 @@ int32_t fusion_common_batch::add_embd_row(int32_t row, const fusion_model_pos * 
     return idx;
 }
 
-fusion_common_batch fusion_common_batch_get_one(fusion_model_context * ctx, const fusion_model_token * tokens_, int32_t n_tokens) {
+fusion_common_batch
+fusion_common_batch_get_one(fusion_model_context * ctx, const fusion_model_token * tokens_, int32_t n_tokens) {
     fusion_common_batch batch(ctx);
     for (int32_t i = 0; i < n_tokens; i++) {
         batch.add(tokens_[i], i, 0, i == n_tokens - 1);
@@ -677,8 +703,8 @@ struct fusion_common_init_result::impl {
     }
 };
 
-fusion_common_init_result::fusion_common_init_result(fusion_common_params & params, bool)
-    : pimpl(std::make_unique<impl>(params)) {}
+fusion_common_init_result::fusion_common_init_result(fusion_common_params & params, bool) :
+    pimpl(std::make_unique<impl>(params)) {}
 
 fusion_common_init_result::~fusion_common_init_result() = default;
 
@@ -721,13 +747,13 @@ std::vector<fusion_model_adapter_lora_ptr> & fusion_common_init_result::lora() {
 fusion_common_init_result_ptr fusion_common_init_from_params(fusion_common_params & params, bool model_only) {
     auto result = std::make_unique<fusion_common_init_result>(params, model_only);
     if (params.model.path.empty()) {
-        return result; // router listing without a model selected: nulls are the contract
+        return result;  // router listing without a model selected: nulls are the contract
     }
     std::string error;
     fusion_model * model = fusion_model_load_tiny(params.model.path.c_str(), &error);
     if (model == nullptr) {
-        FUSION_LOG_ERR("fusion_common_init_from_params: failed to load model '%s': %s\n",
-                       params.model.path.c_str(), error.c_str());
+        FUSION_LOG_ERR("fusion_common_init_from_params: failed to load model '%s': %s\n", params.model.path.c_str(),
+                       error.c_str());
         return result;
     }
     result->adopt(model, nullptr);
@@ -737,8 +763,7 @@ fusion_common_init_result_ptr fusion_common_init_from_params(fusion_common_param
         const uint32_t n_parallel = params.n_parallel > 0 ? static_cast<uint32_t>(params.n_parallel) : 1;
         const uint32_t n_ctx_seq = params.kv_unified ? n_ctx_total : std::max<uint32_t>(1, n_ctx_total / n_parallel);
         fusion_model_context * ctx = fusion_model_create_context(
-            model, n_ctx_total, n_ctx_seq,
-            params.n_batch > 0 ? static_cast<uint32_t>(params.n_batch) : 1,
+            model, n_ctx_total, n_ctx_seq, params.n_batch > 0 ? static_cast<uint32_t>(params.n_batch) : 1,
             params.n_ubatch > 0 ? static_cast<uint32_t>(params.n_ubatch) : 1);
         result->adopt(model, ctx);
         if (ctx == nullptr) {
@@ -779,7 +804,8 @@ void fusion_common_set_adapter_lora(fusion_model_context * ctx, std::vector<fusi
         adapters.push_back(std::move(a));
     }
     if (ctx == nullptr) {
-        if (!adapters.empty()) FUSION_LOG_WRN("fusion_common_set_adapter_lora: null context; %zu adapter(s) ignored\n", adapters.size());
+        if (!adapters.empty())
+            FUSION_LOG_WRN("fusion_common_set_adapter_lora: null context; %zu adapter(s) ignored\n", adapters.size());
         return;
     }
     std::string err;
@@ -810,13 +836,17 @@ void fusion_common_prompt_checkpoint::clear() {
     data_spec.clear();
 }
 
-void fusion_common_prompt_checkpoint::update_pos(int64_t n_tokens_, fusion_model_pos pos_min_, fusion_model_pos pos_max_) {
+void fusion_common_prompt_checkpoint::update_pos(int64_t n_tokens_,
+                                                 fusion_model_pos pos_min_,
+                                                 fusion_model_pos pos_max_) {
     n_tokens = n_tokens_;
     pos_min = pos_min_;
     pos_max = pos_max_;
 }
 
-void fusion_common_prompt_checkpoint::update_tgt(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags) {
+void fusion_common_prompt_checkpoint::update_tgt(fusion_model_context * ctx,
+                                                 fusion_model_seq_id seq_id,
+                                                 fusion_model_state_seq_flags flags) {
     if (ctx == nullptr) {
         data_tgt.clear();
         return;
@@ -827,7 +857,9 @@ void fusion_common_prompt_checkpoint::update_tgt(fusion_model_context * ctx, fus
     }
 }
 
-void fusion_common_prompt_checkpoint::update_dft(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags) {
+void fusion_common_prompt_checkpoint::update_dft(fusion_model_context * ctx,
+                                                 fusion_model_seq_id seq_id,
+                                                 fusion_model_state_seq_flags flags) {
     if (ctx == nullptr) {
         data_dft.clear();
         return;
@@ -850,7 +882,9 @@ void fusion_common_prompt_checkpoint::update_dft(fusion_model_context * ctx, fus
 // fails; a null draft context loads trivially (no draft state to
 // restore), matching the server call sites. Non-empty blobs must be
 // consumed fully by the restore; garbage fails cleanly.
-bool fusion_common_prompt_checkpoint::load_tgt(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags) const {
+bool fusion_common_prompt_checkpoint::load_tgt(fusion_model_context * ctx,
+                                               fusion_model_seq_id seq_id,
+                                               fusion_model_state_seq_flags flags) const {
     if (data_tgt.empty()) {
         return flags == FUSION_MODEL_STATE_SEQ_FLAGS_NONE;
     }
@@ -860,7 +894,9 @@ bool fusion_common_prompt_checkpoint::load_tgt(fusion_model_context * ctx, fusio
     return fusion_model_state_seq_set_data_ext(ctx, data_tgt.data(), data_tgt.size(), seq_id, flags) == data_tgt.size();
 }
 
-bool fusion_common_prompt_checkpoint::load_dft(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags flags) const {
+bool fusion_common_prompt_checkpoint::load_dft(fusion_model_context * ctx,
+                                               fusion_model_seq_id seq_id,
+                                               fusion_model_state_seq_flags flags) const {
     if (ctx == nullptr) {
         return true;
     }
