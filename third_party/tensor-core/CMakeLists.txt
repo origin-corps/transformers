@@ -288,7 +288,7 @@ option(ZENDNN_ROOT                          "quant-tensor: path to ZenDNN instal
 # verified compute: TPU/Trainium/Groq are stub-unverified (ops loud-fail by
 # name), Nitro is not a tensor compute device at all, and Graviton is an
 # aarch64-only cpu-backend delegation that refuses to configure elsewhere.
-option(QUANT_TENSOR_TPU                             "quant-tensor: use TPU (stub, unverified)"                OFF)
+option(QUANT_TENSOR_TPU                             "quant-tensor: use TPU via PJRT/libtpu (unverified on hardware)" OFF)
 option(QUANT_TENSOR_TRAINIUM                       "quant-tensor: use Trainium (stub, unverified)"           OFF)
 option(QUANT_TENSOR_GRAVITON                        "quant-tensor: use Graviton aarch64 CPU (unverified)"     OFF)
 option(QUANT_TENSOR_NITRO                           "quant-tensor: Nitro registration stub (not a compute device)" OFF)
