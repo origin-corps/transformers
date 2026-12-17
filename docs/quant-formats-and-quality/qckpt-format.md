@@ -73,3 +73,63 @@ and copies moments by param name (unknown name or numel mismatch = loud).
 - Section payloads beyond `optimizer.adamw`/`trainer.meta` are opaque by
   design; new named sections need a parser + allowlist entry to be
   consumed, otherwise `qckpt_require_sections` rejects them by name.
+
+## Documentation annex (added by the final documentation pass)
+
+The original D-63 record above is preserved verbatim. This
+annex is an index aid; the record remains normative.
+
+| Record element | Index summary |
+|---|---|
+| Header | 24-byte packed `QCK1` header, version 1.0.0 encoding |
+| Config and tables | Config blob, 9-byte format entries, tensor table |
+| Blocks | `QuantWriter`-identical framing, no new Format ids |
+| Sections | `optimizer.adamw` (`QOPT` v1) and `trainer.meta` known |
+| Trailer | SHA-256 domain-separated tag, generation semantics |
+| Legacy suffixes | Original binary format unchanged, per closing text |
+
+## Non-goals handling (from the original closing section)
+
+1. No new Format ids, wire-type codes, or `.quant` changes: the
+   container is additive only.
+2. `.quant` files remain loadable exactly as before.
+3. Opaque section payloads beyond the known two need a parser
+   plus allowlist entry to be consumed.
+4. Unknown required sections are rejected by name, loudly.
+
+## Cross-references
+
+Category index: `quant-formats-and-quality/README.md`.
+Implementation: `src/codec/qckpt_format.cpp` (engine root).
+Optimizer bridge: `src/trainer/qckpt_optimizer_bridge.cpp`.
+Guard: `test_qckpt`.
+
+## Documentation annex 2: reader-implementation checklist
+
+- [ ] Major version checked (must be 1).
+- [ ] Header counts cross-checked against on-disk tables.
+- [ ] Every read bounds-checked.
+- [ ] SHA trailer verified when its flag bit is set.
+- [ ] Unknown sections rejected by name.
+- [ ] Optimizer payload magic and version validated.
+- [ ] Generation constant matched before trusting payloads.
+
+## Cross-reference closure (annex 2)
+
+Category index: `quant-formats-and-quality/README.md`.
+Implementation: `src/codec/qckpt_format.cpp` (engine root).
+Bridge: `src/trainer/qckpt_optimizer_bridge.cpp`. Guard:
+`test_qckpt`.
+
+## Documentation annex 3: non-goals audit
+
+- [ ] No new Format ids introduced.
+- [ ] No wire-type codes introduced.
+- [ ] No `.quant` changes required by container use.
+- [ ] Unknown sections rejected by name.
+- [ ] Legacy suffix behavior unchanged where stated.
+
+## Cross-reference closure (annex 3)
+
+Category: `quant-formats-and-quality/README.md`. Guard:
+`test_qckpt`. Implementation: `src/codec/qckpt_format.cpp`.

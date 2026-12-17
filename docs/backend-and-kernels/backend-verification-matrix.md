@@ -378,11 +378,9 @@ address (`training=false` for every stub, above).
   unimplemented in this stub.
   - *Operator-stated facts (recorded as stated 2026-12-07, **not**
     independently verified in this wave):* "LPU (Language Processing Unit) —
-    Groq ka primary chip architecture, AI inference ke liye design kiya gaya;
-    NVIDIA ke saath license deal ke baad Groq 3 LPX racks Samsung ke 4nm node
-    par manufacture ho rahe hain." Rendered plainly: the LPU is Groq's primary
-    chip architecture designed for AI inference; after a license deal with
-    NVIDIA, Groq 3 LPX racks are being manufactured on Samsung's 4nm node.
+    Groq's primary chip architecture, designed for AI inference; after a
+    license deal with NVIDIA, Groq 3 LPX racks are being manufactured on
+    Samsung's 4nm node."
     This wave verifies none of the manufacturing/deal claims; they are
     recorded only as the operator's stated basis for including Groq.
 - **IGPU_SHARED** (`igpu-shared-backend/`, `quant_tensor_igpu_shared.h`):

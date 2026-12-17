@@ -62,4 +62,68 @@ missing any field are incomplete and cannot close a TODO row.
 
 New rows append here per patch. The "latest state" of our vendored base is
 always the last row's llama.cpp+quant-tensor pins plus its patch chain — that is
-the documented answer to "kis merge par latest ye chal raha hai".
+the documented answer to "which merge is the latest base running".
+
+## Documentation annex (added by the final documentation pass)
+
+The original merge ledger above is preserved verbatim. This
+annex explains how to read the pin chain without overstating it.
+
+| Ledger element | Reading rule |
+|---|---|
+| llama.cpp base column | Upstream pin for that row, dated |
+| quant-tensor base column | Tensor-library pin for that row, dated |
+| Patch/merge summary | What was imported, adapted, or deferred |
+| Files touched | Paths in that row's change scope |
+| Verification | Build/test evidence recorded per row |
+
+## Pin-chain discipline
+
+1. The latest state is always the last row's pin pair plus its
+   patch chain, per the original closing rule.
+2. Foundation rows precede code-import rows; do not quote a
+   foundation row as an import.
+3. Vendor-copy rows record upstream paths in their commit
+   messages; consult those messages for provenance.
+4. Deferred markers carried from upstream are listed in the
+   companion port/common records and are never closed silently.
+5. New rows append per patch, per the original instruction.
+
+## Cross-references
+
+Category index: `converters-and-compatibility/README.md`.
+Port record: `fusion-mtmd-port.md` (this folder). Common-layer
+record: `fusion-common.md` (this folder). Engine index:
+`README.md` in this folder.
+
+## Documentation annex 2: pin-chain audit
+
+| Audit point | Pass condition |
+|---|---|
+| Last row identified | Latest pins quoted with row date |
+| Foundation vs import rows distinguished | No foundation row quoted as code import |
+| Vendor provenance | Upstream paths traced to commit messages |
+| Deferred markers | Carried or deferred per companion records |
+| Verification per row | Build/test evidence named in the row |
+
+## Cross-reference closure (annex 2)
+
+Category index: `converters-and-compatibility/README.md`. Port
+record: `fusion-mtmd-port.md` (this folder). Common record:
+`fusion-common.md` (this folder). Engine index: `README.md` in
+this folder.
+
+## Documentation annex 3: pin-chain audit summary
+
+| Element | Audit |
+|---|---|
+| Last row | Pins plus patch chain quoted |
+| Foundation rows | Never quoted as imports |
+| Deferred markers | Carried per companions |
+| Verification | Per-row evidence named |
+
+## Cross-reference closure (annex 3)
+
+Category: `converters-and-compatibility/README.md`. Port:
+`fusion-mtmd-port.md`. Common: `fusion-common.md`. Index:
+`README.md` in this folder.

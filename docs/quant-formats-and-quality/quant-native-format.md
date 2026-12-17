@@ -56,3 +56,75 @@ ONE entry surface in core (`include/quant/quant_arch_load.h`):
 
 Removal of any of the above is a future decision ("later"), not
 scheduled here.
+
+## Documentation annex (added by the final documentation pass)
+
+The original record above is preserved verbatim. This annex
+summarizes its operative rules for readers arriving from the
+category index, with pointers back to the record sections.
+
+| Rule | Record section |
+|---|---|
+| `.quant` (QUA1) is the native primary format | Status |
+| Third-party formats deprecated as primary, not removed | Status |
+| New work targets `.quant` | Status |
+| GGUF is bridge/adapter container only | Status |
+| Converter output defaults to native `.quant` on `.quant` paths | Status |
+| Core model path never requires GGUF | Status |
+| One universal entry surface in core | Universal adapter contract |
+| Bare/unknown/invalid inputs fail loudly by name | Per-class routing table |
+
+## Deprecated-surface handling
+
+1. GGUF wire types: load/convert compatibility only; writers
+   bridge-only, per the record's deprecated-surfaces list.
+2. HF quant adapters: input-side conversion to native `.quant`
+   only, per the same list.
+3. Tensor-core wire types: kernel execution types, not a
+   file-format primary path, per the same list.
+4. Removal of any surface is a future decision, not scheduled
+   in the record. Documentation must not promise a removal date.
+
+## Cross-references
+
+Category index: `quant-formats-and-quality/README.md`.
+Converter records: `converters-and-compatibility/README.md`.
+Superproject formats: `fusion/docs/formats-and-ladder/README.md`.
+
+## Detailed annex 2: deprecated-surface handling
+
+| Surface | Allowed use | Forbidden framing |
+|---|---|---|
+| GGUF wire types | Load/convert compatibility via bridge | Primary path for new work |
+| HF quant adapters | Input-side conversion to native `.quant` | New primary containers |
+| Tensor-core wire types | Kernel execution types | File-format primary path |
+| GGUF writers | Bridge-only, labeled as such | Unlabeled native output claims |
+
+## Removal discipline
+
+1. Removal is a future decision, not scheduled in the record.
+2. Documentation must not promise removal dates.
+3. Compatibility retention is stated alongside primacy
+   deprecation whenever the record is cited.
+4. New work targets `.quant` without exception in this record.
+
+## Cross-reference closure (annex 2)
+
+Category index: `quant-formats-and-quality/README.md`.
+Converters: `converters-and-compatibility/README.md`.
+Superproject formats: `fusion/docs/formats-and-ladder/README.md`.
+
+## Documentation annex 3: primacy audit
+
+| Surface | Primacy statement |
+|---|---|
+| `.quant` QUA1 | Primary native format |
+| GGUF | Bridge only |
+| HF adapters | Deprecated as primary |
+| Tensor-core wire types | Execution types, not file primary |
+
+## Cross-reference closure (annex 3)
+
+Category: `quant-formats-and-quality/README.md`. Converters:
+`converters-and-compatibility/README.md`. Formats:
+`fusion/docs/formats-and-ladder/README.md`.

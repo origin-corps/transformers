@@ -102,3 +102,32 @@
 - Rows: 50 in `docs/llama-vendor-register.jsonl` (separate population, excluded from the 992 census).
 - By marker: {'FIXME': 1, 'HACK': 8, 'TODO': 41}
 - All vendor rows are `UNTRIAGED`; vendored code is tracked for provenance, not fixed in place.
+
+## Documentation annex (added by the final documentation pass)
+
+The original summary above is preserved verbatim, including its
+census tables. This annex explains how to read the summary
+beside its two JSONL companions.
+
+| Artifact | Role |
+|---|---|
+| `llama-todo-ledger-summary.md` (this file) | Human-readable summary, dated census |
+| `llama-todo-ledger.jsonl` | Machine-readable ledger rows behind the summary |
+| `llama-vendor-register.jsonl` | Separate vendor population (50 rows in this summary) |
+
+## Reading rules
+
+1. Summary numbers are generation-time counts; regenerate from
+   the JSONL companions before acting on them.
+2. Vendor rows are a separate population, excluded from the
+   headline census number stated in this file.
+3. Marker tallies in the vendor section are provenance
+   accounting, not a fix queue.
+4. `UNTRIAGED` vendor rows are tracked for provenance and are
+   not fixed in place, per the closing line of the original.
+
+## Cross-references
+
+Category index: `converters-and-compatibility/README.md`.
+Ledger data: `llama-todo-ledger.jsonl` (this folder).
+Vendor data: `llama-vendor-register.jsonl` (this folder).

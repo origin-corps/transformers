@@ -96,3 +96,46 @@ Contributors remain responsible for their submissions: review generated changes,
 - Ask in the issue before broad refactors or public API changes.
 
 If you have an idea for a different starter task, open an issue with a proposed scope and test plan.
+
+## Documentation annex (added by the final documentation pass)
+
+The original starter-task list and policies above are preserved
+verbatim. This annex explains how the list is maintained.
+
+| Rule from the original text | Handling |
+|---|---|
+| AI-assisted work is fully welcome | Stated policy; still requires human verification |
+| Contributors remain responsible for submissions | Review, verify claims, run checks, correct errors |
+| Never provide secrets to an AI service | Absolute; no exceptions in starter tasks |
+| Keep changes small and test-backed | Triage criterion for accepting task completions |
+| Follow `CONTRIBUTING.md` and nearby C++ style | Review checklist items |
+| Ask in the issue before broad refactors or API changes | Gate for scope expansion |
+
+## Triage protocol for starter items
+
+1. Confirm the item is still open against the live tree.
+2. Confirm its test plan still names runnable checks.
+3. Confirm no duplicate issue already covers the scope.
+4. Label per repository label rules before assignment.
+5. Close or refresh stale items explicitly, with reasons.
+
+## Cross-references
+
+Category index: `planning-audits-and-history/README.md`.
+Contributing rules: `../CONTRIBUTING.md` at the engine root.
+Superproject contributing: `fusion/docs/contributing/README.md`.
+
+## Documentation annex 2: starter-task triage checklist
+
+- [ ] Item still open against the live tree.
+- [ ] Test plan still names runnable checks.
+- [ ] No duplicate issue covers the same scope.
+- [ ] Labels applied per repository label rules.
+- [ ] AI-use policy restated from the original text.
+- [ ] Secrets prohibition stated in the issue thread.
+
+## Cross-reference closure (annex 2)
+
+Category index: `planning-audits-and-history/README.md`.
+Contributing: `../CONTRIBUTING.md` (engine root). Superproject
+contributing: `fusion/docs/contributing/README.md`.

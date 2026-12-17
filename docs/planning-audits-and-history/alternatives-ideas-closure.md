@@ -116,3 +116,30 @@ the header instead of implying atomicity, and kept the live-server wiring
 to three choke points (slot launch, generated-token append, release
 callback) plus the additive `/props` field, with tracking failures
 degrading to untracked slots rather than gating generation.
+
+## Documentation annex (added by the final documentation pass)
+
+The original closure record above is preserved verbatim,
+including its closing three-pass self-review. This annex indexes
+that review for readers arriving from the category page.
+
+| Pass in the original closing text | Content |
+|---|---|
+| Correctness | Compiler-found loop fix; test-expectation correction with reasoning |
+| Performance | Fill and indexing choices; allocation-free hot path after warm-up |
+| Simplification | Documented partial-append semantics; three wiring choke points; additive field; graceful degradation |
+
+## Reading rules
+
+1. Closure records describe their wave at its completion.
+2. Test-table rows in the original are that wave's evidence.
+3. Degradation behavior (untracked slots) is a stated design
+   choice of that wave; changing it needs a superseding record.
+4. New alternatives close by appended records, not by editing
+   this closure.
+
+## Cross-references
+
+Category index: `planning-audits-and-history/README.md`.
+Engine index: `README.md` in this folder. Wave companions:
+`final-wave-8-parts.md`, `pr-readiness.md` (this folder).
