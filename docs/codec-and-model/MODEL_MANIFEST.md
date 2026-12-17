@@ -104,3 +104,33 @@ must be ignored by a version-1 reader.
 
 No dead-code stub is added for an unused format. The format is documented so that the eventual
 consumer has one authoritative definition.
+
+## Documentation annex (added by the final documentation pass)
+
+The original specification above is preserved verbatim. Its
+status section governs: reserved, documented, not implemented.
+This annex restates the first-consumer obligations from that
+section for index readers.
+
+| Obligation | Source in the original |
+|---|---|
+| Add a writer | Current implementation state table |
+| Add a reader | Current implementation state table |
+| Add a regression test | Closing status text (obligation 5) |
+| Keep engine rejection until then | Identity sections plus Test 8 note |
+| Add JSON schema with the consumer | State table (schema row) |
+
+## Handling rules
+
+1. Never cite `SolIDX` as an implemented engine format.
+2. Never add a dead-code stub for the reserved format.
+3. The field table in the original is normative until a
+   consumer lands its schema.
+4. Status changes from reserved to implemented only when all
+   three obligations above land together with tests.
+
+## Cross-references
+
+Category index: `codec-and-model/README.md` in this folder.
+Identity ruling summary: `fusion/docs/decisions-and-rules/README.md`.
+Engine index: `README.md` in this folder.

@@ -102,3 +102,39 @@ as a set). Compute contract is F32 `Tensor`; `.quant` arrives dequantized.
 - `tensor_type_from_wire` (mock_gguf.cpp, test fixtures only) still
   defaults unknown wire codes to F32; production GGUF path sets
   manifest types explicitly (F32/I32 after dequantize-on-load).
+
+## Documentation annex (added by the final documentation pass)
+
+The original record above is preserved verbatim, including its
+closing gaps list. This annex restates those gaps as handling
+rules so index readers cannot miss them.
+
+| Gap (from the original closing section) | Handling rule |
+|---|---|
+| Server runtime dispatcher accepts only FTINY001/GGUF; native `.quant` loader needs manifest plus vocab bridge | Tracked loader feature, not a backend defect; never faked |
+| Tensor-core backends beyond CPU/Vulkan/RPC not compiled by default (SDKs absent) | "Compile-verified" applies only to named sets; quote scope exactly |
+| Mock wire-type helper defaults unknown codes to F32 in fixtures | Test-fixture scope only; production path sets manifest types explicitly |
+
+## Cross-references
+
+Category index: `backend-and-kernels/README.md` in this folder.
+Verification matrix: `backend-verification-matrix.md` (this
+folder). Native format primacy: `quant-native-format.md` (this
+folder). Guard test: `test_quant_first_backends`.
+
+## Documentation annex 2: gap-handling rules
+
+1. Loader gaps are stated as loader features, never as backend
+   defects they are not.
+2. Compile-verified scope is quoted with its exact backend set.
+3. Fixture-only defaults are labeled fixture-only, always.
+4. SDK-absent backends remain documented gaps until built and
+   verified on a named host.
+5. Manifest-explicit typing (F32/I32 after dequantize-on-load)
+   is the production rule stated in the original closing text.
+
+## Cross-reference closure (annex 2)
+
+Category index: `backend-and-kernels/README.md` in this folder.
+Matrix: `backend-verification-matrix.md` (this folder). Native
+primacy: `quant-native-format.md` (this folder).

@@ -86,7 +86,7 @@ TF-side review findings (R1-R3) fixed to 100%.
   `.idx` reader now accepts only **`Transformers-FusionIDX`** (22 B, current) and
   **`TransCenderIDX`** (15 B, the engine's former name — "formerly known as"), and rejects
   `SolIDX` and `InNovaIDX`. `SolIDX` (7 B incl. NUL) is documented as a **reserved model-manifest
-  magic** in `docs/MODEL_MANIFEST.md`; no engine consumer accepts it. The reader's minimum size is
+  magic** in `docs/codec-and-model/MODEL_MANIFEST.md`; no engine consumer accepts it. The reader's minimum size is
   **23 B** (15 B legacy magic + 8 B header), and every early return after ownership transfer now
   nulls `data_` as well as `mapped_file_`. `tests/test_sha256_corrupt.cpp` gained Test 8:
   `TransCenderIDX` decodes, `SolIDX`/`InNovaIDX` are rejected. `InNova` (the pre-rename model

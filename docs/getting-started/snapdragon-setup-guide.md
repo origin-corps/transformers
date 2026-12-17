@@ -79,3 +79,60 @@ without the container.
 
 If a device lacks the GPU/NPU runtime pieces, use the plain
 `Ubuntu arm64 (CPU)` / `Android arm64 (CPU)` assets instead.
+
+## Documentation annex (added by the final documentation pass)
+
+The original guide above is preserved verbatim. This annex
+records its backend notes in index form for readers arriving
+from the getting-started category page.
+
+| Backend | Enablement (per guide) | Runtime behavior (per guide) |
+|---|---|---|
+| CPU | Always available on aarch64 | Baseline path |
+| Adreno GPU | OpenCL backend (`QUANT_OPENCL=ON`) | Requires a working Adreno OpenCL ICD on the device |
+| Hexagon NPU | Build-time `QUANT_HEXAGON=ON` | Used only when the device Hexagon runtime accepts the workload; otherwise falls back instead of failing |
+
+## Fallback rule restated
+
+1. Device lacks GPU/NPU runtime pieces: use the plain CPU assets
+   named in the guide's closing paragraph.
+2. Container builds and native aarch64 builds share the same
+   `-D` options per the guide text read above the backend notes.
+3. Device-specific steps in the guide body are followed in place
+   on the named device class; this annex does not restate them.
+
+## Cross-references
+
+Category index: `getting-started/README.md` in this folder.
+Engine index: `README.md` in this folder. Backend families:
+`backend-and-kernels/README.md` in this folder.
+
+## Documentation annex 2: device-verification checklist
+
+- [ ] Device class and OS named in the quoting change.
+- [ ] CPU baseline verified first (always available claim).
+- [ ] Adreno path verified only with working ICD present.
+- [ ] Hexagon path verified only when runtime accepts workload.
+- [ ] Fallback to CPU assets stated when runtimes are absent.
+- [ ] Build options (`-D` flags) quoted exactly as used.
+
+## Cross-reference closure (annex 2)
+
+Category index: `getting-started/README.md` in this folder.
+Engine index: `README.md` in this folder. Backend families:
+`backend-and-kernels/README.md` in this folder.
+
+## Documentation annex 3: device-audit summary
+
+| Backend | Audit question |
+|---|---|
+| CPU | Baseline verified on device? |
+| Adreno/OpenCL | Working ICD present and verified? |
+| Hexagon | Runtime acceptance verified, fallback ready? |
+| Assets | Correct CPU asset chosen when runtimes absent? |
+
+## Cross-reference closure (annex 3)
+
+Category: `getting-started/README.md` in this folder. Index:
+`README.md` in this folder. Backends:
+`backend-and-kernels/README.md` in this folder.

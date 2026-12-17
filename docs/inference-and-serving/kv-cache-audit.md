@@ -109,3 +109,31 @@ Grammar tests and `test_fusion_seams` were not run (per operator rules).
 - New tests are additive in `tests/CMakeLists.txt`; no existing test was
   weakened (contract changes are the loud-fail bounds above, with the
   empty-range `get_range` probe and `truncate` clamps preserved).
+
+## Documentation annex (added by the final documentation pass)
+
+The original audit above is preserved verbatim. This annex
+explains how to use it without overstating it.
+
+| Audit element | Handling |
+|---|---|
+| Findings with line references | Re-verify against live code before acting |
+| Merge-adjacency warnings | Coordinate with same-function rewrites |
+| Test-correction hunks | Check the named test file lives as described |
+| Storage-layout change notes | Confirm no persistence assumed the old layout |
+| Additive-test statement | New tests only; no weakening claimed in the original |
+
+## Re-audit protocol
+
+1. Re-run the audit's named probes on the current tree.
+2. Diff conclusions against the original findings.
+3. Append dated addenda for changed verdicts; never rewrite
+   the original audit text.
+4. Keep empty-range and clamp behavior explicitly preserved
+   unless a superseding decision lands.
+
+## Cross-references
+
+Category index: `inference-and-serving/README.md` in this folder.
+Superproject inference: `fusion/docs/inference-and-serving/README.md`.
+Guard tests: `test_kv_cache_full`, `test_kv_cache_quant4`.
