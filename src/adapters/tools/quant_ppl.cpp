@@ -3,7 +3,7 @@
 // (GGUF direct, wire `.quant`, or native `.quant` incl. Hadamard-folded).
 // ============================================================================
 // Usage:
-//   quant_ppl <model_dir> <model_path> <text_file> [--max-tokens N]
+//   quant_ppl <model_dir> <model_path> <text_file> [--max-tokens N] [--tokenizer-gguf <path>]
 //
 // Tokenizes <text_file> raw (no chat template), truncates to N tokens
 // (default 256), then scores tokens 1..N-1 teacher-forced:
@@ -32,13 +32,14 @@ static double now_s() {
 
 int main(int argc, char ** argv) {
     if (argc < 4) {
-        std::fprintf(stderr, "usage: quant_ppl <model_dir> <model_path> <text_file> [--max-tokens N]\n");
+        std::fprintf(stderr, "usage: quant_ppl <model_dir> <model_path> <text_file> [--max-tokens N] [--tokenizer-gguf <path>]\n");
         return 1;
     }
     std::string model_dir = argv[1];
     std::string model_path = argv[2];
     std::string text_path = argv[3];
     int max_tokens = 256;
+    const char* tokenizer_gguf = nullptr;
     for (int i = 4; i < argc; i++) {
         if (std::strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) {
             char * end = nullptr;
@@ -48,6 +49,8 @@ int main(int argc, char ** argv) {
                 return 2;
             }
             max_tokens = (int) v;
+        } else if (std::strcmp(argv[i], "--tokenizer-gguf") == 0 && i + 1 < argc) {
+            tokenizer_gguf = argv[++i];
         }
     }
 
@@ -65,12 +68,15 @@ int main(int argc, char ** argv) {
     }
 
     quant::Qwen35Tokenizer tok;
-    if (!tok.load_from_dir(model_dir)) {
+    if (tokenizer_gguf != nullptr && !tok.load_from_gguf(tokenizer_gguf)) {
+        std::fprintf(stderr, "failed to load tokenizer from --tokenizer-gguf %s (explicit choice; no fallback)\n", tokenizer_gguf);
+        return 1;
+    } else if (!tok.load_from_dir(model_dir) && tokenizer_gguf == nullptr) {
         std::vector<std::string> cands;
         if (model_path.size() >= 5 && model_path.compare(model_path.size() - 5, 5, ".gguf") == 0)
             cands.push_back(model_path);
-        cands.push_back(model_dir + "/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf");
-        cands.push_back(model_dir + "/Bonsai-2.5-27B.gguf");
+        // No model-specific filename is baked in: embedded-tokenizer
+        // fallback is the given model itself (see quant_chat.cpp).
         bool ok = false;
         for (auto & c : cands) {
             if (tok.load_from_gguf(c)) {
