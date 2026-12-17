@@ -1,4 +1,4 @@
-# Third-Party Notices — llama.cpp / quant-tensor migration foundation
+# Third-Party Notices — migration foundation
 
 This file is the attribution machinery required before any upstream code is
 imported into Transformers-Fusion (see slice-8 licence audit, Fusion
@@ -12,13 +12,9 @@ change notices; copyright/attribution notices retained in source form).
 
 | Source | Pinned commit | Reference checkout |
 |---|---|---|
-| quant-tensor-org/llama.cpp (master) | `4f96610ea3b7f35e27e16664dd5f3ece21cde843` | `_ref/llama.cpp` (Fusion superproject) |
-| quant-tensor-org/quant-tensor (master) | `4b326040f9303c302abf1ab9703261be2286b167` | `_ref/quant-tensor` (Fusion superproject) |
+| ggml-org/llama.cpp (master) | `4f96610ea3b7f35e27e16664dd5f3ece21cde843` | (Fusion superproject) |
 
-The llama.cpp pin's `scripts/sync-quant-tensor.last` contains exactly the quant-tensor pin
-above: llama.cpp's `quant-tensor/` subtree is synced from the standalone quant-tensor repo.
-
-## quant-tensor / llama.cpp — MIT License
+## llama.cpp — MIT License
 
 ```
 MIT License
@@ -44,13 +40,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-Import rules for quant-tensor/llama.cpp-origin code:
+Import rules for llama.cpp-origin code:
 
 - Keep the upstream notice above in this file for every imported portion;
   do not re-head MIT files with a plain Apache header as if original work.
 - Mark every modified imported file with a prominent change notice
   (Apache-2.0 §4(b)): upstream path + pinned commit + what was changed.
-- Record each import in the patch ledger (`docs/llama-patch-agent.md`).
+- Record each import in the patch ledger.
 
 ## Sub-licence inventory (status at foundation slice)
 
@@ -71,9 +67,9 @@ Evidenced present in the pinned upstream tree (not present in this repo yet):
 | sha256 (`vendor/hash/sha256`) | Public domain — `vendor/hash/sha256/LICENSE`: "2010-06-11 : Igor Pavlov : Public domain" (licence text read for this slice) | **Imported (L3 model-server slice)** — `third_party/hash/sha256/{sha256.h,sha256.c,LICENSE}` |
 | rotate-bits (`vendor/hash/rotate-bits`) | MIT, William Casarin (`vendor/hash/rotate-bits/LICENSE.md`, retained verbatim in `third_party/hash/rotate-bits/LICENSE.md`) | **Imported (L3 model-server slice)** — `third_party/hash/rotate-bits/rotate-bits.h` (sha256 dependency) |
 
-| Unsloth + Unsloth-Zoo source review (scratch `.ref`, no repo import) | Unsloth `.ref/unsloth` commit `8fe88b79644f22ef2b040d914f90800cee4deed7`: top-level `LICENSE` Apache-2.0; `COPYING`; per-file SPDX notices remain (e.g. `_gc_kwargs.py` `AGPL-3.0-only`); Unsloth `pyproject.toml` requires `unsloth_zoo>=2026.12.3`; Unsloth-Zoo repo reports LGPL-3.0. Top-level licence alone is not per-file clearance | **No Unsloth/Unsloth-Zoo code imported.** Public docs + repo evidence read as specs; Fusion additions are independently authored C++20; provenance in `docs/unsloth-training-adoption.md`, `docs/hf-quant-adapters.md`. No new obligations from this slice; any future vendored copy needs per-file licence review + notices |
-| quant-format-adapters (`third_party/quant-format-adapters/`, slice/hf-quants) | **Fusion-authored clean-room code - zero vendored third-party code.** GPTQ/AWQ/bitsandbytes/FP8/EXL3-classic input-side checkpoint dequantizers reimplemented from public format specs/papers (per-format provenance + assumption tags in that directory's `README.md`); `.ref` checkouts were read as specs only, no code imported, so no new licence obligations arise from this directory |
-| Checkpoint-format reference clones review (scratch `.ref`, no repo import) | `.ref/gptq` (IST-DASLab/gptq, Apache-2.0), `.ref/awq` (mit-han-lab/llm-awq, MIT), `.ref/autoawq` (casper-hansen/AutoAWQ, MIT), `.ref/auto_gptq` (ModelCloud/GPTQModel, Apache-2.0 `licenses/LICENSE.apache` plus a `licenses/SWORDFISH` AGPL-3.0 text file present in that checkout), `.ref/bitsandbytes` (bitsandbytes-foundation, MIT), `.ref/exllamav3` (turboderp-org, MIT) — per-file notices still govern | **No code imported from any clone.** Read as format evidence only (packing layouts, scalar references); implementations are independently authored C++20. Any future vendored copy requires per-file licence review + notices here |
+| Unsloth + Unsloth-Zoo source review | Unsloth commit `8fe88b79644f22ef2b040d914f90800cee4deed7`: top-level `LICENSE` Apache-2.0; `COPYING`; per-file SPDX notices remain (e.g. `_gc_kwargs.py` `AGPL-3.0-only`); Unsloth `pyproject.toml` requires `unsloth_zoo>=2026.12.3`; Unsloth-Zoo repo reports LGPL-3.0. Top-level licence alone is not per-file clearance | **No Unsloth/Unsloth-Zoo code imported.** Public docs + repo evidence read as specs; Fusion additions are independently authored C++20. No new obligations from this slice; any future vendored copy needs per-file licence review + notices |
+| quant-format-adapters (`third_party/quant-format-adapters/`, slice/hf-quants) | **Fusion-authored clean-room code - zero vendored third-party code.** GPTQ/AWQ/bitsandbytes/FP8/EXL3-classic input-side checkpoint dequantizers reimplemented from public format specs/papers (per-format provenance + assumption tags in that directory's `README.md`); checkouts were read as specs only, no code imported, so no new licence obligations arise from this directory |
+| Checkpoint-format reference clones review | (IST-DASLab/gptq, Apache-2.0), (mit-han-lab/llm-awq, MIT), (casper-hansen/AutoAWQ, MIT), (ModelCloud/GPTQModel, Apache-2.0 `licenses/LICENSE.apache` plus a `licenses/SWORDFISH` AGPL-3.0 text file present in that checkout), (bitsandbytes-foundation, MIT), `.ref/exllamav3` (turboderp-org, MIT) — per-file notices still govern | **No code imported from any clone.** Read as format evidence only (packing layouts, scalar references); implementations are independently authored C++20. Any future vendored copy requires per-file licence review + notices here |
 
 NOT yet cleared — contents not yet read licence-by-licence; no code from
 these sources may be imported until each licence text is read and added
@@ -101,7 +97,7 @@ small deps for it, licence headers retained in-tree:
   `LICENSE` in dir) + MIT rotate-bits (William Casarin, `LICENSE.md` in
   subdir) + renamed C++ hex wrapper (`fusion_mtmd_hash_*`).
 
-Dropped in this slice (recorded in `docs/fusion-mtmd-port.md`):
+Dropped in this slice:
 deprecation-warning stub exes, `legacy-models/*.py`, debug tool exe.
 
 ## Alternatives baselines (reference only — no code imported)
@@ -125,14 +121,12 @@ plus the MIT-licensed common-layer translations under `src/common/` and
 `include/fusion/common/` (each file carries its Apache-2.0 s.4(b) change
 notice with the pinned upstream path; the upstream MIT notice above covers
 them).
-Last updated: 2026-12-06 (Slice A foundation, branch
-`feat/llama-provenance-foundation`). No upstream code is present in this
-repo yet at the time of writing; this file precedes the first import.
+Last updated: 2026-12-06 (Slice A foundation, branch.
+No upstream code is present in this repo yet at the time of writing; this file precedes the first import.
 
 ## L3 model-server slice imports (2026-12-06, branch `slice/l3-server`)
 
-Vendored under `third_party/` from the pinned upstream tree @ `4f96610`
-(reference `_ref/llama.cpp`), each with its licence text retained in-tree:
+Vendored under `third_party/` from the pinned upstream tree @ `4f96610` each with its licence text retained in-tree:
 
 - `third_party/cpp-httplib/` — cpp-httplib (httplib.h/.cpp), MIT, Copyright
   (c) 2017 yhirose; full text in its `LICENSE`.
@@ -152,10 +146,9 @@ per Apache-2.0 section 4(b) above.
 
 ## HF Transformers — Apache-2.0 spec-derived material (HF wave, 2026-12-07)
 
-Reference checkout: superproject `.ref/transformers` (no own `.git`;
+Reference checkout: superproject (no own `.git`;
 `__version__ = "5.27.0.dev0"` in `src/transformers/__init__.py`; repo-root
 `LICENSE` is Apache-2.0, "Copyright 2018- The Hugging Face team").
-Full mapping register: `docs/hf-transformers-inventory.md`.
 
 What was derived (semantics reimplemented in original C++20; no upstream
 Python code copied, no vendored files):
