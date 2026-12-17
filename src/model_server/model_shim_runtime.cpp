@@ -733,15 +733,13 @@ bool build_manifest_kv(const ModelWireFile & wire, quant::FusionFileManifest & m
                         }
                         manifest.kv[key] = std::move(v);
                     } else if (elem == T::Int32) {
+                        // Signed arrays (e.g. prism.hadamard.sign_values are
+                        // legitimately -1/+1) belong in kArrI32; forcing them
+                        // into kArrU32 rejected every Bonsai GGUF at load.
                         KV v;
-                        v.kind = KV::Kind::kArrU32;
+                        v.kind = KV::Kind::kArrI32;
                         for (const auto & e : value.array_value) {
-                            if (e.signed_value < 0 || e.signed_value > std::numeric_limits<uint32_t>::max()) {
-                                error = "metadata int32 array '" + key +
-                                        "' has a negative/out-of-range element the arch manifest cannot represent";
-                                return false;
-                            }
-                            v.arr_u32.push_back(static_cast<uint32_t>(e.signed_value));
+                            v.arr_i32.push_back(static_cast<int32_t>(e.signed_value));
                         }
                         manifest.kv[key] = std::move(v);
                     } else if (elem == T::Float32) {
