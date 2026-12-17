@@ -125,9 +125,9 @@ struct fusion_model_vocab {
 };
 
 enum class fusion_model_container_kind {
-    kTiny,  // FTINY001 test container
-    kGguf,  // general GGUF text container
-    kQuant, // native .quant (QUA1) container
+    kTiny,   // FTINY001 test container
+    kGguf,   // general GGUF text container
+    kQuant,  // native .quant (QUA1) container
 };
 
 // Arch-graph containers (recorded builder graph + executor decode).
@@ -148,9 +148,9 @@ struct fusion_model {
     int32_t n_embd = 0;
     float norm_eps = 1e-5f;
     float logits_scale = 2.0f;
-    fusion_model_vocab * vocab_obj = nullptr; // owned
-    std::vector<float> tok_embd;              // tiny only: [n_vocab][n_embd]
-    std::vector<float> out_w;                 // tiny only: [n_vocab][n_embd]
+    fusion_model_vocab * vocab_obj = nullptr;  // owned
+    std::vector<float> tok_embd;               // tiny only: [n_vocab][n_embd]
+    std::vector<float> out_w;                  // tiny only: [n_vocab][n_embd]
 
     // GGUF only (OPT-SRVLOAD-1: decoded once at load into flat F32/I32
     // buffers keyed by wire tensor name; decode hands out pointers
@@ -159,7 +159,7 @@ struct fusion_model {
     std::string arch_wire;
     std::unordered_map<std::string, std::vector<float>> weights_f32;
     std::unordered_map<std::string, std::vector<int32_t>> weights_i32;
-    std::string tok_embd_name; // wire name of the arch tok_embd tensor
+    std::string tok_embd_name;  // wire name of the arch tok_embd tensor
     // Ordered stringified metadata for the meta_* surface (GGUF only).
     std::vector<std::pair<std::string, std::string>> meta_entries;
     std::unordered_map<std::string, std::string> meta_by_key;
@@ -196,13 +196,13 @@ struct TinyArchStub : quant::FusionArchModelBase {
     TinyArchStub() : quant::FusionArchModelBase(quant::QuantArch::Clip) {}
     void load_arch_hparams(quant::FusionArchLoader &) override {}
     void load_arch_tensors(quant::FusionArchLoader &) override {}
-    std::unique_ptr<quant::FusionArchGraphContext> build_arch_graph(
-        quant::FusionUbatch, quant::FusionArchCparams) const override {
-        return nullptr; // the tiny graph is recorded directly by the runtime
+    std::unique_ptr<quant::FusionArchGraphContext> build_arch_graph(quant::FusionUbatch,
+                                                                    quant::FusionArchCparams) const override {
+        return nullptr;  // the tiny graph is recorded directly by the runtime
     }
 };
 
-} // namespace
+}  // namespace
 #endif
 
 // One per-sequence snapshot at a folded position. len == number of
@@ -222,10 +222,10 @@ struct FusionSeqSnapshot {
 // named recurrent state map and position count per fusion_model_seq_id,
 // folded on a single-position graph run per position per sequence).
 struct FusionSeqState {
-    quant::FusionKvCache kv;      // per kAttn node, in recorded order
-    quant::FusionStateMap state;  // named recurrent/SSM/conv state
-    int64_t len = 0;              // positions already folded
-    std::vector<FusionSeqSnapshot> snapshots; // snapshots[k] = state after k folded positions
+    quant::FusionKvCache kv;                   // per kAttn node, in recorded order
+    quant::FusionStateMap state;               // named recurrent/SSM/conv state
+    int64_t len = 0;                           // positions already folded
+    std::vector<FusionSeqSnapshot> snapshots;  // snapshots[k] = state after k folded positions
 };
 #endif
 
@@ -236,7 +236,7 @@ struct fusion_model_context {
     uint32_t n_batch = 0;
     uint32_t n_ubatch = 0;
 
-    fusion_context * seam = nullptr; // owned, created/destroyed with the context
+    fusion_context * seam = nullptr;  // owned, created/destroyed with the context
     std::unique_ptr<fusion_model_memory> memory_obj;
 
     // Logits of the most recent decode, keyed by batch position. Positions
@@ -307,38 +307,42 @@ using seq_intervals_t = std::map<fusion_model_seq_id, std::vector<std::pair<int3
 void seq_intervals_add(seq_intervals_t & ranges, fusion_model_seq_id seq_id, int32_t pos) {
     auto & ivs = ranges[seq_id];
     size_t i = 0;
-    while (i < ivs.size() && ivs[i].second + 1 < pos) ++i;
+    while (i < ivs.size() && ivs[i].second + 1 < pos)
+        ++i;
     if (i == ivs.size()) {
         ivs.emplace_back(pos, pos);
         return;
     }
     if (ivs[i].first > pos + 1) {
-        ivs.insert(ivs.begin() + (std::ptrdiff_t) i, {pos, pos});
+        ivs.insert(ivs.begin() + (std::ptrdiff_t) i, { pos, pos });
         return;
     }
     ivs[i].first = std::min(ivs[i].first, pos);
     ivs[i].second = std::max(ivs[i].second, pos);
     while (i + 1 < ivs.size() && ivs[i + 1].first <= ivs[i].second + 1) {
         ivs[i].second = std::max(ivs[i].second, ivs[i + 1].second);
-        ivs.erase(ivs.begin() + (std::ptrdiff_t) (i + 1));
+        ivs.erase(ivs.begin() + (std::ptrdiff_t)(i + 1));
     }
 }
 
 // Remove inclusive [lo,hi] from one sequence's intervals (splitting as
 // needed). Returns false when the sequence is unknown.
-bool seq_intervals_remove(seq_intervals_t & ranges, fusion_model_seq_id seq_id,
-                          int32_t lo, int32_t hi) {
+bool seq_intervals_remove(seq_intervals_t & ranges, fusion_model_seq_id seq_id, int32_t lo, int32_t hi) {
     auto it = ranges.find(seq_id);
-    if (it == ranges.end()) return false;
-    if (hi < lo) return true;
+    if (it == ranges.end())
+        return false;
+    if (hi < lo)
+        return true;
     std::vector<std::pair<int32_t, int32_t>> kept;
     for (auto & [a, b] : it->second) {
         if (b < lo || a > hi) {
             kept.emplace_back(a, b);
             continue;
         }
-        if (a < lo) kept.emplace_back(a, lo - 1);
-        if (b > hi) kept.emplace_back(hi + 1, b);
+        if (a < lo)
+            kept.emplace_back(a, lo - 1);
+        if (b > hi)
+            kept.emplace_back(hi + 1, b);
     }
     it->second = std::move(kept);
     return true;
@@ -348,7 +352,8 @@ void seq_intervals_coalesce_sort(std::vector<std::pair<int32_t, int32_t>> & ivs)
     std::sort(ivs.begin(), ivs.end());
     std::vector<std::pair<int32_t, int32_t>> out;
     for (auto & pr : ivs) {
-        if (pr.first > pr.second) continue;
+        if (pr.first > pr.second)
+            continue;
         if (!out.empty() && pr.first <= out.back().second + 1) {
             out.back().second = std::max(out.back().second, pr.second);
         } else {
@@ -358,7 +363,7 @@ void seq_intervals_coalesce_sort(std::vector<std::pair<int32_t, int32_t>> & ivs)
     ivs = std::move(out);
 }
 
-} // namespace
+}  // namespace
 
 namespace {
 
@@ -367,15 +372,15 @@ bool read_exact(std::ifstream & in, void * dst, size_t n) {
 }
 
 uint32_t load_u32_le(const unsigned char * p) {
-    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
 }
 
 int64_t now_us() {
     return fusion_tensor_time_us();
 }
 
-} // namespace
+}  // namespace
 
 static fusion_model * load_tiny_container(const char * path, std::string * error) {
     auto fail = [&](const std::string & msg) -> fusion_model * {
@@ -409,7 +414,7 @@ static fusion_model * load_tiny_container(const char * path, std::string * error
     if (!read_exact(in, header_bytes, sizeof(header_bytes))) {
         return fail(std::string("truncated FTINY001 header in '") + path + "'");
     }
-    uint32_t header[8] = {}; // n_vocab, n_embd, n_ctx_train, bos, eos, eot, eps_bits, scale_bits
+    uint32_t header[8] = {};  // n_vocab, n_embd, n_ctx_train, bos, eos, eot, eps_bits, scale_bits
     for (int i = 0; i < 8; ++i) {
         header[i] = load_u32_le(header_bytes + i * 4);
     }
@@ -433,9 +438,9 @@ static fusion_model * load_tiny_container(const char * path, std::string * error
     if (n_ctx_train == 0) {
         return fail("FTINY001 header: n_ctx_train is zero (server requires a positive training context)");
     }
-    for (auto [name, id] : {std::pair<const char *, uint32_t>{"bos_id", bos_id},
-                            std::pair<const char *, uint32_t>{"eos_id", eos_id},
-                            std::pair<const char *, uint32_t>{"eot_id", eot_id}}) {
+    for (auto [name, id] :
+         { std::pair<const char *, uint32_t>{ "bos_id", bos_id }, std::pair<const char *, uint32_t>{ "eos_id", eos_id },
+           std::pair<const char *, uint32_t>{ "eot_id", eot_id } }) {
         if (id != 0xFFFFFFFFu && id >= n_vocab) {
             return fail(std::string("FTINY001 header: ") + name + " out of range (" + std::to_string(id) + ")");
         }
@@ -545,22 +550,25 @@ uint64_t wire_element_count(const ModelWireTensor & tensor, bool & ok) {
 // Decode one wire tensor to F32 (is_i32=false) or I32 (is_i32=true).
 // Returns false with a named error on unsupported wire type codes,
 // block-divisibility violations and payload size mismatches.
-bool decode_wire_tensor(const ModelWireTensor & tensor, std::vector<float> & f32_out,
-                        std::vector<int32_t> & i32_out, bool & is_i32, std::string & error) {
+bool decode_wire_tensor(const ModelWireTensor & tensor,
+                        std::vector<float> & f32_out,
+                        std::vector<int32_t> & i32_out,
+                        bool & is_i32,
+                        std::string & error) {
     bool ok = true;
     const uint64_t elems = wire_element_count(tensor, ok);
     if (!ok) {
         error = "element count overflow from dims";
         return false;
     }
-    return quant::dequantize_wire_tensor(tensor.data_type, elems, tensor.bytes.data(), tensor.bytes.size(),
-                                         f32_out, i32_out, is_i32, error);
+    return quant::dequantize_wire_tensor(tensor.data_type, elems, tensor.bytes.data(), tensor.bytes.size(), f32_out,
+                                         i32_out, is_i32, error);
 }
 
 // Fusion-order dims {ne0..ne3} from wire-order dims (innermost first on
 // the wire, so the wire list reversed is Fusion ne0..ne3).
 std::array<int64_t, 4> fusion_dims_from_wire(const ModelWireTensor & tensor) {
-    std::array<int64_t, 4> ne{1, 1, 1, 1};
+    std::array<int64_t, 4> ne{ 1, 1, 1, 1 };
     const size_t nd = tensor.dimensions.size();
     for (size_t i = 0; i < nd && i < 4; ++i) {
         ne[i] = static_cast<int64_t>(tensor.dimensions[nd - 1 - i]);
@@ -576,10 +584,15 @@ bool build_metadata_capture(const ModelWireFile & wire, quant::MetadataCapture &
     using T = ModelWireValueType;
     for (const auto & [key, value] : wire.metadata) {
         switch (value.type) {
-            case T::UInt8: case T::UInt16: case T::UInt32:
+            case T::UInt8:
+            case T::UInt16:
+            case T::UInt32:
                 capture.set_u32(key, static_cast<uint32_t>(value.unsigned_value));
                 break;
-            case T::Int8: case T::Int16: case T::Int32: case T::Int64:
+            case T::Int8:
+            case T::Int16:
+            case T::Int32:
+            case T::Int64:
                 capture.set_i64(key, value.signed_value);
                 break;
             case T::UInt64:
@@ -597,64 +610,65 @@ bool build_metadata_capture(const ModelWireFile & wire, quant::MetadataCapture &
             case T::String:
                 capture.set_string(key, value.string_value);
                 break;
-            case T::Array: {
-                const T elem = value.element_type;
-                if (elem == T::String) {
-                    std::vector<std::string> arr;
-                    arr.reserve(value.array_value.size());
-                    for (const auto & e : value.array_value) {
-                        auto s = e.as_string();
-                        if (!s) {
-                            error = "metadata array '" + key + "' has a non-string element";
-                            return false;
+            case T::Array:
+                {
+                    const T elem = value.element_type;
+                    if (elem == T::String) {
+                        std::vector<std::string> arr;
+                        arr.reserve(value.array_value.size());
+                        for (const auto & e : value.array_value) {
+                            auto s = e.as_string();
+                            if (!s) {
+                                error = "metadata array '" + key + "' has a non-string element";
+                                return false;
+                            }
+                            arr.push_back(std::move(*s));
                         }
-                        arr.push_back(std::move(*s));
-                    }
-                    capture.set_string_array(key, std::move(arr));
-                } else if (elem == T::Float32) {
-                    std::vector<float> arr;
-                    arr.reserve(value.array_value.size());
-                    for (const auto & e : value.array_value) {
-                        arr.push_back(static_cast<float>(e.float_value));
-                    }
-                    capture.set(key, quant::MetadataEntry::make_f32_array(std::move(arr)));
-                } else if (elem == T::Float64) {
-                    std::vector<double> arr;
-                    arr.reserve(value.array_value.size());
-                    for (const auto & e : value.array_value) {
-                        arr.push_back(e.float_value);
-                    }
-                    capture.set(key, quant::MetadataEntry::make_f64_array(std::move(arr)));
-                } else if (elem == T::Int32 || elem == T::Int16 || elem == T::Int8) {
-                    std::vector<int32_t> arr;
-                    arr.reserve(value.array_value.size());
-                    for (const auto & e : value.array_value) {
-                        arr.push_back(static_cast<int32_t>(e.signed_value));
-                    }
-                    capture.set(key, quant::MetadataEntry::make_i32_array(std::move(arr)));
-                } else if (elem == T::UInt32 || elem == T::UInt16 || elem == T::UInt64) {
-                    std::vector<int32_t> arr;
-                    arr.reserve(value.array_value.size());
-                    for (const auto & e : value.array_value) {
-                        if (e.unsigned_value > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
-                            error = "metadata array '" + key + "' has an element exceeding int32 range";
-                            return false;
+                        capture.set_string_array(key, std::move(arr));
+                    } else if (elem == T::Float32) {
+                        std::vector<float> arr;
+                        arr.reserve(value.array_value.size());
+                        for (const auto & e : value.array_value) {
+                            arr.push_back(static_cast<float>(e.float_value));
                         }
-                        arr.push_back(static_cast<int32_t>(e.unsigned_value));
+                        capture.set(key, quant::MetadataEntry::make_f32_array(std::move(arr)));
+                    } else if (elem == T::Float64) {
+                        std::vector<double> arr;
+                        arr.reserve(value.array_value.size());
+                        for (const auto & e : value.array_value) {
+                            arr.push_back(e.float_value);
+                        }
+                        capture.set(key, quant::MetadataEntry::make_f64_array(std::move(arr)));
+                    } else if (elem == T::Int32 || elem == T::Int16 || elem == T::Int8) {
+                        std::vector<int32_t> arr;
+                        arr.reserve(value.array_value.size());
+                        for (const auto & e : value.array_value) {
+                            arr.push_back(static_cast<int32_t>(e.signed_value));
+                        }
+                        capture.set(key, quant::MetadataEntry::make_i32_array(std::move(arr)));
+                    } else if (elem == T::UInt32 || elem == T::UInt16 || elem == T::UInt64) {
+                        std::vector<int32_t> arr;
+                        arr.reserve(value.array_value.size());
+                        for (const auto & e : value.array_value) {
+                            if (e.unsigned_value > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+                                error = "metadata array '" + key + "' has an element exceeding int32 range";
+                                return false;
+                            }
+                            arr.push_back(static_cast<int32_t>(e.unsigned_value));
+                        }
+                        capture.set(key, quant::MetadataEntry::make_i32_array(std::move(arr)));
+                    } else if (elem == T::UInt8) {
+                        std::vector<uint8_t> arr;
+                        arr.reserve(value.array_value.size());
+                        for (const auto & e : value.array_value) {
+                            arr.push_back(static_cast<uint8_t>(e.unsigned_value));
+                        }
+                        capture.set(key, quant::MetadataEntry::make_u8_array(std::move(arr)));
                     }
-                    capture.set(key, quant::MetadataEntry::make_i32_array(std::move(arr)));
-                } else if (elem == T::UInt8) {
-                    std::vector<uint8_t> arr;
-                    arr.reserve(value.array_value.size());
-                    for (const auto & e : value.array_value) {
-                        arr.push_back(static_cast<uint8_t>(e.unsigned_value));
-                    }
-                    capture.set(key, quant::MetadataEntry::make_u8_array(std::move(arr)));
+                    // Other element kinds (bool arrays) have no capture
+                    // field and are not read by the vocab loader.
+                    break;
                 }
-                // Other element kinds (bool arrays) have no capture
-                // field and are not read by the vocab loader.
-                break;
-            }
         }
     }
     return true;
@@ -668,10 +682,14 @@ bool build_manifest_kv(const ModelWireFile & wire, quant::FusionFileManifest & m
     using KV = quant::FusionKvValue;
     for (const auto & [key, value] : wire.metadata) {
         switch (value.type) {
-            case T::UInt8: case T::UInt16: case T::UInt32:
+            case T::UInt8:
+            case T::UInt16:
+            case T::UInt32:
                 manifest.kv[key] = KV::make_u32(static_cast<uint32_t>(value.unsigned_value));
                 break;
-            case T::Int8: case T::Int16: case T::Int32:
+            case T::Int8:
+            case T::Int16:
+            case T::Int32:
                 manifest.kv[key] = KV::make_i32(static_cast<int32_t>(value.signed_value));
                 break;
             case T::UInt64:
@@ -692,51 +710,52 @@ bool build_manifest_kv(const ModelWireFile & wire, quant::FusionFileManifest & m
             case T::String:
                 manifest.kv[key] = KV::make_str(value.string_value);
                 break;
-            case T::Array: {
-                const T elem = value.element_type;
-                if (elem == T::String) {
-                    KV v;
-                    v.kind = KV::Kind::kArrStr;
-                    for (const auto & e : value.array_value) {
-                        auto s = e.as_string();
-                        if (!s) {
-                            error = "metadata array '" + key + "' has a non-string element";
-                            return false;
+            case T::Array:
+                {
+                    const T elem = value.element_type;
+                    if (elem == T::String) {
+                        KV v;
+                        v.kind = KV::Kind::kArrStr;
+                        for (const auto & e : value.array_value) {
+                            auto s = e.as_string();
+                            if (!s) {
+                                error = "metadata array '" + key + "' has a non-string element";
+                                return false;
+                            }
+                            v.arr_str.push_back(std::move(*s));
                         }
-                        v.arr_str.push_back(std::move(*s));
-                    }
-                    manifest.kv[key] = std::move(v);
-                } else if (elem == T::UInt32) {
-                    KV v;
-                    v.kind = KV::Kind::kArrU32;
-                    for (const auto & e : value.array_value) {
-                        v.arr_u32.push_back(static_cast<uint32_t>(e.unsigned_value));
-                    }
-                    manifest.kv[key] = std::move(v);
-                } else if (elem == T::Int32) {
-                    KV v;
-                    v.kind = KV::Kind::kArrU32;
-                    for (const auto & e : value.array_value) {
-                        if (e.signed_value < 0 || e.signed_value > std::numeric_limits<uint32_t>::max()) {
-                            error = "metadata int32 array '" + key +
-                                    "' has a negative/out-of-range element the arch manifest cannot represent";
-                            return false;
+                        manifest.kv[key] = std::move(v);
+                    } else if (elem == T::UInt32) {
+                        KV v;
+                        v.kind = KV::Kind::kArrU32;
+                        for (const auto & e : value.array_value) {
+                            v.arr_u32.push_back(static_cast<uint32_t>(e.unsigned_value));
                         }
-                        v.arr_u32.push_back(static_cast<uint32_t>(e.signed_value));
+                        manifest.kv[key] = std::move(v);
+                    } else if (elem == T::Int32) {
+                        KV v;
+                        v.kind = KV::Kind::kArrU32;
+                        for (const auto & e : value.array_value) {
+                            if (e.signed_value < 0 || e.signed_value > std::numeric_limits<uint32_t>::max()) {
+                                error = "metadata int32 array '" + key +
+                                        "' has a negative/out-of-range element the arch manifest cannot represent";
+                                return false;
+                            }
+                            v.arr_u32.push_back(static_cast<uint32_t>(e.signed_value));
+                        }
+                        manifest.kv[key] = std::move(v);
+                    } else if (elem == T::Float32) {
+                        KV v;
+                        v.kind = KV::Kind::kArrF32;
+                        for (const auto & e : value.array_value) {
+                            v.arr_f32.push_back(static_cast<float>(e.float_value));
+                        }
+                        manifest.kv[key] = std::move(v);
                     }
-                    manifest.kv[key] = std::move(v);
-                } else if (elem == T::Float32) {
-                    KV v;
-                    v.kind = KV::Kind::kArrF32;
-                    for (const auto & e : value.array_value) {
-                        v.arr_f32.push_back(static_cast<float>(e.float_value));
-                    }
-                    manifest.kv[key] = std::move(v);
+                    // Other element kinds: not representable in the
+                    // manifest and not read by arch loaders; skipped.
+                    break;
                 }
-                // Other element kinds: not representable in the
-                // manifest and not read by arch loaders; skipped.
-                break;
-            }
         }
     }
     return true;
@@ -746,11 +765,18 @@ std::string meta_value_string(const ModelWireValue & value) {
     using T = ModelWireValueType;
     char buf[64] = {};
     switch (value.type) {
-        case T::UInt8: case T::UInt16: case T::UInt32: case T::UInt64:
+        case T::UInt8:
+        case T::UInt16:
+        case T::UInt32:
+        case T::UInt64:
             return std::to_string(value.unsigned_value);
-        case T::Int8: case T::Int16: case T::Int32: case T::Int64:
+        case T::Int8:
+        case T::Int16:
+        case T::Int32:
+        case T::Int64:
             return std::to_string(value.signed_value);
-        case T::Float32: case T::Float64:
+        case T::Float32:
+        case T::Float64:
             std::snprintf(buf, sizeof(buf), "%g", value.float_value);
             return buf;
         case T::Bool:
@@ -763,7 +789,12 @@ std::string meta_value_string(const ModelWireValue & value) {
     return "";
 }
 
-fusion_model * load_from_model_wire(ModelWireFile & wire, uint64_t file_size, const char * path, std::string * error, const char * label, fusion_model_container_kind kind) {
+fusion_model * load_from_model_wire(ModelWireFile & wire,
+                                    uint64_t file_size,
+                                    const char * path,
+                                    std::string * error,
+                                    const char * label,
+                                    fusion_model_container_kind kind) {
     auto fail = [&](const std::string & msg) -> fusion_model * {
         if (error != nullptr) {
             *error = msg;
@@ -790,17 +821,20 @@ fusion_model * load_from_model_wire(ModelWireFile & wire, uint64_t file_size, co
         std::set<std::string> seen;
         for (const auto & tensor : wire.tensors) {
             if (tensor.name.empty()) {
-                return fail(std::string(std::string(label) + " tensor table in '") + path + "': tensor with empty name");
+                return fail(std::string(std::string(label) + " tensor table in '") + path +
+                            "': tensor with empty name");
             }
             if (!seen.insert(tensor.name).second) {
-                return fail(std::string(std::string(label) + " tensor table in '") + path + "': duplicate tensor '" + tensor.name + "'");
+                return fail(std::string(std::string(label) + " tensor table in '") + path + "': duplicate tensor '" +
+                            tensor.name + "'");
             }
             std::vector<float> f32_data;
             std::vector<int32_t> i32_data;
             bool is_i32 = false;
             std::string decode_error;
             if (!decode_wire_tensor(tensor, f32_data, i32_data, is_i32, decode_error)) {
-                return fail(std::string(std::string(label) + " tensor '") + tensor.name + "' in '" + path + "': " + decode_error);
+                return fail(std::string(std::string(label) + " tensor '") + tensor.name + "' in '" + path +
+                            "': " + decode_error);
             }
             for (float v : f32_data) {
                 if (!std::isfinite(v)) {
@@ -809,8 +843,7 @@ fusion_model * load_from_model_wire(ModelWireFile & wire, uint64_t file_size, co
                 }
             }
             manifest.tensors[tensor.name] = fusion_dims_from_wire(tensor);
-            manifest.tensor_types[tensor.name] =
-                is_i32 ? quant::ArchElemType::I32 : quant::ArchElemType::F32;
+            manifest.tensor_types[tensor.name] = is_i32 ? quant::ArchElemType::I32 : quant::ArchElemType::F32;
             if (is_i32) {
                 weights_i32.emplace(tensor.name, std::move(i32_data));
             } else {
@@ -836,7 +869,8 @@ fusion_model * load_from_model_wire(ModelWireFile & wire, uint64_t file_size, co
     try {
         quant::ArchFactoryResult factory = quant::make_arch_model(*arch, manifest);
         if (!factory.model) {
-            return fail(std::string(std::string(label) + " arch '") + arch_wire + "' in '" + path + "': " + factory.error);
+            return fail(std::string(std::string(label) + " arch '") + arch_wire + "' in '" + path +
+                        "': " + factory.error);
         }
         const quant::FusionArchHyperparams & hp = factory.model->hparams();
         const uint32_t n_ctx_train = hp.n_ctx_train;
@@ -850,8 +884,7 @@ fusion_model * load_from_model_wire(ModelWireFile & wire, uint64_t file_size, co
         }
         if (hp_n_vocab == 0) {
             return fail(std::string(std::string(label) + " arch '") + arch_wire + "' in '" + path +
-                        "': no vocab size (neither '" + arch_wire +
-                        ".vocab_size' nor a tokenizer.ggml.tokens list)");
+                        "': no vocab size (neither '" + arch_wire + ".vocab_size' nor a tokenizer.ggml.tokens list)");
         }
 
         // Vocab from GGUF tokenizer metadata; unsupported tokenizer
@@ -874,8 +907,8 @@ fusion_model * load_from_model_wire(ModelWireFile & wire, uint64_t file_size, co
                         "': unsupported tokenizer type for server generation (vocab resolves to type none)");
         }
         if (vocab.n_tokens() != hp_n_vocab) {
-            return fail(std::string(std::string(label) + " vocab size mismatch for arch '") + arch_wire + "' in '" + path +
-                        "': tokenizer.ggml.tokens has " + std::to_string(vocab.n_tokens()) +
+            return fail(std::string(std::string(label) + " vocab size mismatch for arch '") + arch_wire + "' in '" +
+                        path + "': tokenizer.ggml.tokens has " + std::to_string(vocab.n_tokens()) +
                         " tokens but arch vocab_size is " + std::to_string(hp_n_vocab));
         }
 
@@ -917,7 +950,6 @@ fusion_model * load_from_model_wire(ModelWireFile & wire, uint64_t file_size, co
         return fail(std::string(std::string(label) + " arch '") + arch_wire + "' in '" + path + "': " + e.what());
     }
 }
-
 
 fusion_model * load_gguf_container(const char * path, std::string * error) {
     auto fail = [&](const std::string & msg) -> fusion_model * {
@@ -987,7 +1019,10 @@ namespace {
 
 bool quant_envelope_parse(const std::vector<uint8_t> & config, fusion_json & out, std::string & error) {
     if (config.size() < 8 || std::memcmp(config.data(), "FQM1", 4) != 0) {
-        error = "missing op: .quant container metadata section: missing FQM1 metadata envelope in .quant config blob (converter-written .quant files store config_size=0 with no arch/tokenizer metadata and cannot boot a server context)";
+        error =
+            "missing op: .quant container metadata section: missing FQM1 metadata envelope in .quant config blob "
+            "(converter-written .quant files store config_size=0 with no arch/tokenizer metadata and cannot boot a "
+            "server context)";
         return false;
     }
     uint32_t json_len = 0;
@@ -1009,7 +1044,7 @@ bool quant_envelope_parse(const std::vector<uint8_t> & config, fusion_json & out
     return true;
 }
 
-} // namespace
+}  // namespace
 
 fusion_model * load_quant_container(const char * path, std::string * error) {
     auto fail = [&](const std::string & msg) -> fusion_model * {
@@ -1089,29 +1124,34 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
             mv = ModelWireValue::make_float32(static_cast<float>(value.get<double>()));
         } else if (value.is_number_integer()) {
             const int64_t v = value.get<int64_t>();
-            mv = v < 0 ? ModelWireValue::make_int32(static_cast<int32_t>(v))
-                       : ModelWireValue::make_uint32(static_cast<uint32_t>(v));
+            mv = v < 0 ? ModelWireValue::make_int32(static_cast<int32_t>(v)) :
+                         ModelWireValue::make_uint32(static_cast<uint32_t>(v));
         } else if (value.is_array()) {
             if (!value.empty() && value.at(0).is_string()) {
                 std::vector<std::string> vals;
-                for (size_t i = 0; i < value.size(); i++) vals.push_back(value.at(i).get<std::string>());
+                for (size_t i = 0; i < value.size(); i++)
+                    vals.push_back(value.at(i).get<std::string>());
                 mv = ModelWireValue::make_string_array(std::move(vals));
             } else if (key.size() >= 7 && key.compare(key.size() - 7, 7, ".scores") == 0) {
                 std::vector<float> vals;
-                for (size_t i = 0; i < value.size(); i++) vals.push_back(static_cast<float>(value.at(i).get<double>()));
+                for (size_t i = 0; i < value.size(); i++)
+                    vals.push_back(static_cast<float>(value.at(i).get<double>()));
                 mv = ModelWireValue::make_float32_array(std::move(vals));
             } else {
                 bool any_neg = false;
                 for (size_t i = 0; i < value.size(); i++) {
-                    if (value.at(i).is_number_integer() && value.at(i).get<int64_t>() < 0) any_neg = true;
+                    if (value.at(i).is_number_integer() && value.at(i).get<int64_t>() < 0)
+                        any_neg = true;
                 }
                 if (any_neg) {
                     std::vector<int32_t> vals;
-                    for (size_t i = 0; i < value.size(); i++) vals.push_back(static_cast<int32_t>(value.at(i).get<int64_t>()));
+                    for (size_t i = 0; i < value.size(); i++)
+                        vals.push_back(static_cast<int32_t>(value.at(i).get<int64_t>()));
                     mv = ModelWireValue::make_int32_array(std::move(vals));
                 } else {
                     std::vector<uint32_t> vals;
-                    for (size_t i = 0; i < value.size(); i++) vals.push_back(static_cast<uint32_t>(value.at(i).get<uint64_t>()));
+                    for (size_t i = 0; i < value.size(); i++)
+                        vals.push_back(static_cast<uint32_t>(value.at(i).get<uint64_t>()));
                     mv = ModelWireValue::make_uint32_array(std::move(vals));
                 }
             }
@@ -1127,7 +1167,10 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
     for (const auto & kv : tensors_meta.items()) {
         bool found = false;
         for (const std::string & n : names) {
-            if (n == kv.key()) { found = true; break; }
+            if (n == kv.key()) {
+                found = true;
+                break;
+            }
         }
         if (!found) {
             return fail(std::string(".quant envelope tensor '") + kv.key() + "' in '" + path +
@@ -1136,17 +1179,15 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
     }
     for (const std::string & name : names) {
         if (!tensors_meta.contains(name)) {
-            return fail(std::string(".quant tensor '") + name + "' in '" + path +
-                        "': missing envelope dims entry");
+            return fail(std::string(".quant tensor '") + name + "' in '" + path + "': missing envelope dims entry");
         }
         const fusion_json & entry = tensors_meta.at(name);
         if (!entry.contains("dims") || !entry.at("dims").is_array() || entry.at("dims").empty()) {
-            return fail(std::string(".quant tensor '") + name + "' in '" + path +
-                        "': envelope dims missing or empty");
+            return fail(std::string(".quant tensor '") + name + "' in '" + path + "': envelope dims missing or empty");
         }
         ModelWireTensor tensor;
         tensor.name = name;
-        tensor.data_type = 0; // F32 (QuantReader dequantizes blocks to F32)
+        tensor.data_type = 0;  // F32 (QuantReader dequantizes blocks to F32)
         uint64_t numel = 1;
         for (size_t i = 0; i < entry.at("dims").size(); i++) {
             const uint64_t d = entry.at("dims").at(i).get<uint64_t>();
@@ -1162,9 +1203,8 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
                         "': QuantReader returned an empty/undecodable tensor");
         }
         if (static_cast<uint64_t>(t.numel()) != numel) {
-            return fail(std::string(".quant tensor '") + name + "' in '" + path +
-                        "': envelope dims numel " + std::to_string(numel) +
-                        " != payload numel " + std::to_string(t.numel()));
+            return fail(std::string(".quant tensor '") + name + "' in '" + path + "': envelope dims numel " +
+                        std::to_string(numel) + " != payload numel " + std::to_string(t.numel()));
         }
         tensor.bytes.resize(static_cast<size_t>(t.numel()) * sizeof(float));
         std::memcpy(tensor.bytes.data(), t.data<float>(), tensor.bytes.size());
@@ -1181,18 +1221,25 @@ fusion_model * load_quant_container(const char * path, std::string * error) {
     return load_from_model_wire(wire, file_size, path, error, ".quant (QUA1)", fusion_model_container_kind::kQuant);
 }
 
-bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
-                     std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr,
-                     bool * has_vision_out = nullptr, bool * has_audio_out = nullptr) {
+bool quant_peek_info(const char * path,
+                     uint32_t * n_ctx_train_out,
+                     std::string * arch_wire_out = nullptr,
+                     bool * has_chat_tmpl_out = nullptr,
+                     bool * has_vision_out = nullptr,
+                     bool * has_audio_out = nullptr) {
     quant::QuantReader reader(path);
     if (!reader.valid()) {
         return false;
     }
     auto clear_outs = [&]() {
-        if (arch_wire_out != nullptr) *arch_wire_out = "";
-        if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = false;
-        if (has_vision_out != nullptr) *has_vision_out = false;
-        if (has_audio_out != nullptr) *has_audio_out = false;
+        if (arch_wire_out != nullptr)
+            *arch_wire_out = "";
+        if (has_chat_tmpl_out != nullptr)
+            *has_chat_tmpl_out = false;
+        if (has_vision_out != nullptr)
+            *has_vision_out = false;
+        if (has_audio_out != nullptr)
+            *has_audio_out = false;
     };
     auto meta_bool = [](const fusion_json & meta, const char * key) -> bool {
         return meta.contains(key) && meta.at(key).is_boolean() && meta.at(key).get<bool>();
@@ -1212,9 +1259,12 @@ bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
                 clear_outs();
                 return false;
             }
-            if (n_ctx_train_out != nullptr) *n_ctx_train_out = ctx;
-            if (arch_wire_out != nullptr) *arch_wire_out = arch_s;
-            if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = has_chat;
+            if (n_ctx_train_out != nullptr)
+                *n_ctx_train_out = ctx;
+            if (arch_wire_out != nullptr)
+                *arch_wire_out = arch_s;
+            if (has_chat_tmpl_out != nullptr)
+                *has_chat_tmpl_out = has_chat;
             // vision/audio caps live in the same wire metadata
             // (clip.has_*_encoder bool keys); the peek helper does
             // not surface them, so read the wire metadata directly
@@ -1225,15 +1275,21 @@ bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
                 quant::adapters::read_model_wire_file(path, wire, io);
                 auto wire_bool = [&](const char * key) -> bool {
                     const ModelWireValue * v = wire.find_metadata(key);
-                    if (v == nullptr) return false;
-                    if (v->type == ModelWireValueType::Bool) return v->bool_value;
-                    if (auto u = v->as_unsigned()) return *u != 0;
-                    if (auto s = v->as_signed()) return *s != 0;
+                    if (v == nullptr)
+                        return false;
+                    if (v->type == ModelWireValueType::Bool)
+                        return v->bool_value;
+                    if (auto u = v->as_unsigned())
+                        return *u != 0;
+                    if (auto s = v->as_signed())
+                        return *s != 0;
                     return false;
                 };
                 if (io.ok) {
-                    if (has_vision_out != nullptr) *has_vision_out = wire_bool("clip.has_vision_encoder");
-                    if (has_audio_out != nullptr) *has_audio_out = wire_bool("clip.has_audio_encoder");
+                    if (has_vision_out != nullptr)
+                        *has_vision_out = wire_bool("clip.has_vision_encoder");
+                    if (has_audio_out != nullptr)
+                        *has_audio_out = wire_bool("clip.has_audio_encoder");
                 }
             }
             return true;
@@ -1272,20 +1328,26 @@ bool quant_peek_info(const char * path, uint32_t * n_ctx_train_out,
     if (n_ctx_train_out != nullptr) {
         *n_ctx_train_out = static_cast<uint32_t>(meta.at(key).get<uint64_t>());
     }
-    if (arch_wire_out != nullptr) *arch_wire_out = arch;
-    if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = meta.contains("tokenizer.chat_template");
-    if (has_vision_out != nullptr) *has_vision_out = meta_bool(meta, "clip.has_vision_encoder");
-    if (has_audio_out != nullptr) *has_audio_out = meta_bool(meta, "clip.has_audio_encoder");
+    if (arch_wire_out != nullptr)
+        *arch_wire_out = arch;
+    if (has_chat_tmpl_out != nullptr)
+        *has_chat_tmpl_out = meta.contains("tokenizer.chat_template");
+    if (has_vision_out != nullptr)
+        *has_vision_out = meta_bool(meta, "clip.has_vision_encoder");
+    if (has_audio_out != nullptr)
+        *has_audio_out = meta_bool(meta, "clip.has_audio_encoder");
     return true;
 }
-
 
 // Header-only GGUF peek for router/props listings: scans the KV
 // section (discarding values) for general.architecture and the
 // matching "<arch>.context_length"; tensor payloads are not read.
-bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
-                    std::string * arch_wire_out = nullptr, bool * has_chat_tmpl_out = nullptr,
-                    bool * has_vision_out = nullptr, bool * has_audio_out = nullptr) {
+bool gguf_peek_info(const char * path,
+                    uint32_t * n_ctx_train_out,
+                    std::string * arch_wire_out = nullptr,
+                    bool * has_chat_tmpl_out = nullptr,
+                    bool * has_vision_out = nullptr,
+                    bool * has_audio_out = nullptr) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         return false;
@@ -1301,13 +1363,15 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
     };
     auto read_u32le = [&](uint32_t & out) {
         unsigned char b[4] = {};
-        if (!read_exact_bytes(b, 4)) return false;
+        if (!read_exact_bytes(b, 4))
+            return false;
         out = load_u32_le(b);
         return true;
     };
     auto read_u64le = [&](uint64_t & out) {
         unsigned char b[8] = {};
-        if (!read_exact_bytes(b, 8)) return false;
+        if (!read_exact_bytes(b, 8))
+            return false;
         out = 0;
         for (int i = 0; i < 8; ++i) {
             out |= static_cast<uint64_t>(b[i]) << (8 * i);
@@ -1318,23 +1382,27 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
         char scratch[8192];
         while (n > 0) {
             const size_t chunk = static_cast<size_t>(std::min<uint64_t>(n, sizeof(scratch)));
-            if (!read_exact_bytes(scratch, chunk)) return false;
+            if (!read_exact_bytes(scratch, chunk))
+                return false;
             n -= chunk;
         }
         return true;
     };
     auto read_string_raw = [&](std::string & out, uint64_t max_len, bool keep) {
         uint64_t len = 0;
-        if (!read_u64le(len)) return false;
+        if (!read_u64le(len))
+            return false;
         if (len > max_len) {
-            return discard_bytes(len) && false; // overlong header string: peek fails closed below via keep path
+            return discard_bytes(len) && false;  // overlong header string: peek fails closed below via keep path
         }
         out.clear();
         if (keep) {
             out.resize(static_cast<size_t>(len));
-            if (len > 0 && !read_exact_bytes(out.data(), static_cast<size_t>(len))) return false;
+            if (len > 0 && !read_exact_bytes(out.data(), static_cast<size_t>(len)))
+                return false;
         } else {
-            if (!discard_bytes(len)) return false;
+            if (!discard_bytes(len))
+                return false;
         }
         return true;
     };
@@ -1379,42 +1447,54 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
         const bool want_vision = key == "clip.has_vision_encoder";
         const bool want_audio = key == "clip.has_audio_encoder";
         switch (type) {
-            case 7: // bool (1 byte)
+            case 7:  // bool (1 byte)
                 {
                     unsigned char b = 0;
-                    if (!read_exact_bytes(&b, 1)) return false;
-                    if (want_vision && has_vision_out != nullptr) *has_vision_out = b != 0;
-                    if (want_audio && has_audio_out != nullptr) *has_audio_out = b != 0;
-                    if (want_ctx) context_by_key[key] = b;
+                    if (!read_exact_bytes(&b, 1))
+                        return false;
+                    if (want_vision && has_vision_out != nullptr)
+                        *has_vision_out = b != 0;
+                    if (want_audio && has_audio_out != nullptr)
+                        *has_audio_out = b != 0;
+                    if (want_ctx)
+                        context_by_key[key] = b;
                 }
                 break;
-            case 0: case 1: // u8/i8
+            case 0:
+            case 1:  // u8/i8
                 if (want_ctx) {
                     unsigned char b = 0;
-                    if (!read_exact_bytes(&b, 1)) return false;
+                    if (!read_exact_bytes(&b, 1))
+                        return false;
                     context_by_key[key] = b;
                 } else if (!discard_bytes(1)) {
                     return false;
                 }
                 break;
-            case 2: case 3: // u16/i16
+            case 2:
+            case 3:  // u16/i16
                 if (want_ctx) {
                     unsigned char b[2] = {};
-                    if (!read_exact_bytes(b, 2)) return false;
+                    if (!read_exact_bytes(b, 2))
+                        return false;
                     context_by_key[key] = static_cast<uint64_t>(b[0]) | (static_cast<uint64_t>(b[1]) << 8);
                 } else if (!discard_bytes(2)) {
                     return false;
                 }
                 break;
-            case 4: case 5: case 6: { // u32/i32/f32
-                uint32_t v = 0;
-                if (!read_u32le(v)) return false;
-                if (want_ctx) {
-                    context_by_key[key] = v;
+            case 4:
+            case 5:
+            case 6:
+                {  // u32/i32/f32
+                    uint32_t v = 0;
+                    if (!read_u32le(v))
+                        return false;
+                    if (want_ctx) {
+                        context_by_key[key] = v;
+                    }
+                    break;
                 }
-                break;
-            }
-            case 8: // string
+            case 8:  // string
                 if (want_arch) {
                     if (!read_string_raw(arch_wire, 256, true)) {
                         // Overlong arch string: keep scanning is pointless.
@@ -1424,47 +1504,68 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
                     return false;
                 }
                 break;
-            case 9: { // array
-                uint32_t elem = 0;
-                uint64_t count = 0;
-                if (!read_u32le(elem) || !read_u64le(count)) {
-                    return false;
-                }
-                if (count > static_cast<uint64_t>(file_size) / 8 + 1) {
-                    return false;
-                }
-                if (elem == 8) {
-                    for (uint64_t j = 0; j < count; ++j) {
-                        if (!read_string_raw(key, 1ull << 40, false)) {
+            case 9:
+                {  // array
+                    uint32_t elem = 0;
+                    uint64_t count = 0;
+                    if (!read_u32le(elem) || !read_u64le(count)) {
+                        return false;
+                    }
+                    if (count > static_cast<uint64_t>(file_size) / 8 + 1) {
+                        return false;
+                    }
+                    if (elem == 8) {
+                        for (uint64_t j = 0; j < count; ++j) {
+                            if (!read_string_raw(key, 1ull << 40, false)) {
+                                return false;
+                            }
+                        }
+                    } else {
+                        uint64_t elem_size = 0;
+                        switch (elem) {
+                            case 0:
+                            case 1:
+                            case 7:
+                                elem_size = 1;
+                                break;
+                            case 2:
+                            case 3:
+                                elem_size = 2;
+                                break;
+                            case 4:
+                            case 5:
+                            case 6:
+                                elem_size = 4;
+                                break;
+                            case 10:
+                            case 11:
+                            case 12:
+                                elem_size = 8;
+                                break;
+                            default:
+                                return false;
+                        }
+                        if (count != 0 && elem_size > std::numeric_limits<uint64_t>::max() / count) {
+                            return false;
+                        }
+                        if (!discard_bytes(count * elem_size)) {
                             return false;
                         }
                     }
-                } else {
-                    uint64_t elem_size = 0;
-                    switch (elem) {
-                        case 0: case 1: case 7: elem_size = 1; break;
-                        case 2: case 3: elem_size = 2; break;
-                        case 4: case 5: case 6: elem_size = 4; break;
-                        case 10: case 11: case 12: elem_size = 8; break;
-                        default: return false;
-                    }
-                    if (count != 0 && elem_size > std::numeric_limits<uint64_t>::max() / count) {
-                        return false;
-                    }
-                    if (!discard_bytes(count * elem_size)) {
-                        return false;
-                    }
+                    break;
                 }
-                break;
-            }
-            case 10: case 11: case 12: { // u64/i64/f64
-                uint64_t v = 0;
-                if (!read_u64le(v)) return false;
-                if (want_ctx) {
-                    context_by_key[key] = v;
+            case 10:
+            case 11:
+            case 12:
+                {  // u64/i64/f64
+                    uint64_t v = 0;
+                    if (!read_u64le(v))
+                        return false;
+                    if (want_ctx) {
+                        context_by_key[key] = v;
+                    }
+                    break;
                 }
-                break;
-            }
             default:
                 return false;
         }
@@ -1485,14 +1586,17 @@ bool gguf_peek_info(const char * path, uint32_t * n_ctx_train_out,
     return true;
 }
 
-} // namespace
+}  // namespace
 
 // .quant peek (E-122): FQM1 envelope metadata when present, else
 // QW01 wire-section metadata (arch/context/chat-template), else the
 // bare-flat DenseModel TransformerConfig fallback (max_seq_len only).
-bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
-                                 std::string * arch_wire_out, bool * has_chat_tmpl_out,
-                                 bool * has_vision_out, bool * has_audio_out) {
+bool fusion_model_tiny_peek_info(const char * path,
+                                 uint32_t * n_ctx_train_out,
+                                 std::string * arch_wire_out,
+                                 bool * has_chat_tmpl_out,
+                                 bool * has_vision_out,
+                                 bool * has_audio_out) {
     // Header-only peek for both containers (legacy name kept): FTINY001
     // reads its fixed header; GGUF scans only the KV section.
     if (path == nullptr) {
@@ -1508,12 +1612,12 @@ bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
             return false;
         }
         if (std::memcmp(magic, "GGUF", 4) == 0) {
-            return gguf_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out,
-                                  has_vision_out, has_audio_out);
+            return gguf_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out, has_vision_out,
+                                  has_audio_out);
         }
         if (std::memcmp(magic, "QUA1", 4) == 0) {
-            return quant_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out,
-                                   has_vision_out, has_audio_out);
+            return quant_peek_info(path, n_ctx_train_out, arch_wire_out, has_chat_tmpl_out, has_vision_out,
+                                   has_audio_out);
         }
         if (std::memcmp(magic, "FTINY001", 8) != 0) {
             return false;
@@ -1532,10 +1636,14 @@ bool fusion_model_tiny_peek_info(const char * path, uint32_t * n_ctx_train_out,
     if (n_ctx_train_out != nullptr) {
         *n_ctx_train_out = header[2];
     }
-    if (arch_wire_out != nullptr) *arch_wire_out = "";
-    if (has_chat_tmpl_out != nullptr) *has_chat_tmpl_out = false;
-    if (has_vision_out != nullptr) *has_vision_out = false;
-    if (has_audio_out != nullptr) *has_audio_out = false;
+    if (arch_wire_out != nullptr)
+        *arch_wire_out = "";
+    if (has_chat_tmpl_out != nullptr)
+        *has_chat_tmpl_out = false;
+    if (has_vision_out != nullptr)
+        *has_vision_out = false;
+    if (has_audio_out != nullptr)
+        *has_audio_out = false;
     return true;
 }
 
@@ -1581,8 +1689,8 @@ fusion_model * fusion_model_load_quant(const char * path, std::string * error) {
     return load_quant_container(path, error);
 }
 
-fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_t n_ctx_total,
-                                                   uint32_t n_ctx_seq, uint32_t n_batch, uint32_t n_ubatch) {
+fusion_model_context * fusion_model_create_context(
+    fusion_model * model, uint32_t n_ctx_total, uint32_t n_ctx_seq, uint32_t n_batch, uint32_t n_ubatch) {
     if (model == nullptr) {
         std::fprintf(stderr, "fusion_model_create_context: null model\n");
         return nullptr;
@@ -1615,8 +1723,7 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
             cparams.inp_embd = true;
             ctx->graph = model->arch_model->build_arch_graph(ubatch, cparams);
         } catch (const std::exception & e) {
-            std::fprintf(stderr,
-                         "fusion_model_create_context: GGUF arch '%s' graph build failed (arch '%s'): %s\n",
+            std::fprintf(stderr, "fusion_model_create_context: GGUF arch '%s' graph build failed (arch '%s'): %s\n",
                          model->path.c_str(), model->arch_wire.c_str(), e.what());
             delete ctx;
             return nullptr;
@@ -1681,8 +1788,7 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
                         std::fprintf(stderr,
                                      "fusion_model_create_context: GGUF arch '%s' inp_embd shape "
                                      "{%lld,%lld} != {%lld,1} (missing op: embd shape)\n",
-                                     model->arch_wire.c_str(),
-                                     static_cast<long long>(node.output.ne_dim(0)),
+                                     model->arch_wire.c_str(), static_cast<long long>(node.output.ne_dim(0)),
                                      static_cast<long long>(node.output.ne_dim(1)),
                                      static_cast<long long>(n_embd_expect));
                         delete ctx;
@@ -1696,8 +1802,7 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
                 // through the executor state map. Recorder-supplied
                 // per-token values other than inp_tokens/inp_pos do not
                 // exist in the landed builders.
-                if (node.output.type != quant::ArchElemType::F32 &&
-                    node.output.type != quant::ArchElemType::I32) {
+                if (node.output.type != quant::ArchElemType::F32 && node.output.type != quant::ArchElemType::I32) {
                     std::fprintf(stderr,
                                  "fusion_model_create_context: GGUF graph state input '%s' has "
                                  "unsupported type %d (executor state is F32/I32)\n",
@@ -1713,8 +1818,7 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
                     } else {
                         state_it->second.f32.assign(static_cast<size_t>(n_elements), 0.0f);
                     }
-                } else if (state_it->second.type != node.output.type ||
-                           state_it->second.n_elements() != n_elements) {
+                } else if (state_it->second.type != node.output.type || state_it->second.n_elements() != n_elements) {
                     std::fprintf(stderr,
                                  "fusion_model_create_context: GGUF graph state input '%s' "
                                  "recorded with inconsistent type/size across nodes\n",
@@ -1738,7 +1842,7 @@ fusion_model_context * fusion_model_create_context(fusion_model * model, uint32_
                     return nullptr;
                 }
                 ctx->gguf_weight_inputs[name] =
-                    quant::FusionExecutorInput{f32_it->second.data(), static_cast<int64_t>(f32_it->second.size())};
+                    quant::FusionExecutorInput{ f32_it->second.data(), static_cast<int64_t>(f32_it->second.size()) };
             } else if (i32_it != model->weights_i32.end()) {
                 if (node.output.type != quant::ArchElemType::I32 ||
                     static_cast<int64_t>(i32_it->second.size()) != n_elements) {
@@ -1846,7 +1950,8 @@ FusionSeqState make_seq_state(const fusion_model_context * ctx) {
 
 bool graph_has_input(const quant::FusionArchGraphContext & graph, const std::string & name) {
     for (const auto & node : graph.nodes()) {
-        if (node.op == quant::FusionOp::kInput && node.output.name == name) return true;
+        if (node.op == quant::FusionOp::kInput && node.output.name == name)
+            return true;
     }
     return false;
 }
@@ -1854,15 +1959,23 @@ bool graph_has_input(const quant::FusionArchGraphContext & graph, const std::str
 // Gather the embedding row for `token` from the loaded F32 tok_embd
 // weight tensor (token-batch rendering for inp_embd graphs; embd
 // batches supply caller rows instead).
-bool tok_embd_row_for(const fusion_model * model, fusion_model_token token,
-                      std::vector<float> & out, std::string & err) {
+bool tok_embd_row_for(const fusion_model * model,
+                      fusion_model_token token,
+                      std::vector<float> & out,
+                      std::string & err) {
     const int32_t n_embd = model->n_embd;
     if (token < 0 || token >= model->n_vocab()) {
         err = "token id " + std::to_string(token) + " out of vocab range";
         return false;
     }
-    if (n_embd <= 0) { err = "n_embd <= 0"; return false; }
-    if (model->tok_embd_name.empty()) { err = "tok_embd weight tensor name unknown"; return false; }
+    if (n_embd <= 0) {
+        err = "n_embd <= 0";
+        return false;
+    }
+    if (model->tok_embd_name.empty()) {
+        err = "tok_embd weight tensor name unknown";
+        return false;
+    }
     auto it = model->weights_f32.find(model->tok_embd_name);
     if (it == model->weights_f32.end()) {
         err = "tok_embd weight tensor '" + model->tok_embd_name + "' not in loaded F32 weights";
@@ -1874,7 +1987,7 @@ bool tok_embd_row_for(const fusion_model * model, fusion_model_token token,
         err = "tok_embd weight tensor '" + model->tok_embd_name + "' too small for token " + std::to_string(token);
         return false;
     }
-    out.assign(it->second.begin() + (std::ptrdiff_t) offset, it->second.begin() + (std::ptrdiff_t) (offset + row));
+    out.assign(it->second.begin() + (std::ptrdiff_t) offset, it->second.begin() + (std::ptrdiff_t)(offset + row));
     return true;
 }
 
@@ -1882,15 +1995,22 @@ bool tok_embd_row_for(const fusion_model * model, fusion_model_token token,
 // `embd_row` (n_embd floats) is this position's embedding input; used
 // when the recorded graph has inp_embd, otherwise `token` (>=0) drives
 // inp_tokens. Returns false on executor failure (already reported).
-bool run_one_gguf(fusion_model_context * ctx, FusionSeqState & ss, fusion_model_pos pos,
-                  const float * embd_row, fusion_model_token token, int32_t orig_i,
-                  bool has_inp_embd, bool has_inp_tokens, std::vector<float> & logits) {
+bool run_one_gguf(fusion_model_context * ctx,
+                  FusionSeqState & ss,
+                  fusion_model_pos pos,
+                  const float * embd_row,
+                  fusion_model_token token,
+                  int32_t orig_i,
+                  bool has_inp_embd,
+                  bool has_inp_tokens,
+                  std::vector<float> & logits) {
     const int32_t n_embd = ctx->model->n_embd;
     auto inputs = ctx->gguf_weight_inputs;
     // LoRA per-context patched weight copies override base weights.
     for (auto & [name, patched] : ctx->lora_patched) {
         auto it = inputs.find(name);
-        if (it == inputs.end()) continue;
+        if (it == inputs.end())
+            continue;
         it->second.data = patched.data();
         it->second.n_elements = (int64_t) patched.size();
         it->second.idata = nullptr;
@@ -1903,7 +2023,8 @@ bool run_one_gguf(fusion_model_context * ctx, FusionSeqState & ss, fusion_model_
     pos_input.n_elements = 1;
     pos_input.data = &ctx->gguf_inp_pos_f;
     pos_input.idata = &ctx->gguf_inp_pos_i;
-    if (!ctx->gguf_inp_pos_is_i32) pos_input.idata = nullptr;
+    if (!ctx->gguf_inp_pos_is_i32)
+        pos_input.idata = nullptr;
     inputs["inp_pos"] = pos_input;
 
     if (has_inp_embd) {
@@ -1919,7 +2040,8 @@ bool run_one_gguf(fusion_model_context * ctx, FusionSeqState & ss, fusion_model_
         token_input.n_elements = 1;
         token_input.data = &ctx->gguf_inp_token_f;
         token_input.idata = &ctx->gguf_inp_token_i;
-        if (!ctx->gguf_inp_token_is_i32) token_input.idata = nullptr;
+        if (!ctx->gguf_inp_token_is_i32)
+            token_input.idata = nullptr;
         inputs["inp_tokens"] = token_input;
     }
 
@@ -1940,7 +2062,9 @@ bool run_one_gguf(fusion_model_context * ctx, FusionSeqState & ss, fusion_model_
         } else if (fusion_be_str == "tpu") {
             opts.backend = quant::FusionExecutorBackend::Tpu;
         } else if (!fusion_be_str.empty() && fusion_be_str != "cpu") {
-            std::fprintf(stderr, "fusion_model_process: unknown FUSION_EXECUTOR_BACKEND '%s' (expected cpu|cuda|vulkan|tpu)\n", fusion_be);
+            std::fprintf(stderr,
+                         "fusion_model_process: unknown FUSION_EXECUTOR_BACKEND '%s' (expected cpu|cuda|vulkan|tpu)\n",
+                         fusion_be);
             return false;
         }
     }
@@ -1953,14 +2077,16 @@ bool run_one_gguf(fusion_model_context * ctx, FusionSeqState & ss, fusion_model_
     ctx->n_eval += 1;
     if (!ok) {
         ctx->executor_failed = true;
-        std::fprintf(stderr, "fusion_model_process: GGUF single-position executor failed at "
-                     "position %d: %s\n", orig_i, error.c_str());
+        std::fprintf(stderr,
+                     "fusion_model_process: GGUF single-position executor failed at "
+                     "position %d: %s\n",
+                     orig_i, error.c_str());
         return false;
     }
     if (static_cast<int32_t>(logits.size()) != ctx->model->n_vocab()) {
         ctx->executor_failed = true;
-        std::fprintf(stderr, "fusion_model_process: executor returned %zu logits, expected n_vocab=%d\n",
-                     logits.size(), ctx->model->n_vocab());
+        std::fprintf(stderr, "fusion_model_process: executor returned %zu logits, expected n_vocab=%d\n", logits.size(),
+                     ctx->model->n_vocab());
         return false;
     }
     return true;
@@ -2016,8 +2142,9 @@ int32_t decode_batch_gguf(fusion_model_context * ctx, const fusion_model_batch_e
     for (size_t g = 0; g < groups.size(); ++g) {
         const fusion_model_seq_id seq_id = group_seqs[g];
         const auto & idxs = groups[g];
-        FusionSeqState & ss = ctx->gguf_seqs[seq_id]; // created empty if absent
-        if (ss.snapshots.empty()) ss = make_seq_state(ctx);
+        FusionSeqState & ss = ctx->gguf_seqs[seq_id];  // created empty if absent
+        if (ss.snapshots.empty())
+            ss = make_seq_state(ctx);
 
         // Fresh sequence on a reused context/sequence id: a batch whose
         // first position for this seq is 0 resets prior KV/state.
@@ -2076,14 +2203,16 @@ int32_t decode_batch_gguf(fusion_model_context * ctx, const fusion_model_batch_e
                 // Gathered token rows rendered in place.
                 std::string gerr;
                 if (!tok_embd_row_for(model, token, embd_buf, gerr)) {
-                    std::fprintf(stderr, "fusion_model_process: embd gather failed at position %d: %s\n", i, gerr.c_str());
+                    std::fprintf(stderr, "fusion_model_process: embd gather failed at position %d: %s\n", i,
+                                 gerr.c_str());
                     return -1;
                 }
                 embd_row = embd_buf.data();
             }
 
             std::vector<float> logits;
-            if (!run_one_gguf(ctx, ss, pos, embd_row, token, i, has_inp_embd, has_inp_tokens, logits)) return -1;
+            if (!run_one_gguf(ctx, ss, pos, embd_row, token, i, has_inp_embd, has_inp_tokens, logits))
+                return -1;
 
             ss.len += 1;
             FusionSeqSnapshot snap;
@@ -2094,7 +2223,8 @@ int32_t decode_batch_gguf(fusion_model_context * ctx, const fusion_model_batch_e
             // order (contiguous append; rewind truncates the tail).
             ss.snapshots.push_back(std::move(snap));
 
-            if (!want_output) continue; // folded; logits not stored
+            if (!want_output)
+                continue;  // folded; logits not stored
 
             if (!fusion_context_set_logits(ctx->seam, logits.data(), n_vocab)) {
                 std::fprintf(stderr, "fusion_model_process: fusion_context_set_logits rejected executor logits\n");
@@ -2119,29 +2249,34 @@ int32_t decode_batch_tiny(fusion_model_context * ctx, const fusion_model_batch_e
         const fusion_model_pos pos = batch->pos != nullptr ? batch->pos[i] : i;
         const fusion_model_seq_id seq_id = batch_seq_id(batch, i);
         seq_intervals_add(ctx->seq_ranges, seq_id, pos);
-        if (token != FUSION_MODEL_TOKEN_NULL) ctx->seq_last_token[seq_id] = token;
+        if (token != FUSION_MODEL_TOKEN_NULL)
+            ctx->seq_last_token[seq_id] = token;
 
         const bool want_output = batch->logits == nullptr || batch->logits[i] != 0;
-        if (!want_output) continue;
+        if (!want_output)
+            continue;
         if (token == FUSION_MODEL_TOKEN_NULL) {
-            std::fprintf(stderr, "fusion_model_process: embedding-input batch position %d requests logits; "
-                         "missing op: embd input to the tiny executor graph (token batches only)\n", i);
+            std::fprintf(stderr,
+                         "fusion_model_process: embedding-input batch position %d requests logits; "
+                         "missing op: embd input to the tiny executor graph (token batches only)\n",
+                         i);
             return -1;
         }
         if (token < 0 || token >= n_vocab) {
-            std::fprintf(stderr, "fusion_model_process: token id %d out of vocab range [0,%d) at position %d\n",
-                         token, n_vocab, i);
+            std::fprintf(stderr, "fusion_model_process: token id %d out of vocab range [0,%d) at position %d\n", token,
+                         n_vocab, i);
             return -1;
         }
         if (ctx->executor_failed) {
-            std::fprintf(stderr, "fusion_model_process: executor previously failed for this context (see first error)\n");
+            std::fprintf(stderr,
+                         "fusion_model_process: executor previously failed for this context (see first error)\n");
             return -1;
         }
         std::unordered_map<std::string, quant::FusionExecutorInput> inputs;
         const float * embd_row =
             model->tok_embd.data() + static_cast<size_t>(token) * static_cast<size_t>(model->n_embd);
-        inputs["x"] = quant::FusionExecutorInput{embd_row, model->n_embd};
-        inputs["w"] = quant::FusionExecutorInput{model->out_w.data(), static_cast<int64_t>(model->out_w.size())};
+        inputs["x"] = quant::FusionExecutorInput{ embd_row, model->n_embd };
+        inputs["w"] = quant::FusionExecutorInput{ model->out_w.data(), static_cast<int64_t>(model->out_w.size()) };
         std::vector<float> logits;
         std::string error;
         const int64_t t0 = now_us();
@@ -2150,8 +2285,8 @@ int32_t decode_batch_tiny(fusion_model_context * ctx, const fusion_model_batch_e
         ctx->n_eval += 1;
         if (!ok) {
             ctx->executor_failed = true;
-            std::fprintf(stderr, "fusion_model_process: tiny executor graph executor failed at position %d: %s\n",
-                         i, error.c_str());
+            std::fprintf(stderr, "fusion_model_process: tiny executor graph executor failed at position %d: %s\n", i,
+                         error.c_str());
             return -1;
         }
         if (static_cast<int32_t>(logits.size()) != n_vocab) {
@@ -2172,7 +2307,8 @@ int32_t decode_batch_tiny(fusion_model_context * ctx, const fusion_model_batch_e
     (void) batch;
     return 0;
 #else
-    (void) ctx; (void) batch;
+    (void) ctx;
+    (void) batch;
     return -1;
 #endif
 }
@@ -2205,7 +2341,7 @@ int32_t decode_batch(fusion_model_context * ctx, const fusion_model_batch_ext * 
     return decode_batch_tiny(ctx, batch);
 }
 
-} // namespace
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // LoRA adapters (slice/runtime-blockers)
@@ -2218,119 +2354,257 @@ bool lora_ends_with(const std::string & s, const std::string & suffix) {
 }
 
 struct LoraMatrix {
-    std::vector<float> data; // row-major
-    size_t rows = 0;         // A: rank x in ; B: out x rank
+    std::vector<float> data;  // row-major
+    size_t rows = 0;          // A: rank x in ; B: out x rank
     size_t cols = 0;
 };
 
 using LoraTargetMatrices = std::map<std::string, LoraMatrix>;
 
-bool read_lora_safetensors(const std::string & path, LoraTargetMatrices & into_a, LoraTargetMatrices & into_b, std::string & error) {
+bool read_lora_safetensors(const std::string & path,
+                           LoraTargetMatrices & into_a,
+                           LoraTargetMatrices & into_b,
+                           std::string & error) {
     const std::string kA = ".lora_a", kB = ".lora_b";
     std::ifstream in(path, std::ios::binary);
-    if (!in) { error = "cannot open safetensors adapter '" + path + "'"; return false; }
+    if (!in) {
+        error = "cannot open safetensors adapter '" + path + "'";
+        return false;
+    }
     uint64_t header_len = 0;
     unsigned char lenbuf[8];
-    if (!in.read(reinterpret_cast<char *>(lenbuf), 8)) { error = "truncated safetensors header length"; return false; }
-    for (int i = 0; i < 8; i++) header_len |= (uint64_t) lenbuf[i] << (8 * i);
-    if (header_len == 0 || header_len > (1u << 28)) { error = "implausible safetensors header length"; return false; }
+    if (!in.read(reinterpret_cast<char *>(lenbuf), 8)) {
+        error = "truncated safetensors header length";
+        return false;
+    }
+    for (int i = 0; i < 8; i++)
+        header_len |= (uint64_t) lenbuf[i] << (8 * i);
+    if (header_len == 0 || header_len > (1u << 28)) {
+        error = "implausible safetensors header length";
+        return false;
+    }
     std::string header_text((size_t) header_len, '\0');
-    if (!in.read(header_text.data(), (std::streamsize) header_len)) { error = "truncated safetensors header"; return false; }
+    if (!in.read(header_text.data(), (std::streamsize) header_len)) {
+        error = "truncated safetensors header";
+        return false;
+    }
     const uint64_t payload_base = 8 + header_len;
 
     fusion_json header;
-    try { header = fusion_json::parse(header_text); }
-    catch (const std::exception & e) { error = std::string("safetensors JSON header: ") + e.what(); return false; }
-    if (!header.is_object()) { error = "safetensors header is not an object"; return false; }
+    try {
+        header = fusion_json::parse(header_text);
+    } catch (const std::exception & e) {
+        error = std::string("safetensors JSON header: ") + e.what();
+        return false;
+    }
+    if (!header.is_object()) {
+        error = "safetensors header is not an object";
+        return false;
+    }
 
     in.seekg(0, std::ios::end);
     const std::streamoff file_size = in.tellg();
     in.seekg(0, std::ios::beg);
     std::vector<uint8_t> raw((size_t) (file_size > 0 ? file_size : 0));
     if (!raw.empty() && !in.read(reinterpret_cast<char *>(raw.data()), (std::streamsize) raw.size())) {
-        error = "failed reading safetensors payload"; return false;
+        error = "failed reading safetensors payload";
+        return false;
     }
 
     for (const auto & [key, info] : header.items()) {
         bool is_a = false, is_b = false;
         std::string target;
-        if (lora_ends_with(key, kA)) { is_a = true; target = key.substr(0, key.size() - kA.size()); }
-        else if (lora_ends_with(key, kB)) { is_b = true; target = key.substr(0, key.size() - kB.size()); }
-        else continue;
-        if (target.empty()) { error = "safetensors key '" + key + "' has empty target"; return false; }
-        if (!info.contains("dtype") || info.at("dtype").get<std::string>() != "F32") { error = "safetensors tensor '" + key + "' is not F32"; return false; }
-        if (!info.contains("shape") || !info.contains("data_offsets")) { error = "safetensors tensor '" + key + "' missing shape/data_offsets"; return false; }
+        if (lora_ends_with(key, kA)) {
+            is_a = true;
+            target = key.substr(0, key.size() - kA.size());
+        } else if (lora_ends_with(key, kB)) {
+            is_b = true;
+            target = key.substr(0, key.size() - kB.size());
+        } else
+            continue;
+        if (target.empty()) {
+            error = "safetensors key '" + key + "' has empty target";
+            return false;
+        }
+        if (!info.contains("dtype") || info.at("dtype").get<std::string>() != "F32") {
+            error = "safetensors tensor '" + key + "' is not F32";
+            return false;
+        }
+        if (!info.contains("shape") || !info.contains("data_offsets")) {
+            error = "safetensors tensor '" + key + "' missing shape/data_offsets";
+            return false;
+        }
         std::vector<int> shape;
-        try { shape = info.at("shape").get<std::vector<int>>(); } catch (...) { error = "bad shape for '" + key + "'"; return false; }
-        if (shape.empty()) { error = "safetensors tensor '" + key + "' has empty shape"; return false; }
-        if (shape.size() > 2) { error = "safetensors tensor '" + key + "' is not a 2-D matrix"; return false; }
+        try {
+            shape = info.at("shape").get<std::vector<int>>();
+        } catch (...) {
+            error = "bad shape for '" + key + "'";
+            return false;
+        }
+        if (shape.empty()) {
+            error = "safetensors tensor '" + key + "' has empty shape";
+            return false;
+        }
+        if (shape.size() > 2) {
+            error = "safetensors tensor '" + key + "' is not a 2-D matrix";
+            return false;
+        }
         size_t n_elements = 1;
-        for (int d : shape) { if (d < 0) { error = "negative dim"; return false; } n_elements *= (size_t) d; }
+        for (int d : shape) {
+            if (d < 0) {
+                error = "negative dim";
+                return false;
+            }
+            n_elements *= (size_t) d;
+        }
         uint64_t begin_off = 0, end_off = 0;
         const auto & offs = info.at("data_offsets");
-        if (offs.size() != 2) { error = "bad data_offsets for '" + key + "'"; return false; }
-        try { begin_off = offs.at(0).get<unsigned long long>(); end_off = offs.at(1).get<unsigned long long>(); }
-        catch (...) { error = "bad data_offsets values for '" + key + "'"; return false; }
-        if (end_off < begin_off || (end_off - begin_off) != n_elements * sizeof(float)) { error = "safetensors tensor '" + key + "' byte length != elements*4"; return false; }
-        if (payload_base + end_off > raw.size()) { error = "safetensors tensor '" + key + "' payload out of range"; return false; }
+        if (offs.size() != 2) {
+            error = "bad data_offsets for '" + key + "'";
+            return false;
+        }
+        try {
+            begin_off = offs.at(0).get<unsigned long long>();
+            end_off = offs.at(1).get<unsigned long long>();
+        } catch (...) {
+            error = "bad data_offsets values for '" + key + "'";
+            return false;
+        }
+        if (end_off < begin_off || (end_off - begin_off) != n_elements * sizeof(float)) {
+            error = "safetensors tensor '" + key + "' byte length != elements*4";
+            return false;
+        }
+        if (payload_base + end_off > raw.size()) {
+            error = "safetensors tensor '" + key + "' payload out of range";
+            return false;
+        }
         LoraMatrix m;
         m.data.resize(n_elements);
         std::memcpy(m.data.data(), raw.data() + payload_base + begin_off, n_elements * sizeof(float));
         m.rows = (size_t) shape[0];
         m.cols = shape.size() >= 2 ? (size_t) shape[1] : 1;
-        if (is_a) into_a[target] = std::move(m); else (void) is_b, into_b[target] = std::move(m);
+        if (is_a)
+            into_a[target] = std::move(m);
+        else
+            (void) is_b, into_b[target] = std::move(m);
     }
     return true;
 }
 
-bool read_lora_gguf(const std::string & path, LoraTargetMatrices & into_a, LoraTargetMatrices & into_b, std::string & error) {
+bool read_lora_gguf(const std::string & path,
+                    LoraTargetMatrices & into_a,
+                    LoraTargetMatrices & into_b,
+                    std::string & error) {
     const std::string kA = ".lora_a", kB = ".lora_b";
     ModelWireFile wire;
     quant::adapters::ModelWireIoResult io;
     quant::adapters::read_model_wire_file(path, wire, io);
-    if (!io.ok) { error = "unsupported adapter container in '" + path + "': " + io.error; return false; }
+    if (!io.ok) {
+        error = "unsupported adapter container in '" + path + "': " + io.error;
+        return false;
+    }
     for (const auto & tensor : wire.tensors) {
         bool is_a = false, is_b = false;
         std::string target;
-        if (lora_ends_with(tensor.name, kA)) { is_a = true; target = tensor.name.substr(0, tensor.name.size() - kA.size()); }
-        else if (lora_ends_with(tensor.name, kB)) { is_b = true; target = tensor.name.substr(0, tensor.name.size() - kB.size()); }
-        else continue;
-        if (target.empty()) { error = "GGUF adapter key '" + tensor.name + "' has empty target"; return false; }
-        std::vector<float> f32; std::vector<int32_t> i32; bool is_i32=false; std::string derr;
-        if (!decode_wire_tensor(tensor, f32, i32, is_i32, derr)) { error = "GGUF adapter tensor '" + tensor.name + "': " + derr; return false; }
-        if (is_i32) { error = "GGUF adapter tensor '" + tensor.name + "' is not F32"; return false; }
-        for (float v : f32) { if (!std::isfinite(v)) { error = "GGUF adapter tensor '" + tensor.name + "' has non-finite value"; return false; } }
+        if (lora_ends_with(tensor.name, kA)) {
+            is_a = true;
+            target = tensor.name.substr(0, tensor.name.size() - kA.size());
+        } else if (lora_ends_with(tensor.name, kB)) {
+            is_b = true;
+            target = tensor.name.substr(0, tensor.name.size() - kB.size());
+        } else
+            continue;
+        if (target.empty()) {
+            error = "GGUF adapter key '" + tensor.name + "' has empty target";
+            return false;
+        }
+        std::vector<float> f32;
+        std::vector<int32_t> i32;
+        bool is_i32 = false;
+        std::string derr;
+        if (!decode_wire_tensor(tensor, f32, i32, is_i32, derr)) {
+            error = "GGUF adapter tensor '" + tensor.name + "': " + derr;
+            return false;
+        }
+        if (is_i32) {
+            error = "GGUF adapter tensor '" + tensor.name + "' is not F32";
+            return false;
+        }
+        for (float v : f32) {
+            if (!std::isfinite(v)) {
+                error = "GGUF adapter tensor '" + tensor.name + "' has non-finite value";
+                return false;
+            }
+        }
         LoraMatrix m;
         m.data = std::move(f32);
         const auto & dims = tensor.dimensions;
-        if (dims.size() >= 2) { m.cols = (size_t) dims[0]; m.rows = (size_t) dims[1]; }
-        else { m.rows = m.data.size(); m.cols = 1; }
-        if (m.rows * m.cols != m.data.size()) { error = "GGUF adapter tensor '" + tensor.name + "' shape/element mismatch"; return false; }
-        if (is_a) into_a[target] = std::move(m); else into_b[target] = std::move(m);
+        if (dims.size() >= 2) {
+            m.cols = (size_t) dims[0];
+            m.rows = (size_t) dims[1];
+        } else {
+            m.rows = m.data.size();
+            m.cols = 1;
+        }
+        if (m.rows * m.cols != m.data.size()) {
+            error = "GGUF adapter tensor '" + tensor.name + "' shape/element mismatch";
+            return false;
+        }
+        if (is_a)
+            into_a[target] = std::move(m);
+        else
+            into_b[target] = std::move(m);
     }
     return true;
 }
 
-bool read_lora_adapter_file(const std::string & path, LoraTargetMatrices & into_a, LoraTargetMatrices & into_b, std::string & error) {
-    if (path.empty()) { error = "empty adapter path"; return false; }
-    { std::ifstream probe(path, std::ios::binary); if (!probe) { error = "cannot open adapter file '" + path + "'"; return false; } }
-    if (lora_ends_with(path, ".safetensors")) return read_lora_safetensors(path, into_a, into_b, error);
+bool read_lora_adapter_file(const std::string & path,
+                            LoraTargetMatrices & into_a,
+                            LoraTargetMatrices & into_b,
+                            std::string & error) {
+    if (path.empty()) {
+        error = "empty adapter path";
+        return false;
+    }
+    {
+        std::ifstream probe(path, std::ios::binary);
+        if (!probe) {
+            error = "cannot open adapter file '" + path + "'";
+            return false;
+        }
+    }
+    if (lora_ends_with(path, ".safetensors"))
+        return read_lora_safetensors(path, into_a, into_b, error);
     return read_lora_gguf(path, into_a, into_b, error);
 }
 
-bool find_weight_matrix(const fusion_model_context * ctx, const std::string & name,
-                        size_t & in_dim, size_t & out_dim, std::vector<float> * base_out, std::string & error) {
+bool find_weight_matrix(const fusion_model_context * ctx,
+                        const std::string & name,
+                        size_t & in_dim,
+                        size_t & out_dim,
+                        std::vector<float> * base_out,
+                        std::string & error) {
     for (const auto & node : ctx->graph->nodes()) {
-        if (node.op != quant::FusionOp::kWeight || node.output.name != name) continue;
-        if (node.output.type != quant::ArchElemType::F32) { error = "weight '" + name + "' is not F32"; return false; }
+        if (node.op != quant::FusionOp::kWeight || node.output.name != name)
+            continue;
+        if (node.output.type != quant::ArchElemType::F32) {
+            error = "weight '" + name + "' is not F32";
+            return false;
+        }
         in_dim = (size_t) node.output.ne_dim(0);
         out_dim = (size_t) node.output.ne_dim(1);
         const size_t n = in_dim * out_dim;
-        if (n == 0) { error = "weight '" + name + "' has zero size"; return false; }
+        if (n == 0) {
+            error = "weight '" + name + "' has zero size";
+            return false;
+        }
         if (base_out != nullptr) {
             auto * model = const_cast<fusion_model *>(ctx->model);
             auto it = model->weights_f32.find(name);
-            if (it == model->weights_f32.end() || it->second.size() < n) { error = "weight '" + name + "' base F32 buffer missing/short"; return false; }
+            if (it == model->weights_f32.end() || it->second.size() < n) {
+                error = "weight '" + name + "' base F32 buffer missing/short";
+                return false;
+            }
             base_out->assign(it->second.begin(), it->second.begin() + (std::ptrdiff_t) n);
         }
         return true;
@@ -2339,39 +2613,57 @@ bool find_weight_matrix(const fusion_model_context * ctx, const std::string & na
     return false;
 }
 
-} // namespace
+}  // namespace
 
-bool fusion_model_set_lora_adapters(fusion_model_context * ctx, const std::vector<fusion_model_adapter_lora> & adapters,
+bool fusion_model_set_lora_adapters(fusion_model_context * ctx,
+                                    const std::vector<fusion_model_adapter_lora> & adapters,
                                     std::string * error) {
     auto fail = [&](const std::string & msg) -> bool {
-        if (error != nullptr) *error = msg;
+        if (error != nullptr)
+            *error = msg;
         std::fprintf(stderr, "fusion_model_set_lora_adapters: %s\n", msg.c_str());
         return false;
     };
-    if (ctx == nullptr) return fail("null context");
-    if (ctx->model == nullptr || !model_is_arch_container(ctx->model->kind)) return fail("LoRA adapters require an arch-container (GGUF/.quant) model context");
-    if (ctx->graph == nullptr) return fail("context has no recorded graph");
+    if (ctx == nullptr)
+        return fail("null context");
+    if (ctx->model == nullptr || !model_is_arch_container(ctx->model->kind))
+        return fail("LoRA adapters require an arch-container (GGUF/.quant) model context");
+    if (ctx->graph == nullptr)
+        return fail("context has no recorded graph");
 
     std::unordered_map<std::string, std::vector<float>> patched;
 
     for (const auto & adapter : adapters) {
         LoraTargetMatrices a_mats, b_mats;
         std::string err;
-        if (!read_lora_adapter_file(adapter.path, a_mats, b_mats, err)) return fail(err);
+        if (!read_lora_adapter_file(adapter.path, a_mats, b_mats, err))
+            return fail(err);
         const float scale = adapter.scale;
 
         for (const auto & [target, a] : a_mats) {
             auto bit = b_mats.find(target);
-            if (bit == b_mats.end()) return fail("adapter target '" + target + "': .lora_a present but .lora_b missing");
+            if (bit == b_mats.end())
+                return fail("adapter target '" + target + "': .lora_a present but .lora_b missing");
             const LoraMatrix & b = bit->second;
-            size_t in_dim=0, out_dim=0; std::vector<float> base; std::string werr;
-            if (!find_weight_matrix(ctx, target, in_dim, out_dim, &base, werr)) return fail(werr);
-            if (a.cols != in_dim) return fail("adapter target '" + target + "': A cols " + std::to_string(a.cols) + " != in " + std::to_string(in_dim));
-            if (b.rows != out_dim) return fail("adapter target '" + target + "': B rows " + std::to_string(b.rows) + " != out " + std::to_string(out_dim));
-            if (a.rows != b.cols) return fail("adapter target '" + target + "': rank mismatch A.rows=" + std::to_string(a.rows) + " B.cols=" + std::to_string(b.cols));
+            size_t in_dim = 0, out_dim = 0;
+            std::vector<float> base;
+            std::string werr;
+            if (!find_weight_matrix(ctx, target, in_dim, out_dim, &base, werr))
+                return fail(werr);
+            if (a.cols != in_dim)
+                return fail("adapter target '" + target + "': A cols " + std::to_string(a.cols) + " != in " +
+                            std::to_string(in_dim));
+            if (b.rows != out_dim)
+                return fail("adapter target '" + target + "': B rows " + std::to_string(b.rows) + " != out " +
+                            std::to_string(out_dim));
+            if (a.rows != b.cols)
+                return fail("adapter target '" + target + "': rank mismatch A.rows=" + std::to_string(a.rows) +
+                            " B.cols=" + std::to_string(b.cols));
             const size_t rank = a.rows;
-            if (a.data.size() != rank * in_dim) return fail("adapter target '" + target + "': A element count mismatch");
-            if (b.data.size() != out_dim * rank) return fail("adapter target '" + target + "': B element count mismatch");
+            if (a.data.size() != rank * in_dim)
+                return fail("adapter target '" + target + "': A element count mismatch");
+            if (b.data.size() != out_dim * rank)
+                return fail("adapter target '" + target + "': B element count mismatch");
 
             std::vector<float> merged;
             auto pit = patched.find(target);
@@ -2380,7 +2672,8 @@ bool fusion_model_set_lora_adapters(fusion_model_context * ctx, const std::vecto
             for (size_t r = 0; r < out_dim; r++) {
                 for (size_t c = 0; c < in_dim; c++) {
                     float acc = 0.0f;
-                    for (size_t k = 0; k < rank; k++) acc += b.data[r * rank + k] * a.data[k * in_dim + c];
+                    for (size_t k = 0; k < rank; k++)
+                        acc += b.data[r * rank + k] * a.data[k * in_dim + c];
                     merged[r * in_dim + c] += scale * acc;
                 }
             }
@@ -2388,14 +2681,16 @@ bool fusion_model_set_lora_adapters(fusion_model_context * ctx, const std::vecto
         }
         for (const auto & [target, b] : b_mats) {
             (void) b;
-            if (a_mats.find(target) == a_mats.end()) return fail("adapter target '" + target + "': .lora_b present but .lora_a missing");
+            if (a_mats.find(target) == a_mats.end())
+                return fail("adapter target '" + target + "': .lora_b present but .lora_a missing");
         }
     }
 
     // The server re-asserts the slot's adapter list before every batch
     // (including the common empty list); an unchanged set must not
     // invalidate per-seq KV/recurrent state.
-    if (patched == ctx->lora_patched) return true;
+    if (patched == ctx->lora_patched)
+        return true;
 
     ctx->lora_patched = std::move(patched);
     ctx->gguf_seqs.clear();
@@ -2410,12 +2705,17 @@ bool fusion_model_context_has_lora_patched(const fusion_model_context * ctx) {
     return ctx != nullptr && !ctx->lora_patched.empty();
 }
 #else
-bool fusion_model_set_lora_adapters(fusion_model_context *, const std::vector<fusion_model_adapter_lora> &, std::string * error) {
-    if (error != nullptr) *error = "LoRA adapters require FUSION_SERVER_HAS_EXECUTOR";
+bool fusion_model_set_lora_adapters(fusion_model_context *,
+                                    const std::vector<fusion_model_adapter_lora> &,
+                                    std::string * error) {
+    if (error != nullptr)
+        *error = "LoRA adapters require FUSION_SERVER_HAS_EXECUTOR";
     return false;
 }
 
-bool fusion_model_context_has_lora_patched(const fusion_model_context *) { return false; }
+bool fusion_model_context_has_lora_patched(const fusion_model_context *) {
+    return false;
+}
 #endif
 
 int32_t fusion_model_decode(fusion_model_context * ctx, fusion_model_batch batch) {
@@ -2434,14 +2734,16 @@ int32_t fusion_model_decode(fusion_model_context * ctx, fusion_model_batch batch
     return fusion_model_process(ctx, FUSION_MODEL_PROCESS_TYPE_DECODE, &ext);
 }
 
-int32_t fusion_model_process(fusion_model_context * ctx, fusion_model_process_type type, fusion_model_batch_ext * batch) {
+int32_t
+fusion_model_process(fusion_model_context * ctx, fusion_model_process_type type, fusion_model_batch_ext * batch) {
     if (ctx == nullptr || batch == nullptr) {
         std::fprintf(stderr, "fusion_model_process: null context/batch\n");
         return -1;
     }
     if (type != FUSION_MODEL_PROCESS_TYPE_DECODE) {
-        std::fprintf(stderr, "fusion_model_process: ENCODE batches are not supported by this runtime "
-                             "(missing op: encode graph); only DECODE token batches run\n");
+        std::fprintf(stderr,
+                     "fusion_model_process: ENCODE batches are not supported by this runtime "
+                     "(missing op: encode graph); only DECODE token batches run\n");
         return -1;
     }
     if (batch->n_tokens <= 0) {
@@ -2453,7 +2755,9 @@ int32_t fusion_model_process(fusion_model_context * ctx, fusion_model_process_ty
         // Supported on GGUF embedding-input graphs (inp_embd); the tiny
         // runtime has no embd input.
         if (ctx->model == nullptr || !model_is_arch_container(ctx->model->kind)) {
-            std::fprintf(stderr, "fusion_model_process: embedding-input batch; only arch-container (GGUF/.quant) inp_embd graphs accept embd rows\n");
+            std::fprintf(stderr,
+                         "fusion_model_process: embedding-input batch; only arch-container (GGUF/.quant) inp_embd "
+                         "graphs accept embd rows\n");
             return -1;
         }
     } else if (batch->token == nullptr) {
@@ -2467,13 +2771,27 @@ void fusion_model_synchronize(fusion_model_context *) {
     // CPU executor runs are synchronous by construction.
 }
 
-uint32_t fusion_model_n_ctx(const fusion_model_context * ctx) { return ctx ? ctx->n_ctx_total : 0; }
-uint32_t fusion_model_n_ctx_seq(const fusion_model_context * ctx) { return ctx ? ctx->n_ctx_seq : 0; }
-uint32_t fusion_model_n_batch(const fusion_model_context * ctx) { return ctx ? ctx->n_batch : 0; }
-uint32_t fusion_model_n_ubatch(const fusion_model_context * ctx) { return ctx ? ctx->n_ubatch : 0; }
-uint32_t fusion_model_n_rs_seq(const fusion_model_context *) { return 0; }
-const fusion_model * fusion_model_get_model(const fusion_model_context * ctx) { return ctx ? ctx->model : nullptr; }
-const char * fusion_model_model_path(const fusion_model * model) { return model ? model->path.c_str() : ""; }
+uint32_t fusion_model_n_ctx(const fusion_model_context * ctx) {
+    return ctx ? ctx->n_ctx_total : 0;
+}
+uint32_t fusion_model_n_ctx_seq(const fusion_model_context * ctx) {
+    return ctx ? ctx->n_ctx_seq : 0;
+}
+uint32_t fusion_model_n_batch(const fusion_model_context * ctx) {
+    return ctx ? ctx->n_batch : 0;
+}
+uint32_t fusion_model_n_ubatch(const fusion_model_context * ctx) {
+    return ctx ? ctx->n_ubatch : 0;
+}
+uint32_t fusion_model_n_rs_seq(const fusion_model_context *) {
+    return 0;
+}
+const fusion_model * fusion_model_get_model(const fusion_model_context * ctx) {
+    return ctx ? ctx->model : nullptr;
+}
+const char * fusion_model_model_path(const fusion_model * model) {
+    return model ? model->path.c_str() : "";
+}
 
 float * fusion_model_get_logits_ith(fusion_model_context * ctx, int32_t i) {
     if (ctx == nullptr) {
@@ -2525,8 +2843,7 @@ static int32_t copy_meta_text(const std::string & text, char * buf, size_t buf_s
 }
 
 float * fusion_model_get_embeddings_ith(fusion_model_context * ctx, int32_t i) {
-    if (ctx == nullptr || ctx->model == nullptr || i < 0 ||
-        static_cast<size_t>(i) >= ctx->last_batch_tokens.size()) {
+    if (ctx == nullptr || ctx->model == nullptr || i < 0 || static_cast<size_t>(i) >= ctx->last_batch_tokens.size()) {
         return nullptr;
     }
     const fusion_model_token token = ctx->last_batch_tokens[static_cast<size_t>(i)];
@@ -2545,7 +2862,7 @@ float * fusion_model_get_embeddings_seq(fusion_model_context * ctx, fusion_model
 }
 
 float * fusion_model_get_embeddings_pool_span(fusion_model_context *, int32_t) {
-    return nullptr; // pooling spans do not exist in the tiny graph
+    return nullptr;  // pooling spans do not exist in the tiny graph
 }
 
 fusion_model_token * fusion_model_get_sampled_candidates_ith(fusion_model_context *, int32_t) {
@@ -2555,9 +2872,9 @@ fusion_model_token * fusion_model_get_sampled_candidates_ith(fusion_model_contex
 }
 
 uint32_t fusion_model_get_sampled_logits_count_ith(fusion_model_context * ctx, int32_t i) {
-    return fusion_model_get_logits_ith(ctx, i) != nullptr && ctx->model != nullptr
-               ? static_cast<uint32_t>(ctx->model->n_vocab())
-               : 0;
+    return fusion_model_get_logits_ith(ctx, i) != nullptr && ctx->model != nullptr ?
+               static_cast<uint32_t>(ctx->model->n_vocab()) :
+               0;
 }
 
 void fusion_model_set_embeddings(fusion_model_context *, bool) {
@@ -2572,11 +2889,20 @@ bool fusion_model_set_sampler(fusion_model_context * ctx, fusion_model_seq_id se
     return true;
 }
 
-bool fusion_model_get_causal_attn(const fusion_model_context *) { return true; }
-fusion_model_pooling_type fusion_model_get_pooling_type(const fusion_model_context *) { return FUSION_MODEL_POOLING_TYPE_NONE; }
+bool fusion_model_get_causal_attn(const fusion_model_context *) {
+    return true;
+}
+fusion_model_pooling_type fusion_model_get_pooling_type(const fusion_model_context *) {
+    return FUSION_MODEL_POOLING_TYPE_NONE;
+}
 
-int32_t fusion_model_detokenize(const fusion_model_vocab * vocab, const fusion_model_token * tokens, int32_t n_tokens,
-                                char * text, int32_t text_len_max, bool remove_special, bool) {
+int32_t fusion_model_detokenize(const fusion_model_vocab * vocab,
+                                const fusion_model_token * tokens,
+                                int32_t n_tokens,
+                                char * text,
+                                int32_t text_len_max,
+                                bool remove_special,
+                                bool) {
     if (vocab == nullptr || tokens == nullptr || n_tokens < 0) {
         return -1;
     }
@@ -2665,7 +2991,9 @@ bool fusion_model_batch_ext_set_pool_span(fusion_model_batch_ext * batch, int32_
     return true;
 }
 
-bool fusion_model_batch_ext_set_pool_span_type(fusion_model_batch_ext * batch, int32_t span, fusion_model_pool_span_type type) {
+bool fusion_model_batch_ext_set_pool_span_type(fusion_model_batch_ext * batch,
+                                               int32_t span,
+                                               fusion_model_pool_span_type type) {
     if (batch == nullptr || span < 0) {
         return false;
     }
@@ -2725,13 +3053,13 @@ fusion_model_token_attr fusion_model_vocab_get_attr(const fusion_model_vocab * v
 }
 
 bool fusion_model_vocab_is_control(const fusion_model_vocab * vocab, fusion_model_token token) {
-    return vocab != nullptr && token >= 0 &&
-           token < static_cast<fusion_model_token>(vocab->vocab.n_tokens()) && vocab->vocab.is_control(token);
+    return vocab != nullptr && token >= 0 && token < static_cast<fusion_model_token>(vocab->vocab.n_tokens()) &&
+           vocab->vocab.is_control(token);
 }
 
 bool fusion_model_vocab_is_eog(const fusion_model_vocab * vocab, fusion_model_token token) {
-    return vocab != nullptr && token >= 0 &&
-           token < static_cast<fusion_model_token>(vocab->vocab.n_tokens()) && vocab->vocab.is_eog(token);
+    return vocab != nullptr && token >= 0 && token < static_cast<fusion_model_token>(vocab->vocab.n_tokens()) &&
+           vocab->vocab.is_eog(token);
 }
 
 int32_t fusion_model_vocab_n_tokens(const fusion_model_vocab * vocab) {
@@ -2749,14 +3077,22 @@ enum fusion_model_vocab_type fusion_model_vocab_type(const fusion_model_vocab * 
     // VocabType value re-triggers -Wswitch instead of silently
     // reporting NONE.
     switch (vocab->vocab.type()) {
-        case quant::VocabType::Spm:    return FUSION_MODEL_VOCAB_TYPE_SPM;
-        case quant::VocabType::Bpe:    return FUSION_MODEL_VOCAB_TYPE_BPE;
-        case quant::VocabType::Wpm:    return FUSION_MODEL_VOCAB_TYPE_WPM;
-        case quant::VocabType::Ugm:    return FUSION_MODEL_VOCAB_TYPE_UGM;
-        case quant::VocabType::Rwkv:   return FUSION_MODEL_VOCAB_TYPE_RWKV;
-        case quant::VocabType::Plamo2: return FUSION_MODEL_VOCAB_TYPE_PLAMO2;
-        case quant::VocabType::Plamo3: return FUSION_MODEL_VOCAB_TYPE_PLAMO3;
-        case quant::VocabType::None:   return FUSION_MODEL_VOCAB_TYPE_NONE;
+        case quant::VocabType::Spm:
+            return FUSION_MODEL_VOCAB_TYPE_SPM;
+        case quant::VocabType::Bpe:
+            return FUSION_MODEL_VOCAB_TYPE_BPE;
+        case quant::VocabType::Wpm:
+            return FUSION_MODEL_VOCAB_TYPE_WPM;
+        case quant::VocabType::Ugm:
+            return FUSION_MODEL_VOCAB_TYPE_UGM;
+        case quant::VocabType::Rwkv:
+            return FUSION_MODEL_VOCAB_TYPE_RWKV;
+        case quant::VocabType::Plamo2:
+            return FUSION_MODEL_VOCAB_TYPE_PLAMO2;
+        case quant::VocabType::Plamo3:
+            return FUSION_MODEL_VOCAB_TYPE_PLAMO3;
+        case quant::VocabType::None:
+            return FUSION_MODEL_VOCAB_TYPE_NONE;
     }
     return FUSION_MODEL_VOCAB_TYPE_NONE;
 }
@@ -2777,8 +3113,12 @@ const fusion_model_vocab * fusion_model_model_get_vocab(const fusion_model * mod
 int32_t fusion_model_model_n_ctx_train(const fusion_model * model) {
     return model ? static_cast<int32_t>(model->n_ctx_train) : 0;
 }
-int32_t fusion_model_model_n_embd(const fusion_model * model) { return model ? model->n_embd : 0; }
-int32_t fusion_model_model_n_embd_inp(const fusion_model * model) { return model ? model->n_embd : 0; }
+int32_t fusion_model_model_n_embd(const fusion_model * model) {
+    return model ? model->n_embd : 0;
+}
+int32_t fusion_model_model_n_embd_inp(const fusion_model * model) {
+    return model ? model->n_embd : 0;
+}
 int32_t fusion_model_model_n_embd_out(const fusion_model * model) {
     if (model == nullptr) {
         return 0;
@@ -2797,26 +3137,46 @@ uint64_t fusion_model_model_n_params(const fusion_model * model) {
     }
     return static_cast<uint64_t>(model->tok_embd.size() + model->out_w.size());
 }
-uint32_t fusion_model_model_n_cls_out(const fusion_model *) { return 0; }
-int32_t fusion_model_model_n_swa(const fusion_model *) { return 0; }
-uint64_t fusion_model_model_size(const fusion_model * model) { return model ? model->file_size : 0; }
-fusion_model_ftype fusion_model_model_ftype(const fusion_model *) { return FUSION_MODEL_FTYPE_ALL_F32; }
+uint32_t fusion_model_model_n_cls_out(const fusion_model *) {
+    return 0;
+}
+int32_t fusion_model_model_n_swa(const fusion_model *) {
+    return 0;
+}
+uint64_t fusion_model_model_size(const fusion_model * model) {
+    return model ? model->file_size : 0;
+}
+fusion_model_ftype fusion_model_model_ftype(const fusion_model *) {
+    return FUSION_MODEL_FTYPE_ALL_F32;
+}
 
 const char * fusion_model_ftype_name(fusion_model_ftype ftype) {
     switch (ftype) {
-        case FUSION_MODEL_FTYPE_ALL_F32:   return "allF32";
-        case FUSION_MODEL_FTYPE_MOSTLY_F16: return "mostlyF16";
-        case FUSION_MODEL_FTYPE_MOSTLY_Q4_0: return "mostlyQ4_0";
-        case FUSION_MODEL_FTYPE_MOSTLY_Q4_1: return "mostlyQ4_1";
-        case FUSION_MODEL_FTYPE_MOSTLY_Q5_0: return "mostlyQ5_0";
-        case FUSION_MODEL_FTYPE_MOSTLY_Q5_1: return "mostlyQ5_1";
-        case FUSION_MODEL_FTYPE_MOSTLY_Q8_0: return "mostlyQ8_0";
-        default:                            return "unknown";
+        case FUSION_MODEL_FTYPE_ALL_F32:
+            return "allF32";
+        case FUSION_MODEL_FTYPE_MOSTLY_F16:
+            return "mostlyF16";
+        case FUSION_MODEL_FTYPE_MOSTLY_Q4_0:
+            return "mostlyQ4_0";
+        case FUSION_MODEL_FTYPE_MOSTLY_Q4_1:
+            return "mostlyQ4_1";
+        case FUSION_MODEL_FTYPE_MOSTLY_Q5_0:
+            return "mostlyQ5_0";
+        case FUSION_MODEL_FTYPE_MOSTLY_Q5_1:
+            return "mostlyQ5_1";
+        case FUSION_MODEL_FTYPE_MOSTLY_Q8_0:
+            return "mostlyQ8_0";
+        default:
+            return "unknown";
     }
 }
 
-bool fusion_model_model_is_hybrid(const fusion_model *) { return false; }
-bool fusion_model_model_is_recurrent(const fusion_model *) { return false; }
+bool fusion_model_model_is_hybrid(const fusion_model *) {
+    return false;
+}
+bool fusion_model_model_is_recurrent(const fusion_model *) {
+    return false;
+}
 // GGUF metadata surface: ordered stringified entries captured at load.
 // The tiny container carries no metadata, so count stays 0 there.
 int32_t fusion_model_model_meta_count(const fusion_model * model) {
@@ -2866,7 +3226,9 @@ const char * fusion_model_model_chat_template(const fusion_model * model, const 
     auto it = model->chat_templates.find("");
     return it != model->chat_templates.end() ? it->second.c_str() : nullptr;
 }
-const char * fusion_model_model_decision_label(const fusion_model *, uint32_t) { return nullptr; }
+const char * fusion_model_model_decision_label(const fusion_model *, uint32_t) {
+    return nullptr;
+}
 
 #ifdef FUSION_SERVER_HAS_EXECUTOR
 namespace {
@@ -2882,17 +3244,16 @@ namespace {
 // archs earlier state can never be re-derived, and snapshot restore
 // only rewinds to a kept prefix. They return false rather than
 // silently clearing anything.
-bool gguf_seq_rm(fusion_model_context * ctx, fusion_model_seq_id seq_id,
-                 fusion_model_pos p0, fusion_model_pos p1) {
+bool gguf_seq_rm(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_pos p0, fusion_model_pos p1) {
     auto sit = ctx->gguf_seqs.find(seq_id);
     const int64_t cur_len = sit != ctx->gguf_seqs.end() ? sit->second.len : 0;
 
-    const int32_t lo = p0 < 0 ? 0 : p0;             // inclusive lower (position space)
-    int32_t hi;                                      // inclusive upper
+    const int32_t lo = p0 < 0 ? 0 : p0;  // inclusive lower (position space)
+    int32_t hi;                          // inclusive upper
     if (p1 < 0) {
-        hi = cur_len > 0 ? static_cast<int32_t>(cur_len) - 1 : -1; // through last
+        hi = cur_len > 0 ? static_cast<int32_t>(cur_len) - 1 : -1;  // through last
     } else {
-        hi = p1 - 1; // shim p1 is exclusive
+        hi = p1 - 1;  // shim p1 is exclusive
     }
     const bool clamped_hi_ok = hi >= lo;
     const bool hi_in_range = hi >= 0 && hi <= cur_len - 1;
@@ -2913,8 +3274,8 @@ bool gguf_seq_rm(fusion_model_context * ctx, fusion_model_seq_id seq_id,
         return true;
     }
 
-    const bool suffix = hi >= cur_len - 1;   // remove through the last folded position
-    const bool full   = suffix && lo == 0;   // remove everything
+    const bool suffix = hi >= cur_len - 1;  // remove through the last folded position
+    const bool full = suffix && lo == 0;    // remove everything
 
     if (!suffix) {
         // head removal (lo==0, hi<len-1) or interior (0<lo, hi<len-1):
@@ -2931,10 +3292,10 @@ bool gguf_seq_rm(fusion_model_context * ctx, fusion_model_seq_id seq_id,
 
     // Suffix rewind: restore snapshot[lo]; drop snapshots past lo.
     FusionSeqState & ss = sit->second;
-    const int64_t keep = lo; // number of positions kept (restore point)
+    const int64_t keep = lo;  // number of positions kept (restore point)
     // snapshots[k] == state after k folded positions; snapshots[0..len]
     // always present for every seq.
-    FusionSeqSnapshot snap = ss.snapshots[(size_t) keep]; // copy; then truncate
+    FusionSeqSnapshot snap = ss.snapshots[(size_t) keep];  // copy; then truncate
     ss.snapshots.resize((size_t) keep + 1);
     ss.kv = snap.kv;
     ss.state = snap.state;
@@ -2942,17 +3303,21 @@ bool gguf_seq_rm(fusion_model_context * ctx, fusion_model_seq_id seq_id,
 
     auto & ranges = ctx->seq_ranges[seq_id];
     ranges.clear();
-    if (keep > 0) ranges.emplace_back(0, (int32_t) keep - 1);
+    if (keep > 0)
+        ranges.emplace_back(0, (int32_t) keep - 1);
     // seq_last_token for the truncated prefix cannot be recovered
     // cheaply; drop it (affects sampling bookkeeping only, not KV).
     ctx->seq_last_token.erase(seq_id);
     return true;
 }
 
-} // namespace
+}  // namespace
 #endif
 
-bool fusion_model_memory_seq_rm(fusion_model_memory_t mem, fusion_model_seq_id seq_id, fusion_model_pos p0, fusion_model_pos p1) {
+bool fusion_model_memory_seq_rm(fusion_model_memory_t mem,
+                                fusion_model_seq_id seq_id,
+                                fusion_model_pos p0,
+                                fusion_model_pos p1) {
     if (mem == nullptr || mem->ctx == nullptr) {
         return false;
     }
@@ -2965,10 +3330,8 @@ bool fusion_model_memory_seq_rm(fusion_model_memory_t mem, fusion_model_seq_id s
     // split correctly; the previous single {min,max} pair dropped the
     // high part silently).
     const int32_t lo = p0 < 0 ? std::numeric_limits<int32_t>::min() : p0;
-    const int32_t hi = p1 < 0 ? std::numeric_limits<int32_t>::max()
-                               : (p1 == std::numeric_limits<int32_t>::min()
-                                      ? p1
-                                      : p1 - 1);
+    const int32_t hi =
+        p1 < 0 ? std::numeric_limits<int32_t>::max() : (p1 == std::numeric_limits<int32_t>::min() ? p1 : p1 - 1);
     if (!seq_intervals_remove(mem->ctx->seq_ranges, seq_id, lo, hi)) {
         return false;
     }
@@ -2977,7 +3340,11 @@ bool fusion_model_memory_seq_rm(fusion_model_memory_t mem, fusion_model_seq_id s
     return true;
 }
 
-void fusion_model_memory_seq_add(fusion_model_memory_t mem, fusion_model_seq_id seq_id, fusion_model_pos p0, fusion_model_pos p1, fusion_model_pos delta) {
+void fusion_model_memory_seq_add(fusion_model_memory_t mem,
+                                 fusion_model_seq_id seq_id,
+                                 fusion_model_pos p0,
+                                 fusion_model_pos p1,
+                                 fusion_model_pos delta) {
     if (mem == nullptr || mem->ctx == nullptr || delta == 0) {
         return;
     }
@@ -2997,16 +3364,21 @@ void fusion_model_memory_seq_add(fusion_model_memory_t mem, fusion_model_seq_id 
             out.emplace_back(a, b);
             continue;
         }
-        if (a < sa) out.emplace_back(a, sa - 1);
+        if (a < sa)
+            out.emplace_back(a, sa - 1);
         out.emplace_back(sa + delta, sb + delta);
-        if (b > sb) out.emplace_back(sb + 1, b);
+        if (b > sb)
+            out.emplace_back(sb + 1, b);
     }
     seq_intervals_coalesce_sort(out);
     it->second = std::move(out);
 }
 
-bool fusion_model_memory_seq_cp(fusion_model_memory_t mem, fusion_model_seq_id seq_id_src, fusion_model_seq_id seq_id_dst,
-                                fusion_model_pos p0, fusion_model_pos p1) {
+bool fusion_model_memory_seq_cp(fusion_model_memory_t mem,
+                                fusion_model_seq_id seq_id_src,
+                                fusion_model_seq_id seq_id_dst,
+                                fusion_model_pos p0,
+                                fusion_model_pos p1) {
     if (mem == nullptr || mem->ctx == nullptr) {
         return false;
     }
@@ -3020,7 +3392,8 @@ bool fusion_model_memory_seq_cp(fusion_model_memory_t mem, fusion_model_seq_id s
     for (auto & [a, b] : it->second) {
         const int32_t ca = std::max(a, lo);
         const int32_t cb = std::min(b, hi);
-        if (ca <= cb) clipped.emplace_back(ca, cb);
+        if (ca <= cb)
+            clipped.emplace_back(ca, cb);
     }
     if (clipped.empty()) {
         return false;
@@ -3055,7 +3428,9 @@ fusion_model_pos fusion_model_memory_seq_pos_max(fusion_model_memory_t mem, fusi
     return it->second.back().second;
 }
 
-bool fusion_model_memory_can_shift(fusion_model_memory_t) { return false; }
+bool fusion_model_memory_can_shift(fusion_model_memory_t) {
+    return false;
+}
 
 #ifdef FUSION_SERVER_HAS_EXECUTOR
 namespace {
@@ -3063,15 +3438,25 @@ namespace {
 // --- per-seq state serialization (recurrent + KV + snapshots) ----------
 // Little-endian self-describing blob. Round trip preserves every byte:
 // per-position snapshots, KV cache, recurrent named state, lengths.
-constexpr uint32_t FUSION_SEQ_BLOB_MAGIC = 0x31515346u; // 'FSQ1'
+constexpr uint32_t FUSION_SEQ_BLOB_MAGIC = 0x31515346u;  // 'FSQ1'
 constexpr uint32_t FUSION_STATE_F32 = 0;
 constexpr uint32_t FUSION_STATE_I32 = 1;
 
 struct BlobWriter {
     std::vector<uint8_t> out;
-    void u32(uint32_t v) { for (int i = 0; i < 4; i++) out.push_back((uint8_t) ((v >> (8 * i)) & 0xff)); }
-    void u64(uint64_t v) { for (int i = 0; i < 8; i++) out.push_back((uint8_t) ((v >> (8 * i)) & 0xff)); }
-    void i64(int64_t v) { uint64_t u; std::memcpy(&u, &v, 8); u64(u); }
+    void u32(uint32_t v) {
+        for (int i = 0; i < 4; i++)
+            out.push_back((uint8_t) ((v >> (8 * i)) & 0xff));
+    }
+    void u64(uint64_t v) {
+        for (int i = 0; i < 8; i++)
+            out.push_back((uint8_t) ((v >> (8 * i)) & 0xff));
+    }
+    void i64(int64_t v) {
+        uint64_t u;
+        std::memcpy(&u, &v, 8);
+        u64(u);
+    }
     void bytes(const void * p, size_t n) {
         const uint8_t * b = static_cast<const uint8_t *>(p);
         out.insert(out.end(), b, b + n);
@@ -3086,25 +3471,60 @@ struct BlobReader {
     size_t off = 0;
     bool ok = true;
     bool u32(uint32_t & v) {
-        if (off + 4 > n) { ok = false; return false; }
-        v = 0; for (int i = 0; i < 4; i++) v |= (uint32_t) p[off + i] << (8 * i); off += 4; return true;
+        if (off + 4 > n) {
+            ok = false;
+            return false;
+        }
+        v = 0;
+        for (int i = 0; i < 4; i++)
+            v |= (uint32_t) p[off + i] << (8 * i);
+        off += 4;
+        return true;
     }
     bool u64(uint64_t & v) {
-        if (off + 8 > n) { ok = false; return false; }
-        v = 0; for (int i = 0; i < 8; i++) v |= (uint64_t) p[off + i] << (8 * i); off += 8; return true;
+        if (off + 8 > n) {
+            ok = false;
+            return false;
+        }
+        v = 0;
+        for (int i = 0; i < 8; i++)
+            v |= (uint64_t) p[off + i] << (8 * i);
+        off += 8;
+        return true;
     }
-    bool i64(int64_t & v) { uint64_t u=0; if (!u64(u)) return false; std::memcpy(&v, &u, 8); return true; }
+    bool i64(int64_t & v) {
+        uint64_t u = 0;
+        if (!u64(u))
+            return false;
+        std::memcpy(&v, &u, 8);
+        return true;
+    }
     bool bytes(void * dst, size_t len) {
-        if (off + len > n) { ok = false; return false; }
-        std::memcpy(dst, p + off, len); off += len; return true;
+        if (off + len > n) {
+            ok = false;
+            return false;
+        }
+        std::memcpy(dst, p + off, len);
+        off += len;
+        return true;
     }
     bool f32s(std::vector<float> & v, uint64_t count) {
-        if (count > (uint64_t) ((n - std::min(off, n)) / sizeof(float))) { ok = false; return false; }
-        v.resize((size_t) count); bytes(v.data(), v.size() * sizeof(float)); return ok;
+        if (count > (uint64_t) ((n - std::min(off, n)) / sizeof(float))) {
+            ok = false;
+            return false;
+        }
+        v.resize((size_t) count);
+        bytes(v.data(), v.size() * sizeof(float));
+        return ok;
     }
     bool i32s(std::vector<int32_t> & v, uint64_t count) {
-        if (count > (uint64_t) ((n - std::min(off, n)) / sizeof(int32_t))) { ok = false; return false; }
-        v.resize((size_t) count); bytes(v.data(), v.size() * sizeof(int32_t)); return ok;
+        if (count > (uint64_t) ((n - std::min(off, n)) / sizeof(int32_t))) {
+            ok = false;
+            return false;
+        }
+        v.resize((size_t) count);
+        bytes(v.data(), v.size() * sizeof(int32_t));
+        return ok;
     }
 };
 
@@ -3114,26 +3534,41 @@ void blob_write_kv(BlobWriter & w, const quant::FusionKvCache & kv) {
         w.i64(layer.head_dim);
         w.i64(layer.n_head_kv);
         w.i64(layer.n_tokens);
-        w.u64((uint64_t) layer.k.size()); w.f32s(layer.k);
-        w.u64((uint64_t) layer.v.size()); w.f32s(layer.v);
+        w.u64((uint64_t) layer.k.size());
+        w.f32s(layer.k);
+        w.u64((uint64_t) layer.v.size());
+        w.f32s(layer.v);
     }
 }
 bool blob_read_kv(BlobReader & r, quant::FusionKvCache & kv) {
-    uint64_t n_layers = 0; if (!r.u64(n_layers)) return false;
-    kv.clear(); kv.reserve((size_t) n_layers);
+    uint64_t n_layers = 0;
+    if (!r.u64(n_layers))
+        return false;
+    kv.clear();
+    kv.reserve((size_t) n_layers);
     for (uint64_t li = 0; li < n_layers; li++) {
         quant::FusionKvLayerState layer;
-        int64_t head_dim=0, n_head_kv=0, n_tokens=0;
-        if (!r.i64(head_dim) || !r.i64(n_head_kv) || !r.i64(n_tokens)) return false;
-        layer.head_dim = head_dim; layer.n_head_kv = n_head_kv; layer.n_tokens = n_tokens;
-        uint64_t klen=0, vlen=0;
-        if (!r.u64(klen)) return false; if (!r.f32s(layer.k, klen)) return false;
-        if (!r.u64(vlen)) return false; if (!r.f32s(layer.v, vlen)) return false;
+        int64_t head_dim = 0, n_head_kv = 0, n_tokens = 0;
+        if (!r.i64(head_dim) || !r.i64(n_head_kv) || !r.i64(n_tokens))
+            return false;
+        layer.head_dim = head_dim;
+        layer.n_head_kv = n_head_kv;
+        layer.n_tokens = n_tokens;
+        uint64_t klen = 0, vlen = 0;
+        if (!r.u64(klen))
+            return false;
+        if (!r.f32s(layer.k, klen))
+            return false;
+        if (!r.u64(vlen))
+            return false;
+        if (!r.f32s(layer.v, vlen))
+            return false;
         // Blob format stores only head_dim (K); derive the decoupled
         // value head dim from the V payload size (0 = follows head_dim).
         if (n_tokens > 0 && n_head_kv > 0) {
             const uint64_t per_token = static_cast<uint64_t>(n_head_kv) * static_cast<uint64_t>(n_tokens);
-            if (per_token == 0 || vlen % per_token != 0) return false;
+            if (per_token == 0 || vlen % per_token != 0)
+                return false;
             layer.head_dim_v = static_cast<int64_t>(vlen / per_token);
         }
         kv.push_back(std::move(layer));
@@ -3144,29 +3579,47 @@ bool blob_read_kv(BlobReader & r, quant::FusionKvCache & kv) {
 void blob_write_state(BlobWriter & w, const quant::FusionStateMap & state) {
     w.u64((uint64_t) state.size());
     for (const auto & [name, tensor] : state) {
-        w.u32((uint32_t) name.size()); w.bytes(name.data(), name.size());
+        w.u32((uint32_t) name.size());
+        w.bytes(name.data(), name.size());
         const bool is_i32 = tensor.type == quant::ArchElemType::I32;
         w.u32(is_i32 ? FUSION_STATE_I32 : FUSION_STATE_F32);
         w.u64((uint64_t) tensor.n_elements());
-        if (is_i32) w.i32s(tensor.i32); else w.f32s(tensor.f32);
+        if (is_i32)
+            w.i32s(tensor.i32);
+        else
+            w.f32s(tensor.f32);
     }
 }
 bool blob_read_state(BlobReader & r, quant::FusionStateMap & state) {
-    uint64_t n_entries = 0; if (!r.u64(n_entries)) return false;
+    uint64_t n_entries = 0;
+    if (!r.u64(n_entries))
+        return false;
     state.clear();
     for (uint64_t e = 0; e < n_entries; e++) {
-        uint32_t name_len=0; if (!r.u32(name_len)) return false;
-        if (r.off + name_len > r.n) { r.ok=false; return false; }
-        std::string name((const char *) r.p + r.off, name_len); r.off += name_len;
-        uint32_t type=0; if (!r.u32(type)) return false;
-        uint64_t n_elements=0; if (!r.u64(n_elements)) return false;
+        uint32_t name_len = 0;
+        if (!r.u32(name_len))
+            return false;
+        if (r.off + name_len > r.n) {
+            r.ok = false;
+            return false;
+        }
+        std::string name((const char *) r.p + r.off, name_len);
+        r.off += name_len;
+        uint32_t type = 0;
+        if (!r.u32(type))
+            return false;
+        uint64_t n_elements = 0;
+        if (!r.u64(n_elements))
+            return false;
         quant::FusionStateTensor tensor;
         if (type == FUSION_STATE_I32) {
             tensor.type = quant::ArchElemType::I32;
-            if (!r.i32s(tensor.i32, n_elements)) return false;
+            if (!r.i32s(tensor.i32, n_elements))
+                return false;
         } else {
             tensor.type = quant::ArchElemType::F32;
-            if (!r.f32s(tensor.f32, n_elements)) return false;
+            if (!r.f32s(tensor.f32, n_elements))
+                return false;
         }
         state.emplace(std::move(name), std::move(tensor));
     }
@@ -3176,7 +3629,7 @@ bool blob_read_state(BlobReader & r, quant::FusionStateMap & state) {
 std::vector<uint8_t> serialize_seq(const FusionSeqState & ss) {
     BlobWriter w;
     w.u32(FUSION_SEQ_BLOB_MAGIC);
-    w.u32(1); // version
+    w.u32(1);  // version
     w.u64((uint64_t) ss.snapshots.size());
     for (const auto & snap : ss.snapshots) {
         w.i64(snap.len);
@@ -3187,26 +3640,37 @@ std::vector<uint8_t> serialize_seq(const FusionSeqState & ss) {
 }
 
 bool deserialize_seq(const uint8_t * src, size_t size, FusionSeqState & ss) {
-    BlobReader r{src, size, 0, true};
-    uint32_t magic=0, version=0; uint64_t n_snap=0;
-    if (!r.u32(magic) || magic != FUSION_SEQ_BLOB_MAGIC) return false;
-    if (!r.u32(version) || version != 1) return false;
-    if (!r.u64(n_snap)) return false;
-    if (n_snap < 1 || n_snap > (1u << 24)) return false;
+    BlobReader r{ src, size, 0, true };
+    uint32_t magic = 0, version = 0;
+    uint64_t n_snap = 0;
+    if (!r.u32(magic) || magic != FUSION_SEQ_BLOB_MAGIC)
+        return false;
+    if (!r.u32(version) || version != 1)
+        return false;
+    if (!r.u64(n_snap))
+        return false;
+    if (n_snap < 1 || n_snap > (1u << 24))
+        return false;
     std::vector<FusionSeqSnapshot> snaps;
     snaps.reserve((size_t) n_snap);
     for (uint64_t i = 0; i < n_snap; i++) {
         FusionSeqSnapshot snap;
-        if (!r.i64(snap.len)) return false;
-        if (!blob_read_kv(r, snap.kv)) return false;
-        if (!blob_read_state(r, snap.state)) return false;
+        if (!r.i64(snap.len))
+            return false;
+        if (!blob_read_kv(r, snap.kv))
+            return false;
+        if (!blob_read_state(r, snap.state))
+            return false;
         snaps.push_back(std::move(snap));
     }
-    if (snaps.empty()) return false;
-    if (snaps.front().len != 0) return false;
+    if (snaps.empty())
+        return false;
+    if (snaps.front().len != 0)
+        return false;
     // snapshots[k] == state after k folded positions; require contiguity.
     for (size_t i = 0; i < snaps.size(); i++) {
-        if (snaps[i].len != (int64_t) i) return false;
+        if (snaps[i].len != (int64_t) i)
+            return false;
     }
     const int64_t len = (int64_t) snaps.size() - 1;
     ss.snapshots = std::move(snaps);
@@ -3220,32 +3684,45 @@ bool ctx_is_gguf(const fusion_model_context * ctx) {
     return ctx != nullptr && ctx->model != nullptr && model_is_arch_container(ctx->model->kind);
 }
 
-} // namespace
+}  // namespace
 
-size_t fusion_model_state_seq_get_size_ext(fusion_model_context * ctx, fusion_model_seq_id seq_id, fusion_model_state_seq_flags) {
-    if (!ctx_is_gguf(ctx)) return 0;
+size_t fusion_model_state_seq_get_size_ext(fusion_model_context * ctx,
+                                           fusion_model_seq_id seq_id,
+                                           fusion_model_state_seq_flags) {
+    if (!ctx_is_gguf(ctx))
+        return 0;
     auto it = ctx->gguf_seqs.find(seq_id);
-    if (it == ctx->gguf_seqs.end() || it->second.snapshots.empty()) return 0;
+    if (it == ctx->gguf_seqs.end() || it->second.snapshots.empty())
+        return 0;
     return serialize_seq(it->second).size();
 }
 
-size_t fusion_model_state_seq_get_data_ext(fusion_model_context * ctx, uint8_t * dst, size_t size,
-                                           fusion_model_seq_id seq_id, fusion_model_state_seq_flags) {
-    if (!ctx_is_gguf(ctx)) return 0;
+size_t fusion_model_state_seq_get_data_ext(
+    fusion_model_context * ctx, uint8_t * dst, size_t size, fusion_model_seq_id seq_id, fusion_model_state_seq_flags) {
+    if (!ctx_is_gguf(ctx))
+        return 0;
     auto it = ctx->gguf_seqs.find(seq_id);
-    if (it == ctx->gguf_seqs.end() || it->second.snapshots.empty()) return 0;
-    if (dst == nullptr) return 0;
+    if (it == ctx->gguf_seqs.end() || it->second.snapshots.empty())
+        return 0;
+    if (dst == nullptr)
+        return 0;
     std::vector<uint8_t> blob = serialize_seq(it->second);
-    if (size < blob.size()) return 0;
+    if (size < blob.size())
+        return 0;
     std::memcpy(dst, blob.data(), blob.size());
     return blob.size();
 }
 
-size_t fusion_model_state_seq_set_data_ext(fusion_model_context * ctx, const uint8_t * src, size_t size,
-                                           fusion_model_seq_id dest_seq_id, fusion_model_state_seq_flags) {
-    if (!ctx_is_gguf(ctx) || src == nullptr || size == 0) return 0;
+size_t fusion_model_state_seq_set_data_ext(fusion_model_context * ctx,
+                                           const uint8_t * src,
+                                           size_t size,
+                                           fusion_model_seq_id dest_seq_id,
+                                           fusion_model_state_seq_flags) {
+    if (!ctx_is_gguf(ctx) || src == nullptr || size == 0)
+        return 0;
     FusionSeqState restored;
-    if (!deserialize_seq(src, size, restored)) return 0;
+    if (!deserialize_seq(src, size, restored))
+        return 0;
     const int64_t len = restored.len;
     if (len > 0) {
         ctx->gguf_seqs[dest_seq_id] = std::move(restored);
@@ -3267,19 +3744,26 @@ size_t fusion_model_state_seq_set_data_ext(fusion_model_context * ctx, const uin
 // exact payload size (header+tokens+blob) as the end offset.
 // Load is two-phase in the server (probe with tokens_out==nullptr, then
 // with a sized buffer); installs are idempotent across both calls.
-constexpr uint32_t FUSION_SEQ_FILE_MAGIC = 0x31514653u; // 'FSQF'
+constexpr uint32_t FUSION_SEQ_FILE_MAGIC = 0x31514653u;  // 'FSQF'
 constexpr uint32_t FUSION_SEQ_FILE_VERSION = 1;
 constexpr size_t FUSION_SEQ_FILE_HEADER = 4 + 4 + 8 + 8;
 
-size_t fusion_model_state_seq_save_file(fusion_model_context * ctx, const char * filepath, fusion_model_seq_id seq_id,
-                                        const fusion_model_token * tokens, size_t n_token_count) {
+size_t fusion_model_state_seq_save_file(fusion_model_context * ctx,
+                                        const char * filepath,
+                                        fusion_model_seq_id seq_id,
+                                        const fusion_model_token * tokens,
+                                        size_t n_token_count) {
     auto fail = [&](const std::string & msg) -> size_t {
         std::fprintf(stderr, "fusion_model_state_seq_save_file: %s\n", msg.c_str());
         return 0;
     };
-    if (!ctx_is_gguf(ctx)) return fail("slot state files require an arch-container (GGUF/.quant) context with serializable per-sequence state");
-    if (filepath == nullptr || filepath[0] == '\0') return fail("empty filepath");
-    if (n_token_count > 0 && tokens == nullptr) return fail("null tokens with non-zero count");
+    if (!ctx_is_gguf(ctx))
+        return fail(
+            "slot state files require an arch-container (GGUF/.quant) context with serializable per-sequence state");
+    if (filepath == nullptr || filepath[0] == '\0')
+        return fail("empty filepath");
+    if (n_token_count > 0 && tokens == nullptr)
+        return fail("null tokens with non-zero count");
     auto it = ctx->gguf_seqs.find(seq_id);
     if (it == ctx->gguf_seqs.end() || it->second.snapshots.empty()) {
         return fail("no per-sequence state for seq " + std::to_string(seq_id) + " (nothing decoded yet)");
@@ -3296,37 +3780,52 @@ size_t fusion_model_state_seq_save_file(fusion_model_context * ctx, const char *
     w.bytes(blob.data(), blob.size());
 
     std::ofstream out(filepath, std::ios::binary | std::ios::trunc);
-    if (!out) return fail(std::string("cannot open '") + filepath + "' for writing");
+    if (!out)
+        return fail(std::string("cannot open '") + filepath + "' for writing");
     out.write(reinterpret_cast<const char *>(w.out.data()), (std::streamsize) w.out.size());
     out.flush();
-    if (!out) return fail(std::string("write failed for '") + filepath + "'");
+    if (!out)
+        return fail(std::string("write failed for '") + filepath + "'");
     return w.out.size();
 }
 
-size_t fusion_model_state_seq_load_file(fusion_model_context * ctx, const char * filepath, fusion_model_seq_id dest_seq_id,
-                                        fusion_model_token * tokens_out, size_t n_token_capacity, size_t * n_token_count_out) {
+size_t fusion_model_state_seq_load_file(fusion_model_context * ctx,
+                                        const char * filepath,
+                                        fusion_model_seq_id dest_seq_id,
+                                        fusion_model_token * tokens_out,
+                                        size_t n_token_capacity,
+                                        size_t * n_token_count_out) {
     auto fail = [&](const std::string & msg) -> size_t {
-        if (n_token_count_out != nullptr) *n_token_count_out = 0;
+        if (n_token_count_out != nullptr)
+            *n_token_count_out = 0;
         std::fprintf(stderr, "fusion_model_state_seq_load_file: %s\n", msg.c_str());
         return 0;
     };
-    if (!ctx_is_gguf(ctx)) return fail("slot state files require an arch-container (GGUF/.quant) context with serializable per-sequence state");
-    if (filepath == nullptr || filepath[0] == '\0') return fail("empty filepath");
+    if (!ctx_is_gguf(ctx))
+        return fail(
+            "slot state files require an arch-container (GGUF/.quant) context with serializable per-sequence state");
+    if (filepath == nullptr || filepath[0] == '\0')
+        return fail("empty filepath");
     std::ifstream in(filepath, std::ios::binary | std::ios::ate);
-    if (!in) return fail(std::string("cannot open '") + filepath + "'");
+    if (!in)
+        return fail(std::string("cannot open '") + filepath + "'");
     const std::streamoff file_size = in.tellg();
-    if (file_size < (std::streamoff) FUSION_SEQ_FILE_HEADER) return fail(std::string("truncated slot state file '") + filepath + "'");
+    if (file_size < (std::streamoff) FUSION_SEQ_FILE_HEADER)
+        return fail(std::string("truncated slot state file '") + filepath + "'");
     in.seekg(0, std::ios::beg);
     std::vector<uint8_t> raw((size_t) file_size);
     if (!in.read(reinterpret_cast<char *>(raw.data()), (std::streamsize) raw.size())) {
         return fail(std::string("failed reading '") + filepath + "'");
     }
-    BlobReader hdr{raw.data(), raw.size(), 0, true};
+    BlobReader hdr{ raw.data(), raw.size(), 0, true };
     uint32_t magic = 0, version = 0;
     uint64_t n_tokens = 0, state_size = 0;
-    if (!hdr.u32(magic) || magic != FUSION_SEQ_FILE_MAGIC) return fail(std::string("bad magic in slot state file '") + filepath + "'");
-    if (!hdr.u32(version) || version != FUSION_SEQ_FILE_VERSION) return fail(std::string("unsupported version in slot state file '") + filepath + "'");
-    if (!hdr.u64(n_tokens) || !hdr.u64(state_size)) return fail(std::string("truncated header in slot state file '") + filepath + "'");
+    if (!hdr.u32(magic) || magic != FUSION_SEQ_FILE_MAGIC)
+        return fail(std::string("bad magic in slot state file '") + filepath + "'");
+    if (!hdr.u32(version) || version != FUSION_SEQ_FILE_VERSION)
+        return fail(std::string("unsupported version in slot state file '") + filepath + "'");
+    if (!hdr.u64(n_tokens) || !hdr.u64(state_size))
+        return fail(std::string("truncated header in slot state file '") + filepath + "'");
     const uint64_t tokens_bytes = n_tokens * sizeof(fusion_model_token);
     if (tokens_bytes / sizeof(fusion_model_token) != n_tokens ||
         (uint64_t) hdr.off + tokens_bytes + state_size > raw.size()) {
@@ -3338,22 +3837,36 @@ size_t fusion_model_state_seq_load_file(fusion_model_context * ctx, const char *
         return fail(std::string("invalid embedded state blob in slot state file '") + filepath + "'");
     }
     // Install (idempotent across the server's probe+load call pair).
-    if (fusion_model_state_seq_set_data_ext(ctx, raw.data() + hdr.off + tokens_bytes,
-                                            (size_t) state_size, dest_seq_id, FUSION_MODEL_STATE_SEQ_FLAGS_NONE) == 0) {
+    if (fusion_model_state_seq_set_data_ext(ctx, raw.data() + hdr.off + tokens_bytes, (size_t) state_size, dest_seq_id,
+                                            FUSION_MODEL_STATE_SEQ_FLAGS_NONE) == 0) {
         return fail(std::string("failed installing state from slot state file '") + filepath + "'");
     }
     if (tokens_out != nullptr && n_token_capacity > 0) {
         const size_t copy = std::min<size_t>((size_t) n_tokens, n_token_capacity);
         std::memcpy(tokens_out, raw.data() + hdr.off, copy * sizeof(fusion_model_token));
     }
-    if (n_token_count_out != nullptr) *n_token_count_out = (size_t) n_tokens;
+    if (n_token_count_out != nullptr)
+        *n_token_count_out = (size_t) n_tokens;
     return (size_t) (hdr.off + tokens_bytes + state_size);
 }
 #else
-size_t fusion_model_state_seq_get_data_ext(fusion_model_context *, uint8_t *, size_t, fusion_model_seq_id, fusion_model_state_seq_flags) { return 0; }
-size_t fusion_model_state_seq_get_size_ext(fusion_model_context *, fusion_model_seq_id, fusion_model_state_seq_flags) { return 0; }
-size_t fusion_model_state_seq_set_data_ext(fusion_model_context *, const uint8_t *, size_t, fusion_model_seq_id, fusion_model_state_seq_flags) { return 0; }
-size_t fusion_model_state_seq_load_file(fusion_model_context * ctx, const char * filepath, fusion_model_seq_id, fusion_model_token *, size_t, size_t * n_token_count_out) {
+size_t fusion_model_state_seq_get_data_ext(
+    fusion_model_context *, uint8_t *, size_t, fusion_model_seq_id, fusion_model_state_seq_flags) {
+    return 0;
+}
+size_t fusion_model_state_seq_get_size_ext(fusion_model_context *, fusion_model_seq_id, fusion_model_state_seq_flags) {
+    return 0;
+}
+size_t fusion_model_state_seq_set_data_ext(
+    fusion_model_context *, const uint8_t *, size_t, fusion_model_seq_id, fusion_model_state_seq_flags) {
+    return 0;
+}
+size_t fusion_model_state_seq_load_file(fusion_model_context * ctx,
+                                        const char * filepath,
+                                        fusion_model_seq_id,
+                                        fusion_model_token *,
+                                        size_t,
+                                        size_t * n_token_count_out) {
     if (n_token_count_out != nullptr) {
         *n_token_count_out = 0;
     }
@@ -3365,7 +3878,8 @@ size_t fusion_model_state_seq_load_file(fusion_model_context * ctx, const char *
     }
     return 0;
 }
-size_t fusion_model_state_seq_save_file(fusion_model_context * ctx, const char * filepath, fusion_model_seq_id, const fusion_model_token *, size_t) {
+size_t fusion_model_state_seq_save_file(
+    fusion_model_context * ctx, const char * filepath, fusion_model_seq_id, const fusion_model_token *, size_t) {
     if (ctx != nullptr) {
         std::fprintf(stderr,
                      "fusion_model_state_seq_save_file: slot state files are unsupported by this runtime "
@@ -3376,5 +3890,9 @@ size_t fusion_model_state_seq_save_file(fusion_model_context * ctx, const char *
 }
 #endif
 
-const fusion_model_token * fusion_model_adapter_get_alora_invocation_tokens(const fusion_model_adapter_lora *) { return nullptr; }
-uint64_t fusion_model_adapter_get_alora_n_invocation_tokens(const fusion_model_adapter_lora *) { return 0; }
+const fusion_model_token * fusion_model_adapter_get_alora_invocation_tokens(const fusion_model_adapter_lora *) {
+    return nullptr;
+}
+uint64_t fusion_model_adapter_get_alora_n_invocation_tokens(const fusion_model_adapter_lora *) {
+    return 0;
+}
