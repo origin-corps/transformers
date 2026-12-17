@@ -284,7 +284,8 @@ std::vector<Format> allocate_tensor_formats(const std::string& name, int64_t num
                                             const float* data, int block_size,
                                             Format base, const MixDescriptor* mix,
                                             FormatRegistry::MixBlockPlan* plan_out,
-                                            const std::vector<int64_t>* shape) {
+                                            const std::vector<int64_t>* shape,
+                                            bool preserve_base) {
     std::vector<Format> out;
     if (numel <= 0 || !data) return out;
     const int bs = block_size > 0 ? block_size : 256;
@@ -294,7 +295,12 @@ std::vector<Format> allocate_tensor_formats(const std::string& name, int64_t num
     // Compound (Q_MX/QG_MX): only the critical-small-tensor guard
     // applies (embeddings stay dense in every mix tier, so raising them above
     // the claimed mix BPW would break the budget).
-    const Format guard = select_tensor_format(name, numel, base);
+    // preserve_base (BridgeConfig::force_format): keep `base` verbatim
+    // instead of select_tensor_format's exact-BPW GRP-sibling remap,
+    // except critical-small tensors which still go Q_32.
+    const Format guard = preserve_base
+        ? (select_tensor_format(name, numel, base) == Format::Q_32 ? Format::Q_32 : base)
+        : select_tensor_format(name, numel, base);
     if (!mix) {
         for (auto& f : out) f = guard;
         if (plan_out) fill_flat_plan(*plan_out, numel, bs, out);
