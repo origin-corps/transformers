@@ -523,6 +523,12 @@ target_include_directories(quant_backend PUBLIC ${FUSION_PUBLIC_INCLUDE})
 # .plan/inference-gauntlet/BASELINE.md §7) — with AVX2 enabled the link
 # failed on an undefined quant::kernel::avx2_gemm.
 target_link_libraries(quant_backend PUBLIC quant_math quant_kernel quant_gpu)
+# backend.cpp uses Winsock (distributed ports) on Windows; on MinGW the
+# import library must be named explicitly or every consumer fails to link
+# (bench_inferno hit this first). PUBLIC so consumers inherit it.
+if(WIN32)
+    target_link_libraries(quant_backend PUBLIC ws2_32)
+endif()
 
 # All MoE variants
 add_library(quant_moe_variants
@@ -1051,6 +1057,11 @@ target_link_libraries(quant_speculative PUBLIC quant_model quant_inferno)
 add_executable(bench_inferno inferno/inferno_bench.cpp)
 target_include_directories(bench_inferno PRIVATE include)
 target_link_libraries(bench_inferno PRIVATE quant_inferno quant_backend quant_math quant_core)
+# quant_backend (backend.cpp) uses Winsock on Windows (distributed ports);
+# on Mingw the import libs must be named explicitly, as on quant_server.
+if(WIN32)
+    target_link_libraries(bench_inferno PRIVATE ws2_32)
+endif()
 set_target_properties(bench_inferno PROPERTIES CXX_STANDARD 20)
 
 add_executable(inferno_info inferno/inferno_format_info.cpp)
