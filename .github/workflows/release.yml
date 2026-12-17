@@ -135,7 +135,7 @@ jobs:
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.defines }}
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -169,7 +169,7 @@ jobs:
       - name: Build
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -203,7 +203,7 @@ jobs:
       - name: Build
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ZENDNN=ON
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -246,7 +246,7 @@ jobs:
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_VULKAN=ON \
             -DCMAKE_C_FLAGS=-DQUANT_USE_VULKAN -DCMAKE_CXX_FLAGS=-DQUANT_USE_VULKAN
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -304,7 +304,7 @@ jobs:
       - name: Build
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_CUDA=ON
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -359,7 +359,7 @@ jobs:
             -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
             -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
             -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -408,7 +408,7 @@ jobs:
             -DCMAKE_SYSROOT="$GITHUB_WORKSPACE/sysroot-2604-s390x" \
             -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
             -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -469,7 +469,7 @@ jobs:
             -DCMAKE_SYSROOT="$GITHUB_WORKSPACE/sysroot-2604-s390x" \
             -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-13 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-13 \
             -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -506,7 +506,7 @@ jobs:
       - name: Build
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_OPENVINO=ON
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -551,7 +551,7 @@ jobs:
       - name: Build
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ROCM=ON -DCMAKE_C_COMPILER=hipcc -DCMAKE_CXX_COMPILER=hipcc
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -605,7 +605,7 @@ jobs:
           # oneapi-basekit image already ran setvars.sh via its ENV/PATH;
           # sourcing it again exits 3 ("already run") on current images.
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -650,7 +650,7 @@ jobs:
         shell: bash
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DQUANT_SYCL_FP16=ON -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -689,7 +689,7 @@ jobs:
         run: |
           env | grep -i -E 'sdk|toolchain|ndk|qnn|hexagon' || true
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_HEXAGON=ON -DQUANT_OPENCL=ON
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -733,7 +733,7 @@ jobs:
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }} >nul
           where ninja >nul 2>&1 || choco install ninja -y
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }}
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: pwsh
         run: |
@@ -785,7 +785,7 @@ jobs:
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }} >nul
           where ninja >nul 2>&1 || choco install ninja -y
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_VULKAN=ON -DVulkan_INCLUDE_DIR="%VULKAN_SDK%\Include"
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: pwsh
         run: |
@@ -837,7 +837,7 @@ jobs:
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }} >nul
           where ninja >nul 2>&1 || choco install ninja -y
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_CUDA=ON
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: pwsh
         run: |
@@ -885,7 +885,7 @@ jobs:
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" x64 >nul
           where ninja >nul 2>&1 || choco install ninja -y
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_OPENVINO=ON
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: pwsh
         run: |
@@ -945,7 +945,7 @@ jobs:
           call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat" intel64 --force >nul
           where ninja >nul 2>&1 || choco install ninja -y
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_SYCL=ON -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=icx
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: pwsh
         run: |
@@ -1059,7 +1059,7 @@ jobs:
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" x64 >nul
           where ninja >nul 2>&1 || choco install ninja -y
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_ROCM=ON
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: pwsh
         run: |
@@ -1109,7 +1109,7 @@ jobs:
       - name: Build
         run: |
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} ${{ matrix.defines }}
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -1158,7 +1158,7 @@ jobs:
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-28 \
             -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -1195,7 +1195,7 @@ jobs:
         run: |
           env | grep -i -E 'sdk|toolchain|ndk|qnn|hexagon' || true
           cmake -B build -G Ninja ${{ env.CMAKE_ARGS }} -DQUANT_HEXAGON=ON -DQUANT_OPENCL=ON -DQUANT_AVX2=OFF -DQUANT_AVX512=OFF
-          cmake --build build --parallel
+          cmake --build build --parallel 2
       - name: Package
         shell: bash
         run: |
@@ -1229,15 +1229,15 @@ jobs:
           cmake -B build-macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
             -DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=OFF \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DQUANT_AVX2=OFF
-          cmake --build build-macos --parallel
+          cmake --build build-macos --parallel 2
           cmake -B build-ios -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
             -DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=OFF \
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DQUANT_AVX2=OFF
-          cmake --build build-ios --parallel
+          cmake --build build-ios --parallel 2
           cmake -B build-iossim -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
             -DQUANT_BUILD_TESTS=OFF -DQUANT_BUILD_BENCHMARKS=OFF -DQUANT_BUILD_TOOLS=OFF \
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DQUANT_AVX2=OFF
-          cmake --build build-iossim --parallel
+          cmake --build build-iossim --parallel 2
       - name: Pack XCFramework
         shell: bash
         run: |

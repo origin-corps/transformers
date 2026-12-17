@@ -47,7 +47,7 @@ jobs:
           -DQUANT_BUILD_TOOLS=ON
 
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 2
 
       # Production-safe scope: PR-speed set (mirrors ci_full.yml Quick +
       # Dockerfile) — full 900s fuzz / 600s training / 300s heavies run in
@@ -101,7 +101,7 @@ jobs:
           -DQUANT_BUILD_TOOLS=ON
 
       - name: Build
-        run: cmake --build build-gcc --parallel $(nproc)
+        run: cmake --build build-gcc --parallel 2
 
       - name: Test
         working-directory: build-gcc
@@ -162,7 +162,7 @@ jobs:
           -DQUANT_BUILD_TOOLS=ON
 
       - name: Build
-        run: cmake --build build-clang --parallel $(nproc)
+        run: cmake --build build-clang --parallel 2
 
       - name: Test
         working-directory: build-clang

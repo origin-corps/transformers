@@ -87,7 +87,7 @@ jobs:
             -DQUANT_BUILD_TOOLS=ON \
             -DQUANT_CUDA=OFF \
             -DQUANT_VULKAN=OFF
-          cmake --build build --config Release ${{ matrix.jobs || '-j' }}
+          cmake --build build --config Release ${{ matrix.jobs || '-j2' }}
 
       - name: Test
         run: |

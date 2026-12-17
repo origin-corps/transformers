@@ -52,7 +52,7 @@ jobs:
           echo "--- arch ---"; uname -m
 
       - name: Build
-        run: cmake --build build --parallel --verbose
+        run: cmake --build build --parallel 2 --verbose
 
       - name: Wave-7 gate (contract + missing-module + entry suites)
         working-directory: build

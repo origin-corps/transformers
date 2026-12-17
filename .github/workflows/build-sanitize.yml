@@ -88,7 +88,7 @@ jobs:
             -DQUANT_VULKAN=OFF \
             -DQUANT_SANITIZE=${{ matrix.quant_sanitize }} \
             ${{ matrix.cxxflags && format('-DCMAKE_CXX_FLAGS="{0}" -DCMAKE_C_FLAGS="{0}"', matrix.cxxflags) || '' }}
-          cmake --build build --config RelWithDebInfo -j
+          cmake --build build --config RelWithDebInfo -j2
 
       - name: Test (${{ matrix.sanitizer }})
         run: |
