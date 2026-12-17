@@ -64,7 +64,7 @@ jobs:
         working-directory: build
         run: >
           ctest --output-on-failure -LE tc --timeout 120
-          --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_grammar_integration"
+          --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m"
 
       - name: Upload build artifacts
         if: always()
