@@ -297,7 +297,7 @@ bool build_tiny_qwen3_gguf(const std::string & path,
 int main() {
     const std::string tmp = (std::filesystem::temp_directory_path() / "fusion_runtime_blockers").string();
     std::filesystem::create_directories(tmp);
-    const std::string model_path = tmp + "\\tiny_qwen3.gguf";
+    const std::string model_path = (std::filesystem::path(tmp) / "tiny_qwen3.gguf").string();
     if (!build_tiny_qwen3_gguf(model_path)) {
         std::printf("failed to build synthetic GGUF\n");
         return 1;
@@ -387,7 +387,7 @@ int main() {
         // Simpler: run token runs vs embd runs on matching fresh ctxs;
         // embd rows are token_embd rows. We recover token_embd rows by
         // running a one-token batch? No—use test builder output.
-        const std::string model_embd_path = tmp + "\\tiny_qwen3_embd.gguf";
+        const std::string model_embd_path = (std::filesystem::path(tmp) / "tiny_qwen3_embd.gguf").string();
         CHECK(build_tiny_qwen3_gguf(model_embd_path, &tok_embd));
         CHECK(!tok_embd.empty());
         const size_t n = 5;
@@ -495,8 +495,8 @@ int main() {
         for (size_t i = 0; i < B.size(); i++)
             B[i] = 0.04f * (float) ((int) (i % 5) - 2);
 
-        const std::string lora_model1 = tmp + "\\lora_base.gguf";
-        const std::string lora_model2 = tmp + "\\lora_merged.gguf";
+        const std::string lora_model1 = (std::filesystem::path(tmp) / "lora_base.gguf").string();
+        const std::string lora_model2 = (std::filesystem::path(tmp) / "lora_merged.gguf").string();
         std::vector<float> base_output;
         CHECK(build_tiny_qwen3_gguf(lora_model1, nullptr, &base_output, nullptr));
         CHECK(!base_output.empty());
@@ -514,7 +514,7 @@ int main() {
         CHECK(build_tiny_qwen3_gguf(lora_model2, nullptr, nullptr, &merged));
 
         // adapter safetensors
-        const std::string adapter_path = tmp + "\\adapter.safetensors";
+        const std::string adapter_path = (std::filesystem::path(tmp) / "adapter.safetensors").string();
         {
             const std::string target = "output.weight";
             const std::string key_a = target + ".lora_a";
@@ -827,7 +827,7 @@ int main() {
             "<|im_start|>system\nYou are helpful.<|im_end|>\n"
             "<|im_start|>user\nHello<|im_end|>\n"
             "<|im_start|>assistant\n";
-        const std::string tmpl_model_path = tmp + "\\tiny_qwen3_tmpl.gguf";
+        const std::string tmpl_model_path = (std::filesystem::path(tmp) / "tiny_qwen3_tmpl.gguf").string();
         CHECK(build_tiny_qwen3_gguf(tmpl_model_path, nullptr, nullptr, nullptr, &tmpl));
 
         auto make_inputs = [&]() {
@@ -938,7 +938,7 @@ int main() {
         // rewind to len n (drop continuation) so save captures prefix state
         CHECK(fusion_model_memory_seq_rm(fusion_model_get_memory(ctx), seq, (fusion_model_pos) n, -1));
 
-        const std::string slot_path = tmp + "\\slot_state.bin";
+        const std::string slot_path = (std::filesystem::path(tmp) / "slot_state.bin").string();
         const std::vector<fusion_model_token> packed = { 111, 222, 333 };
         size_t nwrite = fusion_model_state_seq_save_file(ctx, slot_path.c_str(), seq, packed.data(), packed.size());
         CHECK(nwrite > 0);
@@ -985,10 +985,11 @@ int main() {
 
         // failure edges: unknown seq save, missing/truncated load
         CHECK(fusion_model_state_seq_save_file(ctx, slot_path.c_str(), 99, packed.data(), packed.size()) == 0);
-        CHECK(fusion_model_state_seq_load_file(ctx3, (tmp + "\\does_not_exist.bin").c_str(), 4, nullptr, 0,
-                                               &n_packed) == 0);
+        CHECK(fusion_model_state_seq_load_file(ctx3,
+                                               ((std::filesystem::path(tmp) / "does_not_exist.bin").string()).c_str(),
+                                               4, nullptr, 0, &n_packed) == 0);
         {
-            const std::string trunc_path = tmp + "\\slot_trunc.bin";
+            const std::string trunc_path = (std::filesystem::path(tmp) / "slot_trunc.bin").string();
             std::filesystem::copy_file(slot_path, trunc_path, std::filesystem::copy_options::overwrite_existing);
             std::filesystem::resize_file(trunc_path, 10);
             CHECK(fusion_model_state_seq_load_file(ctx3, trunc_path.c_str(), 4, nullptr, 0, &n_packed) == 0);
@@ -1102,7 +1103,7 @@ int main() {
     // existing TransformerConfig max_seq_len field. (§9 covers the
     // QW01 converter-written acceptance path.)
     {
-        const std::string quant_path = tmp + "\\tiny_qwen3.quant";
+        const std::string quant_path = (std::filesystem::path(tmp) / "tiny_qwen3.quant").string();
         {
             quant::TransformerConfig tc;
             tc.vocab_size = N_VOCAB;
@@ -1192,7 +1193,7 @@ int main() {
         }
         // corrupt QUA1 fails by container name before metadata
         {
-            const std::string bad_path = tmp + "\\bad.quant";
+            const std::string bad_path = (std::filesystem::path(tmp) / "bad.quant").string();
             {
                 std::ofstream f(bad_path, std::ios::binary);
                 f.write("QUA1", 4);
@@ -1220,7 +1221,7 @@ int main() {
         ModelWireIoResult io;
         read_model_wire_file(model_path, wire, io);
         CHECK(io.ok);
-        const std::string conv_quant_path = tmp + "\\tiny_qwen3_conv.quant";
+        const std::string conv_quant_path = (std::filesystem::path(tmp) / "tiny_qwen3_conv.quant").string();
         {
             ModelWireIoResult wio;
             write_quant_wire_file(conv_quant_path, wire, wio);
@@ -1253,7 +1254,7 @@ int main() {
             wire_t.metadata.emplace_back(
                 "tokenizer.chat_template",
                 ModelWireValue::make_string("{% for m in messages %}{{m.role}}: {{m.content}}{% endfor %}"));
-            const std::string conv_tmpl_path = tmp + "\\tiny_qwen3_conv_tmpl.quant";
+            const std::string conv_tmpl_path = (std::filesystem::path(tmp) / "tiny_qwen3_conv_tmpl.quant").string();
             ModelWireIoResult wio;
             write_quant_wire_file(conv_tmpl_path, wire_t, wio);
             CHECK(wio.ok);
@@ -1310,7 +1311,7 @@ int main() {
             };
             const PeekCase cases[2] = { { "llama", 128, false }, { "gemma2", 8192, true } };
             for (const auto & c : cases) {
-                const std::string p = tmp + "\\peek_" + c.arch + ".quant";
+                const std::string p = (std::filesystem::path(tmp) / "peek_").string() + c.arch + ".quant";
                 write_peek_fixture(p, c.arch, c.ctx, c.chat);
                 // hf-quants helper directly
                 {
@@ -1407,14 +1408,14 @@ int main() {
         // GGUF with vision+audio+chat KV
         {
             const std::string tmpl = "{% for m in messages %}{{m.content}}{% endfor %}";
-            const std::string p = tmp + "\\tiny_qwen3_mm.gguf";
+            const std::string p = (std::filesystem::path(tmp) / "tiny_qwen3_mm.gguf").string();
             CHECK(build_tiny_qwen3_gguf(p, nullptr, nullptr, nullptr, &tmpl, true, true));
             check_info(p, "qwen3", 512, true, true, true);
         }
         // FQM1-envelope .quant (peek-level fixture: envelope metadata
         // carries arch/ctx/chat/vision; router listing never loads)
         {
-            const std::string p = tmp + "\\tiny_qwen3_fqm1.quant";
+            const std::string p = (std::filesystem::path(tmp) / "tiny_qwen3_fqm1.quant").string();
             const std::string json =
                 "{\"format\":\"fusion-server-quant-v1\",\"metadata\":{"
                 "\"general.architecture\":\"qwen3\",\"qwen3.context_length\":512,"
@@ -1464,7 +1465,7 @@ int main() {
             CHECK(io.ok);
             wire.metadata.emplace_back("clip.has_vision_encoder", ModelWireValue::make_bool(true));
             wire.metadata.emplace_back("clip.has_audio_encoder", ModelWireValue::make_bool(true));
-            const std::string p = tmp + "\\tiny_qwen3_conv_mm.quant";
+            const std::string p = (std::filesystem::path(tmp) / "tiny_qwen3_conv_mm.quant").string();
             ModelWireIoResult wio;
             write_quant_wire_file(p, wire, wio);
             CHECK(wio.ok);
@@ -1582,7 +1583,8 @@ int main() {
             { "llama", 1, { "token_embd.weight" }, FUSION_SPECULATIVE_TYPE_NONE },
         };
         for (const auto & c : cases) {
-            const std::string base = tmp + "\\draft_" + c.arch + "_" + std::to_string(c.bc);
+            const std::string base =
+                (std::filesystem::path(tmp) / "draft_").string() + c.arch + "_" + std::to_string(c.bc);
             const std::string g_path = base + ".gguf";
             const std::string f_path = base + "_fqm1.quant";
             const std::string q_path = base + "_qw01.quant";
@@ -1601,15 +1603,18 @@ int main() {
             }
         }
         // bare flat .quant (Â§8 fixture): no detection (named loud log)
-        CHECK(fusion_speculative_types_from_gguf(tmp + "\\tiny_qwen3.quant").empty());
+        CHECK(fusion_speculative_types_from_gguf((std::filesystem::path(tmp) / "tiny_qwen3.quant").string()).empty());
     }
 
     // =============== (12) shim speculative delegate + QW01 LoRA adapter ===============
     {
         // Shim twin delegates to the common (QUA1-aware) detector.
-        auto shim_types = fusion_common_speculative_types_from_gguf(tmp + "\\draft_1_dflash_qw01.quant");
+        auto shim_types = fusion_common_speculative_types_from_gguf(
+            (std::filesystem::path(tmp) / "draft_1_dflash_qw01.quant").string());
         CHECK(shim_types.size() == 1 && shim_types[0] == FUSION_COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH);
-        CHECK(fusion_common_speculative_types_from_gguf(tmp + "\\draft_0_llama_fqm1.quant").size() == 1);
+        CHECK(fusion_common_speculative_types_from_gguf(
+                  (std::filesystem::path(tmp) / "draft_0_llama_fqm1.quant").string())
+                  .size() == 1);
 
         // QW01 .quant LoRA adapter (write_quant_wire_file) applies
         // identically to the safetensors path: adapted decode ==
@@ -1623,9 +1628,9 @@ int main() {
             A[i] = 0.03f * (float) ((int) (i % 7) - 3);
         for (size_t i = 0; i < B.size(); i++)
             B[i] = 0.04f * (float) ((int) (i % 5) - 2);
-        const std::string lora_base = tmp + "\\lora12_base.gguf";
-        const std::string lora_merged = tmp + "\\lora12_merged.gguf";
-        const std::string adapter_q = tmp + "\\adapter12.quant";
+        const std::string lora_base = (std::filesystem::path(tmp) / "lora12_base.gguf").string();
+        const std::string lora_merged = (std::filesystem::path(tmp) / "lora12_merged.gguf").string();
+        const std::string adapter_q = (std::filesystem::path(tmp) / "adapter12.quant").string();
         std::vector<float> base_output;
         CHECK(build_tiny_qwen3_gguf(lora_base, nullptr, &base_output, nullptr));
         std::vector<float> merged = base_output;
@@ -1802,7 +1807,7 @@ int main() {
         auto det_value = [](size_t i) { return float(0.01 * std::sin(double(i) * 0.37)); };
 
         // MTMDQ1 .quant sidecar
-        const std::string mmproj_q = tmp + "\\mmproj13.quant";
+        const std::string mmproj_q = (std::filesystem::path(tmp) / "mmproj13.quant").string();
         {
             fusion_mtmd_quant_manifest::Manifest man;
             man.kvs = kvs;
@@ -1865,7 +1870,7 @@ int main() {
             w.close();
         }
         // GGUF twin of the same sidecar (synth writer, same tensors)
-        const std::string mmproj_g = tmp + "\\mmproj13.gguf";
+        const std::string mmproj_g = (std::filesystem::path(tmp) / "mmproj13.gguf").string();
         {
             std::vector<uint8_t> kv;
             using namespace fusion_mtmd_synth;
@@ -1940,7 +1945,7 @@ int main() {
         // width matches, as the real lib requires): qwen3 GGUF built
         // with embd 260, converted to a QW01 .quant via the wire
         // writer — the glue loads it through load_from_quant_wire_file.
-        const std::string wide_text_quant = tmp + "\\wide_text13.quant";
+        const std::string wide_text_quant = (std::filesystem::path(tmp) / "wide_text13.quant").string();
         {
             using namespace fusion_mtmd_synth;
             const int64_t E = 260, V = N_VOCAB, FF = 260, HD = 52, NH = 5, NHKV = 5;
@@ -2007,7 +2012,7 @@ int main() {
             kv_bool(kv, "tokenizer.ggml.add_bos_token", true);
             kv_bool(kv, "tokenizer.ggml.add_eos_token", false);
             kv_bool(kv, "tokenizer.ggml.add_space_prefix", true);
-            const std::string wide_gguf = tmp + "\\wide_text13.gguf";
+            const std::string wide_gguf = (std::filesystem::path(tmp) / "wide_text13.gguf").string();
             CHECK(write_gguf(wide_gguf, kv, 23, tensors));
             // Glue-loader variant: the mtmd glue GGUF reader passes
             // stored dims verbatim into manifest ne[], so its file
@@ -2018,7 +2023,7 @@ int main() {
                     std::reverse(t.dims.begin(), t.dims.end());
                     gtensors.push_back(std::move(t));
                 }
-                CHECK(write_gguf(tmp + "\\wide_text13_glue.gguf", kv, 23, gtensors));
+                CHECK(write_gguf((std::filesystem::path(tmp) / "wide_text13_glue.gguf").string(), kv, 23, gtensors));
             }
             quant::adapters::ModelWireFile wf;
             quant::adapters::ModelWireIoResult rio;
