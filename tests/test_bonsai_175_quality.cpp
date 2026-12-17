@@ -13,6 +13,10 @@
 //   * NOT a model-quality (PPL) claim: weight reconstruction NMSE is not
 //     perplexity, and the Hadamard-fold basis is measured as stored
 //     (un-rotation happens in the convert pipeline, not here).
+//   * Primal-basis section: the converted output .quant (Q_1_K_H) is
+//     decoded for the same tensors and compared against GGUF weights
+//     AFTER Hadamard un-rotation (the basis the converter writes). That
+//     is the honest end-to-end requantize quality of the shipped file.
 //
 // Honest skip: if no Bonsai GGUF is found, the real-weight section prints
 // SKIP and only the synthetic cross-check runs. Set BONSAI_TEST_MODEL to
@@ -20,6 +24,7 @@
 // ============================================================================
 
 #include "quant/block_codec.h"
+#include "quant/quant_format.h"
 #include "quant/types.h"
 
 #include <cmath>
@@ -31,6 +36,8 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -60,6 +67,8 @@ struct gguf_tensor_info {
     uint32_t type = 0;
     uint64_t offset = 0;
     int64_t numel = 0;
+    int64_t dims[4] = { 1, 1, 1, 1 }; // GGUF order (dims[0] innermost)
+    int n_dims = 0;
 };
 
 bool read_u64(std::ifstream & in, uint64_t & v) {
@@ -118,9 +127,140 @@ bool skip_value(std::ifstream & in, uint32_t type) {
     return static_cast<bool>(in);
 }
 
-// Minimal GGUF reader: tensor infos + alignment only. Returns false on any
-// parse problem (caller reports FAIL, never guesses).
-bool gguf_list_tensors(const std::string & path, std::vector<gguf_tensor_info> & tensors, uint64_t & data_start) {
+// PrismML Hadamard metadata captured from GGUF KV (mirrors the fields of
+// adapters::GgufHadamardInfo that the convert pipeline's un-rotation uses).
+struct HadamardMeta {
+    bool present = false;
+    uint32_t block_size = 1024;
+    std::string transform;
+    std::string axis;
+    std::string sign_mode;
+    std::vector<uint32_t> sign_widths;
+    std::vector<int32_t> sign_values;
+    std::vector<std::string> weight_names;
+    std::vector<std::string> inverse_weight_names;
+    bool gdn_v_grouped = false;
+    int64_t ssm_nv = 0;
+    int64_t ssm_nk = 0;
+    std::unordered_set<std::string> fold_set;
+    std::unordered_set<std::string> inv_set;
+    std::unordered_map<uint32_t, std::vector<int32_t>> sign_map;
+};
+
+bool is_hadamard_key(const std::string & key) {
+    return key.rfind("prism.hadamard.", 0) == 0 || key == "qwen35.ssm.time_step_rank" ||
+           key == "qwen35.ssm.group_count";
+}
+
+// Read one integer metadata value at its GGUF-declared width (writers use
+// different widths per key; assuming one width desyncs the whole stream).
+bool read_int_meta(std::ifstream & in, uint32_t type, uint64_t & out) {
+    switch (type) {
+        case 0: case 1: case 7: { uint8_t v = 0; if (!in.read(reinterpret_cast<char *>(&v), 1)) return false; out = v; return true; }
+        case 2: case 3: { uint16_t v = 0; if (!in.read(reinterpret_cast<char *>(&v), 2)) return false; out = v; return true; }
+        case 4: case 5: { uint32_t v = 0; if (!read_u32(in, v)) return false; out = v; return true; }
+        case 10: case 11: { uint64_t v = 0; if (!read_u64(in, v)) return false; out = v; return true; }
+        default: return false;
+    }
+}
+
+bool capture_hadamard_value(std::ifstream & in, uint32_t type, const std::string & key, HadamardMeta & m) {
+    if (type == 9) { // array: elem_type u32 + count u64 + elements
+        uint32_t et = 0;
+        uint64_t n = 0;
+        if (!read_u32(in, et) || !read_u64(in, n)) {
+            return false;
+        }
+        if (key == "prism.hadamard.sign_values") {
+            m.sign_values.clear();
+            for (uint64_t i = 0; i < n; ++i) {
+                uint64_t bits = 0;
+                if (!read_int_meta(in, et, bits)) {
+                    return false;
+                }
+                m.sign_values.push_back(static_cast<int32_t>(bits));
+            }
+            return true;
+        }
+        if (key == "prism.hadamard.sign_widths") {
+            m.sign_widths.clear();
+            for (uint64_t i = 0; i < n; ++i) {
+                uint64_t bits = 0;
+                if (!read_int_meta(in, et, bits)) {
+                    return false;
+                }
+                m.sign_widths.push_back(static_cast<uint32_t>(bits));
+            }
+            return true;
+        }
+        if (key == "prism.hadamard.weight_names" || key == "prism.hadamard.inverse_weight_names") {
+            std::vector<std::string> names;
+            for (uint64_t i = 0; i < n; ++i) {
+                std::string s;
+                if (!read_str(in, s)) {
+                    return false;
+                }
+                names.push_back(std::move(s));
+            }
+            if (key == "prism.hadamard.weight_names") {
+                m.weight_names = std::move(names);
+            } else {
+                m.inverse_weight_names = std::move(names);
+            }
+            return true;
+        }
+        return skip_array(in, et, n);
+    }
+    if (key == "prism.hadamard.block_size") {
+        uint64_t v = 0;
+        if (!read_int_meta(in, type, v)) {
+            return false;
+        }
+        m.block_size = static_cast<uint32_t>(v);
+        return true;
+    }
+    if (key == "prism.hadamard.transform" || key == "prism.hadamard.axis" || key == "prism.hadamard.sign_mode") {
+        std::string s;
+        if (!read_str(in, s)) {
+            return false;
+        }
+        if (key == "prism.hadamard.transform") {
+            m.transform = s;
+        } else if (key == "prism.hadamard.axis") {
+            m.axis = s;
+        } else {
+            m.sign_mode = s;
+        }
+        return true;
+    }
+    if (key == "prism.hadamard.gdn_v_grouped") {
+        uint8_t b = 0;
+        if (!in.read(reinterpret_cast<char *>(&b), 1)) {
+            return false;
+        }
+        m.gdn_v_grouped = b != 0;
+        return true;
+    }
+    if (key == "qwen35.ssm.time_step_rank" || key == "qwen35.ssm.group_count") {
+        uint64_t v = 0;
+        if (!read_int_meta(in, type, v)) {
+            return false;
+        }
+        if (key == "qwen35.ssm.time_step_rank") {
+            m.ssm_nv = static_cast<int64_t>(v);
+        } else {
+            m.ssm_nk = static_cast<int64_t>(v);
+        }
+        return true;
+    }
+    return skip_value(in, type);
+}
+
+// Minimal GGUF reader: tensor infos + alignment (+ optional Hadamard
+// metadata capture). Returns false on any parse problem (caller reports
+// FAIL, never guesses).
+bool gguf_list_tensors(const std::string & path, std::vector<gguf_tensor_info> & tensors, uint64_t & data_start,
+                       HadamardMeta * meta_out = nullptr) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         return false;
@@ -155,8 +295,32 @@ bool gguf_list_tensors(const std::string & path, std::vector<gguf_tensor_info> &
                 return false;
             }
             alignment = v;
+        } else if (meta_out != nullptr && is_hadamard_key(key)) {
+            if (!capture_hadamard_value(in, type, key, *meta_out)) {
+                return false;
+            }
         } else if (!skip_value(in, type)) {
             return false;
+        }
+    }
+    if (meta_out != nullptr) {
+        meta_out->present = !meta_out->transform.empty() || !meta_out->weight_names.empty() ||
+                            !meta_out->inverse_weight_names.empty();
+        for (const std::string & n : meta_out->weight_names) {
+            meta_out->fold_set.insert(n);
+        }
+        for (const std::string & n : meta_out->inverse_weight_names) {
+            meta_out->inv_set.insert(n);
+        }
+        size_t cursor = 0;
+        for (uint32_t w : meta_out->sign_widths) {
+            std::vector<int32_t> signs;
+            signs.reserve(w);
+            for (uint32_t i = 0; i < w; ++i) {
+                signs.push_back(cursor < meta_out->sign_values.size() ? meta_out->sign_values[cursor] : 1);
+                ++cursor;
+            }
+            meta_out->sign_map[w] = std::move(signs);
         }
     }
     tensors.clear();
@@ -167,10 +331,14 @@ bool gguf_list_tensors(const std::string & path, std::vector<gguf_tensor_info> &
             return false;
         }
         t.numel = 1;
+        t.n_dims = static_cast<int>(n_dims);
         for (uint32_t d = 0; d < n_dims; ++d) {
             uint64_t dim = 0;
             if (!read_u64(in, dim)) {
                 return false;
+            }
+            if (d < 4) {
+                t.dims[d] = static_cast<int64_t>(dim);
             }
             t.numel *= static_cast<int64_t>(dim);
         }
@@ -266,6 +434,114 @@ bool find_format_by_name(const char * name, quant::Format & out) {
     return false;
 }
 
+// In-place FWHT over contiguous B-blocks (same transform as the convert
+// pipeline's apply_hadamard_blocks: normalized Sylvester-Walsh-Hadamard).
+void fwht_blocks_inplace(float * data, int64_t n, uint32_t B) {
+    if (B == 0 || (n % static_cast<int64_t>(B)) != 0 || (B & (B - 1)) != 0) {
+        return;
+    }
+    const float scale = 1.0f / std::sqrt(static_cast<float>(B));
+    for (int64_t base = 0; base < n; base += B) {
+        float * blk = data + base;
+        for (uint32_t h = 1; h < B; h <<= 1) {
+            for (uint32_t i = 0; i < B; i += h * 2) {
+                for (uint32_t j = i; j < i + h; ++j) {
+                    const float x = blk[j], y = blk[j + h];
+                    blk[j] = x + y;
+                    blk[j + h] = x - y;
+                }
+            }
+        }
+        for (uint32_t i = 0; i < B; ++i) {
+            blk[i] *= scale;
+        }
+    }
+}
+
+// GDN grouped -> tiled permutation on one row (bridge gdn_perm inverse).
+void gdn_row_grouped_to_tiled(float * row, int64_t n_in, int64_t hd, int64_t nk, int64_t rep) {
+    std::vector<float> out(static_cast<size_t>(n_in));
+    for (int64_t a = 0; a < hd; ++a) {
+        for (int64_t b = 0; b < nk; ++b) {
+            for (int64_t c = 0; c < rep; ++c) {
+                out[static_cast<size_t>(a * nk * rep + b * rep + c)] =
+                    row[static_cast<size_t>(a * rep * nk + c * nk + b)];
+            }
+        }
+    }
+    std::memcpy(row, out.data(), static_cast<size_t>(n_in) * sizeof(float));
+}
+
+// Hadamard un-rotate in place (bridge hadamard_unfold_weight /
+// hadamard_restore_embedding contract): per row over in_dim, FWHT blocks
+// first, then per-element signs; fold-listed .ssm_out. tensors also get
+// the GDN grouped->tiled permutation afterwards. Tensors in neither
+// list are left untouched, exactly as in the convert pipeline.
+void unrotate_inplace(std::vector<float> & data, const std::string & name, int64_t in_dim, const HadamardMeta & meta) {
+    if (!meta.present || meta.transform != "normalized-sylvester-walsh-hadamard") {
+        return;
+    }
+    if (!meta.axis.empty() && meta.axis != "input-last-dimension") {
+        return;
+    }
+    if (!(meta.sign_mode.empty() || meta.sign_mode == "identity" || meta.sign_mode == "none" ||
+          meta.sign_mode == "explicit")) {
+        return;
+    }
+    const uint32_t B = meta.block_size != 0 ? meta.block_size : 1024;
+    if (B == 0 || (B & (B - 1)) != 0 || in_dim <= 0 || (in_dim % static_cast<int64_t>(B)) != 0) {
+        return;
+    }
+    const bool is_fold = meta.fold_set.count(name) != 0;
+    const bool is_inv = meta.inv_set.count(name) != 0;
+    if (!is_fold && !is_inv) {
+        return;
+    }
+    const std::vector<int32_t> * signs = nullptr;
+    const auto sit = meta.sign_map.find(static_cast<uint32_t>(in_dim));
+    if (sit != meta.sign_map.end()) {
+        signs = &sit->second;
+    }
+    const int64_t rows = static_cast<int64_t>(data.size()) / in_dim;
+    const bool ssm_out = is_fold && meta.gdn_v_grouped && name.find(".ssm_out.") != std::string::npos;
+    const int64_t hd = (ssm_out && meta.ssm_nv > 0) ? in_dim / meta.ssm_nv : 0;
+    const int64_t rep = (ssm_out && meta.ssm_nk > 0) ? meta.ssm_nv / meta.ssm_nk : 0;
+    for (int64_t r = 0; r < rows; ++r) {
+        float * row = data.data() + r * in_dim;
+        fwht_blocks_inplace(row, in_dim, B);
+        if (signs != nullptr && static_cast<int64_t>(signs->size()) >= in_dim) {
+            for (int64_t i = 0; i < in_dim; ++i) {
+                row[i] *= static_cast<float>((*signs)[static_cast<size_t>(i)]);
+            }
+        }
+        if (ssm_out && hd > 0 && meta.ssm_nk > 0 && rep > 1) {
+            gdn_row_grouped_to_tiled(row, in_dim, hd, meta.ssm_nk, rep);
+        }
+    }
+}
+
+std::string find_quant_file() {
+    if (const char * env = std::getenv("QUANT_TEST_FILE")) {
+        std::ifstream f(env, std::ios::binary);
+        if (f) {
+            return env;
+        }
+    }
+    const char * cands[] = {
+        "models/Bonsai-2.5-27B-Q_1_K_H-1.75.quant",
+        "../models/Bonsai-2.5-27B-Q_1_K_H-1.75.quant",
+        "transformers/models/Bonsai-2.5-27B-Q_1_K_H-1.75.quant",
+        "../../transformers/models/Bonsai-2.5-27B-Q_1_K_H-1.75.quant",
+    };
+    for (const char * c : cands) {
+        std::ifstream f(c, std::ios::binary);
+        if (f) {
+            return c;
+        }
+    }
+    return "";
+}
+
 std::string find_bonsai() {
     if (const char * env = std::getenv("BONSAI_TEST_MODEL")) {
         std::ifstream f(env, std::ios::binary);
@@ -298,6 +574,7 @@ bool wanted_tensor(const std::string & name) {
 } // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // progress visible even on crash
     int failures = 0;
 
     std::printf("=== exact-1.75 BPW formats: synthetic Gaussian cross-check (n=256 blocks) ===\n");
@@ -335,7 +612,8 @@ int main() {
 
     std::vector<gguf_tensor_info> tensors;
     uint64_t data_start = 0;
-    if (!gguf_list_tensors(path, tensors, data_start)) {
+    HadamardMeta meta;
+    if (!gguf_list_tensors(path, tensors, data_start, &meta)) {
         std::printf("FAIL: could not parse GGUF tensor infos from %s\n", path.c_str());
         return 1;
     }
@@ -373,6 +651,92 @@ int main() {
         print_row(kFormats[f], accs[static_cast<size_t>(f)]);
         if (accs[static_cast<size_t>(f)].blocks_ok == 0) {
             ++failures;
+        }
+    }
+
+    // ---- primal-basis section: output .quant vs GGUF un-rotated ----
+    {
+        const std::string qpath = find_quant_file();
+        if (qpath.empty()) {
+            std::printf("SKIP primal-basis section: no output .quant found (set QUANT_TEST_FILE)\n");
+        } else if (!meta.present) {
+            std::printf("SKIP primal-basis section: no prism.hadamard metadata in GGUF\n");
+        } else {
+            quant::QuantReader reader(qpath);
+            if (!reader.valid()) {
+                std::printf("FAIL primal-basis: QuantReader could not validate %s\n", qpath.c_str());
+                ++failures;
+            } else {
+                double sig = 0.0, se = 0.0;
+                int64_t compared = 0;
+                size_t used = 0;
+                for (const gguf_tensor_info & t : tensors) {
+                    if (!wanted_tensor(t.name) || t.type != 42 /* Q2_0 */) {
+                        continue;
+                    }
+                    const int64_t in_dim = t.dims[0] > 0 ? t.dims[0] : 1;
+                    const int64_t rows_cap = std::max<int64_t>(1, kMaxElemsPerTensor / in_dim);
+                    const int64_t want = std::min<int64_t>(t.numel, rows_cap * in_dim);
+                    std::vector<float> ref;
+                    if (!gguf_read_q2_0_prefix(path, data_start, t, want, ref)) {
+                        std::printf("FAIL primal: could not read tensor %s\n", t.name.c_str());
+                        ++failures;
+                        continue;
+                    }
+                    unrotate_inplace(ref, t.name, in_dim, meta);
+                    // Block-wise decode (not read_tensor): QuantReader caps
+                    // whole-tensor reads at 256M weights, which token_embd
+                    // (1.27B) exceeds by design. Decode only needed blocks.
+                    uint32_t blk_start = 0, blk_count = 0;
+                    if (!reader.tensor_blocks(t.name, blk_start, blk_count)) {
+                        std::printf("FAIL primal: output tensor %s missing/unreadable\n", t.name.c_str());
+                        ++failures;
+                        continue;
+                    }
+                    std::vector<float> gotv;
+                    {
+                        const uint32_t need_blocks =
+                            static_cast<uint32_t>((want + 255) / 256);
+                        const uint32_t use_blocks = std::min(blk_count, need_blocks);
+                        gotv.reserve(static_cast<size_t>(use_blocks) * 256);
+                        for (uint32_t b = 0; b < use_blocks; ++b) {
+                            const quant::BlockData bd = reader.read_block(blk_start + b);
+                            const size_t base = gotv.size();
+                            gotv.resize(base + bd.num_weights);
+                            quant::dequantize_block_all(bd.format, bd.indices.data(), bd.indices.size(),
+                                                         bd.codebook.data(), bd.codebook.size(),
+                                                         bd.num_weights, gotv.data() + base);
+                        }
+                    }
+                    if (gotv.empty()) {
+                        std::printf("FAIL primal: output tensor %s decoded empty\n", t.name.c_str());
+                        ++failures;
+                        continue;
+                    }
+                    const float * gp = gotv.data();
+                    const int64_t n_cmp = std::min<int64_t>(static_cast<int64_t>(ref.size()),
+                                                            static_cast<int64_t>(gotv.size()));
+                    for (int64_t i = 0; i < n_cmp; ++i) {
+                        const double r = ref[static_cast<size_t>(i)];
+                        const double d = r - static_cast<double>(gp[i]);
+                        sig += r * r;
+                        se += d * d;
+                    }
+                    compared += n_cmp;
+                    ++used;
+                }
+                if (used == 0 || sig <= 0.0) {
+                    std::printf("FAIL primal-basis: no tensors compared\n");
+                    ++failures;
+                } else {
+                    const double psnr = 10.0 * std::log10(sig / se);
+                    const double nmse_pct = 100.0 * se / sig;
+                    std::printf("=== primal-basis quality: %s vs GGUF un-rotated (%zu tensors, %lld elems) ===\n",
+                                qpath.c_str(), used, static_cast<long long>(compared));
+                    std::printf("  Q_1_K_H (output file)  PSNR %7.2f dB   NMSE %6.3f%%   quality %6.2f%%\n",
+                                psnr, nmse_pct, 100.0 - nmse_pct);
+                }
+            }
         }
     }
     std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
