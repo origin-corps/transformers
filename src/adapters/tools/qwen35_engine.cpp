@@ -293,22 +293,30 @@ void Qwen35Engine::gemm(const Th& t, const float* X, float* Y, int B) {
     if (!X || !Y || B <= 0 || B > MAX_BATCH) return;
     if (!t.gguf && !reader_) return;
     if (rows <= 0 || cols <= 0) return;
-    const int bw = t.blk_w ? (int)t.blk_w : 256;        // block width (256 `.quant`; 64 GGUF Q2_0)
+
+    const int bw = t.blk_w ? (int)t.blk_w : 256;
     if (cols % bw != 0) return;
     const int bpr = cols / bw;
+
     if (!t.gguf) {
         if ((uint64_t)rows * (uint64_t)bpr > (uint64_t)t.count) return;
         uint64_t nblocks = reader_->num_blocks();
         if ((uint64_t)t.start + (uint64_t)rows * (uint64_t)bpr > nblocks) return;
     }
+
     int nt = (int)std::thread::hardware_concurrency();
     if (nt < 1) nt = 1;
-    if (nt > 8) nt = 8;
+    if (const char* env_nt = getenv("QUANT_THREADS")) {
+        int v = atoi(env_nt);
+        if (v > 0) nt = v;
+    }
+    if (nt > 32) nt = 32;
 
     std::vector<std::thread> threads;
     int chunk = (rows + nt - 1) / nt;
     std::vector<float> scratch(nt * (size_t)bw);
     std::vector<float> acc(nt * MAX_BATCH);
+
     static const bool no_unrotate_output = getenv("QUANT_NO_UNROTATE_OUTPUT") != nullptr;
     const bool do_unrotate = gguf_hadamard_ && (t.gguf || folded_native_) &&
         (hd_fold_.count(t.name) != 0) &&
@@ -324,8 +332,6 @@ void Qwen35Engine::gemm(const Th& t, const float* X, float* Y, int B) {
             float* ac = &acc[(size_t)tid * MAX_BATCH];
             for (int r = r0; r < r1; r++) {
                 if (do_unrotate) {
-                    // Decode the whole row, un-rotate (FWHT spans blocks),
-                    // then dot. Per-thread row buffer avoids races.
                     std::vector<float> row((size_t)cols);
                     for (int blk = 0; blk < bpr; blk++) {
                         uint64_t idx = (uint64_t)r * (uint64_t)bpr + (uint64_t)blk;
@@ -1347,7 +1353,7 @@ void Qwen35Engine::blk_embed(int id, float* out) {
     if (!emb.gguf && (uint64_t)tok * per_row + per_row > emb.count) tok = 0;
     for (int blk = 0; blk < per_row; blk++) decode_one(emb, (uint64_t)tok * (uint64_t)per_row + (uint64_t)blk, bw, out + (size_t)blk * (size_t)bw);
     // Inverse-kind tensor: restore primal basis per row when fused metadata present.
-    if (emb.gguf && gguf_hadamard_ && hd_inverse_tensor("token_embd.weight"))
+    if ((emb.gguf || folded_native_) && gguf_hadamard_ && hd_inverse_tensor("token_embd.weight"))
         unrotate_row(out, (uint32_t)hid_, "token_embd.weight");
 }
 

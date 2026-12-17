@@ -746,6 +746,8 @@ int main() {
     } // !primal_only (as-stored encode sections)
 
     // ---- primal-basis section: output .quant vs GGUF un-rotated ----
+    // BONSAI_PRIMAL_ONLY skips as-stored encode sections; BONSAI_FULL
+    // covers every supported GGUF tensor chunked (no subset cap).
     {
         const std::string qpath = find_quant_file();
         if (qpath.empty()) {
@@ -871,6 +873,11 @@ int main() {
                 if (full_mode && excluded_tensors > 0) {
                     std::printf("  excluded (unsupported GGUF types): %zu tensors, %lld elems\n",
                                 excluded_tensors, static_cast<long long>(excluded_elems));
+                }
+                if (full_mode) {
+                    std::printf("  coverage: %lld/%lld elems (%.4f%%)\n",
+                                static_cast<long long>(compared), static_cast<long long>(planned_elems),
+                                100.0 * static_cast<double>(compared) / static_cast<double>(std::max<int64_t>(planned_elems, 1)));
                 }
                 if (used == 0 || sig <= 0.0) {
                     std::printf("FAIL primal-basis: no tensors compared\n");
