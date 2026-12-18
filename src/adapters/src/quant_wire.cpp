@@ -679,8 +679,10 @@ void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
     };
     std::map<std::string, MirrorRange> mirrored;
     uint32_t next_block = 0;
-    auto emit_float_range = [&](const uint8_t* src, uint64_t numel, uint32_t& count_out) {
-        count_out = 0;
+    // Returns the emitted block count by value: TensorEntry is #pragma pack(1),
+    // so binding a uint32_t& to its num_blocks field is a misaligned reference.
+    auto emit_float_range = [&](const uint8_t* src, uint64_t numel) -> uint32_t {
+        uint32_t count_out = 0;
         for (uint64_t off = 0; off < numel;) {
             const uint64_t chunk = std::min<uint64_t>(32768, numel - off);
             BlockData bd;
@@ -697,6 +699,7 @@ void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
             ++count_out;
             off += chunk;
         }
+        return count_out;
     };
     auto ends_with = [](const std::string& s, const char* suffix) {
         const size_t n = std::strlen(suffix);
@@ -730,8 +733,8 @@ void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
                 for (uint64_t e = 0; e < experts; ++e) {
                     TensorEntry dense_entry{};
                     dense_entry.block_start = next_block;
-                    emit_float_range(tensor.bytes.data() + e * per_expert * sizeof(float),
-                                     per_expert, dense_entry.num_blocks);
+                    dense_entry.num_blocks = emit_float_range(
+                        tensor.bytes.data() + e * per_expert * sizeof(float), per_expert);
                     tensor_table.push_back(dense_entry);
                     tensor_names.push_back("layers." + layer_idx + ".moe.expert." +
                                            std::to_string(e) + "." + expert_kind + ".weight");
@@ -740,8 +743,8 @@ void write_quant_wire_file(const std::string& path, const ModelWireFile& file,
             }
         }
         if (f32_mirror && !tensor.bytes.empty()) {
-            emit_float_range(tensor.bytes.data(), tensor.bytes.size() / sizeof(float),
-                             entry.num_blocks);
+            entry.num_blocks =
+                emit_float_range(tensor.bytes.data(), tensor.bytes.size() / sizeof(float));
             mirrored[tensor.name] = MirrorRange{entry.block_start, entry.num_blocks};
         }
         tensor_table.push_back(entry);
