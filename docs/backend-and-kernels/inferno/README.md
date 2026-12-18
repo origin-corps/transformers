@@ -126,7 +126,7 @@ page: `fusion/docs/backend-and-kernels/inferno/README.md`.
 | Record element | Live counterpart | Handling |
 |---|---|---|
 | Engine catalogs (dense/MoE/multimodal) | `engines/trainer/` folders | Index both paths |
-| 75-case test index | Live `tests/` listing (150 entries) | Historical count labeled |
+| 75-case test index | Live `tests/` listing (152 entries) | Historical count labeled |
 | Host benchmark appendices | Fresh measured runs only | Date and host required |
 | Device-coverage plan | `src/backend/` target files | Presence is not support |
 | Session work log | Dated chronology appendix | Evidence, not specification |
