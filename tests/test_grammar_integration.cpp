@@ -167,6 +167,7 @@ static void test(const std::string & test_desc,
                  const std::string & grammar_str,
                  const std::vector<std::string> & passing_strings,
                  const std::vector<std::string> & failing_strings) {
+    const auto case_start = std::chrono::steady_clock::now();
     fprintf(stderr, "⚫ Testing %s\n%s\n", test_desc.c_str(), grammar_str.c_str());
     fflush(stderr);
 
@@ -255,6 +256,12 @@ static void test(const std::string & test_desc,
 
     // Clean up allocated memory
     delete grammar;
+    const double case_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - case_start).count();
+    // Case wall-time goes to stderr, flushed, so a CI kill still shows the
+    // last case that ran and how long it took.
+    fprintf(stderr, "  ⏱️ %.0f ms\n", case_ms);
+    fflush(stderr);
 }
 static void test_grammar(const std::string & test_desc,
                          const std::string & grammar_str,
