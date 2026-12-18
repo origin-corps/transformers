@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/logo.svg" alt="Transformers-Fusion" width="96" />
+  <img src="docs/assets/logo.png" alt="Transformers-Fusion" width="96" />
 
   # Transformers-Fusion
 
@@ -1515,6 +1515,178 @@ span, never on earlier corrections.
 
 
 ## 🧾 The deep catalogs
+
+## Complete feature map: inference anywhere, training WIP (2026-12-18)
+
+This section records what the engine can do today, what is still
+work in progress, and where the evidence lives. Detail comes from
+the operator reference library (`_archive/_draft/`: master plan,
+research index, operation-clean records) re-checked against live
+listings (`include/quant/` 164 header files, `src/codec/` 22,
+`src/kernel/` 11, `src/backend/` 22 entries, `src/math/` 6,
+`src/model/` 34 entries, `src/inference/` 14, `src/trainer/` 29,
+`inferno/` 5, `tests/` 152 entries; `FORMAT_COUNT = 156` in
+`types.h`). Design goals are labeled as goals; measured results
+carry their run provenance.
+
+### Inference: any model, anywhere, on any backend (design goal, verified per backend)
+
+By design, literally any model can be loaded and run anywhere, on
+any backend, through two abstractions:
+
+- **Any model via adapters.** `.quant` (QUA1) is the canonical hub
+  format: external containers convert into `.quant` through
+  adapters under `third_party/quant-format-adapters/` and
+  `src/adapters/`, GGUF loads through the bridge, and both `.gguf`
+  and `.quant` inputs execute through the single runtime path
+  (`QuantReader` for native, GGUF bridge for `.gguf`). The
+  universal loader contract in `quant_arch_load.h`
+  (`classify_quant_file`, `load_quant_universal`, factory front
+  door) routes text, multimodal-projector, and audio classes by
+  name and fails loudly on unknown or corrupt files.
+- **Any backend via one interface.** Fifteen GPU target families
+  ship in `src/backend/` (CUDA, HIP, Metal, OpenCL, Vulkan, SYCL,
+  WebGPU, OpenVINO, CANN, Hexagon, MUSA, ZDNN, ZendNN, VirtGPU,
+  RPC) plus CPU SIMD kernels (per-tier quantized kernels for
+  Q3/Q6/Q12/Q24 and quant4/quant8, GEMM, flash attention,
+  tile loops) and the iGPU zero-copy path.
+
+Honesty boundary: presence is not verification. The backend
+verification matrix (`docs/backend-and-kernels/backend-verification-matrix.md`)
+records per-backend evidence by host and toolchain, including
+unverified and compile-only states. Capability checks fail loud.
+Serve paths include generation, sampling, paging, quantized KV
+cache variants, speculative decoding with MTP draft models,
+grammar/schema-constrained output, and the production server
+core with prompt-cache export.
+
+### Training: implemented surface and honest WIP list
+
+Implemented today, with registered tests: dense, MoE, and
+multimodal trainer engines; core training loop and data path;
+fine-tuning in quantized formats; GRPO/reinforcement paths with
+reward and rollout workers; distributed training (DDP, FSDP,
+pipeline, tensor parallelism); ZeRO-style offload optimizers;
+native low-bit weights with `.qckpt` checkpoint persistence
+(SHA trailer, optimizer sections, fail-closed reader); continual
+hooks; and the Inferno scheduler/simulator/bench surface.
+
+Explicitly work in progress, to be fixed forward as their own
+programme items:
+
+| Area | Honest state |
+|---|---|
+| Sunforge native low-bit pre-training (D-62) | Recorded direction with measured gates; no post-training or fake-quant shortcut; flagship scope (D-65) is declared, not trained |
+| Loop Quantization (Track B) | Never implemented anywhere; published evidence is W4A4-class, adaptive-path transfer is UNKNOWN (see below) |
+| NCM generation head | Incremental adoption is the recorded default; fused level-parallel head is a downstream sweep over the attention core |
+| DSpine drafting | Speculative machinery exists; DSpine drafter checkpoint ids must be verified at landing time |
+| EAIN neuron unit | Literature-grounded design recorded (liquid time constants, neuromodulation, two compartments); full unit is research-phase work |
+| MX overhaul (Gate-Lift) | Quarantined family under in-place overhaul lifecycle; dominance claims excluded until measured |
+| Quality iteration (D-61) | Floor/ceiling/monotonicity programme; sub-2-BPW delivery only via Sunforge-class native training with model-level measurement |
+| Continual stacks | Three parallel stacks exist by explicit no-consolidation ruling; choosing the EAIN base remains an open decision |
+| Backend hardware verification | Per-backend gaps remain in the verification matrix until SDK/host evidence exists |
+
+### NCM × DSpine in this engine
+
+**NCM (Next-Concept Modeling, arXiv 2610.14162)** decodes
+coarse-to-fine over discrete code levels in parallel within each
+level instead of token-by-token left-to-right. Recorded caveats
+are part of the design record: headline speedups are versus
+diffusion baselines, published checkpoints are task-specific, and
+there is no general-purpose NCM assistant to drop in. Recorded
+landing points: the transformer forward path and token head
+change from next-token logits to per-level discrete-code logits,
+and the generation loop changes from left-to-right to
+level-by-level; incremental adoption (tokenizer plus generator
+trained over the attention core first) is the lower-risk default.
+
+**DSpine (Adjacent Causal Injection, arXiv 2609.36173)** is a
+lossless speculative-decoding accelerator: adjacent causal
+information conditions a small drafter so the backbone verifies
+chunks efficiently. It composes with NCM and loop routing without
+changing outputs: NCM changes generation shape, DSpine changes
+the token loop, routing changes depth. Recorded composition
+order: engine, then NCM, then DSpine (DSpine needs a stable
+target to draft for). The harness (CodeFusion) keeps owning
+variable-length, tool-using behaviour; neither mechanism replaces
+it.
+
+### EAIN: Enhanced Artificial Intelligence Neurons
+
+EAIN is the hybrid neuron programme (research module present at
+`src/trainer/research_eain.cpp` lineage): one digital unit with a
+liquid time constant, eligibility trace, soma/dendrite
+compartments for short- and long-term state, plasticity modulated
+by a reward-prediction-error signal (Backpropamine line,
+2002.10585), and Fisher-importance consolidation already in-tree
+(ECC). Literature anchors recorded in the master plan: liquid
+time-constant networks (1811.00321, 2006.04439, LTC-SE
+2304.08691), neuromodulated plasticity (2002.10585), TC-LIF
+compartments (2307.07231, 2308.13250, 2402.15969), brain-state
+amplification regimes (2311.06074), and local three-factor
+plasticity (2605.00402). Honest ceiling recorded: naive temporal
+computation can be gradient-irrelevant, so the bet is on liquid
+time constants and neuromodulated plasticity where measured
+gains are reported — not on spikes for their own sake.
+
+### Context rot, lost-in-the-middle, and the G/S design
+
+Softmax dilution makes middle-of-context recall collapse as
+length grows: the needle's attention mass tends to `1/n`, and
+the position-dependent causal mask is recorded in the plan as
+exactly the lost-in-the-middle term, with insertion points in
+the attention forward path (scale site, score-build sites).
+Counter-designs: **G**, a gate selecting a small key subset from
+the index with length-invariant normalization, and **S**, a
+compact never-discarded index-backed structure (`.idx`) so
+history is indexed rather than evicted while the active window
+doubles (4M, 8M, 16M). The constant-memory (Cender) line is the
+sibling design: fixed-size recurrent state per layer with
+theorems and needle/memory verification gates. Design theorems
+are labeled as design theorems everywhere in this set.
+
+### Catastrophic forgetting: three stacks, no forced merge
+
+Permanence machinery exists: ECC/Fisher importance, anchor
+weights, and importance decay (`continual_engine.h`), guarded by
+`test_continual_anticollapse`. The master-plan audit (section
+4.8a) records three parallel continual stacks — the full
+Fisher/anchor engine, an adapter-side stability-plasticity rule
+recorded as never instantiated, and a third trainer entry point —
+plus a stability-plasticity hook recorded as declared-but-dead
+at audit time. Consolidation was explicitly rejected by operator
+ruling. Choosing which stack EAIN builds on remains an open
+decision; this README cites the plan record rather than picking
+a winner.
+
+### Loop Quantization evidence (Track B)
+
+Looped transformers reuse the same parameters repeatedly (model,
+block, and layer loop shapes); looping buys depth, not a new
+attention, and changes neither the autoregressive objective nor
+sequence-axis attention. Quantizing them is the unsolved problem:
+LoopQ (2605.16343) attributes PTQ sensitivity to distribution
+shift, state reuse, and recursive error accumulation; LoopQuant
+(2610.16368) adds cross-loop canonicalization, loop-wise
+precision allocation, and trajectory calibration; Feedback
+Exposure (2609.30820) shows INT4 failing first at the
+non-residual loop-entry adapter and prescribes accumulating
+calibration Hessians over all recurrence steps. Recorded
+consequences: the 1.5 BPW wire target is not blocked by looping
+if designed for; the loop-entry path needs an identity path;
+calibration accumulates across steps; the `G` normalization sits
+inside the quantization test set from the start; adaptive-loop
+transfer of fixed-path gains is honestly UNKNOWN.
+
+### Reference library behind this section
+
+Operator snapshot `_archive/_draft/` (read for this update):
+master plan with mechanism registry and sections 3b/3c/4.6/4.8a/
+5c.4/5d/5f, research index R-01 to R-18, blueprint, operation-clean
+decisions (D-01..D-65 in snapshot; live log extends beyond),
+ladder and K-shift records, telemetry grind record, and review
+tracking. Live code always wins over snapshot prose; era-labeled
+captures (for example ladder counts) are stated with their era.
 
 ## 🧾 Colophon
 
