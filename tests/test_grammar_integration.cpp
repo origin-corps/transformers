@@ -13,6 +13,10 @@ using namespace quant;
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#if !defined(_WIN32)
+#    include <sys/resource.h>
+#    include <sys/time.h>
+#endif
 #include <string>
 #include <vector>
 
@@ -192,6 +196,9 @@ static void test(const std::string & test_desc,
         } catch (const string_budget_exceeded & e) {
             fprintf(stderr, "\n❌ BUDGET: %s\n", e.what());
             assert(false && "grammar integration: per-string budget exceeded");
+        } catch (const std::bad_alloc &) {
+            fprintf(stderr, "\n❌ BUDGET: '%s': matching exhausted the address-space cap\n", test_string.c_str());
+            assert(false && "grammar integration: matching out of memory (named string above)");
         }
 
         if (!matched) {
@@ -240,6 +247,9 @@ static void test(const std::string & test_desc,
         } catch (const string_budget_exceeded & e) {
             fprintf(stderr, "\n❌ BUDGET: %s\n", e.what());
             assert(false && "grammar integration: per-string budget exceeded");
+        } catch (const std::bad_alloc &) {
+            fprintf(stderr, "\n❌ BUDGET: '%s': matching exhausted the address-space cap\n", test_string.c_str());
+            assert(false && "grammar integration: matching out of memory (named string above)");
         }
 
         if (matched) {
@@ -277,7 +287,14 @@ static void test_schema(const std::string & test_desc,
     // a CI log shows which schema is being converted when a runner dies.
     fprintf(stderr, "\xe2\x9a\xab Testing %s. Schema: %s\n", test_desc.c_str(), schema_str.c_str());
     fflush(stderr);
-    const std::string grammar_str = json_schema_to_grammar(JsonValue::parse(schema_str), true);
+    std::string grammar_str;
+    try {
+        grammar_str = json_schema_to_grammar(JsonValue::parse(schema_str), true);
+    } catch (const std::bad_alloc &) {
+        fprintf(stderr, "\n\xe2\x9d\x8c BUDGET: schema '%s': grammar conversion exhausted the address-space cap\n",
+                test_desc.c_str());
+        assert(false && "grammar integration: schema conversion out of memory (named case above)");
+    }
     // A generated grammar beyond this size is a schema-conversion blow-up
     // (integer bounds expanding to millions of alternatives); fail BY NAME
     // instead of feeding the matcher a grammar that OOMs the runner.
@@ -1624,6 +1641,18 @@ static bool section_on(const char * name) {
 int main() {
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+#if !defined(_WIN32)
+    // Hard address-space cap: a schema-grammar blow-up fails as std::bad_alloc
+    // (caught per case, reported BY NAME) instead of OOM-killing the CI runner.
+    // macOS ignores RLIMIT_AS, so this is best-effort there.
+    {
+        struct rlimit rl {};
+        rl.rlim_cur = rl.rlim_max = (rlim_t) 2 * 1024 * 1024 * 1024;
+        if (setrlimit(RLIMIT_AS, &rl) != 0) {
+            fprintf(stderr, "note: setrlimit(RLIMIT_AS, 2GiB) unavailable on this platform\n");
+        }
+    }
+#endif
     fprintf(stdout, "Running grammar integration tests...\n");
     if (section_on("simple"))
         test_simple_grammar();
