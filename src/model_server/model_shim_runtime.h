@@ -385,8 +385,10 @@ struct fusion_model_model_kv_override {
 // fail with registry status/wave/test-tag), vocab via
 // quant::Vocab::from_metadata (unsupported tokenizer models /
 // pre-tokenizer families fail by name), payloads decoded to F32/I32
-// (wire types F32/F16/BF16/I32/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q8_1/Q2_K/Q6_K;
-// anything else fails by tensor name + wire type code). Decode is
+// through quant::dequantize_wire_tensor (its layout-table kernels
+// cover F32/F16/BF16/I32/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q8_1/Q2_K/Q6_K and
+// the MXFP4/NVFP4/F8_E4M3 family; anything else fails by tensor name
+// + wire type code). Decode is
 // single-position: the recorded graph has no KV-cache inputs, so
 // attention in one run sees only the current token (rope receives the
 // absolute position); multi-sequence batches fail loudly by name.
