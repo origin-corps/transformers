@@ -21,7 +21,7 @@ jobs:
   build-macos:
     name: "macOS / Apple Clang"
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -52,7 +52,7 @@ jobs:
           echo "--- arch ---"; uname -m
 
       - name: Build
-        run: cmake --build build --parallel 2 --verbose
+        run: cmake --build build --parallel 4 --verbose
 
       - name: Wave-7 gate (contract + missing-module + entry suites)
         working-directory: build

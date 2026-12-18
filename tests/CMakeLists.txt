@@ -147,6 +147,13 @@ endfunction()
 
 set(_default_timeout 60)
 set(_long_timeout    300)
+# test_grammar_integration: the ported reference suite is a heavy
+# integration stress (35 JSON schemas + 70 grammars, per-schema string
+# batteries). On CI runners it needs > 326s (observed: killed at the
+# 300s TIMEOUT while still making progress), so it gets its own budget
+# with headroom for slower runners; it must RUN everywhere, never be
+# excluded from a profile.
+set(_grammar_integration_timeout 900)
 
 # ── core ──────────────────────────────────────────────────────────
 add_quant_test_full(test_tensor     test_tensor.cpp     quant_core                              ${_default_timeout})
@@ -297,7 +304,7 @@ add_quant_test_full(test_fusion_sampler_remainder test_fusion_sampler_remainder.
 set_tests_properties(test_fusion_sampler_remainder PROPERTIES LABELS "core")
 add_quant_test_full(test_grammar_parser test_grammar_parser.cpp quant_tokenizer ${_default_timeout})
 set_tests_properties(test_grammar_parser PROPERTIES LABELS "core")
-add_quant_test_full(test_grammar_integration test_grammar_integration.cpp quant_tokenizer ${_long_timeout})
+add_quant_test_full(test_grammar_integration test_grammar_integration.cpp quant_tokenizer ${_grammar_integration_timeout})
 # Serialized by resource lock and a 300s TIMEOUT (above): this test is under
 # an operator execution ban until the final phase because it repeatedly
 # exhausted RAM (see docs/grammar-integration-memory-method.md). Do not run
