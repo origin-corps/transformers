@@ -74,8 +74,15 @@ static constexpr size_t kGrammarMaxStacksTransient = kGrammarMaxStacks * 4;
 // which is what OOM-killed CI runners inside the grammar integration
 // suite. Exceeding this is a loud throw, never a silent reject.
 static constexpr size_t kGrammarMaxAdvanceSeen = 4096;
-static constexpr size_t kGrammarMaxRules = 65536;
-static constexpr size_t kGrammarMaxTotalElements = 1u << 20;
+// 8192 (was 65536): retained rule count per grammar. Real toolchain
+// grammars (JSON-schema output, GBNF fixtures) stay in the hundreds; 65k
+// rules x element vectors is GB-scale and was a CI OOM contributor.
+static constexpr size_t kGrammarMaxRules = 8192;
+// 1<<18 (was 1<<20): retained element total per grammar. 1M elements ~
+// 8 MiB of GrammarElement data plus per-rule vector overhead was still
+// fine on paper but OOM-real on 7GB CI runners combined with the live
+// stack frontiers; 256k elements is 30x the largest shipped grammar.
+static constexpr size_t kGrammarMaxTotalElements = 1u << 18;
 static constexpr size_t kGrammarMaxRepetitionElements = 1u << 20;
 static constexpr size_t kGrammarMaxLeftFactorPasses = 256;
 static constexpr size_t kGrammarMaxTriggerBufferBytes = 16384;
