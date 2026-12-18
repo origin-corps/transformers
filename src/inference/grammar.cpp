@@ -52,7 +52,14 @@ namespace quant {
 //   grammar_apply() call (flat arena, see grammar_apply).
 // - kGrammarMaxRejectDepth / retained stacks: levels of
 //   grammar_reject_candidates() each retain a full stack frontier.
-static constexpr size_t kGrammarMaxStacks                 = 16384;
+// 2048: real grammars (GBNF toolchains, JSON-schema output) keep a few
+// hundred live stacks; the old 16384 let an ambiguous empty-derivable rule
+// (space ::= | " " | "\n"{1,2} [ \t]{0,20} in schema-generated grammars)
+// fan the frontier into millions of per-token operations, i.e. a hang that
+// looked like a timeout in CI. Exceeding this is a loud throw, never a
+// silent reject; the test suite's largest legitimate frontier is reported
+// below in debug builds.
+static constexpr size_t kGrammarMaxStacks                 = 2048;
 static constexpr size_t kGrammarMaxStacksTransient        = kGrammarMaxStacks * 4;
 static constexpr size_t kGrammarMaxAdvanceSeen            = 65536;
 static constexpr size_t kGrammarMaxRules                  = 65536;
