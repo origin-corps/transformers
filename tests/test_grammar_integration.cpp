@@ -13,6 +13,7 @@ using namespace quant;
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #if !defined(_WIN32)
 #    include <sys/resource.h>
 #    include <sys/time.h>
@@ -279,10 +280,25 @@ static void test_grammar(const std::string & test_desc,
                          const std::vector<std::string> & failing_strings) {
     test(test_desc + ". Grammar: " + grammar_str, grammar_str, passing_strings, failing_strings);
 }
+// SCHEMA_INDEX selection: CMake registers one CTest entry per JSON schema
+// case (env GRAMMAR_SCHEMA_INDEX=<n>). Each case runs in its own process, so
+// the one pathological schema can only fail BY ITS OWN NAME instead of
+// OOM-killing the whole suite/runner.
+static int g_schema_case_index = 0;
+static int g_schema_case_want = -1;  // -1 = run every case
+
 static void test_schema(const std::string & test_desc,
                         const std::string & schema_str,
                         const std::vector<std::string> & passing_strings,
                         const std::vector<std::string> & failing_strings) {
+    const int case_no = g_schema_case_index++;
+    if (g_schema_case_want >= 0 && case_no != g_schema_case_want) {
+        return;
+    }
+    if (g_schema_case_want >= 0) {
+        fprintf(stderr, "schema case %d selected: %s\n", case_no, test_desc.c_str());
+        fflush(stderr);
+    }
     // Name the case BEFORE the (potentially expensive) schema conversion, so
     // a CI log shows which schema is being converted when a runner dies.
     fprintf(stderr, "\xe2\x9a\xab Testing %s. Schema: %s\n", test_desc.c_str(), schema_str.c_str());
@@ -1653,6 +1669,9 @@ int main() {
         }
     }
 #endif
+    if (const char * idx = std::getenv("GRAMMAR_SCHEMA_INDEX")) {
+        g_schema_case_want = std::atoi(idx);
+    }
     fprintf(stdout, "Running grammar integration tests...\n");
     if (section_on("simple"))
         test_simple_grammar();

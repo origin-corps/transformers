@@ -308,12 +308,26 @@ set_tests_properties(test_grammar_parser PROPERTIES LABELS "core")
 # process per group keeps each case's memory bounded and names the
 # failing group directly in the CI log (a single monolithic run was
 # OOM-killed before printing).
-foreach(_gsec simple complex token_utf8 token_sets opaque special quantifiers failures json_schema)
+foreach(_gsec simple complex token_utf8 token_sets opaque special quantifiers failures)
   add_quant_test_full(test_grammar_integration_${_gsec} test_grammar_integration.cpp quant_tokenizer ${_long_timeout})
   set_tests_properties(test_grammar_integration_${_gsec} PROPERTIES
     LABELS "core"
     RESOURCE_LOCK "grammar_mem"
     ENVIRONMENT "GRAMMAR_SECTIONS=${_gsec}")
+endforeach()
+# The JSON-schema group carries the one schema whose conversion/matching
+# blows up; each of its cases is its own process (GRAMMAR_SCHEMA_INDEX), so
+# that schema fails BY NAME without OOM-killing the runner, and the other
+# cases stay green. Count matches test_json_schema()'s test_schema() calls.
+set(_grammar_schema_cases 35)
+foreach(_si RANGE 0 ${_grammar_schema_cases})
+  if(_si LESS ${_grammar_schema_cases})
+    add_quant_test_full(test_grammar_integration_schema_${_si} test_grammar_integration.cpp quant_tokenizer ${_long_timeout})
+    set_tests_properties(test_grammar_integration_schema_${_si} PROPERTIES
+      LABELS "core"
+      RESOURCE_LOCK "grammar_mem"
+      ENVIRONMENT "GRAMMAR_SECTIONS=json_schema;GRAMMAR_SCHEMA_INDEX=${_si}")
+  endif()
 endforeach()
 # Historical note: the old operator execution ban existed because the
 # monolithic run exhausted RAM. The suite is now split per section above and
