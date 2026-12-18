@@ -273,8 +273,20 @@ static void test_schema(const std::string & test_desc,
                         const std::string & schema_str,
                         const std::vector<std::string> & passing_strings,
                         const std::vector<std::string> & failing_strings) {
-    test(test_desc + ". Schema: " + schema_str, json_schema_to_grammar(JsonValue::parse(schema_str), true),
-         passing_strings, failing_strings);
+    // Name the case BEFORE the (potentially expensive) schema conversion, so
+    // a CI log shows which schema is being converted when a runner dies.
+    fprintf(stderr, "\xe2\x9a\xab Testing %s. Schema: %s\n", test_desc.c_str(), schema_str.c_str());
+    fflush(stderr);
+    const std::string grammar_str = json_schema_to_grammar(JsonValue::parse(schema_str), true);
+    // A generated grammar beyond this size is a schema-conversion blow-up
+    // (integer bounds expanding to millions of alternatives); fail BY NAME
+    // instead of feeding the matcher a grammar that OOMs the runner.
+    if (grammar_str.size() > ((size_t) 1 << 20)) {
+        fprintf(stderr, "\n\xe2\x9d\x8c BUDGET: schema '%s' produced %zu-byte grammar (limit 1 MiB)\n",
+                test_desc.c_str(), grammar_str.size());
+        assert(false && "grammar integration: schema conversion size budget exceeded");
+    }
+    test(test_desc + ". Schema: " + schema_str, grammar_str, passing_strings, failing_strings);
 }
 
 static void test_simple_grammar() {
