@@ -84,7 +84,12 @@ fusion_params_sampling convert_sampling_params(const fusion_common_params_sampli
                     "fusion_common_sampler_init: unknown sampler type value " + std::to_string(static_cast<int>(t)));
         }
     }
-    out.grammar = fusion_grammar(static_cast<fusion_grammar_type>(in.grammar.type), in.grammar.grammar);
+    // fusion_grammar's (type, grammar) constructor asserts against the
+    // NONE/empty pair; "no grammar" is the default-constructed value.
+    const auto grammar_type = static_cast<fusion_grammar_type>(in.grammar.type);
+    out.grammar = (grammar_type == FUSION_GRAMMAR_TYPE_NONE && in.grammar.grammar.empty())
+                      ? fusion_grammar()
+                      : fusion_grammar(grammar_type, in.grammar.grammar);
     out.grammar_lazy = in.grammar_lazy;
     out.grammar_triggers.clear();
     for (const auto & trigger : in.grammar_triggers) {
