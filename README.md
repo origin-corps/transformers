@@ -1560,6 +1560,38 @@ cache variants, speculative decoding with MTP draft models,
 grammar/schema-constrained output, and the production server
 core with prompt-cache export.
 
+**Provenance, stated plainly:** these backends are not empty stubs
+written for a label. The tensor-core tree
+(`third_party/tensor-core/`) is the vendored quant-tensor tree
+pinned to the llama.cpp-lineage upstream
+(`4b326040f9303c302abf1ab9703261be2286b167`): the verification
+matrix (`docs/backend-and-kernels/backend-verification-matrix.md`)
+re-confirmed exact parity of the original 19 backend directories
+(blas, cann, cpu, cuda, et, hexagon, hip, hrx, metal, musa,
+opencl, openvino, rpc, sycl, virtgpu, vulkan, webgpu, zdnn, zendnn;
+"missing in fusion: []"), and the later expansion grew the tree
+to 32 backend directories (adding cerebras, gaudi, ipu,
+sambanova, tenstorrent, tpu, trainium, graviton, nitro, groq, and
+the Fusion thin registrations). That lineage carries years of
+upstream optimization in the vendored code — upstream issue and
+pull-request references remain visible throughout the vendored
+sources — and Fusion renamed the tree to its own `quant-tensor-*`
+targets (new shipped files verified at zero upstream token
+occurrences in the matrix audit) and added native work on top:
+an engine-only native DirectX 12 backend (`src/backend/gpu_compute.cpp`,
+`gpu_compute_full.cpp`), a native Vulkan iGPU zero-copy shared
+path (`igpu_zero_copy.cpp`, thinly registered in tensor-core), a
+native RAM-swap tiling strategy, local-sharding distributed
+strategy, quant-first backend ordering, checked-width bugfixes in
+the native CUDA path (`gpu_compute_cuda.cpp`), and format-aware
+per-tier kernels in `src/kernel/`. The union audit records both
+directions explicitly (24-entry engine `BackendType` registry
+versus tensor-core directories, including pre-existing gaps such
+as blas/et/hrx with no engine entry), and per-backend status on
+this host — verified rows such as Vulkan/RPC from prior waves,
+host-blocked rows awaiting SDKs or hardware — remains exactly
+what the matrix says, per host and toolchain.
+
 ### Training: implemented surface and honest WIP list
 
 Implemented today, with registered tests: dense, MoE, and
