@@ -102,7 +102,7 @@ in Quant, fine-tuned in Quant, served in Quant.
 ### Core vision (from the decisions)
 
 - **100% C++20.** No PyTorch/Transformers dependency; no pip rabbit holes.
-- **138 live formats**, every name == nominal == wire BPW, every wire on the .0/.25/.50/.75 grid.
+- **156 live formats** (`FORMAT_COUNT` in `types.h`), every name == nominal == wire BPW, every wire on the .0/.25/.50/.75 grid.
 - **The wire is sacred.** Old checkpoints decode or fail loudly — never silently reinterpret.
 - **Zero dead code** (D-07), with ~18 GPU backends documented as the explicit exception.
 - **Bench honesty** (D-14): measured numbers only; a false bench claim is a security claim.
@@ -1591,6 +1591,27 @@ as blas/et/hrx with no engine entry), and per-backend status on
 this host — verified rows such as Vulkan/RPC from prior waves,
 host-blocked rows awaiting SDKs or hardware — remains exactly
 what the matrix says, per host and toolchain.
+
+**Recent-commit audit (2026-12-18).** Implemented beyond the
+documentation commits: the grammar bounds series (live frontier
+bound 2048; hard advance/reject-retained bounds; retained-size
+bounds of 8192 rules and 256k elements; per-string wall-clock test
+budgets; grammar integration running in CI under those bounds);
+chat per-invocation model/tokenizer configuration with
+non-qwen35 architectures routed through the universal shim
+runtime; folded-basis native `.quant` with engine un-rotation and
+primal-basis quality measurement; lazy KV growth on append; and
+CI hardening including no-cancel concurrency and an explicit
+not-applicable gate result when the local-only plan record is
+absent. Remaining, honestly: VL-JEPA is not implemented (zero
+JEPA matches in `src/` and `include/` at audit time; deep
+research plus gated plan in `fusion/docs/research-and-theorems/vl-jepa-arxiv-2512-10942.md`),
+Loop Quantization remains never-implemented flagship work,
+Sunforge waves and the MX Gate-Lift overhaul remain
+measurement-gated programme items, the EAIN unit remains
+research-phase, NCM/DSpine integration remains pending its
+incremental path, and host-blocked backend rows remain exactly
+what the verification matrix records.
 
 ### Training: implemented surface and honest WIP list
 
