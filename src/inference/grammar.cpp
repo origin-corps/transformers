@@ -61,7 +61,7 @@ namespace quant {
 //   grammar_reject_candidates() each retain a full stack frontier.
 // 2048: real grammars (GBNF toolchains, JSON-schema output) keep a few
 // hundred live stacks; the old 16384 let an ambiguous empty-derivable rule
-// (space ::= | " " | "\n"{1,2} [ \t]{0,20} in schema-generated grammars)
+// (the nullable, ambiguous whitespace rule that schema-generated grammars used)
 // fan the frontier into millions of per-token operations, i.e. a hang that
 // looked like a timeout in CI. Exceeding this is a loud throw, never a
 // silent reject; the test suite's largest legitimate frontier is reported
