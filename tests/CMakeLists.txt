@@ -304,13 +304,20 @@ add_quant_test_full(test_fusion_sampler_remainder test_fusion_sampler_remainder.
 set_tests_properties(test_fusion_sampler_remainder PROPERTIES LABELS "core")
 add_quant_test_full(test_grammar_parser test_grammar_parser.cpp quant_tokenizer ${_default_timeout})
 set_tests_properties(test_grammar_parser PROPERTIES LABELS "core")
-add_quant_test_full(test_grammar_integration test_grammar_integration.cpp quant_tokenizer ${_grammar_integration_timeout})
-# Serialized by resource lock and a 300s TIMEOUT (above): this test is under
-# an operator execution ban until the final phase because it repeatedly
-# exhausted RAM (see docs/grammar-integration-memory-method.md). Do not run
-# it concurrently with other tests; RESOURCE_LOCK only serializes tests
-# sharing the lock, so final-phase runs must also use ctest -j1.
-set_tests_properties(test_grammar_integration PROPERTIES LABELS "core" RESOURCE_LOCK "grammar_mem")
+# The ported reference suite runs in per-section CTest entries: one
+# process per group keeps each case's memory bounded and names the
+# failing group directly in the CI log (a single monolithic run was
+# OOM-killed before printing).
+foreach(_gsec simple complex token_utf8 token_sets opaque special quantifiers failures json_schema)
+  add_quant_test_full(test_grammar_integration_${_gsec} test_grammar_integration.cpp quant_tokenizer ${_long_timeout})
+  set_tests_properties(test_grammar_integration_${_gsec} PROPERTIES
+    LABELS "core"
+    RESOURCE_LOCK "grammar_mem"
+    ENVIRONMENT "GRAMMAR_SECTIONS=${_gsec}")
+endforeach()
+# Historical note: the old operator execution ban existed because the
+# monolithic run exhausted RAM. The suite is now split per section above and
+# serialized by RESOURCE_LOCK "grammar_mem"; it runs in every CI profile.
 add_quant_test_full(test_json_schema test_json_schema.cpp quant_tokenizer ${_default_timeout})
 set_tests_properties(test_json_schema PROPERTIES LABELS "core")
 add_quant_test_full(test_json_schema_to_grammar test_json_schema_to_grammar.cpp quant_tokenizer ${_default_timeout})
