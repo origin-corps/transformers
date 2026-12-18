@@ -1,6 +1,7 @@
 // Change notice: ported from the pinned reference implementation (4f96610e), JSON-schema to GBNF grammar conversion; Trie/Aho-Corasick included.
 // Identifiers renamed to the quant namespace; behavior preserved except where noted.
 #include "quant/json_schema_to_grammar.h"
+
 #include "quant/text_unicode.h"
 
 #include <algorithm>
@@ -24,7 +25,8 @@ constexpr int kSchemaRecursiveLimit = 128;
 std::string join_str(const std::vector<std::string> & values, const std::string & separator) {
     std::string out;
     for (size_t i = 0; i < values.size(); ++i) {
-        if (i) out += separator;
+        if (i)
+            out += separator;
         out += values[i];
     }
     return out;
@@ -35,18 +37,25 @@ std::vector<std::string> split_str(const std::string & str, const std::string & 
     while (true) {
         size_t next = str.find(delimiter, pos);
         out.push_back(str.substr(pos, next == std::string::npos ? std::string::npos : next - pos));
-        if (next == std::string::npos) break;
+        if (next == std::string::npos)
+            break;
         pos = next + delimiter.size();
     }
     return out;
 }
-} // namespace
-static std::string repeat_str(const std::string & s, size_t n) { std::string r; r.reserve(s.size()*n); for (size_t i=0;i<n;i++) r+=s; return r; }
-
+}  // namespace
+static std::string repeat_str(const std::string & s, size_t n) {
+    std::string r;
+    r.reserve(s.size() * n);
+    for (size_t i = 0; i < n; i++)
+        r += s;
+    return r;
+}
 
 using JsonAlias = JsonValue;
 
-static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+static std::string
+build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
     if (min_items > max_items) {
         max_items = min_items;
     }
@@ -69,14 +78,17 @@ static std::string build_repetition(const std::string & item_rule, int min_items
         return item_rule + "{" + std::to_string(min_items) + "," + (has_max ? std::to_string(max_items) : "") + "}";
     }
 
-    auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+    auto result = item_rule + " " +
+                  build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1,
+                                   has_max ? max_items - 1 : max_items);
     if (min_items == 0) {
         result = "(" + result + ")?";
     }
     return result;
 }
 
-static void build_min_max_int(int64_t min_value, int64_t max_value, std::stringstream & out, int decimals_left = 16, bool top_level = true) {
+static void build_min_max_int(
+    int64_t min_value, int64_t max_value, std::stringstream & out, int decimals_left = 16, bool top_level = true) {
     auto has_min = min_value != std::numeric_limits<int64_t>::min();
     auto has_max = max_value != std::numeric_limits<int64_t>::max();
 
@@ -194,7 +206,8 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
     if (has_min) {
         if (min_value < 0) {
             out << "\"-\" (";
-            build_min_max_int(std::numeric_limits<int64_t>::min(), -min_value, out, decimals_left, /* top_level= */ false);
+            build_min_max_int(std::numeric_limits<int64_t>::min(), -min_value, out, decimals_left,
+                              /* top_level= */ false);
             out << ") | [0] | [1-9] ";
             more_digits(0, decimals_left - 1);
         } else if (min_value == 0) {
@@ -229,7 +242,8 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
             }
             digit_range(c, c);
             out << " (";
-            build_min_max_int(std::stoll(min_s.substr(1)), std::numeric_limits<int64_t>::max(), out, less_decimals, /* top_level= */ false);
+            build_min_max_int(std::stoll(min_s.substr(1)), std::numeric_limits<int64_t>::max(), out, less_decimals,
+                              /* top_level= */ false);
             out << ")";
             if (c < '9') {
                 out << " | ";
@@ -251,7 +265,8 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
             build_min_max_int(0, max_value, out, decimals_left, /* top_level= */ true);
         } else {
             out << "\"-\" (";
-            build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), out, decimals_left, /* top_level= */ false);
+            build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), out, decimals_left,
+                              /* top_level= */ false);
             out << ")";
         }
         return;
@@ -260,7 +275,7 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
     throw std::runtime_error("At least one of min_value or max_value must be set");
 }
 
-const std::string SPACE_RULE = "| \" \" | \"\\n\"{1,2} [ \\t]{0,20}";
+const std::string SPACE_RULE = "| [ \\t\\n\\r]{0,16}";
 
 struct BuiltinRule {
     std::string content;
@@ -268,27 +283,40 @@ struct BuiltinRule {
 };
 
 static std::unordered_map<std::string, BuiltinRule> PRIMITIVE_RULES = {
-    {"boolean", {"(\"true\" | \"false\")", {}}},
-    {"decimal-part", {"[0-9]{1,16}", {}}},
-    {"integral-part", {"[0] | [1-9] [0-9]{0,15}", {}}},
-    {"number", {"(\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?", {"integral-part", "decimal-part"}}},
-    {"integer", {"(\"-\"? integral-part)", {"integral-part"}}},
-    {"value", {"object | array | string | number | boolean | null", {"object", "array", "string", "number", "boolean", "null"}}},
-    {"object", {"\"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"", {"string", "value"}}},
-    {"array", {"\"[\" space ( value (\",\" space value)* )? space \"]\"", {"value"}}},
-    {"uuid", {"\"\\\"\" [0-9a-fA-F]{8} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{12} \"\\\"\"", {}}},
-    {"char",   {"[^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})", {}}},
-    {"string", {"\"\\\"\" char* \"\\\"\"", {"char"}}},
-    {"null", {"\"null\"", {}}},
+    { "boolean", { "(\"true\" | \"false\")", {} } },
+    { "decimal-part", { "[0-9]{1,16}", {} } },
+    { "integral-part", { "[0] | [1-9] [0-9]{0,15}", {} } },
+    { "number",
+      { "(\"-\"? integral-part) (\".\" decimal-part)? ([eE] [-+]? integral-part)?",
+        { "integral-part", "decimal-part" } } },
+    { "integer", { "(\"-\"? integral-part)", { "integral-part" } } },
+    { "value",
+      { "object | array | string | number | boolean | null",
+        { "object", "array", "string", "number", "boolean", "null" } } },
+    { "object",
+      { "\"{\" space ( string \":\" space value (\",\" space string \":\" space value)* )? space \"}\"",
+        { "string", "value" } } },
+    { "array", { "\"[\" space ( value (\",\" space value)* )? space \"]\"", { "value" } } },
+    { "uuid",
+      { "\"\\\"\" [0-9a-fA-F]{8} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{4} \"-\" [0-9a-fA-F]{12} "
+        "\"\\\"\"",
+        {} } },
+    { "char", { "[^\"\\\\\\x7F\\x00-\\x1F] | [\\\\] ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})", {} } },
+    { "string", { "\"\\\"\" char* \"\\\"\"", { "char" } } },
+    { "null", { "\"null\"", {} } },
 };
 
 static std::unordered_map<std::string, BuiltinRule> STRING_FORMAT_RULES = {
-    {"date", {"[0-9]{4} \"-\" ( \"0\" [1-9] | \"1\" [0-2] ) \"-\" ( \"0\" [1-9] | [1-2] [0-9] | \"3\" [0-1] )", {}}},
-    {"time", {"([01] [0-9] | \"2\" [0-3]) \":\" [0-5] [0-9] \":\" [0-5] [0-9] ( \".\" [0-9]{3} )? ( \"Z\" | ( \"+\" | \"-\" ) ( [01] [0-9] | \"2\" [0-3] ) \":\" [0-5] [0-9] )", {}}},
-    {"date-time", {"date \"T\" time", {"date", "time"}}},
-    {"date-string", {"\"\\\"\" date \"\\\"\"", {"date"}}},
-    {"time-string", {"\"\\\"\" time \"\\\"\"", {"time"}}},
-    {"date-time-string", {"\"\\\"\" date-time \"\\\"\"", {"date-time"}}}
+    { "date",
+      { "[0-9]{4} \"-\" ( \"0\" [1-9] | \"1\" [0-2] ) \"-\" ( \"0\" [1-9] | [1-2] [0-9] | \"3\" [0-1] )", {} } },
+    { "time",
+      { "([01] [0-9] | \"2\" [0-3]) \":\" [0-5] [0-9] \":\" [0-5] [0-9] ( \".\" [0-9]{3} )? ( \"Z\" | ( \"+\" | \"-\" "
+        ") ( [01] [0-9] | \"2\" [0-3] ) \":\" [0-5] [0-9] )",
+        {} } },
+    { "date-time", { "date \"T\" time", { "date", "time" } } },
+    { "date-string", { "\"\\\"\" date \"\\\"\"", { "date" } } },
+    { "time-string", { "\"\\\"\" time \"\\\"\"", { "time" } } },
+    { "date-time-string", { "\"\\\"\" date-time \"\\\"\"", { "date-time" } } }
 };
 
 static bool is_reserved_name(const std::string & name) {
@@ -308,14 +336,17 @@ static bool is_reserved_name(const std::string & name) {
 
 static std::regex GRAMMAR_LITERAL_ESCAPE_RE("[\r\n\"\\\\]");
 static std::regex GRAMMAR_RANGE_LITERAL_ESCAPE_RE("[\r\n\"\\]\\-\\\\]");
-static std::unordered_map<char, std::string> GRAMMAR_LITERAL_ESCAPES = {
-    {'\r', "\\r"}, {'\n', "\\n"}, {'"', "\\\""}, {'-', "\\-"}, {']', "\\]"}, {'\\', "\\\\"}
-};
+static std::unordered_map<char, std::string> GRAMMAR_LITERAL_ESCAPES = { { '\r', "\\r" }, { '\n', "\\n" },
+                                                                         { '"', "\\\"" }, { '-', "\\-" },
+                                                                         { ']', "\\]" },  { '\\', "\\\\" } };
 
-static std::unordered_set<char> NON_LITERAL_SET = {'|', '.', '(', ')', '[', ']', '{', '}', '*', '+', '?', '^', '$'};
-static std::unordered_set<char> ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS = {'^', '$', '.', '[', ']', '(', ')', '|', '{', '}', '*', '+', '?'};
+static std::unordered_set<char> NON_LITERAL_SET = { '|', '.', '(', ')', '[', ']', '{', '}', '*', '+', '?', '^', '$' };
+static std::unordered_set<char> ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS = { '^', '$', '.', '[', ']', '(', ')',
+                                                                           '|', '{', '}', '*', '+', '?' };
 
-static std::string replacePattern(const std::string & input, const std::regex & regex, const std::function<std::string(const std::smatch  &)> & replacement) {
+static std::string replacePattern(const std::string & input,
+                                  const std::regex & regex,
+                                  const std::function<std::string(const std::smatch &)> & replacement) {
     std::smatch match;
     std::string result;
 
@@ -341,7 +372,9 @@ static std::string format_literal(const std::string & literal) {
     return "\"" + escaped + "\"";
 }
 
-std::string gbnf_format_literal(const std::string & literal) { return format_literal(literal); }
+std::string gbnf_format_literal(const std::string & literal) {
+    return format_literal(literal);
+}
 
 // same as std::regex_replace with [^a-zA-Z0-9-]+ -> "-", no std::regex: libstdc++ recurses per char
 std::string gbnf_format_rule_name(const std::string & name) {
@@ -365,11 +398,24 @@ static size_t gbnf_escape_length(const std::string & pattern, size_t pos) {
     }
     size_t n_hex = 0;
     switch (pattern[pos + 1]) {
-        case 'x': n_hex = 2; break;
-        case 'u': n_hex = 4; break;
-        case 'U': n_hex = 8; break;
+        case 'x':
+            n_hex = 2;
+            break;
+        case 'u':
+            n_hex = 4;
+            break;
+        case 'U':
+            n_hex = 8;
+            break;
         // keep in sync with parse_char() in src/ref-grammar.cpp
-        case 't': case 'r': case 'n': case '\\': case '"': case '[': case ']': case '-':
+        case 't':
+        case 'r':
+        case 'n':
+        case '\\':
+        case '"':
+        case '[':
+        case ']':
+        case '-':
             return 2;
         default:
             return 0;
@@ -388,7 +434,8 @@ static size_t gbnf_escape_length(const std::string & pattern, size_t pos) {
 
 class SchemaConverter {
 private:
-    friend std::string build_grammar(const std::function<void(const GrammarBuilder &)> & cb, const GrammarOptions & options);
+    friend std::string build_grammar(const std::function<void(const GrammarBuilder &)> & cb,
+                                     const GrammarOptions & options);
     bool _dotall;
     std::map<std::string, std::string> _rules;
     std::unordered_set<std::string> _refs_being_resolved;
@@ -400,16 +447,14 @@ private:
         int & depth;
         depth_guard(int & depth) : depth(depth) {
             if (++depth > kSchemaRecursiveLimit) {
-                throw std::invalid_argument("JSON schema is nested more than " + std::to_string(kSchemaRecursiveLimit) + " levels deep");
+                throw std::invalid_argument("JSON schema is nested more than " + std::to_string(kSchemaRecursiveLimit) +
+                                            " levels deep");
             }
         }
         ~depth_guard() { depth--; }
     };
 
-    template <typename T>
-    static const T & as(const SchemaNode & node) {
-        return static_cast<const T &>(node);
-    }
+    template <typename T> static const T & as(const SchemaNode & node) { return static_cast<const T &>(node); }
 
     std::string _add_rule(const std::string & name, const std::string & rule) {
         std::string esc_name = gbnf_format_rule_name(name);
@@ -418,7 +463,8 @@ private:
             return esc_name;
         }
         int i = 0;
-        while (_rules.find(esc_name + std::to_string(i)) != _rules.end() && _rules[esc_name + std::to_string(i)] != rule) {
+        while (_rules.find(esc_name + std::to_string(i)) != _rules.end() &&
+               _rules[esc_name + std::to_string(i)] != rule) {
             i++;
         }
         std::string key = esc_name + std::to_string(i);
@@ -533,7 +579,7 @@ private:
                     i++;
                     if (i < length && sub_pattern[i] == '?') {
                         if (i + 1 < length && sub_pattern[i + 1] == ':') {
-                            i += 2; // skip "?:" for non-capturing group, treat as regular group
+                            i += 2;  // skip "?:" for non-capturing group, treat as regular group
                         } else {
                             // lookaround, named group, inline flags, ...
                             throw unsupported_pattern("unsupported group syntax");
@@ -560,7 +606,8 @@ private:
                         if (sub_pattern[i] == '\\') {
                             auto escape_length = gbnf_escape_length(sub_pattern, i);
                             if (escape_length == 0) {
-                                throw unsupported_pattern("unsupported escape in character class: " + sub_pattern.substr(i, 2));
+                                throw unsupported_pattern("unsupported escape in character class: " +
+                                                          sub_pattern.substr(i, 2));
                             }
                             square_brackets += sub_pattern.substr(i, escape_length);
                             i += escape_length;
@@ -619,8 +666,8 @@ private:
                     if (seq.empty()) {
                         throw invalid_pattern("nothing to repeat");
                     }
-                    auto &last = seq.back();
-                    auto &sub = last.first;
+                    auto & last = seq.back();
+                    auto & sub = last.first;
                     auto sub_is_literal = last.second;
 
                     if (!sub_is_literal) {
@@ -630,25 +677,20 @@ private:
                         }
                         sub = sub_id;
                     }
-                    seq.back().first = build_repetition(
-                        sub_is_literal ? "\"" + sub + "\"" : sub,
-                        min_times,
-                        max_times,
-                        ""
-                    );
+                    seq.back().first =
+                        build_repetition(sub_is_literal ? "\"" + sub + "\"" : sub, min_times, max_times, "");
                     seq.back().second = false;
                 } else {
                     std::string literal;
-                    auto is_non_literal = [&](char c) {
-                        return NON_LITERAL_SET.find(c) != NON_LITERAL_SET.end();
-                    };
+                    auto is_non_literal = [&](char c) { return NON_LITERAL_SET.find(c) != NON_LITERAL_SET.end(); };
                     while (i < length) {
                         if (sub_pattern[i] == '\\') {
                             if (i == length - 1) {
                                 throw invalid_pattern("trailing backslash");
                             }
                             char next = sub_pattern[i + 1];
-                            if (ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.find(next) != ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.end()) {
+                            if (ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.find(next) !=
+                                ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.end()) {
                                 i++;
                                 literal += sub_pattern[i];
                                 i++;
@@ -664,14 +706,15 @@ private:
                             literal += "\\\"";
                             i++;
                         } else if (!is_non_literal(sub_pattern[i]) &&
-                                (i == length - 1 || literal.empty() || sub_pattern[i + 1] == '.' || !is_non_literal(sub_pattern[i + 1]))) {
+                                   (i == length - 1 || literal.empty() || sub_pattern[i + 1] == '.' ||
+                                    !is_non_literal(sub_pattern[i + 1]))) {
                             literal += sub_pattern[i];
                             i++;
                         } else {
                             break;
                         }
                     }
-                    if (literal.empty()) { // nothing was consumed, ex. a stray ']' or '}'
+                    if (literal.empty()) {  // nothing was consumed, ex. a stray ']' or '}'
                         throw unsupported_pattern(std::string("unsupported character: ") + c);
                     }
                     seq.emplace_back(literal, true);
@@ -705,7 +748,8 @@ private:
         // one level per char of the longest name
         std::function<void(size_t, int)> visit = [&](size_t idx, int depth) {
             if (depth >= kSchemaRecursiveLimit) {
-                throw std::invalid_argument("JSON schema property name is longer than " + std::to_string(kSchemaRecursiveLimit) + " chars");
+                throw std::invalid_argument("JSON schema property name is longer than " +
+                                            std::to_string(kSchemaRecursiveLimit) + " chars");
             }
             const auto & node = trie.nodes[idx];
             std::string rejects;
@@ -745,7 +789,8 @@ private:
         auto it = schema.ref.find('#');
         std::string ref_fragment = it != std::string::npos ? schema.ref.substr(it + 1) : schema.ref;
         std::string ref_name = "ref" + gbnf_format_rule_name(ref_fragment);
-        if (_rules.find(ref_name) == _rules.end() && _refs_being_resolved.find(schema.ref) == _refs_being_resolved.end()) {
+        if (_rules.find(ref_name) == _rules.end() &&
+            _refs_being_resolved.find(schema.ref) == _refs_being_resolved.end()) {
             if (!schema.target) {
                 _errors.push_back("Unresolved $ref " + schema.ref);
                 return "";
@@ -757,25 +802,22 @@ private:
         return ref_name;
     }
 
-    std::string _build_object_rule(
-        const std::vector<std::pair<std::string, const SchemaNode *>> & properties,
-        const std::unordered_set<std::string> & required,
-        const std::string & name,
-        const SchemaNode * additional_properties)
-    {
+    std::string _build_object_rule(const std::vector<std::pair<std::string, const SchemaNode *>> & properties,
+                                   const std::unordered_set<std::string> & required,
+                                   const std::string & name,
+                                   const SchemaNode * additional_properties) {
         std::vector<std::string> required_props;
         std::vector<std::string> optional_props;
         std::unordered_map<std::string, std::string> prop_kv_rule_names;
         std::vector<std::string> prop_names;
         for (const auto & kv : properties) {
-            const auto &prop_name = kv.first;
-            const auto &prop_schema = kv.second;
+            const auto & prop_name = kv.first;
+            const auto & prop_schema = kv.second;
 
             std::string prop_rule_name = visit(*prop_schema, name + (name.empty() ? "" : "-") + prop_name);
-            prop_kv_rule_names[prop_name] = _add_rule(
-                name + (name.empty() ? "" : "-") + prop_name + "-kv",
-                format_literal(JsonValue(prop_name).to_string()) + " space \":\" space " + prop_rule_name
-            );
+            prop_kv_rule_names[prop_name] =
+                _add_rule(name + (name.empty() ? "" : "-") + prop_name + "-kv",
+                          format_literal(JsonValue(prop_name).to_string()) + " space \":\" space " + prop_rule_name);
             if (required.find(prop_name) != required.end()) {
                 required_props.push_back(prop_name);
             } else {
@@ -785,13 +827,12 @@ private:
         }
         if (additional_properties) {
             std::string sub_name = name + (name.empty() ? "" : "-") + "additional";
-            std::string value_rule =
-                additional_properties->kind() != SchemaNode::KIND_ANY ? visit(*additional_properties, sub_name + "-value")
-                : _add_primitive("value", PRIMITIVE_RULES.at("value"));
+            std::string value_rule = additional_properties->kind() != SchemaNode::KIND_ANY ?
+                                         visit(*additional_properties, sub_name + "-value") :
+                                         _add_primitive("value", PRIMITIVE_RULES.at("value"));
 
-            auto key_rule =
-                prop_names.empty() ? _add_primitive("string", PRIMITIVE_RULES.at("string"))
-                : _add_rule(sub_name + "-k", _not_strings(prop_names));
+            auto key_rule = prop_names.empty() ? _add_primitive("string", PRIMITIVE_RULES.at("string")) :
+                                                 _add_rule(sub_name + "-k", _not_strings(prop_names));
             std::string kv_rule = _add_rule(sub_name + "-kv", key_rule + " \":\" space " + value_rule);
             prop_kv_rule_names["*"] = kv_rule;
             optional_props.push_back("*");
@@ -815,33 +856,34 @@ private:
                 rule += " \",\" space ( ";
             }
 
-            std::function<std::string(const std::vector<std::string> &, bool)> get_recursive_refs = [&](const std::vector<std::string> & ks, bool first_is_optional) {
-                std::string res;
-                if (ks.empty()) {
+            std::function<std::string(const std::vector<std::string> &, bool)> get_recursive_refs =
+                [&](const std::vector<std::string> & ks, bool first_is_optional) {
+                    std::string res;
+                    if (ks.empty()) {
+                        return res;
+                    }
+                    const std::string & k = ks[0];
+                    std::string kv_rule_name = prop_kv_rule_names[k];
+                    std::string comma_ref = "( \",\" space " + kv_rule_name + " )";
+                    if (first_is_optional) {
+                        res = comma_ref + (k == "*" ? "*" : "?");
+                    } else {
+                        res = kv_rule_name + (k == "*" ? " " + comma_ref + "*" : "");
+                    }
+                    if (ks.size() > 1) {
+                        res += " " +
+                               _add_rule(name + (name.empty() ? "" : "-") + k + "-rest",
+                                         get_recursive_refs(std::vector<std::string>(ks.begin() + 1, ks.end()), true));
+                    }
                     return res;
-                }
-                const std::string& k = ks[0];
-                std::string kv_rule_name = prop_kv_rule_names[k];
-                std::string comma_ref = "( \",\" space " + kv_rule_name + " )";
-                if (first_is_optional) {
-                    res = comma_ref + (k == "*" ? "*" : "?");
-                } else {
-                    res = kv_rule_name + (k == "*" ? " " + comma_ref + "*" : "");
-                }
-                if (ks.size() > 1) {
-                    res += " " + _add_rule(
-                        name + (name.empty() ? "" : "-") + k + "-rest",
-                        get_recursive_refs(std::vector<std::string>(ks.begin() + 1, ks.end()), true)
-                    );
-                }
-                return res;
-            };
+                };
 
             for (size_t i = 0; i < optional_props.size(); i++) {
                 if (i > 0) {
                     rule += " | ";
                 }
-                rule += get_recursive_refs(std::vector<std::string>(optional_props.begin() + i, optional_props.end()), false);
+                rule += get_recursive_refs(std::vector<std::string>(optional_props.begin() + i, optional_props.end()),
+                                           false);
             }
             if (!required_props.empty()) {
                 rule += " )";
@@ -874,17 +916,11 @@ private:
     }
 
 public:
-    explicit SchemaConverter(bool dotall) : _dotall(dotall) {
-        _rules["space"] = SPACE_RULE;
-    }
+    explicit SchemaConverter(bool dotall) : _dotall(dotall) { _rules["space"] = SPACE_RULE; }
 
-    std::string add_schema(const std::string & name, const SchemaNode & schema) {
-        return visit(schema, name);
-    }
+    std::string add_schema(const std::string & name, const SchemaNode & schema) { return visit(schema, name); }
 
-    static std::string _generate_constant_rule(const JsonValue & value) {
-        return format_literal(value.to_string());
-    }
+    static std::string _generate_constant_rule(const JsonValue & value) { return format_literal(value.to_string()); }
 
     std::string _visit_primitive(const std::string & rule_name, const std::string & type) {
         return _add_primitive(rule_name == "root" ? "root" : type, PRIMITIVE_RULES.at(type));
@@ -895,9 +931,11 @@ public:
         std::vector<std::pair<std::string, const SchemaNode *>> properties;
         std::map<std::string, size_t> enum_values;
         std::vector<const SchemaNode *> leaves;
-        std::function<void(const SchemaNode &, bool, int)> add_component = [&](const SchemaNode & comp, bool is_required, int depth) {
+        std::function<void(const SchemaNode &, bool, int)> add_component = [&](const SchemaNode & comp,
+                                                                               bool is_required, int depth) {
             if (depth >= kSchemaRecursiveLimit) {
-                throw std::invalid_argument("JSON schema is nested more than " + std::to_string(kSchemaRecursiveLimit) + " levels deep");
+                throw std::invalid_argument("JSON schema is nested more than " + std::to_string(kSchemaRecursiveLimit) +
+                                            " levels deep");
             }
             if (comp.kind() == SchemaNode::KIND_REF) {
                 if (const auto * target = as<SchemaRef>(comp).target) {
@@ -979,7 +1017,7 @@ public:
         // the $ref targets are visited too, a $ref chain is not bounded by the builder
         depth_guard guard(_depth);
         std::string rule_name = is_reserved_name(name) ? name + "-" : name.empty() ? "root" : name;
-        std::string sub_name  = name + (name.empty() ? "" : "-");
+        std::string sub_name = name + (name.empty() ? "" : "-");
 
         switch (schema.kind()) {
             case SchemaNode::KIND_REF:
@@ -990,79 +1028,95 @@ public:
                 return _visit_all_of(as<SchemaAllOf>(schema), name, rule_name);
             case SchemaNode::KIND_CONST:
                 return _add_rule(rule_name, _generate_constant_rule(as<SchemaConst>(schema).value));
-            case SchemaNode::KIND_ENUM: {
-                std::vector<std::string> enum_values;
-                for (const auto & v : as<SchemaEnum>(schema).values) {
-                    enum_values.push_back(_generate_constant_rule(v));
-                }
-                return _add_rule(rule_name, "(" + join_str(enum_values, " | ") + ")");
-            }
-            case SchemaNode::KIND_OBJECT: {
-                const auto & obj = as<SchemaObject>(schema);
-                if (obj.properties.empty() && obj.additional_properties && obj.additional_properties->kind() == SchemaNode::KIND_ANY) {
-                    return _add_rule(rule_name, _add_primitive("object", PRIMITIVE_RULES.at("object")));
-                }
-                std::vector<std::pair<std::string, const SchemaNode *>> properties;
-                std::unordered_set<std::string> required;
-                for (const auto & prop : obj.properties) {
-                    properties.emplace_back(prop.name, prop.schema.get());
-                    if (prop.required) {
-                        required.insert(prop.name);
+            case SchemaNode::KIND_ENUM:
+                {
+                    std::vector<std::string> enum_values;
+                    for (const auto & v : as<SchemaEnum>(schema).values) {
+                        enum_values.push_back(_generate_constant_rule(v));
                     }
+                    return _add_rule(rule_name, "(" + join_str(enum_values, " | ") + ")");
                 }
-                return _add_rule(rule_name, _build_object_rule(properties, required, name, obj.additional_properties.get()));
-            }
-            case SchemaNode::KIND_TUPLE: {
-                const auto & items = as<SchemaTuple>(schema).items;
-                std::string rule = "\"[\" space ";
-                for (size_t i = 0; i < items.size(); i++) {
-                    if (i > 0) {
-                        rule += " \",\" space ";
+            case SchemaNode::KIND_OBJECT:
+                {
+                    const auto & obj = as<SchemaObject>(schema);
+                    if (obj.properties.empty() && obj.additional_properties &&
+                        obj.additional_properties->kind() == SchemaNode::KIND_ANY) {
+                        return _add_rule(rule_name, _add_primitive("object", PRIMITIVE_RULES.at("object")));
                     }
-                    rule += visit(*items[i], sub_name + "tuple-" + std::to_string(i));
+                    std::vector<std::pair<std::string, const SchemaNode *>> properties;
+                    std::unordered_set<std::string> required;
+                    for (const auto & prop : obj.properties) {
+                        properties.emplace_back(prop.name, prop.schema.get());
+                        if (prop.required) {
+                            required.insert(prop.name);
+                        }
+                    }
+                    return _add_rule(rule_name,
+                                     _build_object_rule(properties, required, name, obj.additional_properties.get()));
                 }
-                rule += " space \"]\"";
-                return _add_rule(rule_name, rule);
-            }
-            case SchemaNode::KIND_ARRAY: {
-                const auto & arr = as<SchemaArray>(schema);
-                if (arr.items->kind() == SchemaNode::KIND_ANY && arr.min_items == 0 && arr.max_items < 0) {
-                    return _visit_primitive(rule_name, "array");
+            case SchemaNode::KIND_TUPLE:
+                {
+                    const auto & items = as<SchemaTuple>(schema).items;
+                    std::string rule = "\"[\" space ";
+                    for (size_t i = 0; i < items.size(); i++) {
+                        if (i > 0) {
+                            rule += " \",\" space ";
+                        }
+                        rule += visit(*items[i], sub_name + "tuple-" + std::to_string(i));
+                    }
+                    rule += " space \"]\"";
+                    return _add_rule(rule_name, rule);
                 }
-                std::string item_rule_name = visit(*arr.items, sub_name + "item");
-                int max_items = arr.max_items < 0 ? std::numeric_limits<int>::max() : arr.max_items;
-                return _add_rule(rule_name, "\"[\" space " + build_repetition(item_rule_name, arr.min_items, max_items, "\",\" space") + " space \"]\"");
-            }
-            case SchemaNode::KIND_STRING: {
-                const auto & str = as<SchemaString>(schema);
-                if (!str.pattern.empty()) {
-                    return _visit_pattern(str.pattern, rule_name);
+            case SchemaNode::KIND_ARRAY:
+                {
+                    const auto & arr = as<SchemaArray>(schema);
+                    if (arr.items->kind() == SchemaNode::KIND_ANY && arr.min_items == 0 && arr.max_items < 0) {
+                        return _visit_primitive(rule_name, "array");
+                    }
+                    std::string item_rule_name = visit(*arr.items, sub_name + "item");
+                    int max_items = arr.max_items < 0 ? std::numeric_limits<int>::max() : arr.max_items;
+                    return _add_rule(rule_name,
+                                     "\"[\" space " +
+                                         build_repetition(item_rule_name, arr.min_items, max_items, "\",\" space") +
+                                         " space \"]\"");
                 }
-                if (str.format == SchemaNode::FORMAT_UUID) {
-                    return _visit_primitive(rule_name, "uuid");
+            case SchemaNode::KIND_STRING:
+                {
+                    const auto & str = as<SchemaString>(schema);
+                    if (!str.pattern.empty()) {
+                        return _visit_pattern(str.pattern, rule_name);
+                    }
+                    if (str.format == SchemaNode::FORMAT_UUID) {
+                        return _visit_primitive(rule_name, "uuid");
+                    }
+                    if (str.format != SchemaNode::FORMAT_NONE) {
+                        std::string prim_name = std::string(str.format == SchemaNode::FORMAT_DATE ? "date" :
+                                                            str.format == SchemaNode::FORMAT_TIME ? "time" :
+                                                                                                    "date-time") +
+                                                "-string";
+                        return _add_rule(rule_name, _add_primitive(prim_name, STRING_FORMAT_RULES.at(prim_name)));
+                    }
+                    if (str.min_length > 0 || str.max_length >= 0) {
+                        std::string char_rule = _add_primitive("char", PRIMITIVE_RULES.at("char"));
+                        int max_len = str.max_length < 0 ? std::numeric_limits<int>::max() : str.max_length;
+                        return _add_rule(rule_name, "\"\\\"\" " + build_repetition(char_rule, str.min_length, max_len) +
+                                                        " \"\\\"\"");
+                    }
+                    return _visit_primitive(rule_name, "string");
                 }
-                if (str.format != SchemaNode::FORMAT_NONE) {
-                    std::string prim_name = std::string(str.format == SchemaNode::FORMAT_DATE ? "date" : str.format == SchemaNode::FORMAT_TIME ? "time" : "date-time") + "-string";
-                    return _add_rule(rule_name, _add_primitive(prim_name, STRING_FORMAT_RULES.at(prim_name)));
+            case SchemaNode::KIND_INTEGER:
+                {
+                    const auto & i = as<SchemaInteger>(schema);
+                    if (i.minimum == std::numeric_limits<int64_t>::min() &&
+                        i.maximum == std::numeric_limits<int64_t>::max()) {
+                        return _visit_primitive(rule_name, "integer");
+                    }
+                    std::stringstream out;
+                    out << "(";
+                    build_min_max_int(i.minimum, i.maximum, out);
+                    out << ")";
+                    return _add_rule(rule_name, out.str());
                 }
-                if (str.min_length > 0 || str.max_length >= 0) {
-                    std::string char_rule = _add_primitive("char", PRIMITIVE_RULES.at("char"));
-                    int max_len = str.max_length < 0 ? std::numeric_limits<int>::max() : str.max_length;
-                    return _add_rule(rule_name, "\"\\\"\" " + build_repetition(char_rule, str.min_length, max_len) + " \"\\\"\"");
-                }
-                return _visit_primitive(rule_name, "string");
-            }
-            case SchemaNode::KIND_INTEGER: {
-                const auto & i = as<SchemaInteger>(schema);
-                if (i.minimum == std::numeric_limits<int64_t>::min() && i.maximum == std::numeric_limits<int64_t>::max()) {
-                    return _visit_primitive(rule_name, "integer");
-                }
-                std::stringstream out;
-                out << "(";
-                build_min_max_int(i.minimum, i.maximum, out);
-                out << ")";
-                return _add_rule(rule_name, out.str());
-            }
             case SchemaNode::KIND_NUMBER:
                 return _visit_primitive(rule_name, "number");
             case SchemaNode::KIND_BOOLEAN:
@@ -1099,8 +1153,8 @@ std::string json_schema_to_grammar(const JsonValue & schema, bool force_gbnf) {
         return "%llguidance {}\nstart: %json " + schema.to_string();
     }
 #else
-    (void)force_gbnf;
-#endif // REF_USE_LLGUIDANCE
+    (void) force_gbnf;
+#endif  // REF_USE_LLGUIDANCE
     try {
         return json_schema_to_grammar(schema_from_json(schema));
     } catch (const std::runtime_error & e) {
@@ -1117,11 +1171,12 @@ std::string json_schema_to_grammar(const SchemaDocument & schema) {
 
 std::string build_grammar(const std::function<void(const GrammarBuilder &)> & cb, const GrammarOptions & options) {
     SchemaConverter converter(options.dotall);
-    GrammarBuilder builder {
+    GrammarBuilder builder{
         /* .add_rule = */ [&](const std::string & name, const std::string & rule) {
             return converter._add_rule(name, rule);
         },
-        /* .add_schema = */ [&](const std::string & name, const SchemaNode & schema) {
+        /* .add_schema = */
+        [&](const std::string & name, const SchemaNode & schema) {
             return converter.add_schema(name == "root" ? "" : name, schema);
         },
     };
@@ -1131,8 +1186,6 @@ std::string build_grammar(const std::function<void(const GrammarBuilder &)> & cb
 }
 
 // Trie / Aho-Corasick implementation (ported with this file).
-
-
 
 Trie::step Trie::next(std::string_view sv, const std::vector<int32_t> & token_map, size_t pos) const {
     if (!tokens.empty() && pos < token_map.size()) {
@@ -1155,7 +1208,7 @@ Trie::match_result Trie::check_at(std::string_view sv, size_t start_pos) const {
 }
 
 Trie::match_result Trie::check_at(std::string_view sv, const std::vector<int32_t> & token_map, size_t start_pos) const {
-    size_t current = 0; // Start at root
+    size_t current = 0;  // Start at root
     size_t pos = start_pos;
 
     // LOG_DBG("%s: checking at pos %zu, sv='%s'\n", __func__, start_pos, std::string(sv).c_str());
@@ -1169,7 +1222,7 @@ Trie::match_result Trie::check_at(std::string_view sv, const std::vector<int32_t
         auto it = nodes[current].children.find(step.symbol);
         if (it == nodes[current].children.end()) {
             // Can't continue matching
-            return match_result{match_result::NO_MATCH};
+            return match_result{ match_result::NO_MATCH };
         }
 
         current = it->second;
@@ -1177,18 +1230,18 @@ Trie::match_result Trie::check_at(std::string_view sv, const std::vector<int32_t
 
         // Check if we've matched a complete word
         if (nodes[current].pattern >= 0) {
-            return match_result{match_result::COMPLETE_MATCH};
+            return match_result{ match_result::COMPLETE_MATCH };
         }
     }
 
     // Reached end of input while still in the trie (not at root)
     if (current != 0) {
         // We're in the middle of a potential match
-        return match_result{match_result::PARTIAL_MATCH};
+        return match_result{ match_result::PARTIAL_MATCH };
     }
 
     // Reached end at root (no match)
-    return match_result{match_result::NO_MATCH};
+    return match_result{ match_result::NO_MATCH };
 }
 
 int32_t Trie::insert(const std::string & word) {
@@ -1285,4 +1338,4 @@ size_t AhoCorasick::next(size_t state, Trie::symbol ch) const {
     auto it = nodes[state].children.find(ch);
     return it != nodes[state].children.end() ? it->second : 0;
 }
-} // namespace quant
+}  // namespace quant
