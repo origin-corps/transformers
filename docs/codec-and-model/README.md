@@ -150,3 +150,18 @@ Quant records: `../quant-formats-and-quality/README.md`. Serving:
 `fusion/docs/research-and-theorems/README.md`. Engine index:
 `../README.md`.
 Engine index: `../README.md`.
+
+## Recorded external programme: VL-JEPA (arXiv:2512.10942)
+
+Full deep-research documentation:
+[`../../../docs/research-and-theorems/vl-jepa-arxiv-2512-10942.md`](../../../docs/research-and-theorems/vl-jepa-arxiv-2512-10942.md)
+(superproject research set). Status: research recorded
+2026-12-18; implementation later under the gated Phase 0-6 plan
+(contract reproduction on the multimodal stack first, controlled
+comparison before any superiority claim). Engine landing points
+recorded there: frozen vision encoder adapter over
+`src/multimodal/` and `src/fusion_mtmd/`, bidirectional predictor
+in the transformer attention path, text-embedding Y-encoder
+behind an adapter, selective decoding in the inference stream,
+quantized predictor export through the ladder, and ECC-aware
+SFT replay against catastrophic forgetting.
