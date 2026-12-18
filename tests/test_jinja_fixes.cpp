@@ -156,6 +156,9 @@ int main() {
             threw_repr = true;
         }
         TEST_CHECK(threw_repr, "value_to_string_repr depth guard throws on circular value");
+
+        // Break the shared_ptr cycle so LeakSanitizer does not report the fixture.
+        self->val_arr.clear();
     }
 
     // strftime_now: fixed-epoch formatting + long-format buffer growth (E-013).
