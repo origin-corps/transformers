@@ -57,13 +57,13 @@ jobs:
       - name: Wave-7 gate (contract + missing-module + entry suites)
         working-directory: build
         run: >
-          ctest --output-on-failure -LE tc
+          ctest --parallel 1 --output-on-failure -LE tc
           -R "test_server_contract|test_wave7_missing|test_unified_trainer|test_production"
 
       - name: Full suite (PR exclusions mirror ci_full.yml)
         working-directory: build
         run: >
-          ctest --output-on-failure -LE tc --timeout 120
+          ctest --parallel 1 --output-on-failure -LE tc --timeout 120
           --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m"
 
       - name: Upload build artifacts

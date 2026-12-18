@@ -179,7 +179,7 @@ jobs:
           #   also covers it).
           # - test_moe_training: distributed MoE training test (300s TIMEOUT), heavy/flaky, nightly only.
           # - test_paged_kv_4m: large-memory 256MiB cache test, slow/OOM-prone under sanitizers in PR.
-          ctest --test-dir build -LE tc --output-on-failure --timeout 120 \
+          ctest --parallel 1 --test-dir build -LE tc --output-on-failure --timeout 120 \
             --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m"
 
       - name: ASAN/UBSAN build (Linux GCC)
@@ -198,7 +198,7 @@ jobs:
           # D7 W5 aligned PR exclusion (speed only; full suite runs in nightly-full-asan, no excludes).
           # See the Quick-tests step above for what each pattern covers
           # (test_gpu/test_training/test_native_quant are substring patterns).
-          ctest --test-dir build-asan -LE tc --output-on-failure --timeout 120 \
+          ctest --parallel 1 --test-dir build-asan -LE tc --output-on-failure --timeout 120 \
             --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m" 2>&1
 
       - name: Code coverage (Linux Clang)
@@ -224,7 +224,7 @@ jobs:
           # D7 W5 aligned PR exclusion (speed only; full suite runs in nightly-full-asan, no excludes).
           # See the Quick-tests step above for what each pattern covers
           # (test_gpu/test_training/test_native_quant are substring patterns).
-          ctest --test-dir build-cov -LE tc --output-on-failure --timeout 120 \
+          ctest --parallel 1 --test-dir build-cov -LE tc --output-on-failure --timeout 120 \
             --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m"
           llvm-profdata merge -sparse build-cov/**/*.profraw -o coverage.profdata 2>/dev/null || true
 
@@ -460,5 +460,5 @@ jobs:
           # TC=OFF configure: the tc-labelled units exercise the real executor and
           # run in ci-tc.yml (QUANT_TENSOR_CORE=ON); here they only hit the
           # loud-fail stub, so the shard skips them explicitly.
-          ctest --test-dir build-asan-full --output-on-failure --timeout 600 \
+          ctest --parallel 1 --test-dir build-asan-full --output-on-failure --timeout 600 \
             -LE tc -R "$SHARD_REGEX"
