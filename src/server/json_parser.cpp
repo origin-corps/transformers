@@ -330,8 +330,16 @@ JsonValue JsonValue::parse(const std::string & json, std::string * error) {
     try {
         Parser p(json, error);
         return p.parse();
+    } catch (const std::exception & e) {
+        // set_error() runs before every throw and stores the precise message;
+        // only fall back to the exception text when it never ran.
+        const char * stored = (error && !error->empty()) ? error->c_str() : e.what();
+        std::fprintf(stderr, "[WARN] Exception caught: %s (%s)\n", __func__, stored);
+        if (error && error->empty())
+            *error = e.what();
+        return JsonValue();
     } catch (...) {
-        std::fprintf(stderr, "[WARN] Exception caught: %s (json parse error)\n", __func__);
+        std::fprintf(stderr, "[WARN] Exception caught: %s (unknown)\n", __func__);
         if (error && error->empty())
             *error = "json parse error";
         return JsonValue();
