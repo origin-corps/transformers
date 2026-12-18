@@ -1599,21 +1599,43 @@ static void test_json_schema() {
                 });
 }
 
+// CI sections: GIT_GRAMMAR_SECTIONS=json_schema runs only that group so a
+// slow/hanging group can be named from a CI log without local runs.
+static bool section_on(const char * name) {
+    const char * env = std::getenv("GRAMMAR_SECTIONS");
+    if (env == nullptr || *env == '\0')
+        return true;
+    return std::string(",") + env + "," == std::string(",") + name + "," ||
+           (std::string(env).find(name) != std::string::npos);
+}
+
 int main() {
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     fprintf(stdout, "Running grammar integration tests...\n");
-    test_simple_grammar();
-    test_complex_grammar();
-    test_token_rule_utf8();
-    test_token_sets();
-    test_opaque_tokens();
-    test_special_chars();
-    test_quantifiers();
-    test_failure_missing_root();
-    test_failure_missing_reference();
-    test_failure_left_recursion();
-    test_failure_missing_root_symbol();
-    test_custom_root_symbol_check();
-    test_json_schema();
+    if (section_on("simple"))
+        test_simple_grammar();
+    if (section_on("complex"))
+        test_complex_grammar();
+    if (section_on("token_utf8"))
+        test_token_rule_utf8();
+    if (section_on("token_sets"))
+        test_token_sets();
+    if (section_on("opaque"))
+        test_opaque_tokens();
+    if (section_on("special"))
+        test_special_chars();
+    if (section_on("quantifiers"))
+        test_quantifiers();
+    if (section_on("failures")) {
+        test_failure_missing_root();
+        test_failure_missing_reference();
+        test_failure_left_recursion();
+        test_failure_missing_root_symbol();
+        test_custom_root_symbol_check();
+    }
+    if (section_on("json_schema"))
+        test_json_schema();
     fprintf(stdout, "All tests passed.\n");
     return 0;
 }
