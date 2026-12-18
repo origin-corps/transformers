@@ -38,7 +38,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            jobs: "-j2"
+            jobs: "-j4"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:

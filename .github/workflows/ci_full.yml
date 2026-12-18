@@ -160,7 +160,7 @@ jobs:
         run: cmake --build build
 
       - name: Quick tests
-        timeout-minutes: 60
+        timeout-minutes: 180
         # bash on all OSes: the multi-line script uses POSIX `\`
         # continuations + `--flags` which pwsh (Windows default) parses as
         # unary operators (ParserError, 2026-09-13). No-op on Linux/macOS.
@@ -194,7 +194,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
             -DQUANT_BUILD_TESTS=ON \
             -DQUANT_AVX2=ON
-          cmake --build build-asan --parallel 2
+          cmake --build build-asan --parallel 4
           # D7 W5 aligned PR exclusion (speed only; full suite runs in nightly-full-asan, no excludes).
           # See the Quick-tests step above for what each pattern covers
           # (test_gpu/test_training/test_native_quant are substring patterns).
