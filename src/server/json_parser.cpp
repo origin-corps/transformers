@@ -30,13 +30,13 @@ public:
 
 private:
     // BUGFIX (bug census): unbounded recursion on nested [[[[... (stack
-    // overflow on attacker input). Depth cap 256: OpenAI payloads nest < 10,
+    // overflow on attacker input). Depth cap 1024: OpenAI payloads nest < 10,
     // but the json-schema integration suite builds a 127-level nested-array
-    // schema whose parse reaches depth 129 (root object + 127 arrays +
-    // value), which the old 128 cap rejected as 'schema must be an object'.
-    // The cap remains an attacker guard: 256 frames x ~100 B is well under
-    // any thread stack, and runaway nesting still fails loudly.
-    static constexpr int kMaxDepth = 256;
+    // schema where EACH level is an object AND an array, so a working parse
+    // needs ~2*127+2 = 256 nested frames -- the previous 128/256 caps both
+    // rejected it as 'schema must be an object'. 1024 frames x ~100 B is
+    // still far under any thread stack and runaway nesting fails loudly.
+    static constexpr int kMaxDepth = 1024;
     const std::string & src_;
     size_t pos_;
     std::string * err_;
