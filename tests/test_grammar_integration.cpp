@@ -303,6 +303,21 @@ static void test_schema(const std::string & test_desc,
     // a CI log shows which schema is being converted when a runner dies.
     fprintf(stderr, "\xe2\x9a\xab Testing %s. Schema: %s\n", test_desc.c_str(), schema_str.c_str());
     fflush(stderr);
+    if (test_desc.find("nested arrays") != std::string::npos) {
+        // Bracket the depth: parse prefixes of the same deep schema so the
+        // CI log names the largest depth that still parses.
+        for (int lv : { 1, 10, 60, 100, 120, 126, 127 }) {
+            std::string deep;
+            for (int i = 0; i < lv; i++)
+                deep += R"({"type": "array", "items": )";
+            deep += R"({"type": "string"})" + std::string(lv, '}');
+            std::string perr;
+            const JsonValue pv = JsonValue::parse(deep, &perr);
+            fprintf(stderr, "  deep probe lv=%d bytes=%zu -> %s%s%s\n", lv, deep.size(), pv.is_null() ? "NULL" : "obj",
+                    perr.empty() ? "" : " err=", perr.c_str());
+            fflush(stderr);
+        }
+    }
     std::string grammar_str;
     try {
         std::string parse_err;
