@@ -1,26 +1,33 @@
 // Change notice: ported from the pinned reference implementation (4f96610e), GBNF-style grammar parser, stacks, candidate rejection, apply/accept.
 // Identifiers renamed to the quant namespace; behavior preserved except where noted.
 #include "quant/grammar.h"
+
 #include "quant/text_utf8.h"
 #include "quant/vocab.h"
 
-#define GRAMMAR_LOG_ERROR(...) do {} while (0)
-#define GRAMMAR_LOG_WARN(...) do {} while (0)
-#define GRAMMAR_LOG_INFO(...) do {} while (0)
-#define GRAMMAR_LOG_DEBUG(...) do {} while (0)
+#define GRAMMAR_LOG_ERROR(...) \
+    do {                       \
+    } while (0)
+#define GRAMMAR_LOG_WARN(...) \
+    do {                      \
+    } while (0)
+#define GRAMMAR_LOG_INFO(...) \
+    do {                      \
+    } while (0)
+#define GRAMMAR_LOG_DEBUG(...) \
+    do {                       \
+    } while (0)
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
-#include <algorithm>
 #include <cstdint>
 #include <limits>
-#include <set>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 
 namespace quant {
-
-
 
 #define MAX_REPETITION_THRESHOLD 2000
 #define GRAMMAR_RECURSIVE_LIMIT 256
@@ -59,17 +66,17 @@ namespace quant {
 // looked like a timeout in CI. Exceeding this is a loud throw, never a
 // silent reject; the test suite's largest legitimate frontier is reported
 // below in debug builds.
-static constexpr size_t kGrammarMaxStacks                 = 2048;
-static constexpr size_t kGrammarMaxStacksTransient        = kGrammarMaxStacks * 4;
-static constexpr size_t kGrammarMaxAdvanceSeen            = 65536;
-static constexpr size_t kGrammarMaxRules                  = 65536;
-static constexpr size_t kGrammarMaxTotalElements          = 1u << 20;
-static constexpr size_t kGrammarMaxRepetitionElements     = 1u << 20;
-static constexpr size_t kGrammarMaxLeftFactorPasses       = 256;
-static constexpr size_t kGrammarMaxTriggerBufferBytes     = 16384;
-static constexpr uint64_t kGrammarMaxCandidateCodepoints  = 1u << 24;
-static constexpr size_t kGrammarMaxRejectDepth            = 1024;
-static constexpr size_t kGrammarMaxRejectRetainedStacks   = 131072;
+static constexpr size_t kGrammarMaxStacks = 2048;
+static constexpr size_t kGrammarMaxStacksTransient = kGrammarMaxStacks * 4;
+static constexpr size_t kGrammarMaxAdvanceSeen = 65536;
+static constexpr size_t kGrammarMaxRules = 65536;
+static constexpr size_t kGrammarMaxTotalElements = 1u << 20;
+static constexpr size_t kGrammarMaxRepetitionElements = 1u << 20;
+static constexpr size_t kGrammarMaxLeftFactorPasses = 256;
+static constexpr size_t kGrammarMaxTriggerBufferBytes = 16384;
+static constexpr uint64_t kGrammarMaxCandidateCodepoints = 1u << 24;
+static constexpr size_t kGrammarMaxRejectDepth = 1024;
+static constexpr size_t kGrammarMaxRejectRetainedStacks = 131072;
 
 // True iff the rule set fits the retained-size budgets. Prints to stderr
 // (the GRAMMAR_LOG_* macros above are compiled out) so failures are loud.
@@ -103,9 +110,8 @@ static void grammar_dedupe_stacks(GrammarStacks & stacks) {
 
 static void grammar_check_stack_budget(const GrammarStacks & stacks, const char * where) {
     if (stacks.size() > kGrammarMaxStacks) {
-        throw std::runtime_error(std::string("grammar stack frontier budget exceeded in ") + where +
-                                 ": " + std::to_string(stacks.size()) + " stacks > " +
-                                 std::to_string(kGrammarMaxStacks));
+        throw std::runtime_error(std::string("grammar stack frontier budget exceeded in ") + where + ": " +
+                                 std::to_string(stacks.size()) + " stacks > " + std::to_string(kGrammarMaxStacks));
     }
 }
 //
@@ -115,30 +121,28 @@ static void grammar_check_stack_budget(const GrammarStacks & stacks, const char 
 // NOTE: assumes valid utf8 (but checks for overrun)
 static std::pair<uint32_t, const char *> decode_utf8(const char * src) {
     static const int lookup[] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4 };
-    uint8_t  first_byte = static_cast<uint8_t>(*src);
-    uint8_t  highbits   = first_byte >> 4;
-    int      len        = lookup[highbits];
-    uint8_t  mask       = (1 << (8 - len)) - 1;
-    uint32_t value      = first_byte & mask;
-    const char * end    = src + len; // may overrun!
-    const char * pos    = src + 1;
-    for ( ; pos < end && *pos; pos++) {
+    uint8_t first_byte = static_cast<uint8_t>(*src);
+    uint8_t highbits = first_byte >> 4;
+    int len = lookup[highbits];
+    uint8_t mask = (1 << (8 - len)) - 1;
+    uint32_t value = first_byte & mask;
+    const char * end = src + len;  // may overrun!
+    const char * pos = src + 1;
+    for (; pos < end && *pos; pos++) {
         value = (value << 6) + (static_cast<uint8_t>(*pos) & 0x3F);
     }
     return std::make_pair(value, pos);
 }
 
-std::pair<std::vector<uint32_t>, PartialUtf8> grammar_decode_utf8(
-        const std::string  & src,
-        PartialUtf8   partial_start) {
-    static const int      lookup[] = { 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 3, 4 };
-    const char          * pos      = src.c_str();
+std::pair<std::vector<uint32_t>, PartialUtf8> grammar_decode_utf8(const std::string & src, PartialUtf8 partial_start) {
+    static const int lookup[] = { 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 3, 4 };
+    const char * pos = src.c_str();
     std::vector<uint32_t> code_points;
 
     // common english strings have the same number of codepoints and bytes. `+ 1` for the terminating 0.
     code_points.reserve(src.size() + 1);
-    uint32_t value    = partial_start.value;
-    int      n_remain = partial_start.n_remain;
+    uint32_t value = partial_start.value;
+    int n_remain = partial_start.n_remain;
 
     // continue previous decode, if applicable
     while (*pos != 0 && n_remain > 0) {
@@ -160,8 +164,8 @@ std::pair<std::vector<uint32_t>, PartialUtf8> grammar_decode_utf8(
     // decode any subsequent utf-8 sequences, which may end in an incomplete one
     while (*pos != 0) {
         uint8_t first_byte = static_cast<uint8_t>(*pos);
-        uint8_t highbits   = first_byte >> 4;
-        n_remain   = lookup[highbits] - 1;
+        uint8_t highbits = first_byte >> 4;
+        n_remain = lookup[highbits] - 1;
 
         if (n_remain < 0) {
             // invalid sequence, abort
@@ -170,7 +174,7 @@ std::pair<std::vector<uint32_t>, PartialUtf8> grammar_decode_utf8(
             return std::make_pair(std::move(code_points), PartialUtf8{ 0, n_remain });
         }
 
-        uint8_t mask  = (1 << (7 - n_remain)) - 1;
+        uint8_t mask = (1 << (7 - n_remain)) - 1;
         value = first_byte & mask;
 
         ++pos;
@@ -197,10 +201,10 @@ static bool is_word_char(char c) {
 }
 
 static std::pair<uint32_t, const char *> parse_hex(const char * src, int size) {
-    const char * pos   = src;
-    const char * end   = src + size;
-    uint32_t     value = 0;
-    for ( ; pos < end && *pos; pos++) {
+    const char * pos = src;
+    const char * end = src + size;
+    uint32_t value = 0;
+    for (; pos < end && *pos; pos++) {
         value <<= 4;
         char c = *pos;
         if ('a' <= c && c <= 'f') {
@@ -221,8 +225,7 @@ static std::pair<uint32_t, const char *> parse_hex(const char * src, int size) {
 
 static const char * parse_space(const char * src, bool newline_ok) {
     const char * pos = src;
-    while (*pos == ' ' || *pos == '\t' || *pos == '#' ||
-            (newline_ok && (*pos == '\r' || *pos == '\n'))) {
+    while (*pos == ' ' || *pos == '\t' || *pos == '#' || (newline_ok && (*pos == '\r' || *pos == '\n'))) {
         if (*pos == '#') {
             while (*pos && *pos != '\r' && *pos != '\n') {
                 pos++;
@@ -259,20 +262,26 @@ static const char * parse_int(const char * src) {
 static std::pair<uint32_t, const char *> parse_char(const char * src) {
     if (*src == '\\') {
         switch (src[1]) {
-            case 'x': return parse_hex(src + 2, 2);
-            case 'u': return parse_hex(src + 2, 4);
-            case 'U': return parse_hex(src + 2, 8);
-            case 't': return std::make_pair('\t', src + 2);
-            case 'r': return std::make_pair('\r', src + 2);
-            case 'n': return std::make_pair('\n', src + 2);
+            case 'x':
+                return parse_hex(src + 2, 2);
+            case 'u':
+                return parse_hex(src + 2, 4);
+            case 'U':
+                return parse_hex(src + 2, 8);
+            case 't':
+                return std::make_pair('\t', src + 2);
+            case 'r':
+                return std::make_pair('\r', src + 2);
+            case 'n':
+                return std::make_pair('\n', src + 2);
             case '\\':
             case '"':
             case '[':
             case ']':
             case '-':
-                      return std::make_pair(src[1], src + 2);
+                return std::make_pair(src[1], src + 2);
             default:
-                      throw std::runtime_error(std::string("unknown escape at ") + src);
+                throw std::runtime_error(std::string("unknown escape at ") + src);
         }
     } else if (*src) {
         return decode_utf8(src);
@@ -304,7 +313,7 @@ static const char * parse_token(const Vocab * vocab, const char * src, GreType t
             auto id_pair = parse_token_id(pos);
             uint32_t token_id = id_pair.first;
             pos = id_pair.second;
-            rule.push_back({rule.size() == start ? type : GreType::kTokenAlt, token_id});
+            rule.push_back({ rule.size() == start ? type : GreType::kTokenAlt, token_id });
             if (*pos == '-') {
                 pos++;
                 auto end_pair = parse_token_id(pos);
@@ -312,7 +321,7 @@ static const char * parse_token(const Vocab * vocab, const char * src, GreType t
                     throw std::runtime_error(std::string("invalid token range at ") + pos);
                 }
                 pos = end_pair.second;
-                rule.push_back({GreType::kTokenRngUpper, end_pair.first});
+                rule.push_back({ GreType::kTokenRngUpper, end_pair.first });
             }
             if (*pos != ',') {
                 break;
@@ -349,7 +358,7 @@ static const char * parse_token(const Vocab * vocab, const char * src, GreType t
         // must tokenize to exactly 1 token
         throw std::runtime_error("invalid token '" + std::string(src, pos - src) + "'");
     }
-    rule.push_back({type, static_cast<uint32_t>(tokens[0])});
+    rule.push_back({ type, static_cast<uint32_t>(tokens[0]) });
     return pos;
 }
 
@@ -364,40 +373,75 @@ static void print_grammar_char(FILE * file, uint32_t c) {
 
 static bool is_token_element(GrammarElement elem) {
     switch (elem.type) {
-        case GreType::kToken:           return true;
-        case GreType::kTokenNot:       return true;
-        case GreType::kTokenAlt:       return true;
-        case GreType::kTokenRngUpper: return true;
-        default:                            return false;
+        case GreType::kToken:
+            return true;
+        case GreType::kTokenNot:
+            return true;
+        case GreType::kTokenAlt:
+            return true;
+        case GreType::kTokenRngUpper:
+            return true;
+        default:
+            return false;
     }
 }
 
 static bool is_char_element(GrammarElement elem) {
     switch (elem.type) {
-        case GreType::kChar:           return true;
-        case GreType::kCharNot:       return true;
-        case GreType::kCharAlt:       return true;
-        case GreType::kCharRngUpper: return true;
-        case GreType::kCharAny:       return true;
-        default:                           return false;
+        case GreType::kChar:
+            return true;
+        case GreType::kCharNot:
+            return true;
+        case GreType::kCharAlt:
+            return true;
+        case GreType::kCharRngUpper:
+            return true;
+        case GreType::kCharAny:
+            return true;
+        default:
+            return false;
     }
 }
 
 static void print_rule_binary(FILE * file, const GrammarRule & rule) {
     for (auto elem : rule) {
         switch (elem.type) {
-            case GreType::kEnd:             fprintf(file, "END");             break;
-            case GreType::kAlt:             fprintf(file, "ALT");             break;
-            case GreType::kRuleRef:        fprintf(file, "RULE_REF");        break;
-            case GreType::kChar:            fprintf(file, "CHAR");            break;
-            case GreType::kCharNot:        fprintf(file, "CHAR_NOT");        break;
-            case GreType::kCharRngUpper:  fprintf(file, "CHAR_RNG_UPPER");  break;
-            case GreType::kCharAlt:        fprintf(file, "CHAR_ALT");        break;
-            case GreType::kCharAny:        fprintf(file, "CHAR_ANY");        break;
-            case GreType::kToken:           fprintf(file, "TOKEN");           break;
-            case GreType::kTokenNot:       fprintf(file, "TOKEN_NOT");       break;
-            case GreType::kTokenRngUpper: fprintf(file, "TOKEN_RNG_UPPER"); break;
-            case GreType::kTokenAlt:       fprintf(file, "TOKEN_ALT");       break;
+            case GreType::kEnd:
+                fprintf(file, "END");
+                break;
+            case GreType::kAlt:
+                fprintf(file, "ALT");
+                break;
+            case GreType::kRuleRef:
+                fprintf(file, "RULE_REF");
+                break;
+            case GreType::kChar:
+                fprintf(file, "CHAR");
+                break;
+            case GreType::kCharNot:
+                fprintf(file, "CHAR_NOT");
+                break;
+            case GreType::kCharRngUpper:
+                fprintf(file, "CHAR_RNG_UPPER");
+                break;
+            case GreType::kCharAlt:
+                fprintf(file, "CHAR_ALT");
+                break;
+            case GreType::kCharAny:
+                fprintf(file, "CHAR_ANY");
+                break;
+            case GreType::kToken:
+                fprintf(file, "TOKEN");
+                break;
+            case GreType::kTokenNot:
+                fprintf(file, "TOKEN_NOT");
+                break;
+            case GreType::kTokenRngUpper:
+                fprintf(file, "TOKEN_RNG_UPPER");
+                break;
+            case GreType::kTokenAlt:
+                fprintf(file, "TOKEN_ALT");
+                break;
         }
         switch (elem.type) {
             case GreType::kEnd:
@@ -434,23 +478,20 @@ static void print_rule_binary(FILE * file, const GrammarRule & rule) {
     fprintf(file, "\n");
 }
 
-static void print_rule(
-        FILE     * file,
-        uint32_t   rule_id,
-        const GrammarRule & rule,
-        const std::map<uint32_t, std::string> & symbol_id_names) {
+static void print_rule(FILE * file,
+                       uint32_t rule_id,
+                       const GrammarRule & rule,
+                       const std::map<uint32_t, std::string> & symbol_id_names) {
     if (rule.empty() || rule.back().type != GreType::kEnd) {
-        throw std::runtime_error(
-            "malformed rule, does not end with GreType::kEnd: " + std::to_string(rule_id));
+        throw std::runtime_error("malformed rule, does not end with GreType::kEnd: " + std::to_string(rule_id));
     }
     fprintf(file, "%s ::= ", symbol_id_names.at(rule_id).c_str());
     for (size_t i = 0, end = rule.size() - 1; i < end; i++) {
         GrammarElement elem = rule[i];
         switch (elem.type) {
             case GreType::kEnd:
-                throw std::runtime_error(
-                    "unexpected end of rule: " + std::to_string(rule_id) + "," +
-                    std::to_string(i));
+                throw std::runtime_error("unexpected end of rule: " + std::to_string(rule_id) + "," +
+                                         std::to_string(i));
             case GreType::kAlt:
                 fprintf(file, "| ");
                 break;
@@ -467,18 +508,16 @@ static void print_rule(
                 break;
             case GreType::kCharRngUpper:
                 if (i == 0 || !is_char_element(rule[i - 1])) {
-                    throw std::runtime_error(
-                        "GreType::kCharRngUpper without preceding char: " +
-                        std::to_string(rule_id) + "," + std::to_string(i));
+                    throw std::runtime_error("GreType::kCharRngUpper without preceding char: " +
+                                             std::to_string(rule_id) + "," + std::to_string(i));
                 }
                 fprintf(file, "-");
                 print_grammar_char(file, elem.value);
                 break;
             case GreType::kCharAlt:
                 if (i == 0 || !is_char_element(rule[i - 1])) {
-                    throw std::runtime_error(
-                        "GreType::kCharAlt without preceding char: " +
-                        std::to_string(rule_id) + "," + std::to_string(i));
+                    throw std::runtime_error("GreType::kCharAlt without preceding char: " + std::to_string(rule_id) +
+                                             "," + std::to_string(i));
                 }
                 print_grammar_char(file, elem.value);
                 break;
@@ -496,23 +535,21 @@ static void print_rule(
                 break;
             case GreType::kTokenRngUpper:
                 if (i == 0 || !is_token_element(rule[i - 1])) {
-                    throw std::runtime_error(
-                        "GreType::kTokenRngUpper without preceding token: " +
-                        std::to_string(rule_id) + "," + std::to_string(i));
+                    throw std::runtime_error("GreType::kTokenRngUpper without preceding token: " +
+                                             std::to_string(rule_id) + "," + std::to_string(i));
                 }
                 fprintf(file, "-%u", elem.value);
                 break;
             case GreType::kTokenAlt:
                 if (i == 0 || !is_token_element(rule[i - 1])) {
-                    throw std::runtime_error(
-                        "GreType::kTokenAlt without preceding token: " +
-                        std::to_string(rule_id) + "," + std::to_string(i));
+                    throw std::runtime_error("GreType::kTokenAlt without preceding token: " + std::to_string(rule_id) +
+                                             "," + std::to_string(i));
                 }
                 fprintf(file, ",%u", elem.value);
                 break;
         }
-        if (is_token_element(elem) &&
-                rule[i + 1].type != GreType::kTokenAlt && rule[i + 1].type != GreType::kTokenRngUpper) {
+        if (is_token_element(elem) && rule[i + 1].type != GreType::kTokenAlt &&
+            rule[i + 1].type != GreType::kTokenRngUpper) {
             fprintf(file, "]> ");
         }
         if (is_char_element(elem)) {
@@ -568,7 +605,6 @@ size_t GrammarTriggerPattern::find(const std::string & input) const {
     return std::string::npos;
 }
 
-
 //
 // implementation
 //
@@ -593,29 +629,21 @@ void GrammarParser::add_rule(uint32_t rule_id, const GrammarRule & rule) {
 }
 
 const char * GrammarParser::parse_alternates(
-        const char        * src,
-        const std::string & rule_name,
-        uint32_t            rule_id,
-        bool                is_nested,
-        uint32_t            depth) {
+    const char * src, const std::string & rule_name, uint32_t rule_id, bool is_nested, uint32_t depth) {
     GrammarRule rule;
     const char * pos = parse_sequence(src, rule_name, rule, is_nested, depth);
     while (*pos == '|') {
-        rule.push_back({GreType::kAlt, 0});
+        rule.push_back({ GreType::kAlt, 0 });
         pos = parse_space(pos + 1, true);
         pos = parse_sequence(pos, rule_name, rule, is_nested, depth);
     }
-    rule.push_back({GreType::kEnd, 0});
+    rule.push_back({ GreType::kEnd, 0 });
     add_rule(rule_id, rule);
     return pos;
 }
 
 const char * GrammarParser::parse_sequence(
-        const char         * src,
-        const std::string  & rule_name,
-        GrammarRule & rule,
-        bool               is_nested,
-        uint32_t           depth) {
+    const char * src, const std::string & rule_name, GrammarRule & rule, bool is_nested, uint32_t depth) {
     size_t last_sym_start = rule.size();
     const char * pos = src;
     uint64_t n_prev_rules = 1;
@@ -650,7 +678,7 @@ const char * GrammarParser::parse_sequence(
 
         GrammarRule prev_rule(rule.begin() + last_sym_start, rule.end());
         // Calculate the total number of rules that will be generated by this repetition
-        uint64_t total_rules = 1; // Start with 1 for the original rule
+        uint64_t total_rules = 1;  // Start with 1 for the original rule
         if (!no_max && max_times > 0) {
             total_rules = max_times;
         } else if (min_times > 0) {
@@ -660,15 +688,18 @@ const char * GrammarParser::parse_sequence(
         // Overflow-checked form of n_prev_rules * total_rules > threshold:
         // the unchecked product could wrap past the cap on crafted input.
         if (total_rules > 0 && n_prev_rules > (uint64_t) MAX_REPETITION_THRESHOLD / total_rules) {
-            throw std::runtime_error("number of rules that are going to be repeated multiplied by the new repetition exceeds sane defaults, please reduce the number of repetitions or rule complexity");
+            throw std::runtime_error(
+                "number of rules that are going to be repeated multiplied by the new repetition exceeds sane defaults, "
+                "please reduce the number of repetitions or rule complexity");
         }
         // Element-weighted budget: the copies below materialize
         // prev_rule.size() elements per repetition (inline copies for the
         // minimum, one generated rule of that size per optional step), so
         // bound prev_rule.size() * total_rules before copying anything.
-        if (total_rules > 0 &&
-                (uint64_t) prev_rule.size() > kGrammarMaxRepetitionElements / total_rules) {
-            throw std::runtime_error("expanded repetition exceeds element budget, please reduce the number of repetitions or the size of the repeated item");
+        if (total_rules > 0 && (uint64_t) prev_rule.size() > kGrammarMaxRepetitionElements / total_rules) {
+            throw std::runtime_error(
+                "expanded repetition exceeds element budget, please reduce the number of repetitions or the size of "
+                "the repeated item");
         }
 
         if (min_times == 0) {
@@ -686,24 +717,24 @@ const char * GrammarParser::parse_sequence(
         GrammarRule rec_rule(prev_rule);
         for (uint64_t i = 0; i < n_opt; i++) {
             rec_rule.resize(prev_rule.size());
-            uint32_t rec_rule_id = generate_symbol_id( rule_name);
+            uint32_t rec_rule_id = generate_symbol_id(rule_name);
             if (i > 0 || no_max) {
-                rec_rule.push_back({GreType::kRuleRef, no_max ? rec_rule_id : last_rec_rule_id});
+                rec_rule.push_back({ GreType::kRuleRef, no_max ? rec_rule_id : last_rec_rule_id });
             }
-            rec_rule.push_back({GreType::kAlt, 0});
-            rec_rule.push_back({GreType::kEnd, 0});
-            add_rule( rec_rule_id, rec_rule);
+            rec_rule.push_back({ GreType::kAlt, 0 });
+            rec_rule.push_back({ GreType::kEnd, 0 });
+            add_rule(rec_rule_id, rec_rule);
             last_rec_rule_id = rec_rule_id;
         }
         if (n_opt > 0) {
-            rule.push_back({GreType::kRuleRef, last_rec_rule_id});
+            rule.push_back({ GreType::kRuleRef, last_rec_rule_id });
         }
         n_prev_rules *= total_rules;
         assert(n_prev_rules >= 1);
     };
 
     while (*pos) {
-        if (*pos == '"') { // literal string
+        if (*pos == '"') {  // literal string
             pos++;
             last_sym_start = rule.size();
             n_prev_rules = 1;
@@ -712,11 +743,11 @@ const char * GrammarParser::parse_sequence(
                     throw std::runtime_error("unexpected end of input");
                 }
                 auto char_pair = parse_char(pos);
-                     pos       = char_pair.second;
-                rule.push_back({GreType::kChar, char_pair.first});
+                pos = char_pair.second;
+                rule.push_back({ GreType::kChar, char_pair.first });
             }
             pos = parse_space(pos + 1, is_nested);
-        } else if (*pos == '[') { // char range(s)
+        } else if (*pos == '[') {  // char range(s)
             pos++;
             GreType start_type = GreType::kChar;
             if (*pos == '^') {
@@ -730,25 +761,23 @@ const char * GrammarParser::parse_sequence(
                     throw std::runtime_error("unexpected end of input");
                 }
                 auto char_pair = parse_char(pos);
-                     pos       = char_pair.second;
-                enum GreType type = last_sym_start < rule.size()
-                    ? GreType::kCharAlt
-                    : start_type;
+                pos = char_pair.second;
+                enum GreType type = last_sym_start < rule.size() ? GreType::kCharAlt : start_type;
 
-                rule.push_back({type, char_pair.first});
+                rule.push_back({ type, char_pair.first });
                 if (pos[0] == '-' && pos[1] != ']') {
                     if (!pos[1]) {
                         throw std::runtime_error("unexpected end of input");
                     }
                     auto endchar_pair = parse_char(pos + 1);
-                         pos          = endchar_pair.second;
-                    rule.push_back({GreType::kCharRngUpper, endchar_pair.first});
+                    pos = endchar_pair.second;
+                    rule.push_back({ GreType::kCharRngUpper, endchar_pair.first });
                 }
             }
             pos = parse_space(pos + 1, is_nested);
-        } else if (*pos == '<' || *pos == '!') { // token
+        } else if (*pos == '<' || *pos == '!') {  // token
             auto type = GreType::kToken;
-            if (*pos == '!') { // token inverse
+            if (*pos == '!') {  // token inverse
                 type = GreType::kTokenNot;
                 pos++;
             }
@@ -756,34 +785,35 @@ const char * GrammarParser::parse_sequence(
             n_prev_rules = 1;
             const char * token_end = parse_token(vocab, pos, type, rule);
             pos = parse_space(token_end, is_nested);
-        } else if (is_word_char(*pos)) { // rule reference
-            const char * name_end    = parse_name(pos);
+        } else if (is_word_char(*pos)) {  // rule reference
+            const char * name_end = parse_name(pos);
             uint32_t ref_rule_id = get_symbol_id(pos, name_end - pos);
             pos = parse_space(name_end, is_nested);
             last_sym_start = rule.size();
             n_prev_rules = 1;
-            rule.push_back({GreType::kRuleRef, ref_rule_id});
-        } else if (*pos == '(') { // grouping
+            rule.push_back({ GreType::kRuleRef, ref_rule_id });
+        } else if (*pos == '(') {  // grouping
             if (depth >= GRAMMAR_RECURSIVE_LIMIT) {
-                throw std::runtime_error("grammar recursion depth limit exceeded (max " + std::to_string(GRAMMAR_RECURSIVE_LIMIT) + "), please reduce nesting depth");
+                throw std::runtime_error("grammar recursion depth limit exceeded (max " +
+                                         std::to_string(GRAMMAR_RECURSIVE_LIMIT) + "), please reduce nesting depth");
             }
             // parse nested alternates into synthesized rule
             pos = parse_space(pos + 1, true);
             uint32_t n_rules_before = symbol_ids.size();
             uint32_t sub_rule_id = generate_symbol_id(rule_name);
             pos = parse_alternates(pos, rule_name, sub_rule_id, true, depth + 1);
-            n_prev_rules = std::max(1u, (uint32_t)symbol_ids.size() - n_rules_before);
+            n_prev_rules = std::max(1u, (uint32_t) symbol_ids.size() - n_rules_before);
             last_sym_start = rule.size();
             // output reference to synthesized rule
-            rule.push_back({GreType::kRuleRef, sub_rule_id});
+            rule.push_back({ GreType::kRuleRef, sub_rule_id });
             if (*pos != ')') {
                 throw std::runtime_error(std::string("expecting ')' at ") + pos);
             }
             pos = parse_space(pos + 1, is_nested);
-        } else if (*pos == '.') { // any char
+        } else if (*pos == '.') {  // any char
             last_sym_start = rule.size();
             n_prev_rules = 1;
-            rule.push_back({GreType::kCharAny, 0});
+            rule.push_back({ GreType::kCharAny, 0 });
             pos = parse_space(pos + 1, is_nested);
         } else if (*pos == '*') {
             pos = parse_space(pos + 1, is_nested);
@@ -804,7 +834,7 @@ const char * GrammarParser::parse_sequence(
             uint64_t min_times = std::stoull(std::string(pos, int_end - pos));
             pos = parse_space(int_end, is_nested);
 
-            uint64_t max_times = UINT64_MAX; // default: no max limit
+            uint64_t max_times = UINT64_MAX;  // default: no max limit
 
             if (*pos == '}') {
                 max_times = min_times;
@@ -826,7 +856,8 @@ const char * GrammarParser::parse_sequence(
                 throw std::runtime_error(std::string("expecting ',' at ") + pos);
             }
             if (min_times > MAX_REPETITION_THRESHOLD) {
-                throw std::runtime_error(std::string("number of repetitions exceeds sane defaults, please reduce the number of repetitions"));
+                throw std::runtime_error(std::string(
+                    "number of repetitions exceeds sane defaults, please reduce the number of repetitions"));
             }
             if (max_times != UINT64_MAX && max_times > MAX_REPETITION_THRESHOLD) {
                 // Clamp to unbounded (existing semantics, relied on by
@@ -852,9 +883,9 @@ const char * GrammarParser::parse_sequence(
 
 const char * GrammarParser::parse_rule(const char * src) {
     const char * name_end = parse_name(src);
-    const char * pos      = parse_space(name_end, false);
-    size_t       name_len = name_end - src;
-    uint32_t     rule_id  = get_symbol_id(src, name_len);
+    const char * pos = parse_space(name_end, false);
+    size_t name_len = name_end - src;
+    uint32_t rule_id = get_symbol_id(src, name_len);
     const std::string name(src, name_len);
 
     if (!(pos[0] == ':' && pos[1] == ':' && pos[2] == '=')) {
@@ -943,21 +974,22 @@ GrammarStack GrammarParser::c_rules() const {
 // returns true iff pos points to the end of one of the definitions of a rule
 static bool grammar_is_end_of_sequence(const GrammarElement * pos) {
     switch (pos->type) {
-        case GreType::kEnd: return true;  // NOLINT
-        case GreType::kAlt: return true;  // NOLINT
-        default:                return false;
+        case GreType::kEnd:
+            return true;  // NOLINT
+        case GreType::kAlt:
+            return true;  // NOLINT
+        default:
+            return false;
     }
 }
 
 // returns true iff chr satisfies the char range at pos (regular or inverse range)
 // asserts that pos is pointing to a char range element
-static std::pair<bool, const GrammarElement *> grammar_match_char(
-        const GrammarElement * pos,
-        const uint32_t                chr) {
-    bool found            = false;
+static std::pair<bool, const GrammarElement *> grammar_match_char(const GrammarElement * pos, const uint32_t chr) {
+    bool found = false;
     bool is_positive_char = pos->type == GreType::kChar || pos->type == GreType::kCharAny;
 
-    assert(is_positive_char || pos->type == GreType::kCharNot); // NOLINT
+    assert(is_positive_char || pos->type == GreType::kCharNot);  // NOLINT
 
     do {
         if (pos[1].type == GreType::kCharRngUpper) {
@@ -981,14 +1013,12 @@ static std::pair<bool, const GrammarElement *> grammar_match_char(
 // returns true iff some continuation of the given partial UTF-8 sequence could satisfy the char
 // range at pos (regular or inverse range)
 // asserts that pos is pointing to a char range element
-static bool grammar_match_partial_char(
-        const GrammarElement * pos,
-        const PartialUtf8      partial_utf8) {
+static bool grammar_match_partial_char(const GrammarElement * pos, const PartialUtf8 partial_utf8) {
     bool is_positive_char = pos->type == GreType::kChar || pos->type == GreType::kCharAny;
     assert(is_positive_char || pos->type == GreType::kCharNot);
 
     uint32_t partial_value = partial_utf8.value;
-    int      n_remain      = partial_utf8.n_remain;
+    int n_remain = partial_utf8.n_remain;
 
     // invalid sequence or 7-bit char split across 2 bytes (overlong)
     if (n_remain < 0 || (n_remain == 1 && partial_value < 2)) {
@@ -996,7 +1026,7 @@ static bool grammar_match_partial_char(
     }
 
     // range of possible code points this partial UTF-8 sequence could complete to
-    uint32_t low  = partial_value << (n_remain * 6);
+    uint32_t low = partial_value << (n_remain * 6);
     uint32_t high = low | ((1 << (n_remain * 6)) - 1);
 
     if (low == 0) {
@@ -1031,9 +1061,7 @@ static bool grammar_match_partial_char(
 
 // returns true iff token matches the rule at pos (regular or inverse)
 // asserts that pos is pointing to a token element
-static std::pair<bool, const GrammarElement *> grammar_match_token(
-    const GrammarElement * pos,
-    const TokenId             token) {
+static std::pair<bool, const GrammarElement *> grammar_match_token(const GrammarElement * pos, const TokenId token) {
     bool is_positive_token = pos->type == GreType::kToken;
 
     assert(is_positive_token || pos->type == GreType::kTokenNot);
@@ -1081,25 +1109,22 @@ static std::vector<std::pair<uint32_t, uint32_t>> grammar_opaque_tokens(const Gr
 
 bool grammar_is_opaque(const Grammar & grammar, TokenId token) {
     const auto id = static_cast<uint32_t>(token);
-    auto it = std::upper_bound(grammar.opaque_tokens.begin(), grammar.opaque_tokens.end(), std::make_pair(id, UINT32_MAX));
+    auto it =
+        std::upper_bound(grammar.opaque_tokens.begin(), grammar.opaque_tokens.end(), std::make_pair(id, UINT32_MAX));
     return it != grammar.opaque_tokens.begin() && std::prev(it)->second >= id;
 }
 
 // transforms a grammar pushdown stack into N possible stacks, all ending
 // at a character range (terminal element)
-static void grammar_advance_stack(
-        const GrammarRules  & rules,
-        const GrammarStack  & stack,
-        GrammarStacks & new_stacks) {
+static void grammar_advance_stack(const GrammarRules & rules, const GrammarStack & stack, GrammarStacks & new_stacks) {
     std::vector<GrammarStack> todo;
     todo.push_back(stack);
 
     auto stack_cmp = [](const GrammarStack & a, const GrammarStack & b) {
         return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
-            [](const GrammarElement * pa, const GrammarElement * pb) {
-                return pa < pb;  // Compare pointer addresses
-            }
-        );
+                                            [](const GrammarElement * pa, const GrammarElement * pb) {
+                                                return pa < pb;  // Compare pointer addresses
+                                            });
     };
 
     std::set<GrammarStack, decltype(stack_cmp)> seen(stack_cmp);
@@ -1138,56 +1163,57 @@ static void grammar_advance_stack(
         const GrammarElement * pos = curr_stack.back();
 
         switch (pos->type) {
-        case GreType::kRuleRef: {
-            const size_t                  rule_id = static_cast<size_t>(pos->value);
-            const GrammarElement * subpos  = rules[rule_id].data();
-            do {
-                // init new stack without the top (pos)
-                GrammarStack next_stack(curr_stack.begin(), curr_stack.end() - 1);
-                if (!grammar_is_end_of_sequence(pos + 1)) {
-                    // if this rule ref is followed by another element, add that to stack
-                    next_stack.push_back(pos + 1);
-                }
-                if (!grammar_is_end_of_sequence(subpos)) {
-                    // if alternate is nonempty, add to stack
-                    next_stack.push_back(subpos);
-                }
-                if (todo.size() > kGrammarMaxAdvanceSeen) {
-                    throw std::runtime_error("grammar stack advance budget exceeded (pending stacks > " +
-                                             std::to_string(kGrammarMaxAdvanceSeen) + ")");
-                }
-                todo.push_back(std::move(next_stack));
-                while (!grammar_is_end_of_sequence(subpos)) {
-                    // scan to end of alternate def
-                    subpos++;
-                }
-                if (subpos->type == GreType::kAlt) {
-                    // there's another alternate def of this rule to process
-                    subpos++;
-                } else {
+            case GreType::kRuleRef:
+                {
+                    const size_t rule_id = static_cast<size_t>(pos->value);
+                    const GrammarElement * subpos = rules[rule_id].data();
+                    do {
+                        // init new stack without the top (pos)
+                        GrammarStack next_stack(curr_stack.begin(), curr_stack.end() - 1);
+                        if (!grammar_is_end_of_sequence(pos + 1)) {
+                            // if this rule ref is followed by another element, add that to stack
+                            next_stack.push_back(pos + 1);
+                        }
+                        if (!grammar_is_end_of_sequence(subpos)) {
+                            // if alternate is nonempty, add to stack
+                            next_stack.push_back(subpos);
+                        }
+                        if (todo.size() > kGrammarMaxAdvanceSeen) {
+                            throw std::runtime_error("grammar stack advance budget exceeded (pending stacks > " +
+                                                     std::to_string(kGrammarMaxAdvanceSeen) + ")");
+                        }
+                        todo.push_back(std::move(next_stack));
+                        while (!grammar_is_end_of_sequence(subpos)) {
+                            // scan to end of alternate def
+                            subpos++;
+                        }
+                        if (subpos->type == GreType::kAlt) {
+                            // there's another alternate def of this rule to process
+                            subpos++;
+                        } else {
+                            break;
+                        }
+                    } while (true);
                     break;
                 }
-            } while (true);
-            break;
-        }
-        case GreType::kChar:
-        case GreType::kCharNot:
-        case GreType::kCharAny:
-        case GreType::kToken:
-        case GreType::kTokenNot:
-            // Unique within this call by the `seen` guard above (see the
-            // empty-stack case); cross-call duplicates are deduped by
-            // call sites via grammar_dedupe_stacks().
-            new_stacks.emplace_back(curr_stack);
-            if (new_stacks.size() > kGrammarMaxStacksTransient) {
-                throw std::runtime_error("grammar stack frontier budget exceeded (transient stacks > " +
-                                         std::to_string(kGrammarMaxStacksTransient) + ")");
-            }
-            break;
-        default:
-            // end of alternate (GreType::kEnd, GreType::kAlt) or middle of char range
-            // (GreType::kCharAlt, GreType::kCharRngUpper) or token set (GreType::kTokenAlt, GreType::kTokenRngUpper); stack should never be left on those
-            throw std::runtime_error("fatal error");
+            case GreType::kChar:
+            case GreType::kCharNot:
+            case GreType::kCharAny:
+            case GreType::kToken:
+            case GreType::kTokenNot:
+                // Unique within this call by the `seen` guard above (see the
+                // empty-stack case); cross-call duplicates are deduped by
+                // call sites via grammar_dedupe_stacks().
+                new_stacks.emplace_back(curr_stack);
+                if (new_stacks.size() > kGrammarMaxStacksTransient) {
+                    throw std::runtime_error("grammar stack frontier budget exceeded (transient stacks > " +
+                                             std::to_string(kGrammarMaxStacksTransient) + ")");
+                }
+                break;
+            default:
+                // end of alternate (GreType::kEnd, GreType::kAlt) or middle of char range
+                // (GreType::kCharAlt, GreType::kCharRngUpper) or token set (GreType::kTokenAlt, GreType::kTokenRngUpper); stack should never be left on those
+                throw std::runtime_error("fatal error");
         }
     }
 }
@@ -1236,7 +1262,8 @@ static void grammar_left_factor(GrammarRules & rules) {
         // pathological rule set making it quadratic-to-unbounded before
         // the post-factoring budget check in grammar_init ever runs.
         if (++factor_passes > kGrammarMaxLeftFactorPasses || rules.size() > kGrammarMaxRules) {
-            throw std::runtime_error("grammar left-factoring budget exceeded (passes/rules), please simplify the grammar");
+            throw std::runtime_error(
+                "grammar left-factoring budget exceeded (passes/rules), please simplify the grammar");
         }
         changed = false;
         const size_t n_rules = rules.size();
@@ -1249,7 +1276,7 @@ static void grammar_left_factor(GrammarRules & rules) {
             size_t alt_start = 0;
             for (size_t j = 0; j < rule.size(); j++) {
                 if (rule[j].type == GreType::kAlt || rule[j].type == GreType::kEnd) {
-                    alt_ranges.push_back({alt_start, j});
+                    alt_ranges.push_back({ alt_start, j });
                     alt_start = j + 1;
                 }
             }
@@ -1272,27 +1299,26 @@ static void grammar_left_factor(GrammarRules & rules) {
                     if (ref_id < rules.size()) {
                         size_t ref_end = 0;
                         for (size_t k = 0; k < rules[ref_id].size(); k++) {
-                            if (rules[ref_id][k].type == GreType::kAlt ||
-                                rules[ref_id][k].type == GreType::kEnd) {
+                            if (rules[ref_id][k].type == GreType::kAlt || rules[ref_id][k].type == GreType::kEnd) {
                                 ref_end = k;
                                 break;
                             }
                         }
                         bool single_alt = (rules[ref_id][ref_end].type == GreType::kEnd);
                         if (single_alt) {
-                            resolved.push_back({ref_id, 0, ref_end});
+                            resolved.push_back({ ref_id, 0, ref_end });
                             continue;
                         }
                     }
                 }
                 all_single_refs = false;
-                resolved.push_back({ri, astart, aend});
+                resolved.push_back({ ri, astart, aend });
             }
 
             if (!all_single_refs) {
                 resolved.clear();
                 for (const auto & [astart, aend] : alt_ranges) {
-                    resolved.push_back({ri, astart, aend});
+                    resolved.push_back({ ri, astart, aend });
                 }
             }
 
@@ -1330,22 +1356,22 @@ static void grammar_left_factor(GrammarRules & rules) {
 
             for (size_t ai = 0; ai < resolved.size(); ai++) {
                 if (ai > 0) {
-                    suffix_choice.push_back({GreType::kAlt, 0});
+                    suffix_choice.push_back({ GreType::kAlt, 0 });
                 }
                 const auto & alt = resolved[ai];
                 for (size_t j = alt.start + prefix_len; j < alt.end; j++) {
                     suffix_choice.push_back(rules[alt.rule_idx][j]);
                 }
             }
-            suffix_choice.push_back({GreType::kEnd, 0});
+            suffix_choice.push_back({ GreType::kEnd, 0 });
 
             GrammarRule new_rule;
             const auto & first = resolved[0];
             for (size_t j = 0; j < prefix_len; j++) {
                 new_rule.push_back(rules[first.rule_idx][first.start + j]);
             }
-            new_rule.push_back({GreType::kRuleRef, suffix_choice_id});
-            new_rule.push_back({GreType::kEnd, 0});
+            new_rule.push_back({ GreType::kRuleRef, suffix_choice_id });
+            new_rule.push_back({ GreType::kEnd, 0 });
 
             rules.push_back(std::move(suffix_choice));
             if (rules.size() > kGrammarMaxRules) {
@@ -1357,18 +1383,18 @@ static void grammar_left_factor(GrammarRules & rules) {
     }
 }
 
-static bool grammar_detect_left_recursion(
-        const GrammarRules & rules,
-        size_t rule_index,
-        std::vector<bool> * rules_visited,
-        std::vector<bool> * rules_in_progress,
-        std::vector<bool> * rules_may_be_empty,
-        uint32_t depth = 0) {
+static bool grammar_detect_left_recursion(const GrammarRules & rules,
+                                          size_t rule_index,
+                                          std::vector<bool> * rules_visited,
+                                          std::vector<bool> * rules_in_progress,
+                                          std::vector<bool> * rules_may_be_empty,
+                                          uint32_t depth = 0) {
     if ((*rules_in_progress)[rule_index]) {
         return true;
     }
     if (depth > GRAMMAR_RECURSIVE_LIMIT) {
-        throw std::runtime_error("grammar rules are chained more than " + std::to_string(GRAMMAR_RECURSIVE_LIMIT) + " levels deep");
+        throw std::runtime_error("grammar rules are chained more than " + std::to_string(GRAMMAR_RECURSIVE_LIMIT) +
+                                 " levels deep");
     }
 
     (*rules_in_progress)[rule_index] = true;
@@ -1395,10 +1421,11 @@ static bool grammar_detect_left_recursion(
     bool recurse_into_nonterminal = true;
     for (size_t i = 0; i < rule.size(); i++) {
         if (rule[i].type == GreType::kRuleRef && recurse_into_nonterminal) {
-            if (grammar_detect_left_recursion(rules, (size_t)rule[i].value, rules_visited, rules_in_progress, rules_may_be_empty, depth + 1)) {
+            if (grammar_detect_left_recursion(rules, (size_t) rule[i].value, rules_visited, rules_in_progress,
+                                              rules_may_be_empty, depth + 1)) {
                 return true;
             }
-            if (!((*rules_may_be_empty)[(size_t)rule[i].value])) {
+            if (!((*rules_may_be_empty)[(size_t) rule[i].value])) {
                 recurse_into_nonterminal = false;
             }
         } else if (grammar_is_end_of_sequence(&rule[i])) {
@@ -1422,11 +1449,8 @@ GrammarStacks & grammar_get_stacks(struct Grammar * grammar) {
     return grammar->stacks;
 }
 
-static void grammar_accept_chr(
-        struct Grammar       & grammar,
-        const GrammarStack  & stack,
-              uint32_t               chr,
-              GrammarStacks & new_stacks) {
+static void
+grammar_accept_chr(struct Grammar & grammar, const GrammarStack & stack, uint32_t chr, GrammarStacks & new_stacks) {
     if (stack.empty()) {
         return;
     }
@@ -1465,15 +1489,14 @@ void grammar_accept_char(struct Grammar * grammar, uint32_t chr) {
 
 // checks the code point at depth of each candidate (an index into the input) against the stack
 // returns true when some match: they go to next, and the stacks that follow to next_stacks
-static bool grammar_reject_step(
-        const GrammarRules      & rules,
-        const GrammarStack      & stack,
-        const GrammarCandidates & candidates,
-        size_t                           depth,
-        const std::vector<uint32_t>    & cur,
-              std::vector<uint32_t>    & rejects,
-              std::vector<uint32_t>    & next,
-              GrammarStacks     & next_stacks) {
+static bool grammar_reject_step(const GrammarRules & rules,
+                                const GrammarStack & stack,
+                                const GrammarCandidates & candidates,
+                                size_t depth,
+                                const std::vector<uint32_t> & cur,
+                                std::vector<uint32_t> & rejects,
+                                std::vector<uint32_t> & next,
+                                GrammarStacks & next_stacks) {
     rejects.reserve(cur.size());
 
     if (stack.empty()) {
@@ -1515,8 +1538,7 @@ static bool grammar_reject_step(
         } else if (tok.code_points[depth] == 0) {
             // reached end of full codepoints in token, reject iff it ended in a partial sequence
             // that cannot satisfy this position in grammar
-            if (tok.partial_utf8.n_remain != 0 &&
-                    !grammar_match_partial_char(stack_pos, tok.partial_utf8)) {
+            if (tok.partial_utf8.n_remain != 0 && !grammar_match_partial_char(stack_pos, tok.partial_utf8)) {
                 rejects.push_back(i);
             }
         } else if (grammar_match_char(stack_pos, tok.code_points[depth]).first) {
@@ -1540,18 +1562,16 @@ static bool grammar_reject_step(
 
 // the candidates that no stack accepts, each stack narrows the rejects of the previous one
 // no recursion: a level per code point, a token from the GGUF can be long
-static GrammarCandidates grammar_reject_candidates(
-        const GrammarRules      & rules,
-        GrammarStacks                 stacks,
-        const GrammarCandidates & candidates) {
-    assert(!stacks.empty()); // REVIEW
+static GrammarCandidates
+grammar_reject_candidates(const GrammarRules & rules, GrammarStacks stacks, const GrammarCandidates & candidates) {
+    assert(!stacks.empty());  // REVIEW
 
     // a level checks the candidates that reach its code point against its stacks in turn
     struct level {
-        GrammarStacks  stacks;
-        size_t                i;       // the stack in progress
-        std::vector<uint32_t> cur;     // the candidates rejected by stacks[0, i)
-        std::vector<uint32_t> rejects; // the rejects of stacks[i] at this code point
+        GrammarStacks stacks;
+        size_t i;                       // the stack in progress
+        std::vector<uint32_t> cur;      // the candidates rejected by stacks[0, i)
+        std::vector<uint32_t> rejects;  // the rejects of stacks[i] at this code point
     };
 
     std::vector<uint32_t> all(candidates.size());
@@ -1583,9 +1603,10 @@ static GrammarCandidates grammar_reject_candidates(
 
         std::vector<uint32_t> rejects;
         std::vector<uint32_t> next;
-        GrammarStacks  next_stacks;
+        GrammarStacks next_stacks;
 
-        if (!grammar_reject_step(rules, lv.stacks[lv.i], candidates, levels.size() - 1, lv.cur, rejects, next, next_stacks)) {
+        if (!grammar_reject_step(rules, lv.stacks[lv.i], candidates, levels.size() - 1, lv.cur, rejects, next,
+                                 next_stacks)) {
             lv.cur = std::move(rejects);
             lv.i++;
             continue;
@@ -1613,20 +1634,16 @@ static GrammarCandidates grammar_reject_candidates(
     return rejects;
 }
 
-GrammarCandidates grammar_reject_candidates_for_stack(
-        const GrammarRules      & rules,
-        const GrammarStack      & stack,
-        const GrammarCandidates & candidates) {
+GrammarCandidates grammar_reject_candidates_for_stack(const GrammarRules & rules,
+                                                      const GrammarStack & stack,
+                                                      const GrammarCandidates & candidates) {
     return grammar_reject_candidates(rules, GrammarStacks{ stack }, candidates);
 }
 
 ////////////////////
 
-std::unique_ptr<Grammar> grammar_init(
-        const class Vocab * vocab,
-        const GrammarElement ** rules,
-        size_t n_rules,
-        size_t start_rule_index) {
+std::unique_ptr<Grammar>
+grammar_init(const class Vocab * vocab, const GrammarElement ** rules, size_t n_rules, size_t start_rule_index) {
     const GrammarElement * pos;
 
     // copy rule definitions into vectors
@@ -1635,7 +1652,7 @@ std::unique_ptr<Grammar> grammar_init(
         for (pos = rules[i]; pos->type != GreType::kEnd; pos++) {
             vec_rules[i].push_back(*pos);
         }
-        vec_rules[i].push_back({GreType::kEnd, 0});
+        vec_rules[i].push_back({ GreType::kEnd, 0 });
     }
 
     // Validate that all rule references point to valid rules
@@ -1686,8 +1703,8 @@ std::unique_ptr<Grammar> grammar_init(
     }
 
     if (start_rule_index >= vec_rules.size()) {
-        fprintf(stderr, "grammar_init: start rule index %zu out of range (%zu rules)\n",
-                start_rule_index, vec_rules.size());
+        fprintf(stderr, "grammar_init: start rule index %zu out of range (%zu rules)\n", start_rule_index,
+                vec_rules.size());
         return nullptr;
     }
 
@@ -1729,29 +1746,26 @@ std::unique_ptr<Grammar> grammar_init(
     // Important: vec_rules has to be moved here, not copied, because stacks contains
     // pointers to elements of vec_rules. If vec_rules were copied into Grammar
     // then the pointers would be invalidated when the local vec_rules goes out of scope.
-    return std::unique_ptr<Grammar>(new Grammar {
-        vocab,
-        std::make_shared<const GrammarRules>(std::move(vec_rules)),
-        std::move(stacks),
-        /* .partial_utf8 = */             {},
-        /* .lazy = */                     false,
-        /* .awaiting_trigger = */         false,
-        /* .trigger_buffer = */           "",
-        /* .trigger_buffer_positions = */ {},
-        /* .trigger_tokens = */           {},
-        /* .trigger_patterns = */         {},
-        /* .opaque_tokens = */            std::move(opaque_tokens)});
+    return std::unique_ptr<Grammar>(new Grammar{ vocab, std::make_shared<const GrammarRules>(std::move(vec_rules)),
+                                                 std::move(stacks),
+                                                 /* .partial_utf8 = */ {},
+                                                 /* .lazy = */ false,
+                                                 /* .awaiting_trigger = */ false,
+                                                 /* .trigger_buffer = */ "",
+                                                 /* .trigger_buffer_positions = */ {},
+                                                 /* .trigger_tokens = */ {},
+                                                 /* .trigger_patterns = */ {},
+                                                 /* .opaque_tokens = */ std::move(opaque_tokens) });
 }
 
-std::unique_ptr<Grammar> grammar_init(
-        const class Vocab * vocab,
-                      const char * grammar_str,
-                      const char * grammar_root,
-                              bool lazy,
-                     const char ** trigger_patterns,
-                            size_t num_trigger_patterns,
-               const TokenId * trigger_tokens,
-                            size_t num_trigger_tokens) {
+std::unique_ptr<Grammar> grammar_init(const class Vocab * vocab,
+                                      const char * grammar_str,
+                                      const char * grammar_root,
+                                      bool lazy,
+                                      const char ** trigger_patterns,
+                                      size_t num_trigger_patterns,
+                                      const TokenId * trigger_tokens,
+                                      size_t num_trigger_tokens) {
     GrammarParser parser(vocab);
 
     // if there is a grammar, parse it
@@ -1780,7 +1794,7 @@ std::unique_ptr<Grammar> grammar_init(
         for (pos = grammar_rules[i]; pos->type != GreType::kEnd; pos++) {
             vec_rules[i].push_back(*pos);
         }
-        vec_rules[i].push_back({GreType::kEnd, 0});
+        vec_rules[i].push_back({ GreType::kEnd, 0 });
     }
 
     if (!grammar_rules_within_budget(vec_rules, "grammar_init")) {
@@ -1851,7 +1865,7 @@ std::unique_ptr<Grammar> grammar_init(
         return nullptr;
     }
 
-    std::vector<TokenId>    vec_trigger_tokens;
+    std::vector<TokenId> vec_trigger_tokens;
     std::vector<GrammarTriggerPattern> vec_trigger_patterns;
     for (size_t i = 0; i < num_trigger_tokens; i++) {
         assert(trigger_tokens != nullptr);
@@ -1869,18 +1883,14 @@ std::unique_ptr<Grammar> grammar_init(
     // Important: vec_rules has to be moved here, not copied, because stacks contains
     // pointers to elements of vec_rules. If vec_rules were copied into Grammar
     // then the pointers would be invalidated when the local vec_rules goes out of scope.
-    return std::unique_ptr<Grammar>(new Grammar {
-        vocab,
-        std::make_shared<const GrammarRules>(std::move(vec_rules)),
-        std::move(stacks),
-        /* .partial_utf8 = */             {},
-        /* .lazy = */                     lazy,
-        /* .awaiting_trigger = */         lazy,
-        /* .trigger_buffer = */           "",
-        /* .trigger_buffer_positions = */ {},
-        std::move(vec_trigger_tokens),
-        std::move(vec_trigger_patterns),
-        std::move(opaque_tokens)});
+    return std::unique_ptr<Grammar>(new Grammar{ vocab, std::make_shared<const GrammarRules>(std::move(vec_rules)),
+                                                 std::move(stacks),
+                                                 /* .partial_utf8 = */ {},
+                                                 /* .lazy = */ lazy,
+                                                 /* .awaiting_trigger = */ lazy,
+                                                 /* .trigger_buffer = */ "",
+                                                 /* .trigger_buffer_positions = */ {}, std::move(vec_trigger_tokens),
+                                                 std::move(vec_trigger_patterns), std::move(opaque_tokens) });
 }
 
 std::unique_ptr<Grammar> grammar_clone(const struct Grammar & grammar) {
@@ -1914,7 +1924,7 @@ void grammar_apply(const struct Grammar & grammar, CandidateArray * cur_p) {
     // materialized; exceeding it is a loud failure, not an OOM.
     uint64_t total_codepoints = 0;
     for (size_t i = 0; i < cur_p->size; ++i) {
-        const TokenId id          = cur_p->data[i].id;
+        const TokenId id = cur_p->data[i].id;
         const std::string & piece = grammar.vocab->token_to_piece(id);
         if (grammar.vocab->is_eog(id) || piece.empty() || piece[0] == 0) {
             continue;
@@ -1933,7 +1943,7 @@ void grammar_apply(const struct Grammar & grammar, CandidateArray * cur_p) {
     candidates_grammar.reserve(cur_p->size);
 
     for (size_t i = 0; i < cur_p->size; ++i) {
-        const TokenId id      = cur_p->data[i].id;
+        const TokenId id = cur_p->data[i].id;
         const std::string & piece = grammar.vocab->token_to_piece(id);
 
         if (grammar.vocab->is_eog(id)) {
@@ -1946,8 +1956,8 @@ void grammar_apply(const struct Grammar & grammar, CandidateArray * cur_p) {
             const auto decoded = grammar_decode_utf8(piece, grammar.partial_utf8);
             const size_t offset = arena.size();
             arena.insert(arena.end(), decoded.first.begin(), decoded.first.end());
-            candidates_grammar.push_back({ i, arena.data() + offset, decoded.second, id,
-                                           grammar_is_opaque(grammar, id) });
+            candidates_grammar.push_back(
+                { i, arena.data() + offset, decoded.second, id, grammar_is_opaque(grammar, id) });
         }
     }
 
@@ -1963,7 +1973,8 @@ void grammar_accept(struct Grammar & grammar, TokenId token) {
     const auto & piece = grammar.vocab->token_to_piece(token);
 
     if (grammar.awaiting_trigger) {
-        if (std::find(grammar.trigger_tokens.begin(), grammar.trigger_tokens.end(), token) != grammar.trigger_tokens.end()) {
+        if (std::find(grammar.trigger_tokens.begin(), grammar.trigger_tokens.end(), token) !=
+            grammar.trigger_tokens.end()) {
             grammar.awaiting_trigger = false;
             grammar.trigger_buffer.clear();
             grammar_accept_token(grammar, token, piece);
@@ -1990,7 +2001,7 @@ void grammar_accept(struct Grammar & grammar, TokenId token) {
                             continue;
                         }
 
-                        size_t piece_start = (tok_start < start) ? start : tok_start; // allow for partial token pieces
+                        size_t piece_start = (tok_start < start) ? start : tok_start;  // allow for partial token pieces
                         size_t piece_len = tok_end - piece_start;
                         auto tok_piece = grammar.trigger_buffer.substr(piece_start, piece_len);
                         grammar_accept_token(grammar, tok, tok_piece);
@@ -2022,7 +2033,7 @@ void grammar_accept(struct Grammar & grammar, TokenId token) {
 
 void grammar_accept_str(struct Grammar & grammar, const std::string & piece) {
     // Note terminating 0 in decoded string
-    const auto   decoded     = grammar_decode_utf8(piece, grammar.partial_utf8);
+    const auto decoded = grammar_decode_utf8(piece, grammar.partial_utf8);
     const auto & code_points = decoded.first;
 
     for (auto it = code_points.begin(), end = code_points.end() - 1; it != end; ++it) {
@@ -2037,7 +2048,7 @@ void grammar_accept_str(struct Grammar & grammar, const std::string & piece) {
 
 void grammar_accept_token(struct Grammar & grammar, TokenId token, const std::string & piece) {
     // Note terminating 0 in decoded string
-    const auto   decoded     = grammar_decode_utf8(piece, grammar.partial_utf8);
+    const auto decoded = grammar_decode_utf8(piece, grammar.partial_utf8);
     const auto & code_points = decoded.first;
 
     // the mask rejects a piece that does not continue a partial character, so accepting one has to fail too
@@ -2067,7 +2078,7 @@ void grammar_accept_token(struct Grammar & grammar, TokenId token, const std::st
                 grammar_advance_stack(*grammar.rules, new_stack, stacks_new);
             }
         } else if (!opaque) {
-            GrammarStacks current_stacks = {stack};
+            GrammarStacks current_stacks = { stack };
 
             for (auto it = code_points.begin(), end = code_points.end() - 1; it != end; ++it) {
                 GrammarStacks next_stacks;
@@ -2101,8 +2112,9 @@ void grammar_accept_token(struct Grammar & grammar, TokenId token, const std::st
     grammar.partial_utf8 = decoded.second;
 
     if (grammar.stacks.empty()) {
-        throw std::runtime_error("Unexpected empty grammar stack after accepting piece: " + piece + " (" + std::to_string(token) + ")");
+        throw std::runtime_error("Unexpected empty grammar stack after accepting piece: " + piece + " (" +
+                                 std::to_string(token) + ")");
     }
 }
 
-} // namespace quant
+}  // namespace quant
