@@ -305,7 +305,14 @@ static void test_schema(const std::string & test_desc,
     fflush(stderr);
     std::string grammar_str;
     try {
-        grammar_str = json_schema_to_grammar(JsonValue::parse(schema_str), true);
+        std::string parse_err;
+        const JsonValue schema_json = JsonValue::parse(schema_str, &parse_err);
+        if (!parse_err.empty() || schema_json.is_null()) {
+            fprintf(stderr, "\n\xe2\x9d\x8c PARSE: schema '%s' failed to parse: %s\n", test_desc.c_str(),
+                    parse_err.empty() ? "(null result)" : parse_err.c_str());
+            assert(false && "grammar integration: schema JSON failed to parse (named case above)");
+        }
+        grammar_str = json_schema_to_grammar(schema_json, true);
     } catch (const std::bad_alloc &) {
         fprintf(stderr, "\n\xe2\x9d\x8c BUDGET: schema '%s': grammar conversion exhausted the address-space cap\n",
                 test_desc.c_str());
