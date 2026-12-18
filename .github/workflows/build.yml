@@ -54,11 +54,14 @@ jobs:
       # the nightly-full-asan shards, not on every push. test_gpu stays
       # INCLUDED here: it probes hardware and falls back gracefully with no
       # GPU (tests/test_gpu.cpp:26-27), so Windows runners prove the binary.
+      # -LE tc in every job here: they configure QUANT_TENSOR_CORE=OFF, where the
+      # tc-labelled units only hit the loud-fail executor stub; they run for real
+      # in ci-tc.yml (same rule as build-cpu.yml and ci_full.yml).
       - name: Test
         working-directory: build
         timeout-minutes: 30
         run: >
-          ctest --parallel 1 --output-on-failure --timeout 300
+          ctest --parallel 1 --output-on-failure --timeout 300 -LE tc
           --exclude-regex "test_protected|test_training|test_native_quant|test_moe_training|test_fuzz_codec|test_paged_kv_4m"
 
       - name: Upload build artifacts
@@ -107,7 +110,7 @@ jobs:
         working-directory: build-gcc
         timeout-minutes: 30
         run: >
-          ctest --parallel 1 --output-on-failure --timeout 300
+          ctest --parallel 1 --output-on-failure --timeout 300 -LE tc
           --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_fuzz_codec|test_paged_kv_4m"
 
       - name: Upload build artifacts
@@ -168,7 +171,7 @@ jobs:
         working-directory: build-clang
         timeout-minutes: 30
         run: >
-          ctest --parallel 1 --output-on-failure --timeout 300
+          ctest --parallel 1 --output-on-failure --timeout 300 -LE tc
           --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_fuzz_codec|test_paged_kv_4m"
 
       - name: Upload build artifacts
