@@ -333,7 +333,12 @@ endforeach()
 # monolithic run exhausted RAM. The suite is now split per section above and
 # serialized by RESOURCE_LOCK "grammar_mem"; it runs in every CI profile.
 add_quant_test_full(test_json_schema test_json_schema.cpp quant_tokenizer ${_default_timeout})
+# Deep-nesting regression: the parser's duplicate obj-map copy cascade
+# surfaced as std::bad_alloc at ~60 levels; this pins 1..127 plus loud
+# over-cap failure (see tests/test_json_parser_depth.cpp).
+add_quant_test_full(test_json_parser_depth test_json_parser_depth.cpp quant_tokenizer ${_default_timeout})
 set_tests_properties(test_json_schema PROPERTIES LABELS "core")
+set_tests_properties(test_json_parser_depth PROPERTIES LABELS "core")
 add_quant_test_full(test_json_schema_to_grammar test_json_schema_to_grammar.cpp quant_tokenizer ${_default_timeout})
 set_tests_properties(test_json_schema_to_grammar PROPERTIES LABELS "core")
 
