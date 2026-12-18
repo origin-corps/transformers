@@ -50,7 +50,7 @@ RUN cmake -B build -G Ninja \
 #   this image configures QUANT_TENSOR_CORE=OFF; they run in ci-tc.yml.
 # NOTE: the union of the nightly-full-asan shards in .github/workflows/ci_full.yml
 # covers the full suite with NO excludes (shard-union gate fails loudly on orphans).
-RUN ctest --test-dir build --output-on-failure --timeout 300 -LE tc \
+RUN ctest --test-dir build --parallel 1 --output-on-failure --timeout 300 -LE tc \
     --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_paged_kv_4m|test_fuzz_codec"
 
 # Ubuntu 24.04 already includes libstdc++6; do not run apt in the runtime stage.
