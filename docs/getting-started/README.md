@@ -53,7 +53,7 @@ current claim about every machine.
 | Surface | Live listing size (final pass) |
 |---|---|
 | `include/quant/` public headers | 165 entries |
-| `tests/` directory | 150 entries |
+| `tests/` directory | 152 entries |
 | `src/codec/` | 22 files |
 | `src/model/` | 34 entries |
 | `src/inference/` | 14 files |
