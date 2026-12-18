@@ -178,8 +178,10 @@ bool Qwen35Tokenizer::load_from_dir(const std::string& model_dir) {
 
     const JsonValue& model = root["model"];
     const JsonValue& vocab = model["vocab"];
-    id_to_token_.resize(vocab.obj.size());
-    for (const auto& kv : vocab.obj) {
+    // Parsed objects keep their members in items(); the parser leaves the
+    // legacy obj map empty.
+    id_to_token_.resize(vocab.items().size());
+    for (const auto& kv : vocab.items()) {
         int id = (int)kv.second.as_int();
         if (id >= 0 && id < (int)id_to_token_.size()) id_to_token_[(size_t)id] = kv.first;
         token_to_id_[kv.first] = id;

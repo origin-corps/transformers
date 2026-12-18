@@ -22,7 +22,8 @@ namespace quant {
 //
 // EXTENDED (vocab/grammar slice): objects now carry an insertion-ordered
 // member list (obj_ordered) alongside the legacy unordered_map view (obj).
-// The parser fills both; to_string emits the ordered list when present.
+// The parser fills only obj_ordered (read members through items(), or
+// obj_map() for a map view); to_string emits the ordered list when present.
 // This ordered surface (items/at/contains/get<T>/dump) is what the
 // JSON-schema -> grammar conversion walks, so property order in a schema
 // document is preserved end to end without any external JSON library.
