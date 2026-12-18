@@ -1690,6 +1690,20 @@ int main() {
             fprintf(stderr, "note: setrlimit(RLIMIT_AS, 2GiB) unavailable on this platform\n");
         }
     }
+    {
+        // JsonValue's object storage nests recursively (vector<pair<string,
+        // JsonValue>>); destroying/parsing a 60+-level schema overflows the
+        // default 8 MiB stack and surfaces as std::bad_alloc. 64 MiB covers
+        // the deepest suite schema (127 levels) with headroom.
+        struct rlimit rl {};
+        if (getrlimit(RLIMIT_STACK, &rl) == 0) {
+            const rlim_t want = (rlim_t) 64 * 1024 * 1024;
+            rl.rlim_cur = (rl.rlim_max == RLIM_INFINITY || rl.rlim_max > want) ? want : rl.rlim_max;
+            if (setrlimit(RLIMIT_STACK, &rl) != 0) {
+                fprintf(stderr, "note: setrlimit(RLIMIT_STACK, 64MiB) failed\n");
+            }
+        }
+    }
 #endif
     if (const char * idx = std::getenv("GRAMMAR_SCHEMA_INDEX")) {
         g_schema_case_want = std::atoi(idx);
