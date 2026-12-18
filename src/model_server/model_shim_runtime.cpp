@@ -279,6 +279,10 @@ struct fusion_model_context {
     int32_t gguf_inp_pos_i = 0;
     bool gguf_inp_token_is_i32 = false;
     bool gguf_inp_pos_is_i32 = false;
+    // DeepSeek4 records inp_tokens_dsv4 (current token id, read by the
+    // hash-layer ffn_gate_tid2eid gather) alongside inp_embd; it is a
+    // per-position input like inp_tokens, not threaded sequence state.
+    bool gguf_inp_tokens_dsv4_is_i32 = false;
     // GGUF only: number of kAttn nodes in the recorded graph (one KV
     // layer per node, per sequence); zero-state template for recurrent
     // named inputs recorded by the builder (gguf_state_init).
@@ -1758,7 +1762,7 @@ fusion_model_context * fusion_model_create_context(
             }
             const std::string & name = node.output.name;
             const int64_t n_elements = node.output.n_elements();
-            if (name == "inp_tokens" || name == "inp_pos") {
+            if (name == "inp_tokens" || name == "inp_pos" || name == "inp_tokens_dsv4") {
                 if (n_elements != 1) {
                     std::fprintf(stderr,
                                  "fusion_model_create_context: GGUF single-position graph input '%s' has "
@@ -1770,6 +1774,8 @@ fusion_model_context * fusion_model_create_context(
                 const bool is_i32 = node.output.type == quant::ArchElemType::I32;
                 if (name == "inp_tokens") {
                     ctx->gguf_inp_token_is_i32 = is_i32;
+                } else if (name == "inp_tokens_dsv4") {
+                    ctx->gguf_inp_tokens_dsv4_is_i32 = is_i32;
                 } else {
                     ctx->gguf_inp_pos_is_i32 = is_i32;
                 }
@@ -1860,7 +1866,7 @@ fusion_model_context * fusion_model_create_context(
                 std::fprintf(stderr,
                              "fusion_model_create_context: GGUF arch '%s' graph requires named input '%s' "
                              "which the server loader cannot supply (missing op: named graph input '%s'; "
-                             "only weights, inp_tokens and inp_pos are wired for single-position decode)\n",
+                             "only weights, inp_tokens, inp_tokens_dsv4, inp_embd and inp_pos are wired for single-position decode)\n",
                              model->arch_wire.c_str(), name.c_str(), name.c_str());
                 delete ctx;
                 return nullptr;
@@ -2001,6 +2007,7 @@ bool run_one_gguf(fusion_model_context * ctx,
                   int32_t orig_i,
                   bool has_inp_embd,
                   bool has_inp_tokens,
+                  bool has_inp_tokens_dsv4,
                   std::vector<float> & logits) {
     const int32_t n_embd = ctx->model->n_embd;
     auto inputs = ctx->gguf_weight_inputs;
@@ -2041,6 +2048,20 @@ bool run_one_gguf(fusion_model_context * ctx,
         if (!ctx->gguf_inp_token_is_i32)
             token_input.idata = nullptr;
         inputs["inp_tokens"] = token_input;
+    }
+    if (has_inp_tokens_dsv4) {
+        // DeepSeek4 hash layers gather expert ids from the CURRENT
+        // token id via this named input; feed it per position (it is
+        // not sequence state, so it must not keep its zero init).
+        ctx->gguf_inp_token_f = static_cast<float>(token);
+        ctx->gguf_inp_token_i = token;
+        quant::FusionExecutorInput dsv4_input;
+        dsv4_input.n_elements = 1;
+        dsv4_input.data = &ctx->gguf_inp_token_f;
+        dsv4_input.idata = &ctx->gguf_inp_token_i;
+        if (!ctx->gguf_inp_tokens_dsv4_is_i32)
+            dsv4_input.idata = nullptr;
+        inputs["inp_tokens_dsv4"] = dsv4_input;
     }
 
     std::string error;
@@ -2110,7 +2131,8 @@ int32_t decode_batch_gguf(fusion_model_context * ctx, const fusion_model_batch_e
     }
     const bool has_inp_embd = graph_has_input(*ctx->graph, "inp_embd");
     const bool has_inp_tokens = graph_has_input(*ctx->graph, "inp_tokens");
-    if (have_tokens && have_embd == false && !has_inp_embd && !has_inp_tokens) {
+    const bool has_inp_tokens_dsv4 = graph_has_input(*ctx->graph, "inp_tokens_dsv4");
+    if (have_tokens && have_embd == false && !has_inp_embd && !has_inp_tokens && !has_inp_tokens_dsv4) {
         std::fprintf(stderr, "fusion_model_process: graph has neither inp_embd nor inp_tokens\n");
         return -1;
     }
@@ -2209,7 +2231,8 @@ int32_t decode_batch_gguf(fusion_model_context * ctx, const fusion_model_batch_e
             }
 
             std::vector<float> logits;
-            if (!run_one_gguf(ctx, ss, pos, embd_row, token, i, has_inp_embd, has_inp_tokens, logits))
+            if (!run_one_gguf(ctx, ss, pos, embd_row, token, i, has_inp_embd, has_inp_tokens, has_inp_tokens_dsv4,
+                              logits))
                 return -1;
 
             ss.len += 1;

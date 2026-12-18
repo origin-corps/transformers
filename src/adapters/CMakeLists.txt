@@ -138,6 +138,20 @@ if(QUANT_ADAPTER_BUILD_TOOLS)
     if(MSVC)
         target_compile_options(quant_ppl PRIVATE /O2 /arch:AVX2)
     endif()
+    # Universal (non-qwen35) routing for quant_chat/quant_ppl goes
+    # through the model-server runtime; link it only when the parent
+    # project built it (QUANT_BUILD_MODEL_SERVER=ON). Without it the
+    # tools keep the Qwen35Engine-only behavior (loud load failure
+    # on other archs, as before).
+    if(TARGET quant_model_server)
+        foreach(_uni_tool quant_chat quant_ppl)
+            target_include_directories(${_uni_tool} PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../src/model_server"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/fusion-json/include")
+            target_link_libraries(${_uni_tool} PRIVATE quant_model_server)
+            target_compile_definitions(${_uni_tool} PRIVATE QUANT_CHAT_HAS_UNIVERSAL=1)
+        endforeach()
+    endif()
 endif()
 
 # ── Tests ──────────────────────────────────────────────────────────────────
