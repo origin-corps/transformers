@@ -59,4 +59,4 @@ jobs:
 
       - name: Executor-dependent tests (tc label)
         run: |
-          ctest --test-dir build -L tc --output-on-failure --timeout 900 --no-tests=error
+          ctest --parallel 1 --test-dir build -L tc --output-on-failure --timeout 900 --no-tests=error

@@ -78,7 +78,7 @@ jobs:
 
       - name: Tests (server contract + streaming)
         run: |
-          ctest --test-dir build -R "test_server_contract|test_streaming_empty_prompt" --output-on-failure --timeout 300 --no-tests=error
+          ctest --parallel 1 --test-dir build -R "test_server_contract|test_streaming_empty_prompt" --output-on-failure --timeout 300 --no-tests=error
 
   windows:
     runs-on: windows-2025
@@ -111,4 +111,4 @@ jobs:
       - name: Tests (server contract + streaming)
         shell: pwsh
         run: |
-          ctest --test-dir build -C Release -R "test_server_contract|test_streaming_empty_prompt" --output-on-failure --timeout 300 --no-tests=error
+          ctest --parallel 1 --test-dir build -C Release -R "test_server_contract|test_streaming_empty_prompt" --output-on-failure --timeout 300 --no-tests=error

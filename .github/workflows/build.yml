@@ -58,7 +58,7 @@ jobs:
         working-directory: build
         timeout-minutes: 30
         run: >
-          ctest --output-on-failure --timeout 300
+          ctest --parallel 1 --output-on-failure --timeout 300
           --exclude-regex "test_protected|test_training|test_native_quant|test_moe_training|test_fuzz_codec|test_paged_kv_4m"
 
       - name: Upload build artifacts
@@ -107,7 +107,7 @@ jobs:
         working-directory: build-gcc
         timeout-minutes: 30
         run: >
-          ctest --output-on-failure --timeout 300
+          ctest --parallel 1 --output-on-failure --timeout 300
           --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_fuzz_codec|test_paged_kv_4m"
 
       - name: Upload build artifacts
@@ -168,7 +168,7 @@ jobs:
         working-directory: build-clang
         timeout-minutes: 30
         run: >
-          ctest --output-on-failure --timeout 300
+          ctest --parallel 1 --output-on-failure --timeout 300
           --exclude-regex "test_protected|test_gpu|test_training|test_native_quant|test_moe_training|test_fuzz_codec|test_paged_kv_4m"
 
       - name: Upload build artifacts

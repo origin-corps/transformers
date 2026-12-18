@@ -76,7 +76,7 @@ jobs:
 
       - name: Test
         run: |
-          ctest --test-dir build -LE tc -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900
+          ctest --parallel 1 --test-dir build -LE tc -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900
 
   windows:
     runs-on: windows-2025
@@ -109,4 +109,4 @@ jobs:
       - name: Test
         shell: pwsh
         run: |
-          ctest --test-dir build -LE tc -E "$env:CTEST_EXCLUDE" --output-on-failure --timeout 900
+          ctest --parallel 1 --test-dir build -LE tc -E "$env:CTEST_EXCLUDE" --output-on-failure --timeout 900

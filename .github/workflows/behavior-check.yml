@@ -64,7 +64,7 @@ jobs:
 
       - name: Test
         run: |
-          ctest --test-dir build -L behavior -LE tc -E "test_download-model" --output-on-failure --timeout 900 --no-tests=error
+          ctest --parallel 1 --test-dir build -L behavior -LE tc -E "test_download-model" --output-on-failure --timeout 900 --no-tests=error
 
   windows:
     runs-on: windows-2025
@@ -91,4 +91,4 @@ jobs:
       - name: Test
         shell: pwsh
         run: |
-          ctest --test-dir build -C Release -L behavior -LE tc -E "test_download-model" --output-on-failure --timeout 900 --no-tests=error
+          ctest --parallel 1 --test-dir build -C Release -L behavior -LE tc -E "test_download-model" --output-on-failure --timeout 900 --no-tests=error
