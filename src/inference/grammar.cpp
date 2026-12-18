@@ -68,7 +68,12 @@ namespace quant {
 // below in debug builds.
 static constexpr size_t kGrammarMaxStacks = 2048;
 static constexpr size_t kGrammarMaxStacksTransient = kGrammarMaxStacks * 4;
-static constexpr size_t kGrammarMaxAdvanceSeen = 65536;
+// 8192 (was 65536): one advance call walking >8k distinct intermediate
+// stacks is already a pathological grammar; the old bound let an
+// ambiguous empty-derivable rule hold ~65k heap stack copies per token,
+// which is what OOM-killed CI runners inside the grammar integration
+// suite. Exceeding this is a loud throw, never a silent reject.
+static constexpr size_t kGrammarMaxAdvanceSeen = 8192;
 static constexpr size_t kGrammarMaxRules = 65536;
 static constexpr size_t kGrammarMaxTotalElements = 1u << 20;
 static constexpr size_t kGrammarMaxRepetitionElements = 1u << 20;
@@ -76,7 +81,11 @@ static constexpr size_t kGrammarMaxLeftFactorPasses = 256;
 static constexpr size_t kGrammarMaxTriggerBufferBytes = 16384;
 static constexpr uint64_t kGrammarMaxCandidateCodepoints = 1u << 24;
 static constexpr size_t kGrammarMaxRejectDepth = 1024;
-static constexpr size_t kGrammarMaxRejectRetainedStacks = 131072;
+// 16384 (was 131072): retained reject-frontier stacks across one
+// grammar_apply() call. 131k stack copies x per-token work is a
+// multi-GB footprint; 16k is two orders of magnitude above every
+// legitimate grammar in the tree and still a loud throw when passed.
+static constexpr size_t kGrammarMaxRejectRetainedStacks = 16384;
 
 // True iff the rule set fits the retained-size budgets. Prints to stderr
 // (the GRAMMAR_LOG_* macros above are compiled out) so failures are loud.

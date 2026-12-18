@@ -75,7 +75,7 @@ jobs:
             -DQUANT_BUILD_BENCHMARKS=OFF \
             -DQUANT_BUILD_TOOLS=ON \
             -DQUANT_VULKAN=ON
-          cmake --build build --config Release -j4
+          cmake --build build --config Release -j2
 
       - name: Test
         run: |
@@ -108,7 +108,7 @@ jobs:
             -DQUANT_BUILD_BENCHMARKS=OFF `
             -DQUANT_BUILD_TOOLS=ON `
             -DQUANT_VULKAN=ON
-          cmake --build build --config Release -j4
+          cmake --build build --config Release -j2
 
       - name: Test
         shell: pwsh
