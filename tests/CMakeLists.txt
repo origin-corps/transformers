@@ -147,6 +147,12 @@ endfunction()
 
 set(_default_timeout 60)
 set(_long_timeout    300)
+# Sanitizer builds run several times slower (TSan alone is 5-15x): heavy
+# default-budget units such as test_inference_batch need ~50-60 s under TSan
+# on a hosted runner. Plain builds keep the 60 s hang budget.
+if(QUANT_SANITIZE OR CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
+  set(_default_timeout 300)
+endif()
 # test_grammar_integration: the ported reference suite is a heavy
 # integration stress (35 JSON schemas + 70 grammars, per-schema string
 # batteries). On CI runners it needs > 326s (observed: killed at the
