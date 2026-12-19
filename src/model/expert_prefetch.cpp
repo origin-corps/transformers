@@ -159,24 +159,21 @@ const float* ExpertPrefetcher::get_expert_weights(int layer_id, int expert_id) {
         expert_id < 0 || expert_id >= num_experts_)
         return nullptr;
     auto start_time = std::chrono::steady_clock::now();
-    // BUGFIX (bug census): TOCTOU — is_on_device/host_ptr/device_ptr were
-    // read lock-free, re-checked under lock, and disk/GPU I/O ran while
-    // holding mutex_ (worker stall + double-load). Snapshot under lock, do
-    // I/O unlocked, revalidate under lock before publishing.
-    bool need_load = false;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        need_load = !pages_[layer_id][expert_id].is_on_device;
-    }
     ExpertPage& page = pages_[layer_id][expert_id];
 
+    // The worker sets and clears transfer_in_progress only under mutex_, so
+    // seeing it false with mutex_ held means the worker is not touching this
+    // page until we unlock. Checking it before locking let the worker start a
+    // transfer in between, and both threads then loaded the page at once.
+    std::unique_lock<std::mutex> lock(mutex_);
     bool waited = false;
     while (page.transfer_in_progress.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
         waited = true;
+        lock.unlock();
+        std::this_thread::yield();
+        lock.lock();
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
     if (!page.is_on_device) {
         // Miss! We have to do it synchronously if it wasn't prefetch queued or finished.
         stats_.prefetch_misses++;
@@ -332,6 +329,12 @@ void ExpertPrefetcher::prefetch_thread_func() {
 
             req = prefetch_queue_.front();
             prefetch_queue_.erase(prefetch_queue_.begin());
+
+            // Already resident (fetched synchronously, or a duplicate request):
+            // reloading it here would rewrite a buffer a caller may be reading.
+            if (pages_[req.layer_id][req.expert_id].is_on_device) {
+                continue;
+            }
 
             pages_[req.layer_id][req.expert_id].transfer_in_progress.store(true, std::memory_order_release);
         }
