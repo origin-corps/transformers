@@ -415,11 +415,12 @@ set_tests_properties(test_inference_opt PROPERTIES LABELS "inference")
 
 add_quant_test_full(test_inference_batch test_inference_batch.cpp quant_inference quant_inference_opt quant_model quant_math quant_core quant_moe_variants ${_default_timeout})
 set_tests_properties(test_inference_batch PROPERTIES LABELS "inference")
-# Sanitizer builds only: the two default-budget units that use over half of
-# the 60 s budget under sanitizers (test_inference_batch 47-77 s under TSan,
-# test_fusion_imatrix 33-43 s under ASan). Every other default-budget unit
-# stays under 10 s there, so it keeps the 60 s hang budget.
-if(QUANT_SANITIZE OR CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
+# Sanitizer and coverage builds only: the two default-budget units that use
+# over half of the 60 s budget there (test_inference_batch 47-77 s under TSan,
+# 35 s with coverage; test_fusion_imatrix 33-43 s under ASan, 41-60+ s in the
+# Debug coverage build). Every other default-budget unit stays under 10 s in
+# those builds, so it keeps the 60 s hang budget.
+if(QUANT_SANITIZE OR QUANT_COVERAGE OR CMAKE_CXX_FLAGS MATCHES "-fsanitize=|--coverage|-fprofile-instr-generate")
   set_tests_properties(test_inference_batch test_fusion_imatrix PROPERTIES TIMEOUT ${_long_timeout})
 endif()
 
