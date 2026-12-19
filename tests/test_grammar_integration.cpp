@@ -21,6 +21,16 @@ using namespace quant;
 #include <string>
 #include <vector>
 
+// ASan/TSan/MSan reserve terabytes of shadow address space at startup, so a
+// later RLIMIT_AS cap makes every allocation fail inside the sanitizer runtime.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#    define GRAMMAR_TEST_SHADOW_SANITIZER 1
+#elif defined(__has_feature)
+#    if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#        define GRAMMAR_TEST_SHADOW_SANITIZER 1
+#    endif
+#endif
+
 using json = JsonValue;
 
 static Grammar * build_grammar_with_root(const std::string & grammar_str, const char * grammar_root) {
@@ -1680,6 +1690,7 @@ int main() {
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 #if !defined(_WIN32)
+#    if !defined(GRAMMAR_TEST_SHADOW_SANITIZER)
     // Hard address-space cap: a schema-grammar blow-up fails as std::bad_alloc
     // (caught per case, reported BY NAME) instead of OOM-killing the CI runner.
     // macOS ignores RLIMIT_AS, so this is best-effort there.
@@ -1690,6 +1701,7 @@ int main() {
             fprintf(stderr, "note: setrlimit(RLIMIT_AS, 2GiB) unavailable on this platform\n");
         }
     }
+#    endif
     {
         // JsonValue's object storage nests recursively (vector<pair<string,
         // JsonValue>>); destroying/parsing a 60+-level schema overflows the

@@ -80,11 +80,16 @@ fusion_params_sampling convert_sampling_params(const fusion_common_params_sampli
                 out.samplers.push_back(static_cast<fusion_sampler_type>(t));
                 break;
             default:
-                throw std::invalid_argument(
-                    "fusion_common_sampler_init: unknown sampler type value " + std::to_string(static_cast<int>(t)));
+                throw std::invalid_argument("fusion_common_sampler_init: unknown sampler type value " +
+                                            std::to_string(static_cast<int>(t)));
         }
     }
-    out.grammar = fusion_grammar(static_cast<fusion_grammar_type>(in.grammar.type), in.grammar.grammar);
+    // fusion_grammar's (type, grammar) constructor asserts against the
+    // NONE/empty pair; "no grammar" is the default-constructed value.
+    const auto grammar_type = static_cast<fusion_grammar_type>(in.grammar.type);
+    out.grammar = (grammar_type == FUSION_GRAMMAR_TYPE_NONE && in.grammar.grammar.empty()) ?
+                      fusion_grammar() :
+                      fusion_grammar(grammar_type, in.grammar.grammar);
     out.grammar_lazy = in.grammar_lazy;
     out.grammar_triggers.clear();
     for (const auto & trigger : in.grammar_triggers) {
@@ -103,7 +108,7 @@ fusion_params_sampling convert_sampling_params(const fusion_common_params_sampli
         std::vector<fusion_logit_bias> dst;
         dst.reserve(src.size());
         for (const auto & b : src) {
-            dst.push_back(fusion_logit_bias{b.token, b.bias});
+            dst.push_back(fusion_logit_bias{ b.token, b.bias });
         }
         return dst;
     };
@@ -122,7 +127,7 @@ fusion_params_sampling convert_sampling_params(const fusion_common_params_sampli
 
 void refresh_candidates(fusion_common_sampler * gsmpl) {
     gsmpl->candidates_storage.clear();
-    gsmpl->candidates = {nullptr, 0, -1, false};
+    gsmpl->candidates = { nullptr, 0, -1, false };
     if (gsmpl->real == nullptr) {
         return;
     }
@@ -133,12 +138,13 @@ void refresh_candidates(fusion_common_sampler * gsmpl) {
     gsmpl->candidates_storage.reserve(cur->size);
     for (size_t i = 0; i < cur->size; ++i) {
         gsmpl->candidates_storage.push_back(
-            fusion_model_token_data{cur->data[i].id, cur->data[i].logit, cur->data[i].p});
+            fusion_model_token_data{ cur->data[i].id, cur->data[i].logit, cur->data[i].p });
     }
-    gsmpl->candidates = {gsmpl->candidates_storage.data(), gsmpl->candidates_storage.size(), cur->selected, cur->sorted};
+    gsmpl->candidates = { gsmpl->candidates_storage.data(), gsmpl->candidates_storage.size(), cur->selected,
+                          cur->sorted };
 }
 
-} // namespace
+}  // namespace
 
 fusion_common_sampler * fusion_common_sampler_init(const fusion_model * model, fusion_common_params_sampling & params) {
     auto * gsmpl = new fusion_common_sampler();
@@ -149,9 +155,8 @@ fusion_common_sampler * fusion_common_sampler_init(const fusion_model * model, f
     const fusion_vocab * seam_vocab = fusion_model_vocab_seam(vocab);
     // fusion_sampler_init throws on invalid sampling params / unparsable
     // grammar, matching the fusion-common contract; do not swallow it.
-    gsmpl->real = fusion_sampler_init(const_cast<fusion_model *>(model), seam_vocab,
-                                      fusion_core_seam_vocab_ops(), common_params,
-                                      fusion_core_seam_sampler_ops());
+    gsmpl->real = fusion_sampler_init(const_cast<fusion_model *>(model), seam_vocab, fusion_core_seam_vocab_ops(),
+                                      common_params, fusion_core_seam_sampler_ops());
     gsmpl->seed = fusion_sampler_get_seed(gsmpl->real);
     return gsmpl;
 }
@@ -180,7 +185,7 @@ void fusion_common_sampler_reset(fusion_common_sampler * gsmpl) {
     }
     gsmpl->prev.clear();
     gsmpl->candidates_storage.clear();
-    gsmpl->candidates = {nullptr, 0, -1, false};
+    gsmpl->candidates = { nullptr, 0, -1, false };
     if (gsmpl->real != nullptr) {
         fusion_sampler_reset(gsmpl->real);
     }
@@ -195,8 +200,8 @@ fusion_common_sampler * fusion_common_sampler_clone(fusion_common_sampler * gsmp
     copy->candidates_storage = gsmpl->candidates_storage;
     copy->prev = gsmpl->prev;
     copy->seed = gsmpl->seed;
-    copy->candidates = {copy->candidates_storage.data(), copy->candidates_storage.size(),
-                        gsmpl->candidates.selected, gsmpl->candidates.sorted};
+    copy->candidates = { copy->candidates_storage.data(), copy->candidates_storage.size(), gsmpl->candidates.selected,
+                         gsmpl->candidates.sorted };
     copy->real = gsmpl->real != nullptr ? fusion_sampler_clone(gsmpl->real) : nullptr;
     return copy;
 }
@@ -212,8 +217,8 @@ void fusion_common_sampler_copy(const fusion_common_sampler * src, fusion_common
     dst->prev = src->prev;
     dst->seed = src->seed;
     dst->candidates_storage = src->candidates_storage;
-    dst->candidates = {dst->candidates_storage.data(), dst->candidates_storage.size(),
-                       src->candidates.selected, src->candidates.sorted};
+    dst->candidates = { dst->candidates_storage.data(), dst->candidates_storage.size(), src->candidates.selected,
+                        src->candidates.sorted };
 }
 
 void fusion_common_perf_print(const fusion_model_context * ctx, const fusion_common_sampler * gsmpl) {
@@ -231,10 +236,12 @@ fusion_model_sampler * fusion_common_sampler_get(const fusion_common_sampler * g
     return reinterpret_cast<fusion_model_sampler *>(fusion_sampler_get(gsmpl->real));
 }
 
-fusion_model_token fusion_common_sampler_sample(fusion_common_sampler * gsmpl, fusion_model_context * ctx, int idx, bool grammar_first) {
+fusion_model_token
+fusion_common_sampler_sample(fusion_common_sampler * gsmpl, fusion_model_context * ctx, int idx, bool grammar_first) {
     if (gsmpl == nullptr || gsmpl->real == nullptr || ctx == nullptr) {
-        std::fprintf(stderr, "fusion_common_sampler_sample: missing sampler or context at idx %d "
-                             "(cannot sample without executor logits)\n",
+        std::fprintf(stderr,
+                     "fusion_common_sampler_sample: missing sampler or context at idx %d "
+                     "(cannot sample without executor logits)\n",
                      idx);
         return FUSION_MODEL_TOKEN_NULL;
     }
@@ -242,8 +249,9 @@ fusion_model_token fusion_common_sampler_sample(fusion_common_sampler * gsmpl, f
     const float * logits = fusion_model_get_logits_ith(ctx, idx);
     const uint32_t n_logits = fusion_model_get_sampled_logits_count_ith(ctx, idx);
     if (seam_ctx == nullptr || logits == nullptr || n_logits == 0) {
-        std::fprintf(stderr, "fusion_common_sampler_sample: no executor logits at idx %d "
-                             "(decode produced no output for this position)\n",
+        std::fprintf(stderr,
+                     "fusion_common_sampler_sample: no executor logits at idx %d "
+                     "(decode produced no output for this position)\n",
                      idx);
         return FUSION_MODEL_TOKEN_NULL;
     }
@@ -260,7 +268,11 @@ fusion_model_token fusion_common_sampler_sample(fusion_common_sampler * gsmpl, f
     return token;
 }
 
-std::vector<fusion_model_token> fusion_common_sampler_sample_and_accept_n(fusion_common_sampler * gsmpl, fusion_model_context * ctx, const std::vector<int> & idxs, const fusion_model_tokens &, bool grammar_first) {
+std::vector<fusion_model_token> fusion_common_sampler_sample_and_accept_n(fusion_common_sampler * gsmpl,
+                                                                          fusion_model_context * ctx,
+                                                                          const std::vector<int> & idxs,
+                                                                          const fusion_model_tokens &,
+                                                                          bool grammar_first) {
     // Speculative verification is unreachable with the tiny runtime
     // (can_seq_rm == NO disables the spec context), but keep this entry
     // correct by sampling each position in turn through the real sampler.
@@ -276,17 +288,27 @@ std::vector<fusion_model_token> fusion_common_sampler_sample_and_accept_n(fusion
     return out;
 }
 
-std::vector<fusion_model_token> fusion_common_sampler_sample_and_accept_n_rejection(fusion_common_sampler * gsmpl, fusion_model_context * ctx, const std::vector<int> & idxs, const fusion_model_tokens & draft, const std::vector<std::vector<fusion_model_token_data>> &, bool grammar_first) {
+std::vector<fusion_model_token>
+fusion_common_sampler_sample_and_accept_n_rejection(fusion_common_sampler * gsmpl,
+                                                    fusion_model_context * ctx,
+                                                    const std::vector<int> & idxs,
+                                                    const fusion_model_tokens & draft,
+                                                    const std::vector<std::vector<fusion_model_token_data>> &,
+                                                    bool grammar_first) {
     // Rejection verification needs draft distributions from a draft
     // context, which the tiny runtime does not provide; fall back to the
     // plain per-position sample-and-accept loop (labeled limitation, the
     // speculative path itself is disabled for this runtime).
-    std::fprintf(stderr, "fusion_common_sampler_sample_and_accept_n_rejection: draft probabilities unavailable "
-                         "in the tiny runtime; falling back to per-position sampling\n");
+    std::fprintf(stderr,
+                 "fusion_common_sampler_sample_and_accept_n_rejection: draft probabilities unavailable "
+                 "in the tiny runtime; falling back to per-position sampling\n");
     return fusion_common_sampler_sample_and_accept_n(gsmpl, ctx, idxs, draft, grammar_first);
 }
 
-std::vector<fusion_model_token> fusion_common_sampler_sample_and_accept_n(fusion_common_sampler * gsmpl, fusion_model_context * ctx, const fusion_model_tokens & draft, bool grammar_first) {
+std::vector<fusion_model_token> fusion_common_sampler_sample_and_accept_n(fusion_common_sampler * gsmpl,
+                                                                          fusion_model_context * ctx,
+                                                                          const fusion_model_tokens & draft,
+                                                                          bool grammar_first) {
     std::vector<int> idxs(draft.size() + 1);
     for (size_t i = 0; i < idxs.size(); i++) {
         idxs[i] = (int) i;
@@ -309,7 +331,7 @@ bool fusion_common_sampler_reasoning_budget_force(fusion_common_sampler *) {
 
 fusion_model_token_data_array * fusion_common_sampler_get_candidates(fusion_common_sampler * gsmpl, bool do_sort) {
     if (gsmpl == nullptr) {
-        static fusion_model_token_data_array empty {nullptr, 0, -1, false};
+        static fusion_model_token_data_array empty{ nullptr, 0, -1, false };
         return &empty;
     }
     if (gsmpl->real != nullptr) {
@@ -319,15 +341,17 @@ fusion_model_token_data_array * fusion_common_sampler_get_candidates(fusion_comm
             gsmpl->candidates_storage.reserve(cur->size);
             for (size_t i = 0; i < cur->size; ++i) {
                 gsmpl->candidates_storage.push_back(
-                    fusion_model_token_data{cur->data[i].id, cur->data[i].logit, cur->data[i].p});
+                    fusion_model_token_data{ cur->data[i].id, cur->data[i].logit, cur->data[i].p });
             }
-            gsmpl->candidates = {gsmpl->candidates_storage.data(), gsmpl->candidates_storage.size(), cur->selected, cur->sorted};
+            gsmpl->candidates = { gsmpl->candidates_storage.data(), gsmpl->candidates_storage.size(), cur->selected,
+                                  cur->sorted };
         }
     }
     if (do_sort) {
         if (gsmpl->candidates.selected >= 0 &&
             static_cast<size_t>(gsmpl->candidates.selected) < gsmpl->candidates_storage.size()) {
-            const fusion_model_token sel = gsmpl->candidates_storage[static_cast<size_t>(gsmpl->candidates.selected)].id;
+            const fusion_model_token sel =
+                gsmpl->candidates_storage[static_cast<size_t>(gsmpl->candidates.selected)].id;
             std::sort(gsmpl->candidates_storage.begin(), gsmpl->candidates_storage.end(),
                       [](const fusion_model_token_data & a, const fusion_model_token_data & b) { return a.p > b.p; });
             for (size_t i = 0; i < gsmpl->candidates_storage.size(); ++i) {
@@ -362,8 +386,7 @@ std::string fusion_common_sampler_prev_str(fusion_common_sampler * gsmpl, fusion
     if (gsmpl == nullptr || gsmpl->real == nullptr) {
         return "";
     }
-    return fusion_sampler_prev_str(gsmpl->real,
-                                   ctx != nullptr ? fusion_model_context_seam(ctx) : nullptr, n);
+    return fusion_sampler_prev_str(gsmpl->real, ctx != nullptr ? fusion_model_context_seam(ctx) : nullptr, n);
 }
 
 char fusion_common_sampler_type_to_chr(fusion_common_sampler_type cnstr) {
@@ -399,17 +422,17 @@ void fusion_common_init_sampler_from_model(fusion_common_params_sampling & sampl
     // are pinned-identical across the two enums, so reverse-cast directly;
     // keep the original list when ingestion left it unchanged (the forward
     // conversion drops NONE entries, which must not be lost by accident).
-    sampling.top_k           = common_params.top_k;
-    sampling.top_p           = common_params.top_p;
-    sampling.min_p           = common_params.min_p;
+    sampling.top_k = common_params.top_k;
+    sampling.top_p = common_params.top_p;
+    sampling.min_p = common_params.min_p;
     sampling.xtc_probability = common_params.xtc_probability;
-    sampling.xtc_threshold   = common_params.xtc_threshold;
-    sampling.temp            = common_params.temp;
-    sampling.penalty_last_n  = common_params.penalty_last_n;
-    sampling.penalty_repeat  = common_params.penalty_repeat;
-    sampling.mirostat        = common_params.mirostat;
-    sampling.mirostat_tau    = common_params.mirostat_tau;
-    sampling.mirostat_eta    = common_params.mirostat_eta;
+    sampling.xtc_threshold = common_params.xtc_threshold;
+    sampling.temp = common_params.temp;
+    sampling.penalty_last_n = common_params.penalty_last_n;
+    sampling.penalty_repeat = common_params.penalty_repeat;
+    sampling.mirostat = common_params.mirostat;
+    sampling.mirostat_tau = common_params.mirostat_tau;
+    sampling.mirostat_eta = common_params.mirostat_eta;
     if (common_params.samplers != samplers_before) {
         sampling.samplers.clear();
         for (auto t : common_params.samplers) {
@@ -418,7 +441,9 @@ void fusion_common_init_sampler_from_model(fusion_common_params_sampling & sampl
     }
 }
 
-void fusion_common_sampling_add_preserved_tokens(fusion_common_params_sampling & sampling, const fusion_model_vocab * vocab, const std::vector<std::string> & tokens) {
+void fusion_common_sampling_add_preserved_tokens(fusion_common_params_sampling & sampling,
+                                                 const fusion_model_vocab * vocab,
+                                                 const std::vector<std::string> & tokens) {
     const fusion_vocab * seam_vocab = fusion_model_vocab_seam(vocab);
     if (seam_vocab == nullptr) {
         std::fprintf(stderr, "fusion_common_sampling_add_preserved_tokens: null vocab, preserved tokens not added\n");
@@ -429,7 +454,9 @@ void fusion_common_sampling_add_preserved_tokens(fusion_common_params_sampling &
     sampling.preserved_tokens = common_params.preserved_tokens;
 }
 
-void fusion_common_sampling_add_grammar_triggers(fusion_common_params_sampling & sampling, const fusion_model_vocab * vocab, std::vector<fusion_common_grammar_trigger> triggers) {
+void fusion_common_sampling_add_grammar_triggers(fusion_common_params_sampling & sampling,
+                                                 const fusion_model_vocab * vocab,
+                                                 std::vector<fusion_common_grammar_trigger> triggers) {
     const fusion_vocab * seam_vocab = fusion_model_vocab_seam(vocab);
     if (seam_vocab == nullptr) {
         std::fprintf(stderr, "fusion_common_sampling_add_grammar_triggers: null vocab, triggers not added\n");
@@ -445,7 +472,8 @@ void fusion_common_sampling_add_grammar_triggers(fusion_common_params_sampling &
         t.token = trigger.token;
         common_triggers.push_back(std::move(t));
     }
-    fusion_sampling_add_grammar_triggers(common_params, seam_vocab, fusion_core_seam_vocab_ops(), std::move(common_triggers));
+    fusion_sampling_add_grammar_triggers(common_params, seam_vocab, fusion_core_seam_vocab_ops(),
+                                         std::move(common_triggers));
     sampling.grammar_triggers = triggers;
     sampling.preserved_tokens = common_params.preserved_tokens;
     // The fusion-common helper may have converted word triggers to token
@@ -454,13 +482,15 @@ void fusion_common_sampling_add_grammar_triggers(fusion_common_params_sampling &
     // it until sampler creation re-converts it.
 }
 
-fusion_model_sampler * fusion_model_sampler_init_llg(const fusion_model_vocab * vocab, const char * grammar_kind, const char * grammar_data) {
+fusion_model_sampler *
+fusion_model_sampler_init_llg(const fusion_model_vocab * vocab, const char * grammar_kind, const char * grammar_data) {
     if (grammar_data == nullptr || grammar_data[0] == '\0') {
         return nullptr;
     }
     if (grammar_kind != nullptr && std::string(grammar_kind) != "gbnf") {
-        std::fprintf(stderr, "fusion_model_sampler_init_llg: grammar kind '%s' is not supported in Fusion "
-                             "(only GBNF via the seam grammar sampler)\n",
+        std::fprintf(stderr,
+                     "fusion_model_sampler_init_llg: grammar kind '%s' is not supported in Fusion "
+                     "(only GBNF via the seam grammar sampler)\n",
                      grammar_kind);
         return nullptr;
     }

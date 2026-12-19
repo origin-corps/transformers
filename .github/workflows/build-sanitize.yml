@@ -90,6 +90,8 @@ jobs:
             ${{ matrix.cxxflags && format('-DCMAKE_CXX_FLAGS="{0}" -DCMAKE_C_FLAGS="{0}"', matrix.cxxflags) || '' }}
           cmake --build build --config RelWithDebInfo -j2
 
+      # -LE tc: this configure leaves QUANT_TENSOR_CORE=OFF, where the tc-labelled
+      # units only hit the loud-fail executor stub; they run for real in ci-tc.yml.
       - name: Test (${{ matrix.sanitizer }})
         run: |
-          ctest --parallel 1 --test-dir build -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900
+          ctest --parallel 1 --test-dir build -LE tc -E "$CTEST_EXCLUDE" --output-on-failure --timeout 900
