@@ -147,12 +147,6 @@ endfunction()
 
 set(_default_timeout 60)
 set(_long_timeout    300)
-# Sanitizer builds run several times slower (TSan alone is 5-15x): heavy
-# default-budget units such as test_inference_batch need ~50-60 s under TSan
-# on a hosted runner. Plain builds keep the 60 s hang budget.
-if(QUANT_SANITIZE OR CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
-  set(_default_timeout 300)
-endif()
 # test_grammar_integration: the ported reference suite is a heavy
 # integration stress (35 JSON schemas + 70 grammars, per-schema string
 # batteries). On CI runners it needs > 326s (observed: killed at the
@@ -421,6 +415,14 @@ set_tests_properties(test_inference_opt PROPERTIES LABELS "inference")
 
 add_quant_test_full(test_inference_batch test_inference_batch.cpp quant_inference quant_inference_opt quant_model quant_math quant_core quant_moe_variants ${_default_timeout})
 set_tests_properties(test_inference_batch PROPERTIES LABELS "inference")
+# Sanitizer and coverage builds only: the two default-budget units that use
+# over half of the 60 s budget there (test_inference_batch 47-77 s under TSan,
+# 35 s with coverage; test_fusion_imatrix 33-43 s under ASan, 41-60+ s in the
+# Debug coverage build). Every other default-budget unit stays under 10 s in
+# those builds, so it keeps the 60 s hang budget.
+if(QUANT_SANITIZE OR QUANT_COVERAGE OR CMAKE_CXX_FLAGS MATCHES "-fsanitize=|--coverage|-fprofile-instr-generate")
+  set_tests_properties(test_inference_batch test_fusion_imatrix PROPERTIES TIMEOUT ${_long_timeout})
+endif()
 
 add_quant_test_full(test_streaming_empty_prompt test_streaming_empty_prompt.cpp quant_inference ${_default_timeout})
 set_tests_properties(test_streaming_empty_prompt PROPERTIES LABELS "inference")
