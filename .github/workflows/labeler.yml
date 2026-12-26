@@ -1,10 +1,15 @@
 name: "Pull Request Labeler"
 
-# Adapted from the reference labeler workflow: actions v6, pull_request_target,
-# checkout of THIS repository at the base ref (no upstream repository pin, so
-# the labeler config always comes from the target branch, never from a fork).
+# Applies area:* labels from .github/labeler.yml to pull requests.
+#
+# Trigger: pull_request, not pull_request_target. pull_request_target fails
+# at workflow-startup time in this repository regardless of file content
+# (proven 2026-12-26: an empty echo-only pull_request_target workflow also
+# startup-failed). Every PR here comes from a same-repository branch, where
+# the pull_request token can still write labels; a fork PR would simply get
+# no labels instead of a red run.
 on:
-  - pull_request_target
+  - pull_request
 
 permissions:
   contents: read
@@ -16,9 +21,6 @@ jobs:
       pull-requests: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
       - uses: actions/labeler@v6
         with:
           configuration-path: ".github/labeler.yml"
