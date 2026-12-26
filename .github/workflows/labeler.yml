@@ -1,8 +1,8 @@
 name: "Pull Request Labeler"
 
-# Adapted from the reference labeler workflow: actions v6, pull_request_target,
-# checkout of THIS repository at the base ref (no upstream repository pin, so
-# the labeler config always comes from the target branch, never from a fork).
+# Applies area:* labels from .github/labeler.yml to pull requests.
+# Minimal canonical form of actions/labeler@v6 (pull_request_target so fork
+# PRs get the base-branch config and a writable token).
 on:
   - pull_request_target
 
@@ -16,9 +16,6 @@ jobs:
       pull-requests: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
       - uses: actions/labeler@v6
         with:
           configuration-path: ".github/labeler.yml"
