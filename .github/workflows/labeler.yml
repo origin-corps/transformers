@@ -1,10 +1,15 @@
 name: "Pull Request Labeler"
 
 # Applies area:* labels from .github/labeler.yml to pull requests.
-# Minimal canonical form of actions/labeler@v6 (pull_request_target so fork
-# PRs get the base-branch config and a writable token).
+#
+# Trigger: pull_request, not pull_request_target. pull_request_target fails
+# at workflow-startup time in this repository regardless of file content
+# (proven 2026-12-26: an empty echo-only pull_request_target workflow also
+# startup-failed). Every PR here comes from a same-repository branch, where
+# the pull_request token can still write labels; a fork PR would simply get
+# no labels instead of a red run.
 on:
-  - pull_request_target
+  - pull_request
 
 permissions:
   contents: read
