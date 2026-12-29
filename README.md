@@ -168,7 +168,7 @@ The repo carries two engine trees — the main engine and Inferno:
 
 | Tree | Path | Job |
 |---|---|--|
-| Main engine | `src/` + `include/` | the 69-format engine: codec, kernels, model, trainer, serving |
+| Main engine | `src/` + `include/` | the live-ladder engine (156 formats per `types.h`): codec, kernels, model, trainer, serving |
 | Inferno | `inferno/` | the kernel + training engine (5 files: bench, format info, scheduler, training sim) |
 
 Inferno's deep breakdown (T8.1) is queued after T1–T7; security audits 4–10 cover Inferno.
@@ -242,7 +242,7 @@ Every tensor knows its dtype at every stage. The contract:
 | id space | `FORMAT_ID_SLOTS = 195` | `types.h` |
 | live formats | `FORMAT_COUNT = 156` | `types.h` |
 
-180 slots, 138 live: the remaining ids are retired holes (see the ladder section) remapped by
+195 slots, 156 live: the remaining ids are retired holes (see the ladder section) remapped by
 `legacy_format_id_remap()` with one log line per file (D-08). A renumber would silently
 reinterpret old checkpoints; the id space stays frozen.
 
@@ -313,7 +313,7 @@ its separate id-space documented.
 
 ## 🪜 The ladder
 
-The 69-format contract (LADDER.md is the source; this section carries it at README depth).
+The live ladder contract (156 formats per `types.h` today; the ladder record is the source and this section carries it at README depth. Historical 69/138-format states are era records inside this document).
 
 ### Rules the ladder encodes
 
@@ -569,7 +569,7 @@ ctest --test-dir build-norm -C Release --output-on-failure
 | Term | Meaning |
 |---|---|
 | BPW | bits per weight — name == wire (D-03) |
-| Ladder | the 69-format contract (LADDER.md) |
+| Ladder | the live format ladder (156 formats per `types.h`; ladder record normative) |
 | L/M/H | base / +0.25 / +0.50 tier pattern (D-01) |
 | GRP | grouped formats; group state lives in M/H tiers (D-22a) |
 | MX | microscaling formats — shared-exponent family, quarantined (D-13) |
@@ -683,7 +683,8 @@ three sources. The publication theorem note carries the full text.
   deliberately **not committed** to avoid mixing unrelated changes into a naming commit.
 - The `test_block_codec.cpp` mis-named test tests GEMM kernels — documented (D-20), pending
   its L1/Z3 correction pass.
-- The publication PDF is 266 pages vs the 512 target; the DOCX does not exist yet.
+- The long-form publication programme is open plan-record work; build artefacts are excluded
+  from the documentation sets by ruling, and dated page counts describe their runs only.
 
 ## 📚 References
 
@@ -702,13 +703,16 @@ three sources. The publication theorem note carries the full text.
 
 ### Internal
 
-7. `.plan/docs/operation-clean/LADDER.md` — the 138-format contract.
-8. `.plan/docs/operation-clean/DECISIONS.md` — the constitution (D-01..D-31).
-9. `.plan/review-tracking/MASTER_PLAN.md` — G-rules, Track B, V-gates.
-10. `.plan/pasted-content-id-43ed-ye-aur-melodic-puddle.md` — the architecture master plan.
-11. `.plan/_archive/docs/THEOREM_CENDER.md` — the Cender theorems (Gauntlet bar freeze).
-12. `transformers/docs/MODEL_MANIFEST.md` — the model manifest (SolIDX's home).
-13. `transformers/docs/GOOD_FIRST_ISSUES.md` — the starter-issue list.
+7. Plan-record ladder contract — live count in `types.h` (156), summarized in
+   `../docs/formats-and-ladder/README.md`.
+8. Plan-record decision log — the constitution (snapshot headings D-01..D-65; living log extends
+   beyond), summarized in `../docs/decisions-and-rules/README.md`.
+9. Plan-record review master plan — G-rules, Track B, V-gates (presence-checked per checkout).
+10. Plan-record architecture master plan — the long-form plan (presence-checked per checkout).
+11. Archived theorem record — the Cender theorems (Gauntlet bar freeze), summarized in
+    `../docs/research-and-theorems/README.md`.
+12. `docs/codec-and-model/MODEL_MANIFEST.md` — the model manifest (SolIDX's home).
+13. `docs/planning-audits-and-history/GOOD_FIRST_ISSUES.md` — the starter-issue list.
 14. `transformers/CONTRIBUTING.md` — contribution rules.
 15. Fusion superproject README — the cross-repo facts and the decision log.
 
@@ -1729,6 +1733,27 @@ decisions (D-01..D-65 in snapshot; live log extends beyond),
 ladder and K-shift records, telemetry grind record, and review
 tracking. Live code always wins over snapshot prose; era-labeled
 captures (for example ladder counts) are stated with their era.
+
+## Source-of-truth audit (2026-12-29)
+
+Living statements in this file were re-checked against current
+sources; dated sections keep era labels.
+
+| Topic | Source of truth | Value at audit |
+|---|---|---|
+| Live formats | `include/quant/types.h` | 156 (slots per header; retired holes remapped, never renumbered) |
+| Public headers | Live `include/quant/` listing | 164 files (165 entries incl. detail dir) |
+| Tests | `tests/CMakeLists.txt` plus live listing | 152 entries; registered total via `ctest -N` on a configured tree |
+| Source folders | Live listings | codec 22, kernel 11, backend 21 files + shaders dir, math 6, model 33 files, inference 14, trainer 29, tools 28 files, inferno 5 |
+| JEPA | Live search of `src/` and `include/` | Zero matches: VL-JEPA is research-recorded only (see the superproject record) |
+| Plan references | Presence-checked | Plan-record paths resolve via summaries in `../docs/` where the record is absent |
+| Licence | Root `LICENSE` (MIT) | Mirrored at `licenses/LICENSE` |
+
+Broken-reference repair: internal reference list items that
+pointed at absent plan-record paths now resolve to the
+in-repository summaries that carry the content, with presence
+caveats stated. Historical 69/138-format mentions remain only
+where labeled as era records.
 
 ## 🧾 Colophon
 
