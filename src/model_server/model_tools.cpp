@@ -147,6 +147,25 @@ static std::string fusion_server_expand_home(const std::string & path) {
     return home + path.substr(1);
 }
 
+// UTF-8 conversion that never throws: on Windows generic_string() converts to the
+// ANSI code page and throws on a name it cannot map (a stray folder with non-cp1252
+// characters then failed every listing that walked past it). u8string() is
+// lossless; entries that still fail become empty and are skipped by the caller.
+static bool fusion_server_path_to_utf8(const fs::path & p, std::string & out) {
+    try {
+#ifdef _WIN32
+        const std::u8string u8 = p.u8string();
+        out.assign(u8.begin(), u8.end());
+#else
+        out = p.string();
+#endif
+        return true;
+    } catch (...) {
+        out.clear();
+        return false;
+    }
+}
+
 // depth of a '/'-separated relative path: "a/b/c" is 3
 static int fusion_server_entry_depth(const std::string & rel) {
     return 1 + (int) std::count(rel.begin(), rel.end(), '/');
@@ -738,7 +757,9 @@ public:
         if (!full.has_filename() && full != full.root_path()) {
             full = full.parent_path();
         }
-        return full.generic_string();
+        std::string out;
+        if (!fusion_server_path_to_utf8(full, out)) return path;
+        return out;
     }
 
     bool is_directory(const std::string & path) const override {
@@ -909,17 +930,23 @@ private:
                 const bool is_dir = entry.is_directory(tec);
                 if (tec) continue;
                 if (is_dir) {
+                    std::string rel_utf8;
+                    if (!fusion_server_path_to_utf8(rel_dir / fname, rel_utf8)) continue;
                     if (kind == list_kind::dirs || kind == list_kind::all) {
-                        result.push_back({(rel_dir / fname).generic_string(), true});
+                        result.push_back({std::move(rel_utf8), true});
                     }
                     // junk directories stay selectable but are never walked: they can be enormous
-                    if (fusion_server_junk_dir_names().count(fusion_server_get_effective_name(fname.generic_string())) > 0) continue;
+                    std::string name_utf8;
+                    if (!fusion_server_path_to_utf8(fname, name_utf8)) continue;
+                    if (fusion_server_junk_dir_names().count(fusion_server_get_effective_name(name_utf8)) > 0) continue;
                     if (!fusion_server_is_link(entry) && (max_depth == 0 || depth + 1 < max_depth)) {
                         stack.emplace_back(entry.path(), rel_dir / fname, depth + 1);
                     }
                 } else if (entry.is_regular_file(tec)) {
                     if (kind == list_kind::files || kind == list_kind::all) {
-                        result.push_back({(rel_dir / fname).generic_string(), false});
+                        std::string rel_utf8;
+                        if (!fusion_server_path_to_utf8(rel_dir / fname, rel_utf8)) continue;
+                        result.push_back({std::move(rel_utf8), false});
                     }
                 }
             }
