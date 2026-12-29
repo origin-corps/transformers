@@ -1,7 +1,5 @@
 <div align="center">
-  <img src="docs/assets/F.png" alt="Fusion" width="200" />
   <img src="docs/assets/TF.png" alt="Transformers-Fusion" width="200" />
-  <img src="docs/assets/CF.jpg" alt="CodeFusion" width="200" />
 
   # Transformers-Fusion
 
