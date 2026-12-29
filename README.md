@@ -1,5 +1,7 @@
 <div align="center">
-  <img src="docs/assets/logo.png" alt="Transformers-Fusion" width="96" />
+  <img src="docs/assets/F.png" alt="Fusion" width="200" />
+  <img src="docs/assets/TF.png" alt="Transformers-Fusion" width="200" />
+  <img src="docs/assets/CF.jpg" alt="CodeFusion" width="200" />
 
   # Transformers-Fusion
 
@@ -9,17 +11,6 @@
   one wire identity. Verify any count in this document from the live tree with the build
   commands above and `grep FORMAT_COUNT include/quant/types.h` (registered-test totals require a
   configured build tree: `ctest --test-dir build-norm -C Release -N`).
-
-  > **Documentation update (2026-12-17):** `docs/` is reorganized into
-  > eight categories — `getting-started/`,
-  > `quant-formats-and-quality/`, `codec-and-model/`,
-  > `backend-and-kernels/` (with nested `inferno/` holding
-  > `INFERNO.md`), `inference-and-serving/`, `training/`,
-  > `converters-and-compatibility/`, and
-  > `planning-audits-and-history/`. The docs root keeps only this
-  > `README.md` and `PROGRESS.md`. Every markdown page is at least
-  > 128 lines; this documentation index (`docs/README.md`) exceeds
-  > 256 lines. See `docs/README.md` for the complete map.
 
   <p>
     <a href="#-table-of-contents"><b>TOC</b></a> •
