@@ -5,46 +5,46 @@
 // Licensed under the project MIT license; see LICENSE and THIRD_PARTY_NOTICES.md.
 
 #include "model_tools.h"
+
+#include "model_shim_misc.h"
 #include "model_stream.h"
 
-#include "model_shim_misc.h"
-#include "model_shim_misc.h"
-
-#include <filesystem>
-#include <fstream>
-#include <regex>
-#include <thread>
-#include <chrono>
+#include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <cctype>
+#include <chrono>
+#include <climits>
 #include <cstdint>
 #include <cstdlib>
-#include <algorithm>
-#include <iterator>
-#include <unordered_set>
-#include <tuple>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <random>
-#include <climits>
+#include <regex>
+#include <thread>
+#include <tuple>
+#include <unordered_set>
 
 #if defined(_WIN32)
-#   ifndef FUSION_SERVER_NOMINMAX
-#       define FUSION_SERVER_NOMINMAX
-#   endif
-#   include <windows.h>
-#   include <fcntl.h>
-#   include <io.h>
+#    ifndef FUSION_SERVER_NOMINMAX
+#        define FUSION_SERVER_NOMINMAX
+#    endif
+#    include <fcntl.h>
+#    include <io.h>
+#    include <windows.h>
 #else
-#   include <cerrno>
-#   include <csignal>
-#   include <fcntl.h>
-#   include <poll.h>
-#   include <spawn.h>
-#   include <sys/wait.h>
-#   include <unistd.h>
+#    include <fcntl.h>
+#    include <poll.h>
+#    include <spawn.h>
+#    include <sys/wait.h>
+#    include <unistd.h>
+
+#    include <cerrno>
+#    include <csignal>
 #endif
 
 namespace fs = std::filesystem;
@@ -104,26 +104,24 @@ static std::string fusion_server_console_output_to_utf8(const std::string & text
 
 fusion_server_json fusion_server_tool::fusion_server_to_json() const {
     return {
-        {"display_name", display_name},
-        {"tool", name},
-        {"type", type()},
-        {"permissions", fusion_server_json{
-            {"write", permission_write}
-        }},
-        {"uses_cwd", uses_cwd},
-        {"definition", get_definition()},
+        { "display_name", display_name },
+        { "tool", name },
+        { "type", type() },
+        { "permissions", fusion_server_json{ { "write", permission_write } } },
+        { "uses_cwd", uses_cwd },
+        { "definition", get_definition() },
     };
 }
 
-static constexpr size_t FUSION_SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT = 8 * 1024 * 1024; // 8 MB
+static constexpr size_t FUSION_SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT = 8 * 1024 * 1024;  // 8 MB
 // budget for one listing call, shared by the git and walker paths
-static constexpr int FUSION_SERVER_TOOL_LIST_ENTRIES_TIMEOUT = 15; // seconds
+static constexpr int FUSION_SERVER_TOOL_LIST_ENTRIES_TIMEOUT = 15;  // seconds
 
 // entry kinds a directory listing may return
 enum class list_kind {
-    files, // regular files only
-    dirs,  // directories only
-    all,   // both
+    files,  // regular files only
+    dirs,   // directories only
+    all,    // both
 };
 
 // home directory, read once at first use (getenv is not thread safe against setenv)
@@ -140,10 +138,13 @@ static const std::string & fusion_server_home_dir() {
 }
 
 static std::string fusion_server_expand_home(const std::string & path) {
-    if (path.empty() || path[0] != '~') return path;
-    if (path.size() > 1 && path[1] != '/' && path[1] != '\\') return path;
+    if (path.empty() || path[0] != '~')
+        return path;
+    if (path.size() > 1 && path[1] != '/' && path[1] != '\\')
+        return path;
     const std::string & home = fusion_server_home_dir();
-    if (home.empty()) return path;
+    if (home.empty())
+        return path;
     return home + path.substr(1);
 }
 
@@ -174,15 +175,15 @@ static int fusion_server_entry_depth(const std::string & rel) {
 // directories that a listing reports but never descends into: they can be enormous
 // lowercase only, the local walker case-folds a name before the lookup
 static const char * const FUSION_SERVER_TOOL_JUNK_DIR_NAMES[] = {
-    ".git", ".svn", ".hg", "node_modules", "__pycache__",
-    ".venv", "venv", "dist", "build", "target", ".cache", ".idea", ".vscode",
+    ".git", ".svn",  ".hg",    "node_modules", "__pycache__", ".venv",   "venv",
+    "dist", "build", "target", ".cache",       ".idea",       ".vscode",
 };
 
 class tools_io {
 public:
     struct exec_result {
         std::string output;
-        int  exit_code = -1;
+        int exit_code = -1;
         bool timed_out = false;
     };
 
@@ -196,13 +197,13 @@ public:
     // resolve `path` against the IO's working directory; absolute paths are returned unchanged
     virtual std::string resolve(const std::string & path) const = 0;
     struct list_entry {
-        std::string rel; // '/'-separated, relative to `base`
+        std::string rel;  // '/'-separated, relative to `base`
         bool is_dir = false;
     };
     struct list_result {
         std::vector<list_entry> entries;
-        std::string err;        // set when `base` is not a directory
-        bool truncated = false; // set when the walk could not see everything
+        std::string err;         // set when `base` is not a directory
+        bool truncated = false;  // set when the walk could not see everything
     };
     // entries relative to `base`, which must already be resolved (absolute)
     // max_depth == 0 means unlimited, 1 means direct children of `base` only
@@ -210,18 +211,17 @@ public:
     // on_chunk, if set, is called with each chunk of output as it is read (before truncation cuts in);
     // returning false terminates the process early (e.g. the client disconnected)
     // should_stop, if set, is checked while the process runs, even when it writes nothing; true terminates it
-    virtual exec_result run(
-            const std::vector<std::string> & args,
-            size_t max_output,
-            int timeout_secs,
-            const std::function<bool(const std::string &)> & on_chunk = nullptr,
-            const std::function<bool()> & fusion_server_should_stop = nullptr) const = 0;
+    virtual exec_result run(const std::vector<std::string> & args,
+                            size_t max_output,
+                            int timeout_secs,
+                            const std::function<bool(const std::string &)> & on_chunk = nullptr,
+                            const std::function<bool()> & fusion_server_should_stop = nullptr) const = 0;
 };
 
 #if defined(FUSION_MODEL_SUBPROCESS)
 // time the output gets to close once the job is killed, and between two checks of exit, deadline and stop
 static constexpr int FUSION_SERVER_TOOL_SUBPROCESS_DRAIN_MS = 2000;
-static constexpr int FUSION_SERVER_TOOL_SUBPROCESS_POLL_MS  = 100;
+static constexpr int FUSION_SERVER_TOOL_SUBPROCESS_POLL_MS = 100;
 #endif
 
 // output of a job, capped at max_output, handed to on_chunk as it arrives until on_chunk returns false
@@ -230,10 +230,11 @@ struct subprocess_output {
     const std::function<bool(const std::string &)> & on_chunk;
     std::string text;
     bool truncated = false;
-    bool stopped   = false;
+    bool stopped = false;
 
-    subprocess_output(size_t max_output, const std::function<bool(const std::string &)> & on_chunk)
-        : max_output(max_output), on_chunk(on_chunk) {}
+    subprocess_output(size_t max_output, const std::function<bool(const std::string &)> & on_chunk) :
+        max_output(max_output),
+        on_chunk(on_chunk) {}
 
     void add(const char * buf, size_t len) {
         if (truncated) {
@@ -251,28 +252,31 @@ struct subprocess_output {
 };
 
 struct subprocess_job_result {
-    bool spawned   = false;
+    bool spawned = false;
     bool timed_out = false;
-    int  exit_code = -1;
+    int exit_code = -1;
 };
 
 // runs args as a job (process group on POSIX, Job Object on Windows), killed with everything it started once it exits, times out, or sink or should_stop asks to stop
 // sink takes the output as it arrives, false stops the job; a timeout_secs of 0 or less means no deadline
 // combine_stderr=false when the raw stdout bytes must not be tainted by stderr, e.g. reading file contents
-static subprocess_job_result fusion_server_run_job(
-        const std::vector<std::string> & args,
-        bool combine_stderr,
-        const std::string & cwd,
-        const std::string * stdin_data,
-        int timeout_secs,
-        const std::function<bool(const char *, size_t)> & sink,
-        const std::function<bool()> & fusion_server_should_stop);
+static subprocess_job_result fusion_server_run_job(const std::vector<std::string> & args,
+                                                   bool combine_stderr,
+                                                   const std::string & cwd,
+                                                   const std::string * stdin_data,
+                                                   int timeout_secs,
+                                                   const std::function<bool(const char *, size_t)> & sink,
+                                                   const std::function<bool()> & fusion_server_should_stop);
 
 #if !defined(FUSION_MODEL_SUBPROCESS)
 
-static subprocess_job_result fusion_server_run_job(
-        const std::vector<std::string> &, bool, const std::string &, const std::string *, int,
-        const std::function<bool(const char *, size_t)> &, const std::function<bool()> &) {
+static subprocess_job_result fusion_server_run_job(const std::vector<std::string> &,
+                                                   bool,
+                                                   const std::string &,
+                                                   const std::string *,
+                                                   int,
+                                                   const std::function<bool(const char *, size_t)> &,
+                                                   const std::function<bool()> &) {
     return {};
 }
 
@@ -372,7 +376,8 @@ struct subprocess_writer {
         size_t done = 0;
         DWORD put = 0;
         while (done < w->data->size() &&
-               WriteFile(w->pipe, w->data->data() + done, (DWORD) std::min<size_t>(w->data->size() - done, 65536), &put, nullptr)) {
+               WriteFile(w->pipe, w->data->data() + done, (DWORD) std::min<size_t>(w->data->size() - done, 65536), &put,
+                         nullptr)) {
             done += put;
         }
         CloseHandle(w->pipe);
@@ -380,14 +385,13 @@ struct subprocess_writer {
     }
 };
 
-static subprocess_job_result fusion_server_run_job(
-        const std::vector<std::string> & args,
-        bool combine_stderr,
-        const std::string & cwd,
-        const std::string * stdin_data,
-        int timeout_secs,
-        const std::function<bool(const char *, size_t)> & sink,
-        const std::function<bool()> & fusion_server_should_stop) {
+static subprocess_job_result fusion_server_run_job(const std::vector<std::string> & args,
+                                                   bool combine_stderr,
+                                                   const std::string & cwd,
+                                                   const std::string * stdin_data,
+                                                   int timeout_secs,
+                                                   const std::function<bool(const char *, size_t)> & sink,
+                                                   const std::function<bool()> & fusion_server_should_stop) {
     subprocess_job_result res;
 
     // only the child ends are inheritable, and only by this child (handle list below)
@@ -402,8 +406,9 @@ static subprocess_job_result fusion_server_run_job(
     }
     subprocess_handle out_parent(out_r), out_child(out_w);
     subprocess_handle err_child(combine_stderr ? nullptr :
-        CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr));
-    SetHandleInformation(in_parent.h,  HANDLE_FLAG_INHERIT, 0);
+                                                 CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                             &sa, OPEN_EXISTING, 0, nullptr));
+    SetHandleInformation(in_parent.h, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(out_parent.h, HANDLE_FLAG_INHERIT, 0);
     HANDLE err = combine_stderr ? out_child.h : err_child.h;
     if (!err) {
@@ -427,15 +432,16 @@ static subprocess_job_result fusion_server_run_job(
     if (!InitializeProcThreadAttributeList(attrs, 1, 0, &attrs_size)) {
         return res;
     }
-    UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, n_inherited * sizeof(HANDLE), nullptr, nullptr);
+    UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, n_inherited * sizeof(HANDLE),
+                              nullptr, nullptr);
 
     STARTUPINFOEXW si = {};
-    si.StartupInfo.cb         = sizeof(si);
-    si.StartupInfo.dwFlags    = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdInput  = in_child.h;
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = in_child.h;
     si.StartupInfo.hStdOutput = out_child.h;
-    si.StartupInfo.hStdError  = err;
-    si.lpAttributeList        = attrs;
+    si.StartupInfo.hStdError = err;
+    si.lpAttributeList = attrs;
 
     // suspended until it belongs to the job, so nothing it starts escapes the job
     std::wstring command = fusion_server_subprocess_command_line(args);
@@ -519,46 +525,45 @@ extern char ** environ;
 
 // a pipe no concurrent spawn inherits
 static bool fusion_server_subprocess_pipe(int fd[2]) {
-#if defined(__APPLE__)
+#    if defined(__APPLE__)
     if (pipe(fd) != 0) {
         return false;
     }
     fcntl(fd[0], F_SETFD, FD_CLOEXEC);
     fcntl(fd[1], F_SETFD, FD_CLOEXEC);
     return true;
-#else
+#    else
     return pipe2(fd, O_CLOEXEC) == 0;
-#endif
+#    endif
 }
 
 // the spelling of the chdir file action follows the detection of the vendored subprocess.h
 static int fusion_server_subprocess_addchdir(posix_spawn_file_actions_t * actions, const char * cwd) {
-#if SUBPROCESS_ADDCHDIR_IS_POSIX
+#    if SUBPROCESS_ADDCHDIR_IS_POSIX
     return posix_spawn_file_actions_addchdir(actions, cwd);
-#elif SUBPROCESS_HAVE_CWD && !SUBPROCESS_SPAWN_VIA_FORK
-#if defined(__APPLE__) && defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#endif
+#    elif SUBPROCESS_HAVE_CWD && !SUBPROCESS_SPAWN_VIA_FORK
+#        if defined(__APPLE__) && defined(__clang__)
+#            pragma clang diagnostic push
+#            pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#        endif
     return posix_spawn_file_actions_addchdir_np(actions, cwd);
-#if defined(__APPLE__) && defined(__clang__)
-#pragma clang diagnostic pop
-#endif
-#else
+#        if defined(__APPLE__) && defined(__clang__)
+#            pragma clang diagnostic pop
+#        endif
+#    else
     (void) actions;
     (void) cwd;
     return ENOSYS;
-#endif
+#    endif
 }
 
-static subprocess_job_result fusion_server_run_job(
-        const std::vector<std::string> & args,
-        bool combine_stderr,
-        const std::string & cwd,
-        const std::string * stdin_data,
-        int timeout_secs,
-        const std::function<bool(const char *, size_t)> & sink,
-        const std::function<bool()> & fusion_server_should_stop) {
+static subprocess_job_result fusion_server_run_job(const std::vector<std::string> & args,
+                                                   bool combine_stderr,
+                                                   const std::string & cwd,
+                                                   const std::string * stdin_data,
+                                                   int timeout_secs,
+                                                   const std::function<bool(const char *, size_t)> & sink,
+                                                   const std::function<bool()> & fusion_server_should_stop) {
     subprocess_job_result res;
 
     int in[2], out_pipe[2];
@@ -614,7 +619,7 @@ static subprocess_job_result fusion_server_run_job(
         return res;
     }
 
-    int in_fd  = in[1];
+    int in_fd = in[1];
     int out_fd = out_pipe[0];
     size_t written = 0;
     if (stdin_data == nullptr || stdin_data->empty()) {
@@ -635,8 +640,8 @@ static subprocess_job_result fusion_server_run_job(
 
     for (;;) {
         pollfd fds[2] = {
-            { out_fd, POLLIN,  0 },
-            { in_fd,  POLLOUT, 0 },
+            { out_fd, POLLIN, 0 },
+            { in_fd, POLLOUT, 0 },
         };
         if (poll(fds, 2, FUSION_SERVER_TOOL_SUBPROCESS_POLL_MS) < 0 && errno != EINTR) {
             break;
@@ -671,7 +676,8 @@ static subprocess_job_result fusion_server_run_job(
             res.timed_out = true;
         }
         // the command exits or is ended: what it left running dies with it
-        if (!killed && (exited || res.timed_out || stopped || (fusion_server_should_stop && fusion_server_should_stop()))) {
+        if (!killed &&
+            (exited || res.timed_out || stopped || (fusion_server_should_stop && fusion_server_should_stop()))) {
             killed = true;
             kill(-pid, SIGKILL);
             drain_end = now + std::chrono::milliseconds(FUSION_SERVER_TOOL_SUBPROCESS_DRAIN_MS);
@@ -699,21 +705,23 @@ static subprocess_job_result fusion_server_run_job(
 #endif
 
 // shared subprocess execution helper, used by both the local and the isolate-backed tools_io implementations
-static tools_io::exec_result fusion_server_run_subprocess(
-        const std::vector<std::string> & args,
-        size_t max_output,
-        int timeout_secs,
-        const std::function<bool(const std::string &)> & on_chunk,
-        bool combine_stderr,
-        const std::string & cwd = "",
-        const std::string * stdin_data = nullptr,
-        const std::function<bool()> & fusion_server_should_stop = nullptr) {
+static tools_io::exec_result
+fusion_server_run_subprocess(const std::vector<std::string> & args,
+                             size_t max_output,
+                             int timeout_secs,
+                             const std::function<bool(const std::string &)> & on_chunk,
+                             bool combine_stderr,
+                             const std::string & cwd = "",
+                             const std::string * stdin_data = nullptr,
+                             const std::function<bool()> & fusion_server_should_stop = nullptr) {
     subprocess_output out(max_output, on_chunk);
-    const subprocess_job_result job = fusion_server_run_job(args, combine_stderr, cwd, stdin_data, timeout_secs,
+    const subprocess_job_result job = fusion_server_run_job(
+        args, combine_stderr, cwd, stdin_data, timeout_secs,
         [&out](const char * buf, size_t len) {
             out.add(buf, len);
             return !out.stopped;
-        }, fusion_server_should_stop);
+        },
+        fusion_server_should_stop);
 
     tools_io::exec_result res;
     if (!job.spawned) {
@@ -722,7 +730,7 @@ static tools_io::exec_result fusion_server_run_subprocess(
     }
     res.exit_code = job.exit_code;
     res.timed_out = job.timed_out;
-    res.output    = fusion_server_console_output_to_utf8(out.text);
+    res.output = fusion_server_console_output_to_utf8(out.text);
     if (out.truncated) {
         res.output += "\n[output truncated]";
     }
@@ -744,7 +752,8 @@ public:
             if (cwd.empty()) {
                 std::error_code ec;
                 const fs::path cur = fs::current_path(ec);
-                if (ec) return p;
+                if (ec)
+                    return p;
                 full = cur / full;
             } else {
                 full = fs::path(cwd) / full;
@@ -758,7 +767,8 @@ public:
             full = full.parent_path();
         }
         std::string out;
-        if (!fusion_server_path_to_utf8(full, out)) return path;
+        if (!fusion_server_path_to_utf8(full, out))
+            return path;
         return out;
     }
 
@@ -780,7 +790,8 @@ public:
 
     bool read_file(const std::string & path, std::string & out) const override {
         std::ifstream f(resolve(path), std::ios::binary);
-        if (!f) return false;
+        if (!f)
+            return false;
         std::ostringstream ss;
         ss << f.rdbuf();
         out = ss.str();
@@ -792,10 +803,12 @@ public:
         fs::path fpath = resolve(path);
         if (fpath.has_parent_path()) {
             fs::create_directories(fpath.parent_path(), ec);
-            if (ec) return false;
+            if (ec)
+                return false;
         }
         std::ofstream f(fpath, std::ios::binary);
-        if (!f) return false;
+        if (!f)
+            return false;
         f << content;
         return (bool) f;
     }
@@ -809,24 +822,27 @@ public:
             return out;
         }
 
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(FUSION_SERVER_TOOL_LIST_ENTRIES_TIMEOUT);
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(FUSION_SERVER_TOOL_LIST_ENTRIES_TIMEOUT);
 
         // git ls-files cannot list directories; use the walker when they are requested
         if (kind == list_kind::files) {
-            auto res = run(
-                {"git", "-C", base, "ls-files", "--cached", "--others", "--exclude-standard"},
-                FUSION_SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, FUSION_SERVER_TOOL_LIST_ENTRIES_TIMEOUT);
+            auto res = run({ "git", "-C", base, "ls-files", "--cached", "--others", "--exclude-standard" },
+                           FUSION_SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, FUSION_SERVER_TOOL_LIST_ENTRIES_TIMEOUT);
 
             if (res.exit_code == 0 && !res.timed_out) {
                 std::istringstream iss(res.output);
                 std::string line;
                 while (std::getline(iss, line)) {
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
-                    if (line.empty()) continue;
+                    if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                    if (line.empty())
+                        continue;
                     std::replace(line.begin(), line.end(), '\\', '/');
-                    if (max_depth > 0 && fusion_server_entry_depth(line) > max_depth) continue;
+                    if (max_depth > 0 && fusion_server_entry_depth(line) > max_depth)
+                        continue;
                     if (is_regular_file((fs::path(base) / line).generic_string())) {
-                        out.entries.push_back({line, false});
+                        out.entries.push_back({ line, false });
                     }
                 }
                 return out;
@@ -837,13 +853,13 @@ public:
         return out;
     }
 
-    exec_result run(
-            const std::vector<std::string> & args,
-            size_t max_output,
-            int timeout_secs,
-            const std::function<bool(const std::string &)> & on_chunk = nullptr,
-            const std::function<bool()> & fusion_server_should_stop = nullptr) const override {
-        return fusion_server_run_subprocess(args, max_output, timeout_secs, on_chunk, /*combine_stderr=*/true, cwd, nullptr, fusion_server_should_stop);
+    exec_result run(const std::vector<std::string> & args,
+                    size_t max_output,
+                    int timeout_secs,
+                    const std::function<bool(const std::string &)> & on_chunk = nullptr,
+                    const std::function<bool()> & fusion_server_should_stop = nullptr) const override {
+        return fusion_server_run_subprocess(args, max_output, timeout_secs, on_chunk, /*combine_stderr=*/true, cwd,
+                                            nullptr, fusion_server_should_stop);
     }
 
 private:
@@ -886,13 +902,16 @@ private:
     }
 
     static const std::unordered_set<std::string> & fusion_server_junk_dir_names() {
-        static const std::unordered_set<std::string> fusion_server_names(
-            std::begin(FUSION_SERVER_TOOL_JUNK_DIR_NAMES), std::end(FUSION_SERVER_TOOL_JUNK_DIR_NAMES));
+        static const std::unordered_set<std::string> fusion_server_names(std::begin(FUSION_SERVER_TOOL_JUNK_DIR_NAMES),
+                                                                         std::end(FUSION_SERVER_TOOL_JUNK_DIR_NAMES));
         return fusion_server_names;
     }
 
-    std::vector<list_entry> list_entries_fallback(const std::string & base, int max_depth, list_kind kind,
-                                                  std::chrono::steady_clock::time_point deadline, bool & truncated) const {
+    std::vector<list_entry> list_entries_fallback(const std::string & base,
+                                                  int max_depth,
+                                                  list_kind kind,
+                                                  std::chrono::steady_clock::time_point deadline,
+                                                  bool & truncated) const {
         std::vector<list_entry> result;
 
         std::vector<std::tuple<fs::path, fs::path, int>> stack;
@@ -928,25 +947,30 @@ private:
                 const fs::path fname = entry.path().filename();
                 std::error_code tec;
                 const bool is_dir = entry.is_directory(tec);
-                if (tec) continue;
+                if (tec)
+                    continue;
                 if (is_dir) {
                     std::string rel_utf8;
-                    if (!fusion_server_path_to_utf8(rel_dir / fname, rel_utf8)) continue;
+                    if (!fusion_server_path_to_utf8(rel_dir / fname, rel_utf8))
+                        continue;
                     if (kind == list_kind::dirs || kind == list_kind::all) {
-                        result.push_back({std::move(rel_utf8), true});
+                        result.push_back({ std::move(rel_utf8), true });
                     }
                     // junk directories stay selectable but are never walked: they can be enormous
                     std::string name_utf8;
-                    if (!fusion_server_path_to_utf8(fname, name_utf8)) continue;
-                    if (fusion_server_junk_dir_names().count(fusion_server_get_effective_name(name_utf8)) > 0) continue;
+                    if (!fusion_server_path_to_utf8(fname, name_utf8))
+                        continue;
+                    if (fusion_server_junk_dir_names().count(fusion_server_get_effective_name(name_utf8)) > 0)
+                        continue;
                     if (!fusion_server_is_link(entry) && (max_depth == 0 || depth + 1 < max_depth)) {
                         stack.emplace_back(entry.path(), rel_dir / fname, depth + 1);
                     }
                 } else if (entry.is_regular_file(tec)) {
                     if (kind == list_kind::files || kind == list_kind::all) {
                         std::string rel_utf8;
-                        if (!fusion_server_path_to_utf8(rel_dir / fname, rel_utf8)) continue;
-                        result.push_back({std::move(rel_utf8), false});
+                        if (!fusion_server_path_to_utf8(rel_dir / fname, rel_utf8))
+                            continue;
+                        result.push_back({ std::move(rel_utf8), false });
                     }
                 }
             }
@@ -958,8 +982,8 @@ private:
 
 // timeout for auxiliary isolate calls (stat/mkdir/ls helpers); exec_shell_command uses its own
 // caller-controlled timeout instead, enforced separately in run()
-static constexpr int FUSION_SERVER_TOOL_ISOLATE_EXEC_TIMEOUT = 15; // seconds
-static constexpr size_t FUSION_SERVER_TOOL_ISOLATE_READ_FILE_MAX_SIZE = 64 * 1024 * 1024; // 64 MB
+static constexpr int FUSION_SERVER_TOOL_ISOLATE_EXEC_TIMEOUT = 15;                         // seconds
+static constexpr size_t FUSION_SERVER_TOOL_ISOLATE_READ_FILE_MAX_SIZE = 64 * 1024 * 1024;  // 64 MB
 
 // runs every tools_io operation as a command inside an isolate: a container, a remote host, ...
 // the isolate is created, mounted, and torn down externally by the caller
@@ -978,17 +1002,14 @@ public:
         return cwd + "/" + path;
     }
 
-    bool is_directory(const std::string & path) const override {
-        return shell_test("-d", resolve(path));
-    }
+    bool is_directory(const std::string & path) const override { return shell_test("-d", resolve(path)); }
 
-    bool is_regular_file(const std::string & path) const override {
-        return shell_test("-f", resolve(path));
-    }
+    bool is_regular_file(const std::string & path) const override { return shell_test("-f", resolve(path)); }
 
     bool file_size(const std::string & path, uintmax_t & out_size) const override {
-        auto res = exec({"sh", "-c", "wc -c < \"$1\"", "_", resolve(path)}, 64, true);
-        if (res.exit_code != 0 || res.timed_out) return false;
+        auto res = exec({ "sh", "-c", "wc -c < \"$1\"", "_", resolve(path) }, 64, true);
+        if (res.exit_code != 0 || res.timed_out)
+            return false;
         try {
             size_t pos;
             out_size = (uintmax_t) std::stoull(res.output, &pos);
@@ -1000,8 +1021,9 @@ public:
 
     bool read_file(const std::string & path, std::string & out) const override {
         // combine_stderr=false: stderr must not be spliced into raw file bytes
-        auto res = exec({"cat", "--", resolve(path)}, FUSION_SERVER_TOOL_ISOLATE_READ_FILE_MAX_SIZE, false);
-        if (res.exit_code != 0 || res.timed_out) return false;
+        auto res = exec({ "cat", "--", resolve(path) }, FUSION_SERVER_TOOL_ISOLATE_READ_FILE_MAX_SIZE, false);
+        if (res.exit_code != 0 || res.timed_out)
+            return false;
         out = res.output;
         return true;
     }
@@ -1009,7 +1031,7 @@ public:
     bool write_file(const std::string & path, const std::string & content) const override {
         // the content travels on stdin: no argv for the far side to re-parse, no temp file on the host
         auto res = fusion_server_run_subprocess(
-            build_argv({"sh", "-c", "mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\"", "_", resolve(path)},
+            build_argv({ "sh", "-c", "mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\"", "_", resolve(path) },
                        /*needs_stdin=*/true),
             4096, FUSION_SERVER_TOOL_ISOLATE_EXEC_TIMEOUT, nullptr, true, "", &content);
         return res.exit_code == 0 && !res.timed_out;
@@ -1026,14 +1048,15 @@ public:
 
         // git ls-files cannot list directories; use the walker when they are requested
         if (kind == list_kind::files) {
-            auto res = exec(
-                {"sh", "-c", "cd \"$1\" && git ls-files --cached --others --exclude-standard", "_", abs_base},
-                FUSION_SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, true);
+            auto res =
+                exec({ "sh", "-c", "cd \"$1\" && git ls-files --cached --others --exclude-standard", "_", abs_base },
+                     FUSION_SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, true);
 
             if (res.exit_code == 0 && !res.timed_out) {
                 for (const auto & rel : fusion_server_split_lines(res.output, /*strip_dot_slash=*/false)) {
-                    if (max_depth > 0 && fusion_server_entry_depth(rel) > max_depth) continue;
-                    out.entries.push_back({rel, false});
+                    if (max_depth > 0 && fusion_server_entry_depth(rel) > max_depth)
+                        continue;
+                    out.entries.push_back({ rel, false });
                 }
                 return out;
             }
@@ -1041,12 +1064,12 @@ public:
 
         if (kind == list_kind::dirs || kind == list_kind::all) {
             for (auto & rel : find_entries(abs_base, max_depth, /*dirs=*/true, out.truncated)) {
-                out.entries.push_back({std::move(rel), true});
+                out.entries.push_back({ std::move(rel), true });
             }
         }
         if (kind == list_kind::files || kind == list_kind::all) {
             for (auto & rel : find_entries(abs_base, max_depth, /*dirs=*/false, out.truncated)) {
-                out.entries.push_back({std::move(rel), false});
+                out.entries.push_back({ std::move(rel), false });
             }
         }
 
@@ -1055,19 +1078,17 @@ public:
 
     // wraps the command with an in-isolate `timeout`, since killing the host-side client
     // does not kill the process tree running inside the isolate
-    exec_result run(
-            const std::vector<std::string> & args,
-            size_t max_output,
-            int timeout_secs,
-            const std::function<bool(const std::string &)> & on_chunk = nullptr,
-            const std::function<bool()> & fusion_server_should_stop = nullptr) const override {
-        std::vector<std::string> inner = {"timeout", std::to_string(timeout_secs) + "s"};
+    exec_result run(const std::vector<std::string> & args,
+                    size_t max_output,
+                    int timeout_secs,
+                    const std::function<bool(const std::string &)> & on_chunk = nullptr,
+                    const std::function<bool()> & fusion_server_should_stop = nullptr) const override {
+        std::vector<std::string> inner = { "timeout", std::to_string(timeout_secs) + "s" };
         inner.insert(inner.end(), args.begin(), args.end());
         // small buffer over timeout_secs so the in-isolate `timeout` has a chance to exit cleanly
         // before the host-side supervisory timeout forcibly kills the client
-        return fusion_server_run_subprocess(
-            build_argv(with_cwd(inner), /*needs_stdin=*/true),
-            max_output, timeout_secs + 5, on_chunk, true, "", nullptr, fusion_server_should_stop);
+        return fusion_server_run_subprocess(build_argv(with_cwd(inner), /*needs_stdin=*/true), max_output,
+                                            timeout_secs + 5, on_chunk, true, "", nullptr, fusion_server_should_stop);
     }
 
 protected:
@@ -1079,12 +1100,15 @@ protected:
     static std::string fusion_server_shell_quote_join(const std::vector<std::string> & argv) {
         std::string out;
         for (const auto & arg : argv) {
-            if (!out.empty()) out += ' ';
+            if (!out.empty())
+                out += ' ';
             out += '\'';
             for (const char c : arg) {
                 // a single quote cannot be escaped inside single quotes: close, escape, reopen
-                if (c == '\'') out += "'\\''";
-                else           out += c;
+                if (c == '\'')
+                    out += "'\\''";
+                else
+                    out += c;
             }
             out += '\'';
         }
@@ -1101,15 +1125,14 @@ private:
             return inner;
         }
         // 127 is what a shell reports for a command it could not run
-        std::vector<std::string> out = {"sh", "-c", "cd \"$1\" || exit 127; shift; exec \"$@\"", "_", cwd};
+        std::vector<std::string> out = { "sh", "-c", "cd \"$1\" || exit 127; shift; exec \"$@\"", "_", cwd };
         out.insert(out.end(), inner.begin(), inner.end());
         return out;
     }
 
     exec_result exec(const std::vector<std::string> & inner, size_t max_output, bool combine_stderr) const {
-        return fusion_server_run_subprocess(
-            build_argv(inner, /*needs_stdin=*/false),
-            max_output, FUSION_SERVER_TOOL_ISOLATE_EXEC_TIMEOUT, nullptr, combine_stderr);
+        return fusion_server_run_subprocess(build_argv(inner, /*needs_stdin=*/false), max_output,
+                                            FUSION_SERVER_TOOL_ISOLATE_EXEC_TIMEOUT, nullptr, combine_stderr);
     }
 
     bool shell_run(const std::vector<std::string> & inner) const {
@@ -1118,7 +1141,7 @@ private:
     }
 
     bool shell_test(const char * flag, const std::string & path) const {
-        return shell_run({"sh", "-c", std::string("[ ") + flag + " \"$1\" ]", "_", path});
+        return shell_run({ "sh", "-c", std::string("[ ") + flag + " \"$1\" ]", "_", path });
     }
 
     static std::vector<std::string> fusion_server_split_lines(const std::string & text, bool strip_dot_slash) {
@@ -1126,9 +1149,12 @@ private:
         std::istringstream iss(text);
         std::string line;
         while (std::getline(iss, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.empty()) continue;
-            if (strip_dot_slash && line.rfind("./", 0) == 0) line = line.substr(2);
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line.empty())
+                continue;
+            if (strip_dot_slash && line.rfind("./", 0) == 0)
+                line = line.substr(2);
             std::replace(line.begin(), line.end(), '\\', '/');
             result.push_back(line);
         }
@@ -1137,10 +1163,12 @@ private:
 
     // one `find` pass in the isolate. junk directories stay selectable but are never descended into,
     // and -mindepth/-maxdepth keep a busybox image working as well as a GNU one
-    std::vector<std::string> find_entries(const std::string & abs_base, int max_depth, bool dirs, bool & truncated) const {
+    std::vector<std::string>
+    find_entries(const std::string & abs_base, int max_depth, bool dirs, bool & truncated) const {
         std::string prune_expr;
         for (const char * n : FUSION_SERVER_TOOL_JUNK_DIR_NAMES) {
-            if (!prune_expr.empty()) prune_expr += " -o ";
+            if (!prune_expr.empty())
+                prune_expr += " -o ";
             prune_expr += std::string("-name ") + n;
         }
 
@@ -1151,7 +1179,7 @@ private:
         cmd += " \\( " + prune_expr + " \\) -prune";
         cmd += dirs ? " -print -o -type d -print" : " -o -type f -print";
 
-        auto res = exec({"sh", "-c", cmd, "_", abs_base}, FUSION_SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, true);
+        auto res = exec({ "sh", "-c", cmd, "_", abs_base }, FUSION_SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, true);
         truncated = truncated || res.timed_out;
         return fusion_server_split_lines(res.output, /*strip_dot_slash=*/true);
     }
@@ -1161,12 +1189,14 @@ private:
 // docker and podman take the same verbs and the same argument order, so one class drives both
 class tools_io_container : public tools_io_isolate {
 public:
-    tools_io_container(std::string bin, std::string container_id, std::string cwd = "")
-        : tools_io_isolate(std::move(cwd)), bin(std::move(bin)), container_id(std::move(container_id)) {}
+    tools_io_container(std::string bin, std::string container_id, std::string cwd = "") :
+        tools_io_isolate(std::move(cwd)),
+        bin(std::move(bin)),
+        container_id(std::move(container_id)) {}
 
 protected:
     std::vector<std::string> build_argv(const std::vector<std::string> & inner, bool needs_stdin) const override {
-        std::vector<std::string> argv = {bin, "exec"};
+        std::vector<std::string> argv = { bin, "exec" };
         if (needs_stdin) {
             argv.push_back("-i");
         }
@@ -1184,8 +1214,9 @@ private:
 // this is remoting, not isolation: the tools can do anything the target account can do
 class tools_io_ssh : public tools_io_isolate {
 public:
-    tools_io_ssh(std::string target, std::string cwd = "")
-        : tools_io_isolate(std::move(cwd)), target(std::move(target)) {}
+    tools_io_ssh(std::string target, std::string cwd = "") :
+        tools_io_isolate(std::move(cwd)),
+        target(std::move(target)) {}
 
     // the target can come from a client header, and ssh reads options from its argv
     // a target starting with '-' would become one, e.g. -oProxyCommand=<anything> runs on the host
@@ -1218,10 +1249,14 @@ private:
     static std::vector<std::string> fusion_server_ssh_argv() {
         return {
             "ssh",
-            "-o", "BatchMode=yes",
-            "-o", "PasswordAuthentication=no",
-            "-o", "KbdInteractiveAuthentication=no",
-            "-o", "StrictHostKeyChecking=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "PasswordAuthentication=no",
+            "-o",
+            "KbdInteractiveAuthentication=no",
+            "-o",
+            "StrictHostKeyChecking=yes",
         };
     }
 };
@@ -1229,21 +1264,21 @@ private:
 // "<engine>:<image>" spawns a container and owns it, "<engine>-container:<id>" attaches to one
 struct container_runtime_spec {
     std::string bin;
-    std::string arg; // image name when spawning, container id when attaching
+    std::string arg;  // image name when spawning, container id when attaching
     bool attach = false;
 
     static bool parse(const std::string & spec, container_runtime_spec & out) {
         // docker and podman take the same verbs, hence a single implementation
-        static const char * engines[] = {"docker", "podman"};
+        static const char * engines[] = { "docker", "podman" };
         for (const char * bin : engines) {
             const std::string attach_prefix = std::string(bin) + "-container:";
             if (spec.rfind(attach_prefix, 0) == 0) {
-                out = {bin, spec.substr(attach_prefix.size()), true};
+                out = { bin, spec.substr(attach_prefix.size()), true };
                 return true;
             }
             const std::string spawn_prefix = std::string(bin) + ":";
             if (spec.rfind(spawn_prefix, 0) == 0) {
-                out = {bin, spec.substr(spawn_prefix.size()), false};
+                out = { bin, spec.substr(spawn_prefix.size()), false };
                 return true;
             }
         }
@@ -1256,14 +1291,13 @@ struct container_runtime_spec {
         if (id.empty() || !std::isalnum((unsigned char) id[0])) {
             return false;
         }
-        return std::all_of(id.begin(), id.end(), [](unsigned char c) {
-            return std::isalnum(c) || c == '.' || c == '-' || c == '_';
-        });
+        return std::all_of(id.begin(), id.end(),
+                           [](unsigned char c) { return std::isalnum(c) || c == '.' || c == '-' || c == '_'; });
     }
 };
 
 static std::unique_ptr<tools_io> fusion_server_make_tools_io(const fusion_server_json & params) {
-    std::string cwd     = fusion_server_json_value(params, "cwd", std::string());
+    std::string cwd = fusion_server_json_value(params, "cwd", std::string());
     std::string runtime = fusion_server_json_value(params, "runtime", std::string());
     if (runtime.empty()) {
         // an empty runtime runs the tools on the host
@@ -1307,8 +1341,8 @@ static bool fusion_server_path_glob_match(const std::string & pattern, const std
 // read_file: read a file with optional line range and line-number prefix
 //
 
-static constexpr size_t FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE = 16 * 1024; // 16 KB
-static constexpr size_t FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE_BASE64 = 32 * 1024 * 1024; // 32 MB
+static constexpr size_t FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE = 16 * 1024;                // 16 KB
+static constexpr size_t FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE_BASE64 = 32 * 1024 * 1024;  // 32 MB
 
 struct fusion_server_tool_read_file : fusion_server_tool {
     fusion_server_tool_read_file() {
@@ -1320,65 +1354,75 @@ struct fusion_server_tool_read_file : fusion_server_tool {
 
     fusion_server_json get_definition() const override {
         return {
-            {"type", "function"},
-            {"function", {
-                {"name", name},
-                {"description", "Read the contents of a file. Optionally specify a 1-based line range. "
-                                "If append_loc is true, each line is prefixed with its line number (e.g. \"1\u2192...\")."},
-                {"parameters", {
-                    {"type", "object"},
-                    {"properties", {
-                        {"path",       {{"type", "string"},  {"description", "Path to the file"}}},
-                        {"start_line", {{"type", "integer"}, {"description", "First line to read, 1-based (default: 1)"}}},
-                        {"end_line",   {{"type", "integer"}, {"description", "Last line to read, 1-based inclusive (default: end of file)"}}},
-                        {"append_loc", {{"type", "boolean"}, {"description", "Prefix each line with its line number"}}},
-                    }},
-                    {"required", fusion_server_json::array({"path"})},
-                }},
-            }},
+            { "type", "function" },
+            { "function",
+              {
+                  { "name", name },
+                  { "description",
+                    "Read the contents of a file. Optionally specify a 1-based line range. "
+                    "If append_loc is true, each line is prefixed with its line number (e.g. \"1\u2192...\")." },
+                  { "parameters",
+                    {
+                        { "type", "object" },
+                        { "properties",
+                          {
+                              { "path", { { "type", "string" }, { "description", "Path to the file" } } },
+                              { "start_line",
+                                { { "type", "integer" },
+                                  { "description", "First line to read, 1-based (default: 1)" } } },
+                              { "end_line",
+                                { { "type", "integer" },
+                                  { "description", "Last line to read, 1-based inclusive (default: end of file)" } } },
+                              { "append_loc",
+                                { { "type", "boolean" }, { "description", "Prefix each line with its line number" } } },
+                          } },
+                        { "required", fusion_server_json::array({ "path" }) },
+                    } },
+              } },
         };
     }
 
-    fusion_server_json invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
-        std::string path  = params.at("path").get<std::string>();
-        int  start_line   = fusion_server_json_value(params, "start_line", 1);
-        int  end_line     = fusion_server_json_value(params, "end_line",  -1); // -1 = no limit
-        bool append_loc   = fusion_server_json_value(params, "append_loc", false);
+    fusion_server_json
+    invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
+        std::string path = params.at("path").get<std::string>();
+        int start_line = fusion_server_json_value(params, "start_line", 1);
+        int end_line = fusion_server_json_value(params, "end_line", -1);  // -1 = no limit
+        bool append_loc = fusion_server_json_value(params, "append_loc", false);
         // comes from the x-resp-type header, the model cannot ask for it
-        bool as_base64    = fusion_server_json_value(params, "resp_type", std::string()) == "base64";
+        bool as_base64 = fusion_server_json_value(params, "resp_type", std::string()) == "base64";
 
         auto io = fusion_server_make_tools_io(params);
 
         uintmax_t file_size = 0;
         if (!io->file_size(path, file_size)) {
-            return {{"error", "cannot stat file: " + path}};
+            return { { "error", "cannot stat file: " + path } };
         }
 
         if (as_base64) {
             if (file_size > FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE_BASE64) {
-                return {{"error", fusion_common_string_format(
-                    "file too large (%zu bytes, max %zu)",
-                    (size_t)file_size, FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE_BASE64)}};
+                return { { "error",
+                           fusion_common_string_format("file too large (%zu bytes, max %zu)", (size_t) file_size,
+                                                       FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE_BASE64) } };
             }
             std::string content;
             if (!io->read_file(path, content)) {
-                return {{"error", "failed to open file: " + path}};
+                return { { "error", "failed to open file: " + path } };
             }
             return {
-                {"base64",     base64::encode(content.data(), content.size())},
-                {"size_bytes", (size_t) content.size()},
+                { "base64", base64::encode(content.data(), content.size()) },
+                { "size_bytes", (size_t) content.size() },
             };
         }
 
         if (file_size > FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE && end_line == -1) {
-            return {{"error", fusion_common_string_format(
-                "file too large (%zu bytes, max %zu). Use start_line/end_line to read a portion.",
-                (size_t)file_size, FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE)}};
+            return { { "error", fusion_common_string_format(
+                                    "file too large (%zu bytes, max %zu). Use start_line/end_line to read a portion.",
+                                    (size_t) file_size, FUSION_SERVER_TOOL_READ_FILE_MAX_SIZE) } };
         }
 
         std::string content;
         if (!io->read_file(path, content)) {
-            return {{"error", "failed to open file: " + path}};
+            return { { "error", "failed to open file: " + path } };
         }
 
         std::istringstream f(content);
@@ -1388,8 +1432,10 @@ struct fusion_server_tool_read_file : fusion_server_tool {
 
         while (std::getline(f, line)) {
             lineno++;
-            if (lineno < start_line) continue;
-            if (end_line != -1 && lineno > end_line) break;
+            if (lineno < start_line)
+                continue;
+            if (end_line != -1 && lineno > end_line)
+                break;
 
             std::string out_line;
             if (append_loc) {
@@ -1405,7 +1451,7 @@ struct fusion_server_tool_read_file : fusion_server_tool {
             result += out_line;
         }
 
-        return {{"plain_text_response", result}};
+        return { { "plain_text_response", result } };
     }
 };
 
@@ -1415,8 +1461,8 @@ struct fusion_server_tool_read_file : fusion_server_tool {
 
 static constexpr int FUSION_SERVER_TOOL_FILE_SEARCH_MAX_RESULTS = 100;
 static constexpr const char * FUSION_SERVER_TOOL_FILE_SEARCH_TYPE_FILE = "file";
-static constexpr const char * FUSION_SERVER_TOOL_FILE_SEARCH_TYPE_DIR  = "dir";
-static constexpr const char * FUSION_SERVER_TOOL_FILE_SEARCH_TYPE_ALL  = "all";
+static constexpr const char * FUSION_SERVER_TOOL_FILE_SEARCH_TYPE_DIR = "dir";
+static constexpr const char * FUSION_SERVER_TOOL_FILE_SEARCH_TYPE_ALL = "all";
 
 struct fusion_server_tool_file_glob_search : fusion_server_tool {
     fusion_server_tool_file_glob_search() {
@@ -1428,49 +1474,70 @@ struct fusion_server_tool_file_glob_search : fusion_server_tool {
 
     fusion_server_json get_definition() const override {
         return {
-            {"type", "function"},
-            {"function", {
-                {"name", name},
-                {"description",
+            { "type", "function" },
+            { "function",
+              {
+                  { "name", name },
+                  { "description",
                     "Recursively search for files matching a glob pattern under a directory. "
                     "Automatically skips files ignored by .gitignore (when the directory is inside a git repo) "
                     "and common junk directories (.git, node_modules, build, dist, etc.) otherwise. "
                     "A pattern with no '/' (e.g. \"*.cpp\") matches the file's basename at any depth. "
                     "A pattern containing '/' matches the full relative path; unless already anchored with "
                     "\"**/\" or a leading '/', it is automatically prefixed with \"**/\". "
-                    "Use type=\"dir\" or \"all\" to also list directories; directory entries are suffixed with '/' in the output. "
-                    "Note: directory listings do not apply .gitignore filtering."},
-                {"parameters", {
-                    {"type", "object"},
-                    {"properties", {
-                        {"path",      {{"type", "string"},  {"description", "Base directory to search in"}}},
-                        {"include",   {{"type", "string"},  {"description", "Glob pattern for files to include (e.g. \"*.cpp\" or \"src/**/*.cpp\"). Default: **"}}},
-                        {"exclude",   {{"type", "string"},  {"description", "Glob pattern for files to exclude"}}},
-                        {"type",      {{"type", "string"},  {"description", "Entry type to return: \"file\" (default), \"dir\" or \"all\""}}},
-                        {"max_depth", {{"type", "integer"}, {"description", "Maximum depth to descend into subdirectories (default: 0 = unlimited; 1 = direct children only)"}}},
-                        {"limit",     {{"type", "integer"}, {"description", fusion_common_string_format("Maximum number of results to return, capped at %d (default %d)", FUSION_SERVER_TOOL_FILE_SEARCH_MAX_RESULTS, FUSION_SERVER_TOOL_FILE_SEARCH_MAX_RESULTS)}}},
-                    }},
-                    {"required", fusion_server_json::array({"path"})},
-                }},
-            }},
+                    "Use type=\"dir\" or \"all\" to also list directories; directory entries are suffixed with '/' in "
+                    "the output. "
+                    "Note: directory listings do not apply .gitignore filtering." },
+                  { "parameters",
+                    {
+                        { "type", "object" },
+                        { "properties",
+                          {
+                              { "path", { { "type", "string" }, { "description", "Base directory to search in" } } },
+                              { "include",
+                                { { "type", "string" },
+                                  { "description",
+                                    "Glob pattern for files to include (e.g. \"*.cpp\" or \"src/**/*.cpp\"). Default: "
+                                    "**" } } },
+                              { "exclude",
+                                { { "type", "string" }, { "description", "Glob pattern for files to exclude" } } },
+                              { "type",
+                                { { "type", "string" },
+                                  { "description", "Entry type to return: \"file\" (default), \"dir\" or \"all\"" } } },
+                              { "max_depth",
+                                { { "type", "integer" },
+                                  { "description",
+                                    "Maximum depth to descend into subdirectories (default: 0 = unlimited; 1 = direct "
+                                    "children only)" } } },
+                              { "limit",
+                                { { "type", "integer" },
+                                  { "description", fusion_common_string_format(
+                                                       "Maximum number of results to return, capped at %d (default %d)",
+                                                       FUSION_SERVER_TOOL_FILE_SEARCH_MAX_RESULTS,
+                                                       FUSION_SERVER_TOOL_FILE_SEARCH_MAX_RESULTS) } } },
+                          } },
+                        { "required", fusion_server_json::array({ "path" }) },
+                    } },
+              } },
         };
     }
 
-    fusion_server_json invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
+    fusion_server_json
+    invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
         auto io = fusion_server_make_tools_io(params);
 
         const std::string path = params.at("path").get<std::string>();
 
-        std::string base      = io->resolve(path);
-        std::string include   = fusion_server_json_value(params, "include", std::string("**"));
-        std::string exclude   = fusion_server_json_value(params, "exclude", std::string(""));
-        std::string type      = fusion_server_json_value(params, "type",    std::string("file"));
-        int         max_depth = std::max(0, fusion_server_json_value(params, "max_depth", 0));
-        const int   limit_req = fusion_server_json_value(params, "limit", FUSION_SERVER_TOOL_FILE_SEARCH_MAX_RESULTS);
+        std::string base = io->resolve(path);
+        std::string include = fusion_server_json_value(params, "include", std::string("**"));
+        std::string exclude = fusion_server_json_value(params, "exclude", std::string(""));
+        std::string type = fusion_server_json_value(params, "type", std::string("file"));
+        int max_depth = std::max(0, fusion_server_json_value(params, "max_depth", 0));
+        const int limit_req = fusion_server_json_value(params, "limit", FUSION_SERVER_TOOL_FILE_SEARCH_MAX_RESULTS);
         if (limit_req < 1) {
-            return {{"error", "invalid limit: " + std::to_string(limit_req) + " (expected 1 or more)"}};
+            return { { "error", "invalid limit: " + std::to_string(limit_req) + " (expected 1 or more)" } };
         }
-        const int   limit     = std::min(limit_req, FUSION_SERVER_TOOL_FILE_SEARCH_MAX_RESULTS);
+        const int limit = std::min(limit_req, FUSION_SERVER_TOOL_FILE_SEARCH_MAX_RESULTS);
 
         list_kind kind;
         if (type == FUSION_SERVER_TOOL_FILE_SEARCH_TYPE_FILE) {
@@ -1480,18 +1547,20 @@ struct fusion_server_tool_file_glob_search : fusion_server_tool {
         } else if (type == FUSION_SERVER_TOOL_FILE_SEARCH_TYPE_ALL) {
             kind = list_kind::all;
         } else {
-            return {{"error", "invalid type: " + type + " (expected \"file\", \"dir\" or \"all\")"}};
+            return { { "error", "invalid type: " + type + " (expected \"file\", \"dir\" or \"all\")" } };
         }
 
         const auto listing = io->list_entries(base, max_depth, kind);
         if (!listing.err.empty()) {
-            return {{"error", listing.err + ": " + path}};
+            return { { "error", listing.err + ": " + path } };
         }
 
         std::vector<tools_io::list_entry> matches;
         for (const auto & entry : listing.entries) {
-            if (!fusion_server_path_glob_match(include, entry.rel)) continue;
-            if (!exclude.empty() && fusion_server_path_glob_match(exclude, entry.rel)) continue;
+            if (!fusion_server_path_glob_match(include, entry.rel))
+                continue;
+            if (!exclude.empty() && fusion_server_path_glob_match(exclude, entry.rel))
+                continue;
             matches.push_back(entry);
         }
 
@@ -1503,8 +1572,8 @@ struct fusion_server_tool_file_glob_search : fusion_server_tool {
         for (size_t i = 0; i < shown; i++) {
             output_text << matches[i].rel << (matches[i].is_dir ? "/" : "") << "\n";
             entries_json.push_back({
-                {"path", matches[i].rel},
-                {"type", matches[i].is_dir ? "dir" : "file"},
+                { "path", matches[i].rel },
+                { "type", matches[i].is_dir ? "dir" : "file" },
             });
         }
 
@@ -1523,7 +1592,7 @@ struct fusion_server_tool_file_glob_search : fusion_server_tool {
         // into absolute paths. `plain_text_response` is what the model sees;
         // `entries` is the same data as structured JSON for the UI picker,
         // which reads `entries`/`base` instead of re-parsing the text.
-        return {{"plain_text_response", output_text.str()}, {"entries", entries_json}, {"base", base}};
+        return { { "plain_text_response", output_text.str() }, { "entries", entries_json }, { "base", base } };
     }
 };
 
@@ -1543,45 +1612,69 @@ struct fusion_server_tool_grep_search : fusion_server_tool {
 
     fusion_server_json get_definition() const override {
         return {
-            {"type", "function"},
-            {"function", {
-                {"name", name},
-                {"description",
+            { "type", "function" },
+            { "function",
+              {
+                  { "name", name },
+                  { "description",
                     "Search for a pattern in files under a path. Returns matching lines with file paths "
                     "(and, unless searching a single file, paths relative to the given directory). "
                     "Automatically skips files ignored by .gitignore (when the directory is inside a git repo) "
                     "and common junk directories (.git, node_modules, build, dist, etc.) otherwise. "
                     "include/exclude: a pattern with no '/' matches the basename at any depth; a pattern "
-                    "containing '/' matches the full relative path (auto-anchored with \"**/\" unless already anchored)."},
-                {"parameters", {
-                    {"type", "object"},
-                    {"properties", {
-                        {"path",                {{"type", "string"},  {"description", "File or directory to search in"}}},
-                        {"pattern",             {{"type", "string"},  {"description", "Pattern to search for (regular expression unless literal is true)"}}},
-                        {"include",             {{"type", "string"},  {"description", "Glob pattern to filter files (default: **)"}}},
-                        {"exclude",             {{"type", "string"},  {"description", "Glob pattern to exclude files"}}},
-                        {"return_line_numbers", {{"type", "boolean"}, {"description", "If true, include line numbers in results"}}},
-                        {"literal",             {{"type", "boolean"}, {"description", "Treat pattern as a literal string instead of a regular expression (default: false)"}}},
-                        {"ignore_case",         {{"type", "boolean"}, {"description", "Case-insensitive search (default: false)"}}},
-                        {"context_lines",       {{"type", "integer"}, {"description", "Number of lines of context to show before and after each match (default: 0)"}}},
-                        {"offset",              {{"type", "integer"}, {"description", "Number of matching lines to skip (default: 0)"}}},
-                    }},
-                    {"required", fusion_server_json::array({"path", "pattern"})},
-                }},
-            }},
+                    "containing '/' matches the full relative path (auto-anchored with \"**/\" unless already "
+                    "anchored)." },
+                  { "parameters",
+                    {
+                        { "type", "object" },
+                        { "properties",
+                          {
+                              { "path", { { "type", "string" }, { "description", "File or directory to search in" } } },
+                              { "pattern",
+                                { { "type", "string" },
+                                  { "description",
+                                    "Pattern to search for (regular expression unless literal is true)" } } },
+                              { "include",
+                                { { "type", "string" },
+                                  { "description", "Glob pattern to filter files (default: **)" } } },
+                              { "exclude",
+                                { { "type", "string" }, { "description", "Glob pattern to exclude files" } } },
+                              { "return_line_numbers",
+                                { { "type", "boolean" },
+                                  { "description", "If true, include line numbers in results" } } },
+                              { "literal",
+                                { { "type", "boolean" },
+                                  { "description",
+                                    "Treat pattern as a literal string instead of a regular expression (default: "
+                                    "false)" } } },
+                              { "ignore_case",
+                                { { "type", "boolean" },
+                                  { "description", "Case-insensitive search (default: false)" } } },
+                              { "context_lines",
+                                { { "type", "integer" },
+                                  { "description",
+                                    "Number of lines of context to show before and after each match (default: 0)" } } },
+                              { "offset",
+                                { { "type", "integer" },
+                                  { "description", "Number of matching lines to skip (default: 0)" } } },
+                          } },
+                        { "required", fusion_server_json::array({ "path", "pattern" }) },
+                    } },
+              } },
         };
     }
 
-    fusion_server_json invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
-        std::string path        = params.at("path").get<std::string>();
-        std::string pat_str     = params.at("pattern").get<std::string>();
-        std::string include     = fusion_server_json_value(params, "include", std::string("**"));
-        std::string exclude     = fusion_server_json_value(params, "exclude", std::string(""));
-        bool        show_lineno = fusion_server_json_value(params, "return_line_numbers", false);
-        bool        literal     = fusion_server_json_value(params, "literal", false);
-        bool        ignore_case = fusion_server_json_value(params, "ignore_case", false);
-        int         ctx_lines   = std::max(0, fusion_server_json_value(params, "context_lines", 0));
-        uint64_t    offset      = std::max<int64_t>(0, fusion_server_json_value(params, "offset", int64_t{0}));
+    fusion_server_json
+    invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
+        std::string path = params.at("path").get<std::string>();
+        std::string pat_str = params.at("pattern").get<std::string>();
+        std::string include = fusion_server_json_value(params, "include", std::string("**"));
+        std::string exclude = fusion_server_json_value(params, "exclude", std::string(""));
+        bool show_lineno = fusion_server_json_value(params, "return_line_numbers", false);
+        bool literal = fusion_server_json_value(params, "literal", false);
+        bool ignore_case = fusion_server_json_value(params, "ignore_case", false);
+        int ctx_lines = std::max(0, fusion_server_json_value(params, "context_lines", 0));
+        uint64_t offset = std::max<int64_t>(0, fusion_server_json_value(params, "offset", int64_t{ 0 }));
 
         std::string pattern_src = pat_str;
         if (literal) {
@@ -1589,7 +1682,8 @@ struct fusion_server_tool_grep_search : fusion_server_tool {
             std::string escaped;
             escaped.reserve(pat_str.size() * 2);
             for (char c : pat_str) {
-                if (specials.find(c) != std::string::npos) escaped += '\\';
+                if (specials.find(c) != std::string::npos)
+                    escaped += '\\';
                 escaped += c;
             }
             pattern_src = escaped;
@@ -1598,10 +1692,11 @@ struct fusion_server_tool_grep_search : fusion_server_tool {
         std::regex pattern;
         try {
             auto flags = std::regex::ECMAScript;
-            if (ignore_case) flags |= std::regex::icase;
+            if (ignore_case)
+                flags |= std::regex::icase;
             pattern = std::regex(pattern_src, flags);
         } catch (const std::regex_error & e) {
-            return {{"error", std::string("invalid regex: ") + e.what()}};
+            return { { "error", std::string("invalid regex: ") + e.what() } };
         }
 
         auto io = fusion_server_make_tools_io(params);
@@ -1616,20 +1711,20 @@ struct fusion_server_tool_grep_search : fusion_server_tool {
         } else if (io->is_directory(abs_path)) {
             const auto listing = io->list_entries(abs_path, 0, list_kind::files);
             if (!listing.err.empty()) {
-                return {{"error", listing.err + ": " + path}};
+                return { { "error", listing.err + ": " + path } };
             }
             listing_truncated = listing.truncated;
             for (const auto & entry : listing.entries) {
-                if (!fusion_server_path_glob_match(include, entry.rel)) continue;
-                if (!exclude.empty() && fusion_server_path_glob_match(exclude, entry.rel)) continue;
+                if (!fusion_server_path_glob_match(include, entry.rel))
+                    continue;
+                if (!exclude.empty() && fusion_server_path_glob_match(exclude, entry.rel))
+                    continue;
                 files.emplace_back((fs::path(abs_path) / entry.rel).generic_string(), entry.rel);
             }
         } else {
-            return {{"error", "path does not exist: " + path}};
+            return { { "error", "path does not exist: " + path } };
         }
-        std::sort(files.begin(), files.end(), [](const auto & a, const auto & b) {
-            return a.second < b.second;
-        });
+        std::sort(files.begin(), files.end(), [](const auto & a, const auto & b) { return a.second < b.second; });
 
         std::ostringstream output_text;
         uint64_t skipped = 0;
@@ -1638,21 +1733,25 @@ struct fusion_server_tool_grep_search : fusion_server_tool {
         bool show_num = show_lineno || ctx_lines > 0;
 
         for (const auto & file_entry : files) {
-            if (has_more) break;
-            const std::string & fpath        = file_entry.first;
+            if (has_more)
+                break;
+            const std::string & fpath = file_entry.first;
             const std::string & display_path = file_entry.second;
 
             std::string content;
-            if (!io->read_file(fpath, content)) continue;
+            if (!io->read_file(fpath, content))
+                continue;
             std::vector<std::string> lines;
             {
                 std::istringstream f(content);
                 std::string line;
-                while (std::getline(f, line)) lines.push_back(line);
+                while (std::getline(f, line))
+                    lines.push_back(line);
             }
 
             for (size_t i = 0; i < lines.size(); i++) {
-                if (!std::regex_search(lines[i], pattern)) continue;
+                if (!std::regex_search(lines[i], pattern))
+                    continue;
                 if (skipped < offset) {
                     skipped++;
                     continue;
@@ -1663,7 +1762,7 @@ struct fusion_server_tool_grep_search : fusion_server_tool {
                 }
 
                 long ctx_start = ctx_lines > 0 ? std::max<long>(0, (long) i - ctx_lines) : (long) i;
-                long ctx_end   = ctx_lines > 0 ? std::min<long>((long) lines.size() - 1, (long) i + ctx_lines) : (long) i;
+                long ctx_end = ctx_lines > 0 ? std::min<long>((long) lines.size() - 1, (long) i + ctx_lines) : (long) i;
 
                 for (long j = ctx_start; j <= ctx_end; j++) {
                     bool is_match = (j == (long) i);
@@ -1688,7 +1787,7 @@ struct fusion_server_tool_grep_search : fusion_server_tool {
             output_text << "[results truncated: time budget or unreadable directory]\n";
         }
 
-        return {{"plain_text_response", output_text.str()}};
+        return { { "plain_text_response", output_text.str() } };
     }
 };
 
@@ -1700,11 +1799,12 @@ struct fusion_server_tool_grep_search : fusion_server_tool {
 //
 
 static constexpr size_t FUSION_SERVER_TOOL_TASK_OUTPUT_MAX_BYTES = 256 * 1024;
-static constexpr size_t FUSION_SERVER_TOOL_TASK_READ_MAX_BYTES   = 16 * 1024;  // tail a read gives the model
-static constexpr size_t FUSION_SERVER_TOOL_TASKS_MAX_PER_CONV    = 8;          // detached tasks running in one conversation
-static constexpr size_t FUSION_SERVER_TOOL_TASKS_MAX             = 32;         // detached tasks kept, running and finished
-static constexpr int    FUSION_SERVER_TOOL_TASK_OUTPUT_EVENT_MS  = 500;        // at most one output event per task in this time
-static constexpr int    FUSION_SERVER_TOOL_TASK_BACKGROUND_AFTER = 1;          // seconds a background command runs attached by default, so early errors show
+static constexpr size_t FUSION_SERVER_TOOL_TASK_READ_MAX_BYTES = 16 * 1024;  // tail a read gives the model
+static constexpr size_t FUSION_SERVER_TOOL_TASKS_MAX_PER_CONV = 8;   // detached tasks running in one conversation
+static constexpr size_t FUSION_SERVER_TOOL_TASKS_MAX = 32;           // detached tasks kept, running and finished
+static constexpr int FUSION_SERVER_TOOL_TASK_OUTPUT_EVENT_MS = 500;  // at most one output event per task in this time
+static constexpr int FUSION_SERVER_TOOL_TASK_BACKGROUND_AFTER =
+    1;  // seconds a background command runs attached by default, so early errors show
 
 enum tools_task_status {
     TOOLS_TASK_STATUS_RUNNING,
@@ -1714,51 +1814,57 @@ enum tools_task_status {
 
 static std::string fusion_server_tools_task_status_to_string(tools_task_status status) {
     switch (status) {
-        case TOOLS_TASK_STATUS_RUNNING: return "running";
-        case TOOLS_TASK_STATUS_EXITED:  return "exited";
-        case TOOLS_TASK_STATUS_STOPPED: return "stopped";
-        default:                        return "unknown";
+        case TOOLS_TASK_STATUS_RUNNING:
+            return "running";
+        case TOOLS_TASK_STATUS_EXITED:
+            return "exited";
+        case TOOLS_TASK_STATUS_STOPPED:
+            return "stopped";
+        default:
+            return "unknown";
     }
 }
 
 static int64_t fusion_server_tools_task_now_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
 }
 
 struct tools_task {
-    int         id = 0;
-    std::string conv_id; // empty when the client sent none: the task can not be detached
+    int id = 0;
+    std::string conv_id;  // empty when the client sent none: the task can not be detached
     std::string command;
     std::string description;
     std::string cwd;
     std::string notify;
-    int64_t     started_at        = 0; // unix seconds
-    bool        detach_at_deadline = false; // a background command: its deadline moves it to the background instead of killing it
+    int64_t started_at = 0;  // unix seconds
+    bool detach_at_deadline =
+        false;  // a background command: its deadline moves it to the background instead of killing it
 
-    fusion_server_stream_session       output{"", FUSION_SERVER_TOOL_TASK_OUTPUT_MAX_BYTES};
-    std::atomic<bool>    stop{false};
-    std::atomic<int64_t> deadline_ms{0}; // steady clock, 0 for none
-    std::atomic<bool>    attached{true}; // written under tools_tasks::mutex, read without it
-    std::thread          pump;
-    std::mutex           pump_mutex; // guards pump, one joiner at a time
+    fusion_server_stream_session output{ "", FUSION_SERVER_TOOL_TASK_OUTPUT_MAX_BYTES };
+    std::atomic<bool> stop{ false };
+    std::atomic<int64_t> deadline_ms{ 0 };  // steady clock, 0 for none
+    std::atomic<bool> attached{ true };     // written under tools_tasks::mutex, read without it
+    std::thread pump;
+    std::mutex pump_mutex;  // guards pump, one joiner at a time
 
     // under tools_tasks::mutex
-    bool              timed_out    = false;
-    tools_task_status status       = TOOLS_TASK_STATUS_RUNNING;
-    int               exit_code    = -1;
-    size_t            model_offset = 0; // output the model has already read
+    bool timed_out = false;
+    tools_task_status status = TOOLS_TASK_STATUS_RUNNING;
+    int exit_code = -1;
+    size_t model_offset = 0;  // output the model has already read
 
     fusion_server_json fusion_server_to_json() const {
         fusion_server_json j = {
-            {"id",          id},
-            {"conv_id",     conv_id},
-            {"command",     command},
-            {"description", description},
-            {"cwd",         cwd},
-            {"notify",      notify},
-            {"started_at",  started_at},
-            {"status",      fusion_server_tools_task_status_to_string(status)},
-            {"offset",      output.fusion_server_total_size()},
+            { "id", id },
+            { "conv_id", conv_id },
+            { "command", command },
+            { "description", description },
+            { "cwd", cwd },
+            { "notify", notify },
+            { "started_at", started_at },
+            { "status", fusion_server_tools_task_status_to_string(status) },
+            { "offset", output.fusion_server_total_size() },
         };
         if (status != TOOLS_TASK_STATUS_RUNNING) {
             j["exit_code"] = exit_code;
@@ -1775,15 +1881,16 @@ using tools_task_ptr = std::shared_ptr<tools_task>;
 // the output of a task from offset, at most max_bytes of its tail, and where the next read starts
 struct tools_task_read {
     std::string text;
-    size_t      fusion_server_next    = 0;
-    size_t      skipped = 0; // bytes between offset and what text starts with, dropped or cut to max_bytes
+    size_t fusion_server_next = 0;
+    size_t skipped = 0;  // bytes between offset and what text starts with, dropped or cut to max_bytes
 };
 
 static tools_task_read fusion_server_tools_task_read_output(const tools_task & task, size_t offset, size_t max_bytes) {
     tools_task_read r;
-    if (task.output.fusion_server_read_available(offset, r.text) == fusion_server_stream_read_status::FUSION_SERVER_OFFSET_LOST) {
+    if (task.output.fusion_server_read_available(offset, r.text) ==
+        fusion_server_stream_read_status::FUSION_SERVER_OFFSET_LOST) {
         r.skipped = task.output.fusion_server_dropped_prefix() - offset;
-        offset    = task.output.fusion_server_dropped_prefix();
+        offset = task.output.fusion_server_dropped_prefix();
         task.output.fusion_server_read_available(offset, r.text);
     }
     r.fusion_server_next = offset + r.text.size();
@@ -1816,15 +1923,20 @@ struct fusion_server_tools_tasks {
     // starts args as a task attached to the calling exec
     // a command is killed after deadline_secs (0 for none), a background command moves to the background after deadline_secs instead
     // throws when a background command does not fit the limits
-    tools_task_ptr start(const std::vector<std::string> & args, const std::string & conv_id, const fusion_server_json & params, bool background, int deadline_secs) {
+    tools_task_ptr start(const std::vector<std::string> & args,
+                         const std::string & conv_id,
+                         const fusion_server_json & params,
+                         bool background,
+                         int deadline_secs) {
         auto task = std::make_shared<tools_task>();
-        task->conv_id           = conv_id;
-        task->command           = fusion_server_json_value(params, "command",     std::string());
-        task->description       = fusion_server_json_value(params, "description", std::string());
-        task->cwd               = fusion_server_json_value(params, "cwd",         std::string());
-        task->notify            = fusion_server_json_value(params, "notify",      std::string("exit"));
-        task->started_at        = (int64_t) std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        task->conv_id = conv_id;
+        task->command = fusion_server_json_value(params, "command", std::string());
+        task->description = fusion_server_json_value(params, "description", std::string());
+        task->cwd = fusion_server_json_value(params, "cwd", std::string());
+        task->notify = fusion_server_json_value(params, "notify", std::string("exit"));
+        task->started_at = (int64_t) std::chrono::duration_cast<std::chrono::seconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
         task->detach_at_deadline = background;
         if (background || deadline_secs > 0) {
             task->deadline_ms = fusion_server_tools_task_now_ms() + (int64_t) deadline_secs * 1000;
@@ -1845,9 +1957,7 @@ struct fusion_server_tools_tasks {
         }
         {
             std::lock_guard<std::mutex> lock(task->pump_mutex);
-            task->pump = std::thread([this, task, args]() {
-                run_task(task, args);
-            });
+            task->pump = std::thread([this, task, args]() { run_task(task, args); });
         }
         return task;
     }
@@ -1862,7 +1972,8 @@ struct fusion_server_tools_tasks {
                 return true;
             }
             if (task.conv_id.empty()) {
-                reason = "a background task belongs to a conversation: the client must send the X-Conversation-Id header";
+                reason =
+                    "a background task belongs to a conversation: the client must send the X-Conversation-Id header";
                 return false;
             }
             if (task.status != TOOLS_TASK_STATUS_RUNNING) {
@@ -1875,8 +1986,8 @@ struct fusion_server_tools_tasks {
                 reason = e.what();
                 return false;
             }
-            task.attached    = false;
-            task.deadline_ms = 0; // a detached task has no timeout
+            task.attached = false;
+            task.deadline_ms = 0;  // a detached task has no timeout
         }
         if (evicted) {
             join(*evicted);
@@ -1913,9 +2024,7 @@ struct fusion_server_tools_tasks {
     }
 
     // lock free, so it can be checked while holding the lock of the task output
-    bool is_attached(const tools_task & task) const {
-        return task.attached;
-    }
+    bool is_attached(const tools_task & task) const { return task.attached; }
 
     // the output the model has not read yet, marked as read
     tools_task_read read_for_model(tools_task & task) {
@@ -1945,21 +2054,21 @@ struct fusion_server_tools_tasks {
     void remove(tools_task & task) {
         {
             std::lock_guard<std::mutex> lock(mutex);
-            tasks.erase(std::remove_if(tasks.begin(), tasks.end(), [&task](const tools_task_ptr & t) {
-                return t.get() == &task;
-            }), tasks.end());
+            tasks.erase(std::remove_if(tasks.begin(), tasks.end(),
+                                       [&task](const tools_task_ptr & t) { return t.get() == &task; }),
+                        tasks.end());
         }
         join(task);
     }
 
     // SSE events of the detached tasks, see setup_tasks_routes
     fusion_server_response events;
-    std::atomic<int> next_client_id{0};
+    std::atomic<int> next_client_id{ 0 };
 
 private:
     std::mutex mutex;
     std::vector<tools_task_ptr> tasks;
-    std::mt19937 rng{std::random_device{}()};
+    std::mt19937 rng{ std::random_device{}() };
 
     // a random id, so a client can not guess the tasks of another conversation
     int new_id() {
@@ -1982,7 +2091,7 @@ private:
     // room for one more detached task of conv_id, evicting the oldest finished one when needed; under mutex
     tools_task_ptr fusion_server_make_room(const std::string & conv_id) {
         size_t running_in_conv = 0;
-        size_t detached        = 0;
+        size_t detached = 0;
         for (const auto & t : tasks) {
             if (t->attached) {
                 continue;
@@ -1993,7 +2102,9 @@ private:
             }
         }
         if (running_in_conv >= FUSION_SERVER_TOOL_TASKS_MAX_PER_CONV) {
-            throw std::runtime_error(fusion_common_string_format("this conversation already runs %zu background tasks, stop one first", FUSION_SERVER_TOOL_TASKS_MAX_PER_CONV));
+            throw std::runtime_error(
+                fusion_common_string_format("this conversation already runs %zu background tasks, stop one first",
+                                            FUSION_SERVER_TOOL_TASKS_MAX_PER_CONV));
         }
         if (detached < FUSION_SERVER_TOOL_TASKS_MAX) {
             return nullptr;
@@ -2002,16 +2113,19 @@ private:
             return !t->attached && t->status != TOOLS_TASK_STATUS_RUNNING;
         });
         if (it == tasks.end()) {
-            throw std::runtime_error(fusion_common_string_format("the server already runs %zu background tasks", FUSION_SERVER_TOOL_TASKS_MAX));
+            throw std::runtime_error(fusion_common_string_format("the server already runs %zu background tasks",
+                                                                 FUSION_SERVER_TOOL_TASKS_MAX));
         }
         tools_task_ptr evicted = *it;
         tasks.erase(it);
         return evicted;
     }
 
-    void notify_event(const std::string & event, const tools_task & task, fusion_server_json data = fusion_server_json::object()) {
+    void notify_event(const std::string & event,
+                      const tools_task & task,
+                      fusion_server_json data = fusion_server_json::object()) {
         auto result = std::make_unique<fusion_server_task_result_router>();
-        data["event"]   = event;
+        data["event"] = event;
         data["conv_id"] = task.conv_id;
         if (event == "task_output") {
             data["id"] = task.id;
@@ -2030,20 +2144,24 @@ private:
         // one output event per detached task at most every SERVER_TOOL_TASK_OUTPUT_EVENT_MS, the reader fetches the rest by offset
         auto flush = [&](bool force) {
             const auto now = clock::now();
-            if (dirty && (force || now - last_event >= std::chrono::milliseconds(FUSION_SERVER_TOOL_TASK_OUTPUT_EVENT_MS)) && !is_attached(task)) {
+            if (dirty &&
+                (force || now - last_event >= std::chrono::milliseconds(FUSION_SERVER_TOOL_TASK_OUTPUT_EVENT_MS)) &&
+                !is_attached(task)) {
                 dirty = false;
                 last_event = now;
-                notify_event("task_output", task, {{"offset", task.output.fusion_server_total_size()}});
+                notify_event("task_output", task, { { "offset", task.output.fusion_server_total_size() } });
             }
         };
 
-        const subprocess_job_result job = fusion_server_run_job(args, true, task.cwd, nullptr, 0,
+        const subprocess_job_result job = fusion_server_run_job(
+            args, true, task.cwd, nullptr, 0,
             [&](const char * buf, size_t len) {
                 task.output.append(buf, len);
                 dirty = true;
                 flush(false);
                 return true;
-            }, [&]() {
+            },
+            [&]() {
                 flush(false);
                 const int64_t deadline = task.deadline_ms.load();
                 if (deadline > 0 && fusion_server_tools_task_now_ms() >= deadline) {
@@ -2065,9 +2183,9 @@ private:
         bool attached;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            task.status    = task.timed_out || !task.stop ? TOOLS_TASK_STATUS_EXITED : TOOLS_TASK_STATUS_STOPPED;
+            task.status = task.timed_out || !task.stop ? TOOLS_TASK_STATUS_EXITED : TOOLS_TASK_STATUS_STOPPED;
             task.exit_code = job.exit_code;
-            attached       = task.attached;
+            attached = task.attached;
         }
         task.output.fusion_server_finalize();
         if (!attached) {
@@ -2096,7 +2214,8 @@ static std::string fusion_server_tools_task_report(const tools_task_read & r, co
     if (status == "running") {
         text += fusion_common_string_format("[background task %d running]", id);
     } else {
-        text += fusion_common_string_format("[background task %d %s, exit code: %d]", id, status.c_str(), task.at("exit_code").get<int>());
+        text += fusion_common_string_format("[background task %d %s, exit code: %d]", id, status.c_str(),
+                                            task.at("exit_code").get<int>());
     }
     return text;
 }
@@ -2105,8 +2224,8 @@ static std::string fusion_server_tools_task_report(const tools_task_read & r, co
 // exec_shell_command: run an arbitrary shell command
 //
 
-static constexpr size_t FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_OUTPUT_SIZE = 16 * 1024; // 16 KB
-static constexpr int    FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT     = 60;        // seconds
+static constexpr size_t FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_OUTPUT_SIZE = 16 * 1024;  // 16 KB
+static constexpr int FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT = 60;                // seconds
 
 struct fusion_server_tool_exec_shell_command : fusion_server_tool {
     fusion_server_tools_tasks * tasks;
@@ -2121,85 +2240,132 @@ struct fusion_server_tool_exec_shell_command : fusion_server_tool {
 
     fusion_server_json get_definition() const override {
         return {
-            {"type", "function"},
-            {"function", {
-                {"name", name},
-                {"description", "Execute a shell command and return its output (stdout and stderr combined)."},
-                {"parameters", {
-                    {"type", "object"},
-                    {"properties", {
-                        // first, so a client can show it while the command still streams; the tool ignores it
-                        {"description",     {{"type", "string"},  {"description", "Short plain-language description of what this command does, starting with a verb, e.g. 'List files in the project root'. 3 to 10 words. Shown to the user."}}},
-                        {"command",         {{"type", "string"},  {"description", "Shell command to execute"}}},
-                        {"timeout",         {{"type", "integer"}, {"description", fusion_common_string_format("Timeout in seconds (default 10, max %d), none for a background command", FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT)}}},
-                        {"max_output_size", {{"type", "integer"}, {"description", fusion_common_string_format("Maximum output size in bytes (default %zu)", FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_OUTPUT_SIZE)}}},
-                        {"background",      {{"type", "boolean"}, {"description", "Run the command as a background task (default false), for long-running commands such as dev servers, watchers, builds or downloads. It has no timeout: if it still runs after background_after_seconds, the call returns with a task id and the first output; read the new output and stop the task with background_task. Do not add `&` or `nohup` yourself."}}},
-                        {"notify",          {{"type", "string"},  {"enum", fusion_server_json::array({"exit", "progress", "none"})}, {"description", "For a background task: when you want to get an update without asking, on exit (default), on new output too, or never"}}},
-                        {"background_after_seconds", {{"type", "integer"}, {"description", fusion_common_string_format("For a background command: seconds to wait for its output before the call returns (default %d, max %d)", FUSION_SERVER_TOOL_TASK_BACKGROUND_AFTER, FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT)}}},
-                    }},
-                    {"required", fusion_server_json::array({"description", "command"})},
-                }},
-            }},
+            { "type", "function" },
+            { "function",
+              {
+                  { "name", name },
+                  { "description", "Execute a shell command and return its output (stdout and stderr combined)." },
+                  { "parameters",
+                    {
+                        { "type", "object" },
+                        { "properties",
+                          {
+                              // first, so a client can show it while the command still streams; the tool ignores it
+                              { "description",
+                                { { "type", "string" },
+                                  { "description",
+                                    "Short plain-language description of what this command does, starting with a verb, "
+                                    "e.g. 'List files in the project root'. 3 to 10 words. Shown to the user." } } },
+                              { "command", { { "type", "string" }, { "description", "Shell command to execute" } } },
+                              { "timeout",
+                                { { "type", "integer" },
+                                  { "description",
+                                    fusion_common_string_format(
+                                        "Timeout in seconds (default 10, max %d), none for a background command",
+                                        FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT) } } },
+                              { "max_output_size",
+                                { { "type", "integer" },
+                                  { "description", fusion_common_string_format(
+                                                       "Maximum output size in bytes (default %zu)",
+                                                       FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_OUTPUT_SIZE) } } },
+                              { "background",
+                                { { "type", "boolean" },
+                                  { "description",
+                                    "Run the command as a background task (default false), for long-running commands "
+                                    "such as dev servers, watchers, builds or downloads. It has no timeout: if it "
+                                    "still runs after background_after_seconds, the call returns with a task id and "
+                                    "the first output; read the new output and stop the task with background_task. Do "
+                                    "not add `&` or `nohup` yourself." } } },
+                              { "notify",
+                                { { "type", "string" },
+                                  { "enum", fusion_server_json::array({ "exit", "progress", "none" }) },
+                                  { "description",
+                                    "For a background task: when you want to get an update without asking, on exit "
+                                    "(default), on new output too, or never" } } },
+                              { "background_after_seconds",
+                                { { "type", "integer" },
+                                  { "description", fusion_common_string_format(
+                                                       "For a background command: seconds to wait for its output "
+                                                       "before the call returns (default %d, max %d)",
+                                                       FUSION_SERVER_TOOL_TASK_BACKGROUND_AFTER,
+                                                       FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT) } } },
+                          } },
+                        { "required", fusion_server_json::array({ "description", "command" }) },
+                    } },
+              } },
         };
     }
 
-    fusion_server_json invoke(fusion_server_json params, fusion_server_tool::stream * st, const std::function<bool()> & fusion_server_should_stop) const override {
-        std::string command   = params.at("command").get<std::string>();
-        int    timeout        = fusion_server_json_value(params, "timeout",         10);
-        size_t max_output     = (size_t) fusion_server_json_value(params, "max_output_size", (int) FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_OUTPUT_SIZE);
+    fusion_server_json invoke(fusion_server_json params,
+                              fusion_server_tool::stream * st,
+                              const std::function<bool()> & fusion_server_should_stop) const override {
+        std::string command = params.at("command").get<std::string>();
+        int timeout = fusion_server_json_value(params, "timeout", 10);
+        size_t max_output = (size_t) fusion_server_json_value(
+            params, "max_output_size", (int) FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_OUTPUT_SIZE);
 
-        timeout    = std::min(timeout,    FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT);
+        timeout = std::min(timeout, FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT);
         max_output = std::min(max_output, FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_OUTPUT_SIZE);
 
         // an isolate is always POSIX regardless of host OS, so it always gets `sh -c`
         // cmd gets the command as written: /d skips AutoRun, /s removes only the outer quotes
 #ifdef _WIN32
-        std::vector<std::string> args = !fusion_server_json_value(params, "runtime", std::string()).empty()
-            ? std::vector<std::string>{"sh", "-c", command}
-            : std::vector<std::string>{"cmd", "/d", "/s", "/c", "\"" + command + "\""};
+        std::vector<std::string> args = !fusion_server_json_value(params, "runtime", std::string()).empty() ?
+                                            std::vector<std::string>{ "sh", "-c", command } :
+                                            std::vector<std::string>{ "cmd", "/d", "/s", "/c", "\"" + command + "\"" };
 #else
-        std::vector<std::string> args = {"sh", "-c", command};
+        std::vector<std::string> args = { "sh", "-c", command };
 #endif
 
-        const std::string conv_id    = fusion_server_json_value(params, "conversation_id", std::string());
-        const bool        background = fusion_server_json_value(params, "background", false);
+        const std::string conv_id = fusion_server_json_value(params, "conversation_id", std::string());
+        const bool background = fusion_server_json_value(params, "background", false);
 
         // a tools runtime runs the command in an isolate, where a task can not follow it
         if (!fusion_server_json_value(params, "runtime", std::string()).empty()) {
             if (background) {
-                return {{"error", "background tasks do not run in a tools runtime yet"}};
+                return { { "error", "background tasks do not run in a tools runtime yet" } };
             }
             return run_in_runtime(args, params, max_output, timeout, st, fusion_server_should_stop);
         }
         if (background && conv_id.empty()) {
-            return {{"error", "a background task belongs to a conversation: the client must send the X-Conversation-Id header"}};
+            return {
+                { "error",
+                  "a background task belongs to a conversation: the client must send the X-Conversation-Id header" }
+            };
         }
 
         tools_task_ptr task;
         try {
             // a background command has no timeout, its deadline only moves it to the background
-            const int after = std::clamp(fusion_server_json_value(params, "background_after_seconds", FUSION_SERVER_TOOL_TASK_BACKGROUND_AFTER), 0, FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT);
+            const int after = std::clamp(
+                fusion_server_json_value(params, "background_after_seconds", FUSION_SERVER_TOOL_TASK_BACKGROUND_AFTER),
+                0, FUSION_SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT);
             task = tasks->start(args, conv_id, params, background, background ? after : timeout);
         } catch (const std::exception & e) {
-            return {{"error", e.what()}};
+            return { { "error", e.what() } };
         }
         if (st) {
-            st->fusion_server_push_data({{"exec_id", task->id}});
+            st->fusion_server_push_data({ { "exec_id", task->id } });
         }
         return wait_attached(*task, max_output, st, fusion_server_should_stop);
     }
 
-    fusion_server_json run_in_runtime(const std::vector<std::string> & args, const fusion_server_json & params, size_t max_output, int timeout,
-                        fusion_server_tool::stream * st, const std::function<bool()> & fusion_server_should_stop) const {
+    fusion_server_json run_in_runtime(const std::vector<std::string> & args,
+                                      const fusion_server_json & params,
+                                      size_t max_output,
+                                      int timeout,
+                                      fusion_server_tool::stream * st,
+                                      const std::function<bool()> & fusion_server_should_stop) const {
         auto io = fusion_server_make_tools_io(params);
 
         if (st) {
-            auto res = io->run(args, max_output, timeout, [st](const std::string & chunk) {
-                st->push(chunk);
-                return !st->alive || st->alive();
-            }, [st]() {
-                return st->alive && !st->alive();
-            });
+            auto res = io->run(
+                args, max_output, timeout,
+                [st](const std::string & chunk) {
+                    st->push(chunk);
+                    return !st->alive || st->alive();
+                },
+                [st]() { return st->alive && !st->alive(); });
             if (st->alive && !st->alive()) {
                 return fusion_server_json();
             }
@@ -2219,11 +2385,14 @@ struct fusion_server_tool_exec_shell_command : fusion_server_tool {
             text_output += " [exit due to timed out]";
         }
 
-        return {{"plain_text_response", text_output}};
+        return { { "plain_text_response", text_output } };
     }
 
     // waits for the command of an attached task, streaming its output, until it ends, the client leaves, or it is moved to the background
-    fusion_server_json wait_attached(tools_task & task, size_t max_output, fusion_server_tool::stream * st, const std::function<bool()> & fusion_server_should_stop) const {
+    fusion_server_json wait_attached(tools_task & task,
+                                     size_t max_output,
+                                     fusion_server_tool::stream * st,
+                                     const std::function<bool()> & fusion_server_should_stop) const {
         auto client_gone = [&]() {
             return st ? (st->alive && !st->alive()) : (fusion_server_should_stop && fusion_server_should_stop());
         };
@@ -2236,13 +2405,14 @@ struct fusion_server_tool_exec_shell_command : fusion_server_tool {
         }
         subprocess_output out(max_output, on_chunk);
         size_t consumed = 0;
-        task.output.fusion_server_read_from(0, [&](const char * buf, size_t len) {
-            out.add(buf, len);
-            consumed += len;
-            return true;
-        }, [&]() {
-            return !tasks->is_attached(task) || client_gone();
-        });
+        task.output.fusion_server_read_from(
+            0,
+            [&](const char * buf, size_t len) {
+                out.add(buf, len);
+                consumed += len;
+                return true;
+            },
+            [&]() { return !tasks->is_attached(task) || client_gone(); });
 
         std::string text = fusion_server_console_output_to_utf8(out.text);
         if (out.truncated) {
@@ -2250,12 +2420,13 @@ struct fusion_server_tool_exec_shell_command : fusion_server_tool {
         }
         if (!tasks->is_attached(task)) {
             tasks->mark_read(task, consumed);
-            const std::string tail = fusion_common_string_format("\n[moved to the background as task %d: read its output and stop it with background_task]", task.id);
+            const std::string tail = fusion_common_string_format(
+                "\n[moved to the background as task %d: read its output and stop it with background_task]", task.id);
             if (st) {
                 st->push(tail);
                 return fusion_server_json();
             }
-            return {{"plain_text_response", text + tail}, {"task_id", task.id}};
+            return { { "plain_text_response", text + tail }, { "task_id", task.id } };
         }
         if (!task.output.fusion_server_is_done()) {
             // the client left: a background command still moves to the background, any other is stopped
@@ -2277,7 +2448,7 @@ struct fusion_server_tool_exec_shell_command : fusion_server_tool {
             st->push(tail);
             return fusion_server_json();
         }
-        return {{"plain_text_response", text + tail}};
+        return { { "plain_text_response", text + tail } };
     }
 };
 
@@ -2295,51 +2466,66 @@ struct fusion_server_tool_background_task : fusion_server_tool {
 
     fusion_server_json get_definition() const override {
         return {
-            {"type", "function"},
-            {"function", {
-                {"name", name},
-                {"description", "List the background tasks started by exec_shell_command in this conversation, read the output a task printed since the last read, or stop a task."},
-                {"parameters", {
-                    {"type", "object"},
-                    {"properties", {
-                        {"action",  {{"type", "string"},  {"enum", fusion_server_json::array({"list", "output", "stop"})}}},
-                        {"task_id", {{"type", "integer"}, {"description", "Task to read or stop, not needed to list"}}},
-                    }},
-                    {"required", fusion_server_json::array({"action"})},
-                }},
-            }},
+            { "type", "function" },
+            { "function",
+              {
+                  { "name", name },
+                  { "description",
+                    "List the background tasks started by exec_shell_command in this conversation, read the output a "
+                    "task printed since the last read, or stop a task." },
+                  { "parameters",
+                    {
+                        { "type", "object" },
+                        { "properties",
+                          {
+                              { "action",
+                                { { "type", "string" },
+                                  { "enum", fusion_server_json::array({ "list", "output", "stop" }) } } },
+                              { "task_id",
+                                { { "type", "integer" },
+                                  { "description", "Task to read or stop, not needed to list" } } },
+                          } },
+                        { "required", fusion_server_json::array({ "action" }) },
+                    } },
+              } },
         };
     }
 
-    fusion_server_json invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
+    fusion_server_json
+    invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
         const std::string conv_id = fusion_server_json_value(params, "conversation_id", std::string());
         if (conv_id.empty()) {
-            return {{"error", "background tasks belong to a conversation: the client must send the X-Conversation-Id header"}};
+            return {
+                { "error",
+                  "background tasks belong to a conversation: the client must send the X-Conversation-Id header" }
+            };
         }
         const std::string action = params.at("action").get<std::string>();
 
         if (action == "list") {
             std::string text;
-            for (const auto & t : tasks->list({conv_id})) {
-                text += fusion_common_string_format("%d: %s", t.at("id").get<int>(), t.at("status").get<std::string>().c_str());
+            for (const auto & t : tasks->list({ conv_id })) {
+                text += fusion_common_string_format("%d: %s", t.at("id").get<int>(),
+                                                    t.at("status").get<std::string>().c_str());
                 if (t.contains("exit_code")) {
                     text += fusion_common_string_format(" (exit code: %d)", t.at("exit_code").get<int>());
                 }
                 text += ", " + t.at("command").get<std::string>() + "\n";
             }
-            return {{"plain_text_response", text.empty() ? "no background task" : text}};
+            return { { "plain_text_response", text.empty() ? "no background task" : text } };
         }
 
         tools_task_ptr task = tasks->get(fusion_server_json_value(params, "task_id", 0), conv_id);
         if (!task) {
-            return {{"error", "no such background task in this conversation"}};
+            return { { "error", "no such background task in this conversation" } };
         }
         if (action == "stop") {
             tasks->stop(*task);
         } else if (action != "output") {
-            return {{"error", "unknown action: " + action}};
+            return { { "error", "unknown action: " + action } };
         }
-        return {{"plain_text_response", fusion_server_tools_task_report(tasks->read_for_model(*task), tasks->fusion_server_to_json(*task))}};
+        return { { "plain_text_response", fusion_server_tools_task_report(tasks->read_for_model(*task),
+                                                                          tasks->fusion_server_to_json(*task)) } };
     }
 };
 
@@ -2357,32 +2543,38 @@ struct fusion_server_tool_write_file : fusion_server_tool {
 
     fusion_server_json get_definition() const override {
         return {
-            {"type", "function"},
-            {"function", {
-                {"name", name},
-                {"description", "Write content to a file, creating it (including parent directories) if it does not exist. May use with edit_file for more complex edits."},
-                {"parameters", {
-                    {"type", "object"},
-                    {"properties", {
-                        {"path",    {{"type", "string"}, {"description", "Path of the file to write"}}},
-                        {"content", {{"type", "string"}, {"description", "Content to write"}}},
-                    }},
-                    {"required", fusion_server_json::array({"path", "content"})},
-                }},
-            }},
+            { "type", "function" },
+            { "function",
+              {
+                  { "name", name },
+                  { "description",
+                    "Write content to a file, creating it (including parent directories) if it does not exist. May use "
+                    "with edit_file for more complex edits." },
+                  { "parameters",
+                    {
+                        { "type", "object" },
+                        { "properties",
+                          {
+                              { "path", { { "type", "string" }, { "description", "Path of the file to write" } } },
+                              { "content", { { "type", "string" }, { "description", "Content to write" } } },
+                          } },
+                        { "required", fusion_server_json::array({ "path", "content" }) },
+                    } },
+              } },
         };
     }
 
-    fusion_server_json invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
-        std::string path    = params.at("path").get<std::string>();
+    fusion_server_json
+    invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
+        std::string path = params.at("path").get<std::string>();
         std::string content = params.at("content").get<std::string>();
 
         auto io = fusion_server_make_tools_io(params);
         if (!io->write_file(path, content)) {
-            return {{"error", "failed to write file: " + path}};
+            return { { "error", "failed to write file: " + path } };
         }
 
-        return {{"result", "file written successfully"}, {"path", path}, {"bytes", content.size()}};
+        return { { "result", "file written successfully" }, { "path", path }, { "bytes", content.size() } };
     }
 };
 
@@ -2400,42 +2592,55 @@ struct fusion_server_tool_edit_file : fusion_server_tool {
 
     fusion_server_json get_definition() const override {
         return {
-            {"type", "function"},
-            {"function", {
-                {"name", name},
-                {"description",
+            { "type", "function" },
+            { "function",
+              {
+                  { "name", name },
+                  { "description",
                     "Edit a file using exact text replacement. Each edits[].old_text must be unique in the file "
                     "and is matched against the original content, not incrementally. Merge nearby changes into "
-                    "one edit instead of overlapping edits. Use write_file to replace the whole file."},
-                {"parameters", {
-                    {"type", "object"},
-                    {"properties", {
-                        {"path",  {{"type", "string"}, {"description", "Path to the file to edit"}}},
-                        {"edits", {
-                            {"type", "array"},
-                            {"description", "One or more exact text replacements to apply"},
-                            {"items", {
-                                {"type", "object"},
-                                {"properties", {
-                                    {"old_text", {{"type", "string"}, {"description", "Exact text to find; must be unique in the file and must not overlap with other edits"}}},
-                                    {"new_text", {{"type", "string"}, {"description", "Text to replace old_text with"}}},
-                                }},
-                                {"required", fusion_server_json::array({"old_text", "new_text"})},
-                            }},
-                        }},
-                    }},
-                    {"required", fusion_server_json::array({"path", "edits"})},
-                }},
-            }},
+                    "one edit instead of overlapping edits. Use write_file to replace the whole file." },
+                  { "parameters",
+                    {
+                        { "type", "object" },
+                        { "properties",
+                          {
+                              { "path", { { "type", "string" }, { "description", "Path to the file to edit" } } },
+                              { "edits",
+                                {
+                                    { "type", "array" },
+                                    { "description", "One or more exact text replacements to apply" },
+                                    { "items",
+                                      {
+                                          { "type", "object" },
+                                          { "properties",
+                                            {
+                                                { "old_text",
+                                                  { { "type", "string" },
+                                                    { "description",
+                                                      "Exact text to find; must be unique in the file and must not "
+                                                      "overlap with other edits" } } },
+                                                { "new_text",
+                                                  { { "type", "string" },
+                                                    { "description", "Text to replace old_text with" } } },
+                                            } },
+                                          { "required", fusion_server_json::array({ "old_text", "new_text" }) },
+                                      } },
+                                } },
+                          } },
+                        { "required", fusion_server_json::array({ "path", "edits" }) },
+                    } },
+              } },
         };
     }
 
-    fusion_server_json invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
+    fusion_server_json
+    invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
         std::string path = params.at("path").get<std::string>();
         const fusion_server_json & edits_json = params.at("edits");
 
         if (!edits_json.is_array() || edits_json.empty()) {
-            return {{"error", "\"edits\" must be a non-empty array"}};
+            return { { "error", "\"edits\" must be a non-empty array" } };
         }
 
         struct edit_req {
@@ -2449,7 +2654,8 @@ struct fusion_server_tool_edit_file : fusion_server_tool {
             er.old_text = e.at("old_text").get<std::string>();
             er.new_text = e.at("new_text").get<std::string>();
             if (er.old_text.empty()) {
-                return {{"error", fusion_common_string_format("edits[%zu].old_text must not be empty", edits.size())}};
+                return { { "error",
+                           fusion_common_string_format("edits[%zu].old_text must not be empty", edits.size()) } };
             }
             edits.push_back(std::move(er));
         }
@@ -2457,66 +2663,75 @@ struct fusion_server_tool_edit_file : fusion_server_tool {
         auto io = fusion_server_make_tools_io(params);
         std::string original_content;
         if (!io->read_file(path, original_content)) {
-            return {{"error", "failed to open file: " + path}};
+            return { { "error", "failed to open file: " + path } };
         }
 
         // does any old_text need fuzzy matching (no exact match found)?
         bool any_fuzzy = false;
         for (size_t i = 0; i < edits.size(); i++) {
-            if (original_content.find(edits[i].old_text) != std::string::npos) continue;
+            if (original_content.find(edits[i].old_text) != std::string::npos)
+                continue;
             std::string fuzzy_content = fusion_server_normalize_for_fuzzy_match(original_content);
-            std::string fuzzy_old     = fusion_server_normalize_for_fuzzy_match(edits[i].old_text);
+            std::string fuzzy_old = fusion_server_normalize_for_fuzzy_match(edits[i].old_text);
             if (fuzzy_content.find(fuzzy_old) == std::string::npos) {
-                return {{"error", fusion_common_string_format(
-                    "could not find edits[%zu].old_text in %s, it must match the file's current content exactly",
-                    i, path.c_str())}};
+                return {
+                    { "error",
+                      fusion_common_string_format(
+                          "could not find edits[%zu].old_text in %s, it must match the file's current content exactly",
+                          i, path.c_str()) }
+                };
             }
             any_fuzzy = true;
         }
 
-        std::string base_content = any_fuzzy ? fusion_server_normalize_for_fuzzy_match(original_content) : original_content;
+        std::string base_content =
+            any_fuzzy ? fusion_server_normalize_for_fuzzy_match(original_content) : original_content;
 
         // uniqueness check always uses fuzzy-normalized text, so a whitespace-only duplicate still counts
         std::vector<matched_edit> matched;
         matched.reserve(edits.size());
         for (size_t i = 0; i < edits.size(); i++) {
-            std::string needle = any_fuzzy ? fusion_server_normalize_for_fuzzy_match(edits[i].old_text) : edits[i].old_text;
-            size_t occurrences = fusion_server_count_occurrences(
-                fusion_server_normalize_for_fuzzy_match(original_content),
-                fusion_server_normalize_for_fuzzy_match(edits[i].old_text));
+            std::string needle =
+                any_fuzzy ? fusion_server_normalize_for_fuzzy_match(edits[i].old_text) : edits[i].old_text;
+            size_t occurrences =
+                fusion_server_count_occurrences(fusion_server_normalize_for_fuzzy_match(original_content),
+                                                fusion_server_normalize_for_fuzzy_match(edits[i].old_text));
             if (occurrences > 1) {
-                return {{"error", fusion_common_string_format(
-                    "found %zu occurrences of edits[%zu].old_text in %s, it must be unique",
-                    occurrences, i, path.c_str())}};
+                return { { "error", fusion_common_string_format(
+                                        "found %zu occurrences of edits[%zu].old_text in %s, it must be unique",
+                                        occurrences, i, path.c_str()) } };
             }
             size_t idx = base_content.find(needle);
-            matched.push_back({i, idx, needle.size(), edits[i].new_text});
+            matched.push_back({ i, idx, needle.size(), edits[i].new_text });
         }
 
-        std::sort(matched.begin(), matched.end(), [](const matched_edit & a, const matched_edit & b) {
-            return a.match_index < b.match_index;
-        });
+        std::sort(matched.begin(), matched.end(),
+                  [](const matched_edit & a, const matched_edit & b) { return a.match_index < b.match_index; });
         for (size_t i = 1; i < matched.size(); i++) {
             if (matched[i - 1].match_index + matched[i - 1].match_length > matched[i].match_index) {
-                return {{"error", fusion_common_string_format(
-                    "edits[%zu] and edits[%zu] overlap in %s; merge them into one edit or target disjoint regions",
-                    matched[i - 1].edit_index, matched[i].edit_index, path.c_str())}};
+                return { { "error", fusion_common_string_format("edits[%zu] and edits[%zu] overlap in %s; merge them "
+                                                                "into one edit or target disjoint regions",
+                                                                matched[i - 1].edit_index, matched[i].edit_index,
+                                                                path.c_str()) } };
             }
         }
 
-        std::string new_content = any_fuzzy
-            ? fusion_server_apply_replacements_preserving_unchanged_lines(original_content, base_content, matched)
-            : fusion_server_apply_replacements(base_content, matched, 0);
+        std::string new_content =
+            any_fuzzy ?
+                fusion_server_apply_replacements_preserving_unchanged_lines(original_content, base_content, matched) :
+                fusion_server_apply_replacements(base_content, matched, 0);
 
         if (new_content == original_content) {
-            return {{"error", "no changes made: the replacement(s) produced identical content"}};
+            return { { "error", "no changes made: the replacement(s) produced identical content" } };
         }
 
         if (!io->write_file(path, new_content)) {
-            return {{"error", "failed to write file: " + path}};
+            return { { "error", "failed to write file: " + path } };
         }
 
-        return {{"result", "file edited successfully"}, {"path", path}, {"edits_applied", (int) matched.size()}};
+        return { { "result", "file edited successfully" },
+                 { "path", path },
+                 { "edits_applied", (int) matched.size() } };
     }
 
 private:
@@ -2529,7 +2744,8 @@ private:
         std::string s = line.substr(0, end);
 
         auto replace_all = [](std::string & str, const std::string & from, const std::string & to) {
-            if (from.empty()) return;
+            if (from.empty())
+                return;
             size_t pos = 0;
             while ((pos = str.find(from, pos)) != std::string::npos) {
                 str.replace(pos, from.size(), to);
@@ -2538,26 +2754,26 @@ private:
         };
 
         // smart single quotes -> '
-        for (unsigned char b : {0x98, 0x99, 0x9A, 0x9B}) {
+        for (unsigned char b : { 0x98, 0x99, 0x9A, 0x9B }) {
             replace_all(s, std::string("\xE2\x80") + (char) b, "'");
         }
         // smart double quotes -> "
-        for (unsigned char b : {0x9C, 0x9D, 0x9E, 0x9F}) {
+        for (unsigned char b : { 0x9C, 0x9D, 0x9E, 0x9F }) {
             replace_all(s, std::string("\xE2\x80") + (char) b, "\"");
         }
         // various dashes -> -
         for (unsigned char b = 0x90; b <= 0x95; b++) {
             replace_all(s, std::string("\xE2\x80") + (char) b, "-");
         }
-        replace_all(s, "\xE2\x88\x92", "-"); // minus sign
+        replace_all(s, "\xE2\x88\x92", "-");  // minus sign
         // special spaces -> ' '
-        replace_all(s, "\xC2\xA0", " "); // no-break space
+        replace_all(s, "\xC2\xA0", " ");  // no-break space
         for (unsigned char b = 0x82; b <= 0x8A; b++) {
             replace_all(s, std::string("\xE2\x80") + (char) b, " ");
         }
-        replace_all(s, "\xE2\x80\xAF", " "); // narrow no-break space
-        replace_all(s, "\xE2\x81\x9F", " "); // medium mathematical space
-        replace_all(s, "\xE3\x80\x80", " "); // ideographic space
+        replace_all(s, "\xE2\x80\xAF", " ");  // narrow no-break space
+        replace_all(s, "\xE2\x81\x9F", " ");  // medium mathematical space
+        replace_all(s, "\xE3\x80\x80", " ");  // ideographic space
 
         return s;
     }
@@ -2569,10 +2785,11 @@ private:
         size_t start = 0;
         while (true) {
             size_t nl = content.find('\n', start);
-            bool   is_last = nl == std::string::npos;
+            bool is_last = nl == std::string::npos;
             std::string line = is_last ? content.substr(start) : content.substr(start, nl - start);
             result += fusion_server_normalize_line_for_fuzzy_match(line);
-            if (is_last) break;
+            if (is_last)
+                break;
             result += '\n';
             start = nl + 1;
         }
@@ -2604,7 +2821,7 @@ private:
         std::vector<line_span> spans;
         size_t offset = 0;
         for (const auto & line : fusion_server_split_lines_with_endings(content)) {
-            spans.push_back({offset, offset + line.size()});
+            spans.push_back({ offset, offset + line.size() });
             offset += line.size();
         }
         return spans;
@@ -2612,7 +2829,8 @@ private:
 
     // count non-overlapping occurrences of `needle` in `content`
     static size_t fusion_server_count_occurrences(const std::string & content, const std::string & needle) {
-        if (needle.empty()) return 0;
+        if (needle.empty())
+            return 0;
         size_t count = 0, pos = 0;
         while ((pos = content.find(needle, pos)) != std::string::npos) {
             count++;
@@ -2622,17 +2840,16 @@ private:
     }
 
     struct matched_edit {
-        size_t      edit_index;
-        size_t      match_index;  // offset into the "base content" (see below)
-        size_t      match_length;
+        size_t edit_index;
+        size_t match_index;  // offset into the "base content" (see below)
+        size_t match_length;
         std::string new_text;
     };
 
     // replacements must be sorted ascending by match_index and non-overlapping
-    static std::string fusion_server_apply_replacements(
-            const std::string & content,
-            const std::vector<matched_edit> & replacements,
-            size_t offset) {
+    static std::string fusion_server_apply_replacements(const std::string & content,
+                                                        const std::vector<matched_edit> & replacements,
+                                                        size_t offset) {
         std::string result = content;
         for (auto it = replacements.rbegin(); it != replacements.rend(); ++it) {
             size_t local_index = it->match_index - offset;
@@ -2642,12 +2859,13 @@ private:
     }
 
     // widen a replacement's byte range to the line(s) of `lines` it touches
-    static bool fusion_server_get_replacement_line_range(
-            const std::vector<line_span> & lines,
-            size_t match_index, size_t match_length,
-            size_t & out_start_line, size_t & out_end_line /* exclusive */) {
+    static bool fusion_server_get_replacement_line_range(const std::vector<line_span> & lines,
+                                                         size_t match_index,
+                                                         size_t match_length,
+                                                         size_t & out_start_line,
+                                                         size_t & out_end_line /* exclusive */) {
         size_t replacement_start = match_index;
-        size_t replacement_end   = match_index + match_length;
+        size_t replacement_end = match_index + match_length;
 
         size_t start_line = (size_t) -1;
         for (size_t i = 0; i < lines.size(); i++) {
@@ -2656,42 +2874,45 @@ private:
                 break;
             }
         }
-        if (start_line == (size_t) -1) return false;
+        if (start_line == (size_t) -1)
+            return false;
 
         size_t end_line = start_line;
         while (end_line < lines.size() && lines[end_line].end < replacement_end) {
             end_line++;
         }
-        if (end_line >= lines.size()) return false;
+        if (end_line >= lines.size())
+            return false;
 
         out_start_line = start_line;
-        out_end_line   = end_line + 1;
+        out_end_line = end_line + 1;
         return true;
     }
 
     // like apply_replacements, but untouched lines come from `original_content`
     static std::string fusion_server_apply_replacements_preserving_unchanged_lines(
-            const std::string & original_content,
-            const std::string & base_content,
-            const std::vector<matched_edit> & replacements /* ascending, non-overlapping */) {
+        const std::string & original_content,
+        const std::string & base_content,
+        const std::vector<matched_edit> & replacements /* ascending, non-overlapping */) {
         auto original_lines = fusion_server_split_lines_with_endings(original_content);
-        auto base_lines      = fusion_server_get_line_spans(base_content);
+        auto base_lines = fusion_server_get_line_spans(base_content);
 
         struct group {
             size_t start_line;
-            size_t end_line; // exclusive
+            size_t end_line;  // exclusive
             std::vector<matched_edit> reps;
         };
         std::vector<group> groups;
 
         for (const auto & rep : replacements) {
             size_t start_line = 0, end_line = 0;
-            fusion_server_get_replacement_line_range(base_lines, rep.match_index, rep.match_length, start_line, end_line);
+            fusion_server_get_replacement_line_range(base_lines, rep.match_index, rep.match_length, start_line,
+                                                     end_line);
             if (!groups.empty() && start_line < groups.back().end_line) {
                 groups.back().end_line = std::max(groups.back().end_line, end_line);
                 groups.back().reps.push_back(rep);
             } else {
-                groups.push_back({start_line, end_line, {rep}});
+                groups.push_back({ start_line, end_line, { rep } });
             }
         }
 
@@ -2703,7 +2924,7 @@ private:
             }
 
             size_t group_start_offset = base_lines[g.start_line].start;
-            size_t group_end_offset   = base_lines[g.end_line - 1].end;
+            size_t group_end_offset = base_lines[g.end_line - 1].end;
             std::string slice = base_content.substr(group_start_offset, group_end_offset - group_start_offset);
             result += fusion_server_apply_replacements(slice, g.reps, group_start_offset);
 
@@ -2722,7 +2943,7 @@ private:
 //
 
 static constexpr size_t FUSION_SERVER_TOOL_GET_INFO_MAX_OUTPUT = 4096;
-static constexpr int    FUSION_SERVER_TOOL_GET_INFO_TIMEOUT    = 5; // seconds
+static constexpr int FUSION_SERVER_TOOL_GET_INFO_TIMEOUT = 5;  // seconds
 
 struct fusion_server_tool_get_info : fusion_server_tool {
     fusion_server_tool_get_info() {
@@ -2734,28 +2955,31 @@ struct fusion_server_tool_get_info : fusion_server_tool {
 
     fusion_server_json get_definition() const override {
         return {
-            {"type", "function"},
-            {"function", {
-                {"name", name},
-                {"description", "Returns runtime info: the OS name/version and the current working directory"},
-                {"parameters", {
-                    {"type", "object"},
-                    {"properties", fusion_server_json::object()},
-                }},
-            }},
+            { "type", "function" },
+            { "function",
+              {
+                  { "name", name },
+                  { "description", "Returns runtime info: the OS name/version and the current working directory" },
+                  { "parameters",
+                    {
+                        { "type", "object" },
+                        { "properties", fusion_server_json::object() },
+                    } },
+              } },
         };
     }
 
-    fusion_server_json invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
+    fusion_server_json
+    invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> &) const override {
         auto io = fusion_server_make_tools_io(params);
 
         // inside an isolate, we always use the linux command
 #ifdef _WIN32
-        std::vector<std::string> args = !fusion_server_json_value(params, "runtime", std::string()).empty()
-            ? std::vector<std::string>{"uname", "-a"}
-            : std::vector<std::string>{"cmd", "/c", "ver"};
+        std::vector<std::string> args = !fusion_server_json_value(params, "runtime", std::string()).empty() ?
+                                            std::vector<std::string>{ "uname", "-a" } :
+                                            std::vector<std::string>{ "cmd", "/c", "ver" };
 #else
-        std::vector<std::string> args = {"uname", "-a"};
+        std::vector<std::string> args = { "uname", "-a" };
 #endif
 
         auto res = io->run(args, FUSION_SERVER_TOOL_GET_INFO_MAX_OUTPUT, FUSION_SERVER_TOOL_GET_INFO_TIMEOUT);
@@ -2769,27 +2993,28 @@ struct fusion_server_tool_get_info : fusion_server_tool {
                 std::error_code ec;
                 cwd = fs::current_path(ec).generic_string();
             } else {
-                auto pwd = io->run({"pwd"}, FUSION_SERVER_TOOL_GET_INFO_MAX_OUTPUT, FUSION_SERVER_TOOL_GET_INFO_TIMEOUT);
+                auto pwd =
+                    io->run({ "pwd" }, FUSION_SERVER_TOOL_GET_INFO_MAX_OUTPUT, FUSION_SERVER_TOOL_GET_INFO_TIMEOUT);
                 cwd = pwd.exit_code == 0 && !pwd.timed_out ? fusion_common_string_strip(pwd.output) : "unknown";
             }
         }
 
         return {
-            {"os",  os_info},
-            {"cwd", cwd},
+            { "os", os_info },
+            { "cwd", cwd },
         };
     }
 };
 
 struct fusion_server_tool_stream_result : fusion_server_task_result {
     std::string chunk;
-    fusion_server_json data; // fields sent beside the chunk, e.g. the exec_id of a command
+    fusion_server_json data;  // fields sent beside the chunk, e.g. the exec_id of a command
     bool done = false;
     std::string error_msg;
 
     fusion_server_json fusion_server_to_json() override {
         if (!done) {
-            fusion_server_json result = {{"chunk", chunk}};
+            fusion_server_json result = { { "chunk", chunk } };
             if (data.is_object()) {
                 for (const auto & item : data.items()) {
                     result[item.key()] = item.value();
@@ -2797,7 +3022,7 @@ struct fusion_server_tool_stream_result : fusion_server_task_result {
             }
             return result;
         } else {
-            fusion_server_json result = {{"done", true}};
+            fusion_server_json result = { { "done", true } };
             if (!error_msg.empty()) {
                 result["error"] = error_msg;
             }
@@ -2807,23 +3032,24 @@ struct fusion_server_tool_stream_result : fusion_server_task_result {
 };
 
 void fusion_server_tool::stream::push(const std::string & chunk) {
-    if (chunk.empty()) return;
+    if (chunk.empty())
+        return;
     auto r = std::make_unique<fusion_server_tool_stream_result>();
-    r->id    = id;
+    r->id = id;
     r->chunk = chunk;
     qr.send(std::move(r));
 }
 
 void fusion_server_tool::stream::fusion_server_push_data(const fusion_server_json & data) {
     auto r = std::make_unique<fusion_server_tool_stream_result>();
-    r->id   = id;
+    r->id = id;
     r->data = data;
     qr.send(std::move(r));
 }
 
 struct fusion_server_tools_res : fusion_server_http_res {
     std::thread worker;
-    fusion_server_response * qr = nullptr; // set only for streaming responses
+    fusion_server_response * qr = nullptr;  // set only for streaming responses
     int id = -1;
 
     ~fusion_server_tools_res() override {
@@ -2845,12 +3071,11 @@ struct fusion_server_mcp_tool : fusion_server_tool {
     fusion_server_mcp_tool_def def;
     fusion_server_mcp & mcp_mgr;
 
-    fusion_server_mcp_tool(fusion_server_mcp_tool_def d, fusion_server_mcp & mgr)
-        : fusion_server_name(d.fusion_server_name)
-        , tool_name(d.name)
-        , def(std::move(d))
-        , mcp_mgr(mgr)
-    {
+    fusion_server_mcp_tool(fusion_server_mcp_tool_def d, fusion_server_mcp & mgr) :
+        fusion_server_name(d.fusion_server_name),
+        tool_name(d.name),
+        def(std::move(d)),
+        mcp_mgr(mgr) {
         name = fusion_server_name + "_" + tool_name;
         display_name = name;
         permission_write = false;
@@ -2872,16 +3097,19 @@ struct fusion_server_mcp_tool : fusion_server_tool {
             schema = fusion_server_json::object();
         }
         return {
-            {"type", "function"},
-            {"function", {
-                {"name", name},
-                {"description", def.description},
-                {"parameters", schema},
-            }},
+            { "type", "function" },
+            { "function",
+              {
+                  { "name", name },
+                  { "description", def.description },
+                  { "parameters", schema },
+              } },
         };
     }
 
-    fusion_server_json invoke(fusion_server_json params, fusion_server_tool::stream *, const std::function<bool()> & fusion_server_should_stop) const override {
+    fusion_server_json invoke(fusion_server_json params,
+                              fusion_server_tool::stream *,
+                              const std::function<bool()> & fusion_server_should_stop) const override {
         return mcp_mgr.fusion_server_call_tool(fusion_server_name, tool_name, params, fusion_server_should_stop);
     }
 };
@@ -2914,7 +3142,7 @@ struct fusion_server_tools_container_runtime : fusion_server_tools_runtime {
             throw std::runtime_error("unknown --tools-runtime option: " + spec);
         }
 
-        bin   = parsed.bin;
+        bin = parsed.bin;
         image = parsed.arg;
         if (image.empty()) {
             throw std::runtime_error("--tools-runtime " + bin + ":<image> requires an image name");
@@ -2942,7 +3170,7 @@ private:
     std::string bin;
     std::string image;
     std::string container_id;
-    fusion_common_subproc proc; // `<engine> run` client that keeps the container alive
+    fusion_common_subproc proc;  // `<engine> run` client that keeps the container alive
     std::mutex mutex;
 
     // spawns "<engine> run --rm -i <image> sh" and keeps its stdin open; the shell blocks reading stdin,
@@ -2952,14 +3180,16 @@ private:
         proc.join();
 
         std::error_code ec;
-        fs::path cidfile = fs::temp_directory_path(ec) / fusion_common_string_format(
-            "fusion-tools-runtime-cid-%zu.tmp", std::hash<std::thread::id>{}(std::this_thread::get_id()));
+        fs::path cidfile = fs::temp_directory_path(ec) /
+                           fusion_common_string_format("fusion-tools-runtime-cid-%zu.tmp",
+                                                       std::hash<std::thread::id>{}(std::this_thread::get_id()));
         fs::remove(cidfile, ec);
 
-        std::vector<std::string> args = {bin, "run", "--rm", "-i", "--cidfile", cidfile.generic_string(), image, "sh"};
-        int options = subprocess_option_no_window
-                    | subprocess_option_inherit_environment
-                    | subprocess_option_search_user_path;
+        std::vector<std::string> args = {
+            bin, "run", "--rm", "-i", "--cidfile", cidfile.generic_string(), image, "sh"
+        };
+        int options =
+            subprocess_option_no_window | subprocess_option_inherit_environment | subprocess_option_search_user_path;
         if (!proc.create(args, options)) {
             throw std::runtime_error("failed to spawn " + bin + " container for tools runtime (image: " + image + ")");
         }
@@ -2967,8 +3197,10 @@ private:
         std::string cid;
         for (int i = 0; i < 100 && cid.empty(); i++) {
             std::ifstream f(cidfile);
-            if (f) std::getline(f, cid);
-            if (cid.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (f)
+                std::getline(f, cid);
+            if (cid.empty())
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
         fs::remove(cidfile, ec);
         if (cid.empty()) {
@@ -2979,11 +3211,14 @@ private:
     }
 };
 
-static fusion_server_tool & fusion_server_find_tool(std::vector<std::unique_ptr<fusion_server_tool>> & tools, const std::string & name, bool require_stream) {
+static fusion_server_tool & fusion_server_find_tool(std::vector<std::unique_ptr<fusion_server_tool>> & tools,
+                                                    const std::string & name,
+                                                    bool require_stream) {
     for (auto & t : tools) {
         if (t->name == name) {
             if (require_stream && !t->support_stream) {
-                throw std::invalid_argument(fusion_common_string_format("tool \"%s\" does not support stream = true", name.c_str()));
+                throw std::invalid_argument(
+                    fusion_common_string_format("tool \"%s\" does not support stream = true", name.c_str()));
             }
             return *t;
         }
@@ -3018,7 +3253,9 @@ static std::string fusion_server_str_to_lower(const std::string & value) {
     return lowered;
 }
 
-static std::string fusion_server_get_header(const std::map<std::string, std::string> & headers, const std::string & key, std::string default_value = "") {
+static std::string fusion_server_get_header(const std::map<std::string, std::string> & headers,
+                                            const std::string & key,
+                                            std::string default_value = "") {
     const auto lowered_key = fusion_server_str_to_lower(key);
     for (const auto & h : headers) {
         if (fusion_server_str_to_lower(h.first) == lowered_key) {
@@ -3038,13 +3275,13 @@ static std::unique_ptr<fusion_server_tools_runtime> fusion_server_make_tools_run
     if (container_runtime_spec::parse(spec, parsed) && !parsed.attach) {
         return std::make_unique<fusion_server_tools_container_runtime>(spec);
     }
-    fusion_server_make_tools_io({{"runtime", spec}}); // nothing to own, just reject a bad spec now
+    fusion_server_make_tools_io({ { "runtime", spec } });  // nothing to own, just reject a bad spec now
     return std::make_unique<fusion_server_tools_static_runtime>(spec);
 }
 
 void fusion_server_tools::fusion_server_setup(const std::vector<std::string> & enabled_tools,
-                         fusion_server_mcp & mcp_mgr,
-                         const std::string & tools_runtime) {
+                                              fusion_server_mcp & mcp_mgr,
+                                              const std::string & tools_runtime) {
     if (!tools_runtime.empty()) {
         runtime = fusion_server_make_tools_runtime(tools_runtime);
     }
@@ -3067,12 +3304,12 @@ void fusion_server_tools::fusion_server_setup(const std::vector<std::string> & e
 
         // validate that every requested tool is known
         for (const auto & name : enabled_tools) {
-            if (name == "all") continue;
+            if (name == "all")
+                continue;
             if (std::find(known_names.begin(), known_names.end(), name) == known_names.end()) {
-                throw std::runtime_error(fusion_common_string_format(
-                    "unknown tool \"%s\". available tools: %s",
-                    name.c_str(),
-                    fusion_common_string_join(known_names, ", ").c_str()));
+                throw std::runtime_error(
+                    fusion_common_string_format("unknown tool \"%s\". available tools: %s", name.c_str(),
+                                                fusion_common_string_join(known_names, ", ").c_str()));
             }
         }
 
@@ -3095,7 +3332,7 @@ void fusion_server_tools::fusion_server_setup(const std::vector<std::string> & e
             std::string mcp_name = def.fusion_server_name + "_" + def.name;
             if (seen_names.count(mcp_name)) {
                 FUSION_SRV_WRN("MCP tool \"%s\" from server \"%s\" collides with an existing tool, skipping\n",
-                    mcp_name.c_str(), def.fusion_server_name.c_str());
+                               mcp_name.c_str(), def.fusion_server_name.c_str());
                 continue;
             }
             seen_names.insert(mcp_name);
@@ -3118,7 +3355,8 @@ void fusion_server_tools::fusion_server_setup(const std::vector<std::string> & e
         } catch (const std::exception & e) {
             FUSION_SRV_ERR("got exception: %s\n", e.what());
             res->status = 500;
-            res->data   = fusion_server_safe_json_to_str(fusion_server_format_error_response(e.what(), FUSION_SERVER_ERROR_TYPE_SERVER));
+            res->data = fusion_server_safe_json_to_str(
+                fusion_server_format_error_response(e.what(), FUSION_SERVER_ERROR_TYPE_SERVER));
         }
         return res;
     };
@@ -3149,7 +3387,9 @@ void fusion_server_tools::fusion_server_setup(const std::vector<std::string> & e
             if (runtime) {
                 if (!runtime_header.empty()) {
                     res->status = 403;
-                    res->data   = fusion_server_safe_json_to_str(fusion_server_format_error_response("x-tool-runtime is not allowed when --tools-runtime is set", FUSION_SERVER_ERROR_TYPE_PERMISSION));
+                    res->data = fusion_server_safe_json_to_str(
+                        fusion_server_format_error_response("x-tool-runtime is not allowed when --tools-runtime is set",
+                                                            FUSION_SERVER_ERROR_TYPE_PERMISSION));
                     return res;
                 }
                 params["runtime"] = runtime->spec();
@@ -3182,9 +3422,8 @@ void fusion_server_tools::fusion_server_setup(const std::vector<std::string> & e
                 res->id = id;
 
                 res->worker = std::thread([this, id, &req, &tool, params]() mutable {
-                    fusion_server_tool::stream st{queue_res, id, [&req]() {
-                        return !req.fusion_server_should_stop();
-                    }};
+                    fusion_server_tool::stream st{ queue_res, id,
+                                                   [&req]() { return !req.fusion_server_should_stop(); } };
 
                     auto done = std::make_unique<fusion_server_tool_stream_result>();
                     try {
@@ -3194,14 +3433,14 @@ void fusion_server_tools::fusion_server_setup(const std::vector<std::string> & e
                     } catch (...) {
                         done->error_msg = "An unknown error occurred";
                     }
-                    done->id    = st.id;
-                    done->done  = true;
+                    done->id = st.id;
+                    done->done = true;
                     st.qr.send(std::move(done));
                 });
 
                 res->content_type = "text/event-stream";
                 res->status = 200;
-                res->fusion_server_next   = [this, id](std::string & output) -> bool {
+                res->fusion_server_next = [this, id](std::string & output) -> bool {
                     auto result = queue_res.recv(id);
                     auto * r = dynamic_cast<fusion_server_tool_stream_result *>(result.get());
                     FUSION_TENSOR_ASSERT(r != nullptr);
@@ -3215,18 +3454,21 @@ void fusion_server_tools::fusion_server_setup(const std::vector<std::string> & e
             } else {
                 fusion_server_json result = tool.invoke(params, nullptr, req.fusion_server_should_stop);
                 res->status = 200;
-                res->data   = fusion_server_safe_json_to_str(result);
+                res->data = fusion_server_safe_json_to_str(result);
             }
         } catch (const fusion_common_json_error & e) {
             res->status = 400;
-            res->data   = fusion_server_safe_json_to_str(fusion_server_format_error_response(e.what(), FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST));
+            res->data = fusion_server_safe_json_to_str(
+                fusion_server_format_error_response(e.what(), FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST));
         } catch (const std::invalid_argument & e) {
             res->status = 404;
-            res->data   = fusion_server_safe_json_to_str(fusion_server_format_error_response(e.what(), FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST));
+            res->data = fusion_server_safe_json_to_str(
+                fusion_server_format_error_response(e.what(), FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST));
         } catch (const std::exception & e) {
             FUSION_SRV_ERR("got exception: %s\n", e.what());
             res->status = 500;
-            res->data   = fusion_server_safe_json_to_str(fusion_server_format_error_response(e.what(), FUSION_SERVER_ERROR_TYPE_SERVER));
+            res->data = fusion_server_safe_json_to_str(
+                fusion_server_format_error_response(e.what(), FUSION_SERVER_ERROR_TYPE_SERVER));
         }
         return res;
     };
@@ -3244,16 +3486,15 @@ struct tools_tasks_client {
     tools_tasks_client(fusion_server_response & events, int id) : events(events), id(id) {
         events.fusion_server_add_waiting_task_id(id);
     }
-    ~tools_tasks_client() {
-        events.fusion_server_remove_waiting_task_id(id);
-    }
+    ~tools_tasks_client() { events.fusion_server_remove_waiting_task_id(id); }
 };
 
 void fusion_server_tools::fusion_server_setup_tasks_routes() {
     auto res_error = [](int status, const std::string & msg) {
         auto res = std::make_unique<fusion_server_http_res>();
         res->status = status;
-        res->data   = fusion_server_safe_json_to_str(fusion_server_format_error_response(msg, status == 404 ? FUSION_SERVER_ERROR_TYPE_NOT_FOUND : FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST));
+        res->data = fusion_server_safe_json_to_str(fusion_server_format_error_response(
+            msg, status == 404 ? FUSION_SERVER_ERROR_TYPE_NOT_FOUND : FUSION_SERVER_ERROR_TYPE_INVALID_REQUEST));
         return res;
     };
     // the task a request names, only within the conversation it names too
@@ -3283,19 +3524,23 @@ void fusion_server_tools::fusion_server_setup_tasks_routes() {
             return res_error(400, "conv_ids is required");
         }
         auto client = std::make_shared<tools_tasks_client>(tasks->events, tasks->next_client_id.fetch_add(1));
-        std::string snapshot = "data: " + fusion_server_safe_json_to_str({{"event", "snapshot"}, {"tasks", tasks->list(conv_ids)}}) + "\n\n";
+        std::string snapshot =
+            "data: " + fusion_server_safe_json_to_str({ { "event", "snapshot" }, { "tasks", tasks->list(conv_ids) } }) +
+            "\n\n";
 
         auto res = std::make_unique<fusion_server_http_res>();
-        res->status       = 200;
+        res->status = 200;
         res->content_type = "text/event-stream";
-        res->fusion_server_next = [client, conv_ids, snapshot = std::move(snapshot), &req](std::string & output) mutable -> bool {
+        res->fusion_server_next = [client, conv_ids, snapshot = std::move(snapshot),
+                                   &req](std::string & output) mutable -> bool {
             if (!snapshot.empty()) {
                 output = std::move(snapshot);
                 snapshot.clear();
                 return true;
             }
-            for (int idle = 0; ; idle++) {
-                fusion_server_task_result_ptr result = client->events.fusion_server_recv_with_timeout({client->id}, 1);
+            for (int idle = 0;; idle++) {
+                fusion_server_task_result_ptr result =
+                    client->events.fusion_server_recv_with_timeout({ client->id }, 1);
                 if (req.fusion_server_should_stop()) {
                     return false;
                 }
@@ -3317,7 +3562,8 @@ void fusion_server_tools::fusion_server_setup_tasks_routes() {
     };
 
     // GET /tools/tasks/output?conv_id=c&id=n&from=offset: the output of a task since an offset
-    handle_tasks_output = [this, res_error, find_task](const fusion_server_http_req & req) -> fusion_server_http_res_ptr {
+    handle_tasks_output = [this, res_error,
+                           find_task](const fusion_server_http_req & req) -> fusion_server_http_res_ptr {
         tools_task_ptr task = find_task(req);
         if (!task) {
             return res_error(404, "no such background task in this conversation");
@@ -3328,10 +3574,11 @@ void fusion_server_tools::fusion_server_setup_tasks_routes() {
         } catch (...) {
             return res_error(400, "from must be an offset");
         }
-        const tools_task_read r = fusion_server_tools_task_read_output(*task, from, FUSION_SERVER_TOOL_TASK_OUTPUT_MAX_BYTES);
+        const tools_task_read r =
+            fusion_server_tools_task_read_output(*task, from, FUSION_SERVER_TOOL_TASK_OUTPUT_MAX_BYTES);
         fusion_server_json data = tasks->fusion_server_to_json(*task);
-        data["output"]  = fusion_server_console_output_to_utf8(r.text);
-        data["next"]    = r.fusion_server_next;
+        data["output"] = fusion_server_console_output_to_utf8(r.text);
+        data["next"] = r.fusion_server_next;
         data["skipped"] = r.skipped;
         auto res = std::make_unique<fusion_server_http_res>();
         res->data = fusion_server_safe_json_to_str(data);
