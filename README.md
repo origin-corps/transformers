@@ -7,7 +7,7 @@
 
   156 live formats, every name == nominal == wire BPW on the .0/.25/.50/.75 grid, one registry,
   one wire identity. Verify any count in this document from the live tree with the build
-  commands above and `grep FORMAT_COUNT include/quant/types.h` (registered-test totals require a
+  commands below and `grep FORMAT_COUNT include/quant/types.h` (registered-test totals require a
   configured build tree: `ctest --test-dir build-norm -C Release -N`).
 
   <p>
@@ -27,7 +27,7 @@
   [![Tests](https://img.shields.io/badge/tests-see_ctest-22c55e?style=flat-square)](tests/)
   [![Magic](https://img.shields.io/badge/magic-Transformers--FusionIDX-8b5cf6?style=flat-square)](include/quant/format_compat.h)
   [![Audits](https://img.shields.io/badge/audits-1%2F10-ef4444?style=flat-square)](docs/planning-audits-and-history/README.md)
-  [![Submodule](https://img.shields.io/badge/pin-28373ed-0ea5e9?style=flat-square)](https://github.com/origin-corps/transformers)
+  [![Submodule](https://img.shields.io/badge/pin-52f52a5c-0ea5e9?style=flat-square)](https://github.com/origin-corps/transformers)
 </div>
 
 ---
@@ -49,7 +49,7 @@ ctest --test-dir build-norm -C Release --output-on-failure   # the conformance s
 
 > **Status:** experimental. The engine is one half of the Fusion Superproject; the launcher is
 > the other half. **For users and contributors:** build and test with the commands above;
-> counts in this document are verified against the live tree (2026-12-06).
+> counts in this document are verified against the live tree at HEAD `52f52a5c` (2026-12-29).
 
 ---
 
@@ -164,16 +164,18 @@ This paragraph is the problem statement the roadmap answers, item by item, with 
 
 ## 🧠 What the engine is
 
-The engine is a C++20 workspace: `include/quant/` (133 public headers), `src/` (14 subsystem
-directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (registered set defined by `tests/CMakeLists.txt`; count with `ctest -N` on a configured tree),
-`bench/` (13 benchmarks), `inferno/` (the kernel + training engine), `tools/` (the CLI).
+The engine is a C++20 workspace: `include/quant/` (164 header files, 165 entries including the
+`detail/` directory), `src/` (17 subsystem directories), `engines/` (inference, quant, and
+trainer — the trainer split into dense / MoE / multimodal), `tests/` (registered set defined by
+`tests/CMakeLists.txt`; count with `ctest -N` on a configured tree), `bench/` (14 benchmarks),
+`inferno/` (5 files: the kernel + training engine), `tools/` (28 files: the CLI).
 
 | Layer | Path | Job |
 |---|---|---|
-| Public headers | `include/quant/` | the typed API surface (types.h = the 138-format registry) |
+| Public headers | `include/quant/` | the typed API surface (types.h = the 156-format registry) |
 | Codec | `src/codec/` | block_codec, quant_format, codebook, scale fitting |
 | Kernel | `src/kernel/` | SIMD kernels (txn_delta, attention, matmul) |
-| Model | `src/model/` | transformer, kv_cache, attention, additive_delta_attention |
+| Model | `src/model/` | transformer, kv_cache, attention, delta-net builder (`arch/`, 151 arch files) |
 | Inference | `src/inference/` | generator, paging |
 | Trainer | `src/trainer/` + `engines/` | dense + MoE + multimodal training |
 | Backend | `src/backend/` | GPU compute (D3D12, OpenCL, igpu zero-copy) |
@@ -181,20 +183,28 @@ directories), `engines/` (dense, MoE, multimodal trainers), `tests/` (registered
 | AGI | `src/agi/` | the AGI/continual-learning layer |
 | Server | `src/server/` | production_core serving |
 | Math | `src/math/` | the math library |
-| GLE | `src/gle/` | 2 files, 406 lines — audited clean |
-| Tokenizer | `src/tokenizer/` | tokenizer |
-| Multimodal | `src/multimodal/` | encoders |
+| GLE | `src/gle/` | 2 files, 407 lines (`gle_telemetry.cpp` + `.h`) — audited clean |
+| Tokenizer | `src/tokenizer/` | tokenizer (9 files) |
+| Multimodal | `src/multimodal/` | encoders (3 files) |
+| Common | `src/common/` | shared utilities incl. jinja (27 files + `jinja/` dir) |
+| Core | `src/core/` | core/telemetry (13 files) |
+| MTMD fusion | `src/fusion_mtmd/` | multimodal runtime glue (25 files + `models/` dir) |
+| Model server | `src/model_server/` | model-server generation/serving (57 files) |
 
-The engine is pinned in the superproject at `28373ed` (`heads/main`) and tracks `main`. The
+The engine is pinned in the superproject at `52f52a5c` (the superproject's recorded submodule
+commit, matching this tree's HEAD) and tracks `main`. The
 engine does not depend on the launcher to build or to run its tests; the launcher does not
 compile the engine; the superproject records the pin that makes a claim reproducible.
 
 ## 🔨 The build system
 
-CMake ≥ 3.24, Ninja optional; clang-cl + Ninja builds on this machine (`build-norm/`).
-`CMakeLists.txt` carries 49 targets; `tests/CMakeLists.txt` registers the test executables;
-`src/` and `engines/` register the libraries. The build gate: `build-norm` 60/60 tests pass on
-the D-28 build check; `test_math` / `test_kernel` still pass after every wire-side change.
+CMake ≥ 3.24, Ninja optional; the documented configuration is clang-cl + Ninja into
+`build-norm/` (create it with the commands at the top — it is a build output, not shipped).
+The root `CMakeLists.txt` plus the `src/`, `engines/`, and `tests/` CMake files define the
+libraries, executables, and registered tests; exact configured target/test totals depend on
+configure options and are counted on a configured tree (`ctest --test-dir build-norm -C
+Release -N`), never carried in prose. (`test_math` / `test_kernel` guard the kernels after
+every wire-side change — run them on your configured tree.)
 
 ### The two engine trees
 
@@ -203,13 +213,15 @@ The repo carries two engine trees — the main engine and Inferno:
 | Tree | Path | Job |
 |---|---|--|
 | Main engine | `src/` + `include/` | the live-ladder engine (156 formats per `types.h`): codec, kernels, model, trainer, serving |
-| Inferno | `inferno/` | the kernel + training engine (5 files: bench, format info, scheduler, training sim) |
+| Inferno | `inferno/` | the kernel + training engine (5 files: bench, format info, scheduler `.cpp`/`.h`, training sim) |
 
 Inferno's deep breakdown (T8.1) is queued after T1–T7; security audits 4–10 cover Inferno.
 
 ### The executables and libraries
 
-20 executables, 26 libraries (49 registered targets in the root CMakeLists). The tools CLI:
+The root `CMakeLists.txt` defines the tool executables and libraries (plus `gen_ladder`, the
+`bench/` and Inferno entry points); exact counts depend on configure options — read them from
+a configured tree. The tools CLI:
 
 | Tool | Job |
 |---|---|
@@ -226,6 +238,9 @@ Inferno's deep breakdown (T8.1) is queued after T1–T7; security audits 4–10 
 | `gle_report.cpp` | GLE reporting |
 | `generate_comparison_visuals.cpp` | comparison visuals |
 | `probe_mi_extraction.cpp` | MI extraction probe |
+| `fusion_imatrix.cpp` | imatrix measurement tool |
+| `transformers_cli.cpp` / `transformers_launcher.cpp` / `transformers_tui.cpp` | main CLI, launcher, TUI |
+| `model_server_main.cpp` | model-server entry point |
 | `*.ps1` (sign, wdac, run_tests) | Windows signing, WDAC policy, test runners |
 
 ### The test suite overview
@@ -254,7 +269,7 @@ temporarily for compatibility (removal "later", no date), GGUF
 writers are bridge-only, and **new work must target `.quant`**.
 The universal adapter contract and per-class routing table
 (QMN1 / QW01 wire / FQM1 envelope / MTMDQ1 / HQNT1) are documented
-in `docs/quant-native-format.md`; the ONE core entry surface is
+in `docs/quant-formats-and-quality/quant-native-format.md`; the ONE core entry surface is
 `classify_quant_file` / `load_quant_universal` /
 `make_arch_model_from_quant_universal` in
 `include/quant/quant_arch_load.h`.
@@ -304,14 +319,13 @@ audit 0 violations), and the parse helpers. `format_compat.h` adds `wire_format_
 
 ### The M/H tier arithmetic
 
-M tier: +1 refinement byte per 32 weights = 8 bytes per 256-weight block = exactly +0.25 BPW
-(4 × 2-bit sub-block scale multipliers ×0.75/×1.0/×1.25/×1.5, D-09).
-
-H tier: +16 bytes per block = exactly +0.50 BPW: doubled candidate search + wider residual
-term per family.
-
-GRP tiers: M = +8 B of per-16 4-bit group scale codes; H = +16 B of per-16 affine state
-(4-bit scale + 4-bit offset).
+Tier wire (L2 landing, D-32 — superseding the earlier multiplicative-gain sketch): each upper
+tier appends a refinement region of signed per-span DC corrections over the base payload —
++8 bytes per 256-weight block at +0.25 BPW (`K_L`), +16 bytes at +0.50 (`K_M`). Plain spans are
+8 weights; GRP spans are 32 weights, and the wider tier picks its field width adaptively so
+span coverage never regresses below the tier under it. The full wire contract, the rejected
+gain sketch, and the b = 24 float-floor allowance are recorded in
+`docs/quant-formats-and-quality/ladder-contract-detail.md`.
 
 ## 🧱 The block codec
 
@@ -347,23 +361,29 @@ its separate id-space documented.
 
 ## 🪜 The ladder
 
-The live ladder contract (156 formats per `types.h` today; the ladder record is the source and this section carries it at README depth. Historical 69/138-format states are era records inside this document).
+The live ladder contract (156 formats per `types.h` today; the detailed record is
+`docs/quant-formats-and-quality/ladder-contract-detail.md` — census, Gate-Lift lifecycle, era map — and this section carries it at README depth. Historical 69/138-format states are era records inside this document).
 
 ### Rules the ladder encodes
 
-1. **Family pattern:** `B = base` at exact `.00` — the L tier. M = B + 0.25, H = B + 0.50 —
-   three genuinely different codecs (the old L≡M≡H lie ends).
-2. **Q_1 family:** L = `Q_1` = binary slot-sign, exact 1.00; M = 1.25; H = `Q_1_K_H` = pure
-   ternary, exact 1.50.
+1. **Family pattern (live suffix alphabet):** base (`_0`, written as the plain name) at exact
+   `.00`; `K_L` = B + 0.25, `K_M` = B + 0.50, `K_H` = B + 0.75 (the `K_H` tier is LOCKED,
+   Gate-Lift) — genuinely different codecs (the old L≡M≡H lie ends).
+2. **Q_1 family:** base = `Q_1` = binary slot-sign, exact 1.00; `Q_1_K_L` = 1.25; `Q_1_K_M` =
+   pure ternary, exact 1.50 (ternary's only home; the 69-era name for this wire was
+   `Q_1_K_H`, renamed by the suffix shift — live `Q_1_K_H` is 1.75 LOCKED).
 3. **GRP base rewire down to name:** 2.625→2.00, 3.5→3.0, 4.5→4.0, 6.5625→6.0, 8.5→8.0,
    12.5→12.0, 16.5→16.0, 24.5→24.0.
-4. **K_G M/H take the M/H tiers**; K_L ids retire (plain and GRP); `Q_16_K_*`/`Q_24_K_*` keep
-   16.0/24.0 wire (already exact).
-5. **Half formats fold:** the 18 half ids (73–90) retire; their wire spaces land in `_K_H`
-   tiers at the same BPW; negative-gap names (`Q_2_5`, `Q_6_5`, `Q_G_2_5`, `Q_G_6_5`) retire
-   without rewire.
-6. **MX quarantine:** all 14 MX ids keep, quarantine-marked; `Q_G_MX_3_5` rewires
-   3.78125 → 3.50.
+4. **Every tier takes its name-plus-delta, no family exempt:** `Q_16_K_M` wires 16.50 and
+   `Q_24_K_M` wires 24.50. (The 69-era draft claim that these tiers kept 16.0/24.0 wire was
+   corrected in the ladder record itself; the between-pair holes in the plain/GRP ranges are
+   the retired `K_L`-era ids.)
+5. **Half formats fold (landed):** the 18 half ids retired; their wire spaces landed in the
+   upper tiers at the same BPW; negative-gap names (`Q_2_5`, `Q_6_5`, `Q_G_2_5`, `Q_G_6_5`)
+   retired without rewire.
+6. **MX quarantine, precisely:** the original 14 MX ids (91–104, now `*_K_M` names) keep their
+   ids and are the exact D-13 quarantined set. 72 MX-named ids exist today; later rows are
+   LOCKED under Gate-Lift, not D-13-quarantined. `Q_G_MX_3_K_M` was rewired 3.78125 → 3.50.
 7. **Q_32 float ceiling:** no tiers — lossless is lossless.
 8. **ID strategy:** keep surviving ids in place, retire the rest, no renumber (D-08).
 
@@ -380,23 +400,25 @@ The live ladder contract (156 formats per `types.h` today; the ladder record is 
 | `Q_G_16` | 16.500 | **16.00** | grp16 sizing table `:865` |
 | `Q_G_24` | 24.500 | **24.00** | same pattern |
 
-### The retire list (36 id holes)
+### The retire list (69-era record: 36 id holes then; live unnamed holes are 39 — see the detail page)
 
 | Range | Old family | Reason |
 |---|---|---|
 | 10, 13, 16, 19, 22, 25, 28, 31, 34 | plain `Q_B_K_L` | L tier lives in the base id |
 | 46, 49, 52, 55, 58, 61, 64, 67, 70 | `Q_G_B_K_L` | same |
 | 73–81 | plain halves `Q_B_5` | folded into `Q_B_K_H` tiers |
-| 14 82–90 | GRP halves `Q_G_B_5` | folded into `Q_G_B_K_H` tiers |
+| 82–90 | GRP halves `Q_G_B_5` | folded into `Q_G_B_K_H` tiers |
 
 ### Family notes
 
-- **Q_1 family:** L = binary slot-sign, exact 1.00; M = 1.25; H = pure ternary 1.50.
+- **Q_1 family:** base = binary slot-sign, exact 1.00; `K_L` = 1.25; `K_M` = pure ternary 1.50.
 - **GRP bases:** `Q_G_x` at `B.00` is the plain base layout under a GRP name (D-22a budget
-  proof — the mathematics section carries it); genuine grouping lives in the M/H tiers.
-- **MX:** 14 ids keep, quarantine-marked; `Q_G_MX_3_5` rewires 3.78125 → 3.50.
+  proof — the mathematics section carries it); genuine grouping lives in the upper tiers.
+- **MX:** the original 14 ids (91–104) are D-13-quarantined; 72 MX-named ids exist today, later
+  rows LOCKED; `Q_G_MX_3_K_M` rewired 3.78125 → 3.50.
 - **Q_32:** float ceiling, no tiers.
-- **ID strategy:** ids kept, 36 holes retire, no renumber (D-08).
+- **ID strategy:** ids kept, retired holes remapped, no renumber (D-08). Full census, era map,
+  and Gate-Lift lifecycle: `docs/quant-formats-and-quality/ladder-contract-detail.md`.
 
 ## 🧮 The mathematics
 
@@ -758,10 +780,11 @@ licence of the code it describes. When in doubt, ask the maintainer before redis
 
 ## 📝 Changelog
 
-**2026-12-06 · Counts refreshed.** Headline counts (138 live formats, .0/.25/.50/.75 grid, 85
-registered tests) re-verified against the live tree; authoring-process notes removed so the
-document reads as product documentation for users and contributors. Next: the 512-page
-publication (PDF + DOCX, tables, contents, formulas, theorems, proofs, OCR-searchable text).
+**2026-12-06 · Counts refreshed (historical).** Headline counts (138 live formats then,
+.0/.25/.50/.75 grid, 85 registered tests then) were re-verified against the live tree at that
+time; authoring-process notes were removed so the document reads as product documentation for
+users and contributors. Superseded by the 2026-12-29 source-of-truth audit (156 formats per
+`types.h`; registered set per `tests/CMakeLists.txt`, counted via `ctest -N`).
 
 ## 🪜 The ladder deep-dive (every format, computed)
 
