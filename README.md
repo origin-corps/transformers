@@ -581,10 +581,13 @@ correct at the time; D-30 retired SolIDX from the wire path entirely.
 
 ## ❓ FAQ
 
-**Why 69 formats and not 60?**
-The live enum says 69 (FORMAT_COUNT = 138, types.h:146-147) and D-22 resolved the conflict to
-69 with six pieces of evidence, including the live enum and the live format_bpw table. The
-§1.0 budget argument survives as design note D-22a.
+**Why 156 formats, and what happened to 69 and 138?**
+The live enum says 156 today (`FORMAT_COUNT = 156` in `types.h`, header progression
+138 → 153 → 154 → 156). The 69-format state was the D-22-era resolution (69 won over a stale
+60 claim, decided with live-enum and wire-table evidence); the 138-format state was the
+next era's count. Both are historical states of this same ladder — ids were kept in place,
+retired holes remapped, never renumbered — and the §1.0 budget argument survives as design
+note D-22a. Always quote the header, never a remembered total.
 
 **Why is the GRP base "fake grouping"?**
 It is honest, not fake: at B.00 the budget proof shows zero bits remain for group state, so
