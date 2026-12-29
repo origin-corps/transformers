@@ -81,25 +81,45 @@ ctest --test-dir build-norm -C Release --output-on-failure   # the conformance s
 
 ---
 
-## 🎯 Vision
+## 🎯 Vision (regenerated 2026-12-29 from current sources)
 
 Build the complete C++20 AI engine with zero Python middleware: tensor math to transformer
 training to multimodal inference, every byte hand-crafted, every format decision justified by
 research. The `.quant` format is the single source of truth — models are born in Quant, trained
-in Quant, fine-tuned in Quant, served in Quant.
+in Quant (including the native low-bit trainer lineage), fine-tuned in Quant, served in Quant.
+By design the engine carries any model anywhere on any backend: external containers convert
+into `.quant` through adapters (GGUF bridge, HF adapters under `third_party/quant-format-adapters/`
+and `src/adapters/`), both `.gguf` and `.quant` execute through one runtime path, and fifteen
+GPU target families plus CPU SIMD and the iGPU zero-copy path sit behind one backend interface.
+Per-host verification remains exactly what the backend verification matrix records — presence in
+the tree is never upgraded to a support claim in this document.
 
-### Core vision (from the decisions)
+### Core vision (from the decisions, current values)
 
 - **100% C++20.** No PyTorch/Transformers dependency; no pip rabbit holes.
-- **156 live formats** (`FORMAT_COUNT` in `types.h`), every name == nominal == wire BPW, every wire on the .0/.25/.50/.75 grid.
+- **156 live formats** (`FORMAT_COUNT = 156` in `types.h`, progression 138 → 153 → 154 → 156 per
+  the header comment), every name == nominal == wire BPW, every wire on the
+  `.0/.25/.50/.75` grid. Validity is `kFormatValid` plus `wire_format_valid()` only.
 - **The wire is sacred.** Old checkpoints decode or fail loudly — never silently reinterpret.
-- **Zero dead code** (D-07), with ~18 GPU backends documented as the explicit exception.
+  Ids keep their places, retired holes are remapped by `legacy_format_id_remap()`, and every
+  clamp site goes through the single validity predicate.
+- **Zero dead code** (D-07), with unavailable GPU backends kept and explicitly documented as
+  unavailable instead of stubbed into looking present.
 - **Bench honesty** (D-14): measured numbers only; a false bench claim is a security claim.
 - **Provenance** (D-11/D-14): the production codec implements its own encoders; external
-  formats appear only as `[ref]` benchmark rows and attributed adapter import bridges
-  (GGUF/GGML, BitNet, binary baselines), never as silent production code.
-- **The ladder is the contract.** LADDER.md's 138-format table is what L1-L7 implement and T1
-  pins.
+  formats appear only as benchmark references and attributed adapter import bridges
+  (GGUF/GGML, BitNet, binary baselines), never as silent production code (D-11/D-14). The
+  tensor-core tree is the vendored quant-tensor tree of llama.cpp lineage (pin
+  `4b32604…`, 19 parity backends re-confirmed, expanded to 32 directories) renamed to
+  `quant-tensor-*` targets, with Fusion-native additions on top (engine-only DirectX 12
+  backend, Vulkan iGPU zero-copy, RAM-swap tiling, distributed sharding, quant-first ordering).
+- **The ladder is the contract.** The live registry in `types.h` (156 formats) is the source;
+  `docs/quant-formats-and-quality/FORMAT_MASTER_TABLE.md` is the measured snapshot of its
+  bench run at the 138-format era and is quoted with that provenance.
+- **Training direction (recorded, gated):** native low-bit pre-training (Sunforge, D-62) is the
+  mechanism for sub-2-BPW quality claims, with `.qckpt` persistence (D-63); VL-JEPA
+  (arXiv:2512.10942) is research-recorded with a gated implementation plan and is **not**
+  implemented in this tree today (zero JEPA matches in `src/`/`include/` at the 2026-12-29 audit).
 
 ### Why?
 
@@ -111,22 +131,36 @@ in Quant, fine-tuned in Quant, served in Quant.
 
 ---
 
-## 🔥 The Problem
+## 🔥 The Problem (regenerated 2026-12-29 from current sources)
 
 1. **The lie in the wire.** A format named 2.0 BPW that writes 2.625 poisons every size
-   estimate downstream. The engine's answer: the name is the contract (D-03), 27 name-vs-wire
-   gaps rewired, not renamed.
+   estimate downstream. The engine's answer: the name is the contract (D-03), the
+   name-vs-wire gaps were rewired (layout brought down to the name), not renamed. The live
+   ladder today is 156 formats in `types.h`, every wire value on the `.0/.25/.50/.75` grid;
+   older 69/138-format statements in dated sections of this file describe their eras only.
 2. **The silent decode.** Before D-23's fix, all four `.quant` clamp sites used the old
-   predicate, so every valid format with id ≥ 69 silently decoded as `Format::Q_32` — 17 valid
-   formats affected. The fix: `format_compat.h` + `wire_format_valid()` as the single truth.
+   predicate, so every valid format beyond the old bound silently decoded as `Format::Q_32`
+   — 17 valid formats affected at that time. The fix: `format_compat.h` +
+   `wire_format_valid()` driven by `kFormatValid` as the single truth, with the regression
+   recorded. The lesson is permanent: stale validity predicates corrupt data silently.
 3. **The unmeasured claim.** "Negligible" is not a number. The bench-honesty rule (D-14) makes
-   every printed number measured, and the audit trail (23/0 regression) makes every fix carry
-   its regression.
+   every printed number measured, and the audit trail (the quant-wire-path audit's 23/0
+   regression at its era) makes every fix carry its regression. Test totals are counted from
+   `tests/CMakeLists.txt` on a configured tree (`ctest -N`), never carried in prose.
+4. **The unverified backend.** Fifteen GPU target files plus tensor-core's 32 backend
+   directories prove reach, not support. The verification matrix records per-host evidence —
+   verified rows, host-blocked rows awaiting SDKs or hardware, and incomplete rows — and
+   capability reporting fails loud. Any sentence in this README that sounds universal is
+   bounded by that matrix.
 
 The quantization reality that motivates the ladder: weights are not uniform. A small fraction
 of blocks are salient and need precision; most tolerate aggressive quantization. The ladder
 assigns formats per block, and the wire arithmetic proves what each tier costs before an
-encoder is written.
+encoder is written. The same honesty extends upward: looped-model quantization (Track B) has
+never been implemented anywhere, sub-2-BPW quality cannot be promised from post-training
+quantization alone (hence the native-training direction), and generation-shape programmes
+(NCM, DSpine) plus VL-JEPA are recorded research with gated plans — not shipped features.
+This paragraph is the problem statement the roadmap answers, item by item, with evidence.
 
 ## 🧠 What the engine is
 
