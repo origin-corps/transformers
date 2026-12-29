@@ -26,7 +26,7 @@
   [![Formats](https://img.shields.io/badge/formats-156-f59e0b?style=flat-square)](include/quant/types.h)
   [![Tests](https://img.shields.io/badge/tests-see_ctest-22c55e?style=flat-square)](tests/)
   [![Magic](https://img.shields.io/badge/magic-Transformers--FusionIDX-8b5cf6?style=flat-square)](include/quant/format_compat.h)
-  [![Audits](https://img.shields.io/badge/audits-1%2F10-ef4444?style=flat-square)](.plan/telemetry/TODO-TREE.md)
+  [![Audits](https://img.shields.io/badge/audits-1%2F10-ef4444?style=flat-square)](docs/planning-audits-and-history/README.md)
   [![Submodule](https://img.shields.io/badge/pin-28373ed-0ea5e9?style=flat-square)](https://github.com/origin-corps/transformers)
 </div>
 
@@ -1308,7 +1308,7 @@ consumer has one authoritative definition.
 ```
 
 
-### The ladder contract — `C:/Users/thaku/Workspaces/fusion/.plan/docs/operation-clean/LADDER.md` (237 lines)
+### The ladder contract — plan-record ladder contract (237 lines at snapshot time; live count in `types.h`)
 
 ```
 # Operation Clean — Target Format Ladder
@@ -1337,8 +1337,8 @@ consumer has one authoritative definition.
 >    anywhere. Track B will be the world's first implementation.
 > 5. **Current situation (exact):** Loop Quant Track B open - Mix Quant partial (MX family
 >    quarantined) - NCM Appendix F.1.1/I read pending - EAIN design open. We WILL implement and
->    complete all of it - grind method (`.plan/telemetry/TODO-TREE.md`), dashboard after every
->    step (`.plan/telemetry/DASHBOARD.md`).
+>    complete all of it - grind method (plan-record grind queue, summarized in
+>    `fusion/docs/telemetry-and-planning/README.md`), dashboard after every step where present.
 1. **Family pattern (every family):** `B = base` at exact `.00` BPW — the L tier.
    `M = B + 0.25` exact. `H = B + 0.50` exact. Three genuinely different codecs
    (the old L≡M≡H lie ends).
