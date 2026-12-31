@@ -128,7 +128,7 @@ L_EXIT:
 
 .visible .entry relu_kernel(.param .u64 X, .param .u64 Y, .param .u32 N) {
     .reg .u32 %idx, %nt, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
+    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -139,7 +139,7 @@ L_EXIT: ret;
 
 .visible .entry silu_kernel(.param .u64 X, .param .u64 Y, .param .u32 N) {
     .reg .u32 %idx, %nt, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
+    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -150,7 +150,7 @@ L_EXIT: ret;
 
 .visible .entry gelu_kernel(.param .u64 X, .param .u64 Y, .param .u32 N) {
     .reg .u32 %idx, %nt, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
+    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -161,7 +161,7 @@ L_EXIT: ret;
 
 .visible .entry add_kernel(.param .u64 A, .param .u64 B, .param .u64 C, .param .u32 N) {
     .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fA, %fB; .reg .u64 %ptrA, %ptrB, %ptrC, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
+    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     ld.param.u64 %ptrA, [A]; add.u64 %ptr, %ptrA, %offset; ld.global.f32 %fA, [%ptr];
@@ -173,7 +173,7 @@ L_EXIT: ret;
 
 .visible .entry mul_kernel(.param .u64 A, .param .u64 B, .param .u64 C, .param .u32 N) {
     .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fA, %fB; .reg .u64 %ptrA, %ptrB, %ptrC, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
+    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     ld.param.u64 %ptrA, [A]; add.u64 %ptr, %ptrA, %offset; ld.global.f32 %fA, [%ptr];
@@ -185,7 +185,7 @@ L_EXIT: ret;
 
 .visible .entry scale_kernel(.param .f32 S, .param .u64 X, .param .u64 Y, .param .u32 N) {
     .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fX, %fS; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
+    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -196,7 +196,7 @@ L_EXIT: ret;
 
 .visible .entry fill_kernel(.param .f32 V, .param .u64 X, .param .u32 N) {
     .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fV; .reg .u64 %ptrX, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
+    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.param.f32 %fV, [V]; st.global.f32 [%ptr], %fV;
@@ -433,7 +433,7 @@ L_EXIT:
     ret;
 }
 
-.visible .entry reduce_sum_kernel(.param .u64 X, .param .u64 result, .param .u32 N) {
+.visible .entry reduce_sum_kernel(.param .u64 X, .param .u64 result, .param .u32 N, .param .u32 BS) {
     .reg .u32 %tid, %rN, %stride;
     .reg .pred %p;
     .reg .f32 %val, %val2;
@@ -458,7 +458,7 @@ L_STORE_SMEM:
     st.shared.f32 [%ptr], %val;
     bar.sync 0;
 
-    mov.u32 %stride, %ntid.x;
+    ld.param.u32 %stride, [BS];   // block size passed at launch (CUDA 13: %ntid removed)
     shr.u32 %stride, %stride, 1;
 L_REDUCE:
     setp.eq.u32 %p, %stride, 0;
@@ -493,7 +493,7 @@ L_EXIT:
     ret;
 }
 
-.visible .entry reduce_max_kernel(.param .u64 X, .param .u64 result, .param .u32 N) {
+.visible .entry reduce_max_kernel(.param .u64 X, .param .u64 result, .param .u32 N, .param .u32 BS) {
     .reg .u32 %tid, %rN, %stride;
     .reg .pred %p;
     .reg .f32 %val, %val2;
@@ -518,7 +518,7 @@ L_STORE_SMEM:
     st.shared.f32 [%ptr], %val;
     bar.sync 0;
 
-    mov.u32 %stride, %ntid.x;
+    ld.param.u32 %stride, [BS];   // block size passed at launch (CUDA 13: %ntid removed)
     shr.u32 %stride, %stride, 1;
 L_REDUCE:
     setp.eq.u32 %p, %stride, 0;
@@ -553,8 +553,8 @@ L_EXIT:
     ret;
 }
 
-.visible .entry moe_gather_kernel(.param .u64 expert_outputs, .param .u64 routing_indices, .param .u64 output, .param .u32 num_tokens, .param .u32 expert_dim) {
-    .reg .u32 %t, %d, %ntok, %edim, %route, %idx_in, %idx_out;
+.visible .entry moe_gather_kernel(.param .u64 expert_outputs, .param .u64 routing_indices, .param .u64 output, .param .u32 num_tokens, .param .u32 expert_dim, .param .u32 BS) {
+    .reg .u32 %t, %d, %ntok, %edim, %route, %idx_in, %idx_out, %bsv;
     .reg .pred %p;
     .reg .f32 %val;
     .reg .u64 %ptrEO, %ptrRI, %ptrOut, %ptr, %offset;
@@ -573,6 +573,7 @@ L_EXIT:
     ld.param.u64 %ptrOut, [output];
 
     mov.u32 %d, %tid.x;
+    ld.param.u32 %bsv, [BS];   // block size passed at launch (CUDA 13: %ntid removed)
 L_LOOP:
     setp.ge.u32 %p, %d, %edim;
     @%p bra L_EXIT;
@@ -585,15 +586,15 @@ L_LOOP:
     cvt.u64.u32 %offset, %idx_out; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrOut, %offset;
     st.global.f32 [%ptr], %val;
 
-    add.u32 %d, %d, %ntid.x;
+    add.u32 %d, %d, %bsv;
     bra L_LOOP;
 
 L_EXIT:
     ret;
 }
 
-.visible .entry moe_scatter_kernel(.param .u64 input, .param .u64 routing_indices, .param .u64 expert_inputs, .param .u32 num_tokens, .param .u32 token_dim) {
-    .reg .u32 %t, %d, %ntok, %tdim, %route, %idx_in, %idx_out;
+.visible .entry moe_scatter_kernel(.param .u64 input, .param .u64 routing_indices, .param .u64 expert_inputs, .param .u32 num_tokens, .param .u32 token_dim, .param .u32 BS) {
+    .reg .u32 %t, %d, %ntok, %tdim, %route, %idx_in, %idx_out, %bsv;
     .reg .pred %p;
     .reg .f32 %val;
     .reg .u64 %ptrIn, %ptrRI, %ptrEI, %ptr, %offset;
@@ -612,6 +613,7 @@ L_EXIT:
     ld.param.u64 %ptrEI, [expert_inputs];
 
     mov.u32 %d, %tid.x;
+    ld.param.u32 %bsv, [BS];   // block size passed at launch (CUDA 13: %ntid removed)
 L_LOOP:
     setp.ge.u32 %p, %d, %tdim;
     @%p bra L_EXIT;
@@ -624,7 +626,7 @@ L_LOOP:
     cvt.u64.u32 %offset, %idx_out; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrEI, %offset;
     st.global.f32 [%ptr], %val;
 
-    add.u32 %d, %d, %ntid.x;
+    add.u32 %d, %d, %bsv;
     bra L_LOOP;
 
 L_EXIT:
@@ -1137,8 +1139,8 @@ void GPUComputeCuda::reduce_sum(const void * x, void * result, int64_t n) {
         return;
     CUdeviceptr dX = (CUdeviceptr) x, dR = (CUdeviceptr) result;
     uint32_t uN = checked_u32(n, "n");
-    void * args[] = { &dX, &dR, &uN };
     uint32_t threads = (uint32_t) (n > 1024 ? 1024 : n);
+    void * args[] = { &dX, &dR, &uN, &threads };
     impl_->cuLaunchKernel(impl_->f_reduce_sum, 1, 1, 1, threads, 1, 1, 0, impl_->compute_stream, args, nullptr);
 }
 
@@ -1147,8 +1149,8 @@ void GPUComputeCuda::reduce_max(const void * x, void * result, int64_t n) {
         return;
     CUdeviceptr dX = (CUdeviceptr) x, dR = (CUdeviceptr) result;
     uint32_t uN = checked_u32(n, "n");
-    void * args[] = { &dX, &dR, &uN };
     uint32_t threads = (uint32_t) (n > 1024 ? 1024 : n);
+    void * args[] = { &dX, &dR, &uN, &threads };
     impl_->cuLaunchKernel(impl_->f_reduce_max, 1, 1, 1, threads, 1, 1, 0, impl_->compute_stream, args, nullptr);
 }
 
@@ -1158,8 +1160,8 @@ void GPUComputeCuda::moe_gather(
         return;
     CUdeviceptr dEO = (CUdeviceptr) expert_outputs, dRI = (CUdeviceptr) routing_indices, dO = (CUdeviceptr) output;
     uint32_t uN = checked_u32(num_tokens, "num_tokens"), uD = checked_u32(expert_dim, "expert_dim");
-    void * args[] = { &dEO, &dRI, &dO, &uN, &uD };
     uint32_t threads = (uint32_t) (expert_dim > 1024 ? 1024 : expert_dim);
+    void * args[] = { &dEO, &dRI, &dO, &uN, &uD, &threads };
     impl_->cuLaunchKernel(impl_->f_moe_gather, checked_u32(num_tokens, "num_tokens"), 1, 1, threads, 1, 1, 0,
                           impl_->compute_stream, args, nullptr);
 }
@@ -1170,8 +1172,8 @@ void GPUComputeCuda::moe_scatter(
         return;
     CUdeviceptr dI = (CUdeviceptr) input, dRI = (CUdeviceptr) routing_indices, dEI = (CUdeviceptr) expert_inputs;
     uint32_t uN = checked_u32(num_tokens, "num_tokens"), uD = checked_u32(token_dim, "token_dim");
-    void * args[] = { &dI, &dRI, &dEI, &uN, &uD };
     uint32_t threads = (uint32_t) (token_dim > 1024 ? 1024 : token_dim);
+    void * args[] = { &dI, &dRI, &dEI, &uN, &uD, &threads };
     impl_->cuLaunchKernel(impl_->f_moe_scatter, checked_u32(num_tokens, "num_tokens"), 1, 1, threads, 1, 1, 0,
                           impl_->compute_stream, args, nullptr);
 }
