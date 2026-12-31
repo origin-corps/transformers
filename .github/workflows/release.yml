@@ -1330,7 +1330,7 @@ jobs:
             echo "- [Container (fusion-server): ghcr.io/origin-corps/fusion-server:$TAG](https://ghcr.io/origin-corps/fusion-server:$TAG)"
             echo ""
             echo "**UI:**"
-            echo "- [Glory UI 0.0.1 — Download](https://github.com/origin-corps-team/glory-ui/releases/tag/0.0.1)"
+            echo "- [Glory UI 0.0.1 — DOWNLOAD](https://github.com/origin-corps-team/glory-ui/releases)"
             echo ""
             echo "**macOS/iOS:**"
             echo "- [macOS Apple Silicon (arm64)]($DL/transformers-$TAG-bin-macos-arm64.tar.gz)"
