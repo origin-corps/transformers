@@ -1,17 +1,18 @@
 #include "quant/gpu_compute_cuda.h"
-#include <string>
-#include <vector>
+
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <stdexcept>
-#include <cstring>
-#include <cstdio>
+#include <string>
+#include <vector>
 
 #if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#    define WIN32_LEAN_AND_MEAN
+#    define NOMINMAX
+#    include <windows.h>
 #else
-#include <dlfcn.h>
+#    include <dlfcn.h>
 #endif
 
 namespace quant {
@@ -19,10 +20,10 @@ namespace gpu {
 
 typedef int CUresult;
 typedef int CUdevice;
-typedef void* CUcontext;
-typedef void* CUmodule;
-typedef void* CUfunction;
-typedef void* CUstream;
+typedef void * CUcontext;
+typedef void * CUmodule;
+typedef void * CUfunction;
+typedef void * CUstream;
 typedef unsigned long long CUdeviceptr;
 
 #define CUDA_SUCCESS 0
@@ -31,37 +32,46 @@ typedef unsigned long long CUdeviceptr;
 // takes int64_t. Bare `uint32_t u = big` silently wraps past 4G. Central
 // checked narrow: negative/over-range dims throw instead of wrapping.
 namespace {
-inline uint32_t checked_u32(int64_t v, const char* what) {
-    if (v < 0 || v > (int64_t)UINT32_MAX)
-        throw std::runtime_error(std::string("GPUComputeCuda: ") + what +
-                                 " out of uint32 range");
-    return (uint32_t)v;
+inline uint32_t checked_u32(int64_t v, const char * what) {
+    if (v < 0 || v > (int64_t) UINT32_MAX)
+        throw std::runtime_error(std::string("GPUComputeCuda: ") + what + " out of uint32 range");
+    return (uint32_t) v;
 }
-} // namespace
+}  // namespace
 
 typedef CUresult (*PFN_cuInit)(unsigned int);
-typedef CUresult (*PFN_cuDeviceGet)(CUdevice*, int);
-typedef CUresult (*PFN_cuDeviceTotalMem)(size_t*, CUdevice);
-typedef CUresult (*PFN_cuCtxCreate)(CUcontext*, unsigned int, CUdevice);
+typedef CUresult (*PFN_cuDeviceGet)(CUdevice *, int);
+typedef CUresult (*PFN_cuDeviceTotalMem)(size_t *, CUdevice);
+typedef CUresult (*PFN_cuCtxCreate)(CUcontext *, unsigned int, CUdevice);
 typedef CUresult (*PFN_cuCtxDestroy)(CUcontext);
-typedef CUresult (*PFN_cuModuleLoadData)(CUmodule*, const void*);
+typedef CUresult (*PFN_cuModuleLoadData)(CUmodule *, const void *);
 typedef CUresult (*PFN_cuModuleUnload)(CUmodule);
-typedef CUresult (*PFN_cuModuleGetFunction)(CUfunction*, CUmodule, const char*);
-typedef CUresult (*PFN_cuMemAlloc)(CUdeviceptr*, size_t);
+typedef CUresult (*PFN_cuModuleGetFunction)(CUfunction *, CUmodule, const char *);
+typedef CUresult (*PFN_cuMemAlloc)(CUdeviceptr *, size_t);
 typedef CUresult (*PFN_cuMemFree)(CUdeviceptr);
-typedef CUresult (*PFN_cuMemcpyHtoDAsync)(CUdeviceptr, const void*, size_t, CUstream);
-typedef CUresult (*PFN_cuMemcpyDtoHAsync)(void*, CUdeviceptr, size_t, CUstream);
+typedef CUresult (*PFN_cuMemcpyHtoDAsync)(CUdeviceptr, const void *, size_t, CUstream);
+typedef CUresult (*PFN_cuMemcpyDtoHAsync)(void *, CUdeviceptr, size_t, CUstream);
 typedef CUresult (*PFN_cuMemcpyDtoDAsync)(CUdeviceptr, CUdeviceptr, size_t, CUstream);
-typedef CUresult (*PFN_cuStreamCreate)(CUstream*, unsigned int);
+typedef CUresult (*PFN_cuStreamCreate)(CUstream *, unsigned int);
 typedef CUresult (*PFN_cuStreamDestroy)(CUstream);
 typedef CUresult (*PFN_cuStreamSynchronize)(CUstream);
-typedef CUresult (*PFN_cuLaunchKernel)(CUfunction, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, CUstream, void**, void**);
-typedef CUresult (*PFN_cuMemGetInfo)(size_t*, size_t*);
-typedef CUresult (*PFN_cuMemHostRegister)(void*, size_t, unsigned int);
-typedef CUresult (*PFN_cuMemHostUnregister)(void*);
-typedef CUresult (*PFN_cuDriverGetVersion)(int*);
+typedef CUresult (*PFN_cuLaunchKernel)(CUfunction,
+                                       unsigned int,
+                                       unsigned int,
+                                       unsigned int,
+                                       unsigned int,
+                                       unsigned int,
+                                       unsigned int,
+                                       unsigned int,
+                                       CUstream,
+                                       void **,
+                                       void **);
+typedef CUresult (*PFN_cuMemGetInfo)(size_t *, size_t *);
+typedef CUresult (*PFN_cuMemHostRegister)(void *, size_t, unsigned int);
+typedef CUresult (*PFN_cuMemHostUnregister)(void *);
+typedef CUresult (*PFN_cuDriverGetVersion)(int *);
 
-static const char* CUDA_PTX_CODE = R"(
+static const char * CUDA_PTX_CODE = R"(
 .version 6.5
 .target sm_30
 .address_size 64
@@ -682,7 +692,7 @@ L_EXIT:
 
 struct GPUComputeCuda::Impl {
     bool ok = false;
-    void* lib = nullptr;
+    void * lib = nullptr;
     // The first failing stage of init(), with the CUresult code: printed by
     // the tests and the capability probe so a failed init explains itself.
     std::string last_error;
@@ -721,9 +731,9 @@ struct GPUComputeCuda::Impl {
     std::vector<CUdeviceptr> bufs;
     std::mutex mtx;
 
-    void* load_func(const char* name) {
+    void * load_func(const char * name) {
 #if defined(_WIN32)
-        return (void*)GetProcAddress((HMODULE)lib, name);
+        return (void *) GetProcAddress((HMODULE) lib, name);
 #else
         return dlsym(lib, name);
 #endif
@@ -734,12 +744,13 @@ struct GPUComputeCuda::Impl {
         lib = LoadLibraryA("nvcuda.dll");
 #else
         lib = dlopen("libcuda.so", RTLD_NOW);
-        if (!lib) lib = dlopen("libcuda.so.1", RTLD_NOW);
+        if (!lib)
+            lib = dlopen("libcuda.so.1", RTLD_NOW);
 #endif
         return lib != nullptr;
     }
 
-    void fail(const char* stage, long code = -1) {
+    void fail(const char * stage, long code = -1) {
         char buf[160];
         if (code >= 0)
             std::snprintf(buf, sizeof buf, "%s failed (CUresult=%ld)", stage, code);
@@ -759,59 +770,79 @@ struct GPUComputeCuda::Impl {
             return false;
         }
 
-        cuInit = (PFN_cuInit)load_func("cuInit");
-        cuDeviceGet = (PFN_cuDeviceGet)load_func("cuDeviceGet");
-        cuDeviceTotalMem = (PFN_cuDeviceTotalMem)load_func("cuDeviceTotalMem");
-        cuCtxCreate = (PFN_cuCtxCreate)load_func("cuCtxCreate");
-        cuCtxDestroy = (PFN_cuCtxDestroy)load_func("cuCtxDestroy");
-        cuModuleLoadData = (PFN_cuModuleLoadData)load_func("cuModuleLoadData");
-        cuModuleUnload = (PFN_cuModuleUnload)load_func("cuModuleUnload");
-        cuModuleGetFunction = (PFN_cuModuleGetFunction)load_func("cuModuleGetFunction");
-        cuMemAlloc = (PFN_cuMemAlloc)load_func("cuMemAlloc");
-        cuMemFree = (PFN_cuMemFree)load_func("cuMemFree");
-        cuMemcpyHtoDAsync = (PFN_cuMemcpyHtoDAsync)load_func("cuMemcpyHtoDAsync");
-        cuMemcpyDtoHAsync = (PFN_cuMemcpyDtoHAsync)load_func("cuMemcpyDtoHAsync");
-        cuMemcpyDtoDAsync = (PFN_cuMemcpyDtoDAsync)load_func("cuMemcpyDtoDAsync");
-        cuStreamCreate = (PFN_cuStreamCreate)load_func("cuStreamCreate");
-        cuStreamDestroy = (PFN_cuStreamDestroy)load_func("cuStreamDestroy");
-        cuStreamSynchronize = (PFN_cuStreamSynchronize)load_func("cuStreamSynchronize");
-        cuLaunchKernel = (PFN_cuLaunchKernel)load_func("cuLaunchKernel");
-        cuMemGetInfo = (PFN_cuMemGetInfo)load_func("cuMemGetInfo");
-        cuMemHostRegister = (PFN_cuMemHostRegister)load_func("cuMemHostRegister");
-        cuMemHostUnregister = (PFN_cuMemHostUnregister)load_func("cuMemHostUnregister");
-        cuDriverGetVersion = (PFN_cuDriverGetVersion)load_func("cuDriverGetVersion");
+        cuInit = (PFN_cuInit) load_func("cuInit");
+        cuDeviceGet = (PFN_cuDeviceGet) load_func("cuDeviceGet");
+        cuDeviceTotalMem = (PFN_cuDeviceTotalMem) load_func("cuDeviceTotalMem");
+        cuCtxCreate = (PFN_cuCtxCreate) load_func("cuCtxCreate");
+        cuCtxDestroy = (PFN_cuCtxDestroy) load_func("cuCtxDestroy");
+        cuModuleLoadData = (PFN_cuModuleLoadData) load_func("cuModuleLoadData");
+        cuModuleUnload = (PFN_cuModuleUnload) load_func("cuModuleUnload");
+        cuModuleGetFunction = (PFN_cuModuleGetFunction) load_func("cuModuleGetFunction");
+        cuMemAlloc = (PFN_cuMemAlloc) load_func("cuMemAlloc");
+        cuMemFree = (PFN_cuMemFree) load_func("cuMemFree");
+        cuMemcpyHtoDAsync = (PFN_cuMemcpyHtoDAsync) load_func("cuMemcpyHtoDAsync");
+        cuMemcpyDtoHAsync = (PFN_cuMemcpyDtoHAsync) load_func("cuMemcpyDtoHAsync");
+        cuMemcpyDtoDAsync = (PFN_cuMemcpyDtoDAsync) load_func("cuMemcpyDtoDAsync");
+        cuStreamCreate = (PFN_cuStreamCreate) load_func("cuStreamCreate");
+        cuStreamDestroy = (PFN_cuStreamDestroy) load_func("cuStreamDestroy");
+        cuStreamSynchronize = (PFN_cuStreamSynchronize) load_func("cuStreamSynchronize");
+        cuLaunchKernel = (PFN_cuLaunchKernel) load_func("cuLaunchKernel");
+        cuMemGetInfo = (PFN_cuMemGetInfo) load_func("cuMemGetInfo");
+        cuMemHostRegister = (PFN_cuMemHostRegister) load_func("cuMemHostRegister");
+        cuMemHostUnregister = (PFN_cuMemHostUnregister) load_func("cuMemHostUnregister");
+        cuDriverGetVersion = (PFN_cuDriverGetVersion) load_func("cuDriverGetVersion");
 
-        if (!cuInit || !cuLaunchKernel) { fail("dlsym(cuInit/cuLaunchKernel)"); return false; }
+        if (!cuInit || !cuLaunchKernel) {
+            fail("dlsym(cuInit/cuLaunchKernel)");
+            return false;
+        }
 
         long r = 0;
-        if ((r = cuInit(0)) != CUDA_SUCCESS) { fail("cuInit", r); return false; }
-        if ((r = cuDeviceGet(&device, (int)device_id)) != CUDA_SUCCESS) { fail("cuDeviceGet", r); return false; }
-        if ((r = cuCtxCreate(&context, 0, device)) != CUDA_SUCCESS) { fail("cuCtxCreate", r); return false; }
+        if ((r = cuInit(0)) != CUDA_SUCCESS) {
+            fail("cuInit", r);
+            return false;
+        }
+        if ((r = cuDeviceGet(&device, (int) device_id)) != CUDA_SUCCESS) {
+            fail("cuDeviceGet", r);
+            return false;
+        }
+        if ((r = cuCtxCreate(&context, 0, device)) != CUDA_SUCCESS) {
+            fail("cuCtxCreate", r);
+            return false;
+        }
 
-        if ((r = cuStreamCreate(&compute_stream, 0)) != CUDA_SUCCESS) { fail("cuStreamCreate(compute)", r); return false; }
-        if ((r = cuStreamCreate(&copy_stream, 0)) != CUDA_SUCCESS) { fail("cuStreamCreate(copy)", r); return false; }
+        if ((r = cuStreamCreate(&compute_stream, 0)) != CUDA_SUCCESS) {
+            fail("cuStreamCreate(compute)", r);
+            return false;
+        }
+        if ((r = cuStreamCreate(&copy_stream, 0)) != CUDA_SUCCESS) {
+            fail("cuStreamCreate(copy)", r);
+            return false;
+        }
 
         // The kernel bodies were written against PTX 6.5 / sm_30. CUDA 12
         // removed sm_30 JIT support, so a modern driver rejects that header
         // and the whole backend looks absent. Retry with a header the driver
         // accepts; the instruction set used below is valid in both.
         int driver_version = 0;
-        if (cuDriverGetVersion) cuDriverGetVersion(&driver_version);
+        if (cuDriverGetVersion)
+            cuDriverGetVersion(&driver_version);
         std::string ptx = CUDA_PTX_CODE;
         long ptx_first = cuModuleLoadData(&module, ptx.c_str());
         if (ptx_first != CUDA_SUCCESS) {
             const size_t header_end = ptx.find(".address_size");
-            if (header_end == std::string::npos) { fail("ptx: no .address_size", ptx_first); return false; }
+            if (header_end == std::string::npos) {
+                fail("ptx: no .address_size", ptx_first);
+                return false;
+            }
             // PTX ISA 8.0 ships with CUDA 12.0; the body needs no newer than 6.5.
             const bool new_enough = driver_version == 0 || driver_version >= 12000;
-            std::string retry = new_enough ? ".version 8.0\n.target sm_75\n"
-                                           : ".version 7.0\n.target sm_50\n";
+            std::string retry = new_enough ? ".version 8.0\n.target sm_75\n" : ".version 7.0\n.target sm_50\n";
             retry += ptx.substr(header_end);
             if (cuModuleLoadData(&module, retry.c_str()) != CUDA_SUCCESS) {
                 char buf[200];
-                std::snprintf(buf, sizeof buf,
-                              "ptx load failed (driver %d): sm_30 -> %ld, sm_75/sm_50 -> %ld",
-                              driver_version, ptx_first, (long)cuModuleLoadData(&module, retry.c_str()));
+                std::snprintf(buf, sizeof buf, "ptx load failed (driver %d): sm_30 -> %ld, sm_75/sm_50 -> %ld",
+                              driver_version, ptx_first, (long) cuModuleLoadData(&module, retry.c_str()));
                 last_error = buf;
                 ok = false;
                 return false;
@@ -842,47 +873,66 @@ struct GPUComputeCuda::Impl {
 
     void shutdown() {
         std::lock_guard<std::mutex> lk(mtx);
-        if (!ok) return;
-        for (auto b : bufs) cuMemFree(b);
+        if (!ok)
+            return;
+        for (auto b : bufs)
+            cuMemFree(b);
         bufs.clear();
-        if (compute_stream) cuStreamDestroy(compute_stream);
-        if (copy_stream) cuStreamDestroy(copy_stream);
-        if (module) cuModuleUnload(module);
-        if (context) cuCtxDestroy(context);
+        if (compute_stream)
+            cuStreamDestroy(compute_stream);
+        if (copy_stream)
+            cuStreamDestroy(copy_stream);
+        if (module)
+            cuModuleUnload(module);
+        if (context)
+            cuCtxDestroy(context);
 #if defined(_WIN32)
-        if (lib) FreeLibrary((HMODULE)lib);
+        if (lib)
+            FreeLibrary((HMODULE) lib);
 #else
-        if (lib) dlclose(lib);
+        if (lib)
+            dlclose(lib);
 #endif
         ok = false;
     }
 };
 
 GPUComputeCuda::GPUComputeCuda() : impl_(new Impl()) {}
-GPUComputeCuda::~GPUComputeCuda() { delete impl_; }
+GPUComputeCuda::~GPUComputeCuda() {
+    delete impl_;
+}
 
 bool GPUComputeCuda::init(int64_t device_id) {
-    if (impl_->ok) return true;
+    if (impl_->ok)
+        return true;
     return impl_->init(device_id);
 }
-const char* GPUComputeCuda::last_error() const { return impl_->last_error.c_str(); }
-bool GPUComputeCuda::is_initialized() const { return impl_->ok; }
-void GPUComputeCuda::shutdown() { impl_->shutdown(); }
+const char * GPUComputeCuda::last_error() const {
+    return impl_->last_error.c_str();
+}
+bool GPUComputeCuda::is_initialized() const {
+    return impl_->ok;
+}
+void GPUComputeCuda::shutdown() {
+    impl_->shutdown();
+}
 
-void* GPUComputeCuda::alloc(int64_t bytes) {
-    if (!impl_->ok || bytes <= 0) return nullptr;
+void * GPUComputeCuda::alloc(int64_t bytes) {
+    if (!impl_->ok || bytes <= 0)
+        return nullptr;
     CUdeviceptr ptr = 0;
     if (impl_->cuMemAlloc(&ptr, bytes) == CUDA_SUCCESS) {
         std::lock_guard<std::mutex> lk(impl_->mtx);
         impl_->bufs.push_back(ptr);
-        return (void*)ptr;
+        return (void *) ptr;
     }
     return nullptr;
 }
 
-void GPUComputeCuda::free_buf(void* ptr) {
-    if (!impl_->ok || !ptr) return;
-    CUdeviceptr dptr = (CUdeviceptr)ptr;
+void GPUComputeCuda::free_buf(void * ptr) {
+    if (!impl_->ok || !ptr)
+        return;
+    CUdeviceptr dptr = (CUdeviceptr) ptr;
     std::lock_guard<std::mutex> lk(impl_->mtx);
     impl_->cuMemFree(dptr);
     for (auto it = impl_->bufs.begin(); it != impl_->bufs.end(); ++it) {
@@ -893,169 +943,208 @@ void GPUComputeCuda::free_buf(void* ptr) {
     }
 }
 
-void GPUComputeCuda::upload(const Tensor& src, void* dst) {
-    if (!impl_->ok || !dst || src.numel() == 0) return;
+void GPUComputeCuda::upload(const Tensor & src, void * dst) {
+    if (!impl_->ok || !dst || src.numel() == 0)
+        return;
     std::lock_guard<std::mutex> lk(impl_->mtx);
-    impl_->cuMemcpyHtoDAsync((CUdeviceptr)dst, src.data(), src.size_bytes(), impl_->copy_stream);
+    impl_->cuMemcpyHtoDAsync((CUdeviceptr) dst, src.data(), src.size_bytes(), impl_->copy_stream);
     impl_->cuStreamSynchronize(impl_->copy_stream);
 }
 
-void GPUComputeCuda::download(void* src, Tensor& dst) {
-    if (!impl_->ok || !src || dst.numel() == 0) return;
+void GPUComputeCuda::download(void * src, Tensor & dst) {
+    if (!impl_->ok || !src || dst.numel() == 0)
+        return;
     std::lock_guard<std::mutex> lk(impl_->mtx);
-    impl_->cuMemcpyDtoHAsync(dst.data(), (CUdeviceptr)src, dst.size_bytes(), impl_->copy_stream);
+    impl_->cuMemcpyDtoHAsync(dst.data(), (CUdeviceptr) src, dst.size_bytes(), impl_->copy_stream);
     impl_->cuStreamSynchronize(impl_->copy_stream);
 }
 
-void GPUComputeCuda::gemm(float alpha, const void* A, const void* B, float beta, void* C, int64_t M, int64_t N, int64_t K) {
-    if (!impl_->ok || !impl_->f_gemm) return;
-    CUdeviceptr dA = (CUdeviceptr)A, dB = (CUdeviceptr)B, dC = (CUdeviceptr)C;
+void GPUComputeCuda::gemm(
+    float alpha, const void * A, const void * B, float beta, void * C, int64_t M, int64_t N, int64_t K) {
+    if (!impl_->ok || !impl_->f_gemm)
+        return;
+    CUdeviceptr dA = (CUdeviceptr) A, dB = (CUdeviceptr) B, dC = (CUdeviceptr) C;
     uint32_t uM = checked_u32(M, "M"), uN = checked_u32(N, "N"), uK = checked_u32(K, "K");
-    void* args[] = { &alpha, &dA, &dB, &beta, &dC, &uM, &uN, &uK };
-    unsigned int gx = (unsigned int)((N + 15) / 16);
-    unsigned int gy = (unsigned int)((M + 15) / 16);
+    void * args[] = { &alpha, &dA, &dB, &beta, &dC, &uM, &uN, &uK };
+    unsigned int gx = (unsigned int) ((N + 15) / 16);
+    unsigned int gy = (unsigned int) ((M + 15) / 16);
     impl_->cuLaunchKernel(impl_->f_gemm, gx, gy, 1, 16, 16, 1, 0, impl_->compute_stream, args, nullptr);
 }
 
-void GPUComputeCuda::gemv(float alpha, const void* A, const void* x, float beta, void* y, int64_t M, int64_t N) {
+void GPUComputeCuda::gemv(float alpha, const void * A, const void * x, float beta, void * y, int64_t M, int64_t N) {
     gemm(alpha, A, x, beta, y, M, 1, N);
 }
 
-void GPUComputeCuda::relu(const void* x, void* y, int64_t n) {
-    if (!impl_->ok || !impl_->f_relu) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dY = (CUdeviceptr)y;
+void GPUComputeCuda::relu(const void * x, void * y, int64_t n) {
+    if (!impl_->ok || !impl_->f_relu)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dY = (CUdeviceptr) y;
     uint32_t uN = checked_u32(n, "n");
-    void* args[] = { &dX, &dY, &uN };
-    impl_->cuLaunchKernel(impl_->f_relu, (unsigned int)((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dX, &dY, &uN };
+    impl_->cuLaunchKernel(impl_->f_relu, (unsigned int) ((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream,
+                          args, nullptr);
 }
 
-void GPUComputeCuda::gelu(const void* x, void* y, int64_t n) {
-    if (!impl_->ok || !impl_->f_gelu) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dY = (CUdeviceptr)y;
+void GPUComputeCuda::gelu(const void * x, void * y, int64_t n) {
+    if (!impl_->ok || !impl_->f_gelu)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dY = (CUdeviceptr) y;
     uint32_t uN = checked_u32(n, "n");
-    void* args[] = { &dX, &dY, &uN };
-    impl_->cuLaunchKernel(impl_->f_gelu, (unsigned int)((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dX, &dY, &uN };
+    impl_->cuLaunchKernel(impl_->f_gelu, (unsigned int) ((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream,
+                          args, nullptr);
 }
 
-void GPUComputeCuda::silu(const void* x, void* y, int64_t n) {
-    if (!impl_->ok || !impl_->f_silu) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dY = (CUdeviceptr)y;
+void GPUComputeCuda::silu(const void * x, void * y, int64_t n) {
+    if (!impl_->ok || !impl_->f_silu)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dY = (CUdeviceptr) y;
     uint32_t uN = checked_u32(n, "n");
-    void* args[] = { &dX, &dY, &uN };
-    impl_->cuLaunchKernel(impl_->f_silu, (unsigned int)((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dX, &dY, &uN };
+    impl_->cuLaunchKernel(impl_->f_silu, (unsigned int) ((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream,
+                          args, nullptr);
 }
 
-void GPUComputeCuda::softmax(const void* x, void* y, int64_t rows, int64_t cols) {
-    if (!impl_->ok || !impl_->f_softmax) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dY = (CUdeviceptr)y;
+void GPUComputeCuda::softmax(const void * x, void * y, int64_t rows, int64_t cols) {
+    if (!impl_->ok || !impl_->f_softmax)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dY = (CUdeviceptr) y;
     uint32_t uRows = checked_u32(rows, "rows"), uCols = checked_u32(cols, "cols");
-    void* args[] = { &dX, &dY, &uRows, &uCols };
-    impl_->cuLaunchKernel(impl_->f_softmax, checked_u32(rows, "rows"), 1, 1, 1, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dX, &dY, &uRows, &uCols };
+    impl_->cuLaunchKernel(impl_->f_softmax, checked_u32(rows, "rows"), 1, 1, 1, 1, 1, 0, impl_->compute_stream, args,
+                          nullptr);
 }
 
-void GPUComputeCuda::rms_norm(const void* x, const void* weight, void* y, int64_t rows, int64_t cols, float eps) {
-    if (!impl_->ok || !impl_->f_rmsnorm) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dW = (CUdeviceptr)weight, dY = (CUdeviceptr)y;
+void GPUComputeCuda::rms_norm(const void * x, const void * weight, void * y, int64_t rows, int64_t cols, float eps) {
+    if (!impl_->ok || !impl_->f_rmsnorm)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dW = (CUdeviceptr) weight, dY = (CUdeviceptr) y;
     uint32_t uRows = checked_u32(rows, "rows"), uCols = checked_u32(cols, "cols");
-    void* args[] = { &dX, &dW, &dY, &uRows, &uCols, &eps };
-    impl_->cuLaunchKernel(impl_->f_rmsnorm, checked_u32(rows, "rows"), 1, 1, 1, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dX, &dW, &dY, &uRows, &uCols, &eps };
+    impl_->cuLaunchKernel(impl_->f_rmsnorm, checked_u32(rows, "rows"), 1, 1, 1, 1, 1, 0, impl_->compute_stream, args,
+                          nullptr);
 }
 
-void GPUComputeCuda::layer_norm(const void* x, const void* gamma, const void* beta, void* y, int64_t rows, int64_t cols, float eps) {
-    if (!impl_->ok || !impl_->f_layernorm) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dG = (CUdeviceptr)gamma, dB = (CUdeviceptr)beta, dY = (CUdeviceptr)y;
+void GPUComputeCuda::layer_norm(
+    const void * x, const void * gamma, const void * beta, void * y, int64_t rows, int64_t cols, float eps) {
+    if (!impl_->ok || !impl_->f_layernorm)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dG = (CUdeviceptr) gamma, dB = (CUdeviceptr) beta, dY = (CUdeviceptr) y;
     uint32_t uRows = checked_u32(rows, "rows"), uCols = checked_u32(cols, "cols");
-    void* args[] = { &dX, &dG, &dB, &dY, &uRows, &uCols, &eps };
-    impl_->cuLaunchKernel(impl_->f_layernorm, checked_u32(rows, "rows"), 1, 1, 1, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dX, &dG, &dB, &dY, &uRows, &uCols, &eps };
+    impl_->cuLaunchKernel(impl_->f_layernorm, checked_u32(rows, "rows"), 1, 1, 1, 1, 1, 0, impl_->compute_stream, args,
+                          nullptr);
 }
 
-void GPUComputeCuda::add(const void* a, const void* b, void* c, int64_t n) {
-    if (!impl_->ok || !impl_->f_add) return;
-    CUdeviceptr dA = (CUdeviceptr)a, dB = (CUdeviceptr)b, dC = (CUdeviceptr)c;
+void GPUComputeCuda::add(const void * a, const void * b, void * c, int64_t n) {
+    if (!impl_->ok || !impl_->f_add)
+        return;
+    CUdeviceptr dA = (CUdeviceptr) a, dB = (CUdeviceptr) b, dC = (CUdeviceptr) c;
     uint32_t uN = checked_u32(n, "n");
-    void* args[] = { &dA, &dB, &dC, &uN };
-    impl_->cuLaunchKernel(impl_->f_add, (unsigned int)((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dA, &dB, &dC, &uN };
+    impl_->cuLaunchKernel(impl_->f_add, (unsigned int) ((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream,
+                          args, nullptr);
 }
 
-void GPUComputeCuda::mul(const void* a, const void* b, void* c, int64_t n) {
-    if (!impl_->ok || !impl_->f_mul) return;
-    CUdeviceptr dA = (CUdeviceptr)a, dB = (CUdeviceptr)b, dC = (CUdeviceptr)c;
+void GPUComputeCuda::mul(const void * a, const void * b, void * c, int64_t n) {
+    if (!impl_->ok || !impl_->f_mul)
+        return;
+    CUdeviceptr dA = (CUdeviceptr) a, dB = (CUdeviceptr) b, dC = (CUdeviceptr) c;
     uint32_t uN = checked_u32(n, "n");
-    void* args[] = { &dA, &dB, &dC, &uN };
-    impl_->cuLaunchKernel(impl_->f_mul, (unsigned int)((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dA, &dB, &dC, &uN };
+    impl_->cuLaunchKernel(impl_->f_mul, (unsigned int) ((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream,
+                          args, nullptr);
 }
 
-void GPUComputeCuda::scale(float s, const void* x, void* y, int64_t n) {
-    if (!impl_->ok || !impl_->f_scale) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dY = (CUdeviceptr)y;
+void GPUComputeCuda::scale(float s, const void * x, void * y, int64_t n) {
+    if (!impl_->ok || !impl_->f_scale)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dY = (CUdeviceptr) y;
     uint32_t uN = checked_u32(n, "n");
-    void* args[] = { &s, &dX, &dY, &uN };
-    impl_->cuLaunchKernel(impl_->f_scale, (unsigned int)((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &s, &dX, &dY, &uN };
+    impl_->cuLaunchKernel(impl_->f_scale, (unsigned int) ((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream,
+                          args, nullptr);
 }
 
-void GPUComputeCuda::fill(float val, void* x, int64_t n) {
-    if (!impl_->ok || !impl_->f_fill) return;
-    CUdeviceptr dX = (CUdeviceptr)x;
+void GPUComputeCuda::fill(float val, void * x, int64_t n) {
+    if (!impl_->ok || !impl_->f_fill)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x;
     uint32_t uN = checked_u32(n, "n");
-    void* args[] = { &val, &dX, &uN };
-    impl_->cuLaunchKernel(impl_->f_fill, (unsigned int)((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &val, &dX, &uN };
+    impl_->cuLaunchKernel(impl_->f_fill, (unsigned int) ((n + 255) / 256), 1, 1, 256, 1, 1, 0, impl_->compute_stream,
+                          args, nullptr);
 }
 
-void GPUComputeCuda::copy_buf(const void* src, void* dst, int64_t n) {
-    if (!impl_->ok || !src || !dst) return;
-    impl_->cuMemcpyDtoDAsync((CUdeviceptr)dst, (CUdeviceptr)src, n * sizeof(float), impl_->compute_stream);
+void GPUComputeCuda::copy_buf(const void * src, void * dst, int64_t n) {
+    if (!impl_->ok || !src || !dst)
+        return;
+    impl_->cuMemcpyDtoDAsync((CUdeviceptr) dst, (CUdeviceptr) src, n * sizeof(float), impl_->compute_stream);
 }
 
-void GPUComputeCuda::rope(const void* x, void* q, int64_t seq_len, int64_t head_dim) {
-    if (!impl_->ok || !impl_->f_rope) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dQ = (CUdeviceptr)q;
+void GPUComputeCuda::rope(const void * x, void * q, int64_t seq_len, int64_t head_dim) {
+    if (!impl_->ok || !impl_->f_rope)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dQ = (CUdeviceptr) q;
     uint32_t uS = checked_u32(seq_len, "seq_len"), uH = checked_u32(head_dim, "head_dim");
-    void* args[] = { &dX, &dQ, &uS, &uH };
-    impl_->cuLaunchKernel(impl_->f_rope, checked_u32(seq_len, "seq_len"), 1, 1, 1, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dX, &dQ, &uS, &uH };
+    impl_->cuLaunchKernel(impl_->f_rope, checked_u32(seq_len, "seq_len"), 1, 1, 1, 1, 1, 0, impl_->compute_stream, args,
+                          nullptr);
 }
 
-void GPUComputeCuda::attention(const void* q, const void* k, const void* v, void* o, int64_t seq_len, int64_t head_dim) {
-    if (!impl_->ok || !impl_->f_attention) return;
-    CUdeviceptr dQ = (CUdeviceptr)q, dK = (CUdeviceptr)k, dV = (CUdeviceptr)v, dO = (CUdeviceptr)o;
+void GPUComputeCuda::attention(
+    const void * q, const void * k, const void * v, void * o, int64_t seq_len, int64_t head_dim) {
+    if (!impl_->ok || !impl_->f_attention)
+        return;
+    CUdeviceptr dQ = (CUdeviceptr) q, dK = (CUdeviceptr) k, dV = (CUdeviceptr) v, dO = (CUdeviceptr) o;
     uint32_t uS = checked_u32(seq_len, "seq_len"), uH = checked_u32(head_dim, "head_dim");
-    void* args[] = { &dQ, &dK, &dV, &dO, &uS, &uH };
-    impl_->cuLaunchKernel(impl_->f_attention, checked_u32(seq_len, "seq_len"), 1, 1, 1, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dQ, &dK, &dV, &dO, &uS, &uH };
+    impl_->cuLaunchKernel(impl_->f_attention, checked_u32(seq_len, "seq_len"), 1, 1, 1, 1, 1, 0, impl_->compute_stream,
+                          args, nullptr);
 }
 
-void GPUComputeCuda::reduce_sum(const void* x, void* result, int64_t n) {
-    if (!impl_->ok || !impl_->f_reduce_sum) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dR = (CUdeviceptr)result;
+void GPUComputeCuda::reduce_sum(const void * x, void * result, int64_t n) {
+    if (!impl_->ok || !impl_->f_reduce_sum)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dR = (CUdeviceptr) result;
     uint32_t uN = checked_u32(n, "n");
-    void* args[] = { &dX, &dR, &uN };
-    uint32_t threads = (uint32_t)(n > 1024 ? 1024 : n);
+    void * args[] = { &dX, &dR, &uN };
+    uint32_t threads = (uint32_t) (n > 1024 ? 1024 : n);
     impl_->cuLaunchKernel(impl_->f_reduce_sum, 1, 1, 1, threads, 1, 1, 0, impl_->compute_stream, args, nullptr);
 }
 
-void GPUComputeCuda::reduce_max(const void* x, void* result, int64_t n) {
-    if (!impl_->ok || !impl_->f_reduce_max) return;
-    CUdeviceptr dX = (CUdeviceptr)x, dR = (CUdeviceptr)result;
+void GPUComputeCuda::reduce_max(const void * x, void * result, int64_t n) {
+    if (!impl_->ok || !impl_->f_reduce_max)
+        return;
+    CUdeviceptr dX = (CUdeviceptr) x, dR = (CUdeviceptr) result;
     uint32_t uN = checked_u32(n, "n");
-    void* args[] = { &dX, &dR, &uN };
-    uint32_t threads = (uint32_t)(n > 1024 ? 1024 : n);
+    void * args[] = { &dX, &dR, &uN };
+    uint32_t threads = (uint32_t) (n > 1024 ? 1024 : n);
     impl_->cuLaunchKernel(impl_->f_reduce_max, 1, 1, 1, threads, 1, 1, 0, impl_->compute_stream, args, nullptr);
 }
 
-void GPUComputeCuda::moe_gather(const void* expert_outputs, const void* routing_indices, void* output, int64_t num_tokens, int64_t expert_dim) {
-    if (!impl_->ok || !impl_->f_moe_gather) return;
-    CUdeviceptr dEO = (CUdeviceptr)expert_outputs, dRI = (CUdeviceptr)routing_indices, dO = (CUdeviceptr)output;
+void GPUComputeCuda::moe_gather(
+    const void * expert_outputs, const void * routing_indices, void * output, int64_t num_tokens, int64_t expert_dim) {
+    if (!impl_->ok || !impl_->f_moe_gather)
+        return;
+    CUdeviceptr dEO = (CUdeviceptr) expert_outputs, dRI = (CUdeviceptr) routing_indices, dO = (CUdeviceptr) output;
     uint32_t uN = checked_u32(num_tokens, "num_tokens"), uD = checked_u32(expert_dim, "expert_dim");
-    void* args[] = { &dEO, &dRI, &dO, &uN, &uD };
-    uint32_t threads = (uint32_t)(expert_dim > 1024 ? 1024 : expert_dim);
-    impl_->cuLaunchKernel(impl_->f_moe_gather, checked_u32(num_tokens, "num_tokens"), 1, 1, threads, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dEO, &dRI, &dO, &uN, &uD };
+    uint32_t threads = (uint32_t) (expert_dim > 1024 ? 1024 : expert_dim);
+    impl_->cuLaunchKernel(impl_->f_moe_gather, checked_u32(num_tokens, "num_tokens"), 1, 1, threads, 1, 1, 0,
+                          impl_->compute_stream, args, nullptr);
 }
 
-void GPUComputeCuda::moe_scatter(const void* input, const void* routing_indices, void* expert_inputs, int64_t num_tokens, int64_t token_dim) {
-    if (!impl_->ok || !impl_->f_moe_scatter) return;
-    CUdeviceptr dI = (CUdeviceptr)input, dRI = (CUdeviceptr)routing_indices, dEI = (CUdeviceptr)expert_inputs;
+void GPUComputeCuda::moe_scatter(
+    const void * input, const void * routing_indices, void * expert_inputs, int64_t num_tokens, int64_t token_dim) {
+    if (!impl_->ok || !impl_->f_moe_scatter)
+        return;
+    CUdeviceptr dI = (CUdeviceptr) input, dRI = (CUdeviceptr) routing_indices, dEI = (CUdeviceptr) expert_inputs;
     uint32_t uN = checked_u32(num_tokens, "num_tokens"), uD = checked_u32(token_dim, "token_dim");
-    void* args[] = { &dI, &dRI, &dEI, &uN, &uD };
-    uint32_t threads = (uint32_t)(token_dim > 1024 ? 1024 : token_dim);
-    impl_->cuLaunchKernel(impl_->f_moe_scatter, checked_u32(num_tokens, "num_tokens"), 1, 1, threads, 1, 1, 0, impl_->compute_stream, args, nullptr);
+    void * args[] = { &dI, &dRI, &dEI, &uN, &uD };
+    uint32_t threads = (uint32_t) (token_dim > 1024 ? 1024 : token_dim);
+    impl_->cuLaunchKernel(impl_->f_moe_scatter, checked_u32(num_tokens, "num_tokens"), 1, 1, threads, 1, 1, 0,
+                          impl_->compute_stream, args, nullptr);
 }
 
 void GPUComputeCuda::synchronize() {
@@ -1065,63 +1154,74 @@ void GPUComputeCuda::synchronize() {
     }
 }
 
-bool GPUComputeCuda::register_host_memory(void* ptr, size_t bytes) {
-    if (!impl_->ok || !impl_->cuMemHostRegister || !ptr || bytes == 0) return false;
+bool GPUComputeCuda::register_host_memory(void * ptr, size_t bytes) {
+    if (!impl_->ok || !impl_->cuMemHostRegister || !ptr || bytes == 0)
+        return false;
     return impl_->cuMemHostRegister(ptr, bytes, 0) == CUDA_SUCCESS;
 }
 
-bool GPUComputeCuda::unregister_host_memory(void* ptr) {
-    if (!impl_->ok || !impl_->cuMemHostUnregister || !ptr) return false;
+bool GPUComputeCuda::unregister_host_memory(void * ptr) {
+    if (!impl_->ok || !impl_->cuMemHostUnregister || !ptr)
+        return false;
     return impl_->cuMemHostUnregister(ptr) == CUDA_SUCCESS;
 }
 
-void* GPUComputeCuda::create_stream() {
-    if (!impl_->ok || !impl_->cuStreamCreate) return nullptr;
+void * GPUComputeCuda::create_stream() {
+    if (!impl_->ok || !impl_->cuStreamCreate)
+        return nullptr;
     CUstream stream = nullptr;
     if (impl_->cuStreamCreate(&stream, 0) == CUDA_SUCCESS) {
-        return (void*)stream;
+        return (void *) stream;
     }
     return nullptr;
 }
 
-void GPUComputeCuda::destroy_stream(void* stream) {
-    if (!impl_->ok || !impl_->cuStreamDestroy || !stream) return;
-    impl_->cuStreamDestroy((CUstream)stream);
+void GPUComputeCuda::destroy_stream(void * stream) {
+    if (!impl_->ok || !impl_->cuStreamDestroy || !stream)
+        return;
+    impl_->cuStreamDestroy((CUstream) stream);
 }
 
-void GPUComputeCuda::synchronize_stream(void* stream) {
-    if (!impl_->ok || !impl_->cuStreamSynchronize || !stream) return;
-    impl_->cuStreamSynchronize((CUstream)stream);
+void GPUComputeCuda::synchronize_stream(void * stream) {
+    if (!impl_->ok || !impl_->cuStreamSynchronize || !stream)
+        return;
+    impl_->cuStreamSynchronize((CUstream) stream);
 }
 
-void GPUComputeCuda::async_upload(const void* src, void* dst, size_t bytes, void* stream) {
-    if (!impl_->ok || !impl_->cuMemcpyHtoDAsync) return;
-    CUstream s = stream ? (CUstream)stream : impl_->copy_stream;
-    impl_->cuMemcpyHtoDAsync((CUdeviceptr)dst, src, bytes, s);
+void GPUComputeCuda::async_upload(const void * src, void * dst, size_t bytes, void * stream) {
+    if (!impl_->ok || !impl_->cuMemcpyHtoDAsync)
+        return;
+    CUstream s = stream ? (CUstream) stream : impl_->copy_stream;
+    impl_->cuMemcpyHtoDAsync((CUdeviceptr) dst, src, bytes, s);
 }
 
-void GPUComputeCuda::async_download(const void* src, void* dst, size_t bytes, void* stream) {
-    if (!impl_->ok || !impl_->cuMemcpyDtoHAsync) return;
-    CUstream s = stream ? (CUstream)stream : impl_->copy_stream;
-    impl_->cuMemcpyDtoHAsync(dst, (CUdeviceptr)src, bytes, s);
+void GPUComputeCuda::async_download(const void * src, void * dst, size_t bytes, void * stream) {
+    if (!impl_->ok || !impl_->cuMemcpyDtoHAsync)
+        return;
+    CUstream s = stream ? (CUstream) stream : impl_->copy_stream;
+    impl_->cuMemcpyDtoHAsync(dst, (CUdeviceptr) src, bytes, s);
 }
 
 int64_t GPUComputeCuda::memory_free() const {
-    if (!impl_->ok || !impl_->cuMemGetInfo) return 0;
+    if (!impl_->ok || !impl_->cuMemGetInfo)
+        return 0;
     size_t free = 0, total = 0;
     impl_->cuMemGetInfo(&free, &total);
     return free;
 }
 
 int64_t GPUComputeCuda::memory_total() const {
-    if (!impl_->ok) return 0;
+    if (!impl_->ok)
+        return 0;
     size_t mem = 0;
     impl_->cuDeviceTotalMem(&mem, impl_->device);
     return mem;
 }
 
 static GPUComputeCuda g_cuda_compute;
-GPUComputeCuda& get_cuda_compute() { return g_cuda_compute; }
+GPUComputeCuda & get_cuda_compute() {
+    return g_cuda_compute;
+}
 
-} // namespace gpu
-} // namespace quant
+}  // namespace gpu
+}  // namespace quant

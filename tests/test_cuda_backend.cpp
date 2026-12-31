@@ -1,13 +1,14 @@
-#undef NDEBUG   // Release defines NDEBUG (/O2 /Ob2 /DNDEBUG), which compiles every
-                // assert() below out of the binary. Tests that rely on assert()
-                // were passing vacuously; this keeps them live in Release too.
+#undef NDEBUG  // Release defines NDEBUG (/O2 /Ob2 /DNDEBUG), which compiles every \
+               // assert() below out of the binary. Tests that rely on assert()    \
+               // were passing vacuously; this keeps them live in Release too.
 // test_cuda_backend.cpp — Unit test for dynamic CUDA backend
-#include "quant/gpu_compute_cuda.h"
 #include "quant/backend.h"
-#include <iostream>
-#include <vector>
+#include "quant/gpu_compute_cuda.h"
+
 #include <cassert>
 #include <cmath>
+#include <iostream>
+#include <vector>
 
 int main() {
     std::cout << "=========================================" << std::endl;
@@ -27,7 +28,7 @@ int main() {
     if (is_available) {
         std::cout << "[Test 2] Testing CUDA Device Memory Allocation..." << std::endl;
         constexpr int64_t bytes = 1024 * sizeof(float);
-        void* dev_ptr = cuda_backend.alloc(bytes);
+        void * dev_ptr = cuda_backend.alloc(bytes);
         assert(dev_ptr != nullptr);
 
         std::cout << "[Test 3] Memory management..." << std::endl;
