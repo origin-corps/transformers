@@ -133,6 +133,15 @@ void KVCache::init_lazy(int num_layers,
                         int64_t head_dim,
                         int64_t initial_window,
                         bool quantized) {
+    // Security audit 4 / A4-01: alloc_layer/grow_to only ever build the dense
+    // k/v tensors, so a lazy cache with quantized=true wrote into empty
+    // k_quant/v_quant vectors on its first append (segfault). Refuse the
+    // combination loudly until the grow path allocates the quantized planes.
+    if (quantized) {
+        throw std::invalid_argument(
+            "KVCache::init_lazy: quantized=true needs the eager cache; "
+            "the lazy grow path builds only dense planes (security audit 4, A4-01)");
+    }
     num_layers_ = num_layers;
     num_heads_ = num_heads;
     head_dim_ = head_dim;
@@ -306,11 +315,18 @@ void KVCache::append_into_locked(
     // demand; the dense path keeps its fixed ceiling. grow_to() rebuilds
     // caches_ only (the R-18 path does not cover per-seq lanes), so it runs
     // before the layer reference below is taken and only for the main lane.
-    if (lazy_ && write_pos + seq_len > max_seq_len_ && &caches == &caches_) {
+    // Security audit 4 / A4-02: write_pos + seq_len can wrap (INT64_MAX
+    // append), passing the capacity check and memcpy'ing at a wild offset.
+    // Validate the pieces first, then compare by subtraction.
+    if (write_pos < 0 || seq_len < 0) {
+        throw std::out_of_range("KVCache: negative write_pos/seq_len (" + std::to_string(write_pos) + ", " +
+                                std::to_string(seq_len) + ")");
+    }
+    if (lazy_ && write_pos > max_seq_len_ - seq_len && &caches == &caches_) {
         grow_to(write_pos + seq_len);
     }
     auto & c = caches[(size_t) layer];
-    if (write_pos + seq_len > max_seq_len_)
+    if (write_pos > max_seq_len_ - seq_len)
         throw std::out_of_range("KVCache: append of " + std::to_string(seq_len) + " tokens at position " +
                                 std::to_string(write_pos) + " exceeds max_seq_len " + std::to_string(max_seq_len_));
     const int64_t h = num_heads_;

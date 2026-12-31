@@ -13,10 +13,9 @@
 // the engine candidate array once (no per-token accessor virtuals), and the
 // type-name alias map is built once (static) instead of per call.
 
-#include "fusion/common/fusion_sampler.h"
-
 #include "fusion/common/fusion_common.h"
 #include "fusion/common/fusion_log.h"
+#include "fusion/common/fusion_sampler.h"
 
 #include <algorithm>
 #include <cctype>
@@ -30,24 +29,31 @@
 #include <vector>
 
 // the ring buffer works similarly to std::deque, but with a fixed capacity
-template <typename T>
-struct ring_buffer {
+template <typename T> struct ring_buffer {
     ring_buffer(size_t cap) : capacity(cap), data(cap) {}
 
     T & front() {
-        if (sz == 0) { throw std::runtime_error("ring buffer is empty"); }
+        if (sz == 0) {
+            throw std::runtime_error("ring buffer is empty");
+        }
         return data[first];
     }
     const T & front() const {
-        if (sz == 0) { throw std::runtime_error("ring buffer is empty"); }
+        if (sz == 0) {
+            throw std::runtime_error("ring buffer is empty");
+        }
         return data[first];
     }
     T & back() {
-        if (sz == 0) { throw std::runtime_error("ring buffer is empty"); }
+        if (sz == 0) {
+            throw std::runtime_error("ring buffer is empty");
+        }
         return data[pos];
     }
     const T & back() const {
-        if (sz == 0) { throw std::runtime_error("ring buffer is empty"); }
+        if (sz == 0) {
+            throw std::runtime_error("ring buffer is empty");
+        }
         return data[pos];
     }
     void push_back(const T & value) {
@@ -60,14 +66,18 @@ struct ring_buffer {
         pos = (pos + 1) % capacity;
     }
     T pop_front() {
-        if (sz == 0) { throw std::runtime_error("ring buffer is empty"); }
+        if (sz == 0) {
+            throw std::runtime_error("ring buffer is empty");
+        }
         T value = data[first];
         first = (first + 1) % capacity;
         sz--;
         return value;
     }
     const T & rat(size_t i) const {
-        if (i >= sz) { throw std::runtime_error("ring buffer: index out of bounds"); }
+        if (i >= sz) {
+            throw std::runtime_error("ring buffer: index out of bounds");
+        }
         return data[(first + sz - i - 1) % capacity];
     }
     std::vector<T> to_vector() const {
@@ -79,7 +89,9 @@ struct ring_buffer {
         return result;
     }
     void clear() {
-        sz = 0; first = 0; pos = 0;
+        sz = 0;
+        first = 0;
+        pos = 0;
     }
     bool empty() const { return sz == 0; }
     size_t size() const { return sz; }
@@ -101,16 +113,21 @@ struct fusion_sampler {
     const fusion_vocab_ops * vops = nullptr;
     const fusion_core_sampler_ops * ops = nullptr;
 
-    ring_buffer<fusion_token> prev {0};
+    ring_buffer<fusion_token> prev{ 0 };
 
     std::vector<fusion_token_data> cur;
-    fusion_token_data_array cur_p {};
+    fusion_token_data_array cur_p{};
 
     std::mt19937 rng;
 
-    fusion_sampler(fusion_params_sampling p, const fusion_vocab * v, const fusion_vocab_ops * vo,
-                   const fusion_core_sampler_ops * o)
-        : params(std::move(p)), vocab(v), vops(vo), ops(o) {
+    fusion_sampler(fusion_params_sampling p,
+                   const fusion_vocab * v,
+                   const fusion_vocab_ops * vo,
+                   const fusion_core_sampler_ops * o) :
+        params(std::move(p)),
+        vocab(v),
+        vops(vo),
+        ops(o) {
         prev = ring_buffer<fusion_token>((size_t) std::max(32, params.n_prev));
     }
     fusion_sampler() = default;
@@ -130,9 +147,7 @@ struct fusion_sampler {
         cur_p = { cur.data(), cur.size(), -1, false };
     }
 
-    fusion_time_meas tm() {
-        return fusion_time_meas(t_total_us, params.no_perf);
-    }
+    fusion_time_meas tm() { return fusion_time_meas(t_total_us, params.no_perf); }
 
     mutable int64_t t_total_us = 0;
 };
@@ -140,30 +155,28 @@ struct fusion_sampler {
 std::string fusion_params_sampling::print() const {
     char result[1024];
     snprintf(result, sizeof(result),
-            "\trepeat_last_n = %d, repeat_penalty = %.3f, frequency_penalty = %.3f, presence_penalty = %.3f\n"
-            "\tdry_multiplier = %.3f, dry_base = %.3f, dry_allowed_length = %d, dry_penalty_last_n = %d\n"
-            "\ttop_k = %d, top_p = %.3f, min_p = %.3f, xtc_probability = %.3f, xtc_threshold = %.3f, typical_p = %.3f, top_n_sigma = %.3f, temp = %.3f\n"
-            "\tmirostat = %d, mirostat_lr = %.3f, mirostat_ent = %.3f, adaptive_target = %.3f, adaptive_decay = %.3f",
-            penalty_last_n, penalty_repeat, penalty_freq, penalty_present,
-            dry_multiplier, dry_base, dry_allowed_length, dry_penalty_last_n,
-            top_k, top_p, min_p, xtc_probability, xtc_threshold, typ_p, top_n_sigma, temp,
-            mirostat, mirostat_eta, mirostat_tau, adaptive_target, adaptive_decay);
+             "\trepeat_last_n = %d, repeat_penalty = %.3f, frequency_penalty = %.3f, presence_penalty = %.3f\n"
+             "\tdry_multiplier = %.3f, dry_base = %.3f, dry_allowed_length = %d, dry_penalty_last_n = %d\n"
+             "\ttop_k = %d, top_p = %.3f, min_p = %.3f, xtc_probability = %.3f, xtc_threshold = %.3f, typical_p = "
+             "%.3f, top_n_sigma = %.3f, temp = %.3f\n"
+             "\tmirostat = %d, mirostat_lr = %.3f, mirostat_ent = %.3f, adaptive_target = %.3f, adaptive_decay = %.3f",
+             penalty_last_n, penalty_repeat, penalty_freq, penalty_present, dry_multiplier, dry_base,
+             dry_allowed_length, dry_penalty_last_n, top_k, top_p, min_p, xtc_probability, xtc_threshold, typ_p,
+             top_n_sigma, temp, mirostat, mirostat_eta, mirostat_tau, adaptive_target, adaptive_decay);
     return std::string(result);
 }
 
-struct fusion_sampler * fusion_sampler_init(
-        const struct fusion_model * model,
-        const struct fusion_vocab * vocab,
-        const fusion_vocab_ops * vops,
-        struct fusion_params_sampling & params,
-        const fusion_core_sampler_ops * ops) {
+struct fusion_sampler * fusion_sampler_init(const struct fusion_model * model,
+                                            const struct fusion_vocab * vocab,
+                                            const fusion_vocab_ops * vops,
+                                            struct fusion_params_sampling & params,
+                                            const fusion_core_sampler_ops * ops) {
     (void) model;
     if (ops == nullptr) {
         throw std::runtime_error("fusion_sampler_init: core sampler ops table not provided (core slice seam)");
     }
-    if (!std::isfinite(params.penalty_repeat) ||
-        params.penalty_repeat <= 0.0f ||
-        !std::isfinite(1.0f/params.penalty_repeat)) {
+    if (!std::isfinite(params.penalty_repeat) || params.penalty_repeat <= 0.0f ||
+        !std::isfinite(1.0f / params.penalty_repeat)) {
         throw std::invalid_argument("penalty_repeat must be finite and greater than 0");
     }
     if (!std::isfinite(params.penalty_freq)) {
@@ -172,7 +185,7 @@ struct fusion_sampler * fusion_sampler_init(
     if (!std::isfinite(params.penalty_present)) {
         throw std::invalid_argument("penalty_present must be finite");
     }
-    fusion_chain_params lparams {};
+    fusion_chain_params lparams{};
     lparams.no_perf = params.no_perf;
 
     fusion_core_sampler * grmr = nullptr;
@@ -189,36 +202,34 @@ struct fusion_sampler * fusion_sampler_init(
         for (const auto & trigger : params.grammar_triggers) {
             switch (trigger.type) {
                 case FUSION_GRAMMAR_TRIGGER_TYPE_WORD:
-                {
-                    const auto & word = trigger.value;
-                    trigger_patterns.push_back(regex_escape(word));
-                    break;
-                }
-                case FUSION_GRAMMAR_TRIGGER_TYPE_PATTERN:
-                {
-                    trigger_patterns.push_back(trigger.value);
-                    break;
-                }
-                case FUSION_GRAMMAR_TRIGGER_TYPE_PATTERN_FULL:
-                {
-                    const auto & pattern = trigger.value;
-                    std::string anchored = "^$";
-                    if (!pattern.empty()) {
-                        anchored = (pattern.front() != '^' ? "^" : "")
-                            + pattern
-                            + (pattern.back() != '$' ? "$" : "");
+                    {
+                        const auto & word = trigger.value;
+                        trigger_patterns.push_back(regex_escape(word));
+                        break;
                     }
-                    trigger_patterns.push_back(anchored);
-                    break;
-                }
+                case FUSION_GRAMMAR_TRIGGER_TYPE_PATTERN:
+                    {
+                        trigger_patterns.push_back(trigger.value);
+                        break;
+                    }
+                case FUSION_GRAMMAR_TRIGGER_TYPE_PATTERN_FULL:
+                    {
+                        const auto & pattern = trigger.value;
+                        std::string anchored = "^$";
+                        if (!pattern.empty()) {
+                            anchored =
+                                (pattern.front() != '^' ? "^" : "") + pattern + (pattern.back() != '$' ? "$" : "");
+                        }
+                        trigger_patterns.push_back(anchored);
+                        break;
+                    }
                 case FUSION_GRAMMAR_TRIGGER_TYPE_TOKEN:
-                {
-                    trigger_tokens.push_back(trigger.token);
-                    break;
-                }
+                    {
+                        trigger_tokens.push_back(trigger.token);
+                        break;
+                    }
                 default:
-                    throw std::runtime_error(
-                        "unknown grammar trigger type: " + std::to_string(trigger.type));
+                    throw std::runtime_error("unknown grammar trigger type: " + std::to_string(trigger.type));
             }
         }
 
@@ -229,13 +240,12 @@ struct fusion_sampler * fusion_sampler_init(
         }
 
         if (!grammar_str.empty()) {
-             if (params.grammar_lazy) {
-                 grmr = ops->init_grammar_lazy(vocab, grammar_str.c_str(), "root",
-                         trigger_patterns_c.data(), trigger_patterns_c.size(),
-                         trigger_tokens.data(), trigger_tokens.size());
-             } else {
-                 grmr = ops->init_grammar(vocab, grammar_str.c_str(), "root");
-             }
+            if (params.grammar_lazy) {
+                grmr = ops->init_grammar_lazy(vocab, grammar_str.c_str(), "root", trigger_patterns_c.data(),
+                                              trigger_patterns_c.size(), trigger_tokens.data(), trigger_tokens.size());
+            } else {
+                grmr = ops->init_grammar(vocab, grammar_str.c_str(), "root");
+            }
         }
     }
     if (!grmr && !grammar_str.empty()) {
@@ -250,7 +260,8 @@ struct fusion_sampler * fusion_sampler_init(
         try {
             for (size_t i = 0; i < tokens.size(); i++) {
                 std::string piece = fusion_token_to_piece(vocab, vops, tokens[i], 0, true);
-                if (i == 0 && !piece.empty() && std::isspace((unsigned char) piece[0]) && !std::isspace((unsigned char) params.generation_prompt[0])) {
+                if (i == 0 && !piece.empty() && std::isspace((unsigned char) piece[0]) &&
+                    !std::isspace((unsigned char) params.generation_prompt[0])) {
                     continue;
                 }
                 if (ops->sampler_accept) {
@@ -258,15 +269,17 @@ struct fusion_sampler * fusion_sampler_init(
                 }
             }
         } catch (const std::exception &) {
-            FUSION_LOG_ERR("%s: error initializing grammar sampler for grammar:\n%s\n\nGeneration prompt:\n'%s'\n", __func__,
-                fusion_grammar_value(params.grammar).c_str(), params.generation_prompt.c_str());
+            FUSION_LOG_ERR("%s: error initializing grammar sampler for grammar:\n%s\n\nGeneration prompt:\n'%s'\n",
+                           __func__, fusion_grammar_value(params.grammar).c_str(), params.generation_prompt.c_str());
             throw;
         }
     }
 
     std::vector<fusion_core_sampler *> leaf;
     auto push = [&](fusion_core_sampler * s) {
-        if (s) { leaf.push_back(s); }
+        if (s) {
+            leaf.push_back(s);
+        }
     };
     (void) push;
 
@@ -282,7 +295,7 @@ struct fusion_sampler * fusion_sampler_init(
         }
         if (!merged.empty()) {
             samplers.push_back(ops->init_logit_bias(ops->vocab_n_tokens ? ops->vocab_n_tokens(vocab) : 0,
-                                                   (int32_t) merged.size(), merged.data()));
+                                                    (int32_t) merged.size(), merged.data()));
         }
     }
 
@@ -297,7 +310,9 @@ struct fusion_sampler * fusion_sampler_init(
                         for (const auto & str : params.dry_sequence_breakers) {
                             c_breakers.push_back(str.c_str());
                         }
-                        samplers.push_back(ops->init_dry(vocab, params.dry_multiplier, params.dry_base, params.dry_allowed_length, params.dry_penalty_last_n, c_breakers.data(), c_breakers.size()));
+                        samplers.push_back(ops->init_dry(vocab, params.dry_multiplier, params.dry_base,
+                                                         params.dry_allowed_length, params.dry_penalty_last_n,
+                                                         c_breakers.data(), c_breakers.size()));
                     }
                     break;
                 case FUSION_SAMPLER_TYPE_TOP_K:
@@ -313,19 +328,23 @@ struct fusion_sampler * fusion_sampler_init(
                     samplers.push_back(ops->init_min_p(params.min_p, (size_t) params.min_keep));
                     break;
                 case FUSION_SAMPLER_TYPE_XTC:
-                    samplers.push_back(ops->init_xtc(params.xtc_probability, params.xtc_threshold, (size_t) params.min_keep, params.seed));
+                    samplers.push_back(ops->init_xtc(params.xtc_probability, params.xtc_threshold,
+                                                     (size_t) params.min_keep, params.seed));
                     break;
                 case FUSION_SAMPLER_TYPE_TYPICAL_P:
                     samplers.push_back(ops->init_typical(params.typ_p, (size_t) params.min_keep));
                     break;
                 case FUSION_SAMPLER_TYPE_TEMPERATURE:
-                    samplers.push_back(ops->init_temp_ext(params.temp, params.dynatemp_range, params.dynatemp_exponent));
+                    samplers.push_back(
+                        ops->init_temp_ext(params.temp, params.dynatemp_range, params.dynatemp_exponent));
                     break;
                 case FUSION_SAMPLER_TYPE_INFILL:
                     samplers.push_back(ops->init_infill(vocab));
                     break;
                 case FUSION_SAMPLER_TYPE_PENALTIES:
-                    samplers.push_back(ops->init_penalties(ops->vocab_n_tokens(vocab), params.penalty_last_n, params.penalty_repeat, params.penalty_freq, params.penalty_present));
+                    samplers.push_back(ops->init_penalties(ops->vocab_n_tokens(vocab), params.penalty_last_n,
+                                                           params.penalty_repeat, params.penalty_freq,
+                                                           params.penalty_present));
                     break;
                 case FUSION_SAMPLER_TYPE_ADAPTIVE_P:
                     use_adaptive_p = true;
@@ -338,13 +357,15 @@ struct fusion_sampler * fusion_sampler_init(
             samplers.push_back(ops->init_adaptive_p(params.adaptive_target, params.adaptive_decay, params.seed));
         } else {
             const bool greedy = params.n_probs == 0 && !params.samplers.empty() &&
-                ((params.samplers.back() == FUSION_SAMPLER_TYPE_TEMPERATURE && params.temp == 0.0f && params.dynatemp_range == 0.0f) ||
-                 (params.samplers.back() == FUSION_SAMPLER_TYPE_TOP_K && params.top_k == 1));
+                                ((params.samplers.back() == FUSION_SAMPLER_TYPE_TEMPERATURE && params.temp == 0.0f &&
+                                  params.dynatemp_range == 0.0f) ||
+                                 (params.samplers.back() == FUSION_SAMPLER_TYPE_TOP_K && params.top_k == 1));
             samplers.push_back(greedy ? ops->init_greedy() : ops->init_dist(params.seed));
         }
     } else if (params.mirostat == 1) {
         samplers.push_back(ops->init_temp(params.temp));
-        samplers.push_back(ops->init_mirostat(ops->vocab_n_tokens(vocab), params.seed, params.mirostat_tau, params.mirostat_eta, 100));
+        samplers.push_back(
+            ops->init_mirostat(ops->vocab_n_tokens(vocab), params.seed, params.mirostat_tau, params.mirostat_eta, 100));
     } else if (params.mirostat == 2) {
         samplers.push_back(ops->init_temp(params.temp));
         samplers.push_back(ops->init_mirostat_v2(params.seed, params.mirostat_tau, params.mirostat_eta));
@@ -364,10 +385,10 @@ struct fusion_sampler * fusion_sampler_init(
     }
 
     auto * result = new fusion_sampler(params, vocab, vops, ops);
-    result->grmr  = grmr;
+    result->grmr = grmr;
     result->chain = chain;
-    result->prev  = ring_buffer<fusion_token>((size_t) std::max(32, params.n_prev));
-    result->rng   = std::mt19937(ops->sampler_get_seed(chain) ^ 0x9e3779b9u);
+    result->prev = ring_buffer<fusion_token>((size_t) std::max(32, params.n_prev));
+    result->rng = std::mt19937(ops->sampler_get_seed(chain) ^ 0x9e3779b9u);
     return result;
 }
 
@@ -408,7 +429,9 @@ void fusion_sampler_reset(struct fusion_sampler * gsmpl) {
         return;
     }
     if (gsmpl->ops && gsmpl->ops->sampler_reset) {
-        if (gsmpl->grmr) { gsmpl->ops->sampler_reset(gsmpl->grmr); }
+        if (gsmpl->grmr) {
+            gsmpl->ops->sampler_reset(gsmpl->grmr);
+        }
     }
     gsmpl->reset();
 }
@@ -416,18 +439,18 @@ void fusion_sampler_reset(struct fusion_sampler * gsmpl) {
 struct fusion_sampler * fusion_sampler_clone(fusion_sampler * gsmpl) {
     auto * result = new fusion_sampler();
     result->params = gsmpl->params;
-    result->vocab  = gsmpl->vocab;
-    result->vops   = gsmpl->vops;
-    result->ops    = gsmpl->ops;
+    result->vocab = gsmpl->vocab;
+    result->vops = gsmpl->vops;
+    result->ops = gsmpl->ops;
     if (gsmpl->ops->sampler_clone) {
-        result->grmr  = gsmpl->ops->sampler_clone(gsmpl->grmr);
+        result->grmr = gsmpl->ops->sampler_clone(gsmpl->grmr);
         result->chain = gsmpl->ops->sampler_clone(gsmpl->chain);
     }
-    result->prev   = gsmpl->prev;
-    result->cur    = gsmpl->cur;
-    result->cur_p  = gsmpl->cur_p;
+    result->prev = gsmpl->prev;
+    result->cur = gsmpl->cur;
+    result->cur_p = gsmpl->cur_p;
     result->cur_p.data = gsmpl->cur_p.data ? result->cur.data() : nullptr;
-    result->rng    = gsmpl->rng;
+    result->rng = gsmpl->rng;
     return result;
 }
 
@@ -440,12 +463,12 @@ void fusion_sampler_copy(const fusion_sampler * src, fusion_sampler * dst) {
         src->ops->sampler_copy(dst->grmr, src->grmr);
         src->ops->sampler_copy(dst->chain, src->chain);
     }
-    dst->params     = src->params;
-    dst->prev       = src->prev;
-    dst->cur        = src->cur;
-    dst->cur_p      = src->cur_p;
+    dst->params = src->params;
+    dst->prev = src->prev;
+    dst->cur = src->cur;
+    dst->cur_p = src->cur_p;
     dst->cur_p.data = src->cur_p.data ? dst->cur.data() : nullptr;
-    dst->rng        = src->rng;
+    dst->rng = src->rng;
     dst->t_total_us = src->t_total_us;
 }
 
@@ -466,7 +489,8 @@ struct fusion_core_sampler * fusion_sampler_get(const struct fusion_sampler * gs
     return gsmpl->chain;
 }
 
-fusion_token fusion_sampler_sample(struct fusion_sampler * gsmpl, struct fusion_context * ctx, int idx, bool grammar_first) {
+fusion_token
+fusion_sampler_sample(struct fusion_sampler * gsmpl, struct fusion_context * ctx, int idx, bool grammar_first) {
     const auto * ops = gsmpl->ops;
     if (ops && ops->synchronize) {
         ops->synchronize(ctx);
@@ -475,7 +499,7 @@ fusion_token fusion_sampler_sample(struct fusion_sampler * gsmpl, struct fusion_
 
     fusion_token id = FUSION_TOKEN_NULL;
 
-    auto & grmr  = gsmpl->grmr;
+    auto & grmr = gsmpl->grmr;
     auto & chain = gsmpl->chain;
     auto & cur_p = gsmpl->cur_p;
 
@@ -504,6 +528,12 @@ fusion_token fusion_sampler_sample(struct fusion_sampler * gsmpl, struct fusion_
         ops->sampler_apply(chain, &cur_p);
     }
 
+    // Security audit 4 / A4-06: assert() compiles out under NDEBUG (Release),
+    // so a -1 selected index reached data[-1]. Hard refusal instead.
+    if (cur_p.selected < 0 || (size_t) cur_p.selected >= cur_p.size) {
+        throw std::runtime_error("fusion_sampler_sample: no selected token (selected=" +
+                                 std::to_string(cur_p.selected) + ") - check the sampling configuration");
+    }
     id = cur_p.data[cur_p.selected].id;
 
     if (grammar_first || !fusion_grammar_should_apply(gsmpl)) {
@@ -532,13 +562,20 @@ fusion_token fusion_sampler_sample(struct fusion_sampler * gsmpl, struct fusion_
         ops->sampler_apply(chain, &cur_p);
     }
 
-    FUSION_ASSERT(cur_p.selected != -1 && "no selected token during sampling - check your sampling configuration");
+    if (cur_p.selected < 0 || (size_t) cur_p.selected >= cur_p.size) {
+        throw std::runtime_error("fusion_sampler_sample: no selected token after the grammar pass (selected=" +
+                                 std::to_string(cur_p.selected) + ")");
+    }
 
     id = cur_p.data[cur_p.selected].id;
     return id;
 }
 
-std::vector<fusion_token> fusion_sampler_sample_and_accept_n(struct fusion_sampler * gsmpl, struct fusion_context * ctx, const std::vector<int> & idxs, const fusion_tokens & draft, bool grammar_first) {
+std::vector<fusion_token> fusion_sampler_sample_and_accept_n(struct fusion_sampler * gsmpl,
+                                                             struct fusion_context * ctx,
+                                                             const std::vector<int> & idxs,
+                                                             const fusion_tokens & draft,
+                                                             bool grammar_first) {
     FUSION_ASSERT(idxs.size() == draft.size() + 1 && "idxs.size() must be draft.size() + 1");
 
     std::vector<fusion_token> result;
@@ -550,7 +587,8 @@ std::vector<fusion_token> fusion_sampler_sample_and_accept_n(struct fusion_sampl
         fusion_sampler_accept(gsmpl, id, true);
         result.push_back(id);
         // do not accept draft tokens after an EOG - they are not output but would stay in the context
-        const bool eog = gsmpl->vops && gsmpl->vocab && gsmpl->vops->is_eog ? gsmpl->vops->is_eog(gsmpl->vocab, id) : false;
+        const bool eog =
+            gsmpl->vops && gsmpl->vocab && gsmpl->vops->is_eog ? gsmpl->vops->is_eog(gsmpl->vocab, id) : false;
         if (draft[i] != id || (eog && i + 1 < draft.size())) {
             break;
         }
@@ -574,8 +612,14 @@ static float fusion_prob_of(const fusion_token_data * data, size_t n, fusion_tok
     return 0.0f;
 }
 
-std::vector<fusion_token> fusion_sampler_sample_and_accept_n_rejection(struct fusion_sampler * gsmpl, struct fusion_context * ctx, const std::vector<int> & idxs, const fusion_tokens & draft, const std::vector<std::vector<fusion_token_data>> & draft_q, bool grammar_first) {
-    FUSION_ASSERT(idxs.size()    == draft.size() + 1 && "idxs.size() must be draft.size() + 1");
+std::vector<fusion_token>
+fusion_sampler_sample_and_accept_n_rejection(struct fusion_sampler * gsmpl,
+                                             struct fusion_context * ctx,
+                                             const std::vector<int> & idxs,
+                                             const fusion_tokens & draft,
+                                             const std::vector<std::vector<fusion_token_data>> & draft_q,
+                                             bool grammar_first) {
+    FUSION_ASSERT(idxs.size() == draft.size() + 1 && "idxs.size() must be draft.size() + 1");
     FUSION_ASSERT(draft_q.size() == draft.size() && "draft_q must have one entry per draft token");
 
     std::vector<fusion_token> result;
@@ -590,7 +634,7 @@ std::vector<fusion_token> fusion_sampler_sample_and_accept_n_rejection(struct fu
         const fusion_token id_tgt = fusion_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
 
         const auto * cur_p = fusion_sampler_get_candidates(gsmpl, true);
-        const auto & q     = draft_q[i];
+        const auto & q = draft_q[i];
 
         const bool masked = !grammar_first && fusion_grammar_should_apply(gsmpl);
         if (masked) {
@@ -601,9 +645,7 @@ std::vector<fusion_token> fusion_sampler_sample_and_accept_n_rejection(struct fu
             }
         }
 
-        auto p_raw = [&](size_t k) {
-            return masked && cand[k].logit == -INFINITY ? 0.0f : cur_p->data[k].p;
-        };
+        auto p_raw = [&](size_t k) { return masked && cand[k].logit == -INFINITY ? 0.0f : cur_p->data[k].p; };
 
         float p_sum = 0.0f;
         if (masked) {
@@ -611,8 +653,8 @@ std::vector<fusion_token> fusion_sampler_sample_and_accept_n_rejection(struct fu
                 p_sum += p_raw(k);
             }
         }
-        const float p_norm = masked && p_sum > 0.0f ? 1.0f/p_sum : 1.0f;
-        auto p_of = [&](size_t k) { return p_raw(k)*p_norm; };
+        const float p_norm = masked && p_sum > 0.0f ? 1.0f / p_sum : 1.0f;
+        auto p_of = [&](size_t k) { return p_raw(k) * p_norm; };
 
         const float q_x = fusion_prob_of(q.data(), q.size(), draft[i]);
 
@@ -667,7 +709,10 @@ std::vector<fusion_token> fusion_sampler_sample_and_accept_n_rejection(struct fu
     return result;
 }
 
-std::vector<fusion_token> fusion_sampler_sample_and_accept_n(struct fusion_sampler * gsmpl, struct fusion_context * ctx, const fusion_tokens & draft, bool grammar_first) {
+std::vector<fusion_token> fusion_sampler_sample_and_accept_n(struct fusion_sampler * gsmpl,
+                                                             struct fusion_context * ctx,
+                                                             const fusion_tokens & draft,
+                                                             bool grammar_first) {
     std::vector<int> idxs(draft.size() + 1);
     for (size_t i = 0; i < idxs.size(); ++i) {
         idxs[i] = (int) i;
@@ -685,9 +730,8 @@ fusion_token_data_array * fusion_sampler_get_candidates(struct fusion_sampler * 
 
     if (do_sort && !res->sorted) {
         const fusion_token id = res->data[res->selected].id;
-        std::sort(res->data, res->data + res->size, [](const fusion_token_data & a, const fusion_token_data & b) {
-            return a.p > b.p;
-        });
+        std::sort(res->data, res->data + res->size,
+                  [](const fusion_token_data & a, const fusion_token_data & b) { return a.p > b.p; });
         for (size_t i = 0; i < res->size; ++i) {
             if (res->data[i].id == id) {
                 res->selected = i;
@@ -735,52 +779,76 @@ std::string fusion_sampler_prev_str(fusion_sampler * gsmpl, fusion_context * ctx
 
 char fusion_sampler_type_to_chr(enum fusion_sampler_type cnstr) {
     switch (cnstr) {
-        case FUSION_SAMPLER_TYPE_DRY:         return 'd';
-        case FUSION_SAMPLER_TYPE_TOP_K:       return 'k';
-        case FUSION_SAMPLER_TYPE_TYPICAL_P:   return 'y';
-        case FUSION_SAMPLER_TYPE_TOP_P:       return 'p';
-        case FUSION_SAMPLER_TYPE_TOP_N_SIGMA: return 's';
-        case FUSION_SAMPLER_TYPE_MIN_P:       return 'm';
-        case FUSION_SAMPLER_TYPE_TEMPERATURE: return 't';
-        case FUSION_SAMPLER_TYPE_XTC:         return 'x';
-        case FUSION_SAMPLER_TYPE_INFILL:      return 'i';
-        case FUSION_SAMPLER_TYPE_PENALTIES:   return 'e';
-        case FUSION_SAMPLER_TYPE_ADAPTIVE_P:  return 'a';
-        default : return '?';
+        case FUSION_SAMPLER_TYPE_DRY:
+            return 'd';
+        case FUSION_SAMPLER_TYPE_TOP_K:
+            return 'k';
+        case FUSION_SAMPLER_TYPE_TYPICAL_P:
+            return 'y';
+        case FUSION_SAMPLER_TYPE_TOP_P:
+            return 'p';
+        case FUSION_SAMPLER_TYPE_TOP_N_SIGMA:
+            return 's';
+        case FUSION_SAMPLER_TYPE_MIN_P:
+            return 'm';
+        case FUSION_SAMPLER_TYPE_TEMPERATURE:
+            return 't';
+        case FUSION_SAMPLER_TYPE_XTC:
+            return 'x';
+        case FUSION_SAMPLER_TYPE_INFILL:
+            return 'i';
+        case FUSION_SAMPLER_TYPE_PENALTIES:
+            return 'e';
+        case FUSION_SAMPLER_TYPE_ADAPTIVE_P:
+            return 'a';
+        default:
+            return '?';
     }
 }
 
 std::string fusion_sampler_type_to_str(enum fusion_sampler_type cnstr) {
     switch (cnstr) {
-        case FUSION_SAMPLER_TYPE_DRY:         return "dry";
-        case FUSION_SAMPLER_TYPE_TOP_K:       return "top_k";
-        case FUSION_SAMPLER_TYPE_TYPICAL_P:   return "typ_p";
-        case FUSION_SAMPLER_TYPE_TOP_P:       return "top_p";
-        case FUSION_SAMPLER_TYPE_TOP_N_SIGMA: return "top_n_sigma";
-        case FUSION_SAMPLER_TYPE_MIN_P:       return "min_p";
-        case FUSION_SAMPLER_TYPE_TEMPERATURE: return "temperature";
-        case FUSION_SAMPLER_TYPE_XTC:         return "xtc";
-        case FUSION_SAMPLER_TYPE_INFILL:      return "infill";
-        case FUSION_SAMPLER_TYPE_PENALTIES:   return "penalties";
-        case FUSION_SAMPLER_TYPE_ADAPTIVE_P:  return "adaptive_p";
-        default : return "";
+        case FUSION_SAMPLER_TYPE_DRY:
+            return "dry";
+        case FUSION_SAMPLER_TYPE_TOP_K:
+            return "top_k";
+        case FUSION_SAMPLER_TYPE_TYPICAL_P:
+            return "typ_p";
+        case FUSION_SAMPLER_TYPE_TOP_P:
+            return "top_p";
+        case FUSION_SAMPLER_TYPE_TOP_N_SIGMA:
+            return "top_n_sigma";
+        case FUSION_SAMPLER_TYPE_MIN_P:
+            return "min_p";
+        case FUSION_SAMPLER_TYPE_TEMPERATURE:
+            return "temperature";
+        case FUSION_SAMPLER_TYPE_XTC:
+            return "xtc";
+        case FUSION_SAMPLER_TYPE_INFILL:
+            return "infill";
+        case FUSION_SAMPLER_TYPE_PENALTIES:
+            return "penalties";
+        case FUSION_SAMPLER_TYPE_ADAPTIVE_P:
+            return "adaptive_p";
+        default:
+            return "";
     }
 }
 
 std::vector<enum fusion_sampler_type> fusion_sampler_types_from_names(const std::vector<std::string> & names) {
-    static const auto sampler_name_map = []{
-        std::unordered_map<std::string, fusion_sampler_type> canonical_name_map {
-            { "dry",         FUSION_SAMPLER_TYPE_DRY         },
-            { "top_k",       FUSION_SAMPLER_TYPE_TOP_K       },
-            { "top_p",       FUSION_SAMPLER_TYPE_TOP_P       },
+    static const auto sampler_name_map = [] {
+        std::unordered_map<std::string, fusion_sampler_type> canonical_name_map{
+            { "dry", FUSION_SAMPLER_TYPE_DRY },
+            { "top_k", FUSION_SAMPLER_TYPE_TOP_K },
+            { "top_p", FUSION_SAMPLER_TYPE_TOP_P },
             { "top_n_sigma", FUSION_SAMPLER_TYPE_TOP_N_SIGMA },
-            { "typ_p",       FUSION_SAMPLER_TYPE_TYPICAL_P   },
-            { "min_p",       FUSION_SAMPLER_TYPE_MIN_P       },
+            { "typ_p", FUSION_SAMPLER_TYPE_TYPICAL_P },
+            { "min_p", FUSION_SAMPLER_TYPE_MIN_P },
             { "temperature", FUSION_SAMPLER_TYPE_TEMPERATURE },
-            { "xtc",         FUSION_SAMPLER_TYPE_XTC         },
-            { "infill",      FUSION_SAMPLER_TYPE_INFILL      },
-            { "penalties",   FUSION_SAMPLER_TYPE_PENALTIES   },
-            { "adaptive_p",  FUSION_SAMPLER_TYPE_ADAPTIVE_P  }
+            { "xtc", FUSION_SAMPLER_TYPE_XTC },
+            { "infill", FUSION_SAMPLER_TYPE_INFILL },
+            { "penalties", FUSION_SAMPLER_TYPE_PENALTIES },
+            { "adaptive_p", FUSION_SAMPLER_TYPE_ADAPTIVE_P }
         };
         std::unordered_map<std::string, fusion_sampler_type> alias_name_map;
         for (const auto & entry : canonical_name_map) {
@@ -791,17 +859,17 @@ std::vector<enum fusion_sampler_type> fusion_sampler_types_from_names(const std:
             {
                 std::string kebab_case = canonical;
                 std::replace(kebab_case.begin(), kebab_case.end(), '_', '-');
-                alias_name_map.insert({kebab_case, entry.second});
+                alias_name_map.insert({ kebab_case, entry.second });
             }
             {
                 std::string no_dash = canonical;
                 no_dash.erase(std::remove(no_dash.begin(), no_dash.end(), '_'), no_dash.end());
-                alias_name_map.insert({no_dash, entry.second});
+                alias_name_map.insert({ no_dash, entry.second });
             }
         }
-        alias_name_map.insert({"nucleus", FUSION_SAMPLER_TYPE_TOP_P});
-        alias_name_map.insert({"temp",    FUSION_SAMPLER_TYPE_TEMPERATURE});
-        alias_name_map.insert({"typ",     FUSION_SAMPLER_TYPE_TYPICAL_P});
+        alias_name_map.insert({ "nucleus", FUSION_SAMPLER_TYPE_TOP_P });
+        alias_name_map.insert({ "temp", FUSION_SAMPLER_TYPE_TEMPERATURE });
+        alias_name_map.insert({ "typ", FUSION_SAMPLER_TYPE_TYPICAL_P });
         alias_name_map.merge(canonical_name_map);
         return alias_name_map;
     }();
@@ -825,17 +893,17 @@ std::vector<enum fusion_sampler_type> fusion_sampler_types_from_names(const std:
 
 std::vector<enum fusion_sampler_type> fusion_sampler_types_from_chars(const std::string & chars) {
     std::unordered_map<char, fusion_sampler_type> sampler_name_map = {
-        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_DRY),         FUSION_SAMPLER_TYPE_DRY },
-        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_TOP_K),       FUSION_SAMPLER_TYPE_TOP_K },
-        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_TYPICAL_P),   FUSION_SAMPLER_TYPE_TYPICAL_P },
-        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_TOP_P),       FUSION_SAMPLER_TYPE_TOP_P },
+        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_DRY), FUSION_SAMPLER_TYPE_DRY },
+        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_TOP_K), FUSION_SAMPLER_TYPE_TOP_K },
+        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_TYPICAL_P), FUSION_SAMPLER_TYPE_TYPICAL_P },
+        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_TOP_P), FUSION_SAMPLER_TYPE_TOP_P },
         { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_TOP_N_SIGMA), FUSION_SAMPLER_TYPE_TOP_N_SIGMA },
-        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_MIN_P),       FUSION_SAMPLER_TYPE_MIN_P },
+        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_MIN_P), FUSION_SAMPLER_TYPE_MIN_P },
         { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_TEMPERATURE), FUSION_SAMPLER_TYPE_TEMPERATURE },
-        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_XTC),         FUSION_SAMPLER_TYPE_XTC },
-        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_INFILL),      FUSION_SAMPLER_TYPE_INFILL },
-        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_PENALTIES),   FUSION_SAMPLER_TYPE_PENALTIES },
-        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_ADAPTIVE_P),  FUSION_SAMPLER_TYPE_ADAPTIVE_P },
+        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_XTC), FUSION_SAMPLER_TYPE_XTC },
+        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_INFILL), FUSION_SAMPLER_TYPE_INFILL },
+        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_PENALTIES), FUSION_SAMPLER_TYPE_PENALTIES },
+        { fusion_sampler_type_to_chr(FUSION_SAMPLER_TYPE_ADAPTIVE_P), FUSION_SAMPLER_TYPE_ADAPTIVE_P },
     };
 
     std::vector<enum fusion_sampler_type> samplers;
@@ -853,7 +921,10 @@ std::vector<enum fusion_sampler_type> fusion_sampler_types_from_chars(const std:
     return samplers;
 }
 
-void fusion_sampling_add_preserved_tokens(fusion_params_sampling & sampling, const fusion_vocab * vocab, const fusion_vocab_ops * ops, const std::vector<std::string> & tokens) {
+void fusion_sampling_add_preserved_tokens(fusion_params_sampling & sampling,
+                                          const fusion_vocab * vocab,
+                                          const fusion_vocab_ops * ops,
+                                          const std::vector<std::string> & tokens) {
     FUSION_ASSERT(vocab != nullptr);
     for (const auto & t : tokens) {
         auto ids = fusion_tokenize(vocab, ops, t, false, true);
@@ -872,7 +943,7 @@ void fusion_init_sampler_from_model(fusion_params_sampling & sparams,
             return;
         }
 
-        char buf[64] = {0};
+        char buf[64] = { 0 };
         if (meta_val_str(key, buf, sizeof(buf)) > 0) {
             char * end = nullptr;
             const int32_t v = (int32_t) strtol(buf, &end, 10);
@@ -887,7 +958,7 @@ void fusion_init_sampler_from_model(fusion_params_sampling & sparams,
             return;
         }
 
-        char buf[128] = {0};
+        char buf[128] = { 0 };
         if (meta_val_str(key, buf, sizeof(buf)) > 0) {
             char * end = nullptr;
             const float v = strtof(buf, &end);
@@ -899,11 +970,11 @@ void fusion_init_sampler_from_model(fusion_params_sampling & sparams,
 
     // Sampling sequence
     if (!(config & FUSION_PARAMS_SAMPLING_CONFIG_SAMPLERS)) {
-        char buf[512] = {0};
+        char buf[512] = { 0 };
         if (meta_val_str("general.sampling.sequence", buf, sizeof(buf)) > 0) {
             std::vector<std::string> sampler_names;
             std::string cur;
-            for (const char * p = buf; ; ++p) {
+            for (const char * p = buf;; ++p) {
                 if (*p == ';' || *p == '\0') {
                     if (!cur.empty()) {
                         sampler_names.push_back(cur);
@@ -922,20 +993,24 @@ void fusion_init_sampler_from_model(fusion_params_sampling & sparams,
         }
     }
 
-    get_int32("general.sampling.top_k",           sparams.top_k,           FUSION_PARAMS_SAMPLING_CONFIG_TOP_K);
-    get_float("general.sampling.top_p",           sparams.top_p,           FUSION_PARAMS_SAMPLING_CONFIG_TOP_P);
-    get_float("general.sampling.min_p",           sparams.min_p,           FUSION_PARAMS_SAMPLING_CONFIG_MIN_P);
-    get_float("general.sampling.xtc_probability", sparams.xtc_probability, FUSION_PARAMS_SAMPLING_CONFIG_XTC_PROBABILITY);
-    get_float("general.sampling.xtc_threshold",   sparams.xtc_threshold,   FUSION_PARAMS_SAMPLING_CONFIG_XTC_THRESHOLD);
-    get_float("general.sampling.temp",            sparams.temp,            FUSION_PARAMS_SAMPLING_CONFIG_TEMP);
-    get_int32("general.sampling.penalty_last_n",  sparams.penalty_last_n,  FUSION_PARAMS_SAMPLING_CONFIG_PENALTY_LAST_N);
-    get_float("general.sampling.penalty_repeat",  sparams.penalty_repeat,  FUSION_PARAMS_SAMPLING_CONFIG_PENALTY_REPEAT);
-    get_int32("general.sampling.mirostat",        sparams.mirostat,        FUSION_PARAMS_SAMPLING_CONFIG_MIROSTAT);
-    get_float("general.sampling.mirostat_tau",    sparams.mirostat_tau,    FUSION_PARAMS_SAMPLING_CONFIG_MIROSTAT_TAU);
-    get_float("general.sampling.mirostat_eta",    sparams.mirostat_eta,    FUSION_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA);
+    get_int32("general.sampling.top_k", sparams.top_k, FUSION_PARAMS_SAMPLING_CONFIG_TOP_K);
+    get_float("general.sampling.top_p", sparams.top_p, FUSION_PARAMS_SAMPLING_CONFIG_TOP_P);
+    get_float("general.sampling.min_p", sparams.min_p, FUSION_PARAMS_SAMPLING_CONFIG_MIN_P);
+    get_float("general.sampling.xtc_probability", sparams.xtc_probability,
+              FUSION_PARAMS_SAMPLING_CONFIG_XTC_PROBABILITY);
+    get_float("general.sampling.xtc_threshold", sparams.xtc_threshold, FUSION_PARAMS_SAMPLING_CONFIG_XTC_THRESHOLD);
+    get_float("general.sampling.temp", sparams.temp, FUSION_PARAMS_SAMPLING_CONFIG_TEMP);
+    get_int32("general.sampling.penalty_last_n", sparams.penalty_last_n, FUSION_PARAMS_SAMPLING_CONFIG_PENALTY_LAST_N);
+    get_float("general.sampling.penalty_repeat", sparams.penalty_repeat, FUSION_PARAMS_SAMPLING_CONFIG_PENALTY_REPEAT);
+    get_int32("general.sampling.mirostat", sparams.mirostat, FUSION_PARAMS_SAMPLING_CONFIG_MIROSTAT);
+    get_float("general.sampling.mirostat_tau", sparams.mirostat_tau, FUSION_PARAMS_SAMPLING_CONFIG_MIROSTAT_TAU);
+    get_float("general.sampling.mirostat_eta", sparams.mirostat_eta, FUSION_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA);
 }
 
-void fusion_sampling_add_grammar_triggers(fusion_params_sampling & sampling, const fusion_vocab * vocab, const fusion_vocab_ops * ops, std::vector<fusion_grammar_trigger> triggers) {
+void fusion_sampling_add_grammar_triggers(fusion_params_sampling & sampling,
+                                          const fusion_vocab * vocab,
+                                          const fusion_vocab_ops * ops,
+                                          std::vector<fusion_grammar_trigger> triggers) {
     FUSION_ASSERT(vocab != nullptr);
     for (auto & trigger : triggers) {
         if (trigger.type == FUSION_GRAMMAR_TRIGGER_TYPE_WORD) {
@@ -943,16 +1018,17 @@ void fusion_sampling_add_grammar_triggers(fusion_params_sampling & sampling, con
             auto ids = fusion_tokenize(vocab, ops, word, false, true);
             if (ids.size() == 1) {
                 auto token = ids[0];
-                if (std::find(sampling.preserved_tokens.begin(), sampling.preserved_tokens.end(), (fusion_token) token) == sampling.preserved_tokens.end()) {
+                if (std::find(sampling.preserved_tokens.begin(), sampling.preserved_tokens.end(),
+                              (fusion_token) token) == sampling.preserved_tokens.end()) {
                     throw std::runtime_error("Grammar trigger word should be marked as preserved token: " + word);
                 }
                 fusion_grammar_trigger token_trigger;
-                token_trigger.type  = FUSION_GRAMMAR_TRIGGER_TYPE_TOKEN;
+                token_trigger.type = FUSION_GRAMMAR_TRIGGER_TYPE_TOKEN;
                 token_trigger.value = word;
                 token_trigger.token = token;
                 sampling.grammar_triggers.push_back(std::move(token_trigger));
             } else {
-                sampling.grammar_triggers.push_back({FUSION_GRAMMAR_TRIGGER_TYPE_WORD, word});
+                sampling.grammar_triggers.push_back({ FUSION_GRAMMAR_TRIGGER_TYPE_WORD, word });
             }
         } else {
             sampling.grammar_triggers.push_back(std::move(trigger));
