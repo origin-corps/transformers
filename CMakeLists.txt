@@ -882,7 +882,6 @@ if(QUANT_BUILD_MODEL_SERVER)
     src/model_server/model_stream.cpp
     src/model_server/model_task.cpp
     src/model_server/model_tools.cpp
-    src/model_server/model_ui_stub.cpp
     src/model_server/model_shim_arg.cpp
     src/model_server/model_shim_chat.cpp
     src/model_server/model_shim_common.cpp
@@ -891,6 +890,34 @@ if(QUANT_BUILD_MODEL_SERVER)
     src/model_server/model_shim_runtime.cpp
     src/model_server/model_shim_sampling.cpp
   )
+  # QUANT_EMBED_UI: a built web UI (Glory UI's dist/) is embedded into the
+  # server, which then serves it exactly as the standalone static host does.
+  # Without it the empty stub keeps the server headless (GET / answers JSON).
+  # The generate step runs scripts/embed_ui.py at configure/build time, so a
+  # rebuilt UI changes the asset table without touching the source tree.
+  set(QUANT_FUSION_UI_DIST "" CACHE PATH
+    "Built web UI (a folder holding index.html) to embed into fusion-server")
+  if(QUANT_FUSION_UI_DIST)
+    if(NOT EXISTS "${QUANT_FUSION_UI_DIST}/index.html")
+      message(FATAL_ERROR "QUANT_FUSION_UI_DIST points at '${QUANT_FUSION_UI_DIST}', which holds no index.html")
+    endif()
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(_ui_embedded_dir "${CMAKE_CURRENT_BINARY_DIR}/embedded-ui")
+    add_custom_command(
+      OUTPUT "${_ui_embedded_dir}/model_ui_assets.cpp" "${_ui_embedded_dir}/model_ui_assets.h"
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_ui.py"
+              "${QUANT_FUSION_UI_DIST}" "${_ui_embedded_dir}"
+      COMMAND ${CMAKE_COMMAND} -E touch "${_ui_embedded_dir}/model_ui_assets.cpp"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_ui.py"
+      COMMENT "Embedding the web UI from ${QUANT_FUSION_UI_DIST}"
+      VERBATIM)
+    target_sources(quant_model_server PRIVATE "${_ui_embedded_dir}/model_ui_assets.cpp")
+    target_include_directories(quant_model_server PRIVATE "${_ui_embedded_dir}")
+    target_compile_definitions(quant_model_server PRIVATE FUSION_SERVER_UI_HAS_ASSETS=1)
+  else()
+    target_sources(quant_model_server PRIVATE src/model_server/model_ui_stub.cpp)
+  endif()
+
   # G-SHM-MTMD: QUANT_FUSION_MTMD=ON swaps the stub MTMD TU for the
   # real-backend TU + lib linkage (default OFF keeps loud stubs).
   if(QUANT_FUSION_MTMD)

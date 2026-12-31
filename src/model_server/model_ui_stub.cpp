@@ -10,7 +10,7 @@ bool fusion_server_ui_use_gzip() {
     return false;
 }
 
-const std::array<fusion_server_ui_asset, 0> & fusion_server_ui_get_assets() {
-    static const std::array<fusion_server_ui_asset, 0> assets {};
-    return assets;
+const fusion_server_ui_asset * fusion_server_ui_get_assets(std::size_t & count) {
+    count = 0;
+    return nullptr;
 }

@@ -570,7 +570,10 @@ bool fusion_server_http_context::fusion_server_init_listener(const fusion_common
                 "build.json"
             };
 
-            for (const auto & a : fusion_server_ui_get_assets()) {
+            std::size_t asset_count = 0;
+            const fusion_server_ui_asset * asset_table = fusion_server_ui_get_assets(asset_count);
+            for (std::size_t i = 0; i < asset_count; ++i) {
+                const fusion_server_ui_asset & a = asset_table[i];
                 if (a.name == "index.html") continue;  // served at "/" and "/index.html" above
                 if (no_cache_names.count(a.name)) {
                     FUSION_SRV_DBG("serve nocache for %s\n", a.name.c_str());

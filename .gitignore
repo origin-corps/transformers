@@ -100,6 +100,7 @@ grp_*.txt
 
 # README counts updater is versioned despite global py ignore
 !scripts/update_readme_counts.py
+!scripts/embed_ui.py
 
 # Bench outputs (generated) + editor backups
 *.bak

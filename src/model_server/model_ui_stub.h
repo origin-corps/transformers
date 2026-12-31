@@ -8,7 +8,6 @@
 // in model_http.cpp compiles out. GET / is answered by an explicit JSON
 // error handler instead. The service-worker cleanup routes remain.
 
-#include <array>
 #include <cstddef>
 #include <string>
 
@@ -22,4 +21,4 @@ struct fusion_server_ui_asset {
 
 const fusion_server_ui_asset * fusion_server_ui_find_asset(const std::string & name);
 bool fusion_server_ui_use_gzip();
-const std::array<fusion_server_ui_asset, 0> & fusion_server_ui_get_assets();
+const fusion_server_ui_asset * fusion_server_ui_get_assets(std::size_t & count);
