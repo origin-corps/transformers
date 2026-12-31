@@ -1,4 +1,4 @@
-﻿#include "quant/gpu_compute_cuda.h"
+#include "quant/gpu_compute_cuda.h"
 #include <string>
 #include <vector>
 #include <mutex>
@@ -59,6 +59,7 @@ typedef CUresult (*PFN_cuLaunchKernel)(CUfunction, unsigned int, unsigned int, u
 typedef CUresult (*PFN_cuMemGetInfo)(size_t*, size_t*);
 typedef CUresult (*PFN_cuMemHostRegister)(void*, size_t, unsigned int);
 typedef CUresult (*PFN_cuMemHostUnregister)(void*);
+typedef CUresult (*PFN_cuDriverGetVersion)(int*);
 
 static const char* CUDA_PTX_CODE = R"(
 .version 6.5
@@ -712,6 +713,7 @@ struct GPUComputeCuda::Impl {
     PFN_cuMemGetInfo cuMemGetInfo = nullptr;
     PFN_cuMemHostRegister cuMemHostRegister = nullptr;
     PFN_cuMemHostUnregister cuMemHostUnregister = nullptr;
+    PFN_cuDriverGetVersion cuDriverGetVersion = nullptr;
 
     std::vector<CUdeviceptr> bufs;
     std::mutex mtx;
@@ -757,6 +759,7 @@ struct GPUComputeCuda::Impl {
         cuMemGetInfo = (PFN_cuMemGetInfo)load_func("cuMemGetInfo");
         cuMemHostRegister = (PFN_cuMemHostRegister)load_func("cuMemHostRegister");
         cuMemHostUnregister = (PFN_cuMemHostUnregister)load_func("cuMemHostUnregister");
+        cuDriverGetVersion = (PFN_cuDriverGetVersion)load_func("cuDriverGetVersion");
 
         if (!cuInit || !cuLaunchKernel) return false;
 
@@ -767,7 +770,23 @@ struct GPUComputeCuda::Impl {
         if (cuStreamCreate(&compute_stream, 0) != CUDA_SUCCESS) return false;
         if (cuStreamCreate(&copy_stream, 0) != CUDA_SUCCESS) return false;
 
-        if (cuModuleLoadData(&module, CUDA_PTX_CODE) != CUDA_SUCCESS) return false;
+        // The kernel bodies were written against PTX 6.5 / sm_30. CUDA 12
+        // removed sm_30 JIT support, so a modern driver rejects that header
+        // and the whole backend looks absent. Retry with a header the driver
+        // accepts; the instruction set used below is valid in both.
+        int driver_version = 0;
+        if (cuDriverGetVersion) cuDriverGetVersion(&driver_version);
+        std::string ptx = CUDA_PTX_CODE;
+        if (cuModuleLoadData(&module, ptx.c_str()) != CUDA_SUCCESS) {
+            const size_t header_end = ptx.find(".address_size");
+            if (header_end == std::string::npos) return false;
+            // PTX ISA 8.0 ships with CUDA 12.0; the body needs no newer than 6.5.
+            const bool new_enough = driver_version == 0 || driver_version >= 12000;
+            std::string retry = new_enough ? ".version 8.0\n.target sm_75\n"
+                                           : ".version 7.0\n.target sm_50\n";
+            retry += ptx.substr(header_end);
+            if (cuModuleLoadData(&module, retry.c_str()) != CUDA_SUCCESS) return false;
+        }
 
         cuModuleGetFunction(&f_gemm, module, "gemm_kernel");
         cuModuleGetFunction(&f_relu, module, "relu_kernel");
