@@ -76,6 +76,12 @@ static const char * CUDA_PTX_CODE = R"(
 .target sm_30
 .address_size 64
 
+/* Module-scope shared arrays: the CUDA 13 JIT rejects a plain .shared
+   declaration inside a .visible .entry body (CUresult 218, INVALID_PTX); the
+   entries reference them as .extern (security audit: PTX split probe). */
+.shared .align 4 .b8 smem_rs[4096];
+.shared .align 4 .b8 smem_rm[4096];
+
 .visible .entry gemm_kernel(
     .param .f32 alpha, .param .u64 A, .param .u64 B, .param .f32 beta, .param .u64 C,
     .param .u32 M, .param .u32 N, .param .u32 K) {
@@ -121,8 +127,8 @@ L_EXIT:
 }
 
 .visible .entry relu_kernel(.param .u64 X, .param .u64 Y, .param .u32 N) {
-    .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %rN, %ntid.x; mad.lo.u32 %idx, %idx, %rN, %tid.x;
+    .reg .u32 %idx, %nt, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -132,8 +138,8 @@ L_EXIT: ret;
 }
 
 .visible .entry silu_kernel(.param .u64 X, .param .u64 Y, .param .u32 N) {
-    .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %rN, %ntid.x; mad.lo.u32 %idx, %idx, %rN, %tid.x;
+    .reg .u32 %idx, %nt, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -143,8 +149,8 @@ L_EXIT: ret;
 }
 
 .visible .entry gelu_kernel(.param .u64 X, .param .u64 Y, .param .u32 N) {
-    .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %rN, %ntid.x; mad.lo.u32 %idx, %idx, %rN, %tid.x;
+    .reg .u32 %idx, %nt, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -155,7 +161,7 @@ L_EXIT: ret;
 
 .visible .entry add_kernel(.param .u64 A, .param .u64 B, .param .u64 C, .param .u32 N) {
     .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fA, %fB; .reg .u64 %ptrA, %ptrB, %ptrC, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %rN, %ntid.x; mad.lo.u32 %idx, %idx, %rN, %tid.x;
+    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     ld.param.u64 %ptrA, [A]; add.u64 %ptr, %ptrA, %offset; ld.global.f32 %fA, [%ptr];
@@ -167,7 +173,7 @@ L_EXIT: ret;
 
 .visible .entry mul_kernel(.param .u64 A, .param .u64 B, .param .u64 C, .param .u32 N) {
     .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fA, %fB; .reg .u64 %ptrA, %ptrB, %ptrC, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %rN, %ntid.x; mad.lo.u32 %idx, %idx, %rN, %tid.x;
+    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     ld.param.u64 %ptrA, [A]; add.u64 %ptr, %ptrA, %offset; ld.global.f32 %fA, [%ptr];
@@ -179,7 +185,7 @@ L_EXIT: ret;
 
 .visible .entry scale_kernel(.param .f32 S, .param .u64 X, .param .u64 Y, .param .u32 N) {
     .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fX, %fS; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %rN, %ntid.x; mad.lo.u32 %idx, %idx, %rN, %tid.x;
+    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -190,7 +196,7 @@ L_EXIT: ret;
 
 .visible .entry fill_kernel(.param .f32 V, .param .u64 X, .param .u32 N) {
     .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fV; .reg .u64 %ptrX, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mov.u32 %rN, %ntid.x; mad.lo.u32 %idx, %idx, %rN, %tid.x;
+    mov.u32 %idx, %ctaid.x; mov.u32 %nt, %ntid.x; mad.lo.u32 %idx, %idx, %nt, %tid.x;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.param.f32 %fV, [V]; st.global.f32 [%ptr], %fV;
@@ -432,7 +438,7 @@ L_EXIT:
     .reg .pred %p;
     .reg .f32 %val, %val2;
     .reg .u64 %ptrX, %ptrRes, %offset, %ptr;
-    .shared .align 4 .b8 smem[4096];
+    .extern .shared .align 4 .b8 smem_rs[];
 
     mov.u32 %tid, %tid.x;
     ld.param.u32 %rN, [N];
@@ -448,7 +454,7 @@ L_EXIT:
 
 L_STORE_SMEM:
     cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2;
-    mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
+    mov.u64 %ptr, smem_rs; add.u64 %ptr, %ptr, %offset;
     st.shared.f32 [%ptr], %val;
     bar.sync 0;
 
@@ -460,14 +466,14 @@ L_REDUCE:
     setp.ge.u32 %p, %tid, %stride;
     @%p bra L_SYNC;
 
-    mov.u64 %ptr, smem; cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptr, %offset;
+    mov.u64 %ptr, smem_rs; cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptr, %offset;
     ld.shared.f32 %val, [%ptr];
     add.u32 %stride, %tid, %stride;
-    cvt.u64.u32 %offset, %stride; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
+    cvt.u64.u32 %offset, %stride; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem_rs; add.u64 %ptr, %ptr, %offset;
     ld.shared.f32 %val2, [%ptr];
     add.f32 %val, %val, %val2;
 
-    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
+    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem_rs; add.u64 %ptr, %ptr, %offset;
     st.shared.f32 [%ptr], %val;
 
     sub.u32 %stride, %stride, %tid;
@@ -480,7 +486,7 @@ L_DONE:
     setp.ne.u32 %p, %tid, 0;
     @%p bra L_EXIT;
     ld.param.u64 %ptrRes, [result];
-    mov.u64 %ptr, smem; ld.shared.f32 %val, [%ptr];
+    mov.u64 %ptr, smem_rs; ld.shared.f32 %val, [%ptr];
     st.global.f32 [%ptrRes], %val;
 
 L_EXIT:
@@ -492,7 +498,7 @@ L_EXIT:
     .reg .pred %p;
     .reg .f32 %val, %val2;
     .reg .u64 %ptrX, %ptrRes, %offset, %ptr;
-    .shared .align 4 .b8 smem[4096];
+    .extern .shared .align 4 .b8 smem_rm[];
 
     mov.u32 %tid, %tid.x;
     ld.param.u32 %rN, [N];
@@ -508,7 +514,7 @@ L_EXIT:
 
 L_STORE_SMEM:
     cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2;
-    mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
+    mov.u64 %ptr, smem_rm; add.u64 %ptr, %ptr, %offset;
     st.shared.f32 [%ptr], %val;
     bar.sync 0;
 
@@ -520,14 +526,14 @@ L_REDUCE:
     setp.ge.u32 %p, %tid, %stride;
     @%p bra L_SYNC;
 
-    mov.u64 %ptr, smem; cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptr, %offset;
+    mov.u64 %ptr, smem_rm; cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptr, %offset;
     ld.shared.f32 %val, [%ptr];
     add.u32 %stride, %tid, %stride;
-    cvt.u64.u32 %offset, %stride; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
+    cvt.u64.u32 %offset, %stride; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem_rm; add.u64 %ptr, %ptr, %offset;
     ld.shared.f32 %val2, [%ptr];
     max.f32 %val, %val, %val2;
 
-    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem; add.u64 %ptr, %ptr, %offset;
+    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem_rm; add.u64 %ptr, %ptr, %offset;
     st.shared.f32 [%ptr], %val;
 
     sub.u32 %stride, %stride, %tid;
@@ -540,7 +546,7 @@ L_DONE:
     setp.ne.u32 %p, %tid, 0;
     @%p bra L_EXIT;
     ld.param.u64 %ptrRes, [result];
-    mov.u64 %ptr, smem; ld.shared.f32 %val, [%ptr];
+    mov.u64 %ptr, smem_rm; ld.shared.f32 %val, [%ptr];
     st.global.f32 [%ptrRes], %val;
 
 L_EXIT:
