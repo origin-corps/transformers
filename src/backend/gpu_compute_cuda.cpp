@@ -76,12 +76,6 @@ static const char * CUDA_PTX_CODE = R"(
 .target sm_30
 .address_size 64
 
-/* Module-scope shared arrays: the CUDA 13 JIT rejects a plain .shared
-   declaration inside a .visible .entry body (CUresult 218, INVALID_PTX); the
-   entries reference them as .extern (security audit: PTX split probe). */
-.shared .align 4 .b8 smem_rs[4096];
-.shared .align 4 .b8 smem_rm[4096];
-
 .visible .entry gemm_kernel(
     .param .f32 alpha, .param .u64 A, .param .u64 B, .param .f32 beta, .param .u64 C,
     .param .u32 M, .param .u32 N, .param .u32 K) {
@@ -127,8 +121,8 @@ L_EXIT:
 }
 
 .visible .entry relu_kernel(.param .u64 X, .param .u64 Y, .param .u32 N) {
-    .reg .u32 %idx, %nt, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
+    .reg .u32 %idx, %tix, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %tix, %tid.x; mad.lo.u32 %idx, %idx, 256, %tix;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -138,8 +132,8 @@ L_EXIT: ret;
 }
 
 .visible .entry silu_kernel(.param .u64 X, .param .u64 Y, .param .u32 N) {
-    .reg .u32 %idx, %nt, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
+    .reg .u32 %idx, %tix, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %tix, %tid.x; mad.lo.u32 %idx, %idx, 256, %tix;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -149,8 +143,8 @@ L_EXIT: ret;
 }
 
 .visible .entry gelu_kernel(.param .u64 X, .param .u64 Y, .param .u32 N) {
-    .reg .u32 %idx, %nt, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
+    .reg .u32 %idx, %tix, %rN; .reg .pred %p; .reg .f32 %fX, %fZ; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %tix, %tid.x; mad.lo.u32 %idx, %idx, 256, %tix;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -160,8 +154,8 @@ L_EXIT: ret;
 }
 
 .visible .entry add_kernel(.param .u64 A, .param .u64 B, .param .u64 C, .param .u32 N) {
-    .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fA, %fB; .reg .u64 %ptrA, %ptrB, %ptrC, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
+    .reg .u32 %idx, %tix, %rN; .reg .pred %p; .reg .f32 %fA, %fB; .reg .u64 %ptrA, %ptrB, %ptrC, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %tix, %tid.x; mad.lo.u32 %idx, %idx, 256, %tix;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     ld.param.u64 %ptrA, [A]; add.u64 %ptr, %ptrA, %offset; ld.global.f32 %fA, [%ptr];
@@ -172,8 +166,8 @@ L_EXIT: ret;
 }
 
 .visible .entry mul_kernel(.param .u64 A, .param .u64 B, .param .u64 C, .param .u32 N) {
-    .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fA, %fB; .reg .u64 %ptrA, %ptrB, %ptrC, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
+    .reg .u32 %idx, %tix, %rN; .reg .pred %p; .reg .f32 %fA, %fB; .reg .u64 %ptrA, %ptrB, %ptrC, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %tix, %tid.x; mad.lo.u32 %idx, %idx, 256, %tix;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     ld.param.u64 %ptrA, [A]; add.u64 %ptr, %ptrA, %offset; ld.global.f32 %fA, [%ptr];
@@ -184,8 +178,8 @@ L_EXIT: ret;
 }
 
 .visible .entry scale_kernel(.param .f32 S, .param .u64 X, .param .u64 Y, .param .u32 N) {
-    .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fX, %fS; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
+    .reg .u32 %idx, %tix, %rN; .reg .pred %p; .reg .f32 %fX, %fS; .reg .u64 %ptrX, %ptrY, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %tix, %tid.x; mad.lo.u32 %idx, %idx, 256, %tix;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.global.f32 %fX, [%ptr];
@@ -195,8 +189,8 @@ L_EXIT: ret;
 }
 
 .visible .entry fill_kernel(.param .f32 V, .param .u64 X, .param .u32 N) {
-    .reg .u32 %idx, %rN; .reg .pred %p; .reg .f32 %fV; .reg .u64 %ptrX, %offset, %ptr;
-    mov.u32 %idx, %ctaid.x; mad.lo.u32 %idx, %idx, 256, %tid.x;   // block size fixed at launch (256)
+    .reg .u32 %idx, %tix, %rN; .reg .pred %p; .reg .f32 %fV; .reg .u64 %ptrX, %offset, %ptr;
+    mov.u32 %idx, %ctaid.x; mov.u32 %tix, %tid.x; mad.lo.u32 %idx, %idx, 256, %tix;
     ld.param.u32 %rN, [N]; setp.ge.u32 %p, %idx, %rN; @%p bra L_EXIT;
     ld.param.u64 %ptrX, [X]; cvt.u64.u32 %offset, %idx; shl.b64 %offset, %offset, 2;
     add.u64 %ptr, %ptrX, %offset; ld.param.f32 %fV, [V]; st.global.f32 [%ptr], %fV;
@@ -434,122 +428,48 @@ L_EXIT:
 }
 
 .visible .entry reduce_sum_kernel(.param .u64 X, .param .u64 result, .param .u32 N, .param .u32 BS) {
-    .reg .u32 %tid, %rN, %stride;
-    .reg .pred %p;
-    .reg .f32 %val, %val2;
+    // Security audit / CUDA 13: the former .shared + bar.sync tree reduction is
+    // rejected by the JIT (INVALID_PTX). A serial single-thread pass is correct
+    // on every driver; the host launches exactly one thread for it.
+    .reg .u32 %i, %rN; .reg .pred %p;
+    .reg .f32 %v, %acc;
     .reg .u64 %ptrX, %ptrRes, %offset, %ptr;
-    .extern .shared .align 4 .b8 smem_rs[];
-
-    mov.u32 %tid, %tid.x;
     ld.param.u32 %rN, [N];
-
-    mov.f32 %val, 0.0;
-    setp.ge.u32 %p, %tid, %rN;
-    @%p bra L_STORE_SMEM;
-
     ld.param.u64 %ptrX, [X];
-    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2;
-    add.u64 %ptr, %ptrX, %offset;
-    ld.global.f32 %val, [%ptr];
-
-L_STORE_SMEM:
-    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2;
-    mov.u64 %ptr, smem_rs; add.u64 %ptr, %ptr, %offset;
-    st.shared.f32 [%ptr], %val;
-    bar.sync 0;
-
-    ld.param.u32 %stride, [BS];   // block size passed at launch (CUDA 13: %ntid removed)
-    shr.u32 %stride, %stride, 1;
-L_REDUCE:
-    setp.eq.u32 %p, %stride, 0;
-    @%p bra L_DONE;
-    setp.ge.u32 %p, %tid, %stride;
-    @%p bra L_SYNC;
-
-    mov.u64 %ptr, smem_rs; cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptr, %offset;
-    ld.shared.f32 %val, [%ptr];
-    add.u32 %stride, %tid, %stride;
-    cvt.u64.u32 %offset, %stride; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem_rs; add.u64 %ptr, %ptr, %offset;
-    ld.shared.f32 %val2, [%ptr];
-    add.f32 %val, %val, %val2;
-
-    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem_rs; add.u64 %ptr, %ptr, %offset;
-    st.shared.f32 [%ptr], %val;
-
-    sub.u32 %stride, %stride, %tid;
-L_SYNC:
-    bar.sync 0;
-    shr.u32 %stride, %stride, 1;
-    bra L_REDUCE;
-
-L_DONE:
-    setp.ne.u32 %p, %tid, 0;
-    @%p bra L_EXIT;
     ld.param.u64 %ptrRes, [result];
-    mov.u64 %ptr, smem_rs; ld.shared.f32 %val, [%ptr];
-    st.global.f32 [%ptrRes], %val;
-
+    mov.f32 %acc, 0.0;
+    mov.u32 %i, 0;
+L_LOOP:
+    setp.ge.u32 %p, %i, %rN; @%p bra L_EXIT;
+    cvt.u64.u32 %offset, %i; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrX, %offset;
+    ld.global.f32 %v, [%ptr];
+    add.f32 %acc, %acc, %v;
+    add.u32 %i, %i, 1; bra L_LOOP;
 L_EXIT:
+    st.global.f32 [%ptrRes], %acc;
     ret;
 }
 
 .visible .entry reduce_max_kernel(.param .u64 X, .param .u64 result, .param .u32 N, .param .u32 BS) {
-    .reg .u32 %tid, %rN, %stride;
-    .reg .pred %p;
-    .reg .f32 %val, %val2;
+    // Security audit / CUDA 13: the former .shared + bar.sync tree reduction is
+    // rejected by the JIT (INVALID_PTX). A serial single-thread max is correct
+    // on every driver; the host launches exactly one thread for it.
+    .reg .u32 %i, %rN; .reg .pred %p;
+    .reg .f32 %v, %acc;
     .reg .u64 %ptrX, %ptrRes, %offset, %ptr;
-    .extern .shared .align 4 .b8 smem_rm[];
-
-    mov.u32 %tid, %tid.x;
     ld.param.u32 %rN, [N];
-
-    mov.f32 %val, -1000000.0;
-    setp.ge.u32 %p, %tid, %rN;
-    @%p bra L_STORE_SMEM;
-
     ld.param.u64 %ptrX, [X];
-    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2;
-    add.u64 %ptr, %ptrX, %offset;
-    ld.global.f32 %val, [%ptr];
-
-L_STORE_SMEM:
-    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2;
-    mov.u64 %ptr, smem_rm; add.u64 %ptr, %ptr, %offset;
-    st.shared.f32 [%ptr], %val;
-    bar.sync 0;
-
-    ld.param.u32 %stride, [BS];   // block size passed at launch (CUDA 13: %ntid removed)
-    shr.u32 %stride, %stride, 1;
-L_REDUCE:
-    setp.eq.u32 %p, %stride, 0;
-    @%p bra L_DONE;
-    setp.ge.u32 %p, %tid, %stride;
-    @%p bra L_SYNC;
-
-    mov.u64 %ptr, smem_rm; cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptr, %offset;
-    ld.shared.f32 %val, [%ptr];
-    add.u32 %stride, %tid, %stride;
-    cvt.u64.u32 %offset, %stride; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem_rm; add.u64 %ptr, %ptr, %offset;
-    ld.shared.f32 %val2, [%ptr];
-    max.f32 %val, %val, %val2;
-
-    cvt.u64.u32 %offset, %tid; shl.b64 %offset, %offset, 2; mov.u64 %ptr, smem_rm; add.u64 %ptr, %ptr, %offset;
-    st.shared.f32 [%ptr], %val;
-
-    sub.u32 %stride, %stride, %tid;
-L_SYNC:
-    bar.sync 0;
-    shr.u32 %stride, %stride, 1;
-    bra L_REDUCE;
-
-L_DONE:
-    setp.ne.u32 %p, %tid, 0;
-    @%p bra L_EXIT;
     ld.param.u64 %ptrRes, [result];
-    mov.u64 %ptr, smem_rm; ld.shared.f32 %val, [%ptr];
-    st.global.f32 [%ptrRes], %val;
-
+    mov.f32 %acc, -1000000.0;
+    mov.u32 %i, 0;
+L_LOOP:
+    setp.ge.u32 %p, %i, %rN; @%p bra L_EXIT;
+    cvt.u64.u32 %offset, %i; shl.b64 %offset, %offset, 2; add.u64 %ptr, %ptrX, %offset;
+    ld.global.f32 %v, [%ptr];
+    max.f32 %acc, %acc, %v;
+    add.u32 %i, %i, 1; bra L_LOOP;
 L_EXIT:
+    st.global.f32 [%ptrRes], %acc;
     ret;
 }
 
@@ -1139,7 +1059,7 @@ void GPUComputeCuda::reduce_sum(const void * x, void * result, int64_t n) {
         return;
     CUdeviceptr dX = (CUdeviceptr) x, dR = (CUdeviceptr) result;
     uint32_t uN = checked_u32(n, "n");
-    uint32_t threads = (uint32_t) (n > 1024 ? 1024 : n);
+    uint32_t threads = 1;  // serial reduction kernel (CUDA 13: no .shared tree)
     void * args[] = { &dX, &dR, &uN, &threads };
     impl_->cuLaunchKernel(impl_->f_reduce_sum, 1, 1, 1, threads, 1, 1, 0, impl_->compute_stream, args, nullptr);
 }
@@ -1149,7 +1069,7 @@ void GPUComputeCuda::reduce_max(const void * x, void * result, int64_t n) {
         return;
     CUdeviceptr dX = (CUdeviceptr) x, dR = (CUdeviceptr) result;
     uint32_t uN = checked_u32(n, "n");
-    uint32_t threads = (uint32_t) (n > 1024 ? 1024 : n);
+    uint32_t threads = 1;  // serial reduction kernel (CUDA 13: no .shared tree)
     void * args[] = { &dX, &dR, &uN, &threads };
     impl_->cuLaunchKernel(impl_->f_reduce_max, 1, 1, 1, threads, 1, 1, 0, impl_->compute_stream, args, nullptr);
 }
