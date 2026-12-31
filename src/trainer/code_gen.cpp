@@ -1222,12 +1222,13 @@ CodeValidationResult CodeGenerator::validate(const std::string & code) {
 #    ifdef _WIN32
     // bare names: CreateProcess appends .exe itself, and a PATH entry may carry
     // either spelling (clang++ installed as clang++.exe, g++ via msys as g++).
-    candidates.push_back({ "cl", { "/nologo", "/EHsc", "/c" } });
-    candidates.push_back({ "clang++", { "-x", "c++", "-std=c++20", "-c" } });
-    candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c" } });
+    candidates.push_back({ "cl", { "/nologo", "/EHsc", "/c", "/arch:AVX512" } });
+    candidates.push_back({ "clang++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma" } });
+    candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma" } });
 #    else
-    candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c", "-o", out_path.string() } });
-    candidates.push_back({ "clang++", { "-x", "c++", "-std=c++20", "-c", "-o", out_path.string() } });
+    candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-o", out_path.string() } });
+    candidates.push_back(
+        { "clang++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-o", out_path.string() } });
 #    endif
     result.compiles = false;
 #    if defined(QUANT_HAS_FUSION_SUBPROC)
