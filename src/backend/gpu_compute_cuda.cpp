@@ -683,6 +683,9 @@ L_EXIT:
 struct GPUComputeCuda::Impl {
     bool ok = false;
     void* lib = nullptr;
+    // The first failing stage of init(), with the CUresult code: printed by
+    // the tests and the capability probe so a failed init explains itself.
+    std::string last_error;
 
     PFN_cuInit cuInit = nullptr;
     PFN_cuDeviceGet cuDeviceGet = nullptr;
@@ -736,8 +739,21 @@ struct GPUComputeCuda::Impl {
         return lib != nullptr;
     }
 
+    void fail(const char* stage, long code = -1) {
+        char buf[160];
+        if (code >= 0)
+            std::snprintf(buf, sizeof buf, "%s failed (CUresult=%ld)", stage, code);
+        else
+            std::snprintf(buf, sizeof buf, "%s failed", stage);
+        last_error = buf;
+        ok = false;
+    }
+
     bool init(int64_t device_id) {
-        if (!load_lib()) return false;
+        if (!load_lib()) {
+            fail("dlopen(libcuda.so.1)");
+            return false;
+        }
 
         cuInit = (PFN_cuInit)load_func("cuInit");
         cuDeviceGet = (PFN_cuDeviceGet)load_func("cuDeviceGet");
@@ -761,14 +777,15 @@ struct GPUComputeCuda::Impl {
         cuMemHostUnregister = (PFN_cuMemHostUnregister)load_func("cuMemHostUnregister");
         cuDriverGetVersion = (PFN_cuDriverGetVersion)load_func("cuDriverGetVersion");
 
-        if (!cuInit || !cuLaunchKernel) return false;
+        if (!cuInit || !cuLaunchKernel) { fail("dlsym(cuInit/cuLaunchKernel)"); return false; }
 
-        if (cuInit(0) != CUDA_SUCCESS) return false;
-        if (cuDeviceGet(&device, (int)device_id) != CUDA_SUCCESS) return false;
-        if (cuCtxCreate(&context, 0, device) != CUDA_SUCCESS) return false;
+        long r = 0;
+        if ((r = cuInit(0)) != CUDA_SUCCESS) { fail("cuInit", r); return false; }
+        if ((r = cuDeviceGet(&device, (int)device_id)) != CUDA_SUCCESS) { fail("cuDeviceGet", r); return false; }
+        if ((r = cuCtxCreate(&context, 0, device)) != CUDA_SUCCESS) { fail("cuCtxCreate", r); return false; }
 
-        if (cuStreamCreate(&compute_stream, 0) != CUDA_SUCCESS) return false;
-        if (cuStreamCreate(&copy_stream, 0) != CUDA_SUCCESS) return false;
+        if ((r = cuStreamCreate(&compute_stream, 0)) != CUDA_SUCCESS) { fail("cuStreamCreate(compute)", r); return false; }
+        if ((r = cuStreamCreate(&copy_stream, 0)) != CUDA_SUCCESS) { fail("cuStreamCreate(copy)", r); return false; }
 
         // The kernel bodies were written against PTX 6.5 / sm_30. CUDA 12
         // removed sm_30 JIT support, so a modern driver rejects that header
@@ -777,15 +794,24 @@ struct GPUComputeCuda::Impl {
         int driver_version = 0;
         if (cuDriverGetVersion) cuDriverGetVersion(&driver_version);
         std::string ptx = CUDA_PTX_CODE;
-        if (cuModuleLoadData(&module, ptx.c_str()) != CUDA_SUCCESS) {
+        long ptx_first = cuModuleLoadData(&module, ptx.c_str());
+        if (ptx_first != CUDA_SUCCESS) {
             const size_t header_end = ptx.find(".address_size");
-            if (header_end == std::string::npos) return false;
+            if (header_end == std::string::npos) { fail("ptx: no .address_size", ptx_first); return false; }
             // PTX ISA 8.0 ships with CUDA 12.0; the body needs no newer than 6.5.
             const bool new_enough = driver_version == 0 || driver_version >= 12000;
             std::string retry = new_enough ? ".version 8.0\n.target sm_75\n"
                                            : ".version 7.0\n.target sm_50\n";
             retry += ptx.substr(header_end);
-            if (cuModuleLoadData(&module, retry.c_str()) != CUDA_SUCCESS) return false;
+            if (cuModuleLoadData(&module, retry.c_str()) != CUDA_SUCCESS) {
+                char buf[200];
+                std::snprintf(buf, sizeof buf,
+                              "ptx load failed (driver %d): sm_30 -> %ld, sm_75/sm_50 -> %ld",
+                              driver_version, ptx_first, (long)cuModuleLoadData(&module, retry.c_str()));
+                last_error = buf;
+                ok = false;
+                return false;
+            }
         }
 
         cuModuleGetFunction(&f_gemm, module, "gemm_kernel");
@@ -835,6 +861,7 @@ bool GPUComputeCuda::init(int64_t device_id) {
     if (impl_->ok) return true;
     return impl_->init(device_id);
 }
+const char* GPUComputeCuda::last_error() const { return impl_->last_error.c_str(); }
 bool GPUComputeCuda::is_initialized() const { return impl_->ok; }
 void GPUComputeCuda::shutdown() { impl_->shutdown(); }
 

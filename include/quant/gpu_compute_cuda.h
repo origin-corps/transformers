@@ -13,6 +13,10 @@ public:
 
     bool init(int64_t device_id = 0);
     bool is_initialized() const;
+    // The first failing stage of init() with its CUresult code ("", before any
+    // attempt); lets a failed init explain itself instead of just returning
+    // false.
+    const char* last_error() const;
     void shutdown();
 
     void* alloc(int64_t bytes);

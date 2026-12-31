@@ -19,6 +19,10 @@ int main() {
     std::cout << "[Test 1] CUDA Driver API Dynamic Load Check: "
               << (is_available ? "CUDA GPU Detected & Initialized" : "No CUDA GPU/Driver (Graceful Fallback OK)")
               << std::endl;
+    if (!is_available && cuda_backend.last_error()[0] != '\0') {
+        // the failed stage and its CUresult code: what a bug report needs
+        std::cout << "  -> init failed at: " << cuda_backend.last_error() << std::endl;
+    }
 
     if (is_available) {
         std::cout << "[Test 2] Testing CUDA Device Memory Allocation..." << std::endl;
