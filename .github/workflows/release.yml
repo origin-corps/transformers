@@ -1388,9 +1388,6 @@ jobs:
             echo "- openEuler aarch64 (310p)"
             echo "- openEuler aarch64 (910b, ACL Graph)"
             echo ""
-            echo "**UI:**"
-            echo "- DISABLED (no web UI in this repository yet)"
-            echo ""
           } > release-body.md
           cat release-body.md
       - name: Create release
