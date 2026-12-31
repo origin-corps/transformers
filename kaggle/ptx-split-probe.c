@@ -692,25 +692,6 @@ struct entry {
     const char * name;
     const char * body;
 };
-static const struct entry ENTRIES[] = {
-    { "gemm_kernel", PTX_gemm_kernel },
-    { "relu_kernel", PTX_relu_kernel },
-    { "silu_kernel", PTX_silu_kernel },
-    { "gelu_kernel", PTX_gelu_kernel },
-    { "add_kernel", PTX_add_kernel },
-    { "mul_kernel", PTX_mul_kernel },
-    { "scale_kernel", PTX_scale_kernel },
-    { "fill_kernel", PTX_fill_kernel },
-    { "softmax_kernel", PTX_softmax_kernel },
-    { "rmsnorm_kernel", PTX_rmsnorm_kernel },
-    { "rope_kernel", PTX_rope_kernel },
-    { "attention_kernel", PTX_attention_kernel },
-    { "reduce_sum_kernel", PTX_reduce_sum_kernel },
-    { "reduce_max_kernel", PTX_reduce_max_kernel },
-    { "moe_gather_kernel", PTX_moe_gather_kernel },
-    { "moe_scatter_kernel", PTX_moe_scatter_kernel },
-    { "layernorm_kernel", PTX_layernorm_kernel },
-};
 
 int main(void) {
     void * lib = dlopen("libcuda.so.1", RTLD_NOW);
@@ -744,8 +725,28 @@ int main(void) {
     void * mod = 0;
     printf("header-only trivial kernel: %d\n", cuModuleLoadData(&mod, buf));
 
+    struct entry ENTRIES[] = {
+    { "gemm_kernel", PTX_gemm_kernel },
+    { "relu_kernel", PTX_relu_kernel },
+    { "silu_kernel", PTX_silu_kernel },
+    { "gelu_kernel", PTX_gelu_kernel },
+    { "add_kernel", PTX_add_kernel },
+    { "mul_kernel", PTX_mul_kernel },
+    { "scale_kernel", PTX_scale_kernel },
+    { "fill_kernel", PTX_fill_kernel },
+    { "softmax_kernel", PTX_softmax_kernel },
+    { "rmsnorm_kernel", PTX_rmsnorm_kernel },
+    { "rope_kernel", PTX_rope_kernel },
+    { "attention_kernel", PTX_attention_kernel },
+    { "reduce_sum_kernel", PTX_reduce_sum_kernel },
+    { "reduce_max_kernel", PTX_reduce_max_kernel },
+    { "moe_gather_kernel", PTX_moe_gather_kernel },
+    { "moe_scatter_kernel", PTX_moe_scatter_kernel },
+    { "layernorm_kernel", PTX_layernorm_kernel },
+    };
+    const unsigned n_entries = (unsigned)(sizeof(ENTRIES) / sizeof(ENTRIES[0]));
     int bad = 0;
-    for (unsigned i = 0; i < sizeof(ENTRIES) / sizeof(ENTRIES[0]); i++) {
+    for (unsigned i = 0; i < n_entries; i++) {
         snprintf(buf, sizeof buf, "%s%s", PTX_HEADER, ENTRIES[i].body);
         mod = 0;
         int r = cuModuleLoadData(&mod, buf);
@@ -753,6 +754,6 @@ int main(void) {
         if (r)
             bad++;
     }
-    printf("RESULT: %d/%zu kernels invalid\n", bad, sizeof(ENTRIES) / sizeof(ENTRIES[0]));
+    printf("RESULT: %d/%u kernels invalid\n", bad, n_entries);
     return 0;
 }
