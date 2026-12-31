@@ -12,11 +12,11 @@ using namespace quant::code_gen;
 
 namespace {
 
-bool contains(const std::string& hay, const std::string& needle) {
+bool contains(const std::string & hay, const std::string & needle) {
     return hay.find(needle) != std::string::npos;
 }
 
-} // namespace
+}  // namespace
 
 static void test_gemm_templates() {
     TEST_SUITE("codegen gemm");
@@ -56,9 +56,12 @@ static void test_attention_templates() {
     std::string neon = gen.generate_attention(8, 16, 2, SIMDTarget::NEON);
     TEST_CHECK(!neon.empty(), "attn neon non-empty");
     TEST_CHECK(contains(neon, "quant_attention"), "attn neon defines quant_attention");
-    TEST_CHECK(contains(neon, "loadu_ps"), "attn neon has vector loads");
-    TEST_CHECK(!contains(neon, "_mm256_") && !contains(neon, "_mm512_"),
-               "attn neon uses no x86 intrinsics");
+    // Security audit 3 / A1: the NEON branch now emits the scalar loop (its
+    // float32x4_t intrinsics need arm_neon.h, which the emitted prologue does
+    // not carry; the old vector-looking emission `vfloat` never compiled).
+    TEST_CHECK(contains(neon, "dot += Q[i * hd + d] * K[j * hd + d];"),
+               "attn neon emits the scalar dot loop (compiling fallback)");
+    TEST_CHECK(!contains(neon, "_mm256_") && !contains(neon, "_mm512_"), "attn neon uses no x86 intrinsics");
 }
 
 static void test_norm_templates() {
@@ -124,17 +127,17 @@ static void test_compile_smoke() {
     std::string gemm = gen.generate_gemm(16, 16, 16, SIMDTarget::AVX2);
     CodeValidationResult r_gemm = gen.validate(gemm);
     TEST_CHECK(r_gemm.syntax_valid, "gemm template passes syntax validation");
-    printf("  [info] gemm compiles=%d\n", (int)r_gemm.compiles);
+    printf("  [info] gemm compiles=%d\n", (int) r_gemm.compiles);
 
     std::string attn = gen.generate_attention(8, 16, 2, SIMDTarget::AVX2);
     CodeValidationResult r_attn = gen.validate(attn);
     TEST_CHECK(r_attn.syntax_valid, "attention template passes syntax validation");
-    printf("  [info] attention compiles=%d\n", (int)r_attn.compiles);
+    printf("  [info] attention compiles=%d\n", (int) r_attn.compiles);
 
     std::string norm = gen.generate_rms_norm(32, SIMDTarget::AVX2);
     CodeValidationResult r_norm = gen.validate(norm);
     TEST_CHECK(r_norm.syntax_valid, "rms_norm template passes syntax validation");
-    printf("  [info] rms_norm compiles=%d\n", (int)r_norm.compiles);
+    printf("  [info] rms_norm compiles=%d\n", (int) r_norm.compiles);
 
     CodeValidationResult bad = gen.validate("this is definitely not valid c++ code ((((");
     TEST_CHECK(!bad.syntax_valid, "validator rejects garbage input");
@@ -145,20 +148,37 @@ static void test_compile_smoke() {
     // VS dev-prompt it fails C1034 (no include path) even for valid code.
     // So: garbage must ALWAYS be rejected; valid code must compile WHEN the
     // toolchain is present, else honest-skip (never a fake pass/fail).
-    TEST_CHECK(!gen.compile_code("this is definitely not valid c++ code (((("),
-               "compile_code rejects garbage");
+    TEST_CHECK(!gen.compile_code("this is definitely not valid c++ code (((("), "compile_code rejects garbage");
     {
         // Toolchain probe: a trivial TU must compile iff the env is sane.
-        bool toolchain_ok = gen.compile_code(
-            "#include <cstdint>\nint32_t probe_fn() { return 42; }\n");
-        printf("  [info] toolchain present=%d\n", (int)toolchain_ok);
+        // validate()'s coarse syntax gate requires "void" or extern "C" in the
+        // text; a probe TU without it read as syntax-invalid and made every
+        // compile gate below skip vacuously.
+        bool toolchain_ok = gen.compile_code("#include <cstdint>\nvoid probe_fn() { }\n");
+        printf("  [info] toolchain present=%d\n", (int) toolchain_ok);
         bool cc = gen.compile_code(gemm);
-        printf("  [info] compile_code(valid gemm)=%d\n", (int)cc);
+        printf("  [info] compile_code(valid gemm)=%d\n", (int) cc);
         if (toolchain_ok) {
             TEST_CHECK(cc, "compile_code accepts the valid gemm template");
         } else {
             printf("  [info] SKIP compile-accept (no toolchain in this env)\n");
             TEST_CHECK(true, "compile-accept skipped honestly without toolchain");
+        }
+        if (toolchain_ok) {
+            // Security audit 3 (A1/A6 regression): the SIMD branches emitted
+            // `_mm256_float` and nonexistent _mm*_exp_ps/_mm*_tanh_ps for
+            // months because no test ever compiled them. Each emitted kernel
+            // must compile.
+            TEST_CHECK(gen.compile_code(gen.generate_attention(8, 16, 2, SIMDTarget::AVX2)),
+                       "compile: attention AVX2 emits compiling source");
+            TEST_CHECK(gen.compile_code(gen.generate_attention(8, 16, 2, SIMDTarget::AVX512)),
+                       "compile: attention AVX512 emits compiling source");
+            TEST_CHECK(gen.compile_code(gen.generate_silu(64, SIMDTarget::AVX2)),
+                       "compile: silu AVX2 emits compiling source");
+            TEST_CHECK(gen.compile_code(gen.generate_gelu(64, SIMDTarget::AVX512)),
+                       "compile: gelu AVX512 emits compiling source");
+            TEST_CHECK(gen.compile_code(gen.generate_relu(64, SIMDTarget::AVX2)),
+                       "compile: relu AVX2 emits compiling source");
         }
     }
 }
@@ -190,35 +210,51 @@ static void test_attention_v20_budget() {
     {
         bool threw = false;
         std::string msg;
-        try { (void)gen.generate_attention(2049, 16, 2, SIMDTarget::SCALAR); }
-        catch (const std::invalid_argument& e) { threw = true; msg = e.what(); }
+        try {
+            (void) gen.generate_attention(2049, 16, 2, SIMDTarget::SCALAR);
+        } catch (const std::invalid_argument & e) {
+            threw = true;
+            msg = e.what();
+        }
         TEST_CHECK(threw, "attn seq_len=2049 throws invalid_argument (V20 gate)");
         TEST_CHECK(contains(msg, "V20"), "2049 rejection message names gate V20");
     }
     {
         bool threw = false;
-        try { (void)gen.generate_attention(8224, 16, 2, SIMDTarget::SCALAR); }
-        catch (const std::invalid_argument&) { threw = true; }
+        try {
+            (void) gen.generate_attention(8224, 16, 2, SIMDTarget::SCALAR);
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
         TEST_CHECK(threw, "attn seq_len=8224 throws at the generator boundary");
     }
     {
         bool threw = false;
-        try { (void)gen.generate_attention(32768, 16, 2, SIMDTarget::SCALAR); }
-        catch (const std::invalid_argument&) { threw = true; }
+        try {
+            (void) gen.generate_attention(32768, 16, 2, SIMDTarget::SCALAR);
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
         TEST_CHECK(threw, "attn seq_len=32768 throws at the generator boundary");
     }
 
     // 4. Non-positive shapes throw too (the old code emitted `float scores[0]` — UB).
     {
         bool threw = false;
-        try { (void)gen.generate_attention(0, 16, 2, SIMDTarget::SCALAR); }
-        catch (const std::invalid_argument&) { threw = true; }
+        try {
+            (void) gen.generate_attention(0, 16, 2, SIMDTarget::SCALAR);
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
         TEST_CHECK(threw, "attn seq_len=0 throws (old code emitted a zero-size array)");
     }
     {
         bool threw = false;
-        try { (void)gen.generate_attention(8, 0, 2, SIMDTarget::SCALAR); }
-        catch (const std::invalid_argument&) { threw = true; }
+        try {
+            (void) gen.generate_attention(8, 0, 2, SIMDTarget::SCALAR);
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
         TEST_CHECK(threw, "attn head_dim=0 throws");
     }
 
@@ -228,10 +264,15 @@ static void test_attention_v20_budget() {
         bool threw = false;
         KernelSpec spec;
         spec.type = KernelType::ATTENTION;
-        spec.M = 8224; spec.N = 16; spec.K = 2;
+        spec.M = 8224;
+        spec.N = 16;
+        spec.K = 2;
         spec.simd = SIMDTarget::SCALAR;
-        try { (void)gen.generate_kernel_for_shape(spec); }
-        catch (const std::invalid_argument&) { threw = true; }
+        try {
+            (void) gen.generate_kernel_for_shape(spec);
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
         TEST_CHECK(threw, "generate_kernel_for_shape rejects spec.M=8224 (caller clamp)");
     }
 
@@ -247,8 +288,7 @@ static void test_attention_v20_budget() {
                    "attention_basic template emits a heap buffer at SEQ_LEN=8224");
         TEST_CHECK(!contains(t, "float scores[8224]"),
                    "attention_basic template no longer emits a SEQ_LEN stack array");
-        TEST_CHECK(contains(t, "#include <vector>"),
-                   "attention_basic template includes <vector>");
+        TEST_CHECK(contains(t, "#include <vector>"), "attention_basic template includes <vector>");
     }
 }
 

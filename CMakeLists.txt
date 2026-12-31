@@ -1203,6 +1203,14 @@ option(QUANT_BUILD_FUSION_COMMON "Build fusion-common shared layer (src/common)"
 if(QUANT_BUILD_FUSION_COMMON)
   add_subdirectory(src/common)
 endif()
+# The JIT compile probe spawns the compiler without a shell (security audit 3,
+# A4/A5). fusion-common carries the vendored subprocess wrapper; when the
+# optional layer is off, the probe compiles to a clean "no toolchain" result.
+# (Linked here, after the target exists; quant_engine is defined far above.)
+if(TARGET fusion-common AND TARGET quant_engine)
+  target_link_libraries(quant_engine PUBLIC fusion-common)
+  target_compile_definitions(quant_engine PRIVATE QUANT_HAS_FUSION_SUBPROC=1)
+endif()
 
 # ===========================================================================
 # P2 + install audit: complete install + packaging rules.

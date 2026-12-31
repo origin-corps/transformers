@@ -1,20 +1,27 @@
 #include "quant/code_gen.h"
+
 #include "quant/random.h"
+
 #include <algorithm>
 #include <cmath>
-#include <sstream>
-#include <numeric>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <iomanip>
-#include <fstream>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <numeric>
+#include <sstream>
 #include <stdexcept>
-#include <thread>
+
+#if defined(QUANT_HAS_FUSION_SUBPROC)
+#    include "fusion/common/fusion_subproc.h"
+#endif
 #include <chrono>
+#include <random>
+#include <thread>
 #if defined(__APPLE__)
-#include <TargetConditionals.h>
+#    include <TargetConditionals.h>
 #endif
 
 namespace quant {
@@ -23,23 +30,24 @@ namespace code_gen {
 namespace {
 
 double now_ms() {
-    return (double)std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return (double) std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
 }
 
-} // anonymous namespace
+}  // anonymous namespace
 
 // ========================================================================
 // CodeGenerator
 // ========================================================================
 
-CodeGenerator::CodeGenerator(Model* model) : model_(model) {
+CodeGenerator::CodeGenerator(Model * model) : model_(model) {
     init_default_templates();
 }
 
 CodeGenerator::~CodeGenerator() {}
 
-void CodeGenerator::set_model(Model* model) {
+void CodeGenerator::set_model(Model * model) {
     model_ = model;
 }
 
@@ -51,99 +59,175 @@ std::string CodeGenerator::indent(int level) const {
     return std::string(level * 4, ' ');
 }
 
-std::string CodeGenerator::make_function_name(const KernelSpec& spec) const {
+std::string CodeGenerator::make_function_name(const KernelSpec & spec) const {
     std::ostringstream oss;
     oss << "quant_kernel_";
     switch (spec.type) {
-        case KernelType::GEMM:   oss << "gemm"; break;
-        case KernelType::ATTENTION: oss << "attention"; break;
-        case KernelType::RMS_NORM: oss << "rms_norm"; break;
-        case KernelType::LAYER_NORM: oss << "layer_norm"; break;
-        case KernelType::SOFTMAX: oss << "softmax"; break;
-        case KernelType::RELU:   oss << "relu"; break;
-        case KernelType::SILU:   oss << "silu"; break;
-        case KernelType::GELU:   oss << "gelu"; break;
-        case KernelType::ADD:    oss << "add"; break;
-        case KernelType::MUL:    oss << "mul"; break;
-        case KernelType::SCALE:  oss << "scale"; break;
-        case KernelType::RESIDUAL_ADD: oss << "residual_add"; break;
-        case KernelType::EMBEDDING_LOOKUP: oss << "embed"; break;
-        case KernelType::HEAD_PROJECTION: oss << "head_proj"; break;
-        case KernelType::QUANTIZE_DEQUANTIZE: oss << "qdq"; break;
+        case KernelType::GEMM:
+            oss << "gemm";
+            break;
+        case KernelType::ATTENTION:
+            oss << "attention";
+            break;
+        case KernelType::RMS_NORM:
+            oss << "rms_norm";
+            break;
+        case KernelType::LAYER_NORM:
+            oss << "layer_norm";
+            break;
+        case KernelType::SOFTMAX:
+            oss << "softmax";
+            break;
+        case KernelType::RELU:
+            oss << "relu";
+            break;
+        case KernelType::SILU:
+            oss << "silu";
+            break;
+        case KernelType::GELU:
+            oss << "gelu";
+            break;
+        case KernelType::ADD:
+            oss << "add";
+            break;
+        case KernelType::MUL:
+            oss << "mul";
+            break;
+        case KernelType::SCALE:
+            oss << "scale";
+            break;
+        case KernelType::RESIDUAL_ADD:
+            oss << "residual_add";
+            break;
+        case KernelType::EMBEDDING_LOOKUP:
+            oss << "embed";
+            break;
+        case KernelType::HEAD_PROJECTION:
+            oss << "head_proj";
+            break;
+        case KernelType::QUANTIZE_DEQUANTIZE:
+            oss << "qdq";
+            break;
     }
-    if (spec.M > 0) oss << "_m" << spec.M;
-    if (spec.N > 0) oss << "_n" << spec.N;
-    if (spec.K > 0) oss << "_k" << spec.K;
-    if (spec.simd == SIMDTarget::AVX2) oss << "_avx2";
-    else if (spec.simd == SIMDTarget::AVX512) oss << "_avx512";
-    else if (spec.simd == SIMDTarget::NEON) oss << "_neon";
+    if (spec.M > 0)
+        oss << "_m" << spec.M;
+    if (spec.N > 0)
+        oss << "_n" << spec.N;
+    if (spec.K > 0)
+        oss << "_k" << spec.K;
+    if (spec.simd == SIMDTarget::AVX2)
+        oss << "_avx2";
+    else if (spec.simd == SIMDTarget::AVX512)
+        oss << "_avx512";
+    else if (spec.simd == SIMDTarget::NEON)
+        oss << "_neon";
     return oss.str();
 }
 
 std::string CodeGenerator::format_type_string(Format fmt) const {
     switch (fmt) {
-        case Format::Q_1:            return "int8_t";
-        case Format::Q_4:            return "uint8_t";
-        case Format::Q_8:            return "uint8_t";
-        case Format::Q_16:           return "float";
-        case Format::Q_32:           return "float";
-        default:                    return "float";
+        case Format::Q_1:
+            return "int8_t";
+        case Format::Q_4:
+            return "uint8_t";
+        case Format::Q_8:
+            return "uint8_t";
+        case Format::Q_16:
+            return "float";
+        case Format::Q_32:
+            return "float";
+        default:
+            return "float";
     }
 }
 
 std::string CodeGenerator::simd_type_string(SIMDTarget simd, int width) const {
     if (simd == SIMDTarget::AVX2) {
-        if (width == 8) return "__m256";
-        if (width == 16) return "__m256";
+        if (width == 8)
+            return "__m256";
+        if (width == 16)
+            return "__m256";
     }
     if (simd == SIMDTarget::AVX512) {
-        if (width == 16) return "__m512";
-        if (width == 8) return "__m256";
+        if (width == 16)
+            return "__m512";
+        if (width == 8)
+            return "__m256";
     }
     return "float";
 }
 
 std::string CodeGenerator::simd_prefix(SIMDTarget simd) const {
     switch (simd) {
-        case SIMDTarget::AVX2:   return "_mm256_";
-        case SIMDTarget::AVX512: return "_mm512_";
-        case SIMDTarget::NEON:   return "v";
-        default:                 return "";
+        case SIMDTarget::AVX2:
+            return "_mm256_";
+        case SIMDTarget::AVX512:
+            return "_mm512_";
+        case SIMDTarget::NEON:
+            return "v";
+        default:
+            return "";
     }
 }
 
 int CodeGenerator::simd_width(SIMDTarget simd) const {
     switch (simd) {
-        case SIMDTarget::AVX2:   return 8;
-        case SIMDTarget::AVX512: return 16;
-        case SIMDTarget::NEON:   return 4;
-        default:                 return 1;
+        case SIMDTarget::AVX2:
+            return 8;
+        case SIMDTarget::AVX512:
+            return 16;
+        case SIMDTarget::NEON:
+            return 4;
+        default:
+            return 1;
     }
 }
 
-std::string CodeGenerator::generate_loop_header(const std::string& var, int64_t start, int64_t end, const std::string& step) {
-    return "for (int64_t " + var + " = " + std::to_string(start) + "; " +
-           var + " < " + std::to_string(end) + "; " + var + " += " + step + ")";
+// Security audit 3 / A3: the V20 gate existed on generate_attention only. Every
+// typed generator's size flows into emitted loop bounds and index arithmetic, so
+// the same contract applies everywhere: sizes must be positive and at most
+// 1<<20 (kMaxJitDim); a violation throws by name instead of emitting a kernel
+// with a negative or overflowing bound.
+namespace {
+constexpr int64_t kMaxJitDim = 1LL << 20;
+
+void check_jit_dim(const char * what, int64_t v) {
+    if (v <= 0 || v > kMaxJitDim) {
+        throw std::invalid_argument(std::string("CodeGenerator: ") + what +
+                                    " out of generation bounds (0, 1<<20], got " + std::to_string(v));
+    }
 }
 
-std::string CodeGenerator::generate_if_block(const std::string& condition, const std::string& body, int indent_level) {
-    return indent(indent_level) + "if (" + condition + ") {\n" +
-           body + "\n" + indent(indent_level) + "}";
+void check_jit_dims(std::initializer_list<std::pair<const char *, int64_t>> dims) {
+    for (const auto & d : dims)
+        check_jit_dim(d.first, d.second);
+}
+}  // namespace
+
+std::string
+CodeGenerator::generate_loop_header(const std::string & var, int64_t start, int64_t end, const std::string & step) {
+    return "for (int64_t " + var + " = " + std::to_string(start) + "; " + var + " < " + std::to_string(end) + "; " +
+           var + " += " + step + ")";
 }
 
-std::string CodeGenerator::generate_block(const std::string& body, int indent_level) {
+std::string
+CodeGenerator::generate_if_block(const std::string & condition, const std::string & body, int indent_level) {
+    return indent(indent_level) + "if (" + condition + ") {\n" + body + "\n" + indent(indent_level) + "}";
+}
+
+std::string CodeGenerator::generate_block(const std::string & body, int indent_level) {
     return indent(indent_level) + "{\n" + body + "\n" + indent(indent_level) + "}";
 }
 
-std::string CodeGenerator::clamp_expr(const std::string& expr, int64_t max_val) const {
+std::string CodeGenerator::clamp_expr(const std::string & expr, int64_t max_val) const {
     return "((" + expr + ") < " + std::to_string(max_val) + " ? (" + expr + ") : " + std::to_string(max_val - 1) + ")";
 }
 
-std::string CodeGenerator::min_expr(const std::string& a, const std::string& b) const {
+std::string CodeGenerator::min_expr(const std::string & a, const std::string & b) const {
     return "((" + a + ") < (" + b + ") ? (" + a + ") : (" + b + "))";
 }
 
-std::string CodeGenerator::max_expr(const std::string& a, const std::string& b) const {
+std::string CodeGenerator::max_expr(const std::string & a, const std::string & b) const {
     return "((" + a + ") > (" + b + ") ? (" + a + ") : (" + b + "))";
 }
 
@@ -156,20 +240,26 @@ std::string CodeGenerator::block_size_literal(int block_size) const {
 // ========================================================================
 
 std::string CodeGenerator::generate_gemm(int64_t M, int64_t N, int64_t K, SIMDTarget simd) {
+    check_jit_dims({ { "M", M }, { "N", N }, { "K", K } });
     KernelSpec spec;
     spec.type = KernelType::GEMM;
-    spec.M = M; spec.N = N; spec.K = K;
+    spec.M = M;
+    spec.N = N;
+    spec.K = K;
     spec.simd = simd;
     return gemm_tiled(M, N, K, 64, 64, 64, simd);
 }
 
-std::string CodeGenerator::gemm_tiled(int64_t M, int64_t N, int64_t K, int tile_m, int tile_n, int tile_k, SIMDTarget simd) {
+std::string
+CodeGenerator::gemm_tiled(int64_t M, int64_t N, int64_t K, int tile_m, int tile_n, int tile_k, SIMDTarget simd) {
     std::ostringstream code;
     int sw = simd_width(simd);
 
     code << "#include <cstdint>\n#include <cmath>\n";
-    if (simd == SIMDTarget::AVX2) code << "#include <immintrin.h>\n";
-    if (simd == SIMDTarget::AVX512) code << "#include <immintrin.h>\n";
+    if (simd == SIMDTarget::AVX2)
+        code << "#include <immintrin.h>\n";
+    if (simd == SIMDTarget::AVX512)
+        code << "#include <immintrin.h>\n";
 
     code << "\nextern \"C\" void quant_gemm(const float* __restrict__ A,\n";
     code << "    const float* __restrict__ B, float* __restrict__ C,\n";
@@ -218,21 +308,21 @@ std::string CodeGenerator::generate_attention(int64_t seq_len, int64_t head_dim,
     // truncated attention row would be a bench-honesty lie, not a fix (§2.1b.1).
     if (seq_len <= 0 || head_dim <= 0 || num_heads <= 0) {
         throw std::invalid_argument(
-            "CodeGenerator::generate_attention: invalid shape (seq_len=" +
-            std::to_string(seq_len) + ", head_dim=" + std::to_string(head_dim) +
-            ", num_heads=" + std::to_string(num_heads) +
+            "CodeGenerator::generate_attention: invalid shape (seq_len=" + std::to_string(seq_len) +
+            ", head_dim=" + std::to_string(head_dim) + ", num_heads=" + std::to_string(num_heads) +
             ") — all three must be positive (fail-loud contract).");
     }
     if (seq_len > 2048) {
-        throw std::invalid_argument(
-            "CodeGenerator::generate_attention: seq_len=" + std::to_string(seq_len) +
-            " exceeds the 2048-token JIT attention ceiling (gate V20). The emitted kernel "
-            "sizes its score buffer on the heap, but the streaming/tiled softmax capability "
-            "fix is not implemented yet — use the flash-attention path for longer sequences.");
+        throw std::invalid_argument("CodeGenerator::generate_attention: seq_len=" + std::to_string(seq_len) +
+                                    " exceeds the 2048-token JIT attention ceiling (gate V20). The emitted kernel "
+                                    "sizes its score buffer on the heap, but the streaming/tiled softmax capability "
+                                    "fix is not implemented yet — use the flash-attention path for longer sequences.");
     }
     KernelSpec spec;
     spec.type = KernelType::ATTENTION;
-    spec.M = seq_len; spec.N = head_dim; spec.K = num_heads;
+    spec.M = seq_len;
+    spec.N = head_dim;
+    spec.K = num_heads;
     spec.simd = simd;
     return attention_flash(seq_len, head_dim, num_heads, simd);
 }
@@ -241,7 +331,26 @@ std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, in
     std::ostringstream code;
 
     code << "#include <cstdint>\n#include <cmath>\n#include <vector>\n";
-    if (simd != SIMDTarget::SCALAR) code << "#include <immintrin.h>\n";
+    // NEON needs arm_neon.h (not emitted: the NEON branch below stays scalar);
+    // AVX2/AVX512 need immintrin only.
+    if (simd == SIMDTarget::AVX2 || simd == SIMDTarget::AVX512)
+        code << "#include <immintrin.h>\n";
+    // Security audit 3 (compile gates): a kernel full of _mm256_* never
+    // compiles in a TU built without AVX (clang: always_inline requires target
+    // feature). Put the ISA on the function itself so the emitted kernel does
+    // not depend on the caller's -m flags.
+    if (simd == SIMDTarget::AVX2) {
+#if defined(_MSC_VER)
+        code << "";
+#endif
+        code << "#if defined(__GNUC__) || defined(__clang__)\n";
+        code << "__attribute__((target(\"avx2,fma\"))) \n";
+        code << "#endif\n";
+    } else if (simd == SIMDTarget::AVX512) {
+        code << "#if defined(__GNUC__) || defined(__clang__)\n";
+        code << "__attribute__((target(\"avx512f,fma\"))) \n";
+        code << "#endif\n";
+    }
     code << "\nextern \"C\" void quant_attention(\n";
     code << "    const float* __restrict__ Q, const float* __restrict__ K,\n";
     code << "    const float* __restrict__ V, float* __restrict__ out,\n";
@@ -254,7 +363,7 @@ std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, in
     // output row after the softmax-weighted V sum — same math as
     // attention_gate_apply (mean-normalised sigmoid selector default).
     code << indent(1) << "const float* gate_w = nullptr;  // R-15: set by caller for G; nullptr = identity\n";
-    (void)0;
+    (void) 0;
 
     code << indent(1) << "for (int h = 0; h < num_heads; h++) {\n";
     code << indent(2) << "for (int64_t i = 0; i < seq_len; i++) {\n";
@@ -273,17 +382,31 @@ std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, in
         code << indent(5) << "dot += Q[i * hd + d] * K[j * hd + d];\n";
         code << indent(4) << "}\n";
     } else {
-        int sw = simd_width(simd);
-        code << indent(4) << "int64_t d = 0;\n";
-        code << indent(4) << simd_prefix(simd) + "float acc = " << simd_prefix(simd) << "set1_ps(0.0f);\n";
-        code << indent(4) << "for (; d + " << sw << " <= hd; d += " << sw << ") {\n";
-        code << indent(5) << "auto q_vec = " << simd_prefix(simd) << "loadu_ps(&Q[i * hd + d]);\n";
-        code << indent(5) << "auto k_vec = " << simd_prefix(simd) << "loadu_ps(&K[j * hd + d]);\n";
-        code << indent(5) << "acc = " << simd_prefix(simd) << "fmadd_ps(q_vec, k_vec, acc);\n";
-        code << indent(4) << "}\n";
-        code << indent(4) << "{ float tmp[" << sw << "]; " << simd_prefix(simd) << "storeu_ps(tmp, acc);\n";
-        code << indent(5) << "for (int k = 0; k < " << sw << "; k++) dot += tmp[k]; }\n";
-        code << indent(4) << "for (; d < hd; d++) dot += Q[i * hd + d] * K[j * hd + d];\n";
+        // Security audit 3 / A1: this branch used to emit `_mm256_float acc`
+        // (simd_prefix prepended to "float"), which no compiler accepts — every
+        // SIMD attention kernel was non-compiling and untested (tests call
+        // SCALAR only). Emit the real vector type and only intrinsics that
+        // exist for the target; NEON keeps scalar (its float32x4_t needs
+        // arm_neon.h, which the emitted prologue does not carry).
+        const int sw2 = simd_width(simd);
+        if (simd == SIMDTarget::AVX2 || simd == SIMDTarget::AVX512) {
+            const std::string vt = simd_type_string(simd, sw2);
+            const std::string px = simd_prefix(simd);
+            code << indent(4) << "int64_t d = 0;\n";
+            code << indent(4) << vt << " acc = " << px << "set1_ps(0.0f);\n";
+            code << indent(4) << "for (; d + " << sw2 << " <= hd; d += " << sw2 << ") {\n";
+            code << indent(5) << vt << " q_vec = " << px << "loadu_ps(&Q[i * hd + d]);\n";
+            code << indent(5) << vt << " k_vec = " << px << "loadu_ps(&K[j * hd + d]);\n";
+            code << indent(5) << "acc = " << px << "fmadd_ps(q_vec, k_vec, acc);\n";
+            code << indent(4) << "}\n";
+            code << indent(4) << "alignas(64) float tmp[" << sw2 << "]; " << px << "storeu_ps(tmp, acc);\n";
+            code << indent(4) << "for (int k = 0; k < " << sw2 << "; k++) dot += tmp[k];\n";
+            code << indent(4) << "for (; d < hd; d++) dot += Q[i * hd + d] * K[j * hd + d];\n";
+        } else {
+            code << indent(4) << "for (int64_t d = 0; d < hd; d++) {\n";
+            code << indent(5) << "dot += Q[i * hd + d] * K[j * hd + d];\n";
+            code << indent(4) << "}\n";
+        }
     }
 
     code << indent(4) << "scores[j] = dot * scale;\n";
@@ -316,7 +439,7 @@ std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, in
 // Normalization kernels
 // ========================================================================
 
-std::string CodeGenerator::norm_kernel(const std::string& name, int64_t dim, bool rms, SIMDTarget simd) {
+std::string CodeGenerator::norm_kernel(const std::string & name, int64_t dim, bool rms, SIMDTarget simd) {
     std::ostringstream code;
     code << "#include <cstdint>\n#include <cmath>\n";
     code << "\nextern \"C\" void " << name << "(const float* __restrict__ input,\n";
@@ -355,10 +478,12 @@ std::string CodeGenerator::norm_kernel(const std::string& name, int64_t dim, boo
 }
 
 std::string CodeGenerator::generate_rms_norm(int64_t dim, SIMDTarget simd) {
+    check_jit_dim("dim", dim);
     return norm_kernel("quant_rms_norm", dim, true, simd);
 }
 
 std::string CodeGenerator::generate_layer_norm(int64_t dim, SIMDTarget simd) {
+    check_jit_dim("dim", dim);
     return norm_kernel("quant_layer_norm", dim, false, simd);
 }
 
@@ -366,9 +491,51 @@ std::string CodeGenerator::generate_layer_norm(int64_t dim, SIMDTarget simd) {
 // Activation kernels
 // ========================================================================
 
-std::string CodeGenerator::activation_kernel(const std::string& name, int64_t n, const std::string& op, SIMDTarget simd) {
+std::string
+CodeGenerator::activation_kernel(const std::string & name, int64_t n, const std::string & op, SIMDTarget simd) {
     std::ostringstream code;
     code << "#include <cstdint>\n#include <cmath>\n";
+    // Security audit 3 / A6: the SIMD branch used to call _mm*_exp_ps and
+    // _mm*_tanh_ps, which are not intrinsics (and no header was included).
+    // Emit the two helpers the branch calls; they are scalar-under-the-hood
+    // (correct beats vector), named so the branch cannot drift onto a
+    // nonexistent intrinsic again.
+    if (simd == SIMDTarget::AVX2 || simd == SIMDTarget::AVX512) {
+        code << "#include <immintrin.h>\n";
+        if (simd == SIMDTarget::AVX2) {
+            code << "#if defined(__GNUC__) || defined(__clang__)\n__attribute__((target(\"avx2,fma\")))\n#endif\n";
+            code << "static inline __m256 quant_jit_exp_ps(__m256 x) {\n";
+            code << "    alignas(32) float t[8]; _mm256_storeu_ps(t, x);\n";
+            code << "    for (int i = 0; i < 8; i++) t[i] = expf(t[i]);\n";
+            code << "    return _mm256_loadu_ps(t);\n}\n";
+            code << "#if defined(__GNUC__) || defined(__clang__)\n__attribute__((target(\"avx2,fma\")))\n#endif\n";
+            code << "static inline __m256 quant_jit_tanh_ps(__m256 x) {\n";
+            code << "    alignas(32) float t[8]; _mm256_storeu_ps(t, x);\n";
+            code << "    for (int i = 0; i < 8; i++) t[i] = tanhf(t[i]);\n";
+            code << "    return _mm256_loadu_ps(t);\n}\n";
+        } else {
+            code << "#if defined(__GNUC__) || defined(__clang__)\n__attribute__((target(\"avx512f,fma\")))\n#endif\n";
+            code << "static inline __m512 quant_jit_exp_ps(__m512 x) {\n";
+            code << "    alignas(64) float t[16]; _mm512_storeu_ps(t, x);\n";
+            code << "    for (int i = 0; i < 16; i++) t[i] = expf(t[i]);\n";
+            code << "    return _mm512_loadu_ps(t);\n}\n";
+            code << "#if defined(__GNUC__) || defined(__clang__)\n__attribute__((target(\"avx512f,fma\")))\n#endif\n";
+            code << "static inline __m512 quant_jit_tanh_ps(__m512 x) {\n";
+            code << "    alignas(64) float t[16]; _mm512_storeu_ps(t, x);\n";
+            code << "    for (int i = 0; i < 16; i++) t[i] = tanhf(t[i]);\n";
+            code << "    return _mm512_loadu_ps(t);\n}\n";
+        }
+    }
+    // Same per-function ISA contract as the attention kernel (compile gates).
+    if (simd == SIMDTarget::AVX2) {
+        code << "#if defined(__GNUC__) || defined(__clang__)\n";
+        code << "__attribute__((target(\"avx2,fma\"))) \n";
+        code << "#endif\n";
+    } else if (simd == SIMDTarget::AVX512) {
+        code << "#if defined(__GNUC__) || defined(__clang__)\n";
+        code << "__attribute__((target(\"avx512f,fma\"))) \n";
+        code << "#endif\n";
+    }
     code << "\nextern \"C\" void " << name << "(const float* __restrict__ input,\n";
     code << "    float* __restrict__ output, int64_t n) {\n\n";
 
@@ -381,18 +548,23 @@ std::string CodeGenerator::activation_kernel(const std::string& name, int64_t n,
             code << indent(2) << "auto zero = " << simd_prefix(simd) << "setzero_ps();\n";
             code << indent(2) << "auto result = " << simd_prefix(simd) << "max_ps(x, zero);\n";
         } else if (op == "silu") {
-            code << indent(2) << "auto neg_x = " << simd_prefix(simd) << "sub_ps(" << simd_prefix(simd) << "setzero_ps(), x);\n";
-            code << indent(2) << "auto exp_neg = " << simd_prefix(simd) << "exp_ps(neg_x);\n";
+            code << indent(2) << "auto neg_x = " << simd_prefix(simd) << "sub_ps(" << simd_prefix(simd)
+                 << "setzero_ps(), x);\n";
+            code << indent(2) << "auto exp_neg = quant_jit_exp_ps(neg_x);\n";
             code << indent(2) << "auto one = " << simd_prefix(simd) << "set1_ps(1.0f);\n";
-            code << indent(2) << "auto sigmoid = " << simd_prefix(simd) << "div_ps(one, " << simd_prefix(simd) << "add_ps(one, exp_neg));\n";
+            code << indent(2) << "auto sigmoid = " << simd_prefix(simd) << "div_ps(one, " << simd_prefix(simd)
+                 << "add_ps(one, exp_neg));\n";
             code << indent(2) << "auto result = " << simd_prefix(simd) << "mul_ps(x, sigmoid);\n";
         } else if (op == "gelu") {
             code << indent(2) << "auto c = " << simd_prefix(simd) << "set1_ps(0.7978845608f);\n";
-            code << indent(2) << "auto x3 = " << simd_prefix(simd) << "mul_ps(" << simd_prefix(simd) << "mul_ps(x, x), x);\n";
-            code << indent(2) << "auto inner = " << simd_prefix(simd) << "fmadd_ps(c, x, " << simd_prefix(simd) << "mul_ps(" << simd_prefix(simd) << "set1_ps(0.044715f), x3));\n";
-            code << indent(2) << "auto tanh_val = " << simd_prefix(simd) << "tanh_ps(inner);\n";
+            code << indent(2) << "auto x3 = " << simd_prefix(simd) << "mul_ps(" << simd_prefix(simd)
+                 << "mul_ps(x, x), x);\n";
+            code << indent(2) << "auto inner = " << simd_prefix(simd) << "fmadd_ps(c, x, " << simd_prefix(simd)
+                 << "mul_ps(" << simd_prefix(simd) << "set1_ps(0.044715f), x3));\n";
+            code << indent(2) << "auto tanh_val = quant_jit_tanh_ps(inner);\n";
             code << indent(2) << "auto one = " << simd_prefix(simd) << "set1_ps(1.0f);\n";
-            code << indent(2) << "auto result = " << simd_prefix(simd) << "mul_ps(" << simd_prefix(simd) << "mul_ps(x, " << simd_prefix(simd) << "add_ps(one, tanh_val)), " << simd_prefix(simd) << "set1_ps(0.5f));\n";
+            code << indent(2) << "auto result = " << simd_prefix(simd) << "mul_ps(" << simd_prefix(simd) << "mul_ps(x, "
+                 << simd_prefix(simd) << "add_ps(one, tanh_val)), " << simd_prefix(simd) << "set1_ps(0.5f));\n";
         } else {
             code << indent(2) << "auto result = x;\n";
         }
@@ -419,14 +591,17 @@ std::string CodeGenerator::activation_kernel(const std::string& name, int64_t n,
 }
 
 std::string CodeGenerator::generate_relu(int64_t n, SIMDTarget simd) {
+    check_jit_dim("n", n);
     return activation_kernel("quant_relu", n, "relu", simd);
 }
 
 std::string CodeGenerator::generate_silu(int64_t n, SIMDTarget simd) {
+    check_jit_dim("n", n);
     return activation_kernel("quant_silu", n, "silu", simd);
 }
 
 std::string CodeGenerator::generate_gelu(int64_t n, SIMDTarget simd) {
+    check_jit_dim("n", n);
     return activation_kernel("quant_gelu", n, "gelu", simd);
 }
 
@@ -435,6 +610,7 @@ std::string CodeGenerator::generate_gelu(int64_t n, SIMDTarget simd) {
 // ========================================================================
 
 std::string CodeGenerator::generate_softmax(int64_t dim, SIMDTarget simd) {
+    check_jit_dim("dim", dim);
     std::ostringstream code;
     code << "#include <cstdint>\n#include <cmath>\n";
     code << "\nextern \"C\" void quant_softmax(const float* __restrict__ input,\n";
@@ -463,9 +639,11 @@ std::string CodeGenerator::generate_softmax(int64_t dim, SIMDTarget simd) {
 // ========================================================================
 
 std::string CodeGenerator::generate_add(int64_t n, SIMDTarget simd) {
+    check_jit_dim("n", n);
     std::ostringstream code;
     code << "#include <cstdint>\n";
-    if (simd != SIMDTarget::SCALAR) code << "#include <immintrin.h>\n";
+    if (simd != SIMDTarget::SCALAR)
+        code << "#include <immintrin.h>\n";
     code << "\nextern \"C\" void quant_add(const float* __restrict__ a,\n";
     code << "    const float* __restrict__ b, float* __restrict__ c, int64_t n) {\n";
 
@@ -486,9 +664,11 @@ std::string CodeGenerator::generate_add(int64_t n, SIMDTarget simd) {
 }
 
 std::string CodeGenerator::generate_mul(int64_t n, SIMDTarget simd) {
+    check_jit_dim("n", n);
     std::ostringstream code;
     code << "#include <cstdint>\n";
-    if (simd != SIMDTarget::SCALAR) code << "#include <immintrin.h>\n";
+    if (simd != SIMDTarget::SCALAR)
+        code << "#include <immintrin.h>\n";
     code << "\nextern \"C\" void quant_mul(const float* __restrict__ a,\n";
     code << "    const float* __restrict__ b, float* __restrict__ c, int64_t n) {\n";
 
@@ -511,7 +691,8 @@ std::string CodeGenerator::generate_mul(int64_t n, SIMDTarget simd) {
 std::string CodeGenerator::generate_scale(int64_t n, float scale_val, SIMDTarget simd) {
     std::ostringstream code;
     code << "#include <cstdint>\n";
-    if (simd != SIMDTarget::SCALAR) code << "#include <immintrin.h>\n";
+    if (simd != SIMDTarget::SCALAR)
+        code << "#include <immintrin.h>\n";
     code << "\nextern \"C\" void quant_scale(const float* __restrict__ input,\n";
     code << "    float* __restrict__ output, int64_t n, float scale) {\n";
 
@@ -534,7 +715,8 @@ std::string CodeGenerator::generate_scale(int64_t n, float scale_val, SIMDTarget
 std::string CodeGenerator::generate_residual_add(int64_t n, SIMDTarget simd) {
     std::ostringstream code;
     code << "#include <cstdint>\n";
-    if (simd != SIMDTarget::SCALAR) code << "#include <immintrin.h>\n";
+    if (simd != SIMDTarget::SCALAR)
+        code << "#include <immintrin.h>\n";
     code << "\nextern \"C\" void quant_residual_add(const float* __restrict__ a,\n";
     code << "    const float* __restrict__ b, float* __restrict__ out, int64_t n) {\n";
 
@@ -559,6 +741,7 @@ std::string CodeGenerator::generate_residual_add(int64_t n, SIMDTarget simd) {
 // ========================================================================
 
 std::string CodeGenerator::generate_embedding_lookup(int64_t vocab_size, int64_t embed_dim, SIMDTarget simd) {
+    check_jit_dims({ { "vocab_size", vocab_size }, { "embed_dim", embed_dim } });
     std::ostringstream code;
     code << "#include <cstdint>\n";
     code << "\nextern \"C\" void quant_embedding_lookup(const float* __restrict__ table,\n";
@@ -579,6 +762,7 @@ std::string CodeGenerator::generate_embedding_lookup(int64_t vocab_size, int64_t
 }
 
 std::string CodeGenerator::generate_quantize_dequantize(int64_t n, Format src_format, Format dst_format) {
+    check_jit_dim("n", n);
     std::ostringstream code;
     code << "#include <cstdint>\n#include <cmath>\n";
     code << "\nextern \"C\" void quant_quantize_dequantize(const float* __restrict__ input,\n";
@@ -617,7 +801,7 @@ std::string CodeGenerator::generate_quantize_dequantize(int64_t n, Format src_fo
 // Format dispatch
 // ========================================================================
 
-std::string CodeGenerator::generate_format_dispatch(const std::string& op_name, const std::vector<Format>& formats) {
+std::string CodeGenerator::generate_format_dispatch(const std::string & op_name, const std::vector<Format> & formats) {
     std::ostringstream code;
     code << "#include \"quant/types.h\"\n\n";
     code << "void " << op_name << "_dispatch(const void* input, void* output, int64_t n, quant::Format fmt) {\n";
@@ -634,7 +818,8 @@ std::string CodeGenerator::generate_format_dispatch(const std::string& op_name, 
     return code.str();
 }
 
-std::string CodeGenerator::generate_format_branch(const std::string& op_name, Format format, int64_t dim) {
+std::string CodeGenerator::generate_format_branch(const std::string & op_name, Format format, int64_t dim) {
+    check_jit_dim("dim", dim);
     std::ostringstream code;
     code << "// " << op_name << " branch for " << format_name(format) << " dim=" << dim << "\n";
 
@@ -675,8 +860,8 @@ std::string CodeGenerator::generate_format_branch(const std::string& op_name, Fo
 // Unrolling
 // ========================================================================
 
-std::string CodeGenerator::generate_unrolled_loop(const std::string& var, int64_t start, int64_t end,
-                                                    int unroll_factor, const std::string& body) {
+std::string CodeGenerator::generate_unrolled_loop(
+    const std::string & var, int64_t start, int64_t end, int unroll_factor, const std::string & body) {
     std::ostringstream code;
     int64_t range = end - start;
     int64_t unrolled_end = start + (range / unroll_factor) * unroll_factor;
@@ -684,7 +869,8 @@ std::string CodeGenerator::generate_unrolled_loop(const std::string& var, int64_
     code << "{\n";
     code << indent(1) << "int64_t " << var << ";\n";
 
-    code << indent(1) << "for (" << var << " = " << start << "; " << var << " < " << unrolled_end << "; " << var << " += " << unroll_factor << ") {\n";
+    code << indent(1) << "for (" << var << " = " << start << "; " << var << " < " << unrolled_end << "; " << var
+         << " += " << unroll_factor << ") {\n";
     for (int u = 0; u < unroll_factor; u++) {
         std::string offset = u == 0 ? "" : " + " + std::to_string(u);
         std::string iter_body = body;
@@ -741,7 +927,8 @@ std::string CodeGenerator::generate_avx2_header() {
     code << "    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.6666665459e-1f));\n";
     code << "    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(5.0000001201e-1f));\n";
     code << "    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.0f));\n";
-    code << "    __m256 two_pow_i = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(i), _mm256_set1_epi32(127)), 23));\n";
+    code << "    __m256 two_pow_i = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(i), "
+            "_mm256_set1_epi32(127)), 23));\n";
     code << "    return _mm256_mul_ps(p, two_pow_i);\n";
     code << "}\n";
     code << "#else\n";
@@ -770,7 +957,8 @@ std::string CodeGenerator::generate_avx512_header() {
     code << "    __m512 f = _mm512_sub_ps(fx, _mm512_cvtepi32_ps(i));\n";
     code << "    __m512 p = _mm512_set1_ps(1.0f);\n";
     code << "    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(1.0f));\n";
-    code << "    __m512 two_pow_i = _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_add_epi32(i, _mm512_set1_epi32(127)), 23));\n";
+    code << "    __m512 two_pow_i = _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_add_epi32(i, _mm512_set1_epi32(127)), "
+            "23));\n";
     code << "    return _mm512_mul_ps(p, two_pow_i);\n";
     code << "}\n";
     code << "#else\n";
@@ -788,7 +976,8 @@ std::string CodeGenerator::generate_neon_header() {
     code << "inline void quant_neon_store(float* p, float32x4_t v) { vst1q_f32(p, v); }\n";
     code << "inline float32x4_t quant_neon_add(float32x4_t a, float32x4_t b) { return vaddq_f32(a, b); }\n";
     code << "inline float32x4_t quant_neon_mul(float32x4_t a, float32x4_t b) { return vmulq_f32(a, b); }\n";
-    code << "inline float32x4_t quant_neon_fma(float32x4_t a, float32x4_t b, float32x4_t c) { return vmlaq_f32(c, a, b); }\n";
+    code << "inline float32x4_t quant_neon_fma(float32x4_t a, float32x4_t b, float32x4_t c) { return vmlaq_f32(c, a, "
+            "b); }\n";
     code << "inline float32x4_t quant_neon_set1(float v) { return vdupq_n_f32(v); }\n";
     code << "inline float32x4_t quant_neon_setzero() { return vdupq_n_f32(0.0f); }\n";
     code << "#else\n";
@@ -797,44 +986,56 @@ std::string CodeGenerator::generate_neon_header() {
     return code.str();
 }
 
-std::string CodeGenerator::generate_includes(const std::vector<std::string>& includes) {
+std::string CodeGenerator::generate_includes(const std::vector<std::string> & includes) {
     std::ostringstream code;
-    for (auto& inc : includes) {
+    for (auto & inc : includes) {
         code << "#include " << inc << "\n";
     }
     return code.str();
 }
 
-std::string CodeGenerator::generate_simd_load(const std::string& var, const std::string& ptr, int width) {
-    if (width == 8) return "auto " + var + " = _mm256_loadu_ps(" + ptr + ");";
-    if (width == 16) return "auto " + var + " = _mm512_loadu_ps(" + ptr + ");";
-    if (width == 4) return "auto " + var + " = vld1q_f32(" + ptr + ");";
+std::string CodeGenerator::generate_simd_load(const std::string & var, const std::string & ptr, int width) {
+    if (width == 8)
+        return "auto " + var + " = _mm256_loadu_ps(" + ptr + ");";
+    if (width == 16)
+        return "auto " + var + " = _mm512_loadu_ps(" + ptr + ");";
+    if (width == 4)
+        return "auto " + var + " = vld1q_f32(" + ptr + ");";
     return "auto " + var + " = *((" + ptr + "));";
 }
 
-std::string CodeGenerator::generate_simd_store(const std::string& ptr, const std::string& var, int width) {
-    if (width == 8) return "_mm256_storeu_ps(" + ptr + ", " + var + ");";
-    if (width == 16) return "_mm512_storeu_ps(" + ptr + ", " + var + ");";
-    if (width == 4) return "vst1q_f32(" + ptr + ", " + var + ");";
+std::string CodeGenerator::generate_simd_store(const std::string & ptr, const std::string & var, int width) {
+    if (width == 8)
+        return "_mm256_storeu_ps(" + ptr + ", " + var + ");";
+    if (width == 16)
+        return "_mm512_storeu_ps(" + ptr + ", " + var + ");";
+    if (width == 4)
+        return "vst1q_f32(" + ptr + ", " + var + ");";
     return "*(" + ptr + ") = " + var + ";";
 }
 
-std::string CodeGenerator::generate_simd_fma(const std::string& dst, const std::string& a,
-                                              const std::string& b, const std::string& c) {
+std::string CodeGenerator::generate_simd_fma(const std::string & dst,
+                                             const std::string & a,
+                                             const std::string & b,
+                                             const std::string & c) {
     return dst + " = _mm256_fmadd_ps(" + a + ", " + b + ", " + c + ");";
 }
 
-std::string CodeGenerator::generate_simd_add(const std::string& dst, const std::string& a,
-                                              const std::string& b, int width) {
-    if (width == 8) return dst + " = _mm256_add_ps(" + a + ", " + b + ");";
-    if (width == 16) return dst + " = _mm512_add_ps(" + a + ", " + b + ");";
+std::string
+CodeGenerator::generate_simd_add(const std::string & dst, const std::string & a, const std::string & b, int width) {
+    if (width == 8)
+        return dst + " = _mm256_add_ps(" + a + ", " + b + ");";
+    if (width == 16)
+        return dst + " = _mm512_add_ps(" + a + ", " + b + ");";
     return dst + " = " + a + " + " + b + ";";
 }
 
-std::string CodeGenerator::generate_simd_mul(const std::string& dst, const std::string& a,
-                                              const std::string& b, int width) {
-    if (width == 8) return dst + " = _mm256_mul_ps(" + a + ", " + b + ");";
-    if (width == 16) return dst + " = _mm512_mul_ps(" + a + ", " + b + ");";
+std::string
+CodeGenerator::generate_simd_mul(const std::string & dst, const std::string & a, const std::string & b, int width) {
+    if (width == 8)
+        return dst + " = _mm256_mul_ps(" + a + ", " + b + ");";
+    if (width == 16)
+        return dst + " = _mm512_mul_ps(" + a + ", " + b + ");";
     return dst + " = " + a + " * " + b + ";";
 }
 
@@ -842,10 +1043,11 @@ std::string CodeGenerator::generate_simd_mul(const std::string& dst, const std::
 // High-level generation API
 // ========================================================================
 
-std::string CodeGenerator::generate_kernel_for_shape(const KernelSpec& spec) {
+std::string CodeGenerator::generate_kernel_for_shape(const KernelSpec & spec) {
     std::string cached_name = make_function_name(spec);
     auto it = kernel_cache_.find(cached_name);
-    if (it != kernel_cache_.end()) return it->second.source_code;
+    if (it != kernel_cache_.end())
+        return it->second.source_code;
 
     std::string code;
     switch (spec.type) {
@@ -906,7 +1108,7 @@ std::string CodeGenerator::generate_kernel_for_shape(const KernelSpec& spec) {
     return code;
 }
 
-GeneratedKernel CodeGenerator::generate_optimized_kernel(const KernelSpec& spec) {
+GeneratedKernel CodeGenerator::generate_optimized_kernel(const KernelSpec & spec) {
     GeneratedKernel gk;
     gk.spec = spec;
     gk.source_code = generate_kernel_for_shape(spec);
@@ -918,11 +1120,15 @@ GeneratedKernel CodeGenerator::generate_optimized_kernel(const KernelSpec& spec)
 GeneratedKernel CodeGenerator::specialize_for_shape(KernelType type, int64_t M, int64_t N, int64_t K) {
     KernelSpec spec;
     spec.type = type;
-    spec.M = M; spec.N = N; spec.K = K;
+    spec.M = M;
+    spec.N = N;
+    spec.K = K;
 
     if (spec.simd == SIMDTarget::SCALAR) {
-        if (N % 16 == 0) spec.simd = SIMDTarget::AVX512;
-        else if (N % 8 == 0) spec.simd = SIMDTarget::AVX2;
+        if (N % 16 == 0)
+            spec.simd = SIMDTarget::AVX512;
+        else if (N % 8 == 0)
+            spec.simd = SIMDTarget::AVX2;
     }
 
     return generate_optimized_kernel(spec);
@@ -932,7 +1138,7 @@ GeneratedKernel CodeGenerator::specialize_for_shape(KernelType type, int64_t M, 
 // Code validation
 // ========================================================================
 
-CodeValidationResult CodeGenerator::validate(const std::string& code) {
+CodeValidationResult CodeGenerator::validate(const std::string & code) {
     CodeValidationResult result;
     result.syntax_valid = true;
 
@@ -942,24 +1148,33 @@ CodeValidationResult CodeGenerator::validate(const std::string& code) {
     bool balanced = true;
     int brace_count = 0;
     for (char c : code) {
-        if (c == '{') brace_count++;
-        if (c == '}') brace_count--;
-        if (brace_count < 0) { balanced = false; break; }
+        if (c == '{')
+            brace_count++;
+        if (c == '}')
+            brace_count--;
+        if (brace_count < 0) {
+            balanced = false;
+            break;
+        }
     }
-    if (brace_count != 0) balanced = false;
+    if (brace_count != 0)
+        balanced = false;
 
     if (!has_include || !has_function || !balanced) {
         result.syntax_valid = false;
         result.error_message = "Syntax check failed: ";
-        if (!has_include) result.error_message += "missing includes; ";
-        if (!has_function) result.error_message += "missing function; ";
-        if (!balanced) result.error_message += "unbalanced braces";
+        if (!has_include)
+            result.error_message += "missing includes; ";
+        if (!has_function)
+            result.error_message += "missing function; ";
+        if (!balanced)
+            result.error_message += "unbalanced braces";
     }
 
     namespace fs = std::filesystem;
     fs::path sandbox;
 #ifdef _WIN32
-    const char* tmp = std::getenv("TEMP");
+    const char * tmp = std::getenv("TEMP");
     sandbox = fs::path(tmp ? tmp : "C:\\Temp") / "Transformers-Fusion_codegen";
 #else
     sandbox = fs::path("/tmp") / "Transformers-Fusion_codegen";
@@ -967,42 +1182,104 @@ CodeValidationResult CodeGenerator::validate(const std::string& code) {
 
     std::error_code ec;
     fs::create_directories(sandbox, ec);
-    if (ec) { result.compiles = false; return result; }
+    if (ec) {
+        result.compiles = false;
+        return result;
+    }
 
-    auto src_path = sandbox / "kernel_test.cpp";
+    // Security audit 3 / A4-A5: no fixed filename in a world-writable dir (a
+    // planted kernel_test.cpp symlink/junction redirected the write, and a
+    // concurrent validate raced it). The probe writes a process-and-random
+    // unique file, quotes the path, and drives the compiler through an argv
+    // vector (no shell, so a hostile TEMP string cannot smuggle commands).
+    const auto probe_id =
+        std::to_string(static_cast<unsigned long long>(std::random_device{}())) + "_" +
+        std::to_string(static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto src_path = sandbox / ("kernel_probe_" + probe_id + ".cpp");
+    const auto out_path = sandbox / ("kernel_probe_" + probe_id + ".out");
     {
-        std::ofstream ofs(src_path);
-        if (!ofs) { result.compiles = false; return result; }
+        std::ofstream ofs(src_path, std::ios::out | std::ios::trunc);
+        if (!ofs) {
+            result.compiles = false;
+            return result;
+        }
         ofs << code;
     }
 
 #if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-    // std::system() is unavailable on iOS: the compile probe cannot run here.
+    // Spawning is unavailable on iOS: the compile probe cannot run here.
     result.compiles = false;
     result.error_message = "Compilation probe unavailable on iOS";
+    fs::remove(src_path, ec);
 #else
-#ifdef _WIN32
-    std::string cmd = "cl.exe /nologo /EHsc /c \"" + src_path.string() + "\" 2>nul";
-#else
-    std::string cmd = "g++ -x c++ -std=c++20 -c -o /dev/null \"" + src_path.string() + "\" 2>/dev/null";
-#endif
-    int ret = std::system(cmd.c_str());
-    result.compiles = (ret == 0);
-    if (!result.compiles) result.error_message = "Compilation failed";
+    // Try the mainstream drivers in order; the first present wins. No shell:
+    // argv vector + std::filesystem::path, so quoting is not a concern.
+    struct compiler_probe {
+        const char * argv0;
+        std::vector<std::string> args;
+    };
+    std::vector<compiler_probe> candidates;
+#    ifdef _WIN32
+    // bare names: CreateProcess appends .exe itself, and a PATH entry may carry
+    // either spelling (clang++ installed as clang++.exe, g++ via msys as g++).
+    candidates.push_back({ "cl", { "/nologo", "/EHsc", "/c" } });
+    candidates.push_back({ "clang++", { "-x", "c++", "-std=c++20", "-c" } });
+    candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c" } });
+#    else
+    candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c", "-o", out_path.string() } });
+    candidates.push_back({ "clang++", { "-x", "c++", "-std=c++20", "-c", "-o", out_path.string() } });
+#    endif
+    result.compiles = false;
+#    if defined(QUANT_HAS_FUSION_SUBPROC)
+    for (const auto & cand : candidates) {
+        std::vector<std::string> argv;
+        argv.push_back(cand.argv0);
+        argv.insert(argv.end(), cand.args.begin(), cand.args.end());
+        argv.push_back(src_path.string());
+        fusion_subproc proc;
+        // Inherit the caller's environment (a compiler on Windows needs the VS
+        // INCLUDE/LIB vars already in it) and search the user PATH.
+        const int opts =
+            subprocess_option_inherit_environment | subprocess_option_no_window | subprocess_option_search_user_path;
+        if (!proc.create(argv, opts))
+            continue;  // driver not found at all
+        // Security audit 3 / A5: join() has no timeout; a wedged driver must
+        // not block the caller forever. Poll alive() for up to 60 s, then
+        // terminate.
+        int waited_ms = 0;
+        while (proc.alive() && waited_ms < 60000) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            waited_ms += 50;
+        }
+        if (proc.alive()) {
+            proc.terminate();
+            (void) proc.join();
+            continue;  // timed out: try the next candidate
+        }
+        const int ret = proc.join();
+        result.compiles = (ret == 0);
+        if (result.compiles)
+            break;
+    }
+#    else
+    (void) candidates;
+#    endif
+    if (!result.compiles)
+        result.error_message = "Compilation failed or no toolchain";
 #endif
 
     fs::remove(src_path, ec);
-    fs::remove(sandbox / "kernel_test.obj", ec);
-    fs::remove(sandbox / "kernel_test.o", ec);
+    fs::remove(out_path, ec);
+    fs::remove(sandbox / "kernel_probe.obj", ec);
     return result;
 }
 
-bool CodeGenerator::compile_code(const std::string& code) {
+bool CodeGenerator::compile_code(const std::string & code) {
     auto result = validate(code);
     return result.syntax_valid && result.compiles;
 }
 
-bool CodeGenerator::run_test(const std::string& code, const std::string& test_name) {
+bool CodeGenerator::run_test(const std::string & code, const std::string & test_name) {
     return compile_code(code);
 }
 
@@ -1012,41 +1289,44 @@ bool CodeGenerator::run_test(const std::string& code, const std::string& test_na
 
 std::vector<SlowPath> CodeGenerator::identify_slow_paths(double threshold_ms) {
     std::vector<SlowPath> slow;
-    if (!model_) return slow;
+    if (!model_)
+        return slow;
 
-    std::vector<std::pair<std::string, double>> ops = {
-        {"gemm", 0.5}, {"attention", 2.0}, {"softmax", 0.3},
-        {"rms_norm", 0.1}, {"silu", 0.1}, {"residual_add", 0.05}
-    };
+    std::vector<std::pair<std::string, double>> ops = { { "gemm", 0.5 },    { "attention", 2.0 },
+                                                        { "softmax", 0.3 }, { "rms_norm", 0.1 },
+                                                        { "silu", 0.1 },    { "residual_add", 0.05 } };
 
-    for (auto& [name, time] : ops) {
+    for (auto & [name, time] : ops) {
         if (time > threshold_ms) {
             SlowPath sp;
             sp.op_name = name;
             sp.current_time_ms = time;
             sp.target_time_ms = threshold_ms;
-            sp.priority = (int)((time / threshold_ms) * 10);
+            sp.priority = (int) ((time / threshold_ms) * 10);
             slow.push_back(sp);
         }
     }
 
-    std::sort(slow.begin(), slow.end(),
-              [](const SlowPath& a, const SlowPath& b) { return a.priority > b.priority; });
+    std::sort(slow.begin(), slow.end(), [](const SlowPath & a, const SlowPath & b) { return a.priority > b.priority; });
     return slow;
 }
 
-std::string CodeGenerator::improve_slow_path(const SlowPath& path) {
+std::string CodeGenerator::improve_slow_path(const SlowPath & path) {
     KernelSpec spec;
     spec.name = path.op_name;
 
     if (path.op_name == "gemm") {
         spec.type = KernelType::GEMM;
-        spec.M = 128; spec.N = 128; spec.K = 768;
+        spec.M = 128;
+        spec.N = 128;
+        spec.K = 768;
         spec.simd = SIMDTarget::AVX512;
         spec.block_size = 64;
     } else if (path.op_name == "attention") {
         spec.type = KernelType::ATTENTION;
-        spec.M = 512; spec.N = 64; spec.K = 12;
+        spec.M = 512;
+        spec.N = 64;
+        spec.K = 12;
         spec.simd = SIMDTarget::AVX2;
     } else if (path.op_name == "softmax") {
         spec.type = KernelType::SOFTMAX;
@@ -1073,17 +1353,23 @@ std::vector<GeneratedKernel> CodeGenerator::auto_optimize(int n_iterations) {
     std::vector<GeneratedKernel> optimized;
     auto slow = identify_slow_paths(0.5);
 
-    for (auto& sp : slow) {
+    for (auto & sp : slow) {
         std::string code = improve_slow_path(sp);
         KernelSpec spec;
         spec.name = sp.op_name;
 
-        if (sp.op_name == "gemm") spec.type = KernelType::GEMM;
-        else if (sp.op_name == "attention") spec.type = KernelType::ATTENTION;
-        else if (sp.op_name == "softmax") spec.type = KernelType::SOFTMAX;
-        else if (sp.op_name == "rms_norm") spec.type = KernelType::RMS_NORM;
-        else if (sp.op_name == "silu") spec.type = KernelType::SILU;
-        else if (sp.op_name == "residual_add") spec.type = KernelType::RESIDUAL_ADD;
+        if (sp.op_name == "gemm")
+            spec.type = KernelType::GEMM;
+        else if (sp.op_name == "attention")
+            spec.type = KernelType::ATTENTION;
+        else if (sp.op_name == "softmax")
+            spec.type = KernelType::SOFTMAX;
+        else if (sp.op_name == "rms_norm")
+            spec.type = KernelType::RMS_NORM;
+        else if (sp.op_name == "silu")
+            spec.type = KernelType::SILU;
+        else if (sp.op_name == "residual_add")
+            spec.type = KernelType::RESIDUAL_ADD;
 
         GeneratedKernel gk;
         gk.spec = spec;
@@ -1094,9 +1380,9 @@ std::vector<GeneratedKernel> CodeGenerator::auto_optimize(int n_iterations) {
     }
 
     for (int iter = 0; iter < n_iterations; iter++) {
-        SIMDTarget targets[] = {SIMDTarget::AVX2, SIMDTarget::AVX512};
-        KernelType types[] = {KernelType::GEMM, KernelType::ATTENTION, KernelType::SOFTMAX,
-                              KernelType::RMS_NORM, KernelType::SILU, KernelType::RESIDUAL_ADD};
+        SIMDTarget targets[] = { SIMDTarget::AVX2, SIMDTarget::AVX512 };
+        KernelType types[] = { KernelType::GEMM,     KernelType::ATTENTION, KernelType::SOFTMAX,
+                               KernelType::RMS_NORM, KernelType::SILU,      KernelType::RESIDUAL_ADD };
         int t = iter % 6;
         int s = (iter / 6) % 2;
 
@@ -1125,7 +1411,7 @@ void CodeGenerator::init_default_templates() {
     gemm_tmpl.name = "gemm_basic";
     gemm_tmpl.description = "Basic GEMM: C = A * B";
     gemm_tmpl.kernel_type = KernelType::GEMM;
-    gemm_tmpl.placeholders = {"{{M}}", "{{N}}", "{{K}}", "{{TILE_SIZE}}"};
+    gemm_tmpl.placeholders = { "{{M}}", "{{N}}", "{{K}}", "{{TILE_SIZE}}" };
     gemm_tmpl.template_code =
         "#include <cstdint>\n"
         "extern \"C\" void gemm(const float* A, const float* B, float* C, int64_t M, int64_t N, int64_t K) {\n"
@@ -1150,7 +1436,7 @@ void CodeGenerator::init_default_templates() {
     attention_tmpl.name = "attention_basic";
     attention_tmpl.description = "Scaled dot-product attention";
     attention_tmpl.kernel_type = KernelType::ATTENTION;
-    attention_tmpl.placeholders = {"{{SEQ_LEN}}", "{{HEAD_DIM}}", "{{NUM_HEADS}}"};
+    attention_tmpl.placeholders = { "{{SEQ_LEN}}", "{{HEAD_DIM}}", "{{NUM_HEADS}}" };
     attention_tmpl.template_code =
         "#include <cstdint>\n#include <cmath>\n#include <vector>\n"
         "extern \"C\" void attention(const float* Q, const float* K, const float* V, float* out,\n"
@@ -1185,7 +1471,7 @@ void CodeGenerator::init_default_templates() {
     rms_tmpl.name = "rms_norm_basic";
     rms_tmpl.description = "RMS normalization";
     rms_tmpl.kernel_type = KernelType::RMS_NORM;
-    rms_tmpl.placeholders = {"{{DIM}}"};
+    rms_tmpl.placeholders = { "{{DIM}}" };
     rms_tmpl.template_code =
         "#include <cstdint>\n#include <cmath>\n"
         "extern \"C\" void rms_norm(const float* in, float* out, const float* w, int64_t dim) {\n"
@@ -1200,7 +1486,7 @@ void CodeGenerator::init_default_templates() {
     silu_tmpl.name = "silu_basic";
     silu_tmpl.description = "SiLU activation";
     silu_tmpl.kernel_type = KernelType::SILU;
-    silu_tmpl.placeholders = {"{{N}}"};
+    silu_tmpl.placeholders = { "{{N}}" };
     silu_tmpl.template_code =
         "#include <cstdint>\n#include <cmath>\n"
         "extern \"C\" void silu(const float* in, float* out, int64_t n) {\n"
@@ -1212,8 +1498,8 @@ void CodeGenerator::init_default_templates() {
     templates_.push_back(silu_tmpl);
 }
 
-void CodeGenerator::register_template(const CodeTemplate& tmpl) {
-    for (auto& t : templates_) {
+void CodeGenerator::register_template(const CodeTemplate & tmpl) {
+    for (auto & t : templates_) {
         if (t.name == tmpl.name) {
             t = tmpl;
             return;
@@ -1222,16 +1508,34 @@ void CodeGenerator::register_template(const CodeTemplate& tmpl) {
     templates_.push_back(tmpl);
 }
 
-std::string CodeGenerator::apply_template(const std::string& template_name,
-                                            const std::unordered_map<std::string, std::string>& vars) {
-    for (auto& tmpl : templates_) {
+std::string CodeGenerator::apply_template(const std::string & template_name,
+                                          const std::unordered_map<std::string, std::string> & vars) {
+    // Security audit 3 / A2: this used to be a raw C++-source injection sink
+    // (any {{{{KEY}}}} value landed in emitted source verbatim and the template
+    // path skipped the V20 ceiling). Values must now be plain integers: digits
+    // with an optional leading minus, nothing else, and within the same
+    // generation bounds the typed generators enforce. A non-numeric value is a
+    // caller bug and throws by name.
+    for (auto & tmpl : templates_) {
         if (tmpl.name == template_name) {
             std::string code = tmpl.template_code;
-            for (auto& [key, val] : vars) {
+            for (auto & [key, val] : vars) {
+                const char * b = val.c_str();
+                const char * e = b + val.size();
+                if (b != e && *b == '-')
+                    ++b;
+                if (b == e || !std::all_of(b, e, [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+                    throw std::invalid_argument("apply_template: value for " + key + " must be a plain integer, got '" +
+                                                val + "'");
+                }
+                const long long n = std::stoll(val);
+                if (n <= 0 || n > (1LL << 20)) {
+                    throw std::invalid_argument("apply_template: " + key + " out of generation bounds (0, 1<<20]");
+                }
                 auto pos = code.find(key);
                 while (pos != std::string::npos) {
-                    code.replace(pos, key.size(), val);
-                    pos = code.find(key, pos + val.size());
+                    code.replace(pos, key.size(), std::to_string(n));
+                    pos = code.find(key, pos);
                 }
             }
             return code;
@@ -1242,7 +1546,8 @@ std::string CodeGenerator::apply_template(const std::string& template_name,
 
 std::vector<std::string> CodeGenerator::get_available_templates() const {
     std::vector<std::string> names;
-    for (auto& t : templates_) names.push_back(t.name);
+    for (auto & t : templates_)
+        names.push_back(t.name);
     return names;
 }
 
@@ -1250,15 +1555,17 @@ std::vector<std::string> CodeGenerator::get_available_templates() const {
 // Kernel cache management
 // ========================================================================
 
-GeneratedKernel CodeGenerator::get_kernel(const std::string& name) const {
+GeneratedKernel CodeGenerator::get_kernel(const std::string & name) const {
     auto it = kernel_cache_.find(name);
-    if (it != kernel_cache_.end()) return it->second;
+    if (it != kernel_cache_.end())
+        return it->second;
     return {};
 }
 
 std::vector<GeneratedKernel> CodeGenerator::get_all_kernels() const {
     std::vector<GeneratedKernel> all;
-    for (auto& [name, k] : kernel_cache_) all.push_back(k);
+    for (auto & [name, k] : kernel_cache_)
+        all.push_back(k);
     return all;
 }
 
@@ -1270,14 +1577,14 @@ void CodeGenerator::clear_kernels() {
 // Full source output
 // ========================================================================
 
-std::string CodeGenerator::generate_full_source(const std::vector<GeneratedKernel>& kernels) {
+std::string CodeGenerator::generate_full_source(const std::vector<GeneratedKernel> & kernels) {
     std::ostringstream code;
     code << "// Auto-generated Quant kernel collection\n";
     code << "// Generated by Transformers-Fusion CodeGenerator\n";
     code << "#include <cstdint>\n#include <cmath>\n";
     code << "#include <immintrin.h>\n\n";
 
-    for (auto& k : kernels) {
+    for (auto & k : kernels) {
         code << "// ========================================================\n";
         code << "// " << k.function_name << "\n";
         code << "// ========================================================\n";
@@ -1287,12 +1594,13 @@ std::string CodeGenerator::generate_full_source(const std::vector<GeneratedKerne
     return code.str();
 }
 
-bool CodeGenerator::save_source(const std::string& path, const std::string& source) {
+bool CodeGenerator::save_source(const std::string & path, const std::string & source) {
     std::ofstream ofs(path);
-    if (!ofs) return false;
+    if (!ofs)
+        return false;
     ofs << source;
     return true;
 }
 
-} // namespace code_gen
-} // namespace quant
+}  // namespace code_gen
+}  // namespace quant
