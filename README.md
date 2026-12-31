@@ -783,11 +783,13 @@ licence of the code it describes. When in doubt, ask the maintainer before redis
 
 ## 📝 Changelog
 
+<!-- count-refresh: ignore — this historical entry keeps its 2026-12-06 snapshot numbers -->
 **2026-12-06 · Counts refreshed (historical).** Headline counts (138 live formats then,
 .0/.25/.50/.75 grid, 85 registered tests then) were re-verified against the live tree at that
 time; authoring-process notes were removed so the document reads as product documentation for
 users and contributors. Superseded by the 2026-12-29 source-of-truth audit (156 formats per
 `types.h`; registered set per `tests/CMakeLists.txt`, counted via `ctest -N`).
+<!-- count-refresh: end -->
 
 ## 🪜 The ladder deep-dive (every format, computed)
 

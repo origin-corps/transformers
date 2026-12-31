@@ -107,6 +107,25 @@ jobs:
                   tests += len(re.findall(r"(?m)^\s*add_test\s*\(", cmake))
 
               text = README.read_text(encoding="utf-8")
+
+              # A "count-refresh: ignore" comment exempts every line up to the
+              # matching "count-refresh: end" comment: historical snapshots
+              # (the changelog) keep their numbers whatever the block spans.
+              lines = text.split("\n")
+              exempt = set()
+              skipping = False
+              for i, line in enumerate(lines):
+                  if "count-refresh: ignore" in line:
+                      skipping = True
+                      exempt.add(i)
+                      continue
+                  if "count-refresh: end" in line:
+                      skipping = False
+                      exempt.add(i)
+                      continue
+                  if skipping:
+                      exempt.add(i)
+
               updated = text
               subs = [
                   (r"\d+ live formats, every name", f"{count} live formats, every name"),
@@ -123,7 +142,11 @@ jobs:
                   (r"on the \.0/\.25/\.50(?:/\.75)? grid", "on the .0/.25/.50/.75 grid"),
               ]
               for pattern, replacement in subs:
-                  updated = re.sub(pattern, replacement, updated)
+                  # Rebuild line by line so exempt lines never change.
+                  rebuilt = []
+                  for i, line in enumerate(updated.split("\n")):
+                      rebuilt.append(line if i in exempt else re.sub(pattern, replacement, line))
+                  updated = "\n".join(rebuilt)
 
               if updated == text:
                   print(f"README counts up to date: {count} formats, {slots} slots, {tests} tests")
