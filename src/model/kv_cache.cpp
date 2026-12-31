@@ -907,6 +907,7 @@ int64_t PagedKVCacheBase::logical_capacity() const {
 }
 
 int64_t PagedKVCacheBase::num_physical_blocks() const {
+    std::lock_guard<std::mutex> guard(async_mtx_);  // A5-06: shares state with the async worker
     int64_t total = 0;
     for (auto & ls : layers_)
         total += (int64_t) ls.blocks.size();
@@ -914,6 +915,7 @@ int64_t PagedKVCacheBase::num_physical_blocks() const {
 }
 
 int64_t PagedKVCacheBase::num_disk_blocks() const {
+    std::lock_guard<std::mutex> guard(async_mtx_);  // A5-06: shares state with the async worker
     int64_t total = 0;
     for (auto & ls : layers_) {
         for (auto & [id, blk] : ls.blocks) {
@@ -925,6 +927,7 @@ int64_t PagedKVCacheBase::num_disk_blocks() const {
 }
 
 size_t PagedKVCacheBase::physical_memory_used() const {
+    std::lock_guard<std::mutex> guard(async_mtx_);  // A5-06: shares state with the async worker
     return current_memory_used_;
 }
 
@@ -933,10 +936,14 @@ size_t PagedKVCacheBase::physical_memory_limit() const {
 }
 
 int PagedKVCacheBase::context_len() const {
+    std::lock_guard<std::mutex> guard(async_mtx_);  // A5-06: shares state with the async worker
     return layers_.empty() ? 0 : (int) layers_[0].current_pos;
 }
 
 void PagedKVCacheBase::append(int layer, int64_t logical_pos, const Tensor & k, const Tensor & v) {
+    // Security audit 5 / A5-02: the reader/mutator paths must serialize with
+    // clear()/eviction, which free blocks under async_mtx_ (probe: SIGSEGV).
+    std::lock_guard<std::mutex> guard(async_mtx_);
     if (layer < 0 || layer >= num_layers_)
         return;
     if (logical_pos < 0)
@@ -1018,6 +1025,9 @@ void PagedKVCacheBase::append(int layer, int64_t logical_pos, const Tensor & k, 
 }
 
 std::pair<Tensor, Tensor> PagedKVCacheBase::get_range(int layer, int64_t start, int64_t end) const {
+    // Security audit 5 / A5-02: serialize with clear()/eviction (which free
+    // blocks and the L1 table under this same lock).
+    std::lock_guard<std::mutex> guard(async_mtx_);
     if (layer < 0 || layer >= num_layers_)
         return { Tensor(), Tensor() };
     if (start < 0)
@@ -1053,7 +1063,9 @@ std::pair<Tensor, Tensor> PagedKVCacheBase::get_range(int layer, int64_t start, 
         auto & blk = it->second;
 
         if (blk.on_disk) {
-            load_from_disk(layer, block_id);
+            // Holding async_mtx_ here (A5-02): the _locked form, not the
+            // public locking wrapper.
+            load_from_disk_locked(layer, block_id);
             // D6 W6/W7: check state-as-return + resident size; skip on failure.
             if (blk.on_disk)
                 continue;
@@ -1545,7 +1557,7 @@ std::pair<Tensor, Tensor> PagedKVCache4M::get_block(int layer, int64_t logical_p
     auto & blk = it->second;
 
     if (blk.on_disk) {
-        load_from_disk(layer, block_id);
+        load_from_disk_locked(layer, block_id);
         // D6 W6/W7: check state-as-return; empty (never OOB) on failure.
         if (blk.on_disk)
             return { Tensor(), Tensor() };
