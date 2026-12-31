@@ -6,7 +6,7 @@
 
 #include "model_decision.h"
 
-#include "model_shim_runtime.h" // staging API: fusion_model_pool_span_type
+#include "model_shim_runtime.h"  // staging API: fusion_model_pool_span_type
 
 #include <algorithm>
 #include <cctype>
@@ -15,9 +15,12 @@
 
 static const char * fusion_server_decision_question_type_name(fusion_server_decision_question_type type) {
     switch (type) {
-        case FUSION_SERVER_DECISION_QUESTION_CHOICE: return "choice";
-        case FUSION_SERVER_DECISION_QUESTION_SCORE:  return "score";
-        case FUSION_SERVER_DECISION_QUESTION_NOUL:   return "noul";
+        case FUSION_SERVER_DECISION_QUESTION_CHOICE:
+            return "choice";
+        case FUSION_SERVER_DECISION_QUESTION_SCORE:
+            return "score";
+        case FUSION_SERVER_DECISION_QUESTION_NOUL:
+            return "noul";
     }
     return "";
 }
@@ -43,14 +46,14 @@ static std::string fusion_server_decision_meta_str(const fusion_model * model, c
 //
 
 void fusion_server_decision_context::init(const fusion_model * model) {
-    *this = fusion_server_decision_context(); // the model can be reloaded
+    *this = fusion_server_decision_context();  // the model can be reloaded
 
     const fusion_common_decision_type model_type = fusion_common_get_decision_type(model);
     if (model_type == FUSION_COMMON_DECISION_TYPE_NONE) {
         return;
     }
 
-    const std::string prefix    = fusion_server_decision_meta_str(model, "general.architecture") + ".decision.";
+    const std::string prefix = fusion_server_decision_meta_str(model, "general.architecture") + ".decision.";
     const std::string type_name = fusion_server_decision_meta_str(model, prefix + "type");
 
     vocab = fusion_model_model_get_vocab(model);
@@ -65,7 +68,8 @@ void fusion_server_decision_context::init(const fusion_model * model) {
     for (int32_t i = 0; i < fusion_model_model_meta_count(model); i++) {
         char key[256];
         char val[64];
-        if (fusion_model_model_meta_key_by_index(model, i, key, sizeof(key)) < 0 || !fusion_common_string_starts_with(key, prefix_temp)) {
+        if (fusion_model_model_meta_key_by_index(model, i, key, sizeof(key)) < 0 ||
+            !fusion_common_string_starts_with(key, prefix_temp)) {
             continue;
         }
         if (fusion_model_model_meta_val_str_by_index(model, i, val, sizeof(val)) < 0) {
@@ -83,14 +87,15 @@ void fusion_server_decision_context::init(const fusion_model * model) {
     for (int32_t i = 0; i < fusion_model_model_meta_count(model); i++) {
         char key[256];
         char val[64];
-        if (fusion_model_model_meta_key_by_index(model, i, key, sizeof(key)) < 0 || !fusion_common_string_starts_with(key, prefix_bias)) {
+        if (fusion_model_model_meta_key_by_index(model, i, key, sizeof(key)) < 0 ||
+            !fusion_common_string_starts_with(key, prefix_bias)) {
             continue;
         }
         if (fusion_model_model_meta_val_str_by_index(model, i, val, sizeof(val)) < 0) {
             continue;
         }
         const auto parts = fusion_common_string_split<std::string>(key + prefix_bias.size(), '.');
-        const size_t n     = parts.size() == 2 ? std::strtoul(parts[0].c_str(), nullptr, 10) : 0;
+        const size_t n = parts.size() == 2 ? std::strtoul(parts[0].c_str(), nullptr, 10) : 0;
         const size_t level = parts.size() == 2 ? std::strtoul(parts[1].c_str(), nullptr, 10) : 0;
         if (n < 2 || n > 255 || level >= n) {
             throw std::runtime_error(fusion_common_string_format("invalid decision score bias: %s", key));
@@ -110,9 +115,13 @@ void fusion_server_decision_context::init(const fusion_model * model) {
             }
             labels.push_back(toks[0]);
         }
-        n_options_max   = labels.size();
+        n_options_max = labels.size();
         noul_true_first = true;
-    } else if (model_type == FUSION_COMMON_DECISION_TYPE_LEV || model_type == FUSION_COMMON_DECISION_TYPE_GRANITE_SWITCH || model_type == FUSION_COMMON_DECISION_TYPE_NIMBLE || model_type == FUSION_COMMON_DECISION_TYPE_PPLX_DECIDER || model_type == FUSION_COMMON_DECISION_TYPE_VLLM_D3) {
+    } else if (model_type == FUSION_COMMON_DECISION_TYPE_LEV ||
+               model_type == FUSION_COMMON_DECISION_TYPE_GRANITE_SWITCH ||
+               model_type == FUSION_COMMON_DECISION_TYPE_NIMBLE ||
+               model_type == FUSION_COMMON_DECISION_TYPE_PPLX_DECIDER ||
+               model_type == FUSION_COMMON_DECISION_TYPE_VLLM_D3) {
         // label codes are A..Z then AA..ZZ, only the ones that are a single token are used
         std::vector<std::string> codes;
         for (char a = 'A'; a <= 'Z'; a++) {
@@ -120,7 +129,7 @@ void fusion_server_decision_context::init(const fusion_model * model) {
         }
         for (char a = 'A'; a <= 'Z'; a++) {
             for (char b = 'A'; b <= 'Z'; b++) {
-                codes.push_back(std::string{a, b});
+                codes.push_back(std::string{ a, b });
             }
         }
         for (const auto & code : codes) {
@@ -143,11 +152,11 @@ void fusion_server_decision_context::init(const fusion_model * model) {
         if (toks.size() != 1) {
             throw std::runtime_error("decision model has no <|box_end|> token");
         }
-        token_marker  = toks[0];
+        token_marker = toks[0];
         n_options_max = 255;
     } else if (model_type == FUSION_COMMON_DECISION_TYPE_LAYA) {
         token_marker = fusion_model_vocab_mask(vocab);
-        token_sep    = fusion_model_vocab_sep(vocab);
+        token_sep = fusion_model_vocab_sep(vocab);
         if (token_marker == FUSION_MODEL_TOKEN_NULL || token_sep == FUSION_MODEL_TOKEN_NULL) {
             throw std::runtime_error("decision model has no mask or sep token");
         }
@@ -160,16 +169,17 @@ void fusion_server_decision_context::init(const fusion_model * model) {
         }
         n_options_max = 255;
     } else if (model_type == FUSION_COMMON_DECISION_TYPE_CLEF || model_type == FUSION_COMMON_DECISION_TYPE_CLEF_OMNI) {
-        n_options_max   = 255;
+        n_options_max = 255;
         noul_true_first = true;
-        choice_sorted   = true;
+        choice_sorted = true;
     } else if (model_type == FUSION_COMMON_DECISION_TYPE_VLLM_DECISION2) {
-        n_options_max       = 255;
+        n_options_max = 255;
         noul_criteria_order = true;
-        strict_payload      = true;
-        canonical_legend    = true;
-    } else if (model_type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 || model_type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 || model_type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
-        n_options_max   = 255;
+        strict_payload = true;
+        canonical_legend = true;
+    } else if (model_type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 || model_type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 ||
+               model_type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
+        n_options_max = 255;
         noul_true_first = true;
         if (model_type != FUSION_COMMON_DECISION_TYPE_LFM2_D1) {
             // the texts of the special tokens are broken in the input
@@ -187,7 +197,8 @@ void fusion_server_decision_context::init(const fusion_model * model) {
             const std::string text = fusion_model_model_decision_label(model, i);
             const auto toks = fusion_common_tokenize(vocab, text, false, false);
             if (toks.size() != 1 || std::find(labels.begin(), labels.end(), toks[0]) != labels.end()) {
-                throw std::runtime_error(fusion_common_string_format("decision label \"%s\" is not a single distinct token", text.c_str()));
+                throw std::runtime_error(
+                    fusion_common_string_format("decision label \"%s\" is not a single distinct token", text.c_str()));
             }
             labels.push_back(toks[0]);
             label_texts.push_back(text);
@@ -197,14 +208,16 @@ void fusion_server_decision_context::init(const fusion_model * model) {
         }
         // the texts of the control and user-defined tokens are quoted in the input, so that they stay text
         fusion_server_init_quoted_spellings(FUSION_MODEL_TOKEN_ATTR_CONTROL | FUSION_MODEL_TOKEN_ATTR_USER_DEFINED, 1);
-        n_options_max   = labels.size();
+        n_options_max = labels.size();
         noul_true_first = true;
     } else if (model_type == FUSION_COMMON_DECISION_TYPE_MINICPM_OCR_JEV) {
         // the classes come from the GGUF classifier labels, the request API is binary: [inconsistent, consistent]
         const uint32_t n_classes = fusion_model_model_n_cls_out(model);
         if (n_classes != 2 || fusion_model_model_n_embd_out(model) != (int32_t) n_classes) {
-            throw std::runtime_error(fusion_common_string_format("decision model must have 2 classifier labels and output one score per class, got %u labels and %d scores",
-                n_classes, fusion_model_model_n_embd_out(model)));
+            throw std::runtime_error(
+                fusion_common_string_format("decision model must have 2 classifier labels and output one score per "
+                                            "class, got %u labels and %d scores",
+                                            n_classes, fusion_model_model_n_embd_out(model)));
         }
         n_options_max = n_classes;
         choice_sorted = true;
@@ -225,9 +238,8 @@ void fusion_server_decision_context::fusion_server_init_quoted_spellings(uint32_
             }
         }
     }
-    std::stable_sort(quoted_spellings.begin(), quoted_spellings.end(), [](const std::string & a, const std::string & b) {
-        return a.size() > b.size();
-    });
+    std::stable_sort(quoted_spellings.begin(), quoted_spellings.end(),
+                     [](const std::string & a, const std::string & b) { return a.size() > b.size(); });
     for (const auto & spelling : quoted_spellings) {
         if (quoted_first.find(spelling[0]) == std::string::npos) {
             quoted_first += spelling[0];
@@ -248,9 +260,14 @@ static bool fusion_server_decision_is_payload(const fusion_server_json & val) {
     return val.is_string() || val.is_object() || val.is_array();
 }
 
-std::vector<fusion_server_decision_question> fusion_server_decision_context::fusion_server_parse_questions(const fusion_server_json & body, bool support_audio_input) const {
+std::vector<fusion_server_decision_question>
+fusion_server_decision_context::fusion_server_parse_questions(const fusion_server_json & body,
+                                                              bool support_audio_input) const {
     // lfm2-d1, lfm2-d1-omni, lfm3-d1 and vllm-d3 accept a null state, for example to ask about images only
-    const bool null_state = type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM2_D1_OMNI || type == FUSION_COMMON_DECISION_TYPE_VLLM_D3 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI;
+    const bool null_state =
+        type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM2_D1_OMNI ||
+        type == FUSION_COMMON_DECISION_TYPE_VLLM_D3 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 ||
+        type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI;
     if (!body.contains("state") || (body.at("state").is_null() && !null_state)) {
         throw std::invalid_argument("\"state\" must be provided");
     }
@@ -275,7 +292,9 @@ std::vector<fusion_server_decision_question> fusion_server_decision_context::fus
         // the vllm-d3 prompt has a default question
         // h2o-lightning: the instructions can be left out, the template has a default, and the type defaults to choice
         const bool is_h2o = type == FUSION_COMMON_DECISION_TYPE_H2O_LIGHTNING;
-        const fusion_server_json instructions = q.contains("instructions") ? q.at("instructions") : (is_h2o ? fusion_server_json(std::string()) : fusion_server_json());
+        const fusion_server_json instructions = q.contains("instructions") ?
+                                                    q.at("instructions") :
+                                                    (is_h2o ? fusion_server_json(std::string()) : fusion_server_json());
         // minicpm-ocr-jev answers one fixed question, the prompt is entirely in the template
         const bool is_ocr_jev = type == FUSION_COMMON_DECISION_TYPE_MINICPM_OCR_JEV;
         if (instructions.is_null() && type != FUSION_COMMON_DECISION_TYPE_VLLM_D3 && !is_h2o && !is_ocr_jev) {
@@ -284,16 +303,17 @@ std::vector<fusion_server_decision_question> fusion_server_decision_context::fus
         if (strict_payload && (!fusion_server_decision_is_payload(instructions) || instructions == "")) {
             throw err("\"instructions\" must be non-empty text, an object or an array");
         }
-        if ((type != FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI || !support_audio_input) && fusion_server_decision_is_spoken(instructions)) {
+        if ((type != FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI || !support_audio_input) &&
+            fusion_server_decision_is_spoken(instructions)) {
             throw err("spoken instructions are only supported by lfm3-d1-omni with audio input");
         }
 
         fusion_server_decision_question question;
-        question.id           = id;
+        question.id = id;
         question.instructions = instructions;
 
         const std::string type_name = fusion_server_json_value(q, "type", std::string(is_h2o ? "choice" : ""));
-        const fusion_server_json        criteria  = q.contains("criteria") ? q.at("criteria") : fusion_server_json();
+        const fusion_server_json criteria = q.contains("criteria") ? q.at("criteria") : fusion_server_json();
 
         if (type_name == "choice") {
             question.type = FUSION_SERVER_DECISION_QUESTION_CHOICE;
@@ -301,18 +321,18 @@ std::vector<fusion_server_decision_question> fusion_server_decision_context::fus
                 throw err("\"criteria\" must be a non-empty object");
             }
             for (const auto & [key, description] : criteria.items()) {
-                if (strict_payload && (key.empty() || !(description.is_null() || fusion_server_decision_is_payload(description)))) {
+                if (strict_payload &&
+                    (key.empty() || !(description.is_null() || fusion_server_decision_is_payload(description)))) {
                     throw err("option keys must be non-empty, descriptions must be null, text, an object or an array");
                 }
-                question.options.push_back({key, description});
+                question.options.push_back({ key, description });
             }
             if (strict_payload && question.options.size() < 2) {
                 throw err("\"criteria\" must have at least 2 options");
             }
             if (choice_sorted) {
-                std::sort(question.options.begin(), question.options.end(), [](const auto & a, const auto & b) {
-                    return a.key < b.key;
-                });
+                std::sort(question.options.begin(), question.options.end(),
+                          [](const auto & a, const auto & b) { return a.key < b.key; });
             }
         } else if (type_name == "score") {
             question.type = FUSION_SERVER_DECISION_QUESTION_SCORE;
@@ -327,7 +347,7 @@ std::vector<fusion_server_decision_question> fusion_server_decision_context::fus
                 if (strict_payload && !fusion_server_decision_is_payload(criteria.at(i))) {
                     throw err("level descriptions must be text, an object or an array");
                 }
-                question.options.push_back({std::to_string(i), criteria.at(i)});
+                question.options.push_back({ std::to_string(i), criteria.at(i) });
             }
         } else if (type_name == "noul") {
             question.type = FUSION_SERVER_DECISION_QUESTION_NOUL;
@@ -337,11 +357,12 @@ std::vector<fusion_server_decision_question> fusion_server_decision_context::fus
             if (strict_payload && criteria.is_object()) {
                 for (const auto & [key, description] : criteria.items()) {
                     if ((key != "false" && key != "true") || !fusion_server_decision_is_payload(description)) {
-                        throw err("\"criteria\" may only describe \"false\" and \"true\" with text, an object or an array");
+                        throw err(
+                            "\"criteria\" may only describe \"false\" and \"true\" with text, an object or an array");
                     }
                 }
             }
-            for (const char * key : {"false", "true"}) {
+            for (const char * key : { "false", "true" }) {
                 fusion_server_json description;
                 if (criteria.is_object() && criteria.contains(key)) {
                     description = criteria.at(key);
@@ -350,9 +371,10 @@ std::vector<fusion_server_decision_question> fusion_server_decision_context::fus
                     const char * alias = std::string(key) == "true" ? "yes" : "no";
                     description = criteria.contains(alias) ? criteria.at(alias) : fusion_server_json();
                 }
-                question.options.push_back({key, description});
+                question.options.push_back({ key, description });
             }
-            if (noul_true_first || (noul_criteria_order && criteria.is_object() && criteria.size() == 2 && criteria.begin().key() == "true")) {
+            if (noul_true_first || (noul_criteria_order && criteria.is_object() && criteria.size() == 2 &&
+                                    criteria.begin().key() == "true")) {
                 std::swap(question.options[0], question.options[1]);
             }
         } else {
@@ -367,7 +389,8 @@ std::vector<fusion_server_decision_question> fusion_server_decision_context::fus
             }
             if (question.type == FUSION_SERVER_DECISION_QUESTION_CHOICE) {
                 const auto & opts = question.options;
-                if (opts.size() != 2 || opts[0].key != "0" || opts[1].key != "1" || !opts[0].description.is_null() || !opts[1].description.is_null()) {
+                if (opts.size() != 2 || opts[0].key != "0" || opts[1].key != "1" || !opts[0].description.is_null() ||
+                    !opts[1].description.is_null()) {
                     throw err("\"criteria\" must be {\"0\": null, \"1\": null}");
                 }
             } else if (question.type == FUSION_SERVER_DECISION_QUESTION_NOUL) {
@@ -380,7 +403,8 @@ std::vector<fusion_server_decision_question> fusion_server_decision_context::fus
         }
 
         if (question.options.size() > n_options_max) {
-            throw err(fusion_common_string_format("too many options (%zu), this model supports at most %zu", question.options.size(), n_options_max));
+            throw err(fusion_common_string_format("too many options (%zu), this model supports at most %zu",
+                                                  question.options.size(), n_options_max));
         }
 
         questions.push_back(std::move(question));
@@ -395,44 +419,56 @@ std::vector<fusion_server_decision_question> fusion_server_decision_context::fus
 static const size_t DECISION_MAX_IMAGES = 8;
 
 // any media, mtmd tells an audio clip or a video from an image by its content
-static void fusion_server_decision_load_image(const fusion_server_json & url, std::vector<fusion_server_raw_buffer> & files) {
+static void fusion_server_decision_load_image(const fusion_server_json & url,
+                                              std::vector<fusion_server_raw_buffer> & files) {
     if (!url.is_string() || !fusion_common_string_starts_with(url.get<std::string>(), "data:")) {
-        throw std::invalid_argument("media must be data URLs (data:image/..., data:audio/... or data:video/...;base64,...)");
+        throw std::invalid_argument(
+            "media must be data URLs (data:image/..., data:audio/... or data:video/...;base64,...)");
     }
     if (files.size() >= DECISION_MAX_IMAGES) {
-        throw std::invalid_argument(fusion_common_string_format("too many images, the maximum is %zu", DECISION_MAX_IMAGES));
+        throw std::invalid_argument(
+            fusion_common_string_format("too many images, the maximum is %zu", DECISION_MAX_IMAGES));
     }
     fusion_server_handle_media(files, url.get<std::string>(), "");
 }
 
 // audio is base64 data, as a data URL or not (OpenAI input_audio)
-static void fusion_server_decision_load_audio(const fusion_server_json & data, std::vector<fusion_server_raw_buffer> & files) {
-    if (!data.is_string() || fusion_common_string_starts_with(data.get<std::string>(), "http") || fusion_common_string_starts_with(data.get<std::string>(), "file://")) {
+static void fusion_server_decision_load_audio(const fusion_server_json & data,
+                                              std::vector<fusion_server_raw_buffer> & files) {
+    if (!data.is_string() || fusion_common_string_starts_with(data.get<std::string>(), "http") ||
+        fusion_common_string_starts_with(data.get<std::string>(), "file://")) {
         throw std::invalid_argument("audio must be base64 data");
     }
     if (files.size() >= DECISION_MAX_IMAGES) {
-        throw std::invalid_argument(fusion_common_string_format("too many media files, the maximum is %zu", DECISION_MAX_IMAGES));
+        throw std::invalid_argument(
+            fusion_common_string_format("too many media files, the maximum is %zu", DECISION_MAX_IMAGES));
     }
     fusion_server_handle_media(files, data.get<std::string>(), "");
 }
 
 // the joint head reads media grouped by kind, as the model was trained: images, then audio, then video
-std::vector<fusion_server_raw_buffer> fusion_server_decision_order_media(const std::vector<fusion_server_raw_buffer> & files, const fusion_mtmd_helper_init_opt & init_opt, bool allow_video) {
+std::vector<fusion_server_raw_buffer>
+fusion_server_decision_order_media(const std::vector<fusion_server_raw_buffer> & files,
+                                   const fusion_mtmd_helper_init_opt & init_opt,
+                                   bool allow_video) {
     auto rank_of = [&](const fusion_server_raw_buffer & file) -> int {
         fusion_mtmd_helper_media_meta meta;
         if (fusion_mtmd_helper_get_media_meta(file.data(), file.size(), init_opt, &meta) == 0) {
             switch (meta.type) {
-                case FUSION_MTMD_HELPER_MEDIA_TYPE_IMAGE: return 0;
-                case FUSION_MTMD_HELPER_MEDIA_TYPE_AUDIO: return 1;
+                case FUSION_MTMD_HELPER_MEDIA_TYPE_IMAGE:
+                    return 0;
+                case FUSION_MTMD_HELPER_MEDIA_TYPE_AUDIO:
+                    return 1;
                 case FUSION_MTMD_HELPER_MEDIA_TYPE_VIDEO:
                     if (!allow_video) {
                         throw std::invalid_argument("video input is not supported by this model");
                     }
                     return 2;
-                default:                           break;
+                default:
+                    break;
             }
         }
-        return 3; // mtmd reports the error when the prompt is tokenized
+        return 3;  // mtmd reports the error when the prompt is tokenized
     };
 
     std::vector<std::pair<int, const fusion_server_raw_buffer *>> ranked;
@@ -450,7 +486,9 @@ std::vector<fusion_server_raw_buffer> fusion_server_decision_order_media(const s
     return out;
 }
 
-fusion_server_json fusion_server_decision_context::fusion_server_parse_state(const fusion_server_json & body, std::vector<fusion_server_raw_buffer> & files) const {
+fusion_server_json
+fusion_server_decision_context::fusion_server_parse_state(const fusion_server_json & body,
+                                                          std::vector<fusion_server_raw_buffer> & files) const {
     if (type == FUSION_COMMON_DECISION_TYPE_MINICPM_OCR_JEV && !body.at("state").is_string()) {
         throw std::invalid_argument("\"state\" must be the OCR text");
     }
@@ -458,7 +496,7 @@ fusion_server_json fusion_server_decision_context::fusion_server_parse_state(con
         throw std::invalid_argument("\"videos\" is not supported");
     }
     // "images" and "audio" are aliases of "files"
-    for (const char * key : {"files", "images", "audio"}) {
+    for (const char * key : { "files", "images", "audio" }) {
         if (!body.contains(key) || body.at(key).is_null()) {
             continue;
         }
@@ -472,7 +510,8 @@ fusion_server_json fusion_server_decision_context::fusion_server_parse_state(con
 
     // the prompt has the original image, then the image rendered from the OCR text
     if (type == FUSION_COMMON_DECISION_TYPE_MINICPM_OCR_JEV && files.size() != 2) {
-        throw std::invalid_argument(fusion_common_string_format("this model needs exactly 2 images (the original, then the rendered one), got %zu", files.size()));
+        throw std::invalid_argument(fusion_common_string_format(
+            "this model needs exactly 2 images (the original, then the rendered one), got %zu", files.size()));
     }
 
     const fusion_server_json & state = body.at("state");
@@ -491,15 +530,25 @@ fusion_server_json fusion_server_decision_context::fusion_server_parse_state(con
         }
         fusion_server_json content = fusion_server_json::array();
         for (const auto & part : msg.at("content")) {
-            if (part.is_object() && fusion_server_json_value(part, "type", std::string()) == "image_url" && part.contains("image_url")) {
+            if (part.is_object() && fusion_server_json_value(part, "type", std::string()) == "image_url" &&
+                part.contains("image_url")) {
                 const fusion_server_json & image_url = part.at("image_url");
-                fusion_server_decision_load_image(image_url.is_object() && image_url.contains("url") ? image_url.at("url") : image_url, files);
-            } else if (part.is_object() && fusion_server_json_value(part, "type", std::string()) == "input_audio" && part.contains("input_audio")) {
-                const fusion_server_json input_audio = fusion_server_json_value(part, "input_audio", fusion_server_json::object());
-                fusion_server_decision_load_audio(input_audio.contains("data") ? input_audio.at("data") : fusion_server_json_value(input_audio, "url", fusion_server_json()), files);
-            } else if (fusion_server_is_lfm3_d1() && part.is_object() && fusion_server_json_value(part, "type", std::string()) == "video_url" && part.contains("video_url")) {
+                fusion_server_decision_load_image(
+                    image_url.is_object() && image_url.contains("url") ? image_url.at("url") : image_url, files);
+            } else if (part.is_object() && fusion_server_json_value(part, "type", std::string()) == "input_audio" &&
+                       part.contains("input_audio")) {
+                const fusion_server_json input_audio =
+                    fusion_server_json_value(part, "input_audio", fusion_server_json::object());
+                fusion_server_decision_load_audio(
+                    input_audio.contains("data") ? input_audio.at("data") :
+                                                   fusion_server_json_value(input_audio, "url", fusion_server_json()),
+                    files);
+            } else if (fusion_server_is_lfm3_d1() && part.is_object() &&
+                       fusion_server_json_value(part, "type", std::string()) == "video_url" &&
+                       part.contains("video_url")) {
                 const fusion_server_json & video_url = part.at("video_url");
-                fusion_server_decision_load_image(video_url.is_object() && video_url.contains("url") ? video_url.at("url") : video_url, files);
+                fusion_server_decision_load_image(
+                    video_url.is_object() && video_url.contains("url") ? video_url.at("url") : video_url, files);
             } else {
                 content.push_back(part);
             }
@@ -522,7 +571,10 @@ fusion_server_json fusion_server_decision_context::fusion_server_parse_state(con
 //
 
 // replace text in all strings of a JSON value
-static fusion_server_json fusion_server_decision_replace_text(const fusion_server_json & val, const std::string & search, const std::string & replace, int depth = 0) {
+static fusion_server_json fusion_server_decision_replace_text(const fusion_server_json & val,
+                                                              const std::string & search,
+                                                              const std::string & replace,
+                                                              int depth = 0) {
     if (depth >= RECURSIVE_LIMIT) {
         throw std::invalid_argument("JSON is nested more than " + std::to_string(RECURSIVE_LIMIT) + " levels deep");
     }
@@ -593,7 +645,8 @@ static std::string fusion_server_decision_kev_render(const fusion_server_json & 
         std::string out;
         for (const auto & item : val) {
             const std::string text = fusion_server_decision_kev_render(item, indent + 1, depth + 1);
-            out += (out.empty() ? "" : "\n") + pad + "- " + text.substr(std::min(text.size(), text.find_first_not_of(" \t\n\r")));
+            out += (out.empty() ? "" : "\n") + pad + "- " +
+                   text.substr(std::min(text.size(), text.find_first_not_of(" \t\n\r")));
         }
         return out;
     }
@@ -601,7 +654,8 @@ static std::string fusion_server_decision_kev_render(const fusion_server_json & 
         std::string out;
         for (const auto & [key, item] : val.items()) {
             const bool is_nested = item.is_object() || item.is_array();
-            out += (out.empty() ? "" : "\n") + pad + key + (is_nested ? ":\n" : ": ") + fusion_server_decision_kev_render(item, is_nested ? indent + 1 : 0, depth + 1);
+            out += (out.empty() ? "" : "\n") + pad + key + (is_nested ? ":\n" : ": ") +
+                   fusion_server_decision_kev_render(item, is_nested ? indent + 1 : 0, depth + 1);
         }
         return out;
     }
@@ -615,7 +669,7 @@ std::string fusion_server_decision_escape_special_tokens(const std::string & tex
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
     };
     std::string out;
-    size_t n_done = 0; // the chars of text that are in out
+    size_t n_done = 0;  // the chars of text that are in out
     for (size_t i = text.find("<|"); i != std::string::npos; i = text.find("<|", std::max(i + 1, n_done))) {
         size_t j = i + 2;
         while (j < text.size() && is_name(text[j])) {
@@ -643,7 +697,8 @@ static std::string fusion_server_decision_kev_text(const fusion_server_json & va
 
 // lfm2-d1-omni, lfm3-d1: special tokens written in the input must not be parsed as such, in keys too
 template <typename F>
-static fusion_server_json fusion_server_decision_escape(const fusion_server_json & val, const F & escape, int depth = 0) {
+static fusion_server_json
+fusion_server_decision_escape(const fusion_server_json & val, const F & escape, int depth = 0) {
     if (depth >= RECURSIVE_LIMIT) {
         throw std::invalid_argument("JSON is nested more than " + std::to_string(RECURSIVE_LIMIT) + " levels deep");
     }
@@ -722,7 +777,8 @@ static uint32_t fusion_server_decision_utf8_next(const std::string & s, size_t &
 // str.isspace() of Python
 static bool fusion_server_decision_py_isspace(uint32_t cp) {
     return (cp >= 0x09 && cp <= 0x0d) || (cp >= 0x1c && cp <= 0x20) || cp == 0x85 || cp == 0xa0 || cp == 0x1680 ||
-           (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029 || cp == 0x202f || cp == 0x205f || cp == 0x3000;
+           (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029 || cp == 0x202f || cp == 0x205f ||
+           cp == 0x3000;
 }
 
 static std::string fusion_server_decision_py_rstrip(const std::string & s) {
@@ -766,9 +822,9 @@ static std::string fusion_server_decision_py_float(double v) {
             break;
         }
     }
-    const std::string sci(buf); // for example "-1.25e+03"
+    const std::string sci(buf);  // for example "-1.25e+03"
     const size_t pos_e = sci.find('e');
-    const int    exp   = std::atoi(sci.c_str() + pos_e + 1);
+    const int exp = std::atoi(sci.c_str() + pos_e + 1);
     std::string sign;
     std::string digits;
     for (size_t i = 0; i < pos_e; i++) {
@@ -780,7 +836,8 @@ static std::string fusion_server_decision_py_float(double v) {
     }
     const int n = (int) digits.size();
     if (exp < -4 || exp >= 16) {
-        return sign + digits.substr(0, 1) + (n > 1 ? "." + digits.substr(1) : "") + fusion_common_string_format("e%c%02d", exp < 0 ? '-' : '+', std::abs(exp));
+        return sign + digits.substr(0, 1) + (n > 1 ? "." + digits.substr(1) : "") +
+               fusion_common_string_format("e%c%02d", exp < 0 ? '-' : '+', std::abs(exp));
     }
     if (exp >= n - 1) {
         return sign + digits + std::string(exp - (n - 1), '0') + ".0";
@@ -796,14 +853,36 @@ static void fusion_server_decision_py_str(std::string & out, const std::string &
     for (size_t i = 0; i < s.size();) {
         const unsigned char c = s[i];
         switch (c) {
-            case '"':  out += "\\\""; i++; continue;
-            case '\\': out += "\\\\"; i++; continue;
-            case '\b': out += "\\b";  i++; continue;
-            case '\f': out += "\\f";  i++; continue;
-            case '\n': out += "\\n";  i++; continue;
-            case '\r': out += "\\r";  i++; continue;
-            case '\t': out += "\\t";  i++; continue;
-            default:   break;
+            case '"':
+                out += "\\\"";
+                i++;
+                continue;
+            case '\\':
+                out += "\\\\";
+                i++;
+                continue;
+            case '\b':
+                out += "\\b";
+                i++;
+                continue;
+            case '\f':
+                out += "\\f";
+                i++;
+                continue;
+            case '\n':
+                out += "\\n";
+                i++;
+                continue;
+            case '\r':
+                out += "\\r";
+                i++;
+                continue;
+            case '\t':
+                out += "\\t";
+                i++;
+                continue;
+            default:
+                break;
         }
         if (c < 0x20 || (ensure_ascii && c == 0x7f)) {
             out += fusion_common_string_format("\\u%04x", c);
@@ -819,12 +898,18 @@ static void fusion_server_decision_py_str(std::string & out, const std::string &
 }
 
 // json.dumps() of Python: indent < 0 is no indent, keys stay in their order
-static void fusion_server_decision_py_dump(std::string & out, const fusion_server_json & val, int indent, int level, const std::string & item_sep, const std::string & key_sep, bool ensure_ascii) {
+static void fusion_server_decision_py_dump(std::string & out,
+                                           const fusion_server_json & val,
+                                           int indent,
+                                           int level,
+                                           const std::string & item_sep,
+                                           const std::string & key_sep,
+                                           bool ensure_ascii) {
     if (level >= RECURSIVE_LIMIT) {
         throw std::invalid_argument("JSON is nested more than " + std::to_string(RECURSIVE_LIMIT) + " levels deep");
     }
     const auto newline = [&](int lvl) {
-        return indent < 0 ? std::string() : "\n" + std::string(indent * lvl, ' ');
+        return indent < 0 ? std::string() : "\n" + std::string(static_cast<size_t>(indent) * lvl, ' ');
     };
     if (val.is_null()) {
         out += "null";
@@ -869,7 +954,11 @@ static void fusion_server_decision_py_dump(std::string & out, const fusion_serve
     }
 }
 
-static std::string fusion_server_decision_py_dumps(const fusion_server_json & val, int indent, const std::string & item_sep, const std::string & key_sep, bool ensure_ascii) {
+static std::string fusion_server_decision_py_dumps(const fusion_server_json & val,
+                                                   int indent,
+                                                   const std::string & item_sep,
+                                                   const std::string & key_sep,
+                                                   bool ensure_ascii) {
     std::string out;
     fusion_server_decision_py_dump(out, val, indent, 0, item_sep, key_sep, ensure_ascii);
     return out;
@@ -930,22 +1019,29 @@ fusion_server_json fusion_server_decision_context::fusion_server_prepare_state(c
         return state;
     }
     // done once per request: compact JSON, the cut, the quoting
-    return fusion_server_h2o_quote(fusion_server_h2o_cut_state(state.is_string() ? state.get<std::string>() : fusion_server_decision_py_dumps(state, -1, ",", ":", false)));
+    return fusion_server_h2o_quote(fusion_server_h2o_cut_state(
+        state.is_string() ? state.get<std::string>() : fusion_server_decision_py_dumps(state, -1, ",", ":", false)));
 }
 
-fusion_server_json fusion_server_decision_context::fusion_server_render_h2o(const fusion_server_json & state, const fusion_server_decision_question & question) const {
+fusion_server_json
+fusion_server_decision_context::fusion_server_render_h2o(const fusion_server_json & state,
+                                                         const fusion_server_decision_question & question) const {
     // the instructions are JSON with an indent of 1, the descriptions are default JSON, the state is from prepare_state()
-    const std::string instructions = fusion_server_decision_py_lstrip(question.instructions.is_string() ?
-            question.instructions.get<std::string>() : fusion_server_decision_py_dumps(question.instructions, 1, ",", ": ", true));
+    const std::string instructions = fusion_server_decision_py_lstrip(
+        question.instructions.is_string() ? question.instructions.get<std::string>() :
+                                            fusion_server_decision_py_dumps(question.instructions, 1, ",", ": ", true));
 
     fusion_server_json options = fusion_server_json::array();
     for (size_t i = 0; i < question.options.size(); i++) {
         const auto & opt = question.options[i];
-        fusion_server_json description; // null if not provided, the template has a default, except a score level that is shown as JSON null
+        fusion_server_json
+            description;  // null if not provided, the template has a default, except a score level that is shown as JSON null
         if (question.type == FUSION_SERVER_DECISION_QUESTION_SCORE && opt.description.is_null()) {
             description = "null";
         } else if (!opt.description.is_null()) {
-            description = fusion_server_h2o_quote(opt.description.is_string() ? opt.description.get<std::string>() : fusion_server_decision_py_dumps(opt.description, -1, ", ", ": ", false));
+            description = fusion_server_h2o_quote(
+                opt.description.is_string() ? opt.description.get<std::string>() :
+                                              fusion_server_decision_py_dumps(opt.description, -1, ", ", ": ", false));
         }
         const std::string key = fusion_server_h2o_quote(opt.key);
 
@@ -963,35 +1059,37 @@ fusion_server_json fusion_server_decision_context::fusion_server_render_h2o(cons
         }
 
         fusion_server_json option = fusion_server_json::object();
-        option["label"]       = label_texts[i];
-        option["key"]         = key;
+        option["label"] = label_texts[i];
+        option["key"] = key;
         option["description"] = description;
         options.push_back(option);
     }
 
     fusion_server_json inp = fusion_server_json::object();
-    inp["type"]         = fusion_server_decision_question_type_name(question.type);
-    inp["state"]        = state;
+    inp["type"] = fusion_server_decision_question_type_name(question.type);
+    inp["state"] = state;
     inp["instructions"] = fusion_server_h2o_quote(instructions);
-    inp["options"]      = options;
+    inp["options"] = options;
     return inp;
 }
 
 // given to the lfm2-d1-omni template: text between the pieces of the prompt, and at the start of the pieces that are cut to a token budget
-static const std::string D1OMNI_MARKER        = "<<d1omni:";
-static const std::string D1OMNI_SEP           = "<<d1omni:sep>>";
-static const std::string D1OMNI_MARK_STATE    = "<<d1omni:state>>";
+static const std::string D1OMNI_MARKER = "<<d1omni:";
+static const std::string D1OMNI_SEP = "<<d1omni:sep>>";
+static const std::string D1OMNI_MARK_STATE = "<<d1omni:state>>";
 static const std::string D1OMNI_MARK_QUESTION = "<<d1omni:question>>";
-static const std::string D1OMNI_MARK_OPTION   = "<<d1omni:option>>";
+static const std::string D1OMNI_MARK_OPTION = "<<d1omni:option>>";
 
 // max_length, image_text_length and audio_text_length of the model config, the converter checks them
-static const size_t D1OMNI_MAX_TOKENS       = 16384;
+static const size_t D1OMNI_MAX_TOKENS = 16384;
 static const size_t D1OMNI_MAX_TOKENS_IMAGE = 896;
 static const size_t D1OMNI_MAX_TOKENS_AUDIO = 15360;
 
-size_t fusion_server_decision_context::fusion_server_n_variants(const fusion_server_decision_question & question) const {
+size_t
+fusion_server_decision_context::fusion_server_n_variants(const fusion_server_decision_question & question) const {
     // lev shows the options of a choice in 2 orders, to cancel the preference for the first label
-    if (type == FUSION_COMMON_DECISION_TYPE_LEV && question.type == FUSION_SERVER_DECISION_QUESTION_CHOICE && question.options.size() > 1) {
+    if (type == FUSION_COMMON_DECISION_TYPE_LEV && question.type == FUSION_SERVER_DECISION_QUESTION_CHOICE &&
+        question.options.size() > 1) {
         return 2;
     }
     return 1;
@@ -1005,7 +1103,9 @@ size_t fusion_server_decision_context::fusion_server_n_outputs(const fusion_serv
 }
 
 // label codes follow prompt.py of the model repo
-void fusion_server_decision_context::fusion_server_d1_labels(const fusion_server_decision_question & question, std::vector<std::string> & texts, std::vector<fusion_model_tokens> & groups) const {
+void fusion_server_decision_context::fusion_server_d1_labels(const fusion_server_decision_question & question,
+                                                             std::vector<std::string> & texts,
+                                                             std::vector<fusion_model_tokens> & groups) const {
     const size_t n_options = question.options.size();
 
     auto get_single_tokens = [&](const std::vector<std::string> & forms) {
@@ -1023,11 +1123,11 @@ void fusion_server_decision_context::fusion_server_d1_labels(const fusion_server
         for (const auto & opt : question.options) {
             fusion_model_tokens group;
             if (question.type == FUSION_SERVER_DECISION_QUESTION_SCORE) {
-                group = get_single_tokens({opt.key});
+                group = get_single_tokens({ opt.key });
             } else if (opt.key == "true") {
-                group = get_single_tokens({"yes", "Yes", "YES"});
+                group = get_single_tokens({ "yes", "Yes", "YES" });
             } else {
-                group = get_single_tokens({"no", "No", "NO"});
+                group = get_single_tokens({ "no", "No", "NO" });
             }
             if (group.empty()) {
                 throw std::runtime_error("decision label is not a single token: " + opt.key);
@@ -1051,7 +1151,8 @@ void fusion_server_decision_context::fusion_server_d1_labels(const fusion_server
             codes.push_back(std::string(1, 'A' + i));
         } else if (type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
             // A..Z, then AA, AB..
-            codes.push_back(i < 26 ? std::string(1, 'A' + i) : std::string{(char) ('A' + (i - 26) / 26), (char) ('A' + (i - 26) % 26)});
+            codes.push_back(i < 26 ? std::string(1, 'A' + i) :
+                                     std::string{ (char) ('A' + (i - 26) / 26), (char) ('A' + (i - 26) % 26) });
         } else {
             codes.push_back(fusion_common_string_format("%02zu", i));
         }
@@ -1072,7 +1173,7 @@ void fusion_server_decision_context::fusion_server_d1_labels(const fusion_server
     }
     for (char a = 'A'; a <= 'Z'; a++) {
         for (char b = 'A'; b <= 'Z'; b++) {
-            pool.push_back(std::string{a, b});
+            pool.push_back(std::string{ a, b });
         }
     }
 
@@ -1083,8 +1184,8 @@ void fusion_server_decision_context::fusion_server_d1_labels(const fusion_server
             return false;
         }
         used.push_back(toks[0]);
-        fusion_model_tokens group = {toks[0]};
-        for (const fusion_model_token tok : get_single_tokens({" " + code})) {
+        fusion_model_tokens group = { toks[0] };
+        for (const fusion_model_token tok : get_single_tokens({ " " + code })) {
             if (tok != toks[0]) {
                 group.push_back(tok);
             }
@@ -1099,17 +1200,21 @@ void fusion_server_decision_context::fusion_server_d1_labels(const fusion_server
             is_taken = take(pool[i]);
         }
         if (!is_taken) {
-            throw std::invalid_argument(fusion_common_string_format("no single-token label left for %zu options", n_options));
+            throw std::invalid_argument(
+                fusion_common_string_format("no single-token label left for %zu options", n_options));
         }
     }
 }
 
-fusion_server_json fusion_server_decision_context::fusion_server_render_options(const fusion_server_decision_question & question, size_t variant) const {
+fusion_server_json
+fusion_server_decision_context::fusion_server_render_options(const fusion_server_decision_question & question,
+                                                             size_t variant) const {
     const size_t n_options = question.options.size();
 
-    std::vector<std::string>  d1_texts;
+    std::vector<std::string> d1_texts;
     std::vector<fusion_model_tokens> d1_groups;
-    if (type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
+    if (type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 ||
+        type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
         fusion_server_d1_labels(question, d1_texts, d1_groups);
     }
 
@@ -1118,8 +1223,8 @@ fusion_server_json fusion_server_decision_context::fusion_server_render_options(
     for (size_t i = 0; i < n_options; i++) {
         const auto & opt = question.options[variant == 0 ? i : n_options - 1 - i];
         fusion_server_json option = fusion_server_json{
-            {"key",         opt.key},
-            {"description", opt.description},
+            { "key", opt.key },
+            { "description", opt.description },
         };
         if (type == FUSION_COMMON_DECISION_TYPE_KEV) {
             option["key"] = fusion_server_decision_kev_text(opt.key);
@@ -1138,32 +1243,34 @@ fusion_server_json fusion_server_decision_context::fusion_server_render_options(
     return options;
 }
 
-std::string fusion_server_decision_context::fusion_server_render(
-        const fusion_server_json & state,
-        const std::vector<fusion_server_decision_question> & questions,
-        const fusion_server_decision_question & question,
-        size_t variant,
-        size_t n_images,
-        bool is_audio) const {
+std::string
+fusion_server_decision_context::fusion_server_render(const fusion_server_json & state,
+                                                     const std::vector<fusion_server_decision_question> & questions,
+                                                     const fusion_server_decision_question & question,
+                                                     size_t variant,
+                                                     size_t n_images,
+                                                     bool is_audio) const {
     // the template is given raw JSON values, it serializes the ones that are not strings
     // h2o-lightning: the template is given texts
-    fusion_server_json inp = type == FUSION_COMMON_DECISION_TYPE_H2O_LIGHTNING ? fusion_server_render_h2o(state, question) : fusion_server_json{
-        {"id",           question.id},
-        {"type",         fusion_server_decision_question_type_name(question.type)},
-        {"instructions", question.instructions},
-        {"state",        state},
-        {"options",      fusion_server_render_options(question, variant)},
-    };
+    fusion_server_json inp = type == FUSION_COMMON_DECISION_TYPE_H2O_LIGHTNING ?
+                                 fusion_server_render_h2o(state, question) :
+                                 fusion_server_json{
+                                     { "id", question.id },
+                                     { "type", fusion_server_decision_question_type_name(question.type) },
+                                     { "instructions", question.instructions },
+                                     { "state", state },
+                                     { "options", fusion_server_render_options(question, variant) },
+                                 };
 
     // the nimble prompt lists all the questions of the request
     if (type == FUSION_COMMON_DECISION_TYPE_NIMBLE) {
         inp["questions"] = fusion_server_json::array();
         for (const auto & q : questions) {
             inp["questions"].push_back(fusion_server_json{
-                {"id",           q.id},
-                {"type",         fusion_server_decision_question_type_name(q.type)},
-                {"instructions", q.instructions},
-                {"options",      fusion_server_render_options(q, 0)},
+                { "id", q.id },
+                { "type", fusion_server_decision_question_type_name(q.type) },
+                { "instructions", q.instructions },
+                { "options", fusion_server_render_options(q, 0) },
             });
         }
     }
@@ -1175,7 +1282,7 @@ std::string fusion_server_decision_context::fusion_server_render(
 
     // the kev template only takes text
     if (type == FUSION_COMMON_DECISION_TYPE_KEV) {
-        inp["state"]        = fusion_server_decision_kev_text(state);
+        inp["state"] = fusion_server_decision_kev_text(state);
         inp["instructions"] = fusion_server_decision_kev_text(question.instructions);
     }
 
@@ -1195,16 +1302,19 @@ std::string fusion_server_decision_context::fusion_server_render(
         inp["instructions"] = "";
     }
     if (fusion_server_is_lfm3_d1()) {
-        inp = fusion_server_decision_escape(inp, [this](const std::string & text) { return fusion_server_d1_break(text); });
+        inp = fusion_server_decision_escape(inp,
+                                            [this](const std::string & text) { return fusion_server_d1_break(text); });
     }
 
     if (type == FUSION_COMMON_DECISION_TYPE_LFM2_D1_OMNI) {
-        inp = fusion_server_decision_replace_text(fusion_server_decision_escape(inp, fusion_server_decision_escape_special_tokens), D1OMNI_MARKER, "<<d1omni ");
-        inp["audio"]         = is_audio;
-        inp["sep"]           = D1OMNI_SEP;
-        inp["mark_state"]    = D1OMNI_MARK_STATE;
+        inp = fusion_server_decision_replace_text(
+            fusion_server_decision_escape(inp, fusion_server_decision_escape_special_tokens), D1OMNI_MARKER,
+            "<<d1omni ");
+        inp["audio"] = is_audio;
+        inp["sep"] = D1OMNI_SEP;
+        inp["mark_state"] = D1OMNI_MARK_STATE;
         inp["mark_question"] = D1OMNI_MARK_QUESTION;
-        inp["mark_option"]   = D1OMNI_MARK_OPTION;
+        inp["mark_option"] = D1OMNI_MARK_OPTION;
     }
 
     // the template puts one media marker per image
@@ -1228,14 +1338,14 @@ std::string fusion_server_decision_context::fusion_server_render(
 }
 
 void fusion_server_decision_context::fusion_server_fill_task(
-        const fusion_server_json & state,
-        const std::vector<fusion_server_decision_question> & questions,
-        const fusion_server_decision_question & question,
-        size_t variant,
-        const std::vector<fusion_server_raw_buffer> & files,
-        fusion_mtmd_context * mctx,
-        const fusion_mtmd_helper_init_opt & init_opt,
-        fusion_server_task & task) const {
+    const fusion_server_json & state,
+    const std::vector<fusion_server_decision_question> & questions,
+    const fusion_server_decision_question & question,
+    size_t variant,
+    const std::vector<fusion_server_raw_buffer> & files,
+    fusion_mtmd_context * mctx,
+    const fusion_mtmd_helper_init_opt & init_opt,
+    fusion_server_task & task) const {
     // each question has its own prompt, with the spans that the head reads
     if (type == FUSION_COMMON_DECISION_TYPE_VLLM_DECISION2) {
         fusion_server_fill_task_joint(state, { question }, files, mctx, init_opt, task);
@@ -1249,35 +1359,43 @@ void fusion_server_decision_context::fusion_server_fill_task(
     const std::string prompt = fusion_server_render(state, questions, question, variant, files.size());
 
     if (type == FUSION_COMMON_DECISION_TYPE_MINICPM_OCR_JEV) {
-        task.tokens          = fusion_server_process_mtmd_prompt(mctx, prompt, files, init_opt);
+        task.tokens = fusion_server_process_mtmd_prompt(mctx, prompt, files, init_opt);
         task.fusion_server_decision.pooled = true;
         return;
     }
 
     std::vector<fusion_server_raw_buffer> media = files;
     if (fusion_server_decision_is_spoken(question.instructions)) {
-        const fusion_server_json audio = fusion_server_json_value(question.instructions, "input_audio", fusion_server_json::object());
+        const fusion_server_json audio =
+            fusion_server_json_value(question.instructions, "input_audio", fusion_server_json::object());
         fusion_server_decision_load_audio(audio.contains("data") ? audio.at("data") : fusion_server_json(), media);
     }
 
-    if (type == FUSION_COMMON_DECISION_TYPE_OPENJEV || type == FUSION_COMMON_DECISION_TYPE_GRANITE_SWITCH || type == FUSION_COMMON_DECISION_TYPE_LEV || type == FUSION_COMMON_DECISION_TYPE_NIMBLE || type == FUSION_COMMON_DECISION_TYPE_PPLX_DECIDER || type == FUSION_COMMON_DECISION_TYPE_VLLM_D3 ||
+    if (type == FUSION_COMMON_DECISION_TYPE_OPENJEV || type == FUSION_COMMON_DECISION_TYPE_GRANITE_SWITCH ||
+        type == FUSION_COMMON_DECISION_TYPE_LEV || type == FUSION_COMMON_DECISION_TYPE_NIMBLE ||
+        type == FUSION_COMMON_DECISION_TYPE_PPLX_DECIDER || type == FUSION_COMMON_DECISION_TYPE_VLLM_D3 ||
         type == FUSION_COMMON_DECISION_TYPE_H2O_LIGHTNING) {
         // lev reads the ratings of a noul question at its first labels, not at the digits
         task.fusion_server_decision.labels.assign(labels.begin(), labels.begin() + fusion_server_n_outputs(question));
     }
-    if (type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
-        std::vector<std::string>  texts;
+    if (type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 ||
+        type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
+        std::vector<std::string> texts;
         std::vector<fusion_model_tokens> groups;
         fusion_server_d1_labels(question, texts, groups);
         for (const auto & group : groups) {
-            task.fusion_server_decision.labels.insert(task.fusion_server_decision.labels.end(), group.begin(), group.end());
+            task.fusion_server_decision.labels.insert(task.fusion_server_decision.labels.end(), group.begin(),
+                                                      group.end());
             task.fusion_server_decision.label_groups.push_back(group.size());
         }
         // the short convs of lfm3 d1 have no memory to separate the sequences of a batch
         task.fusion_server_decision.no_batching = fusion_server_is_lfm3_d1();
     }
-    if (type == FUSION_COMMON_DECISION_TYPE_OPENJEV || type == FUSION_COMMON_DECISION_TYPE_LEV || type == FUSION_COMMON_DECISION_TYPE_NIMBLE || type == FUSION_COMMON_DECISION_TYPE_PPLX_DECIDER || type == FUSION_COMMON_DECISION_TYPE_VLLM_D3 || type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 ||
-        type == FUSION_COMMON_DECISION_TYPE_H2O_LIGHTNING || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
+    if (type == FUSION_COMMON_DECISION_TYPE_OPENJEV || type == FUSION_COMMON_DECISION_TYPE_LEV ||
+        type == FUSION_COMMON_DECISION_TYPE_NIMBLE || type == FUSION_COMMON_DECISION_TYPE_PPLX_DECIDER ||
+        type == FUSION_COMMON_DECISION_TYPE_VLLM_D3 || type == FUSION_COMMON_DECISION_TYPE_LFM2_D1 ||
+        type == FUSION_COMMON_DECISION_TYPE_H2O_LIGHTNING || type == FUSION_COMMON_DECISION_TYPE_LFM3_D1 ||
+        type == FUSION_COMMON_DECISION_TYPE_LFM3_D1_OMNI) {
         if (!media.empty()) {
             // the d1 reference sees the frames of a video, not its soundtrack
             fusion_mtmd_helper_init_opt opt = init_opt;
@@ -1308,7 +1426,9 @@ void fusion_server_decision_context::fusion_server_fill_task(
 
 // the prompt is: [cls] question [sep] ([marker] option)* [sep] state [sep]
 // options and question are cut to fit max_head_tokens, the same way the model was trained
-void fusion_server_decision_context::fusion_server_fill_task_laya(fusion_model_tokens & tokens, const fusion_server_decision_question & question, fusion_server_task & task) const {
+void fusion_server_decision_context::fusion_server_fill_task_laya(fusion_model_tokens & tokens,
+                                                                  const fusion_server_decision_question & question,
+                                                                  fusion_server_task & task) const {
     const size_t n_options = question.options.size();
 
     std::vector<size_t> markers;
@@ -1318,7 +1438,8 @@ void fusion_server_decision_context::fusion_server_fill_task_laya(fusion_model_t
         }
     }
     const auto invalid = std::runtime_error("unexpected layout of the decision prompt");
-    if (markers.size() != n_options || markers[0] < 2 || tokens[markers[0] - 1] != token_sep || tokens.back() != token_sep) {
+    if (markers.size() != n_options || markers[0] < 2 || tokens[markers[0] - 1] != token_sep ||
+        tokens.back() != token_sep) {
         throw invalid;
     }
     const size_t head_end = markers[0] - 1;
@@ -1366,14 +1487,14 @@ void fusion_server_decision_context::fusion_server_fill_task_laya(fusion_model_t
 // each piece is cut to its budget as the model was trained (d1-omni prompt.py: encode), the state gets the room that is left
 // the media come first, the text after them has a budget of its own
 void fusion_server_decision_context::fusion_server_fill_task_d1omni(
-        const fusion_server_json & state,
-        const std::vector<fusion_server_decision_question> & questions,
-        const fusion_server_decision_question & question,
-        size_t variant,
-        const std::vector<fusion_server_raw_buffer> & files,
-        fusion_mtmd_context * mctx,
-        const fusion_mtmd_helper_init_opt & init_opt,
-        fusion_server_task & task) const {
+    const fusion_server_json & state,
+    const std::vector<fusion_server_decision_question> & questions,
+    const fusion_server_decision_question & question,
+    size_t variant,
+    const std::vector<fusion_server_raw_buffer> & files,
+    fusion_mtmd_context * mctx,
+    const fusion_mtmd_helper_init_opt & init_opt,
+    fusion_server_task & task) const {
     const auto invalid = std::runtime_error("unexpected layout of the decision prompt");
 
     // the prompt depends on the kind of media, mtmd tells an audio clip from an image by its content
@@ -1388,7 +1509,8 @@ void fusion_server_decision_context::fusion_server_fill_task_d1omni(
         for (size_t i = 0; i < media.size(); i++) {
             if (media[i] == FUSION_MODEL_TOKEN_NULL) {
                 const auto & chunk = media.fusion_server_find_chunk(i);
-                is_audio = is_audio || fusion_mtmd_input_chunk_get_type(chunk.get()) == FUSION_MTMD_INPUT_CHUNK_TYPE_AUDIO;
+                is_audio =
+                    is_audio || fusion_mtmd_input_chunk_get_type(chunk.get()) == FUSION_MTMD_INPUT_CHUNK_TYPE_AUDIO;
                 i += fusion_mtmd_input_chunk_get_n_tokens(chunk.get()) - 1;
             }
         }
@@ -1406,16 +1528,18 @@ void fusion_server_decision_context::fusion_server_fill_task_d1omni(
 
     size_t n_max = D1OMNI_MAX_TOKENS;
     if (!files.empty()) {
-        n_max = std::min(is_audio ? D1OMNI_MAX_TOKENS_AUDIO : D1OMNI_MAX_TOKENS_IMAGE, D1OMNI_MAX_TOKENS - std::min(D1OMNI_MAX_TOKENS, n_media));
+        n_max = std::min(is_audio ? D1OMNI_MAX_TOKENS_AUDIO : D1OMNI_MAX_TOKENS_IMAGE,
+                         D1OMNI_MAX_TOKENS - std::min(D1OMNI_MAX_TOKENS, n_media));
         if (n_max < 64) {
-            throw std::invalid_argument(fusion_common_string_format("the media take %zu of the %zu positions, send fewer images", n_media, D1OMNI_MAX_TOKENS));
+            throw std::invalid_argument(fusion_common_string_format(
+                "the media take %zu of the %zu positions, send fewer images", n_media, D1OMNI_MAX_TOKENS));
         }
     }
 
     // the options get max(96, min(24 n + 32, max / 2)) tokens, shared evenly
-    const int64_t n_options      = question.options.size();
-    const int64_t n_budget       = std::max<int64_t>(96, std::min<int64_t>(24 * n_options + 32, n_max / 2));
-    const int64_t n_option_max   = std::max<int64_t>(2, (n_budget - 3 * n_options) / n_options);
+    const int64_t n_options = question.options.size();
+    const int64_t n_budget = std::max<int64_t>(96, std::min<int64_t>(24 * n_options + 32, n_max / 2));
+    const int64_t n_option_max = std::max<int64_t>(2, (n_budget - 3 * n_options) / n_options);
     const int64_t n_question_max = std::max<int64_t>(16, n_budget);
 
     fusion_model_tokens head;  // before the state
@@ -1427,7 +1551,7 @@ void fusion_server_decision_context::fusion_server_fill_task_d1omni(
         int64_t n_piece_max = -1;
         bool is_state = false;
         if (fusion_common_string_starts_with(fusion_server_piece, D1OMNI_MARK_STATE)) {
-            fusion_server_piece    = fusion_server_piece.substr(D1OMNI_MARK_STATE.size());
+            fusion_server_piece = fusion_server_piece.substr(D1OMNI_MARK_STATE.size());
             is_state = true;
         } else if (fusion_common_string_starts_with(fusion_server_piece, D1OMNI_MARK_QUESTION)) {
             fusion_server_piece = fusion_server_piece.substr(D1OMNI_MARK_QUESTION.size());
@@ -1446,7 +1570,7 @@ void fusion_server_decision_context::fusion_server_fill_task_d1omni(
             if (has_state) {
                 throw invalid;
             }
-            body      = std::move(tokens);
+            body = std::move(tokens);
             has_state = true;
         } else {
             fusion_model_tokens & dst = has_state ? tail : head;
@@ -1492,10 +1616,11 @@ void fusion_server_decision_context::fusion_server_fill_task_d1omni(
 
 // given to the template: text between the pieces of the prompt, and at the start of the span of a question or of an option
 // lfm3-d1 packs the questions of a state as d1 attention.py pack_set does
-static const std::string D1_HEAD   = "<|startoftext|><|im_start|>user\n";
+static const std::string D1_HEAD = "<|startoftext|><|im_start|>user\n";
 static const std::string D1_HEADER = "QUESTION:\n";
 
-size_t fusion_server_decision_context::fusion_server_set_size(const std::vector<fusion_server_decision_question> & questions) const {
+size_t fusion_server_decision_context::fusion_server_set_size(
+    const std::vector<fusion_server_decision_question> & questions) const {
     if (!fusion_server_is_lfm3_d1()) {
         return 0;
     }
@@ -1511,12 +1636,12 @@ size_t fusion_server_decision_context::fusion_server_set_size(const std::vector<
 }
 
 void fusion_server_decision_context::fusion_server_fill_task_set(
-        const fusion_server_json & state,
-        const std::vector<fusion_server_decision_question> & questions,
-        const std::vector<fusion_server_raw_buffer> & files,
-        fusion_mtmd_context * mctx,
-        const fusion_mtmd_helper_init_opt & init_opt,
-        fusion_server_task & task) const {
+    const fusion_server_json & state,
+    const std::vector<fusion_server_decision_question> & questions,
+    const std::vector<fusion_server_raw_buffer> & files,
+    fusion_mtmd_context * mctx,
+    const fusion_mtmd_helper_init_opt & init_opt,
+    fusion_server_task & task) const {
     FUSION_TENSOR_ASSERT(!questions.empty());
 
     std::string head = D1_HEAD;
@@ -1539,7 +1664,8 @@ void fusion_server_decision_context::fusion_server_fill_task_set(
     }
     task.fusion_server_decision.attn_scope.assign(task.tokens.size(), 0);
     std::fill(task.fusion_server_decision.attn_scope.end() - n_first, task.fusion_server_decision.attn_scope.end(), 1);
-    task.fusion_server_decision.label_pos.assign(task.fusion_server_decision.label_groups.size(), task.tokens.size() - 1);
+    task.fusion_server_decision.label_pos.assign(task.fusion_server_decision.label_groups.size(),
+                                                 task.tokens.size() - 1);
 
     for (size_t k = 1; k < questions.size(); k++) {
         const std::string text = (state.is_null() ? "" : D1_HEADER) + suffix(questions[k]);
@@ -1548,56 +1674,58 @@ void fusion_server_decision_context::fusion_server_fill_task_set(
             task.fusion_server_decision.attn_scope.push_back(k + 1);
         }
 
-        std::vector<std::string>  texts;
+        std::vector<std::string> texts;
         std::vector<fusion_model_tokens> groups;
         fusion_server_d1_labels(questions[k], texts, groups);
         for (const auto & group : groups) {
-            task.fusion_server_decision.labels.insert(task.fusion_server_decision.labels.end(), group.begin(), group.end());
+            task.fusion_server_decision.labels.insert(task.fusion_server_decision.labels.end(), group.begin(),
+                                                      group.end());
             task.fusion_server_decision.label_groups.push_back(group.size());
             task.fusion_server_decision.label_pos.push_back(task.tokens.size() - 1);
         }
     }
 }
 
-static const std::string CLEF_MARKER        = "<<clef:";
-static const std::string CLEF_SEP           = "<<clef:sep>>";
+static const std::string CLEF_MARKER = "<<clef:";
+static const std::string CLEF_SEP = "<<clef:sep>>";
 static const std::string CLEF_MARK_QUESTION = "<<clef:question>>";
-static const std::string CLEF_MARK_OPTION   = "<<clef:option>>";
+static const std::string CLEF_MARK_OPTION = "<<clef:option>>";
 
 void fusion_server_decision_context::fusion_server_fill_task_joint(
-        const fusion_server_json & state,
-        const std::vector<fusion_server_decision_question> & questions,
-        const std::vector<fusion_server_raw_buffer> & files,
-        fusion_mtmd_context * mctx,
-        const fusion_mtmd_helper_init_opt & init_opt,
-        fusion_server_task & task) const {
+    const fusion_server_json & state,
+    const std::vector<fusion_server_decision_question> & questions,
+    const std::vector<fusion_server_raw_buffer> & files,
+    fusion_mtmd_context * mctx,
+    const fusion_mtmd_helper_init_opt & init_opt,
+    fusion_server_task & task) const {
     fusion_server_json inp_questions = fusion_server_json::array();
     for (const auto & question : questions) {
         fusion_server_json options = fusion_server_json::array();
         for (const auto & opt : question.options) {
             options.push_back(fusion_server_json{
-                {"key",         opt.key},
-                {"description", opt.description},
+                { "key", opt.key },
+                { "description", opt.description },
             });
         }
         inp_questions.push_back(fusion_server_json{
-            {"id",           question.id},
-            {"type",         fusion_server_decision_question_type_name(question.type)},
-            {"instructions", question.instructions},
-            {"options",      options},
+            { "id", question.id },
+            { "type", fusion_server_decision_question_type_name(question.type) },
+            { "instructions", question.instructions },
+            { "options", options },
         });
     }
 
     // the template is given raw JSON values with sorted keys, and no marker in the input
     fusion_server_json inp = fusion_server_json{
-        {"state",     state},
-        {"questions", inp_questions},
+        { "state", state },
+        { "questions", inp_questions },
     };
     inp = fusion_server_decision_replace_text(fusion_server_decision_sort_keys(inp), CLEF_MARKER, "<<clef ");
 
     // the model reads media grouped by kind: images, then audio, then video
     // clef-omni: mtmd lays out a video as Qwen3-VL does, the model was trained with the layout of the Qwen3-Omni processor
-    const std::vector<fusion_server_raw_buffer> media = fusion_server_decision_order_media(files, init_opt, type != FUSION_COMMON_DECISION_TYPE_CLEF_OMNI);
+    const std::vector<fusion_server_raw_buffer> media =
+        fusion_server_decision_order_media(files, init_opt, type != FUSION_COMMON_DECISION_TYPE_CLEF_OMNI);
 
     // the template puts one media marker per file
     fusion_server_json images = fusion_server_json::array();
@@ -1607,10 +1735,10 @@ void fusion_server_decision_context::fusion_server_fill_task_joint(
             images.push_back(fusion_server_get_media_marker());
         }
     }
-    inp["images"]        = images;
-    inp["sep"]           = CLEF_SEP;
+    inp["images"] = images;
+    inp["sep"] = CLEF_SEP;
     inp["mark_question"] = CLEF_MARK_QUESTION;
-    inp["mark_option"]   = CLEF_MARK_OPTION;
+    inp["mark_option"] = CLEF_MARK_OPTION;
 
     // ADAPT-L3-JINJA: see the sibling site above.
     (void) tmpl;
@@ -1631,7 +1759,8 @@ void fusion_server_decision_context::fusion_server_fill_task_joint(
         while (i_piece < pieces.size() && head.find(fusion_server_get_media_marker()) == std::string::npos) {
             head += pieces[i_piece++];
         }
-        if (head.find(fusion_server_get_media_marker()) == std::string::npos || head.find(CLEF_MARKER) != std::string::npos) {
+        if (head.find(fusion_server_get_media_marker()) == std::string::npos ||
+            head.find(CLEF_MARKER) != std::string::npos) {
             throw invalid;
         }
         task.tokens = fusion_server_process_mtmd_prompt(mctx, head, media, init_opt);
@@ -1639,7 +1768,7 @@ void fusion_server_decision_context::fusion_server_fill_task_joint(
     }
 
     size_t i_question = 0;
-    size_t n_scores   = 0;
+    size_t n_scores = 0;
     for (; i_piece < pieces.size(); i_piece++) {
         std::string fusion_server_piece = pieces[i_piece];
         int32_t type = FUSION_MODEL_POOL_SPAN_TYPE_DEFAULT;
@@ -1649,9 +1778,15 @@ void fusion_server_decision_context::fusion_server_fill_task_joint(
                 throw invalid;
             }
             switch (questions[i_question++].type) {
-                case FUSION_SERVER_DECISION_QUESTION_NOUL:   type = FUSION_MODEL_POOL_SPAN_TYPE_DECISION_QUESTION_NOUL;   break;
-                case FUSION_SERVER_DECISION_QUESTION_CHOICE: type = FUSION_MODEL_POOL_SPAN_TYPE_DECISION_QUESTION_CHOICE; break;
-                case FUSION_SERVER_DECISION_QUESTION_SCORE:  type = FUSION_MODEL_POOL_SPAN_TYPE_DECISION_QUESTION_SCORE;  break;
+                case FUSION_SERVER_DECISION_QUESTION_NOUL:
+                    type = FUSION_MODEL_POOL_SPAN_TYPE_DECISION_QUESTION_NOUL;
+                    break;
+                case FUSION_SERVER_DECISION_QUESTION_CHOICE:
+                    type = FUSION_MODEL_POOL_SPAN_TYPE_DECISION_QUESTION_CHOICE;
+                    break;
+                case FUSION_SERVER_DECISION_QUESTION_SCORE:
+                    type = FUSION_MODEL_POOL_SPAN_TYPE_DECISION_QUESTION_SCORE;
+                    break;
             }
         } else if (fusion_common_string_starts_with(fusion_server_piece, CLEF_MARK_OPTION)) {
             fusion_server_piece = fusion_server_piece.substr(CLEF_MARK_OPTION.size());
@@ -1689,7 +1824,8 @@ void fusion_server_decision_context::fusion_server_fill_task_joint(
 // answer
 //
 
-float fusion_server_decision_context::fusion_server_get_temperature(const fusion_server_decision_question & question) const {
+float fusion_server_decision_context::fusion_server_get_temperature(
+    const fusion_server_decision_question & question) const {
     const size_t n = question.options.size();
     const std::string type_name = fusion_server_decision_question_type_name(question.type);
 
@@ -1701,7 +1837,7 @@ float fusion_server_decision_context::fusion_server_get_temperature(const fusion
         fusion_server_bucket = n <= 2 ? "2" : n <= 5 ? "3_5" : n <= 10 ? "6_10" : "11";
     }
 
-    for (const auto & name : {type_name + "." + fusion_server_bucket, type_name}) {
+    for (const auto & name : { type_name + "." + fusion_server_bucket, type_name }) {
         const auto it = temperatures.find(name);
         if (it != temperatures.end()) {
             return it->second;
@@ -1717,7 +1853,7 @@ static double fusion_server_decision_confidence_choice(const std::vector<double>
         return 1.0;
     }
     const double uniform = 1.0 / probs.size();
-    const double p_max   = *std::max_element(probs.begin(), probs.end());
+    const double p_max = *std::max_element(probs.begin(), probs.end());
     return std::max(0.0, (p_max - uniform) / (1.0 - uniform));
 }
 
@@ -1725,14 +1861,14 @@ static double fusion_server_decision_confidence_score(const std::vector<double> 
     if (probs.size() < 2) {
         return 1.0;
     }
-    const size_t n    = probs.size();
+    const size_t n = probs.size();
     const size_t mode = std::max_element(probs.begin(), probs.end()) - probs.begin();
 
     // mean distance to the mode, relative to the one of a uniform distribution around its center
-    double dist         = 0.0;
+    double dist = 0.0;
     double dist_uniform = 0.0;
     for (size_t i = 0; i < n; i++) {
-        dist         += probs[i] * std::fabs((double) i - (double) mode);
+        dist += probs[i] * std::fabs((double) i - (double) mode);
         dist_uniform += std::fabs((double) i - (n - 1) / 2.0) / n;
     }
     return std::max(0.0, 1.0 - dist / dist_uniform);
@@ -1752,7 +1888,8 @@ static double fusion_server_decision_confidence_entropy(const std::vector<double
     return std::max(0.0, std::min(1.0, 1.0 - entropy / std::log((double) probs.size())));
 }
 
-double fusion_server_decision_context::fusion_server_get_decision_confidence(fusion_server_decision_question_type question_type, const std::vector<double> & probs) const {
+double fusion_server_decision_context::fusion_server_get_decision_confidence(
+    fusion_server_decision_question_type question_type, const std::vector<double> & probs) const {
     if (type == FUSION_COMMON_DECISION_TYPE_VLLM_DECISION2 || type == FUSION_COMMON_DECISION_TYPE_VLLM_D3) {
         return fusion_server_decision_confidence_entropy(probs);
     }
@@ -1761,14 +1898,20 @@ double fusion_server_decision_context::fusion_server_get_decision_confidence(fus
         return *std::max_element(probs.begin(), probs.end());
     }
     switch (question_type) {
-        case FUSION_SERVER_DECISION_QUESTION_CHOICE: return fusion_server_decision_confidence_choice(probs);
-        case FUSION_SERVER_DECISION_QUESTION_SCORE:  return fusion_server_decision_confidence_score(probs);
-        case FUSION_SERVER_DECISION_QUESTION_NOUL:   break;
+        case FUSION_SERVER_DECISION_QUESTION_CHOICE:
+            return fusion_server_decision_confidence_choice(probs);
+        case FUSION_SERVER_DECISION_QUESTION_SCORE:
+            return fusion_server_decision_confidence_score(probs);
+        case FUSION_SERVER_DECISION_QUESTION_NOUL:
+            break;
     }
     throw std::runtime_error("no confidence for this question type");
 }
 
-fusion_server_json fusion_server_decision_context::fusion_server_format_answer(const fusion_server_decision_question & question, const std::vector<std::vector<float>> & scores, bool has_media) const {
+fusion_server_json
+fusion_server_decision_context::fusion_server_format_answer(const fusion_server_decision_question & question,
+                                                            const std::vector<std::vector<float>> & scores,
+                                                            bool has_media) const {
     const size_t n = fusion_server_n_outputs(question);
     if (scores.size() != fusion_server_n_variants(question)) {
         throw std::runtime_error("decision result does not match the number of variants");
@@ -1776,7 +1919,8 @@ fusion_server_json fusion_server_decision_context::fusion_server_format_answer(c
 
     // softmax over the outputs of each variant, then the average of the variants
     // lfm2-d1-omni: image and audio answers are not calibrated
-    float temperature = has_media && type == FUSION_COMMON_DECISION_TYPE_LFM2_D1_OMNI ? 1.0f : fusion_server_get_temperature(question);
+    float temperature =
+        has_media && type == FUSION_COMMON_DECISION_TYPE_LFM2_D1_OMNI ? 1.0f : fusion_server_get_temperature(question);
     // a model can have its own temperature for requests with media
     const auto it_image = temperatures.find("image");
     if (has_media && it_image != temperatures.end()) {
@@ -1811,7 +1955,8 @@ fusion_server_json fusion_server_decision_context::fusion_server_format_answer(c
         }
     }
 
-    fusion_server_json answer = fusion_server_json{{"type", fusion_server_decision_question_type_name(question.type)}};
+    fusion_server_json answer =
+        fusion_server_json{ { "type", fusion_server_decision_question_type_name(question.type) } };
 
     if (question.type == FUSION_SERVER_DECISION_QUESTION_NOUL) {
         if (type == FUSION_COMMON_DECISION_TYPE_LEV) {
@@ -1837,16 +1982,19 @@ fusion_server_json fusion_server_decision_context::fusion_server_format_answer(c
 
     if (question.type == FUSION_SERVER_DECISION_QUESTION_CHOICE) {
         const size_t best = std::max_element(probs.begin(), probs.end()) - probs.begin();
-        answer["choice"]        = question.options[best].key;
+        answer["choice"] = question.options[best].key;
         answer["probabilities"] = probabilities;
-        answer["confidence"]    = fusion_server_get_decision_confidence(question.type, probs);
+        answer["confidence"] = fusion_server_get_decision_confidence(question.type, probs);
     } else {
         double expected = 0.0;
         fusion_server_json legend = fusion_server_json::object();
         for (size_t i = 0; i < n; i++) {
             expected += i * probs[i];
             const fusion_server_json & description = question.options[i].description;
-            legend[question.options[i].key] = canonical_legend && !description.is_string() ? fusion_server_json(fusion_server_decision_sort_keys(description).dump()) : description;
+            legend[question.options[i].key] =
+                canonical_legend && !description.is_string() ?
+                    fusion_server_json(fusion_server_decision_sort_keys(description).dump()) :
+                    description;
         }
         // lfm3-d1: the median level, the first whose cumulative probability reaches one half (d1 api.py)
         if (fusion_server_is_lfm3_d1()) {
@@ -1858,10 +2006,10 @@ fusion_server_json fusion_server_decision_context::fusion_server_format_answer(c
             }
             expected = (double) level;
         }
-        answer["score"]         = expected;
-        answer["legend"]        = legend;
+        answer["score"] = expected;
+        answer["legend"] = legend;
         answer["probabilities"] = probabilities;
-        answer["confidence"]    = fusion_server_get_decision_confidence(question.type, probs);
+        answer["confidence"] = fusion_server_get_decision_confidence(question.type, probs);
     }
     return answer;
 }
@@ -1870,7 +2018,8 @@ fusion_server_json fusion_server_decision_context::fusion_server_format_answer(c
 // shared prompt prefix
 //
 
-std::vector<fusion_server_task> fusion_server_decision_group_tasks(std::vector<fusion_server_task> && tasks, size_t n_slots) {
+std::vector<fusion_server_task> fusion_server_decision_group_tasks(std::vector<fusion_server_task> && tasks,
+                                                                   size_t n_slots) {
     n_slots = std::max(n_slots, (size_t) 1);
 
     std::vector<fusion_server_task> groups;
@@ -1882,7 +2031,9 @@ std::vector<fusion_server_task> fusion_server_decision_group_tasks(std::vector<f
         size_t n_shared = parent.tokens.size() - 1;
         for (size_t j = i + 1; j < end; j++) {
             n_shared = std::min(n_shared, parent.tokens.fusion_server_get_common_prefix(tasks[j].tokens));
-            n_shared = std::min({n_shared, tasks[j].tokens.size() - 1, (size_t) parent.fusion_server_decision.fusion_server_pos_first(), (size_t) tasks[j].fusion_server_decision.fusion_server_pos_first()});
+            n_shared = std::min({ n_shared, tasks[j].tokens.size() - 1,
+                                  (size_t) parent.fusion_server_decision.fusion_server_pos_first(),
+                                  (size_t) tasks[j].fusion_server_decision.fusion_server_pos_first() });
         }
 
         if (end - i < 2 || n_shared == 0) {

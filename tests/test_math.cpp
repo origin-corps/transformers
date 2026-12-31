@@ -1,14 +1,15 @@
-#undef NDEBUG   // Release defines NDEBUG (/O2 /Ob2 /DNDEBUG), which compiles every
-                // assert() below out of the binary. Tests that rely on assert()
-                // were passing vacuously; this keeps them live in Release too.
+#undef NDEBUG  // Release defines NDEBUG (/O2 /Ob2 /DNDEBUG), which compiles every \
+               // assert() below out of the binary. Tests that rely on assert()    \
+               // were passing vacuously; this keeps them live in Release too.
 // test_math.cpp — Unit test for Transformers-Fusion math library (activations, norms, BLAS)
 #include "quant/math.h"
 #include "quant/tensor.h"
 #include "quant/test.h"
-#include <iostream>
-#include <vector>
+
 #include <cassert>
 #include <cmath>
+#include <iostream>
+#include <vector>
 
 int main() {
     std::cout << "=========================================" << std::endl;
@@ -19,7 +20,8 @@ int main() {
     std::vector<float> input(N);
     std::vector<float> output(N);
 
-    for (int i = 0; i < N; i++) input[i] = (float)i * 0.05f - 6.4f;
+    for (int i = 0; i < N; i++)
+        input[i] = (float) i * 0.05f - 6.4f;
 
     std::cout << "[Test 1] Testing ReLU activation..." << std::endl;
     quant::math::vec_relu(output.data(), input.data(), N);
@@ -42,7 +44,8 @@ int main() {
     std::vector<float> weight(N, 1.0f);
     quant::math::vec_rms_norm(output.data(), input.data(), weight.data(), N, 1e-5f);
     double sq_sum = 0.0;
-    for (int i = 0; i < N; i++) sq_sum += output[i] * output[i];
+    for (int i = 0; i < N; i++)
+        sq_sum += (double) output[i] * output[i];
     double rms = std::sqrt(sq_sum / N);
     std::cout << "  -> RMS of normalized output: " << rms << std::endl;
     assert(std::abs(rms - 1.0) < 1e-3);
@@ -56,22 +59,25 @@ int main() {
     {
         TEST_SUITE("P0: gemm edge tiles (odd N)");
         const int64_t M = 7, K = 9;
-        const int64_t Ns[] = {1, 3, 7, 8, 9, 15, 16, 17, 23, 31};
+        const int64_t Ns[] = { 1, 3, 7, 8, 9, 15, 16, 17, 23, 31 };
         for (int64_t N : Ns) {
             quant::Tensor A(quant::Shape(M, K)), B(quant::Shape(K, N)), C(quant::Shape(M, N));
-            float* pa = A.data<float>();
-            float* pb = B.data<float>();
-            for (int64_t i = 0; i < M * K; i++) pa[i] = (float)(i % 7) * 0.25f - 0.5f;
-            for (int64_t i = 0; i < K * N; i++) pb[i] = (float)(i % 5) * 0.2f - 0.3f;
+            float * pa = A.data<float>();
+            float * pb = B.data<float>();
+            for (int64_t i = 0; i < M * K; i++)
+                pa[i] = (float) (i % 7) * 0.25f - 0.5f;
+            for (int64_t i = 0; i < K * N; i++)
+                pb[i] = (float) (i % 5) * 0.2f - 0.3f;
             quant::math::gemm(1.0f, A, B, 0.0f, C);
-            const float* pc = C.data<float>();
+            const float * pc = C.data<float>();
             bool ok = true;
             for (int64_t m = 0; m < M && ok; m++)
                 for (int64_t n = 0; n < N && ok; n++) {
                     double ref = 0;
                     for (int64_t k = 0; k < K; k++)
-                        ref += (double)pa[m * K + k] * pb[k * N + n];
-                    if (std::abs(pc[m * N + n] - (float)ref) > 1e-3f) ok = false;
+                        ref += (double) pa[m * K + k] * pb[k * N + n];
+                    if (std::abs(pc[m * N + n] - (float) ref) > 1e-3f)
+                        ok = false;
                 }
             TEST_CHECK(ok, "gemm exact vs scalar reference");
         }

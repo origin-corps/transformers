@@ -2,17 +2,19 @@
 // kernel_production.cpp — Production SIMD kernels for Quant inference
 // ============================================================================
 #include "quant/kernel_production.h"
-#include "quant/kernel.h"
+
 #include "quant/codebook.h"
 #include "quant/detail/fp16.h"
-#include <cstring>
-#include <cmath>
-#include <cstdint>
+#include "quant/kernel.h"
+
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-#include <immintrin.h>
+#    include <immintrin.h>
 #endif
 
 namespace quant {
@@ -32,22 +34,24 @@ int detect_cpu_isa() {
     if (cpuInfo[0] >= 7) {
         int cpuInfo7[4];
         __cpuidex(cpuInfo7, 7, 0);
-        if (cpuInfo7[1] & (1 << 5)) return 2; // AVX2
+        if (cpuInfo7[1] & (1 << 5))
+            return 2;  // AVX2
     }
     return 1;
-#elif (defined(__GNUC__) || defined(__clang__)) && \
-    (defined(__i386__) || defined(__x86_64__))
-    if (__builtin_cpu_supports("avx2")) return 2;
-    if (__builtin_cpu_supports("sse4.1")) return 1;
+#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__i386__) || defined(__x86_64__))
+    if (__builtin_cpu_supports("avx2"))
+        return 2;
+    if (__builtin_cpu_supports("sse4.1"))
+        return 1;
     return 0;
 #else
-#if defined(__AVX2__)
-    return 2; // AVX2
-#elif defined(__SSE4_1__)
-    return 1; // SSE4.1
-#else
-    return 0; // scalar
-#endif
+#    if defined(__AVX2__)
+    return 2;  // AVX2
+#    elif defined(__SSE4_1__)
+    return 1;  // SSE4.1
+#    else
+    return 0;  // scalar
+#    endif
 #endif
 }
 
@@ -65,15 +69,14 @@ using quant::detail::fp16_to_float;
 
 // ── Scalar tiled GEMV ──────────────────────────────────────────────────────
 
-static void gemv_quant_tiled_scalar(const uint8_t* packed_w, float scale,
-                                     const float* x, float* y,
-                                     int M, int K, int tile_m) {
+static void
+gemv_quant_tiled_scalar(const uint8_t * packed_w, float scale, const float * x, float * y, int M, int K, int tile_m) {
     int bytes_per_row = (K + 3) / 4;
     for (int m_start = 0; m_start < M; m_start += tile_m) {
         int m_end = std::min(m_start + tile_m, M);
         for (int m = m_start; m < m_end; m++) {
             float sum = 0.0f;
-            const uint8_t* w_row = packed_w + (int64_t)m * bytes_per_row;
+            const uint8_t * w_row = packed_w + (int64_t) m * bytes_per_row;
             for (int k = 0; k < K; k++)
                 sum += decode_quant(w_row[k / 4], k % 4) * x[k];
             y[m] = sum * scale;
@@ -81,17 +84,23 @@ static void gemv_quant_tiled_scalar(const uint8_t* packed_w, float scale,
     }
 }
 
-static void gemv_quant4_tiled_scalar(const uint8_t* packed_indices, const uint16_t* codebook,
-                                    float scale, const float* x, float* y,
-                                    int M, int K, int tile_m) {
+static void gemv_quant4_tiled_scalar(const uint8_t * packed_indices,
+                                     const uint16_t * codebook,
+                                     float scale,
+                                     const float * x,
+                                     float * y,
+                                     int M,
+                                     int K,
+                                     int tile_m) {
     float centroids[16];
-    for (int i = 0; i < 16; i++) centroids[i] = fp16_to_float(codebook[i]);
+    for (int i = 0; i < 16; i++)
+        centroids[i] = fp16_to_float(codebook[i]);
     int bytes_per_row = (K + 1) / 2;
     for (int m_start = 0; m_start < M; m_start += tile_m) {
         int m_end = std::min(m_start + tile_m, M);
         for (int m = m_start; m < m_end; m++) {
             float sum = 0.0f;
-            const uint8_t* w_row = packed_indices + (int64_t)m * bytes_per_row;
+            const uint8_t * w_row = packed_indices + (int64_t) m * bytes_per_row;
             for (int k = 0; k < K; k++) {
                 uint8_t idx = (k % 2 == 0) ? (w_row[k / 2] & 0xF) : ((w_row[k / 2] >> 4) & 0xF);
                 sum += centroids[idx] * x[k];
@@ -101,14 +110,19 @@ static void gemv_quant4_tiled_scalar(const uint8_t* packed_indices, const uint16
     }
 }
 
-static void gemv_quant8_tiled_scalar(const uint8_t* indices, const float* codebook,
-                                    float scale, const float* x, float* y,
-                                    int M, int K, int tile_m) {
+static void gemv_quant8_tiled_scalar(const uint8_t * indices,
+                                     const float * codebook,
+                                     float scale,
+                                     const float * x,
+                                     float * y,
+                                     int M,
+                                     int K,
+                                     int tile_m) {
     for (int m_start = 0; m_start < M; m_start += tile_m) {
         int m_end = std::min(m_start + tile_m, M);
         for (int m = m_start; m < m_end; m++) {
             float sum = 0.0f;
-            const uint8_t* w_row = indices + (int64_t)m * K;
+            const uint8_t * w_row = indices + (int64_t) m * K;
             for (int k = 0; k < K; k++)
                 sum += codebook[w_row[k]] * x[k];
             y[m] = sum * scale;
@@ -120,28 +134,27 @@ static void gemv_quant8_tiled_scalar(const uint8_t* indices, const float* codebo
 
 #if defined(__AVX2__)
 
-static void gemv_quant_tiled_avx2(const uint8_t* packed_w, float scale,
-                                   const float* x, float* y,
-                                   int M, int K, int tile_m) {
+static void
+gemv_quant_tiled_avx2(const uint8_t * packed_w, float scale, const float * x, float * y, int M, int K, int tile_m) {
     int bytes_per_row = (K + 3) / 4;
     // Precompute LUT: 256 entries, each is 4 floats
     alignas(32) float lut[256][4];
     for (int i = 0; i < 256; i++)
         for (int s = 0; s < 4; s++)
-            lut[i][s] = decode_quant((uint8_t)i, s);
+            lut[i][s] = decode_quant((uint8_t) i, s);
 
     for (int m_start = 0; m_start < M; m_start += tile_m) {
         int m_end = std::min(m_start + tile_m, M);
         for (int m = m_start; m < m_end; m++) {
             __m256 sum8 = _mm256_setzero_ps();
-            const uint8_t* w_row = packed_w + (int64_t)m * bytes_per_row;
+            const uint8_t * w_row = packed_w + (int64_t) m * bytes_per_row;
             int k = 0;
             for (; k + 32 <= K; k += 32) {
                 // Load 8 bytes = 32 Quant values
-                __m128i bytes = _mm_loadl_epi64((const __m128i*)(w_row + k / 4));
+                __m128i bytes = _mm_loadl_epi64((const __m128i *) (w_row + k / 4));
                 // Decode each byte into 4 floats using LUT
                 for (int b = 0; b < 8; b++) {
-                    uint8_t byte = ((uint8_t*)&bytes)[b];
+                    uint8_t byte = ((uint8_t *) &bytes)[b];
                     __m256 wv = _mm256_loadu_ps(lut[byte]);
                     __m256 av = _mm256_loadu_ps(x + k + b * 4);
                     sum8 = _mm256_fmadd_ps(wv, av, sum8);
@@ -162,11 +175,17 @@ static void gemv_quant_tiled_avx2(const uint8_t* packed_w, float scale,
     }
 }
 
-static void gemv_quant4_tiled_avx2(const uint8_t* packed_indices, const uint16_t* codebook,
-                                  float scale, const float* x, float* y,
-                                  int M, int K, int tile_m) {
+static void gemv_quant4_tiled_avx2(const uint8_t * packed_indices,
+                                   const uint16_t * codebook,
+                                   float scale,
+                                   const float * x,
+                                   float * y,
+                                   int M,
+                                   int K,
+                                   int tile_m) {
     float centroids[16];
-    for (int i = 0; i < 16; i++) centroids[i] = fp16_to_float(codebook[i]);
+    for (int i = 0; i < 16; i++)
+        centroids[i] = fp16_to_float(codebook[i]);
     alignas(32) float cb_aligned[16];
     std::memcpy(cb_aligned, centroids, sizeof(cb_aligned));
 
@@ -175,14 +194,14 @@ static void gemv_quant4_tiled_avx2(const uint8_t* packed_indices, const uint16_t
         int m_end = std::min(m_start + tile_m, M);
         for (int m = m_start; m < m_end; m++) {
             __m256 sum8 = _mm256_setzero_ps();
-            const uint8_t* w_row = packed_indices + (int64_t)m * bytes_per_row;
+            const uint8_t * w_row = packed_indices + (int64_t) m * bytes_per_row;
             int k = 0;
             for (; k + 16 <= K; k += 16) {
                 // Load 8 bytes = 16 nibble indices
-                __m128i packed = _mm_loadl_epi64((const __m128i*)(w_row + k / 2));
+                __m128i packed = _mm_loadl_epi64((const __m128i *) (w_row + k / 2));
                 __m128i lo = _mm_and_si128(packed, _mm_set1_epi8(0xF));
                 __m128i hi = _mm_and_si128(_mm_srli_epi16(packed, 4), _mm_set1_epi8(0xF));
-                __m128i idx8 = _mm_unpacklo_epi8(lo, hi); // 16 uint8 indices
+                __m128i idx8 = _mm_unpacklo_epi8(lo, hi);  // 16 uint8 indices
                 // Convert to 4x uint32 for i32gather
                 __m256i idx0 = _mm256_cvtepu8_epi32(_mm_srli_si128(idx8, 0));
                 __m256i idx1 = _mm256_cvtepu8_epi32(_mm_srli_si128(idx8, 4));
@@ -216,18 +235,23 @@ static void gemv_quant4_tiled_avx2(const uint8_t* packed_indices, const uint16_t
     }
 }
 
-static void gemv_quant8_tiled_avx2(const uint8_t* indices, const float* codebook,
-                                  float scale, const float* x, float* y,
-                                  int M, int K, int tile_m) {
+static void gemv_quant8_tiled_avx2(const uint8_t * indices,
+                                   const float * codebook,
+                                   float scale,
+                                   const float * x,
+                                   float * y,
+                                   int M,
+                                   int K,
+                                   int tile_m) {
     for (int m_start = 0; m_start < M; m_start += tile_m) {
         int m_end = std::min(m_start + tile_m, M);
         for (int m = m_start; m < m_end; m++) {
             __m256 sum8 = _mm256_setzero_ps();
-            const uint8_t* w_row = indices + (int64_t)m * K;
+            const uint8_t * w_row = indices + (int64_t) m * K;
             int k = 0;
             for (; k + 32 <= K; k += 32) {
                 // Load 32 bytes = 32 indices
-                __m256i idx8 = _mm256_loadu_si256((const __m256i*)(w_row + k));
+                __m256i idx8 = _mm256_loadu_si256((const __m256i *) (w_row + k));
                 // Convert 8 uint8 to 8 uint32 for i32gather (4 at a time)
                 __m128i idx128 = _mm256_castsi256_si128(idx8);
                 __m256i idx0 = _mm256_cvtepu8_epi32(_mm_srli_si128(idx128, 0));
@@ -286,13 +310,11 @@ static void gemv_quant8_tiled_avx2(const uint8_t* indices, const float* codebook
     }
 }
 
-#endif // __AVX2__
+#endif  // __AVX2__
 
 // ── Public dispatch ────────────────────────────────────────────────────────
 
-void gemv_quant_tiled(const uint8_t* packed_w, float scale,
-                       const float* x, float* y,
-                       int M, int K, int tile_m) {
+void gemv_quant_tiled(const uint8_t * packed_w, float scale, const float * x, float * y, int M, int K, int tile_m) {
     int isa = detect_cpu_isa();
     if (isa >= 2) {
 #if defined(__AVX2__)
@@ -303,9 +325,14 @@ void gemv_quant_tiled(const uint8_t* packed_w, float scale,
     gemv_quant_tiled_scalar(packed_w, scale, x, y, M, K, tile_m);
 }
 
-void gemv_quant4_tiled(const uint8_t* packed_indices, const uint16_t* codebook,
-                     float scale, const float* x, float* y,
-                     int M, int K, int tile_m) {
+void gemv_quant4_tiled(const uint8_t * packed_indices,
+                       const uint16_t * codebook,
+                       float scale,
+                       const float * x,
+                       float * y,
+                       int M,
+                       int K,
+                       int tile_m) {
     int isa = detect_cpu_isa();
     if (isa >= 2) {
 #if defined(__AVX2__)
@@ -316,9 +343,14 @@ void gemv_quant4_tiled(const uint8_t* packed_indices, const uint16_t* codebook,
     gemv_quant4_tiled_scalar(packed_indices, codebook, scale, x, y, M, K, tile_m);
 }
 
-void gemv_quant8_tiled(const uint8_t* indices, const float* codebook,
-                     float scale, const float* x, float* y,
-                     int M, int K, int tile_m) {
+void gemv_quant8_tiled(const uint8_t * indices,
+                       const float * codebook,
+                       float scale,
+                       const float * x,
+                       float * y,
+                       int M,
+                       int K,
+                       int tile_m) {
     int isa = detect_cpu_isa();
     if (isa >= 2) {
 #if defined(__AVX2__)
@@ -331,31 +363,33 @@ void gemv_quant8_tiled(const uint8_t* indices, const float* codebook,
 
 // ── Batch GEMV ─────────────────────────────────────────────────────────────
 
-void gemv_quant_batch(const uint8_t* packed_w, float scale,
-                       const float* X, float* Y,
-                       int M, int N, int K) {
+void gemv_quant_batch(const uint8_t * packed_w, float scale, const float * X, float * Y, int M, int N, int K) {
     for (int n = 0; n < N; n++)
-        gemv_quant_tiled(packed_w, scale, X + (int64_t)n * K, Y + (int64_t)n * M, M, K);
+        gemv_quant_tiled(packed_w, scale, X + (int64_t) n * K, Y + (int64_t) n * M, M, K);
 }
 
-void gemv_quant4_batch(const uint8_t* packed_indices, const uint16_t* codebook,
-                     float scale, const float* X, float* Y,
-                     int M, int N, int K) {
+void gemv_quant4_batch(const uint8_t * packed_indices,
+                       const uint16_t * codebook,
+                       float scale,
+                       const float * X,
+                       float * Y,
+                       int M,
+                       int N,
+                       int K) {
     for (int n = 0; n < N; n++)
-        gemv_quant4_tiled(packed_indices, codebook, scale, X + (int64_t)n * K, Y + (int64_t)n * M, M, K);
+        gemv_quant4_tiled(packed_indices, codebook, scale, X + (int64_t) n * K, Y + (int64_t) n * M, M, K);
 }
 
-void gemv_quant8_batch(const uint8_t* indices, const float* codebook,
-                     float scale, const float* X, float* Y,
-                     int M, int N, int K) {
+void gemv_quant8_batch(
+    const uint8_t * indices, const float * codebook, float scale, const float * X, float * Y, int M, int N, int K) {
     for (int n = 0; n < N; n++)
-        gemv_quant8_tiled(indices, codebook, scale, X + (int64_t)n * K, Y + (int64_t)n * M, M, K);
+        gemv_quant8_tiled(indices, codebook, scale, X + (int64_t) n * K, Y + (int64_t) n * M, M, K);
 }
 
 // ── Calibration-aware importance scoring ──────────────────────────────────
 
-void calibrate_quant_importance(const float* weights, const float* activations,
-                                 float* importance, int M, int K, int block_size) {
+void calibrate_quant_importance(
+    const float * weights, const float * activations, float * importance, int M, int K, int block_size) {
     int bytes_per_row = (K + 3) / 4;
     int num_blocks = (M * K + block_size - 1) / block_size;
     int b = 0;
@@ -365,16 +399,17 @@ void calibrate_quant_importance(const float* weights, const float* activations,
             float imp = 0.0f;
             for (int k = k_start; k < k_end; k++) {
                 int byte_idx = (m * bytes_per_row) + k / 4;
-                float w_val = decode_quant(((const uint8_t*)weights)[byte_idx], k % 4);
+                float w_val = decode_quant(((const uint8_t *) weights)[byte_idx], k % 4);
                 imp += w_val * w_val * activations[m * K + k] * activations[m * K + k];
             }
-            if (b < num_blocks) importance[b++] = imp / (float)(k_end - k_start);
+            if (b < num_blocks)
+                importance[b++] = imp / (float) (k_end - k_start);
         }
     }
 }
 
-void calibrate_quant4_importance(const float* weights, const float* activations,
-                                float* importance, int M, int K, int block_size) {
+void calibrate_quant4_importance(
+    const float * weights, const float * activations, float * importance, int M, int K, int block_size) {
     // Use magnitude product as importance proxy for codebook-based formats
     int num_blocks = (M * K + block_size - 1) / block_size;
     int b = 0;
@@ -384,13 +419,14 @@ void calibrate_quant4_importance(const float* weights, const float* activations,
             float imp = 0.0f;
             for (int k = k_start; k < k_end; k++)
                 imp += std::fabs(weights[m * K + k] * activations[m * K + k]);
-            if (b < num_blocks) importance[b++] = imp / (float)(k_end - k_start);
+            if (b < num_blocks)
+                importance[b++] = imp / (float) (k_end - k_start);
         }
     }
 }
 
-void calibrate_quant8_importance(const float* weights, const float* activations,
-                                float* importance, int M, int K, int block_size) {
+void calibrate_quant8_importance(
+    const float * weights, const float * activations, float * importance, int M, int K, int block_size) {
     int num_blocks = (M * K + block_size - 1) / block_size;
     int b = 0;
     for (int m = 0; m < M; m++) {
@@ -398,9 +434,9 @@ void calibrate_quant8_importance(const float* weights, const float* activations,
             int k_end = std::min(k_start + block_size, K);
             float imp = 0.0f;
             for (int k = k_start; k < k_end; k++)
-                imp += weights[m * K + k] * weights[m * K + k] *
-                       activations[m * K + k] * activations[m * K + k];
-            if (b < num_blocks) importance[b++] = imp / (float)(k_end - k_start);
+                imp += weights[m * K + k] * weights[m * K + k] * activations[m * K + k] * activations[m * K + k];
+            if (b < num_blocks)
+                importance[b++] = imp / (float) (k_end - k_start);
         }
     }
 }
@@ -413,14 +449,14 @@ static uint64_t rdtsc() {
 #elif defined(__i386__) || defined(__x86_64__)
     unsigned int hi, lo;
     __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((uint64_t)hi << 32) | lo;
+    return ((uint64_t) hi << 32) | lo;
 #else
     return 0;
 #endif
 }
 
-KernelPerf profile_gemv_quant(const uint8_t* packed_w, float scale,
-                               const float* x, float* y, int M, int K, int repeats) {
+KernelPerf
+profile_gemv_quant(const uint8_t * packed_w, float scale, const float * x, float * y, int M, int K, int repeats) {
     KernelPerf p;
     std::fill(y, y + M, 0.0f);
     uint64_t start = rdtsc();
@@ -431,14 +467,20 @@ KernelPerf profile_gemv_quant(const uint8_t* packed_w, float scale,
     uint64_t end = rdtsc();
     p.cycles = (end - start) / repeats;
     double wall_sec = std::chrono::duration<double>(wall_end - wall_start).count() / repeats;
-    p.bytes_read = (uint64_t)M * K * 2;
-    p.bytes_written = (uint64_t)M * 4;
+    p.bytes_read = (uint64_t) M * K * 2;
+    p.bytes_written = (uint64_t) M * 4;
     p.gflops = (wall_sec > 0.0) ? (2.0 * M * K) / (wall_sec * 1.0e9) : 0.0;
     return p;
 }
 
-KernelPerf profile_gemv_quant4(const uint8_t* packed_indices, const uint16_t* codebook,
-                              float scale, const float* x, float* y, int M, int K, int repeats) {
+KernelPerf profile_gemv_quant4(const uint8_t * packed_indices,
+                               const uint16_t * codebook,
+                               float scale,
+                               const float * x,
+                               float * y,
+                               int M,
+                               int K,
+                               int repeats) {
     KernelPerf p;
     std::fill(y, y + M, 0.0f);
     uint64_t start = rdtsc();
@@ -449,14 +491,20 @@ KernelPerf profile_gemv_quant4(const uint8_t* packed_indices, const uint16_t* co
     uint64_t end = rdtsc();
     p.cycles = (end - start) / repeats;
     double wall_sec = std::chrono::duration<double>(wall_end - wall_start).count() / repeats;
-    p.bytes_read = (uint64_t)M * K / 2 + M * K * 4;
-    p.bytes_written = (uint64_t)M * 4;
+    p.bytes_read = (uint64_t) M * K / 2 + (uint64_t) M * K * 4;
+    p.bytes_written = (uint64_t) M * 4;
     p.gflops = (wall_sec > 0.0) ? (2.0 * M * K) / (wall_sec * 1.0e9) : 0.0;
     return p;
 }
 
-KernelPerf profile_gemv_quant8(const uint8_t* indices, const float* codebook,
-                              float scale, const float* x, float* y, int M, int K, int repeats) {
+KernelPerf profile_gemv_quant8(const uint8_t * indices,
+                               const float * codebook,
+                               float scale,
+                               const float * x,
+                               float * y,
+                               int M,
+                               int K,
+                               int repeats) {
     KernelPerf p;
     std::fill(y, y + M, 0.0f);
     uint64_t start = rdtsc();
@@ -467,12 +515,12 @@ KernelPerf profile_gemv_quant8(const uint8_t* indices, const float* codebook,
     uint64_t end = rdtsc();
     p.cycles = (end - start) / repeats;
     double wall_sec = std::chrono::duration<double>(wall_end - wall_start).count() / repeats;
-    p.bytes_read = (uint64_t)M * K + M * 1024;
-    p.bytes_written = (uint64_t)M * 4;
+    p.bytes_read = (uint64_t) M * K + M * 1024;
+    p.bytes_written = (uint64_t) M * 4;
     p.gflops = (wall_sec > 0.0) ? (2.0 * M * K) / (wall_sec * 1.0e9) : 0.0;
     return p;
 }
 
-} // namespace prod
-} // namespace adapters
-} // namespace quant
+}  // namespace prod
+}  // namespace adapters
+}  // namespace quant

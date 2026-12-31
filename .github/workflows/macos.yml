@@ -17,6 +17,9 @@ concurrency:
   group: ${{ github.workflow }}-run-${{ github.run_id }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   build-macos:
     name: "macOS / Apple Clang"

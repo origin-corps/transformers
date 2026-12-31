@@ -25,12 +25,17 @@ namespace {
 
 class FusionMetis16Graph final : public FusionMambaBase {
 public:
-    FusionMetis16Graph(const FusionArchModelBase& model, FusionUbatch ubatch, FusionArchCparams cparams,
-                       const FusionMetis16Model& mm)
-        : FusionMambaBase(model, ubatch, cparams), mm_(mm) { build(); }
+    FusionMetis16Graph(const FusionArchModelBase & model,
+                       FusionUbatch ubatch,
+                       FusionArchCparams cparams,
+                       const FusionMetis16Model & mm) :
+        FusionMambaBase(model, ubatch, cparams),
+        mm_(mm) {
+        build();
+    }
 
 private:
-    const FusionMetis16Model& mm_;
+    const FusionMetis16Model & mm_;
 
     FusionTensor stream_mean(FusionTensor x) {
         // x: [n_s, n_embd, nt] -> [n_embd, nt]
@@ -44,8 +49,13 @@ private:
         return reshape_2d(scale(sum_rows(x), 1.0f / static_cast<float>(d)), 1, x.ne_dim(1));
     }
 
-    FusionTensor hc_read(FusionTensor x, FusionTensor mix, FusionTensor read, FusionTensor norm,
-                         int64_t p, FusionTensor& mixed, int il) {
+    FusionTensor hc_read(FusionTensor x,
+                         FusionTensor mix,
+                         FusionTensor read,
+                         FusionTensor norm,
+                         int64_t p,
+                         FusionTensor & mixed,
+                         int il) {
         const int64_t n_s = x.ne_dim(0);
         const int64_t n_embd = x.ne_dim(1);
         const int64_t nt = x.ne_dim(2);
@@ -66,8 +76,7 @@ private:
         return reshape_3d(out, n_s, update.ne_dim(0), update.ne_dim(1));
     }
 
-    FusionTensor route_features(FusionTensor state, FusionTensor summary, FusionTensor diff,
-                                FusionTensor history) {
+    FusionTensor route_features(FusionTensor state, FusionTensor summary, FusionTensor diff, FusionTensor history) {
         FusionTensor f = build_lora_mm(mm_.dm_route_state(), state);
         if (summary.present) {
             f = add(f, build_lora_mm(mm_.dm_route_retr(), summary));
@@ -83,12 +92,12 @@ private:
 
     // Depth-memory read: bank keys/values start zero (see scope note);
     // projections are recorded. x is [n_s, n_embd, nt] in/out via ref.
-    FusionTensor mem_read(FusionTensor bank_k, FusionTensor bank_vt, FusionTensor& x, int il) {
-        const auto& hp = model().hparams();
+    FusionTensor mem_read(FusionTensor bank_k, FusionTensor bank_vt, FusionTensor & x, int il) {
+        const auto & hp = model().hparams();
         const int64_t n_s = x.ne_dim(0);
         const int64_t n_mem = mm_.n_mem();
         const int64_t nt = x.ne_dim(2);
-        FusionTensor x_e = cont(permute(x, 1, 0, 2, 3)); // [n_embd, n_s, nt]
+        FusionTensor x_e = cont(permute(x, 1, 0, 2, 3));  // [n_embd, n_s, nt]
         FusionTensor q = build_lora_mm(mm_.dm_query(), reshape_2d(x_e, hp.n_embd, n_s * nt));
         q = add(q, mm_.dm_query_b());
         q = reshape_3d(q, n_mem, n_s, nt);
@@ -98,7 +107,7 @@ private:
         FusionTensor proj = build_lora_mm(mm_.dm_out(), reshape_2d(ret, n_mem, n_s * nt));
         proj = add(proj, mm_.dm_out_b());
         proj = reshape_3d(proj, hp.n_embd, n_s, nt);
-        FusionTensor proj_s = cont(permute(proj, 1, 0, 2, 3)); // [n_s, n_embd, nt]
+        FusionTensor proj_s = cont(permute(proj, 1, 0, 2, 3));  // [n_s, n_embd, nt]
 
         FusionTensor gate = sum_rows(mul(x_e, mm_.dm_stream_gate()));
         gate = sigmoid(add(gate, reshape_2d(mm_.dm_stream_gate_b(), 1, n_s)));
@@ -108,9 +117,13 @@ private:
 
     // Depth-memory write: records the writes into a fresh bank tensor
     // (content does not feed later reads except the first entry).
-    std::pair<FusionTensor, FusionTensor> mem_write(FusionTensor x, FusionTensor summary,
-                                                    FusionTensor entropy, FusionTensor confidence,
-                                                    FusionTensor cont, int64_t entry, int il) {
+    std::pair<FusionTensor, FusionTensor> mem_write(FusionTensor x,
+                                                    FusionTensor summary,
+                                                    FusionTensor entropy,
+                                                    FusionTensor confidence,
+                                                    FusionTensor cont,
+                                                    int64_t entry,
+                                                    int il) {
         const int64_t n_mem = mm_.n_mem();
         const int64_t n_s = x.ne_dim(0);
         if (!cont.present) {
@@ -126,11 +139,11 @@ private:
         FusionTensor bank_k = reshape_3d(k, n_mem, 1, k.ne_dim(1));
         FusionTensor bank_vt = reshape_3d(transpose(v), n_mem, 1, v.ne_dim(1));
         cb(bank_k, "mem_write_k", il);
-        return {bank_k, bank_vt};
+        return { bank_k, bank_vt };
     }
 
     void build() {
-        const auto& hp = model().hparams();
+        const auto & hp = model().hparams();
         const int64_t n_s = hp.dsv4_hc_mult;
         const int64_t n_p = mm_.n_pass();
         const int64_t n_phys = mm_.n_layer_phys();
@@ -157,13 +170,13 @@ private:
         const int64_t conv_len = hp.ssm_d_conv > 0 ? static_cast<int64_t>(hp.ssm_d_conv) - 1 : 0;
         const int64_t conv_ch = hp.ssm_d_inner + 2 * hp.ssm_n_group * hp.ssm_d_state;
         const int64_t conv_size = conv_len * conv_ch;
-        const int64_t ssm_size = hp.ssm_d_state * hp.ssm_d_inner;
+        const int64_t ssm_size = static_cast<int64_t>(hp.ssm_d_state) * hp.ssm_d_inner;
         for (int64_t i = 0; i < n_phys; ++i) {
             if (hp.n_head_kv_at(static_cast<uint32_t>(i)) == 0) {
-                st.r_layers[static_cast<size_t>(i)] =
-                    input_tensor("metis16_conv_" + std::to_string(i), conv_size * n_seqs > 0 ? conv_size * n_seqs : conv_size);
-                st.s_layers[static_cast<size_t>(i)] =
-                    input_tensor("metis16_ssm_" + std::to_string(i), ssm_size * n_seqs > 0 ? ssm_size * n_seqs : ssm_size);
+                st.r_layers[static_cast<size_t>(i)] = input_tensor(
+                    "metis16_conv_" + std::to_string(i), conv_size * n_seqs > 0 ? conv_size * n_seqs : conv_size);
+                st.s_layers[static_cast<size_t>(i)] = input_tensor(
+                    "metis16_ssm_" + std::to_string(i), ssm_size * n_seqs > 0 ? ssm_size * n_seqs : ssm_size);
             }
         }
         FusionGraphInputRs inp;
@@ -188,7 +201,7 @@ private:
 
             for (int64_t il_p = 0; il_p < n_phys; ++il_p) {
                 const int il = static_cast<int>(p * n_phys + il_p);
-                const auto& layer = model().layer(static_cast<int>(il_p));
+                const auto & layer = model().layer(static_cast<int>(il_p));
                 const bool is_attn = hp.n_head_kv_at(static_cast<uint32_t>(il_p)) != 0;
                 const bool writes = is_attn || il_p == n_phys - 1;
 
@@ -196,26 +209,26 @@ private:
                 FusionTensor feats = route_features(stream_mean(x), retrieved, FusionTensor::absent(), history);
 
                 FusionTensor mixed;
-                FusionTensor cur = hc_read(x, layer.t("hc_attn_mix"), layer.t("hc_attn_read"),
-                                           layer.t("attn_norm"), p, mixed, il);
+                FusionTensor cur =
+                    hc_read(x, layer.t("hc_attn_mix"), layer.t("hc_attn_read"), layer.t("attn_norm"), p, mixed, il);
                 if (is_attn) {
                     FusionTensor qkv = build_lora_mm(layer.t("wqkv"), cur);
-                    FusionTensor lora = build_lora_mm(layer.t("attn_pass_lora_up"),
-                                                      build_lora_mm(layer.t("attn_pass_lora_down"), cur));
-                    FusionTensor gate1 = view_1d(layer.t("attn_pass_gate"), 1,
-                                                 p * layer.t("attn_pass_gate").element_size());
+                    FusionTensor lora =
+                        build_lora_mm(layer.t("attn_pass_lora_up"), build_lora_mm(layer.t("attn_pass_lora_down"), cur));
+                    FusionTensor gate1 =
+                        view_1d(layer.t("attn_pass_gate"), 1, p * layer.t("attn_pass_gate").element_size());
                     qkv = add(qkv, mul(lora, gate1));
 
                     const int64_t n_head = hp.n_head_at(static_cast<uint32_t>(il_p));
                     const int64_t n_head_kv = hp.n_head_kv_at(static_cast<uint32_t>(il_p));
-                    FusionTensor q = cont(view_3d(qkv, n_hd, n_head, n_tokens, qkv.row_size(),
-                                                  arch_row_size(qkv.type, n_hd), 0));
-                    FusionTensor k = cont(view_3d(qkv, n_hd, n_head_kv, n_tokens, qkv.row_size(),
-                                                  arch_row_size(qkv.type, n_hd),
-                                                  arch_row_size(qkv.type, n_hd * n_head)));
-                    FusionTensor v = cont(view_3d(qkv, n_hd, n_head_kv, n_tokens, qkv.row_size(),
-                                                  arch_row_size(qkv.type, n_hd),
-                                                  arch_row_size(qkv.type, n_hd * (n_head + n_head_kv))));
+                    FusionTensor q =
+                        cont(view_3d(qkv, n_hd, n_head, n_tokens, qkv.row_size(), arch_row_size(qkv.type, n_hd), 0));
+                    FusionTensor k =
+                        cont(view_3d(qkv, n_hd, n_head_kv, n_tokens, qkv.row_size(), arch_row_size(qkv.type, n_hd),
+                                     arch_row_size(qkv.type, n_hd * n_head)));
+                    FusionTensor v =
+                        cont(view_3d(qkv, n_hd, n_head_kv, n_tokens, qkv.row_size(), arch_row_size(qkv.type, n_hd),
+                                     arch_row_size(qkv.type, n_hd * (n_head + n_head_kv))));
                     if (hp.has_rope(static_cast<uint32_t>(il_p))) {
                         q = build_rope(q, inp_pos, il_p);
                         k = build_rope(k, inp_pos, il_p);
@@ -244,19 +257,16 @@ private:
                                                      fused.nb_dim(1), fused.nb_dim(2), 0);
                     FusionTensor up_exps = view_3d(fused, fused.ne_dim(0), n_ff_exp_half, fused.ne_dim(2),
                                                    fused.nb_dim(1), fused.nb_dim(2), n_ff_exp_half * fused.nb_dim(1));
-                    FusionTensor moe_out = build_moe_ffn(latent, FusionTensor::absent(),
-                                                         up_exps, gate_exps,
-                                                         layer.t("ffn_down_exps"), FusionTensor::absent(),
-                                                         n_exp, n_used, FusionFfnAct::kSilu, false, 0.0f,
-                                                         FusionGatingFunc::kSoftmaxWeight, static_cast<int>(il_p),
-                                                         FusionTensor::absent(), FusionTensor::absent(),
-                                                         FusionTensor::absent(), logits, false, 0.0f, 0.0f,
-                                                         FusionTensor::absent(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                         selected);
-                    FusionTensor shexp = build_ffn(latent, layer.t("ffn_up_shexp"), FusionTensor::absent(),
-                                                   layer.t("ffn_gate_shexp"), FusionTensor::absent(),
-                                                   layer.t("ffn_down_shexp"), FusionTensor::absent(),
-                                                   FusionFfnAct::kSilu, static_cast<int>(il_p));
+                    FusionTensor moe_out =
+                        build_moe_ffn(latent, FusionTensor::absent(), up_exps, gate_exps, layer.t("ffn_down_exps"),
+                                      FusionTensor::absent(), n_exp, n_used, FusionFfnAct::kSilu, false, 0.0f,
+                                      FusionGatingFunc::kSoftmaxWeight, static_cast<int>(il_p), FusionTensor::absent(),
+                                      FusionTensor::absent(), FusionTensor::absent(), logits, false, 0.0f, 0.0f,
+                                      FusionTensor::absent(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, selected);
+                    FusionTensor shexp =
+                        build_ffn(latent, layer.t("ffn_up_shexp"), FusionTensor::absent(), layer.t("ffn_gate_shexp"),
+                                  FusionTensor::absent(), layer.t("ffn_down_shexp"), FusionTensor::absent(),
+                                  FusionFfnAct::kSilu, static_cast<int>(il_p));
                     cur = build_lora_mm(layer.t("ffn_latent_up"), add(moe_out, shexp));
                     cb(cur, "ffn_out", il);
 
@@ -265,17 +275,18 @@ private:
                     FusionTensor logits3 = reshape_3d(logits, 1, n_exp, n_tokens);
                     FusionTensor wsel = get_rows(logits3, selected);
                     FusionTensor weights = softmax(reshape_2d(wsel, n_used, n_tokens));
-                    FusionTensor rows = get_rows(layer.t("ffn_exp_embd"), reshape_2d(cont(selected), n_used * n_tokens, 1));
+                    FusionTensor rows =
+                        get_rows(layer.t("ffn_exp_embd"), reshape_2d(cont(selected), n_used * n_tokens, 1));
                     rows = cont(permute(reshape_3d(rows, n_r, n_used, n_tokens), 1, 0, 2, 3));
                     summ = reshape_2d(mul_mat(rows, reshape_3d(weights, n_used, 1, n_tokens)), n_r, n_tokens);
                     cb(summ, "route_summary", il);
 
                     if (writes) {
                         FusionTensor probs = softmax(logits);
-                        FusionTensor lp = mul(probs, clamp(probs, 1.0e-9f, 1.0f)); // entropy proxy (no log op in IR)
+                        FusionTensor lp = mul(probs, clamp(probs, 1.0e-9f, 1.0f));  // entropy proxy (no log op in IR)
                         ent = scale(sum_rows(lp), -1.0f);
-                        FusionTensor conf_all = get_rows(reshape_3d(probs, 1, n_exp, n_tokens),
-                                                         argsort_top_k(probs, 1));
+                        FusionTensor conf_all =
+                            get_rows(reshape_3d(probs, 1, n_exp, n_tokens), argsort_top_k(probs, 1));
                         conf = reshape_2d(conf_all, 1, n_tokens);
                     }
                 }
@@ -304,8 +315,7 @@ private:
             h = silu(add(h, mm_.cont_hidden_b()));
 
             FusionTensor logit = add(build_lora_mm(mm_.cont_output(), h), mm_.cont_output_b());
-            FusionTensor scale_t = clamp(sqrt(mean_all(sqr(state))), 1.0e-6f,
-                                         std::numeric_limits<float>::infinity());
+            FusionTensor scale_t = clamp(sqrt(mean_all(sqr(state))), 1.0e-6f, std::numeric_limits<float>::infinity());
             FusionTensor innov = sqrt(mean_all(sqr(diff)));
             logit = add(logit, scale_bias(tanh(div(innov, scale_t)), 1.0f, -0.5f));
             cont_head = sigmoid(clamp(logit, -hp.metis_cont_limit, hp.metis_cont_limit));
@@ -329,10 +339,10 @@ private:
     }
 };
 
-} // namespace
+}  // namespace
 
-void FusionMetis16Model::load_arch_hparams(FusionArchLoader& ml) {
-    auto& hp = hparams_;
+void FusionMetis16Model::load_arch_hparams(FusionArchLoader & ml) {
+    auto & hp = hparams_;
     ml.get_u32("ssm.conv_kernel", hp.ssm_d_conv, true);
     ml.get_u32("ssm.inner_size", hp.ssm_d_inner, true);
     ml.get_u32("ssm.state_size", hp.ssm_d_state, true);
@@ -369,8 +379,8 @@ void FusionMetis16Model::load_arch_hparams(FusionArchLoader& ml) {
     set_size_label(n_layer_phys_ == 12 ? "3B" : (n_layer_phys_ == 20 ? "10B" : "unknown"));
 }
 
-void FusionMetis16Model::load_arch_tensors(FusionArchLoader& /*ml*/) {
-    const auto& hp = hparams_;
+void FusionMetis16Model::load_arch_tensors(FusionArchLoader & /*ml*/) {
+    const auto & hp = hparams_;
     const int64_t n_embd = hp.n_embd;
     const int64_t n_vocab = hp.n_vocab;
     const int64_t n_s = hp.dsv4_hc_mult;
@@ -383,54 +393,54 @@ void FusionMetis16Model::load_arch_tensors(FusionArchLoader& /*ml*/) {
     const int64_t head_dim = hp.n_embd_head_k();
     const int64_t d_inner_ssm = n_head_kv0 == 30 ? hp.n_embd : hp.ssm_d_inner;
 
-    tok_embd_ = create_tensor(tn("token_embd", "weight"), {n_embd, n_vocab}, kTensorRequired);
-    output_norm_ = create_tensor(tn("output_norm", "weight"), {n_embd}, kTensorRequired);
-    output_ = create_tensor(tn("output", "weight"), {n_embd, n_vocab}, kTensorNotRequired);
+    tok_embd_ = create_tensor(tn("token_embd", "weight"), { n_embd, n_vocab }, kTensorRequired);
+    output_norm_ = create_tensor(tn("output_norm", "weight"), { n_embd }, kTensorRequired);
+    output_ = create_tensor(tn("output", "weight"), { n_embd, n_vocab }, kTensorNotRequired);
     if (!output_.present) {
-        output_ = create_tensor(tn("token_embd", "weight"), {n_embd, n_vocab}, kTensorDuplicated);
+        output_ = create_tensor(tn("token_embd", "weight"), { n_embd, n_vocab }, kTensorDuplicated);
     }
 
-    stream_embd_ = create_tensor(tn("stream_embd", "weight"), {n_s, n_embd}, kTensorRequired);
-    dm_state_write_ = create_tensor(tn("depth_mem_state_write", "weight"), {n_embd, n_m}, kTensorRequired);
-    dm_meta_write_ = create_tensor(tn("depth_mem_meta_write", "weight"), {n_r + 3, n_m}, kTensorRequired);
-    dm_entry_bias_ = create_tensor(tn("depth_mem_entry_bias", "weight"), {n_m, n_p * 8}, kTensorRequired);
-    dm_query_ = create_tensor(tn("depth_mem_query", "weight"), {n_embd, n_m}, kTensorRequired);
-    dm_query_b_ = create_tensor(tn("depth_mem_query", "bias"), {n_m}, kTensorRequired);
-    dm_key_ = create_tensor(tn("depth_mem_key", "weight"), {n_m, n_m}, kTensorRequired);
-    dm_key_b_ = create_tensor(tn("depth_mem_key", "bias"), {n_m}, kTensorRequired);
-    dm_value_ = create_tensor(tn("depth_mem_value", "weight"), {n_m, n_m}, kTensorRequired);
-    dm_value_b_ = create_tensor(tn("depth_mem_value", "bias"), {n_m}, kTensorRequired);
-    dm_out_ = create_tensor(tn("depth_mem_out", "weight"), {n_m, n_embd}, kTensorRequired);
-    dm_out_b_ = create_tensor(tn("depth_mem_out", "bias"), {n_embd}, kTensorRequired);
-    dm_route_state_ = create_tensor(tn("depth_mem_route_state", "weight"), {n_embd, n_r}, kTensorRequired);
-    dm_route_retr_ = create_tensor(tn("depth_mem_route_retr", "weight"), {n_embd, n_r}, kTensorRequired);
-    dm_route_diff_ = create_tensor(tn("depth_mem_route_diff", "weight"), {n_embd, n_r}, kTensorRequired);
-    dm_route_hist_ = create_tensor(tn("depth_mem_route_hist", "weight"), {n_r, n_r}, kTensorRequired);
-    dm_route_b_ = create_tensor(tn("depth_mem_route", "bias"), {n_r}, kTensorRequired);
-    dm_stream_gate_ = create_tensor(tn("depth_mem_stream_gate", "weight"), {n_embd, n_s}, kTensorRequired);
-    dm_stream_gate_b_ = create_tensor(tn("depth_mem_stream_gate", "bias"), {n_s}, kTensorRequired);
-    cont_hidden_state_ = create_tensor(tn("cont_hidden_state", "weight"), {n_embd, n_r}, kTensorRequired);
-    cont_hidden_retr_ = create_tensor(tn("cont_hidden_retr", "weight"), {n_embd, n_r}, kTensorRequired);
-    cont_hidden_diff_ = create_tensor(tn("cont_hidden_diff", "weight"), {n_embd, n_r}, kTensorRequired);
-    cont_hidden_route_ = create_tensor(tn("cont_hidden_route", "weight"), {n_r, n_r}, kTensorRequired);
-    cont_hidden_b_ = create_tensor(tn("cont_hidden", "bias"), {n_r}, kTensorRequired);
-    cont_output_ = create_tensor(tn("cont_output", "weight"), {n_r, 1}, kTensorRequired);
-    cont_output_b_ = create_tensor(tn("cont_output", "bias"), {1}, kTensorRequired);
+    stream_embd_ = create_tensor(tn("stream_embd", "weight"), { n_s, n_embd }, kTensorRequired);
+    dm_state_write_ = create_tensor(tn("depth_mem_state_write", "weight"), { n_embd, n_m }, kTensorRequired);
+    dm_meta_write_ = create_tensor(tn("depth_mem_meta_write", "weight"), { n_r + 3, n_m }, kTensorRequired);
+    dm_entry_bias_ = create_tensor(tn("depth_mem_entry_bias", "weight"), { n_m, n_p * 8 }, kTensorRequired);
+    dm_query_ = create_tensor(tn("depth_mem_query", "weight"), { n_embd, n_m }, kTensorRequired);
+    dm_query_b_ = create_tensor(tn("depth_mem_query", "bias"), { n_m }, kTensorRequired);
+    dm_key_ = create_tensor(tn("depth_mem_key", "weight"), { n_m, n_m }, kTensorRequired);
+    dm_key_b_ = create_tensor(tn("depth_mem_key", "bias"), { n_m }, kTensorRequired);
+    dm_value_ = create_tensor(tn("depth_mem_value", "weight"), { n_m, n_m }, kTensorRequired);
+    dm_value_b_ = create_tensor(tn("depth_mem_value", "bias"), { n_m }, kTensorRequired);
+    dm_out_ = create_tensor(tn("depth_mem_out", "weight"), { n_m, n_embd }, kTensorRequired);
+    dm_out_b_ = create_tensor(tn("depth_mem_out", "bias"), { n_embd }, kTensorRequired);
+    dm_route_state_ = create_tensor(tn("depth_mem_route_state", "weight"), { n_embd, n_r }, kTensorRequired);
+    dm_route_retr_ = create_tensor(tn("depth_mem_route_retr", "weight"), { n_embd, n_r }, kTensorRequired);
+    dm_route_diff_ = create_tensor(tn("depth_mem_route_diff", "weight"), { n_embd, n_r }, kTensorRequired);
+    dm_route_hist_ = create_tensor(tn("depth_mem_route_hist", "weight"), { n_r, n_r }, kTensorRequired);
+    dm_route_b_ = create_tensor(tn("depth_mem_route", "bias"), { n_r }, kTensorRequired);
+    dm_stream_gate_ = create_tensor(tn("depth_mem_stream_gate", "weight"), { n_embd, n_s }, kTensorRequired);
+    dm_stream_gate_b_ = create_tensor(tn("depth_mem_stream_gate", "bias"), { n_s }, kTensorRequired);
+    cont_hidden_state_ = create_tensor(tn("cont_hidden_state", "weight"), { n_embd, n_r }, kTensorRequired);
+    cont_hidden_retr_ = create_tensor(tn("cont_hidden_retr", "weight"), { n_embd, n_r }, kTensorRequired);
+    cont_hidden_diff_ = create_tensor(tn("cont_hidden_diff", "weight"), { n_embd, n_r }, kTensorRequired);
+    cont_hidden_route_ = create_tensor(tn("cont_hidden_route", "weight"), { n_r, n_r }, kTensorRequired);
+    cont_hidden_b_ = create_tensor(tn("cont_hidden", "bias"), { n_r }, kTensorRequired);
+    cont_output_ = create_tensor(tn("cont_output", "weight"), { n_r, 1 }, kTensorRequired);
+    cont_output_b_ = create_tensor(tn("cont_output", "bias"), { 1 }, kTensorRequired);
     (void) d_inner_ssm;
 
     for (int64_t i = 0; i < n_layer_phys_; ++i) {
-        auto& layer = layers_.at(static_cast<size_t>(i));
+        auto & layer = layers_.at(static_cast<size_t>(i));
         const uint32_t il = static_cast<uint32_t>(i);
         const bool is_recr = hp.n_head_kv_at(il) == 0;
 
-        layer.set("attn_norm", create_tensor(tn("attn_norm", "weight", i), {n_embd}, kTensorRequired));
-        layer.set("hc_attn_mix", create_tensor(tn("hc_attn_mix", "weight", i), {n_s, n_s, n_p}, kTensorRequired));
-        layer.set("hc_attn_read", create_tensor(tn("hc_attn_read", "weight", i), {n_s, n_p}, kTensorRequired));
-        layer.set("hc_attn_write", create_tensor(tn("hc_attn_write", "weight", i), {n_s, n_p}, kTensorRequired));
-        layer.set("hc_ffn_mix", create_tensor(tn("hc_ffn_mix", "weight", i), {n_s, n_s, n_p}, kTensorRequired));
-        layer.set("hc_ffn_read", create_tensor(tn("hc_ffn_read", "weight", i), {n_s, n_p}, kTensorRequired));
-        layer.set("hc_ffn_write", create_tensor(tn("hc_ffn_write", "weight", i), {n_s, n_p}, kTensorRequired));
-        layer.set("ffn_norm", create_tensor(tn("ffn_norm", "weight", i), {n_embd}, kTensorRequired));
+        layer.set("attn_norm", create_tensor(tn("attn_norm", "weight", i), { n_embd }, kTensorRequired));
+        layer.set("hc_attn_mix", create_tensor(tn("hc_attn_mix", "weight", i), { n_s, n_s, n_p }, kTensorRequired));
+        layer.set("hc_attn_read", create_tensor(tn("hc_attn_read", "weight", i), { n_s, n_p }, kTensorRequired));
+        layer.set("hc_attn_write", create_tensor(tn("hc_attn_write", "weight", i), { n_s, n_p }, kTensorRequired));
+        layer.set("hc_ffn_mix", create_tensor(tn("hc_ffn_mix", "weight", i), { n_s, n_s, n_p }, kTensorRequired));
+        layer.set("hc_ffn_read", create_tensor(tn("hc_ffn_read", "weight", i), { n_s, n_p }, kTensorRequired));
+        layer.set("hc_ffn_write", create_tensor(tn("hc_ffn_write", "weight", i), { n_s, n_p }, kTensorRequired));
+        layer.set("ffn_norm", create_tensor(tn("ffn_norm", "weight", i), { n_embd }, kTensorRequired));
 
         if (is_recr) {
             const int64_t d_conv = hp.ssm_d_conv;
@@ -439,45 +449,60 @@ void FusionMetis16Model::load_arch_tensors(FusionArchLoader& /*ml*/) {
             const int64_t n_ssm_head = hp.ssm_dt_rank;
             const int64_t n_group = hp.ssm_n_group;
             const int64_t d_in = 2 * d_inner + 2 * n_group * d_state + n_ssm_head;
-            layer.set("ssm_in", create_tensor(tn("ssm_in", "weight", i), {n_embd, d_in}, kTensorRequired));
+            layer.set("ssm_in", create_tensor(tn("ssm_in", "weight", i), { n_embd, d_in }, kTensorRequired));
             layer.set("ssm_conv1d", create_tensor(tn("ssm_conv1d", "weight", i),
-                                                  {d_conv, d_inner + 2 * n_group * d_state}, kTensorRequired));
-            layer.set("ssm_conv1d_b", create_tensor(tn("ssm_conv1d", "bias", i),
-                                                    {d_inner + 2 * n_group * d_state}, kTensorRequired));
-            layer.set("ssm_dt_b", create_tensor(tn("ssm_dt", "bias", i), {n_ssm_head}, kTensorRequired));
-            layer.set("ssm_norm", create_tensor(tn("ssm_norm", "weight", i), {d_inner / n_group, n_group}, kTensorRequired));
-            layer.set("ssm_out", create_tensor(tn("ssm_out", "weight", i), {d_inner, n_embd}, kTensorRequired));
-            layer.set("ssm_a", create_tensor(tn("ssm_a", "", i), {1, n_ssm_head}, kTensorRequired));
-            layer.set("ssm_d", create_tensor(tn("ssm_d", "", i), {1, n_ssm_head}, kTensorRequired));
+                                                  { d_conv, d_inner + 2 * n_group * d_state }, kTensorRequired));
+            layer.set("ssm_conv1d_b",
+                      create_tensor(tn("ssm_conv1d", "bias", i), { d_inner + 2 * n_group * d_state }, kTensorRequired));
+            layer.set("ssm_dt_b", create_tensor(tn("ssm_dt", "bias", i), { n_ssm_head }, kTensorRequired));
+            layer.set("ssm_norm",
+                      create_tensor(tn("ssm_norm", "weight", i), { d_inner / n_group, n_group }, kTensorRequired));
+            layer.set("ssm_out", create_tensor(tn("ssm_out", "weight", i), { d_inner, n_embd }, kTensorRequired));
+            layer.set("ssm_a", create_tensor(tn("ssm_a", "", i), { 1, n_ssm_head }, kTensorRequired));
+            layer.set("ssm_d", create_tensor(tn("ssm_d", "", i), { 1, n_ssm_head }, kTensorRequired));
         } else {
             const int64_t n_qkv = head_dim * (hp.n_head_at(il) + 2 * hp.n_head_kv_at(il));
             const int64_t rank = hp.metis_pass_lora_rank;
-            layer.set("wqkv", create_tensor(tn("attn_qkv", "weight", i), {n_embd, n_qkv}, kTensorRequired));
-            layer.set("wo", create_tensor(tn("attn_output", "weight", i),
-                                          {head_dim * static_cast<int64_t>(hp.n_head_at(il)), n_embd}, kTensorRequired));
-            layer.set("attn_pass_lora_down", create_tensor(tn("attn_pass_lora_down", "weight", i), {n_embd, rank}, kTensorRequired));
-            layer.set("attn_pass_lora_up", create_tensor(tn("attn_pass_lora_up", "weight", i), {rank, n_qkv}, kTensorRequired));
-            layer.set("attn_pass_gate", create_tensor(tn("attn_pass_gate", "weight", i), {n_p}, kTensorRequired));
+            layer.set("wqkv", create_tensor(tn("attn_qkv", "weight", i), { n_embd, n_qkv }, kTensorRequired));
+            layer.set("wo",
+                      create_tensor(tn("attn_output", "weight", i),
+                                    { head_dim * static_cast<int64_t>(hp.n_head_at(il)), n_embd }, kTensorRequired));
+            layer.set("attn_pass_lora_down",
+                      create_tensor(tn("attn_pass_lora_down", "weight", i), { n_embd, rank }, kTensorRequired));
+            layer.set("attn_pass_lora_up",
+                      create_tensor(tn("attn_pass_lora_up", "weight", i), { rank, n_qkv }, kTensorRequired));
+            layer.set("attn_pass_gate", create_tensor(tn("attn_pass_gate", "weight", i), { n_p }, kTensorRequired));
         }
 
         uint32_t n_ff_exp_u32 = 0;
-        const int64_t n_ff_exp = hp.ff_exp_at(il, n_ff_exp_u32)
-                                     ? static_cast<int64_t>(n_ff_exp_u32)
-                                     : static_cast<int64_t>(hp.n_ff) / (hp.n_expert_used > 0 ? hp.n_expert_used : 1);
+        const int64_t n_ff_exp = hp.ff_exp_at(il, n_ff_exp_u32) ?
+                                     static_cast<int64_t>(n_ff_exp_u32) :
+                                     static_cast<int64_t>(hp.n_ff) / (hp.n_expert_used > 0 ? hp.n_expert_used : 1);
         const int64_t n_ff_shexp = hp.n_ff_shexp;
-        layer.set("ffn_latent_down", create_tensor(tn("ffn_latent_down", "weight", i), {n_embd, n_latent}, kTensorRequired));
-        layer.set("ffn_latent_up", create_tensor(tn("ffn_latent_up", "weight", i), {n_latent, n_embd}, kTensorRequired));
-        layer.set("ffn_gate_inp", create_tensor(tn("ffn_gate_inp", "weight", i), {n_latent + n_r, hp.n_expert}, kTensorRequired));
-        layer.set("ffn_gate_inp_b", create_tensor(tn("ffn_gate_inp", "bias", i), {static_cast<int64_t>(hp.n_expert)}, kTensorRequired));
-        layer.set("ffn_exp_probs_b", create_tensor(tn("exp_probs_b", "bias", i), {static_cast<int64_t>(hp.n_expert)}, kTensorRequired));
-        layer.set("ffn_exp_embd", create_tensor(tn("ffn_exp_embd", "weight", i), {n_r, static_cast<int64_t>(hp.n_expert)}, kTensorRequired));
-        layer.set("ffn_gate_up_exps", create_tensor(tn("ffn_gate_up_exps", "weight", i),
-                                                    {n_latent, 2 * n_ff_exp, static_cast<int64_t>(hp.n_expert)}, kTensorRequired));
-        layer.set("ffn_down_exps", create_tensor(tn("ffn_down_exps", "weight", i),
-                                                 {n_ff_exp, n_latent, static_cast<int64_t>(hp.n_expert)}, kTensorRequired));
-        layer.set("ffn_gate_shexp", create_tensor(tn("ffn_gate_shexp", "weight", i), {n_latent, n_ff_shexp}, kTensorRequired));
-        layer.set("ffn_up_shexp", create_tensor(tn("ffn_up_shexp", "weight", i), {n_latent, n_ff_shexp}, kTensorRequired));
-        layer.set("ffn_down_shexp", create_tensor(tn("ffn_down_shexp", "weight", i), {n_ff_shexp, n_latent}, kTensorRequired));
+        layer.set("ffn_latent_down",
+                  create_tensor(tn("ffn_latent_down", "weight", i), { n_embd, n_latent }, kTensorRequired));
+        layer.set("ffn_latent_up",
+                  create_tensor(tn("ffn_latent_up", "weight", i), { n_latent, n_embd }, kTensorRequired));
+        layer.set("ffn_gate_inp",
+                  create_tensor(tn("ffn_gate_inp", "weight", i), { n_latent + n_r, hp.n_expert }, kTensorRequired));
+        layer.set("ffn_gate_inp_b",
+                  create_tensor(tn("ffn_gate_inp", "bias", i), { static_cast<int64_t>(hp.n_expert) }, kTensorRequired));
+        layer.set("ffn_exp_probs_b",
+                  create_tensor(tn("exp_probs_b", "bias", i), { static_cast<int64_t>(hp.n_expert) }, kTensorRequired));
+        layer.set("ffn_exp_embd", create_tensor(tn("ffn_exp_embd", "weight", i),
+                                                { n_r, static_cast<int64_t>(hp.n_expert) }, kTensorRequired));
+        layer.set("ffn_gate_up_exps",
+                  create_tensor(tn("ffn_gate_up_exps", "weight", i),
+                                { n_latent, 2 * n_ff_exp, static_cast<int64_t>(hp.n_expert) }, kTensorRequired));
+        layer.set("ffn_down_exps",
+                  create_tensor(tn("ffn_down_exps", "weight", i),
+                                { n_ff_exp, n_latent, static_cast<int64_t>(hp.n_expert) }, kTensorRequired));
+        layer.set("ffn_gate_shexp",
+                  create_tensor(tn("ffn_gate_shexp", "weight", i), { n_latent, n_ff_shexp }, kTensorRequired));
+        layer.set("ffn_up_shexp",
+                  create_tensor(tn("ffn_up_shexp", "weight", i), { n_latent, n_ff_shexp }, kTensorRequired));
+        layer.set("ffn_down_shexp",
+                  create_tensor(tn("ffn_down_shexp", "weight", i), { n_ff_shexp, n_latent }, kTensorRequired));
     }
 }
 
@@ -486,4 +511,4 @@ std::unique_ptr<FusionArchGraphContext> FusionMetis16Model::build_arch_graph(Fus
     return std::make_unique<FusionMetis16Graph>(*this, ubatch, cparams, *this);
 }
 
-} // namespace quant
+}  // namespace quant

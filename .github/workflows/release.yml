@@ -1310,13 +1310,18 @@ jobs:
           subject-path: 'release/*'
       - name: Write release body
         shell: bash
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           TAG="${{ needs.check-release.outputs.tag_name }}"
           REPO="https://github.com/origin-corps/transformers"
           DL="$REPO/releases/download/$TAG"
           {
             echo "<details open>"
-            echo "${{ github.event.head_commit.message }}"
+            # The commit message is DATA (security: actions/cache-poisoning
+            # code-injection). It arrives via env, not interpolated into the
+            # script body, so shell metacharacters in it cannot run.
+            printf '%s\n' "$COMMIT_MESSAGE"
             echo "</details>"
             echo ""
             echo "**Website:**"

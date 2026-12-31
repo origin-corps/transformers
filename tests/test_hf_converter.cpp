@@ -3225,7 +3225,7 @@ void test_bailingmoe() {
     const auto * out = file.find_tensor("output.weight");
     double col_norm = 0.0;
     for (float x : { 1100.0, 1108.0, 1116.0, 1124.0, 1132.0 })
-        col_norm += x * x;
+        col_norm += (double) x * x;
     col_norm = std::sqrt(col_norm) + 1e-7;
     const float expected0 = static_cast<float>(1100.0 / col_norm);
     check(out != nullptr && std::abs(read_f32(*out)[0] - expected0) < 1e-4f, "bailingmoe norm_head column-normalized");
