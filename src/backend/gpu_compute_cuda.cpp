@@ -751,7 +751,11 @@ struct GPUComputeCuda::Impl {
 
     bool init(int64_t device_id) {
         if (!load_lib()) {
+#if defined(_WIN32)
+            fail("LoadLibraryA(nvcuda.dll)");
+#else
             fail("dlopen(libcuda.so.1)");
+#endif
             return false;
         }
 
