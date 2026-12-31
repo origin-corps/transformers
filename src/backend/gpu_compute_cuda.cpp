@@ -835,14 +835,37 @@ struct GPUComputeCuda::Impl {
                 fail("ptx: no .address_size", ptx_first);
                 return false;
             }
-            // PTX ISA 8.0 ships with CUDA 12.0; the body needs no newer than 6.5.
-            const bool new_enough = driver_version == 0 || driver_version >= 12000;
-            std::string retry = new_enough ? ".version 8.0\n.target sm_75\n" : ".version 7.0\n.target sm_50\n";
-            retry += ptx.substr(header_end);
-            if (cuModuleLoadData(&module, retry.c_str()) != CUDA_SUCCESS) {
-                char buf[200];
-                std::snprintf(buf, sizeof buf, "ptx load failed (driver %d): sm_30 -> %ld, sm_75/sm_50 -> %ld",
-                              driver_version, ptx_first, (long) cuModuleLoadData(&module, retry.c_str()));
+            const std::string body = ptx.substr(header_end);
+            // The body was written for PTX 6.5; JIT support for old ISA versions
+            // is dropped as drivers age (CUDA 13 answers 218,
+            // CUDA_ERROR_INVALID_PTX, even to a 8.0 header). Walk the ISA ladder
+            // from the driver's era and keep the first that loads. .target stays
+            // at or below the device arch: the JIT rejects a target above the
+            // GPU.
+            const char * headers[4];
+            int n_headers = 0;
+            if (driver_version >= 13000)
+                headers[n_headers++] = ".version 9.0\n.target sm_75\n";
+            if (driver_version == 0 || driver_version >= 12090)
+                headers[n_headers++] = ".version 8.8\n.target sm_75\n";
+            if (driver_version == 0 || driver_version >= 12000)
+                headers[n_headers++] = ".version 8.0\n.target sm_75\n";
+            headers[n_headers++] = ".version 7.0\n.target sm_50\n";
+            bool loaded = false;
+            long codes[4] = { 0, 0, 0, 0 };
+            for (int i = 0; i < n_headers; ++i) {
+                std::string retry = headers[i] + body;
+                codes[i] = cuModuleLoadData(&module, retry.c_str());
+                if (codes[i] == CUDA_SUCCESS) {
+                    loaded = true;
+                    break;
+                }
+            }
+            if (!loaded) {
+                char buf[256];
+                std::snprintf(buf, sizeof buf,
+                              "ptx load failed (driver %d): as-written %ld, v9.0 %ld, v8.8 %ld, v8.0 %ld, v7.0 %ld",
+                              driver_version, ptx_first, codes[0], codes[1], codes[2], codes[3]);
                 last_error = buf;
                 ok = false;
                 return false;
