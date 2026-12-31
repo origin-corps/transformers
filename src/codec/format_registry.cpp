@@ -1,15 +1,17 @@
 #include "quant/format_registry.h"
+
+#include "quant/block_codec.h"
 #include "quant/codebook.h"
 #include "quant/math.h"
-#include "quant/block_codec.h"
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
-#include <sstream>
 #include <limits>
-#include <array>
-#include <random>
 #include <queue>
+#include <random>
+#include <sstream>
 #include <utility>
 
 namespace quant {
@@ -19,49 +21,66 @@ static constexpr int WIRE_BLOCK = 256;  // canonical wire block size (block_code
 static std::vector<FormatDescriptor> build_singles() {
     std::vector<FormatDescriptor> v;
     // Base formats
-    v.push_back({"Q_1",      RegFormat::Q_1,      1.0f,  1,    false, false, 1,    1.0f,  0.0f,  "FP32 block mean + 1-bit quantization"});
-    v.push_back({"Q_2",      RegFormat::Q_2,      2.0f,  4,    false, false, 1,    4.0f,  0.0f,  "2-bit lattice + 4 FP32 centroids"});
-    v.push_back({"Q_3",      RegFormat::Q_3,      3.0f,  8,    false, false, 1,    8.0f,  0.0f,  "3-bit lattice + 8 FP32 centroids"});
-    v.push_back({"Q_4",      RegFormat::Q_4,      4.0f,  16,   false, false, 1,    16.0f, 0.0f,  "4-bit lattice + 16 FP32 centroids"});
-    v.push_back({"Q_6",      RegFormat::Q_6,      6.0f,  64,   false, false, 1,    64.0f, 0.0f,  "6-bit lattice + 64 FP32 centroids"});
-    v.push_back({"Q_8",      RegFormat::Q_8,      8.0f,  256,  false, false, 1,    256.0f,0.0f,  "8-bit lattice + 256 FP32 centroids"});
-    v.push_back({"Q_12",     RegFormat::Q_12,     12.0f, 4096, false, false, 1,    4096.0f,0.0f, "12-bit lattice + 4096 FP16 centroids"});
-    v.push_back({"Q_16",     RegFormat::Q_16,     16.0f, 0,    false, false, 1,    0.0f,  0.0f,  "Per-block adaptive 16-bit"});
-    v.push_back({"Q_24",     RegFormat::Q_24,     24.0f, 0,    false, false, 1,    0.0f,  0.0f,  "Per-block FP24 (16b mantissa + 8b exp)"});
-    v.push_back({"Q_32",     RegFormat::Q_32,     32.0f, 0,    true,  false, 1,    0.0f,  0.0f,  "FP32 identity (lossless)"});
+    v.push_back(
+        { "Q_1", RegFormat::Q_1, 1.0f, 1, false, false, 1, 1.0f, 0.0f, "FP32 block mean + 1-bit quantization" });
+    v.push_back({ "Q_2", RegFormat::Q_2, 2.0f, 4, false, false, 1, 4.0f, 0.0f, "2-bit lattice + 4 FP32 centroids" });
+    v.push_back({ "Q_3", RegFormat::Q_3, 3.0f, 8, false, false, 1, 8.0f, 0.0f, "3-bit lattice + 8 FP32 centroids" });
+    v.push_back({ "Q_4", RegFormat::Q_4, 4.0f, 16, false, false, 1, 16.0f, 0.0f, "4-bit lattice + 16 FP32 centroids" });
+    v.push_back({ "Q_6", RegFormat::Q_6, 6.0f, 64, false, false, 1, 64.0f, 0.0f, "6-bit lattice + 64 FP32 centroids" });
+    v.push_back(
+        { "Q_8", RegFormat::Q_8, 8.0f, 256, false, false, 1, 256.0f, 0.0f, "8-bit lattice + 256 FP32 centroids" });
+    v.push_back({ "Q_12", RegFormat::Q_12, 12.0f, 4096, false, false, 1, 4096.0f, 0.0f,
+                  "12-bit lattice + 4096 FP16 centroids" });
+    v.push_back({ "Q_16", RegFormat::Q_16, 16.0f, 0, false, false, 1, 0.0f, 0.0f, "Per-block adaptive 16-bit" });
+    v.push_back(
+        { "Q_24", RegFormat::Q_24, 24.0f, 0, false, false, 1, 0.0f, 0.0f, "Per-block FP24 (16b mantissa + 8b exp)" });
+    v.push_back({ "Q_32", RegFormat::Q_32, 32.0f, 0, true, false, 1, 0.0f, 0.0f, "FP32 identity (lossless)" });
 
     // G variants — TRUE wire BPW (matches types.h format_bpw, audit option-c)
-    v.push_back({"Q_G_1",  RegFormat::Q_G_1,  1.0f,   1,    false, true,  256,  0.0f,  0.0f,  "1-bit + block FP16 scale"});
-    v.push_back({"Q_G_2",  RegFormat::Q_G_2,  2.0f, 4,    false, true,  16,   16.0f, 0.0f,  "2-bit affine per-16 (4b scale+min)"});
-    v.push_back({"Q_G_3",  RegFormat::Q_G_3,  3.0f,   8,    false, true,  32,   16.0f, 0.0f,  "3-bit affine per-32 (6b scale+min)"});
-    v.push_back({"Q_G_4",  RegFormat::Q_G_4,  4.0f,   16,   false, true,  32,   16.0f, 0.0f,  "4-bit affine per-32 (6b scale+min)"});
-    v.push_back({"Q_G_6",  RegFormat::Q_G_6,  6.0f,64,   false, true,  16,   16.0f, 0.0f,  "6-bit Q6_K scheme, per-16 int8 scales"});
-    v.push_back({"Q_G_8",  RegFormat::Q_G_8,  8.0f,   256,  false, true,  32,   16.0f, 0.0f,  "8-bit compound: fp16 scale per-32"});
-    v.push_back({"Q_G_12", RegFormat::Q_G_12, 12.0f,  4096, false, true,  32,   16.0f, 0.0f,  "12-bit compound: fp16 scale per-32"});
-    v.push_back({"Q_G_16", RegFormat::Q_G_16, 16.0f,  0,    false, true,  32,   16.0f, 0.0f,  "16-bit adaptive + mean-residual tail"});
-    v.push_back({"Q_G_24", RegFormat::Q_G_24, 24.0f,  0,    false, true,  32,   8.0f,  0.0f,  "FP24 + mean-residual tail"});
+    v.push_back({ "Q_G_1", RegFormat::Q_G_1, 1.0f, 1, false, true, 256, 0.0f, 0.0f, "1-bit + block FP16 scale" });
+    v.push_back(
+        { "Q_G_2", RegFormat::Q_G_2, 2.0f, 4, false, true, 16, 16.0f, 0.0f, "2-bit affine per-16 (4b scale+min)" });
+    v.push_back(
+        { "Q_G_3", RegFormat::Q_G_3, 3.0f, 8, false, true, 32, 16.0f, 0.0f, "3-bit affine per-32 (6b scale+min)" });
+    v.push_back(
+        { "Q_G_4", RegFormat::Q_G_4, 4.0f, 16, false, true, 32, 16.0f, 0.0f, "4-bit affine per-32 (6b scale+min)" });
+    v.push_back(
+        { "Q_G_6", RegFormat::Q_G_6, 6.0f, 64, false, true, 16, 16.0f, 0.0f, "6-bit Q6_K scheme, per-16 int8 scales" });
+    v.push_back(
+        { "Q_G_8", RegFormat::Q_G_8, 8.0f, 256, false, true, 32, 16.0f, 0.0f, "8-bit compound: fp16 scale per-32" });
+    v.push_back({ "Q_G_12", RegFormat::Q_G_12, 12.0f, 4096, false, true, 32, 16.0f, 0.0f,
+                  "12-bit compound: fp16 scale per-32" });
+    v.push_back({ "Q_G_16", RegFormat::Q_G_16, 16.0f, 0, false, true, 32, 16.0f, 0.0f,
+                  "16-bit adaptive + mean-residual tail" });
+    v.push_back({ "Q_G_24", RegFormat::Q_G_24, 24.0f, 0, false, true, 32, 8.0f, 0.0f, "FP24 + mean-residual tail" });
 
     const int64_t n_mse = 16384;
-    std::vector<float> g_data((size_t)n_mse), u_data((size_t)n_mse), l_data((size_t)n_mse);
+    std::vector<float> g_data((size_t) n_mse), u_data((size_t) n_mse), l_data((size_t) n_mse);
     {
         std::mt19937 rng(20260803);
         std::normal_distribution<float> g(0.0f, 1.0f);
         std::uniform_real_distribution<float> u(-2.0f, 2.0f);
         std::exponential_distribution<float> e(1.0f);
         for (int64_t i = 0; i < n_mse; ++i) {
-            g_data[(size_t)i] = g(rng);
-            u_data[(size_t)i] = u(rng);
-            l_data[(size_t)i] = e(rng) - e(rng);
+            g_data[(size_t) i] = g(rng);
+            u_data[(size_t) i] = u(rng);
+            l_data[(size_t) i] = e(rng) - e(rng);
         }
     }
-    const float* dists[3] = { g_data.data(), u_data.data(), l_data.data() };
-    for (auto& s : v) {
-        if (s.lossless) { s.est_mse = 0.0f; continue; }
+    const float * dists[3] = { g_data.data(), u_data.data(), l_data.data() };
+    for (auto & s : v) {
+        if (s.lossless) {
+            s.est_mse = 0.0f;
+            continue;
+        }
         float worst = 0.0f;
-        for (const float* d : dists) {
+        for (const float * d : dists) {
             QuantResult qr = FormatRegistry::quantize(d, n_mse, s);
-            if (!qr.success) { worst = 1.0f; break; }
-            std::vector<float> dq((size_t)n_mse);
+            if (!qr.success) {
+                worst = 1.0f;
+                break;
+            }
+            std::vector<float> dq((size_t) n_mse);
             FormatRegistry::dequantize(qr, dq.data(), n_mse);
             worst = std::max(worst, FormatRegistry::measure_mse(d, dq.data(), n_mse));
         }
@@ -82,13 +101,20 @@ static std::vector<MixDescriptor> build_four_mixes() {
     // format_bpw for Q_MX_*). Ratios are block-share priors kept for the
     // non-adaptive path (allocate_mix_blocks itself spends the hard budget by
     // benefit-per-byte, so ratios are documentation of the design point).
-    v.push_back({"Q_MX_3_K_M",          RegFormat::Q_MX_3_K_M,          4, RegFormat::Q_1,      0.70f, RegFormat::Q_3,      0.20f, RegFormat::Q_8,      0.08f, RegFormat::Q_32,     0.02f, 3.50f,  false});
-    v.push_back({"Q_MX_4_K_M",          RegFormat::Q_MX_4_K_M,          4, RegFormat::Q_2,      0.60f, RegFormat::Q_4,      0.25f, RegFormat::Q_12,     0.12f, RegFormat::Q_32,     0.03f, 4.50f,  false});
-    v.push_back({"Q_MX_6_K_M",          RegFormat::Q_MX_6_K_M,          4, RegFormat::Q_3,      0.50f, RegFormat::Q_6,      0.30f, RegFormat::Q_16,     0.15f, RegFormat::Q_32,     0.05f, 6.50f,  false});
-    v.push_back({"Q_MX_8_K_M",          RegFormat::Q_MX_8_K_M,          4, RegFormat::Q_4,      0.45f, RegFormat::Q_8,      0.35f, RegFormat::Q_16,     0.15f, RegFormat::Q_32,     0.05f, 8.50f,  false});
-    v.push_back({"Q_MX_12_K_M",         RegFormat::Q_MX_12_K_M,         4, RegFormat::Q_6,      0.40f, RegFormat::Q_12,     0.35f, RegFormat::Q_24,     0.20f, RegFormat::Q_32,     0.05f, 12.50f, false});
-    v.push_back({"Q_MX_16_K_M",         RegFormat::Q_MX_16_K_M,         4, RegFormat::Q_8,      0.35f, RegFormat::Q_16,     0.40f, RegFormat::Q_24,     0.20f, RegFormat::Q_32,     0.05f, 16.50f, false});
-    v.push_back({"Q_MX_24_K_M",         RegFormat::Q_MX_24_K_M,         4, RegFormat::Q_12,     0.25f, RegFormat::Q_16,     0.30f, RegFormat::Q_24,     0.35f, RegFormat::Q_32,     0.10f, 24.50f, false});
+    v.push_back({ "Q_MX_3_K_M", RegFormat::Q_MX_3_K_M, 4, RegFormat::Q_1, 0.70f, RegFormat::Q_3, 0.20f, RegFormat::Q_8,
+                  0.08f, RegFormat::Q_32, 0.02f, 3.50f, false });
+    v.push_back({ "Q_MX_4_K_M", RegFormat::Q_MX_4_K_M, 4, RegFormat::Q_2, 0.60f, RegFormat::Q_4, 0.25f, RegFormat::Q_12,
+                  0.12f, RegFormat::Q_32, 0.03f, 4.50f, false });
+    v.push_back({ "Q_MX_6_K_M", RegFormat::Q_MX_6_K_M, 4, RegFormat::Q_3, 0.50f, RegFormat::Q_6, 0.30f, RegFormat::Q_16,
+                  0.15f, RegFormat::Q_32, 0.05f, 6.50f, false });
+    v.push_back({ "Q_MX_8_K_M", RegFormat::Q_MX_8_K_M, 4, RegFormat::Q_4, 0.45f, RegFormat::Q_8, 0.35f, RegFormat::Q_16,
+                  0.15f, RegFormat::Q_32, 0.05f, 8.50f, false });
+    v.push_back({ "Q_MX_12_K_M", RegFormat::Q_MX_12_K_M, 4, RegFormat::Q_6, 0.40f, RegFormat::Q_12, 0.35f,
+                  RegFormat::Q_24, 0.20f, RegFormat::Q_32, 0.05f, 12.50f, false });
+    v.push_back({ "Q_MX_16_K_M", RegFormat::Q_MX_16_K_M, 4, RegFormat::Q_8, 0.35f, RegFormat::Q_16, 0.40f,
+                  RegFormat::Q_24, 0.20f, RegFormat::Q_32, 0.05f, 16.50f, false });
+    v.push_back({ "Q_MX_24_K_M", RegFormat::Q_MX_24_K_M, 4, RegFormat::Q_12, 0.25f, RegFormat::Q_16, 0.30f,
+                  RegFormat::Q_24, 0.35f, RegFormat::Q_32, 0.10f, 24.50f, false });
     // QG_MX_* — GROUPED ladder (adaptive, adaptive=true). Tiers are the
     // grouped QG* counterparts of the plain ladder above (QG1/QG3/QG8/Q32 for
     // the 3.5 anchor, etc.); each maps via the existing regformat_to_format()
@@ -101,17 +127,25 @@ static std::vector<MixDescriptor> build_four_mixes() {
     // stale 3.78125 figure in this comment was a doc-drift bug.)
     // Tier ratios mirror the plain control shares (70/20/8/2 for the 3.5
     // anchor, etc.) as the design-point prior.
-    v.push_back({"Q_G_MX_3_K_M",      RegFormat::Q_G_MX_3_K_M,      4, RegFormat::Q_G_1,      0.70f, RegFormat::Q_G_3,      0.20f, RegFormat::Q_G_8,      0.08f, RegFormat::Q_32,     0.02f, 3.50f,  true});
-    v.push_back({"Q_G_MX_4_K_M",      RegFormat::Q_G_MX_4_K_M,      4, RegFormat::Q_G_2,      0.60f, RegFormat::Q_G_4,      0.25f, RegFormat::Q_G_12,     0.12f, RegFormat::Q_32,     0.03f, 4.50f,  true});
-    v.push_back({"Q_G_MX_6_K_M",      RegFormat::Q_G_MX_6_K_M,      4, RegFormat::Q_G_3,      0.50f, RegFormat::Q_G_6,      0.30f, RegFormat::Q_G_16,     0.15f, RegFormat::Q_32,     0.05f, 6.50f,  true});
-    v.push_back({"Q_G_MX_8_K_M",      RegFormat::Q_G_MX_8_K_M,      4, RegFormat::Q_G_4,      0.45f, RegFormat::Q_G_8,      0.35f, RegFormat::Q_G_16,     0.15f, RegFormat::Q_32,     0.05f, 8.50f,  true});
-    v.push_back({"Q_G_MX_12_K_M",     RegFormat::Q_G_MX_12_K_M,     4, RegFormat::Q_G_6,      0.40f, RegFormat::Q_G_12,     0.35f, RegFormat::Q_G_24,     0.20f, RegFormat::Q_32,     0.05f, 12.50f, true});
-    v.push_back({"Q_G_MX_16_K_M",     RegFormat::Q_G_MX_16_K_M,     4, RegFormat::Q_G_8,      0.35f, RegFormat::Q_G_16,     0.40f, RegFormat::Q_G_24,     0.20f, RegFormat::Q_32,     0.05f, 16.50f, true});
-    v.push_back({"Q_G_MX_24_K_M",     RegFormat::Q_G_MX_24_K_M,     4, RegFormat::Q_G_12,     0.25f, RegFormat::Q_G_16,     0.30f, RegFormat::Q_G_24,     0.35f, RegFormat::Q_32,     0.10f, 24.50f, true});
+    v.push_back({ "Q_G_MX_3_K_M", RegFormat::Q_G_MX_3_K_M, 4, RegFormat::Q_G_1, 0.70f, RegFormat::Q_G_3, 0.20f,
+                  RegFormat::Q_G_8, 0.08f, RegFormat::Q_32, 0.02f, 3.50f, true });
+    v.push_back({ "Q_G_MX_4_K_M", RegFormat::Q_G_MX_4_K_M, 4, RegFormat::Q_G_2, 0.60f, RegFormat::Q_G_4, 0.25f,
+                  RegFormat::Q_G_12, 0.12f, RegFormat::Q_32, 0.03f, 4.50f, true });
+    v.push_back({ "Q_G_MX_6_K_M", RegFormat::Q_G_MX_6_K_M, 4, RegFormat::Q_G_3, 0.50f, RegFormat::Q_G_6, 0.30f,
+                  RegFormat::Q_G_16, 0.15f, RegFormat::Q_32, 0.05f, 6.50f, true });
+    v.push_back({ "Q_G_MX_8_K_M", RegFormat::Q_G_MX_8_K_M, 4, RegFormat::Q_G_4, 0.45f, RegFormat::Q_G_8, 0.35f,
+                  RegFormat::Q_G_16, 0.15f, RegFormat::Q_32, 0.05f, 8.50f, true });
+    v.push_back({ "Q_G_MX_12_K_M", RegFormat::Q_G_MX_12_K_M, 4, RegFormat::Q_G_6, 0.40f, RegFormat::Q_G_12, 0.35f,
+                  RegFormat::Q_G_24, 0.20f, RegFormat::Q_32, 0.05f, 12.50f, true });
+    v.push_back({ "Q_G_MX_16_K_M", RegFormat::Q_G_MX_16_K_M, 4, RegFormat::Q_G_8, 0.35f, RegFormat::Q_G_16, 0.40f,
+                  RegFormat::Q_G_24, 0.20f, RegFormat::Q_32, 0.05f, 16.50f, true });
+    v.push_back({ "Q_G_MX_24_K_M", RegFormat::Q_G_MX_24_K_M, 4, RegFormat::Q_G_12, 0.25f, RegFormat::Q_G_16, 0.30f,
+                  RegFormat::Q_G_24, 0.35f, RegFormat::Q_32, 0.10f, 24.50f, true });
     // D-13: EVERY row in this table is one of the 14 MX mixes, so the whole
     // table is quarantined. Marked here (not per row) so a new mix cannot be
     // added without inheriting the quarantine.
-    for (auto& m : v) m.quarantined = true;
+    for (auto & m : v)
+        m.quarantined = true;
     return v;
 }
 
@@ -124,45 +158,56 @@ static std::vector<MixDescriptor> build_four_mixes() {
 // benefit-per-byte under the hard claimed budget regardless).
 static std::vector<MixDescriptor> build_d59_mixes() {
     std::vector<MixDescriptor> v;
-    v.push_back({"Q_MX_1_K_M",    RegFormat::Q_MX_1_K_M,    4, RegFormat::Q_1,    0.88f, RegFormat::Q_2,    0.12f, RegFormat::Q_4,    0.00f, RegFormat::Q_8,    0.00f, 1.50f, false});
-    v.push_back({"Q_G_MX_1_K_M",  RegFormat::Q_G_MX_1_K_M,  4, RegFormat::Q_G_1,  0.88f, RegFormat::Q_G_2,  0.12f, RegFormat::Q_G_4,  0.00f, RegFormat::Q_8,    0.00f, 1.50f, true});
-    v.push_back({"Q_G_MX_1_K_H",  RegFormat::Q_G_MX_1_K_H,  4, RegFormat::Q_G_1,  0.80f, RegFormat::Q_G_2,  0.15f, RegFormat::Q_G_4,  0.05f, RegFormat::Q_8,    0.00f, 1.75f, true});
-    v.push_back({"Q_MX_2_0",      RegFormat::Q_MX_2_0,      4, RegFormat::Q_1,    0.50f, RegFormat::Q_2,    0.40f, RegFormat::Q_4,    0.10f, RegFormat::Q_8,    0.00f, 2.00f, false});
-    v.push_back({"Q_MX_2_K_L",    RegFormat::Q_MX_2_K_L,    4, RegFormat::Q_1,    0.44f, RegFormat::Q_2,    0.40f, RegFormat::Q_4,    0.16f, RegFormat::Q_8,    0.00f, 2.25f, false});
-    v.push_back({"Q_MX_2_K_M",    RegFormat::Q_MX_2_K_M,    4, RegFormat::Q_1,    0.38f, RegFormat::Q_2,    0.40f, RegFormat::Q_4,    0.22f, RegFormat::Q_8,    0.00f, 2.50f, false});
-    v.push_back({"Q_MX_2_K_H",    RegFormat::Q_MX_2_K_H,    4, RegFormat::Q_1,    0.32f, RegFormat::Q_2,    0.38f, RegFormat::Q_4,    0.24f, RegFormat::Q_8,    0.06f, 2.75f, false});
-    v.push_back({"Q_G_MX_2_0",    RegFormat::Q_G_MX_2_0,    4, RegFormat::Q_G_1,  0.50f, RegFormat::Q_G_2,  0.40f, RegFormat::Q_G_4,  0.10f, RegFormat::Q_8,    0.00f, 2.00f, true});
-    v.push_back({"Q_G_MX_2_K_L",  RegFormat::Q_G_MX_2_K_L,  4, RegFormat::Q_G_1,  0.44f, RegFormat::Q_G_2,  0.40f, RegFormat::Q_G_4,  0.16f, RegFormat::Q_8,    0.00f, 2.25f, true});
-    v.push_back({"Q_G_MX_2_K_M",  RegFormat::Q_G_MX_2_K_M,  4, RegFormat::Q_G_1,  0.38f, RegFormat::Q_G_2,  0.40f, RegFormat::Q_G_4,  0.22f, RegFormat::Q_8,    0.00f, 2.50f, true});
-    v.push_back({"Q_G_MX_2_K_H",  RegFormat::Q_G_MX_2_K_H,  4, RegFormat::Q_G_1,  0.32f, RegFormat::Q_G_2,  0.38f, RegFormat::Q_G_4,  0.24f, RegFormat::Q_8,    0.06f, 2.75f, true});
+    v.push_back({ "Q_MX_1_K_M", RegFormat::Q_MX_1_K_M, 4, RegFormat::Q_1, 0.88f, RegFormat::Q_2, 0.12f, RegFormat::Q_4,
+                  0.00f, RegFormat::Q_8, 0.00f, 1.50f, false });
+    v.push_back({ "Q_G_MX_1_K_M", RegFormat::Q_G_MX_1_K_M, 4, RegFormat::Q_G_1, 0.88f, RegFormat::Q_G_2, 0.12f,
+                  RegFormat::Q_G_4, 0.00f, RegFormat::Q_8, 0.00f, 1.50f, true });
+    v.push_back({ "Q_G_MX_1_K_H", RegFormat::Q_G_MX_1_K_H, 4, RegFormat::Q_G_1, 0.80f, RegFormat::Q_G_2, 0.15f,
+                  RegFormat::Q_G_4, 0.05f, RegFormat::Q_8, 0.00f, 1.75f, true });
+    v.push_back({ "Q_MX_2_0", RegFormat::Q_MX_2_0, 4, RegFormat::Q_1, 0.50f, RegFormat::Q_2, 0.40f, RegFormat::Q_4,
+                  0.10f, RegFormat::Q_8, 0.00f, 2.00f, false });
+    v.push_back({ "Q_MX_2_K_L", RegFormat::Q_MX_2_K_L, 4, RegFormat::Q_1, 0.44f, RegFormat::Q_2, 0.40f, RegFormat::Q_4,
+                  0.16f, RegFormat::Q_8, 0.00f, 2.25f, false });
+    v.push_back({ "Q_MX_2_K_M", RegFormat::Q_MX_2_K_M, 4, RegFormat::Q_1, 0.38f, RegFormat::Q_2, 0.40f, RegFormat::Q_4,
+                  0.22f, RegFormat::Q_8, 0.00f, 2.50f, false });
+    v.push_back({ "Q_MX_2_K_H", RegFormat::Q_MX_2_K_H, 4, RegFormat::Q_1, 0.32f, RegFormat::Q_2, 0.38f, RegFormat::Q_4,
+                  0.24f, RegFormat::Q_8, 0.06f, 2.75f, false });
+    v.push_back({ "Q_G_MX_2_0", RegFormat::Q_G_MX_2_0, 4, RegFormat::Q_G_1, 0.50f, RegFormat::Q_G_2, 0.40f,
+                  RegFormat::Q_G_4, 0.10f, RegFormat::Q_8, 0.00f, 2.00f, true });
+    v.push_back({ "Q_G_MX_2_K_L", RegFormat::Q_G_MX_2_K_L, 4, RegFormat::Q_G_1, 0.44f, RegFormat::Q_G_2, 0.40f,
+                  RegFormat::Q_G_4, 0.16f, RegFormat::Q_8, 0.00f, 2.25f, true });
+    v.push_back({ "Q_G_MX_2_K_M", RegFormat::Q_G_MX_2_K_M, 4, RegFormat::Q_G_1, 0.38f, RegFormat::Q_G_2, 0.40f,
+                  RegFormat::Q_G_4, 0.22f, RegFormat::Q_8, 0.00f, 2.50f, true });
+    v.push_back({ "Q_G_MX_2_K_H", RegFormat::Q_G_MX_2_K_H, 4, RegFormat::Q_G_1, 0.32f, RegFormat::Q_G_2, 0.38f,
+                  RegFormat::Q_G_4, 0.24f, RegFormat::Q_8, 0.06f, 2.75f, true });
     return v;  // quarantined=false (D-13 is exactly the shipped 14)
 }
 
-const std::vector<FormatDescriptor>& FormatRegistry::get_all_singles() {
+const std::vector<FormatDescriptor> & FormatRegistry::get_all_singles() {
     static const std::vector<FormatDescriptor> s = build_singles();
     return s;
 }
 
-const std::vector<MixDescriptor>& FormatRegistry::get_all_twi_mixes() {
+const std::vector<MixDescriptor> & FormatRegistry::get_all_twi_mixes() {
     static const std::vector<MixDescriptor> s = build_two_mixes();
     return s;
 }
 
-const std::vector<MixDescriptor>& FormatRegistry::get_all_four_mixes() {
+const std::vector<MixDescriptor> & FormatRegistry::get_all_four_mixes() {
     static const std::vector<MixDescriptor> s = build_four_mixes();
     return s;
 }
 
-const std::vector<MixDescriptor>& FormatRegistry::get_all_mixes() {
+const std::vector<MixDescriptor> & FormatRegistry::get_all_mixes() {
     // All MX mixes: concatenation of the twi + four + D-59 group-map
     // tables (twi is currently empty; kept separate so new rows land in
     // exactly one table). D-59 rows added 2026-12-11 (R-2): 11 rows,
     // quarantined=false (D-13 stays exactly the shipped 14).
     static const std::vector<MixDescriptor> s = [] {
         std::vector<MixDescriptor> v = get_all_twi_mixes();
-        const auto& four = get_all_four_mixes();
+        const auto & four = get_all_four_mixes();
         v.insert(v.end(), four.begin(), four.end());
-        const auto& d59 = build_d59_mixes();
+        const auto & d59 = build_d59_mixes();
         v.insert(v.end(), d59.begin(), d59.end());
         return v;
     }();
@@ -174,25 +219,36 @@ FormatDescriptor FormatRegistry::get_single_format(float target_bpw) {
 }
 
 MixDescriptor FormatRegistry::get_twi_mix(float target_bpw) {
-    const auto& mixes = get_all_twi_mixes();
-    if (mixes.empty()) return {};
+    const auto & mixes = get_all_twi_mixes();
+    if (mixes.empty())
+        return {};
     MixDescriptor best = mixes[0];
     float best_dist = std::fabs(mixes[0].effective_bpw - target_bpw);
     for (size_t i = 1; i < mixes.size(); i++) {
         float d = std::fabs(mixes[i].effective_bpw - target_bpw);
-        if (d < best_dist) { best_dist = d; best = mixes[i]; }
+        if (d < best_dist) {
+            best_dist = d;
+            best = mixes[i];
+        }
     }
     return best;
 }
 
 MixDescriptor FormatRegistry::get_four_mix(float target_bpw) {
-    const auto& mixes = get_all_four_mixes();
-    if (mixes.empty()) return {};
-    MixDescriptor best = mixes[0];
-    float best_dist = std::fabs(mixes[0].effective_bpw - target_bpw);
-    for (size_t i = 1; i < mixes.size(); i++) {
-        float d = std::fabs(mixes[i].effective_bpw - target_bpw);
-        if (d < best_dist) { best_dist = d; best = mixes[i]; }
+    const auto & mixes = get_all_four_mixes();
+    // D-13 quarantine enforcement (security audit 2): quarantined MX mixes are
+    // skipped; with only quarantined candidates left, the empty descriptor is
+    // the honest answer (callers fall back to a single).
+    MixDescriptor best{};
+    float best_dist = 1e30f;
+    for (const auto & m : mixes) {
+        if (m.quarantined)
+            continue;
+        float d = std::fabs(m.effective_bpw - target_bpw);
+        if (d < best_dist) {
+            best_dist = d;
+            best = m;
+        }
     }
     return best;
 }
@@ -206,28 +262,34 @@ FormatDescriptor FormatRegistry::find_closest_single(float target_bpw) {
     // format_is_quarantined (D-13, exactly the 14 MX ids) is a SEPARATE axis;
     // test_mx_quarantine's "registered-14" count is NOT changed by K-shift
     // registrations. select_best_mix's safe-default is separate (below).
-    const auto& singles = get_all_singles();
+    const auto & singles = get_all_singles();
     // Only registered, non-LOCKED singles are candidates.
     bool have = false;
     FormatDescriptor best{};
     float best_dist = 0.0f;
-    for (const auto& s : singles) {
+    for (const auto & s : singles) {
         const Format wf = regformat_to_format(s.id);
-        if (!format_is_valid(wf) || format_is_locked(wf)) continue;   // D-35 skip
+        if (!format_is_valid(wf) || format_is_locked(wf))
+            continue;  // D-35 skip
         const float d = std::fabs(s.bpw - target_bpw);
-        if (!have || d < best_dist) { have = true; best_dist = d; best = s; }
+        if (!have || d < best_dist) {
+            have = true;
+            best_dist = d;
+            best = s;
+        }
     }
-    if (have) return best;
+    if (have)
+        return best;
     // Honest safe-default (D-35): if every registered single is LOCKED/unusable,
     // fall back to Q_32 (lossless) rather than returning a locked/writer-refused
     // format. Never silently emit a codec-less format.
-    for (const auto& s : singles)
-        if (s.id == RegFormat::Q_32) return s;
+    for (const auto & s : singles)
+        if (s.id == RegFormat::Q_32)
+            return s;
     return singles.empty() ? FormatDescriptor{} : singles[0];
 }
 
-QuantResult FormatRegistry::quantize(const float* data, int64_t n,
-                                     const FormatDescriptor& fmt) {
+QuantResult FormatRegistry::quantize(const float * data, int64_t n, const FormatDescriptor & fmt) {
     QuantResult qr;
     qr.format = fmt;
     qr.num_elements = n;
@@ -235,7 +297,8 @@ QuantResult FormatRegistry::quantize(const float* data, int64_t n,
     qr.success = false;
     qr.global_scale = 0.0f;
 
-    if (!data || n <= 0) return qr;
+    if (!data || n <= 0)
+        return qr;
 
     // Canonical wire codec — the single source of truth for every format ID.
     // Quantizing here produces EXACTLY the bytes the .quant writer stores, so
@@ -267,40 +330,40 @@ QuantResult FormatRegistry::quantize(const float* data, int64_t n,
     return qr;
 }
 
-QuantResult FormatRegistry::quantize_block(const float* block, size_t block_size,
-                                           const FormatDescriptor& fmt) {
+QuantResult FormatRegistry::quantize_block(const float * block, size_t block_size, const FormatDescriptor & fmt) {
     return quantize(block, static_cast<int64_t>(block_size), fmt);
 }
 
 // All format-specific quantize helpers delegate to the canonical quantize(),
 // guaranteeing byte-identical results to the .quant writer — a single encoding
 // per format ID (registry path == on-disk path).
-QuantResult FormatRegistry::quantize_q1(const float* data, int64_t n) {
+QuantResult FormatRegistry::quantize_q1(const float * data, int64_t n) {
     return quantize(data, n, parse_format_name("Q_1"));
 }
 
-QuantResult FormatRegistry::quantize_q2(const float* data, int64_t n) {
+QuantResult FormatRegistry::quantize_q2(const float * data, int64_t n) {
     return quantize(data, n, parse_format_name("Q_2"));
 }
 
-QuantResult FormatRegistry::quantize_q4(const float* data, int64_t n) {
+QuantResult FormatRegistry::quantize_q4(const float * data, int64_t n) {
     return quantize(data, n, parse_format_name("Q_4"));
 }
 
-QuantResult FormatRegistry::quantize_q8(const float* data, int64_t n) {
+QuantResult FormatRegistry::quantize_q8(const float * data, int64_t n) {
     return quantize(data, n, parse_format_name("Q_8"));
 }
 
-QuantResult FormatRegistry::quantize_q_twi_mix_1_5(const float* data, int64_t n, int) {
+QuantResult FormatRegistry::quantize_q_twi_mix_1_5(const float * data, int64_t n, int) {
     return quantize(data, n, parse_format_name("Q_G_1_5"));
 }
 
-QuantResult FormatRegistry::quantize_q_sparse(const float* data, int64_t n) {
-    return quantize(data, n, parse_format_name("Q_2")); // Map legacy Q1 to Q2
+QuantResult FormatRegistry::quantize_q_sparse(const float * data, int64_t n) {
+    return quantize(data, n, parse_format_name("Q_2"));  // Map legacy Q1 to Q2
 }
 
-void FormatRegistry::dequantize(const QuantResult& qr, float* output, int64_t n) {
-    if (!output || n <= 0 || !qr.success) return;
+void FormatRegistry::dequantize(const QuantResult & qr, float * output, int64_t n) {
+    if (!output || n <= 0 || !qr.success)
+        return;
 
     // Legacy Q32 in-memory copy (saved by older STE adapter stores) takes
     // precedence; otherwise the wire payload (raw FP32 bytes in indices) is
@@ -328,10 +391,8 @@ void FormatRegistry::dequantize(const QuantResult& qr, float* output, int64_t n)
         int64_t done = 0;
         for (size_t b = 0; b < nblocks && done < n; b++) {
             const int64_t blen = std::min<int64_t>(WIRE_BLOCK, n - done);
-            dequantize_block_all(wire,
-                                 qr.indices.data() + idx_off, qr.block_idx_bytes[b],
-                                 qr.codebook.data() + cb_off, qr.block_cb_bytes[b],
-                                 static_cast<uint32_t>(blen), output + done);
+            dequantize_block_all(wire, qr.indices.data() + idx_off, qr.block_idx_bytes[b], qr.codebook.data() + cb_off,
+                                 qr.block_cb_bytes[b], static_cast<uint32_t>(blen), output + done);
             idx_off += qr.block_idx_bytes[b];
             cb_off += qr.block_cb_bytes[b];
             done += blen;
@@ -345,13 +406,13 @@ void FormatRegistry::dequantize(const QuantResult& qr, float* output, int64_t n)
         std::fill(output, output + n, 0.0f);
         return;
     }
-    dequantize_block_all(wire, qr.indices.data(), qr.indices.size(),
-                         qr.codebook.data(), qr.codebook.size(),
+    dequantize_block_all(wire, qr.indices.data(), qr.indices.size(), qr.codebook.data(), qr.codebook.size(),
                          static_cast<uint32_t>(n), output);
 }
 
-float FormatRegistry::measure_mse(const float* original, const float* dequantized, int64_t n) {
-    if (!original || !dequantized || n <= 0) return 0.0f;
+float FormatRegistry::measure_mse(const float * original, const float * dequantized, int64_t n) {
+    if (!original || !dequantized || n <= 0)
+        return 0.0f;
     double sum = 0.0;
     for (int64_t i = 0; i < n; i++) {
         double diff = static_cast<double>(original[i]) - static_cast<double>(dequantized[i]);
@@ -360,23 +421,25 @@ float FormatRegistry::measure_mse(const float* original, const float* dequantize
     return static_cast<float>(sum / static_cast<double>(n));
 }
 
-float FormatRegistry::evaluate_format_quality(const float* data, int64_t n,
-                                              const FormatDescriptor& fmt) {
-    if (!data || n <= 0) return 0.0f;
+float FormatRegistry::evaluate_format_quality(const float * data, int64_t n, const FormatDescriptor & fmt) {
+    if (!data || n <= 0)
+        return 0.0f;
     QuantResult qr = quantize(data, n, fmt);
-    if (!qr.success) return 0.0f;
+    if (!qr.success)
+        return 0.0f;
     std::vector<float> dequant(static_cast<size_t>(n));
     dequantize(qr, dequant.data(), n);
     return measure_mse(data, dequant.data(), n);
 }
 
-float FormatRegistry::evaluate_format_quality_weighted(const float* data, const float* gradients,
-                                                       int64_t n, const FormatDescriptor& fmt,
-                                                       float fisher_weight) {
-    if (!data || !gradients || n <= 0) return 0.0f;
+float FormatRegistry::evaluate_format_quality_weighted(
+    const float * data, const float * gradients, int64_t n, const FormatDescriptor & fmt, float fisher_weight) {
+    if (!data || !gradients || n <= 0)
+        return 0.0f;
 
     QuantResult qr = quantize(data, n, fmt);
-    if (!qr.success) return 0.0f;
+    if (!qr.success)
+        return 0.0f;
     std::vector<float> dequant(static_cast<size_t>(n));
     dequantize(qr, dequant.data(), n);
 
@@ -384,9 +447,11 @@ float FormatRegistry::evaluate_format_quality_weighted(const float* data, const 
     float max_grad = 0.0f;
     for (int64_t i = 0; i < n; i++) {
         float g = std::fabs(gradients[i]);
-        if (g > max_grad) max_grad = g;
+        if (g > max_grad)
+            max_grad = g;
     }
-    if (max_grad == 0.0f) max_grad = 1.0f;
+    if (max_grad == 0.0f)
+        max_grad = 1.0f;
     for (int64_t i = 0; i < n; i++) {
         float importance = (1.0f - fisher_weight) + fisher_weight * (std::fabs(gradients[i]) / max_grad);
         double diff = static_cast<double>(data[i]) - static_cast<double>(dequant[static_cast<size_t>(i)]);
@@ -396,22 +461,27 @@ float FormatRegistry::evaluate_format_quality_weighted(const float* data, const 
     return static_cast<float>(sum / weight_sum);
 }
 
-FormatDescriptor FormatRegistry::select_best_format(float target_bpw, const float* data, int64_t n) {
-    const auto& singles = get_all_singles();
+FormatDescriptor FormatRegistry::select_best_format(float target_bpw, const float * data, int64_t n) {
+    const auto & singles = get_all_singles();
     FormatDescriptor best;
     float best_mse = 1e30f;
-    for (const auto& fmt : singles) {
+    for (const auto & fmt : singles) {
         // Selection contract: never exceed the target BPW. Formats that cost
         // more are not eligible regardless of their measured quality.
-        if (fmt.bpw > target_bpw + 1e-6f) continue;
+        if (fmt.bpw > target_bpw + 1e-6f)
+            continue;
         float mse = evaluate_format_quality(data, n, fmt);
-        if (mse < best_mse) { best_mse = mse; best = fmt; }
+        if (mse < best_mse) {
+            best_mse = mse;
+            best = fmt;
+        }
     }
-    if (!best.name.empty()) return best;
+    if (!best.name.empty())
+        return best;
     return find_closest_single(target_bpw);
 }
 
-MixDescriptor FormatRegistry::select_best_mix(float target_bpw, const float* data, int64_t n) {
+MixDescriptor FormatRegistry::select_best_mix(float target_bpw, const float * data, int64_t n) {
     // Data-driven: allocate each candidate mix under its HARD claimed-BPW
     // budget (adaptive allocator + canonical block codec), measure the actual
     // reconstruction MSE on this tensor, and return the mix with the lowest
@@ -421,69 +491,86 @@ MixDescriptor FormatRegistry::select_best_mix(float target_bpw, const float* dat
     MixDescriptor best;
     float best_m = best_mse;
     if (data && n > 0) {
-        const auto consider = [&](const MixDescriptor& m) {
-            if (std::fabs(m.effective_bpw - target_bpw) > target_bpw * 0.2f + 0.05f) return;
+        const auto consider = [&](const MixDescriptor & m) {
+            // D-13 quarantine enforcement (security audit 2): a quarantined MX
+            // mix is never a selection target.
+            if (m.quarantined)
+                return;
+            if (std::fabs(m.effective_bpw - target_bpw) > target_bpw * 0.2f + 0.05f)
+                return;
             MixBlockPlan plan = allocate_mix_blocks(m, data, n, WIRE_BLOCK);
-            if (plan.formats.empty()) return;
+            if (plan.formats.empty())
+                return;
             double sum = 0.0;
             for (size_t b = 0; b < plan.formats.size(); b++) {
-                const int64_t blen = plan.block_lens[(size_t)b];
+                const int64_t blen = plan.block_lens[(size_t) b];
                 std::vector<uint8_t> idx, cb;
-                if (!quantize_block_all(plan.formats[(size_t)b], data + plan.block_starts[(size_t)b],
+                if (!quantize_block_all(plan.formats[(size_t) b], data + plan.block_starts[(size_t) b],
                                         static_cast<int>(blen), idx, cb))
                     return;
                 std::vector<float> dq(static_cast<size_t>(blen));
-                dequantize_block_all(plan.formats[(size_t)b], idx.data(), idx.size(),
-                                     cb.data(), cb.size(), static_cast<uint32_t>(blen), dq.data());
+                dequantize_block_all(plan.formats[(size_t) b], idx.data(), idx.size(), cb.data(), cb.size(),
+                                     static_cast<uint32_t>(blen), dq.data());
                 for (int64_t i = 0; i < blen; i++) {
-                    const double d = static_cast<double>(data[plan.block_starts[(size_t)b] + i]) -
+                    const double d = static_cast<double>(data[plan.block_starts[(size_t) b] + i]) -
                                      static_cast<double>(dq[static_cast<size_t>(i)]);
                     sum += d * d;
                 }
             }
             const float mse = static_cast<float>(sum / static_cast<double>(n));
-            if (mse < best_m) { best_m = mse; best = m; }
+            if (mse < best_m) {
+                best_m = mse;
+                best = m;
+            }
         };
-        for (const auto& m : get_all_twi_mixes()) consider(m);
-        for (const auto& m : get_all_four_mixes()) consider(m);
-        if (!best.name.empty()) return best;
+        for (const auto & m : get_all_twi_mixes())
+            consider(m);
+        for (const auto & m : get_all_four_mixes())
+            consider(m);
+        if (!best.name.empty())
+            return best;
     }
 
     MixDescriptor best_two = get_twi_mix(target_bpw);
     MixDescriptor best_four = get_four_mix(target_bpw);
     float d2 = std::fabs(best_two.effective_bpw - target_bpw);
     float d4 = std::fabs(best_four.effective_bpw - target_bpw);
-    if (d2 <= d4) return best_two;
+    if (d2 <= d4)
+        return best_two;
     return best_four;
 }
 
-std::vector<FormatDescriptor> FormatRegistry::apply_forced_distribution(
-        float target_bpw, int num_formats, const float* data, int64_t n) {
+std::vector<FormatDescriptor>
+FormatRegistry::apply_forced_distribution(float target_bpw, int num_formats, const float * data, int64_t n) {
     std::vector<FormatDescriptor> result;
-    if (num_formats <= 0) return result;
-    const auto& singles = get_all_singles();
+    if (num_formats <= 0)
+        return result;
+    const auto & singles = get_all_singles();
 
     // Quality-aware forced distribution: only formats at or under the target
     // BPW qualify, and they are ordered by MEASURED reconstruction error on
     // the given tensor (data is actually used). Falls back to BPW-closest
     // ordering without data.
     std::vector<std::pair<float, FormatDescriptor>> ranked;
-    for (const auto& s : singles) {
-        if (s.bpw > target_bpw + 1e-6f) continue;
+    for (const auto & s : singles) {
+        if (s.bpw > target_bpw + 1e-6f)
+            continue;
         float mse = 1e30f;
-        if (data && n > 0) mse = evaluate_format_quality(data, n, s);
-        ranked.push_back({mse, s});
+        if (data && n > 0)
+            mse = evaluate_format_quality(data, n, s);
+        ranked.push_back({ mse, s });
     }
-    std::sort(ranked.begin(), ranked.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::sort(ranked.begin(), ranked.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
     const int count = std::min(num_formats, static_cast<int>(ranked.size()));
-    for (int i = 0; i < count; i++) result.push_back(ranked[static_cast<size_t>(i)].second);
-    if (!result.empty()) return result;
+    for (int i = 0; i < count; i++)
+        result.push_back(ranked[static_cast<size_t>(i)].second);
+    if (!result.empty())
+        return result;
 
     std::vector<std::pair<float, int>> candidates;
     for (int i = 0; i < static_cast<int>(singles.size()); i++) {
         float d = std::fabs(singles[static_cast<size_t>(i)].bpw - target_bpw);
-        candidates.push_back({d, i});
+        candidates.push_back({ d, i });
     }
     std::sort(candidates.begin(), candidates.end());
     const int count2 = std::min(num_formats, static_cast<int>(candidates.size()));
@@ -493,35 +580,42 @@ std::vector<FormatDescriptor> FormatRegistry::apply_forced_distribution(
     return result;
 }
 
-float FormatRegistry::compute_average_bpw(const std::vector<FormatDescriptor>& assignment) {
-    if (assignment.empty()) return 0.0f;
+float FormatRegistry::compute_average_bpw(const std::vector<FormatDescriptor> & assignment) {
+    if (assignment.empty())
+        return 0.0f;
     double sum = 0.0;
-    for (const auto& f : assignment) sum += f.bpw;
+    for (const auto & f : assignment)
+        sum += f.bpw;
     return static_cast<float>(sum / static_cast<double>(assignment.size()));
 }
 
 std::string FormatRegistry::get_format_table() {
-    const auto& singles = get_all_singles();
+    const auto & singles = get_all_singles();
     std::ostringstream os;
     os << "Format          BPW   Centroids  Lossless  Grouped  GrpSize  MSE        Description\n";
     os << "--------------  ----  ---------  --------  -------  -------  ---------- ----------------\n";
-    for (const auto& s : singles) {
+    for (const auto & s : singles) {
         os << s.name;
         int pad = 16 - static_cast<int>(s.name.size());
-        if (pad > 0) os << std::string(static_cast<size_t>(pad), ' ');
-        os.width(4); os << std::right << s.bpw << "   ";
-        os.width(9); os << std::right << s.num_centroids << "  ";
+        if (pad > 0)
+            os << std::string(static_cast<size_t>(pad), ' ');
+        os.width(4);
+        os << std::right << s.bpw << "   ";
+        os.width(9);
+        os << std::right << s.num_centroids << "  ";
         os << (s.lossless ? "Yes" : "No ") << "      ";
         os << (s.grouped ? "Yes" : "No ") << "     ";
-        os.width(7); os << std::right << s.group_size << "  ";
-        os.width(10); os << std::right << s.est_mse << "  ";
+        os.width(7);
+        os << std::right << s.group_size << "  ";
+        os.width(10);
+        os << std::right << s.est_mse << "  ";
         os << s.description << "\n";
     }
     return os.str();
 }
 
-FormatDescriptor FormatRegistry::parse_format_name(const std::string& name) {
-    const auto& singles = get_all_singles();
+FormatDescriptor FormatRegistry::parse_format_name(const std::string & name) {
+    const auto & singles = get_all_singles();
     // Single-format parser: looks up registered SINGLES (get_all_singles())
     // only. Accepts case variations and '_'/'.' punctuation variations of a
     // registered single's canonical name (e.g. Q_1, Q_G_4, q.g.4...). Mix /
@@ -529,19 +623,22 @@ FormatDescriptor FormatRegistry::parse_format_name(const std::string& name) {
     // Q_MX_* / Q_G_MX_*. Retired/legacy spellings are remapped at the wire
     // layer (format_compat.h), not here. Normalization removes '_' and '.'
     // and uppercases, collapsing the spellings to one key.
-    auto norm = [](const std::string& s) {
+    auto norm = [](const std::string & s) {
         std::string o;
         o.reserve(s.size());
         for (char c : s) {
-            if (c == '_' || c == '.') continue;
-            o.push_back((char)std::toupper((unsigned char)c));
+            if (c == '_' || c == '.')
+                continue;
+            o.push_back((char) std::toupper((unsigned char) c));
         }
         return o;
     };
     const std::string want = norm(name);
-    for (const auto& s : singles) {
-        if (s.name == name) return s;
-        if (norm(s.name) == want) return s;
+    for (const auto & s : singles) {
+        if (s.name == name)
+            return s;
+        if (norm(s.name) == want)
+            return s;
     }
     // Operation Clean L3: a miss used to return a default FormatDescriptor
     // (id Q_32) - a silent default that let a typo'd name silently quantize
@@ -556,22 +653,23 @@ FormatDescriptor FormatRegistry::parse_format_name(const std::string& name) {
 // metadata and are never serialized to disk by the canonical path). The
 // reported size is therefore the ACTUAL stored byte count — never a
 // round-up of the nominal BPW claim.
-size_t FormatRegistry::serialized_size_bytes(const QuantResult& qr) {
-    if (!qr.success || qr.num_elements <= 0) return 0;
+size_t FormatRegistry::serialized_size_bytes(const QuantResult & qr) {
+    if (!qr.success || qr.num_elements <= 0)
+        return 0;
     return qr.indices.size() + qr.codebook.size();
 }
 
-float FormatRegistry::actual_bpw(const QuantResult& qr) {
-    if (qr.num_elements <= 0) return 0.0f;
-    return 8.0f * static_cast<float>(serialized_size_bytes(qr)) /
-           static_cast<float>(qr.num_elements);
+float FormatRegistry::actual_bpw(const QuantResult & qr) {
+    if (qr.num_elements <= 0)
+        return 0.0f;
+    return 8.0f * static_cast<float>(serialized_size_bytes(qr)) / static_cast<float>(qr.num_elements);
 }
 
 FormatRegistry::MixBlockPlan FormatRegistry::allocate_mix_blocks(
-        const MixDescriptor& mix, const float* data, int64_t n,
-        int block_size, const std::vector<int64_t>* shape) {
+    const MixDescriptor & mix, const float * data, int64_t n, int block_size, const std::vector<int64_t> * shape) {
     MixBlockPlan plan;
-    if (!data || n <= 0 || mix.num_tiers <= 0) return plan;
+    if (!data || n <= 0 || mix.num_tiers <= 0)
+        return plan;
     const int bs = block_size > 0 ? block_size : 256;
 
     // Member ladder in ascending claimed-BPW order: every block starts on the
@@ -582,62 +680,64 @@ FormatRegistry::MixBlockPlan FormatRegistry::allocate_mix_blocks(
     const RegFormat tiers[4] = { mix.tier1_fmt, mix.tier2_fmt, mix.tier3_fmt, mix.tier4_fmt };
     for (int i = 0; i < mix.num_tiers && i < 4; i++)
         ladder.push_back(regformat_to_format(tiers[i]));
-    std::sort(ladder.begin(), ladder.end(),
-              [](Format a, Format b) { return format_bpw(a) < format_bpw(b); });
+    std::sort(ladder.begin(), ladder.end(), [](Format a, Format b) { return format_bpw(a) < format_bpw(b); });
     ladder.erase(std::unique(ladder.begin(), ladder.end()), ladder.end());
-    if (ladder.empty()) return plan;
-    const int tiers_n = (int)ladder.size();
+    if (ladder.empty())
+        return plan;
+    const int tiers_n = (int) ladder.size();
 
     // Block segmentation. Rank-2 tensors whose column count is below the
     // block size get one block per ROW (per-row scales, row/column-aligned);
     // everything else is flat fixed-size blocks, which are row-aligned
     // whenever the block size divides the column count.
-    struct Seg { int64_t start; int64_t len; };
+    struct Seg {
+        int64_t start;
+        int64_t len;
+    };
     std::vector<Seg> segs;
     if (shape && shape->size() >= 2 && (*shape)[1] > 0 && (*shape)[1] < bs) {
         const int64_t cols = (*shape)[1];
         const int64_t rows = n / cols;
-        segs.reserve((size_t)rows);
-        for (int64_t r = 0; r < rows; r++) segs.push_back({ r * cols, cols });
-        if (rows * cols < n) segs.push_back({ rows * cols, n - rows * cols });
+        segs.reserve((size_t) rows);
+        for (int64_t r = 0; r < rows; r++)
+            segs.push_back({ r * cols, cols });
+        if (rows * cols < n)
+            segs.push_back({ rows * cols, n - rows * cols });
     } else {
         const int64_t nb = (n + bs - 1) / bs;
-        segs.reserve((size_t)nb);
+        segs.reserve((size_t) nb);
         for (int64_t b = 0; b < nb; b++)
             segs.push_back({ b * bs, std::min<int64_t>(bs, n - b * bs) });
     }
-    const int nb = (int)segs.size();
+    const int nb = (int) segs.size();
 
     // HARD byte budget: the claimed effective BPW is a cap that is never
     // exceeded; bytes are spent only where they buy measurable quality.
     // effective_bpw carries the WIRE BPW (types.h format_bpw of the compound
     // mix id — e.g. Q_G_MX_3_K_M = 3.50), never the nominal label, so this
     // budget is the true on-disk cap for both plain and grouped ladders.
-    const int64_t budget =
-        (int64_t)std::ceil((double)mix.effective_bpw * (double)n / 8.0);
+    const int64_t budget = (int64_t) std::ceil((double) mix.effective_bpw * (double) n / 8.0);
 
     // Measure each member format on every block with the CANONICAL block
     // codec (quantize_block_all/dequantize_block_all — the exact codec the
     // .quant writer uses), so the benefit estimate matches the stored quality.
     // bytes[b][t] = ACTUAL canonical stored bytes (indices + codebook, never
     // the nominal claimed-bpw round-up); mse[b][t] = measured MSE.
-    std::vector<std::vector<int64_t>> bytes((size_t)nb);
-    std::vector<std::vector<float>> mse((size_t)nb);
+    std::vector<std::vector<int64_t>> bytes((size_t) nb);
+    std::vector<std::vector<float>> mse((size_t) nb);
     for (int b = 0; b < nb; b++) {
-        bytes[(size_t)b].resize((size_t)tiers_n);
-        mse[(size_t)b].resize((size_t)tiers_n, 1e30f);
+        bytes[(size_t) b].resize((size_t) tiers_n);
+        mse[(size_t) b].resize((size_t) tiers_n, 1e30f);
         for (int t = 0; t < tiers_n; t++) {
-            const Format f = ladder[(size_t)t];
-            const int64_t blen = segs[(size_t)b].len;
+            const Format f = ladder[(size_t) t];
+            const int64_t blen = segs[(size_t) b].len;
             std::vector<uint8_t> idx, cb;
-            if (!quantize_block_all(f, data + segs[(size_t)b].start, (int)blen, idx, cb))
+            if (!quantize_block_all(f, data + segs[(size_t) b].start, (int) blen, idx, cb))
                 continue;
-            bytes[(size_t)b][(size_t)t] = (int64_t)(idx.size() + cb.size());
-            std::vector<float> dq((size_t)blen);
-            dequantize_block_all(f, idx.data(), idx.size(), cb.data(), cb.size(),
-                                 (uint32_t)blen, dq.data());
-            mse[(size_t)b][(size_t)t] =
-                measure_mse(data + segs[(size_t)b].start, dq.data(), blen);
+            bytes[(size_t) b][(size_t) t] = (int64_t) (idx.size() + cb.size());
+            std::vector<float> dq((size_t) blen);
+            dequantize_block_all(f, idx.data(), idx.size(), cb.data(), cb.size(), (uint32_t) blen, dq.data());
+            mse[(size_t) b][(size_t) t] = measure_mse(data + segs[(size_t) b].start, dq.data(), blen);
         }
     }
 
@@ -652,49 +752,62 @@ FormatRegistry::MixBlockPlan FormatRegistry::allocate_mix_blocks(
     // A candidate is accepted only if it measurably reduces MSE and the
     // added bytes still fit, so the final plan never exceeds the budget.
     // (Lazy revalidation at pop keeps queue entries honest as states move.)
-    std::vector<int> state((size_t)nb, 0);
+    std::vector<int> state((size_t) nb, 0);
     int64_t used = 0;
-    for (int b = 0; b < nb; b++) used += bytes[(size_t)b][0];
+    for (int b = 0; b < nb; b++)
+        used += bytes[(size_t) b][0];
 
-    struct Cand { float ratio; int b; int t; };
+    struct Cand {
+        float ratio;
+        int b;
+        int t;
+    };
     struct Cmp {
-        bool operator()(const Cand& a, const Cand& c) const {
-            if (a.ratio != c.ratio) return a.ratio < c.ratio;
+        bool operator()(const Cand & a, const Cand & c) const {
+            if (a.ratio != c.ratio)
+                return a.ratio < c.ratio;
             return a.t < c.t;  // priority-wise: prefer the more precise tier on ties
         }
     };
     std::priority_queue<Cand, std::vector<Cand>, Cmp> pq;
     auto push_cand = [&](int b, int t) {
-        if (t <= state[(size_t)b] || t >= tiers_n) return;
-        const int64_t added = bytes[(size_t)b][(size_t)t] - bytes[(size_t)b][(size_t)state[(size_t)b]];
-        if (added <= 0 || used + added > budget) return;  // unaffordable (only gets worse)
-        const float benefit = mse[(size_t)b][(size_t)state[(size_t)b]] - mse[(size_t)b][(size_t)t];
-        if (!(benefit > 0.0f)) return;  // no measurable improvement
-        pq.push({ benefit / (float)added, b, t });
+        if (t <= state[(size_t) b] || t >= tiers_n)
+            return;
+        const int64_t added = bytes[(size_t) b][(size_t) t] - bytes[(size_t) b][(size_t) state[(size_t) b]];
+        if (added <= 0 || used + added > budget)
+            return;  // unaffordable (only gets worse)
+        const float benefit = mse[(size_t) b][(size_t) state[(size_t) b]] - mse[(size_t) b][(size_t) t];
+        if (!(benefit > 0.0f))
+            return;  // no measurable improvement
+        pq.push({ benefit / (float) added, b, t });
     };
-    for (int b = 0; b < nb; b++) push_cand(b, state[(size_t)b] + 1);
+    for (int b = 0; b < nb; b++)
+        push_cand(b, state[(size_t) b] + 1);
     while (!pq.empty()) {
         const Cand c = pq.top();
         pq.pop();
-        if (c.t <= state[(size_t)c.b] || c.t >= tiers_n) continue;
-        const int64_t added = bytes[(size_t)c.b][(size_t)c.t] - bytes[(size_t)c.b][(size_t)state[(size_t)c.b]];
-        if (added <= 0 || used + added > budget) continue;
-        const float benefit = mse[(size_t)c.b][(size_t)state[(size_t)c.b]] - mse[(size_t)c.b][(size_t)c.t];
-        if (!(benefit > 0.0f)) continue;
+        if (c.t <= state[(size_t) c.b] || c.t >= tiers_n)
+            continue;
+        const int64_t added = bytes[(size_t) c.b][(size_t) c.t] - bytes[(size_t) c.b][(size_t) state[(size_t) c.b]];
+        if (added <= 0 || used + added > budget)
+            continue;
+        const float benefit = mse[(size_t) c.b][(size_t) state[(size_t) c.b]] - mse[(size_t) c.b][(size_t) c.t];
+        if (!(benefit > 0.0f))
+            continue;
         used += added;
-        state[(size_t)c.b] = c.t;
+        state[(size_t) c.b] = c.t;
         push_cand(c.b, c.t + 1);
     }
 
-    plan.formats.resize((size_t)nb);
-    plan.block_starts.resize((size_t)nb);
-    plan.block_lens.resize((size_t)nb);
+    plan.formats.resize((size_t) nb);
+    plan.block_starts.resize((size_t) nb);
+    plan.block_lens.resize((size_t) nb);
     for (int b = 0; b < nb; b++) {
-        plan.formats[(size_t)b] = ladder[(size_t)state[(size_t)b]];
-        plan.block_starts[(size_t)b] = segs[(size_t)b].start;
-        plan.block_lens[(size_t)b] = segs[(size_t)b].len;
+        plan.formats[(size_t) b] = ladder[(size_t) state[(size_t) b]];
+        plan.block_starts[(size_t) b] = segs[(size_t) b].start;
+        plan.block_lens[(size_t) b] = segs[(size_t) b].len;
     }
     return plan;
 }
 
-} // namespace quant
+}  // namespace quant

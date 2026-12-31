@@ -2296,8 +2296,8 @@ bool gguf_to_quant_streaming(const std::string & input_path, const BridgeConfig 
         // FHM1 config blob: Hadamard metadata so engines can un-rotate
         // folded-basis native blocks at load (QUANT_FLAG_HADAMARD_FOLDED).
         auto put_u32 = [&](uint32_t v) {
-            const uint8_t b[4] = { static_cast<uint8_t>(v), static_cast<uint8_t>(v >> 8),
-                                   static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 24) };
+            const uint8_t b[4] = { static_cast<uint8_t>(v), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v >> 16),
+                                   static_cast<uint8_t>(v >> 24) };
             folded_cfg.insert(folded_cfg.end(), b, b + 4);
         };
         auto put_i64 = [&](int64_t v) {
@@ -2309,7 +2309,7 @@ bool gguf_to_quant_streaming(const std::string & input_path, const BridgeConfig 
             folded_cfg.insert(folded_cfg.end(), s.begin(), s.end());
         };
         folded_cfg.insert(folded_cfg.end(), { 'F', 'H', 'M', '1' });
-        put_u32(1); // version
+        put_u32(1);  // version
         put_u32(hi.block_size);
         folded_cfg.push_back(hi.gdn_v_grouped ? 1 : 0);
         folded_cfg.insert(folded_cfg.end(), { 0, 0, 0 });
@@ -2347,7 +2347,10 @@ bool gguf_to_quant_streaming(const std::string & input_path, const BridgeConfig 
         quant::Format bestf = cfg.format;
         for (int id = 0; id < FORMAT_ID_SLOTS; ++id) {
             quant::Format f = static_cast<quant::Format>(id);
-            if (!format_is_valid(f) || !format_codec_available(f))
+            // Security audit 2: mirror pick_single_format_for_target's full
+            // contract — live, not LOCKED (D-35 writer-refuse), not
+            // quarantined (D-13), codec-available.
+            if (!format_is_valid(f) || format_is_locked(f) || format_is_quarantined(f) || !format_codec_available(f))
                 continue;
             float b = format_bpw(f);
             if (b <= cfg.target_bpw && b > best) {
@@ -2516,8 +2519,8 @@ bool gguf_to_quant_streaming(const std::string & input_path, const BridgeConfig 
 
         // block plan + quantize + stream
         quant::FormatRegistry::MixBlockPlan plan;
-        const std::vector<quant::Format> fmts =
-            allocate_tensor_formats(at.name, numel, at.data.data(), bs, base_fmt, mix, &plan, &at.shape, cfg.force_format);
+        const std::vector<quant::Format> fmts = allocate_tensor_formats(at.name, numel, at.data.data(), bs, base_fmt,
+                                                                        mix, &plan, &at.shape, cfg.force_format);
         int num_blocks = (int) plan.block_starts.size();
         if (num_blocks == 0) {
             quant::TensorEntry te;
