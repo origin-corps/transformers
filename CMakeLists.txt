@@ -661,13 +661,40 @@ if(QUANT_CUDA AND QUANT_CUDA_TILED)
     # simple: the driver picks the best matching image from the fatbin.
     set(_cuda_tiled_cubin "${CMAKE_BINARY_DIR}/quant_cuda_tiled.cubin")
     set(_cuda_tiled_hdr "${CMAKE_BINARY_DIR}/quant_cuda_tiled_cubin.h")
+    # W2.2c: gencode list must be driven by the ACTUAL nvcc version. Kaggle's
+    # T4 image ships CUDA 11.8 where compute_89/90 are unparseable and the
+    # build dies exactly as observed (v3, 2027-01-01). Parse --version at
+    # configure time and emit only the archs this nvcc understands.
+    execute_process(COMMAND "${NVCC_EXECUTABLE}" --version
+                    OUTPUT_VARIABLE _nvcc_version_out
+                    ERROR_QUIET)
+    string(REGEX MATCH "release ([0-9]+)\\.([0-9]+)" _nvcc_match "${_nvcc_version_out}")
+    set(_cuda_major "${CMAKE_MATCH_1}")
+    set(_cuda_minor "${CMAKE_MATCH_2}")
+    if(NOT _cuda_major)
+      message(WARNING "nvcc --version unparseable; tiled CUDA disabled")
+      set(_cuda_tiled_ok OFF)
+    else()
+      set(_cuda_tiled_ok ON)
+      set(_cuda_gencodes "-gencode;arch=compute_75,code=sm_75")
+      if(_cuda_major GREATER 11 OR (_cuda_major EQUAL 11 AND _cuda_minor GREATER_EQUAL 1))
+        list(APPEND _cuda_gencodes "-gencode;arch=compute_80,code=sm_80")
+      endif()
+      if(_cuda_major GREATER 11 OR (_cuda_major EQUAL 11 AND _cuda_minor GREATER_EQUAL 8))
+        list(APPEND _cuda_gencodes "-gencode;arch=compute_89,code=sm_89")
+      endif()
+      if(_cuda_major GREATER_EQUAL 12)
+        list(APPEND _cuda_gencodes "-gencode;arch=compute_90,code=sm_90")
+      endif()
+      message(STATUS "nvcc CUDA ${_cuda_major}.${_cuda_minor} -> tiled gencodes: ${_cuda_gencodes}")
+    endif()
+    set(_cuda_tiled_cubin "${CMAKE_BINARY_DIR}/quant_cuda_tiled.cubin")
+    set(_cuda_tiled_hdr "${CMAKE_BINARY_DIR}/quant_cuda_tiled_cubin.h")
+    if(_cuda_tiled_ok)
     add_custom_command(
       OUTPUT "${_cuda_tiled_cubin}" "${_cuda_tiled_hdr}"
       COMMAND "${NVCC_EXECUTABLE}" -cubin
-              -gencode arch=compute_75,code=sm_75
-              -gencode arch=compute_80,code=sm_80
-              -gencode arch=compute_89,code=sm_89
-              -gencode arch=compute_90,code=sm_90
+              ${_cuda_gencodes}
               -o "${_cuda_tiled_cubin}"
               "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/cuda/kernels.cu"
       COMMAND ${CMAKE_COMMAND}
@@ -684,6 +711,7 @@ if(QUANT_CUDA AND QUANT_CUDA_TILED)
     add_dependencies(quant_gpu quant_cuda_tiled_gen)
     target_include_directories(quant_gpu PRIVATE "${CMAKE_BINARY_DIR}")
     target_compile_definitions(quant_gpu PRIVATE QUANT_HAS_CUDA_TILED)
+    endif()  # _cuda_tiled_ok
   else()
     message(STATUS "nvcc not found: tiled CUDA kernels disabled, PTX fallback stays")
   endif()
