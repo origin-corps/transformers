@@ -645,6 +645,50 @@ if(QUANT_CUDA)
   target_compile_definitions(quant_backend PRIVATE QUANT_USE_CUDA)
 endif()
 
+# W2.2 CUDA depth: nvcc-compiled tiled kernels. When nvcc exists at configure
+# time, src/backend/cuda/kernels.cu is compiled to a cubin for the archs the
+# build targets and embedded as a byte array (quant_cuda_tiled_cubin.h).
+# The runtime prefers the cubin's gemm_tiled_kernel and falls back to the
+# embedded PTX gemm_kernel on any host/arch without it — the PTX path is
+# never removed.
+option(QUANT_CUDA_TILED "Build nvcc-compiled tiled CUDA kernels when nvcc is available" ON)
+if(QUANT_CUDA AND QUANT_CUDA_TILED)
+  find_program(NVCC_EXECUTABLE nvcc)
+  if(NVCC_EXECUTABLE)
+    message(STATUS "nvcc found: ${NVCC_EXECUTABLE} -> building tiled CUDA kernels")
+    # Fatbin the archs the release matrix targets; sm_75 covers T4, 80 Ampere,
+    # 89 Ada, 90 Hopper. One cubin with multiple targets keeps the runtime
+    # simple: the driver picks the best matching image from the fatbin.
+    set(_cuda_tiled_cubin "${CMAKE_BINARY_DIR}/quant_cuda_tiled.cubin")
+    set(_cuda_tiled_hdr "${CMAKE_BINARY_DIR}/quant_cuda_tiled_cubin.h")
+    add_custom_command(
+      OUTPUT "${_cuda_tiled_cubin}" "${_cuda_tiled_hdr}"
+      COMMAND "${NVCC_EXECUTABLE}" -cubin
+              -gencode arch=compute_75,code=sm_75
+              -gencode arch=compute_80,code=sm_80
+              -gencode arch=compute_89,code=sm_89
+              -gencode arch=compute_90,code=sm_90
+              -o "${_cuda_tiled_cubin}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/cuda/kernels.cu"
+      COMMAND ${CMAKE_COMMAND}
+              -DINPUT=${_cuda_tiled_cubin}
+              -DOUTPUT=${_cuda_tiled_hdr}
+              -DNAMESPACE=quant_cuda_tiled::array
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/cuda/kernels.cu"
+              "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake"
+      COMMENT "nvcc: tiled CUDA kernels -> cubin -> embedded header"
+      VERBATIM)
+    add_custom_target(quant_cuda_tiled_gen DEPENDS "${_cuda_tiled_hdr}")
+    target_sources(quant_gpu PRIVATE "${_cuda_tiled_hdr}")
+    add_dependencies(quant_gpu quant_cuda_tiled_gen)
+    target_include_directories(quant_gpu PRIVATE "${CMAKE_BINARY_DIR}")
+    target_compile_definitions(quant_gpu PRIVATE QUANT_HAS_CUDA_TILED)
+  else()
+    message(STATUS "nvcc not found: tiled CUDA kernels disabled, PTX fallback stays")
+  endif()
+endif()
+
 # Optional backend paths (dlopen-based backends; SDK presence is probed at
 # runtime, these options compile in the matching QUANT_USE_* path for
 # release flavor builds. Default OFF keeps standard builds unchanged.)

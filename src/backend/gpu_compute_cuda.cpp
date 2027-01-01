@@ -9,6 +9,11 @@
 #include <string>
 #include <vector>
 
+#if defined(QUANT_HAS_CUDA_TILED)
+// W2.2: nvcc-compiled tiled kernels (generated at build time; see CMakeLists).
+#    include "quant_cuda_tiled_cubin.h"
+#endif
+
 #if defined(_WIN32)
 #    define WIN32_LEAN_AND_MEAN
 #    define NOMINMAX
@@ -653,6 +658,11 @@ struct GPUComputeCuda::Impl {
 
     CUfunction f_gemm, f_relu, f_silu, f_gelu, f_add, f_mul, f_scale, f_fill, f_softmax, f_rmsnorm;
     CUfunction f_layernorm, f_rope, f_attention, f_reduce_sum, f_reduce_max, f_moe_gather, f_moe_scatter;
+#if defined(QUANT_HAS_CUDA_TILED)
+    CUmodule module_tiled = nullptr;
+    CUfunction f_gemm_tiled = nullptr;
+    CUfunction f_flash_tiled = nullptr;
+#endif
     PFN_cuMemGetInfo cuMemGetInfo = nullptr;
     PFN_cuMemHostRegister cuMemHostRegister = nullptr;
     PFN_cuMemHostUnregister cuMemHostUnregister = nullptr;
@@ -803,6 +813,18 @@ struct GPUComputeCuda::Impl {
         }
 
         cuModuleGetFunction(&f_gemm, module, "gemm_kernel");
+#if defined(QUANT_HAS_CUDA_TILED)
+        // W2.2: load the cubin next to the PTX. Failure is non-fatal: the PTX
+        // gemm_kernel stays the always-available path (honest fallback, no
+        // silent stub — f_gemm_tiled stays null and gemm() logs once).
+        if (cuModuleLoadData(&module_tiled, quant_cuda_tiled::array::data) == CUDA_SUCCESS && module_tiled) {
+            if (cuModuleGetFunction(&f_gemm_tiled, module_tiled, "gemm_tiled_kernel") != CUDA_SUCCESS)
+                f_gemm_tiled = nullptr;
+            if (cuModuleGetFunction(&f_flash_tiled, module_tiled, "flash_attention_cuda_kernel") != CUDA_SUCCESS)
+                f_flash_tiled = nullptr;
+        }
+#endif
+
         cuModuleGetFunction(&f_relu, module, "relu_kernel");
         cuModuleGetFunction(&f_silu, module, "silu_kernel");
         cuModuleGetFunction(&f_gelu, module, "gelu_kernel");
@@ -919,6 +941,15 @@ void GPUComputeCuda::gemm(
     CUdeviceptr dA = (CUdeviceptr) A, dB = (CUdeviceptr) B, dC = (CUdeviceptr) C;
     uint32_t uM = checked_u32(M, "M"), uN = checked_u32(N, "N"), uK = checked_u32(K, "K");
     void * args[] = { &alpha, &dA, &dB, &beta, &dC, &uM, &uN, &uK };
+#if defined(QUANT_HAS_CUDA_TILED)
+    // W2.2: prefer the nvcc-built tiled kernel; fall back to the PTX gemm.
+    if (impl_->f_gemm_tiled) {
+        unsigned int tx = (unsigned int) ((N + 31) / 32);
+        unsigned int ty = (unsigned int) ((M + 31) / 32);
+        impl_->cuLaunchKernel(impl_->f_gemm_tiled, tx, ty, 1, 256, 1, 1, 0, impl_->compute_stream, args, nullptr);
+        return;
+    }
+#endif
     unsigned int gx = (unsigned int) ((N + 15) / 16);
     unsigned int gy = (unsigned int) ((M + 15) / 16);
     impl_->cuLaunchKernel(impl_->f_gemm, gx, gy, 1, 16, 16, 1, 0, impl_->compute_stream, args, nullptr);
