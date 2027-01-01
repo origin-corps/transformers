@@ -425,6 +425,10 @@ void AutogradEngine::backward(Tensor& loss) {
             }
             if (pmit != param_map_.end() && pmit->second->data() == inp.data()) {
                 Tensor* orig = pmit->second;
+                // Routed experts may all read a flattened view of the same
+                // parameter. Restore the registered shape before accumulating.
+                if (!(orig->shape() == grad_outputs[i].shape()) && orig->numel() == grad_outputs[i].numel())
+                    grad_outputs[i] = grad_outputs[i].reshape(orig->shape());
                 bool same_shape = orig->shape() == grad_outputs[i].shape();
                 if (!same_shape) g_guard_shape_mismatch++;
                 if (!orig->has_grad()) {
