@@ -1,5 +1,6 @@
 // test_moe_training.cpp — MoETrainer train_step + metrics
 #include "quant/moe_trainer.h"
+#include "quant/autograd.h"
 #include "quant/moe_model.h"
 #include "quant/moe_variants.h"
 #include "quant/optimizer.h"
@@ -12,9 +13,100 @@
 
 using namespace quant;
 
+static void check_sparse_routing() {
+    constexpr int64_t T = 4, D = 4, E = 4, K = 2;
+    moe::MoEAllConfig cfg;
+    cfg.num_experts = E;
+    cfg.top_k = K;
+    cfg.expert_hidden_size = 8;
+    moe::SparseMoE layer(D, cfg);
+    Tensor x({2, 2, D});
+    const float inputs[T][D] = {
+        {1.2f, 0.7f, 0.2f, 0.1f}, {0.6f, 0.1f, 1.1f, 0.2f},
+        {0.1f, 0.9f, 0.6f, 0.3f}, {0.8f, 1.0f, 0.2f, 0.1f}
+    };
+    std::memcpy(x.data(), inputs, sizeof(inputs));
+    layer.router_weight.weight.zero_();
+    for (int64_t e = 0; e < E; ++e) {
+        layer.router_weight.weight.data<float>()[e * D + e] = 1.0f;
+        auto& expert = layer.experts[e];
+        expert.gate_proj.weight.fill(0.2f);
+        expert.up_proj.weight.fill(0.3f);
+        expert.down_proj.weight.fill(0.1f * (float)(e + 1));
+    }
+
+    auto& engine = AutogradEngine::instance();
+    engine.reset();
+    AutogradEngine::set_enabled(true);
+    auto& expert = layer.experts[0];
+    Tensor* params[] = {&x, &layer.router_weight.weight, &expert.gate_proj.weight,
+                        &expert.up_proj.weight, &expert.down_proj.weight, &layer.experts[3].down_proj.weight};
+    for (auto* p : params) {
+        p->requires_grad(true);
+        engine.register_parameter(p);
+    }
+    auto result = layer.forward(x);
+    Tensor upstream(x.shape());
+    for (int64_t i = 0; i < upstream.numel(); ++i)
+        upstream.data<float>()[i] = (float)(i + 1) / 16.0f;
+    result.output.set_grad(upstream);
+    engine.backward(result.output);
+    engine.reset();
+    AutogradEngine::set_enabled(false);
+
+    // Stable top-k margins let us differentiate the dense masked oracle
+    // without crossing a routing boundary.
+    auto reference = [&]() {
+        Tensor ids, weights;
+        auto flat = x.reshape({T, D});
+        moe::softmax_with_topk(layer.router_weight.forward(flat), K, ids, weights);
+        Tensor out({T, D});
+        for (int64_t e = 0; e < E; ++e) {
+            auto y = layer.experts[e].forward(flat);
+            for (int64_t i = 0; i < T * K; ++i) {
+                if (ids.data<int64_t>()[i] != e) continue;
+                for (int64_t d = 0; d < D; ++d) {
+                    const int64_t j = (i / K) * D + d;
+                    out.data<float>()[j] += weights.data<float>()[i] * y.data<float>()[j];
+                }
+            }
+        }
+        return out;
+    };
+    auto expected = reference();
+    for (int64_t i = 0; i < T * D; ++i)
+        TEST_CHECK_CLOSE(result.output.data<float>()[i], expected.data<float>()[i], 1e-6, "top-k matches dense mask");
+    TEST_CHECK(result.tokens_dropped == 0, "top-k does not drop tokens");
+    TEST_CHECK(!params[5]->has_grad(), "idle expert stays off the graph");
+    auto objective = [&]() {
+        auto y = reference();
+        double sum = 0.0;
+        for (int64_t i = 0; i < T * D; ++i) sum += (double)y.data<float>()[i] * upstream.data<float>()[i];
+        return sum;
+    };
+    const char* names[] = {"input", "router", "gate", "up", "down"};
+    for (int i = 0; i < 5; ++i) {
+        Tensor& p = *params[i];
+        TEST_CHECK(p.has_grad(), names[i]);
+        if (!p.has_grad()) continue;
+        TEST_CHECK(p.grad().shape() == p.shape(), "gradient has original parameter shape");
+        for (int64_t j = 0; j < p.numel(); ++j) {
+            float& v = p.data<float>()[j];
+            const float orig = v, eps = 0.002f;
+            v = orig + eps;
+            double plus = objective();
+            v = orig - eps;
+            double minus = objective();
+            v = orig;
+            TEST_CHECK_CLOSE(p.grad().data<float>()[j], (plus - minus) / (2 * eps), 3e-4, names[i]);
+        }
+    }
+}
+
 int main() {
     setvbuf(stdout, NULL, _IONBF, 0);
     TEST_SUITE("moe_training");
+    check_sparse_routing();
     printf("=== MoE training test ===\n\n");
     fflush(stdout);
 
