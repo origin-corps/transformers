@@ -640,6 +640,8 @@ set_tests_properties(test_runtime_blockers PROPERTIES LABELS "inference;tc")
 
 # ── Phase 11 missing tests B (J7) ──
 add_quant_test_full(test_autograd test_autograd.cpp quant_model ${_long_timeout})
+add_quant_test_full(test_attention_grads attention_grads_test.cpp quant_model ${_long_timeout})
+set_tests_properties(test_attention_grads PROPERTIES LABELS "training;autograd")
 set_tests_properties(test_autograd PROPERTIES LABELS "training")
 # Unsloth-derived recipe reviews (independent C++20 implementations; no Python/Triton paste).
 add_quant_test_full(test_unsloth_training test_unsloth_training.cpp quant_model ${_default_timeout})
