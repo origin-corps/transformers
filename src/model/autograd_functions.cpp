@@ -70,18 +70,19 @@ std::vector<Tensor> ScaledDotProductAttentionFunction::forward(const std::vector
             int64_t h_base = (b * H_ + h) * S_ * S_full_;
             for (int64_t s = 0; s < S_; s++) {
                 int64_t row = h_base + s * S_full_;
-                softmax_forward_avx2(wd + row, sd + row, S_full_);
                 if (causal) {
-                    for (int64_t t = s + 1; t < S_full_; t++)
+                    // Compute multiplier (same family as the causal-skip
+                    // patch): a causal row has s+1 live entries; the old
+                    // path softmaxed the full S_full row and then
+                    // renormalized (~4S work per row where 3(s+1) suffices).
+                    // Masked entries are still zeroed so the buffer
+                    // invariant downstream readers rely on holds.
+                    const int64_t live = s + 1;
+                    softmax_forward_avx2(wd + row, sd + row, live);
+                    for (int64_t t = live; t < S_full_; t++)
                         wd[row + t] = 0.0f;
-                    float z = 0.0f;
-                    for (int64_t t = 0; t <= s && t < S_full_; t++)
-                        z += wd[row + t];
-                    if (z > 0.0f) {
-                        float inv = 1.0f / z;
-                        for (int64_t t = 0; t <= s && t < S_full_; t++)
-                            wd[row + t] *= inv;
-                    }
+                } else {
+                    softmax_forward_avx2(wd + row, sd + row, S_full_);
                 }
             }
         }
@@ -244,7 +245,12 @@ std::vector<Tensor> MatMulFunction::forward(const std::vector<Tensor> & inputs) 
     int64_t K = a.dim(1);
     int64_t N = b.dim(0);  // weights are stored row-major {N, K} = {out, in}
     Tensor out({ M, N }, DType::F32);
-    kernel::scalar_gemm_bt(a.data<float>(), b.data<float>(), out.data<float>(), (int) M, (int) N, (int) K);
+    // Compute multiplier: every Linear layer in the training path rode the
+    // SCALAR gemm even in an AVX2 build, while kernel::avx2_gemm_bt (the
+    // 8-wide FMA dot-product over K, same {N,K} weight layout) sat compiled
+    // and unused everywhere except one backend shim. Dispatch to it; on
+    // non-AVX2 builds its fallback is scalar_gemm_bt itself.
+    kernel::avx2_gemm_bt(a.data<float>(), b.data<float>(), out.data<float>(), (int) M, (int) N, (int) K);
     return { out };
 }
 
@@ -259,33 +265,43 @@ std::vector<Tensor> MatMulFunction::backward(const std::vector<Tensor> & grad_ou
     if (g_orig.rank() > 2) {
         g = g_orig.reshape(Shape{ M, N });
     }
-    // dA[m,k] = sum_n g[m,n] * B[n,k]   (B is {N, K})
+    // Compute multiplier (same family as M2 in forward): both backward
+    // products were naive stride-K/stride-N scalar loops while the
+    // register-blocked kernel::avx2_gemm sat unused. Re-express each as the
+    // one GEMM shape avx2_gemm speaks (A {P,Q} row-major x B {Q,R} row-major
+    // -> C {P,R}) and pay exactly one transpose per call:
+    //   dA {M,K} = g {M,N} @ B^T {K,N}     — transpose B ({N,K} -> {K,N})
+    //   dB {N,K} = g^T {N,M} @ a {M,K}     — transpose g ({M,N} -> {N,M})
+    // Fall back to the scalar loops on non-AVX2 builds (avx2_gemm itself
+    // does not fall back for the {P,R} form, unlike avx2_gemm_bt).
     Tensor ga({ M, K });
     {
-        const float * gd = g.data<float>();
+        static thread_local std::vector<float> bt;
+        const size_t need = (size_t) K * (size_t) N;
+        if (bt.size() < need)
+            bt.resize(need);
         const float * bd = b.data<float>();
-        float * ad = ga.data<float>();
-        for (int64_t m = 0; m < M; m++)
-            for (int64_t k = 0; k < K; k++) {
-                float s = 0.0f;
-                for (int64_t n = 0; n < N; n++)
-                    s += gd[m * N + n] * bd[n * K + k];
-                ad[m * K + k] = s;
-            }
+        for (int64_t n = 0; n < N; ++n) {
+            const float * row = bd + n * K;
+            for (int64_t k = 0; k < K; ++k)
+                bt[(size_t) (k * N + n)] = row[k];
+        }
+        kernel::avx2_gemm(g.data<float>(), bt.data(), ga.data<float>(), (int) M, (int) K, (int) N);
     }
     // dB[n,k] = sum_m g[m,n] * a[m,k]   (B stays {N, K})
     Tensor gb({ N, K });
     {
+        static thread_local std::vector<float> gt;
+        const size_t need = (size_t) M * (size_t) N;
+        if (gt.size() < need)
+            gt.resize(need);
         const float * gd = g.data<float>();
-        const float * ad = a.data<float>();
-        float * bd = gb.data<float>();
-        for (int64_t n = 0; n < N; n++)
-            for (int64_t k = 0; k < K; k++) {
-                float s = 0.0f;
-                for (int64_t m = 0; m < M; m++)
-                    s += gd[m * N + n] * ad[m * K + k];
-                bd[n * K + k] = s;
-            }
+        for (int64_t m = 0; m < M; ++m) {
+            const float * row = gd + m * N;
+            for (int64_t n = 0; n < N; ++n)
+                gt[(size_t) (n * M + m)] = row[n];
+        }
+        kernel::avx2_gemm(gt.data(), a.data<float>(), gb.data<float>(), (int) N, (int) K, (int) M);
     }
     return { ga, gb };
 }
