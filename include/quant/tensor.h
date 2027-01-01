@@ -77,6 +77,7 @@ public:
     }
     bool has_grad() const { return grad_ != nullptr; }
     void set_grad(const Tensor & g) { grad_ = std::make_unique<Tensor>(g); }
+    void clear_grad() { grad_.reset(); }
     void zero_grad() {
         if (grad_)
             grad_->zero_();
