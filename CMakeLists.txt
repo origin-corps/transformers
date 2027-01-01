@@ -659,7 +659,7 @@ if(QUANT_CUDA AND QUANT_CUDA_TILED)
     # Fatbin the archs the release matrix targets; sm_75 covers T4, 80 Ampere,
     # 89 Ada, 90 Hopper. One cubin with multiple targets keeps the runtime
     # simple: the driver picks the best matching image from the fatbin.
-    set(_cuda_tiled_cubin "${CMAKE_BINARY_DIR}/quant_cuda_tiled.cubin")
+    set(_cuda_tiled_cubin "${CMAKE_BINARY_DIR}/quant_cuda_tiled.fatbin")
     set(_cuda_tiled_hdr "${CMAKE_BINARY_DIR}/quant_cuda_tiled_cubin.h")
     # W2.2c: gencode list must be driven by the ACTUAL nvcc version. Kaggle's
     # T4 image ships CUDA 11.8 where compute_89/90 are unparseable and the
@@ -693,7 +693,7 @@ if(QUANT_CUDA AND QUANT_CUDA_TILED)
     if(_cuda_tiled_ok)
     add_custom_command(
       OUTPUT "${_cuda_tiled_cubin}" "${_cuda_tiled_hdr}"
-      COMMAND "${NVCC_EXECUTABLE}" -cubin
+      COMMAND "${NVCC_EXECUTABLE}" -fatbin
               ${_cuda_gencodes}
               -o "${_cuda_tiled_cubin}"
               "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/cuda/kernels.cu"
