@@ -2,13 +2,13 @@
 //
 // Covers the five standalone research prototypes (all labelled EXPERIMENTAL
 // in their headers): sparse-outlier channel (D-44 shape), codebook merger
-// (DRAFT §16.2), EAIN unit subset (T7.1), MoR toy routing, NCM level
+// (DRAFT §16.2), EIN unit subset (T7.1), MoR toy routing, NCM level
 // machinery. Every check here proves behaviour the headers claim; nothing
 // asserts quality numbers from papers (those stay paper-only).
 
 #include "quant/research_outlier.h"
 #include "quant/research_codebook_merger.h"
-#include "quant/research_eain.h"
+#include "quant/research_ein.h"
 #include "quant/research_mor.h"
 #include "quant/research_ncm.h"
 #include "quant/types.h"
@@ -151,18 +151,18 @@ void test_merger() {
     std::printf("[merger] PASS\n");
 }
 
-// ---------------- EAIN subset ----------------
-void test_eain() {
+// ---------------- EIN subset ----------------
+void test_ein() {
     using namespace quant::research;
-    EainConfig cfg;
+    EinConfig cfg;
     cfg.n_units = 6; cfg.n_inputs = 4; cfg.threshold = 0.5f; cfg.decay = 0.9f; cfg.lr = 0.1f;
-    EainUnits e(cfg);
+    EinUnits e(cfg);
     std::vector<float> x = {1.0f, -0.5f, 0.25f, 2.0f};
     std::vector<float> act(6, 0.0f);
     float pred0 = e.step(x.data(), 1.0f, act.data());
     // Dead zone: no activation may be non-zero while drive<threshold is not
     // directly observable; observable contract: activations are tanh-bounded.
-    for (float a : act) req(std::fabs(a) <= 1.0f, "EAIN activations must be tanh-bounded");
+    for (float a : act) req(std::fabs(a) <= 1.0f, "EIN activations must be tanh-bounded");
     req(e.last_rpe() == 1.0f - pred0, "RPE must equal reward - prediction");
     req(e.active_count() >= 0 && e.active_count() <= 6, "active count range");
     float imp_after = 0.0f;
@@ -171,7 +171,7 @@ void test_eain() {
 
     // Zero input from a fresh layer: drive == bias == 0 < threshold => all
     // silent (dead zone), prediction 0, RPE == reward.
-    EainUnits e0(cfg);
+    EinUnits e0(cfg);
     std::vector<float> zx(4, 0.0f), za(6, 7.0f);
     float zp = e0.step(zx.data(), 2.0f, za.data());
     for (float a : za) req(a == 0.0f, "below-threshold drive must be exactly silent");
@@ -184,21 +184,21 @@ void test_eain() {
     // this proves the implemented rule, not just the formula's intent).
     int astar = -1;
     {
-        EainUnits probe(cfg);
+        EinUnits probe(cfg);
         std::vector<float> pa(6, 0.0f);
         (void)probe.step(x.data(), 0.0f, pa.data());
         for (int u = 0; u < 6; ++u)
             if (pa[(size_t)u] != 0.0f) { astar = u; break; }
     }
     req(astar >= 0, "probe input must activate at least one unit");
-    EainUnits fresh(cfg), seasoned(cfg);
+    EinUnits fresh(cfg), seasoned(cfg);
     for (int s = 0; s < 30; ++s) {
-        EainUnits peep = seasoned;                       // read prediction w/o mutating
+        EinUnits peep = seasoned;                       // read prediction w/o mutating
         float p = peep.step(x.data(), 0.0f);             // pre-update prediction
         (void)seasoned.step(x.data(), p + 1.0f);         // exactly +1 RPE each step
     }
-    auto gate_of = [&](EainUnits& m) {
-        EainUnits peep = m;
+    auto gate_of = [&](EinUnits& m) {
+        EinUnits peep = m;
         std::vector<float> pa(6, 0.0f);
         float p = peep.step(x.data(), 0.0f, pa.data());
         float before = m.weight(astar, 0);
@@ -210,7 +210,7 @@ void test_eain() {
     };
     float gf = gate_of(fresh);
     float gs = gate_of(seasoned);
-    std::printf("[eain] unit=%d fresh gate=%.6g seasoned gate=%.6g (importance %.3g vs %.3g)\n",
+    std::printf("[ein] unit=%d fresh gate=%.6g seasoned gate=%.6g (importance %.3g vs %.3g)\n",
                 astar, gf, gs, fresh.importance(astar), seasoned.importance(astar));
     req(seasoned.importance(astar) > fresh.importance(astar),
         "seasoned unit must carry more importance");
@@ -221,9 +221,9 @@ void test_eain() {
     // Prediction error must shrink vs step 1 (learning, not noise). Lower
     // threshold here (0.1) so units actually fire on A/B (with 0.5 only one
     // unit barely activates and learning crawls — probed, honest).
-    EainConfig lcfg = cfg;
+    EinConfig lcfg = cfg;
     lcfg.threshold = 0.1f;
-    EainUnits learn(lcfg);
+    EinUnits learn(lcfg);
     std::vector<float> A = {1.0f, 1.0f, -1.0f, 0.5f};
     std::vector<float> B = {-1.0f, -1.0f, 1.0f, -0.5f};
     float first_err = 0.0f;
@@ -239,14 +239,14 @@ void test_eain() {
         tail_err += std::fabs((isA ? 1.0f : -1.0f) - p);
     }
     tail_err /= 20.0f; first_err /= 2.0f;
-    std::printf("[eain-learn] first |rpe| avg=%.4f tail=%.4f\n", first_err, tail_err);
+    std::printf("[ein-learn] first |rpe| avg=%.4f tail=%.4f\n", first_err, tail_err);
     req(tail_err < first_err, "RPE must shrink with local plastic learning");
 
     bool threw = false;
-    try { EainConfig bad = cfg; bad.decay = 1.5f; EainUnits b(bad); (void)b; }
+    try { EinConfig bad = cfg; bad.decay = 1.5f; EinUnits b(bad); (void)b; }
     catch (const quant::Error&) { threw = true; }
     req(threw, "decay outside (0,1) must throw");
-    std::printf("[eain] PASS\n");
+    std::printf("[ein] PASS\n");
 }
 
 // ---------------- MoR toy ----------------
@@ -386,7 +386,7 @@ int main() {
         std::fprintf(stderr, "[main] start merger\n");
         test_merger();
         std::fprintf(stderr, "[main] start eain\n");
-        test_eain();
+        test_ein();
         std::fprintf(stderr, "[main] start mor\n");
         test_mor();
         std::fprintf(stderr, "[main] start ncm\n");

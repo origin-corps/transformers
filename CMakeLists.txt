@@ -401,7 +401,7 @@ add_library(quant_trainer
   src/codec/qat.cpp
   src/trainer/finetune.cpp
   src/trainer/fine_tuning.cpp
-  src/trainer/research_eain.cpp
+  src/trainer/research_ein.cpp
   src/core/log_writer.cpp
   src/trainer/distributed.cpp
   src/trainer/native_weight.cpp

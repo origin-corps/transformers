@@ -8,7 +8,7 @@
 //            fallback) + greedy budget-fill.
 //   Stage 2  DP refinement — refine-until-no-gain on high-saliency regions,
 //            measured quality is the yardstick, compute-capped.
-//   Stage 3  learned router / EAIN hook (Grill stack). Default = identity
+//   Stage 3  learned router / EIN hook (Grill stack). Default = identity
 //            no-op; a router may re-rank but MUST NOT break the byte budget.
 //   Stage 4  EXACT byte-budget enforcement (D-38 G-5; D-43: "exact byte
 //            budget writer-enforced"). No drift; no 3.78125 class.

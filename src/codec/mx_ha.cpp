@@ -210,7 +210,7 @@ MxHaPlan mx_ha_allocate(const float* data, int64_t n,
         }
     }
 
-    // ---- Stage 3: learned-router / EAIN hook (default identity no-op) -------
+    // ---- Stage 3: learned-router / EIN hook (default identity no-op) -------
     // Router may re-rank assignment order; byte budget re-enforced in Stage 4.
     if (opt.router_enabled && g_router) {
         std::vector<int> perm((size_t)B);

@@ -1,6 +1,6 @@
-// EXPERIMENTAL — see include/quant/research_eain.h.
+// EXPERIMENTAL — see include/quant/research_ein.h.
 
-#include "quant/research_eain.h"
+#include "quant/research_ein.h"
 #include "quant/types.h"
 
 #include <cmath>
@@ -8,15 +8,15 @@
 
 namespace quant::research {
 
-EainUnits::EainUnits(const EainConfig& cfg) : cfg_(cfg) {
+EinUnits::EinUnits(const EinConfig& cfg) : cfg_(cfg) {
     if (cfg.n_units <= 0 || cfg.n_inputs <= 0)
-        throw Error("EainUnits: n_units/n_inputs must be > 0");
+        throw Error("EinUnits: n_units/n_inputs must be > 0");
     if (!(cfg.decay > 0.0f && cfg.decay < 1.0f))
-        throw Error("EainUnits: decay must be in (0,1)");
+        throw Error("EinUnits: decay must be in (0,1)");
     if (!(cfg.threshold >= 0.0f))
-        throw Error("EainUnits: threshold must be >= 0");
+        throw Error("EinUnits: threshold must be >= 0");
     if (!std::isfinite(cfg.lr) || cfg.lr < 0.0f)
-        throw Error("EainUnits: lr must be finite and >= 0");
+        throw Error("EinUnits: lr must be finite and >= 0");
     size_t nw = (size_t)cfg.n_units * (size_t)cfg.n_inputs;
     W_.assign(nw, 0.0f);
     // Deterministic small init (no RNG state): distinct rows so units are
@@ -34,9 +34,9 @@ EainUnits::EainUnits(const EainConfig& cfg) : cfg_(cfg) {
     readout_.assign((size_t)cfg.n_units, cfg.readout_init);
 }
 
-float EainUnits::step(const float* x, float reward, float* out_activations) {
-    if (x == nullptr) throw Error("EainUnits::step: null input");
-    if (!std::isfinite(reward)) throw Error("EainUnits::step: non-finite reward");
+float EinUnits::step(const float* x, float reward, float* out_activations) {
+    if (x == nullptr) throw Error("EinUnits::step: null input");
+    if (!std::isfinite(reward)) throw Error("EinUnits::step: non-finite reward");
     const int U = cfg_.n_units, J = cfg_.n_inputs;
     std::vector<float> act((size_t)U, 0.0f);
     float prediction = 0.0f;
@@ -76,21 +76,21 @@ float EainUnits::step(const float* x, float reward, float* out_activations) {
     return prediction;
 }
 
-float EainUnits::weight(int unit, int input) const {
+float EinUnits::weight(int unit, int input) const {
     if (unit < 0 || unit >= cfg_.n_units || input < 0 || input >= cfg_.n_inputs)
-        throw Error("EainUnits::weight: index out of range");
+        throw Error("EinUnits::weight: index out of range");
     return W_[(size_t)unit * cfg_.n_inputs + (size_t)input];
 }
-float EainUnits::importance(int unit) const {
-    if (unit < 0 || unit >= cfg_.n_units) throw Error("EainUnits::importance: out of range");
+float EinUnits::importance(int unit) const {
+    if (unit < 0 || unit >= cfg_.n_units) throw Error("EinUnits::importance: out of range");
     return importance_[(size_t)unit];
 }
-float EainUnits::threshold(int unit) const {
-    if (unit < 0 || unit >= cfg_.n_units) throw Error("EainUnits::threshold: out of range");
+float EinUnits::threshold(int unit) const {
+    if (unit < 0 || unit >= cfg_.n_units) throw Error("EinUnits::threshold: out of range");
     return threshold_[(size_t)unit];
 }
-float EainUnits::readout(int unit) const {
-    if (unit < 0 || unit >= cfg_.n_units) throw Error("EainUnits::readout: out of range");
+float EinUnits::readout(int unit) const {
+    if (unit < 0 || unit >= cfg_.n_units) throw Error("EinUnits::readout: out of range");
     return readout_[(size_t)unit];
 }
 

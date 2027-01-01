@@ -1,12 +1,12 @@
 #pragma once
 // ============================================================================
-// EXPERIMENTAL — EAIN implementable subset (TODO-TREE T7.1, FLAGSHIP F-01..F-04).
+// EXPERIMENTAL — EIN implementable subset (TODO-TREE T7.1, FLAGSHIP F-01..F-04).
 //
-// EAIN (Enhanced Artificial Intelligence Neurons) is OPEN-DESIGN in the plan
+// EIN (Enhanced Intelligence Neurons) is OPEN-DESIGN in the plan
 // tree. This module implements exactly the three pieces T7.1 names —
 // per-unit importance/decay, thresholded activation, local plasticity from
 // reward prediction error — as a standalone unit model with loud contracts.
-// It deliberately does NOT claim the rest of EAIN (soma integration detail,
+// It deliberately does NOT claim the rest of EIN (soma integration detail,
 // offline consolidation F-05, neuromodulator semantics F-06, stack choice
 // F-07): those stay open design questions and are not stubbed here.
 //
@@ -36,7 +36,7 @@
 
 namespace quant::research {
 
-struct EainConfig {
+struct EinConfig {
     int n_units = 8;
     int n_inputs = 4;
     float threshold = 0.5f;      // per-unit threshold (uniform init)
@@ -45,9 +45,9 @@ struct EainConfig {
     float readout_init = 0.0f;   // readout weights start at 0 (honest zero)
 };
 
-class EainUnits {
+class EinUnits {
 public:
-    explicit EainUnits(const EainConfig& cfg);
+    explicit EinUnits(const EinConfig& cfg);
 
     // One step: compute activations for input x (size n_inputs), learn from
     // scalar reward, return the (pre-update) reward prediction.
@@ -62,10 +62,10 @@ public:
     float readout(int unit) const;
     float last_rpe() const { return last_rpe_; }
     int active_count() const { return last_active_; }
-    const EainConfig& config() const { return cfg_; }
+    const EinConfig& config() const { return cfg_; }
 
 private:
-    EainConfig cfg_;
+    EinConfig cfg_;
     std::vector<float> W_;          // [n_units * n_inputs]
     std::vector<float> bias_;       // [n_units]
     std::vector<float> threshold_;  // [n_units]

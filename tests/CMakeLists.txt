@@ -563,7 +563,7 @@ set_tests_properties(test_fuzz_codec PROPERTIES LABELS "codec;core" TIMEOUT 3600
 add_quant_test_full(test_format_audit test_format_audit.cpp quant_kernel quant_format quant_core ${_default_timeout})
 set_tests_properties(test_format_audit PROPERTIES LABELS "codec;core")
 
-# ── EXPERIMENTAL research slice (outlier channel / codebook merger / EAIN /
+# ── EXPERIMENTAL research slice (outlier channel / codebook merger / EIN /
 #    MoR toy / NCM level machinery) — standalone, no ladder/wire claims.
 add_quant_test_full(test_research_modules test_research_modules.cpp quant_format quant_model quant_trainer quant_core ${_default_timeout})
 set_tests_properties(test_research_modules PROPERTIES LABELS "core;research")
