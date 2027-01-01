@@ -618,6 +618,17 @@ inline bool load_file(const std::string & path, File & out) {
     }
     // re-read alignment if it was captured into kv_u64 (it isn't, handled above)
 
+    // A8-06: n_tensors and per-tensor dims come straight from the file. A
+    // 40-byte crafted header could request a multi-terabyte reserve (abort
+    // via bad_alloc) or wrap numel to a small value so the downstream read
+    // undershoots the claimed extent. Bound both.
+    {
+        // Each entry is at least: u64 name-len + u32 nd + u32 type + u64
+        // offset (>= 24 bytes). Bytes remaining bound the honest maximum.
+        const uint64_t remaining = r.size > r.pos ? (uint64_t) (r.size - r.pos) : 0;
+        if (n_tensors > remaining / 24 + 1)
+            return false;
+    }
     out.tensors.reserve((size_t) n_tensors);
     for (uint64_t i = 0; i < n_tensors; i++) {
         Tensor t;
@@ -631,6 +642,8 @@ inline bool load_file(const std::string & path, File & out) {
         t.numel = 1;
         for (uint32_t d = 0; d < nd; d++) {
             uint64_t v = r.u64();
+            if (v == 0 || t.numel > UINT64_MAX / v)
+                return false;  // overflow / empty dim — a short buffer would follow
             t.dims[d] = v;
             t.numel *= v;
         }

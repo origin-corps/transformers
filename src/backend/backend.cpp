@@ -416,6 +416,22 @@ public:
         dx_->upload(B, dB);
         if (beta != 0.0f)
             dx_->upload(C, dC);
+        // Security audit 8 / A8-02: derive M/N/K only after verifying the
+        // operand shapes actually multiply out. A crafted/rank-1 A or short B
+        // made the kernel index past its uploaded buffers (raw CUdeviceptr on
+        // CUDA has no bounds checking).
+        if (A.rank() < 1 || B.rank() < 1)
+            return;
+        {
+            const int64_t kk = A.dim(A.rank() - 1);
+            const int64_t nn = B.dim(B.rank() - 1);
+            if (kk <= 0 || nn <= 0 || B.rank() < 2 || B.dim(B.rank() - 2) != kk)
+                return;
+            const int64_t mm = A.numel() / kk;
+            if (mm <= 0 || (int64_t) A.numel() != mm * kk || (int64_t) B.numel() != kk * nn ||
+                (int64_t) C.numel() < mm * nn)
+                return;
+        }
         int64_t M = A.numel() / A.dim(A.rank() - 1);
         int64_t N = B.dim(B.rank() - 1);
         int64_t K = A.dim(A.rank() - 1);
@@ -686,6 +702,22 @@ public:
         dx_->upload(B, dB);
         if (beta != 0.0f)
             dx_->upload(C, dC);
+        // Security audit 8 / A8-02: derive M/N/K only after verifying the
+        // operand shapes actually multiply out. A crafted/rank-1 A or short B
+        // made the kernel index past its uploaded buffers (raw CUdeviceptr on
+        // CUDA has no bounds checking).
+        if (A.rank() < 1 || B.rank() < 1)
+            return;
+        {
+            const int64_t kk = A.dim(A.rank() - 1);
+            const int64_t nn = B.dim(B.rank() - 1);
+            if (kk <= 0 || nn <= 0 || B.rank() < 2 || B.dim(B.rank() - 2) != kk)
+                return;
+            const int64_t mm = A.numel() / kk;
+            if (mm <= 0 || (int64_t) A.numel() != mm * kk || (int64_t) B.numel() != kk * nn ||
+                (int64_t) C.numel() < mm * nn)
+                return;
+        }
         int64_t M = A.numel() / A.dim(A.rank() - 1);
         int64_t N = B.dim(B.rank() - 1);
         int64_t K = A.dim(A.rank() - 1);
@@ -956,6 +988,22 @@ public:
         cuda_->upload(B, dB);
         if (beta != 0.0f)
             cuda_->upload(C, dC);
+        // Security audit 8 / A8-02: derive M/N/K only after verifying the
+        // operand shapes actually multiply out. A crafted/rank-1 A or short B
+        // made the kernel index past its uploaded buffers (raw CUdeviceptr on
+        // CUDA has no bounds checking).
+        if (A.rank() < 1 || B.rank() < 1)
+            return;
+        {
+            const int64_t kk = A.dim(A.rank() - 1);
+            const int64_t nn = B.dim(B.rank() - 1);
+            if (kk <= 0 || nn <= 0 || B.rank() < 2 || B.dim(B.rank() - 2) != kk)
+                return;
+            const int64_t mm = A.numel() / kk;
+            if (mm <= 0 || (int64_t) A.numel() != mm * kk || (int64_t) B.numel() != kk * nn ||
+                (int64_t) C.numel() < mm * nn)
+                return;
+        }
         int64_t M = A.numel() / A.dim(A.rank() - 1);
         int64_t N = B.dim(B.rank() - 1);
         int64_t K = A.dim(A.rank() - 1);
@@ -1236,6 +1284,22 @@ public:
         metal_->upload(B, dB);
         if (beta != 0.0f)
             metal_->upload(C, dC);
+        // Security audit 8 / A8-02: derive M/N/K only after verifying the
+        // operand shapes actually multiply out. A crafted/rank-1 A or short B
+        // made the kernel index past its uploaded buffers (raw CUdeviceptr on
+        // CUDA has no bounds checking).
+        if (A.rank() < 1 || B.rank() < 1)
+            return;
+        {
+            const int64_t kk = A.dim(A.rank() - 1);
+            const int64_t nn = B.dim(B.rank() - 1);
+            if (kk <= 0 || nn <= 0 || B.rank() < 2 || B.dim(B.rank() - 2) != kk)
+                return;
+            const int64_t mm = A.numel() / kk;
+            if (mm <= 0 || (int64_t) A.numel() != mm * kk || (int64_t) B.numel() != kk * nn ||
+                (int64_t) C.numel() < mm * nn)
+                return;
+        }
         int64_t M = A.numel() / A.dim(A.rank() - 1);
         int64_t N = B.dim(B.rank() - 1);
         int64_t K = A.dim(A.rank() - 1);
@@ -1516,6 +1580,22 @@ public:
         sycl_->upload(B, dB);
         if (beta != 0.0f)
             sycl_->upload(C, dC);
+        // Security audit 8 / A8-02: derive M/N/K only after verifying the
+        // operand shapes actually multiply out. A crafted/rank-1 A or short B
+        // made the kernel index past its uploaded buffers (raw CUdeviceptr on
+        // CUDA has no bounds checking).
+        if (A.rank() < 1 || B.rank() < 1)
+            return;
+        {
+            const int64_t kk = A.dim(A.rank() - 1);
+            const int64_t nn = B.dim(B.rank() - 1);
+            if (kk <= 0 || nn <= 0 || B.rank() < 2 || B.dim(B.rank() - 2) != kk)
+                return;
+            const int64_t mm = A.numel() / kk;
+            if (mm <= 0 || (int64_t) A.numel() != mm * kk || (int64_t) B.numel() != kk * nn ||
+                (int64_t) C.numel() < mm * nn)
+                return;
+        }
         int64_t M = A.numel() / A.dim(A.rank() - 1);
         int64_t N = B.dim(B.rank() - 1);
         int64_t K = A.dim(A.rank() - 1);
@@ -1987,6 +2067,17 @@ public:
     void gemm(float alpha, const Tensor & A, const Tensor & B, float beta, Tensor & C) override {
         if (A.numel() * B.numel() > swap_threshold_bytes) {
             // For large matrices: tile and process sequentially
+            // A8-02: same shape gate as the adapter classes (rank-1/short
+            // operands must not reach the kernel).
+            if (A.rank() < 1 || B.rank() < 1 || A.dim(A.rank() - 1) <= 0)
+                return;
+            {
+                const int64_t kk = A.dim(A.rank() - 1);
+                const int64_t nn = B.rank() >= 1 ? B.dim(B.rank() - 1) : 0;
+                if (nn <= 0 || B.rank() < 2 || B.dim(B.rank() - 2) != kk ||
+                    (int64_t) A.numel() != (A.numel() / kk) * kk || (int64_t) B.numel() < kk * nn)
+                    return;
+            }
             int64_t M = A.numel() / A.dim(A.rank() - 1);
             int64_t K = A.dim(A.rank() - 1);
             int64_t N = B.dim(B.rank() - 1);
@@ -2368,6 +2459,17 @@ public:
             zd_->upload(B.data(), dB, B.numel() * sizeof(float));
             if (beta != 0.0f)
                 zd_->upload(C.data(), dC, C.numel() * sizeof(float));
+            // A8-02: same shape gate as the adapter classes (rank-1/short
+            // operands must not reach the kernel).
+            if (A.rank() < 1 || B.rank() < 1 || A.dim(A.rank() - 1) <= 0)
+                return;
+            {
+                const int64_t kk = A.dim(A.rank() - 1);
+                const int64_t nn = B.rank() >= 1 ? B.dim(B.rank() - 1) : 0;
+                if (nn <= 0 || B.rank() < 2 || B.dim(B.rank() - 2) != kk ||
+                    (int64_t) A.numel() != (A.numel() / kk) * kk || (int64_t) B.numel() < kk * nn)
+                    return;
+            }
             int64_t M = A.numel() / A.dim(A.rank() - 1);
             int64_t N = B.dim(B.rank() - 1);
             int64_t K = A.dim(A.rank() - 1);

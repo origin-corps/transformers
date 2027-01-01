@@ -154,6 +154,16 @@ private:
                             std::string hex;
                             for (int i = 0; i < 4 && pos_ < src_.size(); i++)
                                 hex += advance();
+                            // A8-09: stoul throws on <4 digits / bad hex. An
+                            // invalid escape now fails the parse loudly (the
+                            // enclosing catch turns it into an empty value and
+                            // an error string) instead of decoding garbage.
+                            if (hex.size() != 4)
+                                throw std::runtime_error("json: truncated \\u escape");
+                            for (char hc : hex) {
+                                if (!std::isxdigit((unsigned char) hc))
+                                    throw std::runtime_error("json: non-hex \\u escape");
+                            }
                             uint32_t cp = (uint32_t) std::stoul(hex, nullptr, 16);
                             if (cp < 0x80) {
                                 result += (char) cp;

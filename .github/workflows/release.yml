@@ -74,7 +74,7 @@ jobs:
           fi
       - name: Clone
         if: ${{ steps.check.outputs.should_release == 'true' }}
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Determine tag name
@@ -85,8 +85,10 @@ jobs:
           version: ${{ github.event.inputs.version || '' }}
       - name: Create and push git tag
         if: ${{ steps.check.outputs.should_release == 'true' }}
+        env:
+          # A7-06: env indirection — never interpolate into the script body.
+          TAG: ${{ steps.tag.outputs.name }}
         run: |
-          TAG="${{ steps.tag.outputs.name }}"
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
             echo "Tag ${TAG} already exists, skipping creation"
           else
@@ -124,7 +126,7 @@ jobs:
             defines: ''
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies
@@ -138,9 +140,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -148,7 +152,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -159,7 +163,7 @@ jobs:
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies
@@ -172,9 +176,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -182,7 +188,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-cpu-scalar-x64.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -193,7 +199,7 @@ jobs:
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies
@@ -206,9 +212,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -216,7 +224,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-cpu-zendnn-x64.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -235,7 +243,7 @@ jobs:
             suffix: ubuntu-vulkan-arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies
@@ -249,9 +257,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -259,7 +269,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -291,7 +301,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends git
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Git safe directory
@@ -307,9 +317,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -317,15 +329,17 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-cuda-${{ matrix.label }}-${{ matrix.build }}.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/transformers-*.tar.gz
           archive: false
       - name: Pack CUDA runtime
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           major="${{ matrix.label }}"; major="${major%%.*}"
           mkdir -p "cudart-transformers-$TAG" dist
           cp -L /usr/local/cuda/lib64/libcudart.so.${major} "cudart-transformers-$TAG/"
@@ -333,7 +347,7 @@ jobs:
           cp -L /usr/local/cuda/lib64/libcublasLt.so.${major} "cudart-transformers-$TAG/"
           tar -czvf "dist/cudart-transformers-$TAG-bin-ubuntu-cuda-${{ matrix.label }}-${{ matrix.build }}.tar.gz" -C . "cudart-transformers-$TAG"
       - name: Upload CUDA runtime
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/cudart-*.tar.gz
           archive: false
@@ -346,7 +360,7 @@ jobs:
     # jobs queue for hours (observed twice). Target remains genuine s390x.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies (s390x cross compiler)
@@ -362,9 +376,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -372,7 +388,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-s390x.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -385,7 +401,7 @@ jobs:
     # s390x base sysroot from cdimage (the 24.04 job above stays 24.04).
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies (s390x cross compiler)
@@ -411,9 +427,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -421,7 +439,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-26.04-s390x.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -432,7 +450,7 @@ jobs:
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies (s390x cross compiler)
@@ -472,9 +490,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -484,7 +504,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-26.04-zdnn-s390x.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -495,7 +515,7 @@ jobs:
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies
@@ -509,9 +529,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG/openvino-runtime" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -522,7 +544,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-openvino-x64.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -538,7 +560,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends git
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Git safe directory
@@ -554,9 +576,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG/rocm-runtime" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -573,7 +597,7 @@ jobs:
           asset_size=$(stat -c%s "dist/transformers-$TAG-bin-ubuntu-rocm-10.0-x64.tar.gz")
           [ "$asset_size" -lt 2000000000 ] || { echo "FAIL: asset exceeds GitHub 2GB limit: $asset_size bytes"; exit 1; }
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -589,7 +613,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends git
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Git safe directory
@@ -608,9 +632,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG/sycl-runtime" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -620,7 +646,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-sycl-fp32-x64.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -636,7 +662,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends git
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Git safe directory
@@ -653,9 +679,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG/sycl-runtime" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -665,7 +693,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-ubuntu-sycl-fp16-x64.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -680,7 +708,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Git safe directory
@@ -692,9 +720,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -702,7 +732,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-linux-arm64-snapdragon.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -723,7 +753,7 @@ jobs:
             suffix: win-cpu-arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Build
@@ -745,7 +775,7 @@ jobs:
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
           Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-${{ matrix.suffix }}.zip"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.zip
           archive: false
@@ -768,7 +798,7 @@ jobs:
     env:
       VULKAN_VERSION: 1.4.357.0
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Install Vulkan SDK
@@ -797,7 +827,7 @@ jobs:
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
           Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-${{ matrix.suffix }}.zip"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.zip
           archive: false
@@ -827,7 +857,7 @@ jobs:
             pipcuda: 'cu13'
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Build
@@ -849,7 +879,7 @@ jobs:
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
           Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-cuda-${{ matrix.label }}-${{ matrix.build }}.zip"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/transformers-*.zip
           archive: false
@@ -864,7 +894,7 @@ jobs:
           if (-not (Get-ChildItem "cudart-transformers-$TAG" -File)) { Write-Error "FAIL: no CUDA runtime dlls staged"; exit 1 }
           Compress-Archive -Path "cudart-transformers-$TAG" -DestinationPath "dist\cudart-transformers-$TAG-bin-win-cuda-${{ matrix.label }}-${{ matrix.build }}.zip"
       - name: Upload CUDA runtime
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/cudart-*.zip
           archive: false
@@ -875,7 +905,7 @@ jobs:
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Build
@@ -901,7 +931,7 @@ jobs:
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
           Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-openvino-x64.zip"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.zip
           archive: false
@@ -912,7 +942,7 @@ jobs:
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Install oneAPI SYCL
@@ -980,7 +1010,7 @@ jobs:
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
           Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-sycl-x64.zip"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.zip
           archive: false
@@ -991,7 +1021,7 @@ jobs:
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Download HIP SDK (EULA POST session)
@@ -1082,7 +1112,7 @@ jobs:
           if (-not (Test-Path "transformers-$TAG\quant_infer.exe")) { Write-Error "FAIL: empty transformers payload"; exit 1 }
           Compress-Archive -Path "transformers-$TAG" -DestinationPath "dist\transformers-$TAG-bin-win-rocm-10.0-x64.zip"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.zip
           archive: false
@@ -1101,7 +1131,7 @@ jobs:
             defines: '-DCMAKE_OSX_ARCHITECTURES=x86_64'
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies
@@ -1112,9 +1142,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* build/train_* "transformers-$TAG/" 2>/dev/null || true
@@ -1122,7 +1154,7 @@ jobs:
           test -f "transformers-$TAG/quant_infer" || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-${{ matrix.suffix }}.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -1135,11 +1167,11 @@ jobs:
     env:
       NDK_VERSION: "29.0.14206865"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Set up JDK
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           java-version: 17
           distribution: temurin
@@ -1161,9 +1193,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* "transformers-$TAG/" 2>/dev/null || true
@@ -1171,7 +1205,7 @@ jobs:
           ls "transformers-$TAG" | grep -q . || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-android-arm64.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -1186,7 +1220,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Git safe directory
@@ -1198,9 +1232,11 @@ jobs:
           cmake --build build --parallel 2
       - name: Package
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           shopt -s nullglob
           mkdir -p "transformers-$TAG" dist
           cp build/quant_* "transformers-$TAG/" 2>/dev/null || true
@@ -1208,7 +1244,7 @@ jobs:
           ls "transformers-$TAG" | grep -q . || { echo "FAIL: empty transformers payload"; exit 1; }
           tar -czvf "dist/transformers-$TAG-bin-android-arm64-snapdragon.tar.gz" -C . "transformers-$TAG"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.tar.gz
           archive: false
@@ -1219,7 +1255,7 @@ jobs:
     if: ${{ needs.check-release.outputs.should_release == 'true' }}
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Dependencies
@@ -1240,9 +1276,11 @@ jobs:
           cmake --build build-iossim --parallel 2
       - name: Pack XCFramework
         shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           mkdir -p headers/quant dist
           cp include/quant/*.h headers/quant/
           cp build-macos/quant_config.h headers/quant/ 2>/dev/null || cp build-ios/quant_config.h headers/quant/
@@ -1256,7 +1294,7 @@ jobs:
             -output "transformers-$TAG.xcframework"
           zip -r -y "dist/transformers-$TAG-xcframework.zip" "transformers-$TAG.xcframework"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/*.zip
           archive: false
@@ -1275,12 +1313,12 @@ jobs:
       should_release: ${{ needs.check-release.outputs.should_release }}
       tag_name: ${{ needs.check-release.outputs.tag_name }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Download artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: ./artifact
           merge-multiple: true
@@ -1305,15 +1343,17 @@ jobs:
           fi
       - name: Attest release artifacts
         id: attest
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: 'release/*'
       - name: Write release body
         shell: bash
         env:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        env:
+          RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
-          TAG="${{ needs.check-release.outputs.tag_name }}"
+          TAG="${RELEASE_TAG_NAME}"
           REPO="https://github.com/origin-corps/transformers"
           DL="$REPO/releases/download/$TAG"
           {
@@ -1393,7 +1433,7 @@ jobs:
           } > release-body.md
           cat release-body.md
       - name: Create release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: ${{ needs.check-release.outputs.tag_name }}
           name: ${{ needs.check-release.outputs.tag_name }}
@@ -1411,7 +1451,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
       - name: Log in to GitHub Packages

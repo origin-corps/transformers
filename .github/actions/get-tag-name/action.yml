@@ -17,9 +17,13 @@ runs:
   steps:
     - id: tag
       shell: bash
+      # A7-06: never interpolate an input into the script body (a version
+      # containing "$(...)" would execute in the release job). Pass via env.
+      env:
+        TAG_VERSION: ${{ inputs.version }}
       run: |
-        if [ -n "${{ inputs.version }}" ]; then
-          echo "name=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+        if [ -n "$TAG_VERSION" ]; then
+          echo "name=$TAG_VERSION" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         existing=$(git tag --points-at HEAD | grep -E '^b[0-9]+$' | head -n 1 || true)

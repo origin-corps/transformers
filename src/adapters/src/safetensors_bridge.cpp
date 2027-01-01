@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -264,30 +265,41 @@ std::vector<AdapterTensor> load_safetensors(const std::string & path, bool verbo
                 std::fprintf(stderr, "  skip %s: empty shape/offsets\n", key.c_str());
             continue;
         }
-        // Security audit 7 / A7-03: offsets and numel come straight from file
-        // text. Validate them against the real file extent before sizing the
-        // read buffer or the decode loop: a negative/overflowing offset used
-        // to cast to a huge size_t, and a short data_offsets span over a large
+        // Security audit 7 / A7-03 (fixed per audit 8 / A8-01: numel is
+        // computed BEFORE the gate — the first version used it before its
+        // declaration, included no <filesystem>, and used __int128 which
+        // MSVC lacks): offsets and numel come straight from file text.
+        // Validate them against the real file extent before sizing the read
+        // buffer or the decode loop: a negative/overflowing offset used to
+        // cast to a huge size_t, and a short data_offsets span over a large
         // numel read past the buffer end.
+        int64_t numel = 1;
+        bool numel_ok = true;
+        for (int64_t d : shape) {
+            if (d <= 0 || numel > INT64_MAX / d) {
+                numel_ok = false;
+                break;
+            }
+            numel *= d;
+        }
+        if (!numel_ok || numel <= 0)
+            continue;
         {
             std::error_code fs_ec;
             const auto file_bytes = std::filesystem::file_size(path, fs_ec);
             const int64_t bpe_chk = (int64_t) st_bytes_per_elem(dtype_str);
-            __int128 span = (__int128) off_end - (__int128) off_start;
-            __int128 avail = fs_ec ? (__int128) -1 : (__int128) file_bytes - (__int128) data_start;
-            __int128 need = (__int128) numel * (__int128) bpe_chk;
-            if (bpe_chk <= 0 || fs_ec || span != need || span > avail || off_end < off_start) {
+            const int64_t span = off_end - off_start;  // validated > 0 below; both in [0, file]
+            const bool span_mul_ok = bpe_chk > 0 && numel <= INT64_MAX / bpe_chk;
+            const bool offsets_sane = off_start >= 0 && off_end >= off_start;
+            const bool extent_ok = !fs_ec && offsets_sane && span_mul_ok && span == numel * bpe_chk &&
+                                   file_bytes >= data_start &&
+                                   (uint64_t) off_end <= (uint64_t) file_bytes - (uint64_t) data_start;
+            if (!extent_ok) {
                 if (verbose)
                     std::fprintf(stderr, "  skip %s: inconsistent data_offsets (span/numel/file size)\n", key.c_str());
                 continue;
             }
         }
-
-        int64_t numel = 1;
-        for (int64_t d : shape)
-            numel *= d;
-        if (numel <= 0)
-            continue;
 
         int bpe = st_bytes_per_elem(dtype_str);
         if (bpe == 0) {

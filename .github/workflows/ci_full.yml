@@ -68,7 +68,7 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -114,10 +114,10 @@ jobs:
 
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
       - name: Cache build directory
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: build
           # Workflow file itself is hashed: compiler/shell/flag edits in this
@@ -246,7 +246,7 @@ jobs:
           fi
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: build-${{ runner.os }}-${{ matrix.cc }}
@@ -264,7 +264,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install clang-tidy
         run: |
           sudo apt-get update
@@ -272,13 +272,17 @@ jobs:
       - name: Run clang-tidy
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_CLANG_TIDY="clang-tidy-18" -DQUANT_BUILD_TESTS=ON -DQUANT_AVX2=ON 2>&1 | tail -20
-          cmake --build build 2>&1 | head -100 || true
+          # A8-11/A7-14: `| head || true` masked the build's exit status, so
+          # a clang-tidy error was green. Keep the tail for the log, fail on
+          # the real status (pipefail), never swallow it.
+          set -o pipefail
+          cmake --build build 2>&1 | tail -100
 
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Diagnose Docker context
         run: |
           docker --version
@@ -341,7 +345,7 @@ jobs:
           - shard: 2
           - shard: 3
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
