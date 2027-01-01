@@ -36,8 +36,9 @@ include(CheckCXXCompilerFlag)
 # Probe source: self-contained runtime CPUID, no project headers, no -m flags.
 # Exit code: bitmask of what this machine can actually execute.
 #   0 -> nothing usable
-#   1 -> AVX2+FMA  (project flag bundle -mavx2 -mavx -mfma -mbmi2)
+#   1 -> AVX2+FMA+F16C
 #   2 -> AVX-512F/BW/VL
+#   4 -> FMA
 # ---------------------------------------------------------------------------
 set(_ARCH_PROBE_SRC [=[
 #include <cstdio>
@@ -98,18 +99,13 @@ int main() {
     cpuid(max_leaf, 0, 0);
     const unsigned max = (unsigned)max_leaf[0];
     if (max >= 7) {
-        int l7[4];
+        // FMA and F16C are in leaf 1 ECX, not leaf 7 EBX (PQM and SHA).
+        int l1[4], l7[4];
+        cpuid(l1, 1, 0);
         cpuid(l7, 7, 0);
         const bool avx2 = (l7[1] & (1u << 5)) != 0;
-        const bool fma  = (l7[1] & (1u << 12)) != 0;
-        const bool bmi2 = (l7[1] & (1u << 8)) != 0;
-        const bool f16c = (l7[1] & (1u << 29)) != 0;   /* half<->float */
-        /* BMI2 dropped from bit1 (2026-12-08): no BMI2 intrinsics exist in
-           the tree (verified by grep), and requiring the bit made AVX2=OFF
-           on AVX-512 runners whose kernels still use FMA intrinsics under
-           __AVX2__ — a compile-time target mismatch once -march=native
-           stopped masking it. F16C stays: vec_fp32_to_fp16 uses it
-           unconditionally under QUANT_AVX2. */
+        const bool fma  = (l1[2] & (1u << 12)) != 0;
+        const bool f16c = (l1[2] & (1u << 29)) != 0;
         if (avx2 && fma && f16c && os_ok_ymm()) probe |= 1;
         if (os_ok_zmm() && os_ok_ymm()) probe |= 2;
         /* Bit4: FMA3 alone. AVX-512 enable gates on this (not bit1, which
@@ -218,7 +214,7 @@ function(_arch_detect_cpu)
       set(_tool_avx2 FALSE)
     endif()
   else()
-    foreach(f -mavx2 -mavx -mfma -mbmi2 -mf16c)
+    foreach(f -mavx2 -mavx -mfma -mf16c)
       _arch_flag_ok("${f}" _ok)
       if(NOT _ok)
         message(STATUS "ARCH: compiler rejects ${f} — AVX2 disabled")
@@ -250,7 +246,7 @@ function(_arch_detect_cpu)
   else()
     set(QUANT_AVX2 OFF CACHE INTERNAL "AVX2 not available")
     if(NOT _tool_avx2)
-      message(STATUS "ARCH: AVX2 disabled — toolchain rejects one of -mavx2/-mavx/-mfma/-mbmi2")
+      message(STATUS "ARCH: AVX2 disabled — toolchain rejects one of -mavx2/-mavx/-mfma/-mf16c")
     elseif(CMAKE_CROSSCOMPILING)
       message(STATUS "ARCH: AVX2 disabled — cross-compiling, probe cannot run")
     else()

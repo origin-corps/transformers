@@ -93,67 +93,99 @@ void tiled_gemm(const float* A, const float* B, float* C,
 }
 
 #if defined(QUANT_AVX2)
-// C[M,N] = A[M,K] x B[K,N] — AVX2 GEMM.
-// DEFECT FIX (2026-11-17, D-5): the previous body loaded 8 CONSECUTIVE A
-// values and 8 CONSECUTIVE B values and accumulated their elementwise
-// products — that is sum_k A[m][k..k+7]*B[k..k+7][n], i.e. 8 different
-// dot products interleaved into one accumulator, then horizontally summed.
-// The result was garbage for any K > 8 (test_backends_realonly T2/T3
-// measured max-abs-err 3.01). This path never ran before the AVX2
-// enablement fix (BASELINE.md §7): the scalar fallback compiled instead,
-// so the bug was invisible.
-//
-// Rewritten as a register-blocked FMA kernel: MR = 4 rows of A, NR = 8
-// columns of B per vector, one FMA per (row, vector) per k. B is read
-// row-major ([K,N]) with contiguous 8-wide loads; A rows are broadcast.
-void avx2_gemm(const float* A, const float* B, float* C,
-               int M, int N, int K) {
-    constexpr int MR = 4;
-    constexpr int NR = 8;
+namespace {
 
-    for (int m0 = 0; m0 < M; m0 += MR) {
-        const int mrows = (m0 + MR <= M) ? MR : (M - m0);
+// Accumulate a 4x16 tile (1x16 at the bottom edge). Never split the dot
+// product into partial sums: each new panel continues the same FMA chain.
+template<bool trans_a, int rows>
+inline void gemm_tile(const float* A, const float* B, float* C, int M, int N, int K,
+                      int m, int n, int begin, int end) {
+    __m256 lo[rows], hi[rows];
+    for (int r = 0; r < rows; ++r) {
+        const float* c = C + (size_t)(m + r) * N + n;
+        lo[r] = begin ? _mm256_loadu_ps(c) : _mm256_setzero_ps();
+        hi[r] = begin ? _mm256_loadu_ps(c + 8) : _mm256_setzero_ps();
+    }
+    for (int k = begin; k < end; ++k) {
+        const float* b = B + (size_t)k * N + n;
+        const __m256 x = _mm256_loadu_ps(b);
+        const __m256 y = _mm256_loadu_ps(b + 8);
+        for (int r = 0; r < rows; ++r) {
+            const size_t index = trans_a ? (size_t)k * M + m + r : (size_t)(m + r) * K + k;
+            const __m256 a = _mm256_set1_ps(A[index]);
+            lo[r] = _mm256_fmadd_ps(a, x, lo[r]);
+            hi[r] = _mm256_fmadd_ps(a, y, hi[r]);
+        }
+    }
+    for (int r = 0; r < rows; ++r) {
+        float* c = C + (size_t)(m + r) * N + n;
+        _mm256_storeu_ps(c, lo[r]);
+        _mm256_storeu_ps(c + 8, hi[r]);
+    }
+}
 
-        for (int n0 = 0; n0 < N; n0 += NR) {
-            const int ncols = (n0 + NR <= N) ? NR : (N - n0);
-
-            __m256 acc[MR];
-            for (int r = 0; r < MR; r++) acc[r] = _mm256_setzero_ps();
-
-            for (int k = 0; k < K; k++) {
-                const float* b_row = B + (size_t)k * N + n0;
-                __m256 bv;
-                if (ncols == NR) {
-                    bv = _mm256_loadu_ps(b_row);
-                } else {
-                    // Column tail: zero-pad so the masked lanes contribute 0.
-                    alignas(32) float btail[NR] = {0,0,0,0,0,0,0,0};
-                    for (int t = 0; t < ncols; t++) btail[t] = b_row[t];
-                    bv = _mm256_load_ps(btail);
-                }
-                for (int r = 0; r < mrows; r++) {
-                    const __m256 av = _mm256_set1_ps(A[(size_t)(m0 + r) * K + k]);
-                    acc[r] = _mm256_fmadd_ps(av, bv, acc[r]);
-                }
-            }
-
-            for (int r = 0; r < mrows; r++) {
-                float* crow = C + (size_t)(m0 + r) * N + n0;
-                if (ncols == NR) {
-                    _mm256_storeu_ps(crow, acc[r]);
-                } else {
-                    alignas(32) float cout[NR];
-                    _mm256_store_ps(cout, acc[r]);
-                    for (int t = 0; t < ncols; t++) crow[t] = cout[t];
-                }
+template<bool trans_a>
+void gemm_fma(const float* A, const float* B, float* C, int M, int N, int K) {
+    if (M <= 0 || N <= 0) return;
+    if (K <= 0) {
+        std::fill_n(C, (size_t)M * N, 0.0f);
+        return;
+    }
+    constexpr int panel = 64;
+    const int full = N - N % 16;
+    for (int m0 = 0; m0 < M; m0 += std::min(panel, M - m0)) {
+        const int end = m0 + std::min(panel, M - m0);
+        for (int k0 = 0; k0 < K; k0 += std::min(panel, K - k0)) {
+            const int stop = k0 + std::min(panel, K - k0);
+            for (int n = 0; n < full; n += 16) {
+                int m = m0;
+                for (; end - m >= 4; m += 4)
+                    gemm_tile<trans_a, 4>(A, B, C, M, N, K, m, n, k0, stop);
+                for (; m < end; ++m)
+                    gemm_tile<trans_a, 1>(A, B, C, M, N, K, m, n, k0, stop);
             }
         }
     }
+    for (int n = full; n < N; n += std::min(8, N - n)) {
+        const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        const __m256i mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(N - n), lanes);
+        for (int m = 0; m < M; ++m) {
+            __m256 sum = _mm256_setzero_ps();
+            for (int k = 0; k < K; ++k) {
+                const size_t index = trans_a ? (size_t)k * M + m : (size_t)m * K + k;
+                const __m256 x = _mm256_maskload_ps(B + (size_t)k * N + n, mask);
+                sum = _mm256_fmadd_ps(_mm256_set1_ps(A[index]), x, sum);
+            }
+            _mm256_maskstore_ps(C + (size_t)m * N + n, mask, sum);
+        }
+    }
+}
+
+} // namespace
+
+void avx2_gemm(const float* A, const float* B, float* C, int M, int N, int K) {
+    gemm_fma<false>(A, B, C, M, N, K);
+}
+
+void avx2_gemm_at(const float* A, const float* B, float* C, int M, int N, int K) {
+    gemm_fma<true>(A, B, C, M, N, K);
 }
 #else
-void avx2_gemm(const float* A, const float* B, float* C,
-               int M, int N, int K) {
+void avx2_gemm(const float* A, const float* B, float* C, int M, int N, int K) {
     scalar_gemm(A, B, C, M, N, K);
+}
+
+void avx2_gemm_at(const float* A, const float* B, float* C, int M, int N, int K) {
+    if (M <= 0 || N <= 0) return;
+    std::fill_n(C, (size_t)M * N, 0.0f);
+    for (int m = 0; m < M; ++m) {
+        float* c = C + (size_t)m * N;
+        for (int k = 0; k < K; ++k) {
+            const float a = A[(size_t)k * M + m];
+            const float* b = B + (size_t)k * N;
+            for (int n = 0; n < N; ++n) c[n] += a * b[n];
+        }
+    }
 }
 #endif
 

@@ -2179,8 +2179,17 @@ bool VulkanBackend::compute_ready() const {
 bool VulkanBackend::init(int64_t device_id) {
     if (impl_->vulkan_ok)
         return true;
-    if (impl_->init_vulkan(device_id))
+    if (impl_->init_vulkan(device_id)) {
+        if (this == &get_vulkan_backend()) {
+            // The driver's static state is initialized after the singleton.
+            // Release its device before that state is destroyed at exit.
+            struct DeviceLifetime {
+                ~DeviceLifetime() { get_vulkan_backend().shutdown(); }
+            };
+            static DeviceLifetime lifetime;
+        }
         return true;
+    }
     impl_->cpu_fallback = true;
     return false;
 }
