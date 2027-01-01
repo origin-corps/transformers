@@ -7,7 +7,6 @@
 // remains interactive. Terminal != CLI != TUI.
 // NOT llama.cpp. NOT Inferno. NOT claim model-run/CUDA. No commit/push/merge.
 // ============================================================================
-#include "quant/safe_load.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -88,7 +87,6 @@ static int exec(const std::string & bin, std::vector<std::string> args) {
 #endif
 }
 int main(int argc, char ** argv) {
-    quant::safe_load::harden_process_search_path();
     if (argc <= 1)
         return exec(find("transformers-tui"), {});  // no args -> interactive TUI
     std::vector<std::string> args;
