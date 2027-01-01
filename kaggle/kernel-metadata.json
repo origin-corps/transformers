@@ -1,6 +1,6 @@
 {
-  "id": "origin-corps-personal/transformers-fusion-backends-test",
-  "title": "Transformers-Fusion Backends Test",
+  "id": "origincorps/release",
+  "title": "Release",
   "code_file": "backends-test.ipynb",
   "language": "python",
   "kernel_type": "notebook",
