@@ -1350,7 +1350,6 @@ jobs:
         shell: bash
         env:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-        env:
           RELEASE_TAG_NAME: ${{ needs.check-release.outputs.tag_name }}
         run: |
           TAG="${RELEASE_TAG_NAME}"
