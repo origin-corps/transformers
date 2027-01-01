@@ -8,6 +8,34 @@
 #include <cassert>
 #include <cmath>
 
+static void test_gradient_tiles(int rows, int cols, int inner) {
+    std::vector<float> a(rows * inner), at(rows * inner), b(inner * cols);
+    std::vector<float> regular(rows * cols, -1.0f), transposed(rows * cols, -2.0f);
+    for (int m = 0; m < rows; ++m) {
+        for (int k = 0; k < inner; ++k) {
+            const float value = (float)((m * 7 + k * 13) % 19 - 9) / 11.0f;
+            a[m * inner + k] = at[k * rows + m] = value;
+        }
+    }
+    for (size_t i = 0; i < b.size(); ++i) b[i] = (float)((int)(i % 13) - 6) / 7.0f;
+    quant::kernel::avx2_gemm(a.data(), b.data(), regular.data(), rows, cols, inner);
+    quant::kernel::avx2_gemm_at(at.data(), b.data(), transposed.data(), rows, cols, inner);
+    for (int m = 0; m < rows; ++m) {
+        for (int n = 0; n < cols; ++n) {
+            float sum = 0.0f;
+            for (int k = 0; k < inner; ++k) {
+#if defined(QUANT_AVX2)
+                sum = std::fma(a[m * inner + k], b[k * cols + n], sum);
+#else
+                sum += a[m * inner + k] * b[k * cols + n];
+#endif
+            }
+            assert(regular[m * cols + n] == sum);
+            assert(transposed[m * cols + n] == sum);
+        }
+    }
+}
+
 int main() {
     std::cout << "=========================================" << std::endl;
     std::cout << "     Transformers-Fusion SIMD Kernel Unit Tests      " << std::endl;
@@ -40,6 +68,11 @@ int main() {
         assert(std::abs(C[i] - 128.0f) < 1e-4f);
     }
     std::cout << "  -> PASSED: avx2_gemm verified!" << std::endl;
+
+    test_gradient_tiles(67, 47, 133);
+    test_gradient_tiles(5, 8, 1);
+    test_gradient_tiles(1, 17, 65);
+    test_gradient_tiles(4, 16, 0);
 
     std::cout << "\nALL SIMD KERNEL TESTS PASSED!" << std::endl;
     return 0;

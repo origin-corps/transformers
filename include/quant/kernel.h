@@ -74,6 +74,10 @@ void tiled_gemm(const float* A, const float* B, float* C,
 void avx2_gemm(const float* A, const float* B, float* C,
                int M, int N, int K);
 
+// C[M,N] = A[K,M]^T x B[K,N], without materializing the transpose.
+void avx2_gemm_at(const float* A, const float* B, float* C,
+                  int M, int N, int K);
+
 // AVX2 tiled GEMM
 void avx2_tiled_gemm(const float* A, const float* B, float* C,
                      int M, int N, int K);

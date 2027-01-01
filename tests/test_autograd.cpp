@@ -109,6 +109,52 @@ static void test_matmul_backward() {
     engine.reset();
 }
 
+static void test_shared_weight_backward() {
+    TEST_SUITE("shared linear weights");
+    auto& engine = AutogradEngine::instance();
+    engine.reset();
+    AutogradEngine::set_enabled(true);
+    constexpr int M = 3, N = 5, K = 17;
+    Tensor x({M, K}), y({M, K}), w({N, K}), initial({N, K}), upstream({M, N});
+    fill_det(x);
+    fill_det(y, 0.3f, 0.2f);
+    fill_det(w);
+    fill_det(upstream, 0.75f);
+    initial.fill(0.125f);
+    w.requires_grad(true);
+    w.set_grad(initial);
+    engine.register_parameter(&w);
+    AutogradEngine::set_checkpoint();
+    auto a = AutogradEngine::matmul_op(x, w, M, N, K);
+    auto b = AutogradEngine::matmul_op(y, w, M, N, K);
+    auto sum = AutogradEngine::add_op(a, b);
+    sum.set_grad(upstream);
+    engine.backward(sum);
+    TEST_CHECK(!x.has_grad() && !y.has_grad(), "frozen inputs stay frozen");
+    TEST_CHECK(w.grad().shape() == w.shape(), "shared weight gradient shape");
+    for (int n = 0; n < N; ++n) {
+        for (int k = 0; k < K; ++k) {
+            double expected = 0.125;
+            for (int m = 0; m < M; ++m)
+                expected += (double)upstream.data<float>()[m*N+n] *
+                            (x.data<float>()[m*K+k] + y.data<float>()[m*K+k]);
+            TEST_CHECK_CLOSE(w.grad().data<float>()[n*K+k], expected, 1e-6, "both uses contribute to dW");
+            TEST_CHECK(initial.data<float>()[n*K+k] == 0.125f, "prior gradient alias is unchanged");
+        }
+    }
+    engine.reset();
+    AutogradEngine::set_enabled(true);
+    Tensor frozen({N, K});
+    frozen.fill(0.5f);
+    x.requires_grad(true);
+    engine.register_parameter(&x);
+    auto out = AutogradEngine::matmul_op(x, frozen, M, N, K);
+    engine.backward(out);
+    TEST_CHECK(!frozen.has_grad() && x.has_grad(), "frozen weights still propagate input gradients");
+    TEST_CHECK_CLOSE(x.grad().data<float>()[0], N * 0.5f, 1e-6, "input-only matmul backward");
+    engine.reset();
+}
+
 static void test_add_backward() {
     TEST_SUITE("autograd add");
     auto& engine = AutogradEngine::instance();
@@ -401,6 +447,7 @@ int main() {
     printf("==========================================\n");
 
     test_matmul_backward();
+    test_shared_weight_backward();
     test_add_backward();
     test_mul_backward();
     test_grad_chain();

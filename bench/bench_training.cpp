@@ -11,10 +11,10 @@
 #include <vector>
 #include <string>
 #include <iomanip>
-#include <numeric>
+#include <algorithm>
 
 static double now_sec() {
-    auto t = std::chrono::high_resolution_clock::now();
+    auto t = std::chrono::steady_clock::now();
     return std::chrono::duration<double>(t.time_since_epoch()).count();
 }
 
@@ -73,7 +73,7 @@ static void bench_forward_throughput() {
 }
 
 static void bench_backward_throughput() {
-    std::cout << "\n=== Forward+Backward Throughput (Training Step) ===\n";
+    std::cout << "\n=== Forward + backward (median, optimizer excluded) ===\n";
     int64_t hidden = 256;
     int64_t seq_len = 64;
     int64_t batch_size = 4;
@@ -104,29 +104,52 @@ static void bench_backward_throughput() {
     for (int64_t i = 0; i < total_tokens; i++)
         ld[i] = (float)((i + 1) % cfg.vocab_size);
 
-    int warmup = 3;
-    for (int i = 0; i < warmup; i++) {
-        quant::Tensor logits = model.forward(input, pos);
-        quant::Tensor loss = quant::cross_entropy_loss(logits, labels);
-        quant::AutogradEngine::instance().backward(loss);
-        quant::AutogradEngine::instance().clear();
+    std::vector<quant::Tensor*> params;
+    quant::collect_dense_params(&model, params);
+    auto& engine = quant::AutogradEngine::instance();
+    engine.reset();
+    for (auto* p : params) {
+        p->requires_grad(true);
+        engine.register_parameter(p);
     }
-
-    int iters = 10;
-    double t0 = now_sec();
-    for (int i = 0; i < iters; i++) {
-        quant::Tensor logits = model.forward(input, pos);
-        quant::Tensor loss = quant::cross_entropy_loss(logits, labels);
-        quant::AutogradEngine::instance().backward(loss);
-        quant::AutogradEngine::instance().clear();
+    quant::AutogradEngine::set_enabled(true);
+    std::vector<double> forward, backward, full;
+    for (int i = -3; i < 9; ++i) {
+        for (auto* p : params) p->clear_grad();
+        const double start = now_sec();
+        auto logits = model.forward(input, pos);
+        auto loss = quant::AutogradEngine::cross_entropy_op(logits, labels);
+        const double middle = now_sec();
+        engine.backward(loss);
+        engine.clear();
+        const double end = now_sec();
+        if (i < 0) continue;
+        forward.push_back(middle - start);
+        backward.push_back(end - middle);
+        full.push_back(end - start);
     }
-    double dt = (now_sec() - t0) / iters;
-
-    double tokens_per_sec = total_tokens / dt;
+    engine.reset();
+    for (const auto* w : {&model.layers.front()->attention.q_proj.weight, &model.lm_head->weight}) {
+        QUANT_CHECK(w->has_grad(), "benchmark: no weight gradient");
+        const auto& grad = w->grad();
+        const auto* values = grad.data<float>();
+        bool nonzero = false;
+        for (int64_t i = 0; i < grad.numel(); ++i) {
+            QUANT_CHECK(std::isfinite(values[i]), "benchmark: non-finite weight gradient");
+            nonzero |= values[i] != 0.0f;
+        }
+        QUANT_CHECK(nonzero, "benchmark: zero weight gradient");
+    }
+    auto median = [](std::vector<double>& times) {
+        std::sort(times.begin(), times.end());
+        return times[times.size() / 2];
+    };
+    const double dt = median(full);
     std::cout << "  batch=" << batch_size << " seq=" << seq_len
-              << " total_tok=" << total_tokens
-              << "  " << std::fixed << std::setprecision(0) << tokens_per_sec << " tok/s"
-              << "  " << std::fixed << std::setprecision(3) << dt * 1000 << " ms/step\n";
+              << "  " << std::fixed << std::setprecision(0) << total_tokens / dt << " tok/s"
+              << "  " << std::setprecision(3) << dt * 1000 << " ms/pass\n"
+              << "  Forward + loss: " << median(forward) * 1000 << " ms\n"
+              << "  Backward + graph cleanup: " << median(backward) * 1000 << " ms\n";
 }
 
 static void bench_batch_size_scaling() {
@@ -172,77 +195,15 @@ static void bench_batch_size_scaling() {
     }
 }
 
-static void bench_gradient_compute() {
-    std::cout << "\n=== Gradient Computation Breakdown ===\n";
-    int64_t hidden = 256;
-    int64_t seq_len = 64;
-    int64_t batch_size = 4;
-
-    quant::TransformerConfig cfg;
-    cfg.hidden_size = hidden;
-    cfg.num_layers = 4;
-    cfg.num_heads = hidden / 64;
-    cfg.head_dim = 64;
-    cfg.ffn_hidden_size = hidden * 4;
-    cfg.vocab_size = 10000;
-    cfg.max_seq_len = seq_len;
-    cfg.activation = quant::Activation::SiLU;
-
-    quant::DenseModel model(cfg);
-    int64_t total_tokens = batch_size * seq_len;
-
-    quant::Tensor input({batch_size, seq_len}, quant::DType::F32);
-    quant::Tensor pos({batch_size, seq_len}, quant::DType::F32);
-    float* id = input.data<float>();
-    float* pd = pos.data<float>();
-    for (int64_t i = 0; i < total_tokens; i++) {
-        id[i] = (float)(i % cfg.vocab_size);
-        pd[i] = (float)(i % seq_len);
+int main(int argc, char** argv) {
+    const bool gradients_only = argc == 2 && std::string(argv[1]) == "--gradients";
+    if (argc != 1 && !gradients_only) {
+        std::cerr << "Usage: bench_training [--gradients]\n";
+        return 1;
     }
-
-    quant::Tensor labels({total_tokens}, quant::DType::F32);
-    float* ld = labels.data<float>();
-    for (int64_t i = 0; i < total_tokens; i++)
-        ld[i] = (float)((i + 1) % cfg.vocab_size);
-
-    // Forward-only
-    int iters = 10;
-    for (int w = 0; w < 3; w++) model.forward(input, pos);
-    double t0 = now_sec();
-    for (int i = 0; i < iters; i++) model.forward(input, pos);
-    double fwd = (now_sec() - t0) / iters;
-
-    // Forward + backward + zero_grad
-    for (int w = 0; w < 3; w++) {
-        quant::Tensor logits = model.forward(input, pos);
-        quant::Tensor loss = quant::cross_entropy_loss(logits, labels);
-        quant::AutogradEngine::instance().backward(loss);
-        quant::AutogradEngine::instance().clear();
-    }
-    t0 = now_sec();
-    for (int i = 0; i < iters; i++) {
-        quant::Tensor logits = model.forward(input, pos);
-        quant::Tensor loss = quant::cross_entropy_loss(logits, labels);
-        quant::AutogradEngine::instance().backward(loss);
-        quant::AutogradEngine::instance().clear();
-    }
-    double full = (now_sec() - t0) / iters;
-
-    std::cout << "  Forward:        " << std::fixed << std::setprecision(3) << fwd * 1000 << " ms\n";
-    std::cout << "  Forward+Backward: " << std::fixed << std::setprecision(3) << full * 1000 << " ms\n";
-    std::cout << "  Backward only:   " << std::fixed << std::setprecision(3) << (full - fwd) * 1000 << " ms\n";
-    std::cout << "  Forward ratio:   " << std::fixed << std::setprecision(2) << (fwd / full * 100) << "%\n";
-    std::cout << "  Backward ratio:  " << std::fixed << std::setprecision(2) << ((full - fwd) / full * 100) << "%\n";
-}
-
-int main() {
     std::cout << "=== Quant Training Benchmarks ===\n";
-
-    bench_forward_throughput();
+    if (!gradients_only) bench_forward_throughput();
     bench_backward_throughput();
-    bench_batch_size_scaling();
-    bench_gradient_compute();
-
-    std::cout << "\nDone.\n";
+    if (!gradients_only) bench_batch_size_scaling();
     return 0;
 }
