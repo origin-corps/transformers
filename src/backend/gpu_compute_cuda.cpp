@@ -819,7 +819,14 @@ struct GPUComputeCuda::Impl {
         // W2.2: load the cubin next to the PTX. Failure is non-fatal: the PTX
         // gemm_kernel stays the always-available path (honest fallback, no
         // silent stub — f_gemm_tiled stays null and gemm() logs once).
-        if (cuModuleLoadData(&module_tiled, quant_cuda_tiled::array::data) == CUDA_SUCCESS && module_tiled) {
+        // W2.2d: unconditional load-status line. A 200 (INVALID_IMAGE) here
+        // means the embedded payload is not what cuModuleLoadData accepts
+        // (e.g. a fatbin wrapper instead of ELF) — never infer from GFLOPS.
+        CUresult _tiled_r = cuModuleLoadData(&module_tiled, quant_cuda_tiled::array::data);
+        std::fprintf(stderr, "[cuda] tiled module load: result=%d (0=ok, 200=INVALID_IMAGE) first_bytes=%02x%02x%02x%02x\n",
+                     (int) _tiled_r, quant_cuda_tiled::array::data[0], quant_cuda_tiled::array::data[1],
+                     quant_cuda_tiled::array::data[2], quant_cuda_tiled::array::data[3]);
+        if (_tiled_r == CUDA_SUCCESS && module_tiled) {
             if (cuModuleGetFunction(&f_gemm_tiled, module_tiled, "gemm_tiled_kernel") != CUDA_SUCCESS)
                 f_gemm_tiled = nullptr;
             if (cuModuleGetFunction(&f_flash_tiled, module_tiled, "flash_attention_cuda_kernel") != CUDA_SUCCESS)
