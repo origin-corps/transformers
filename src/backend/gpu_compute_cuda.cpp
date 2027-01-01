@@ -662,6 +662,8 @@ struct GPUComputeCuda::Impl {
     CUmodule module_tiled = nullptr;
     CUfunction f_gemm_tiled = nullptr;
     CUfunction f_flash_tiled = nullptr;
+    CUfunction f_moe_gather_tiled = nullptr;
+    CUfunction f_moe_scatter_tiled = nullptr;
 #endif
     PFN_cuMemGetInfo cuMemGetInfo = nullptr;
     PFN_cuMemHostRegister cuMemHostRegister = nullptr;
@@ -822,6 +824,10 @@ struct GPUComputeCuda::Impl {
                 f_gemm_tiled = nullptr;
             if (cuModuleGetFunction(&f_flash_tiled, module_tiled, "flash_attention_cuda_kernel") != CUDA_SUCCESS)
                 f_flash_tiled = nullptr;
+            if (cuModuleGetFunction(&f_moe_gather_tiled, module_tiled, "moe_gather_cuda_kernel") != CUDA_SUCCESS)
+                f_moe_gather_tiled = nullptr;
+            if (cuModuleGetFunction(&f_moe_scatter_tiled, module_tiled, "moe_scatter_cuda_kernel") != CUDA_SUCCESS)
+                f_moe_scatter_tiled = nullptr;
         }
 #endif
 
@@ -1082,6 +1088,17 @@ void GPUComputeCuda::attention(
         return;
     CUdeviceptr dQ = (CUdeviceptr) q, dK = (CUdeviceptr) k, dV = (CUdeviceptr) v, dO = (CUdeviceptr) o;
     uint32_t uS = checked_u32(seq_len, "seq_len"), uH = checked_u32(head_dim, "head_dim");
+#if defined(QUANT_HAS_CUDA_TILED)
+    // W2.2b: prefer the nvcc flash kernel when the tiled module loaded. The
+    // public op has no batch/head split; treat the slab as one head (B=1,H=1),
+    // one block per query row, non-causal to match the PTX attention_kernel.
+    if (impl_->f_flash_tiled) {
+        uint32_t uB = 1, uHd = 1, uN = uS, uD = uH, uCausal = 0;
+        void * fargs[] = { &dQ, &dK, &dV, &dO, &uB, &uHd, &uN, &uD, &uCausal };
+        impl_->cuLaunchKernel(impl_->f_flash_tiled, uS, 1, 1, 256, 1, 1, 0, impl_->compute_stream, fargs, nullptr);
+        return;
+    }
+#endif
     void * args[] = { &dQ, &dK, &dV, &dO, &uS, &uH };
     impl_->cuLaunchKernel(impl_->f_attention, checked_u32(seq_len, "seq_len"), 1, 1, 1, 1, 1, 0, impl_->compute_stream,
                           args, nullptr);
@@ -1113,6 +1130,16 @@ void GPUComputeCuda::moe_gather(
         return;
     CUdeviceptr dEO = (CUdeviceptr) expert_outputs, dRI = (CUdeviceptr) routing_indices, dO = (CUdeviceptr) output;
     uint32_t uN = checked_u32(num_tokens, "num_tokens"), uD = checked_u32(expert_dim, "expert_dim");
+#if defined(QUANT_HAS_CUDA_TILED)
+    // W2.2b: prefer the nvcc moe kernels; blockIdx.x = token (per the W2.1
+    // Vulkan lesson, the index that selects a token must be the block index).
+    if (impl_->f_moe_gather_tiled) {
+        uint32_t th = 256;
+        void * fargs[] = { &dEO, &dRI, &dO, &uN, &uD };
+        impl_->cuLaunchKernel(impl_->f_moe_gather_tiled, uN, 1, 1, th, 1, 1, 0, impl_->compute_stream, fargs, nullptr);
+        return;
+    }
+#endif
     uint32_t threads = (uint32_t) (expert_dim > 1024 ? 1024 : expert_dim);
     void * args[] = { &dEO, &dRI, &dO, &uN, &uD, &threads };
     impl_->cuLaunchKernel(impl_->f_moe_gather, checked_u32(num_tokens, "num_tokens"), 1, 1, threads, 1, 1, 0,
@@ -1125,6 +1152,14 @@ void GPUComputeCuda::moe_scatter(
         return;
     CUdeviceptr dI = (CUdeviceptr) input, dRI = (CUdeviceptr) routing_indices, dEI = (CUdeviceptr) expert_inputs;
     uint32_t uN = checked_u32(num_tokens, "num_tokens"), uD = checked_u32(token_dim, "token_dim");
+#if defined(QUANT_HAS_CUDA_TILED)
+    if (impl_->f_moe_scatter_tiled) {
+        uint32_t th = 256;
+        void * fargs[] = { &dI, &dRI, &dEI, &uN, &uD };
+        impl_->cuLaunchKernel(impl_->f_moe_scatter_tiled, uN, 1, 1, th, 1, 1, 0, impl_->compute_stream, fargs, nullptr);
+        return;
+    }
+#endif
     uint32_t threads = (uint32_t) (token_dim > 1024 ? 1024 : token_dim);
     void * args[] = { &dI, &dRI, &dEI, &uN, &uD, &threads };
     impl_->cuLaunchKernel(impl_->f_moe_scatter, checked_u32(num_tokens, "num_tokens"), 1, 1, threads, 1, 1, 0,

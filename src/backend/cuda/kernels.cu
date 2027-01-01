@@ -127,3 +127,40 @@ extern "C" __global__ void flash_attention_cuda_kernel(const float *Q,
         O[qOff + d] = acc;
     }
 }
+
+// MoE gather: output[t, d] = expert_outputs[routing_indices[t], d].
+// One block per token, threads stride over the expert dimension. Mirrors
+// the Vulkan moe_gather shader semantics (W2.1) — and note the lesson from
+// that slice: the token index is blockIdx.x (per-token block), not a flat
+// invocation id.
+extern "C" __global__ void moe_gather_cuda_kernel(const float *expert_outputs,
+                                                  const int *routing_indices,
+                                                  float *output,
+                                                  int num_tokens,
+                                                  int expert_dim) {
+    const int t = blockIdx.x;
+    if (t >= num_tokens) return;
+    const int route = routing_indices[t];
+    const long src = (long) route * expert_dim;
+    const long dst = (long) t * expert_dim;
+    for (int d = threadIdx.x; d < expert_dim; d += blockDim.x)
+        output[dst + d] = expert_outputs[src + d];
+}
+
+// MoE scatter: expert_inputs[routing_indices[t], d] += input[t, d].
+// Same block-per-token structure. Unique routing indices per launch is the
+// caller contract (identical to the Vulkan shader): no atomics, and the
+// CPU reference orders the same way.
+extern "C" __global__ void moe_scatter_cuda_kernel(const float *input,
+                                                   const int *routing_indices,
+                                                   float *expert_inputs,
+                                                   int num_tokens,
+                                                   int token_dim) {
+    const int t = blockIdx.x;
+    if (t >= num_tokens) return;
+    const int route = routing_indices[t];
+    const long src = (long) t * token_dim;
+    const long dst = (long) route * token_dim;
+    for (int d = threadIdx.x; d < token_dim; d += blockDim.x)
+        expert_inputs[dst + d] += input[src + d];
+}
