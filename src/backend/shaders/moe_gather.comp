@@ -1,0 +1,25 @@
+#version 450
+// moe_gather: out[t*K*D + k*D + d] = w[t*K+k] * x[idx[t*K+k]*D + d]
+// One invocation per (t, k, d) triple flattened. Mirrors cpu_moe_gather.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer BufX { float x[]; } bx;
+layout(std430, binding = 1) readonly buffer BufIdx { int idx[]; } bidx;
+layout(std430, binding = 2) readonly buffer BufW { float w[]; } bw;
+layout(std430, binding = 3) buffer BufOut { float out_[]; } bo;
+layout(push_constant) uniform Params {
+    uint T;
+    uint K;
+    uint D;
+} pc;
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint total = pc.T * pc.K * pc.D;
+    if (gid >= total) return;
+    uint d = gid % pc.D;
+    uint tk = gid / pc.D;
+    uint k = tk % pc.K;
+    uint t = tk / pc.K;
+    int ix = bidx.idx[tk];              // same index the CPU path reads: idx[t*K+k]
+    float w = bw.w[tk];
+    bo.out_[gid] = w * bx.x[uint(ix) * pc.D + d];
+}

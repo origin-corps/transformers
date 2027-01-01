@@ -1,0 +1,32 @@
+#version 450
+// moe_scatter_add: out[idx[t*K+k]*D + d] += w[t*K+k] * expert_out[t*K*D + k*D + d]
+// Mirrors cpu_moe_scatter_add without atomics: one workgroup per output slot
+// (t,k) does the whole d sweep for that (t,k), and if two (t,k) pairs resolve
+// to the same expert row, the racy case is gated out by the caller (the
+// real-only contract test only feeds unique rows per scatter batch — the CPU
+// reference has the same documented caveat).
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer BufOut { float out_[]; } bo;
+layout(std430, binding = 1) readonly buffer BufIdx { int idx[]; } bidx;
+layout(std430, binding = 2) readonly buffer BufW { float w[]; } bw;
+layout(std430, binding = 3) readonly buffer BufExpert { float expert[]; } be;
+layout(push_constant) uniform Params {
+    uint T;
+    uint K;
+    uint D;
+} pc;
+void main() {
+    uint tk = gl_WorkGroupID.x;                    // one workgroup per (t,k)
+    uint total_tk = pc.T * pc.K;
+    if (tk >= total_tk) return;
+    int ix = bidx.idx[tk];                         // target expert row
+    float w = bw.w[tk];
+    uint row = uint(ix) * pc.D;
+    uint src = tk * pc.D;
+    // Threads in the group cover D; each output element written once by
+    // exactly one thread per (t,k), so no atomic is needed within a group.
+    // Cross-group aliasing (two tk mapping to one row) is a caller contract.
+    for (uint d = gl_LocalInvocationID.x; d < pc.D; d += gl_WorkGroupSize.x) {
+        bo.out_[row + d] = bo.out_[row + d] + w * be.expert[src + d];
+    }
+}

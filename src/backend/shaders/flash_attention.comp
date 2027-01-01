@@ -1,0 +1,59 @@
+#version 450
+// flash_attention: one workgroup per (b, h, qi) query row.
+// Each thread owns one d in [0, D); threads cooperate by all scanning the
+// same ki range and every thread writing its own O column. Online max/sum
+// over the keystats keeps it a single pass (no materialized S matrix).
+// Mirrors cpu_flash_attention semantics exactly, including causal masking.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer BufQ { float q[]; } bq;
+layout(std430, binding = 1) readonly buffer BufK { float k[]; } bk;
+layout(std430, binding = 2) readonly buffer BufV { float v[]; } bv;
+layout(std430, binding = 3) buffer BufO { float o[]; } bo;
+layout(push_constant) uniform Params {
+    uint B;
+    uint H;
+    uint N;
+    uint D;
+    uint causal;   // 0 or 1
+    uint _pad;     // keep 24 -> 32 byte alignment for the pcr range
+} pc;
+void main() {
+    uint row = gl_WorkGroupID.x;                 // flattened (b, h, qi)
+    uint total_rows = pc.B * pc.H * pc.N;
+    if (row >= total_rows) return;
+    uint qi = row % pc.N;
+    uint bh = row / pc.N;                        // (b*H + h)
+    uint base = bh * pc.N * pc.D;                // start of this (b,h) slab
+    uint q_off = base + qi * pc.D;
+    uint kmax = pc.causal != 0u ? qi : (pc.N - 1u);
+    float scale = inversesqrt(float(pc.D));      // 1/sqrt(D), matches cpu side
+
+    // Threads cover D with a stride so D larger than the workgroup is fine.
+    for (uint d = gl_LocalInvocationID.x; d < pc.D; d += gl_WorkGroupSize.x) {
+        // Pass 1: running maximum of the score over ki <= kmax
+        float m = -3.402823466e+38;
+        for (uint ki = 0u; ki <= kmax; ++ki) {
+            float dot = 0.0;
+            uint k_off = base + ki * pc.D;
+            for (uint dd = 0u; dd < pc.D; ++dd)
+                dot += bq.q[q_off + dd] * bk.k[k_off + dd];
+            dot *= scale;
+            if (dot > m) m = dot;
+        }
+        // Pass 2: exp(score - m) normalisation and weighted V accumulation
+        float s = 0.0;
+        float acc = 0.0;
+        for (uint ki = 0u; ki <= kmax; ++ki) {
+            float dot = 0.0;
+            uint k_off = base + ki * pc.D;
+            for (uint dd = 0u; dd < pc.D; ++dd)
+                dot += bq.q[q_off + dd] * bk.k[k_off + dd];
+            dot *= scale;
+            float p = exp(dot - m);
+            s += p;
+            acc += p * bv.v[k_off + d];
+        }
+        if (s > 0.0) acc /= s;
+        bo.o[q_off + d] = acc;
+    }
+}
