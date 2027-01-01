@@ -1388,7 +1388,7 @@ jobs:
             # The UI line goes LAST, below every platform list (operator order):
             # the download entry a reader reaches after all the engine assets.
             echo "**UI:**"
-            echo "- [Glory UI 0.0.1 — DOWNLOAD](https://github.com/origin-corps-team/glory-ui/releases)"
+            echo "- [0.0.1 — DOWNLOAD](https://github.com/origin-corps-team/glory-ui/releases)"
             echo ""
           } > release-body.md
           cat release-body.md
