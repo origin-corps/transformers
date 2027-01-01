@@ -1,17 +1,18 @@
-#include "quant/model.h"
-#include "quant/eval.h"
-#include "quant/qwen35_tokenizer.h"
-#include "quant/metrics.h"
-
 #include "quant/detail/cli_parse.h"
-#include <iostream>
-#include <string>
-#include <cstring>
-#include <vector>
-#include <fstream>
-#include <sstream>
+#include "quant/eval.h"
+#include "quant/metrics.h"
+#include "quant/model.h"
+#include "quant/qwen35_tokenizer.h"
+#include "quant/safe_load.h"
+
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
 
 struct EvalArgs {
     std::string model_path;
@@ -23,7 +24,7 @@ struct EvalArgs {
     int max_tokens = 0;
 };
 
-static EvalArgs parse_args(int argc, char** argv) {
+static EvalArgs parse_args(int argc, char ** argv) {
     EvalArgs args;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--model") == 0 && i + 1 < argc)
@@ -35,11 +36,11 @@ static EvalArgs parse_args(int argc, char** argv) {
         else if (strcmp(argv[i], "--data") == 0 && i + 1 < argc)
             args.data_path = argv[++i];
         else if (strcmp(argv[i], "--batch-size") == 0 && i + 1 < argc)
-            args.batch_size = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.batch_size = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--context") == 0 && i + 1 < argc)
-            args.context_size = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.context_size = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc)
-            args.max_tokens = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.max_tokens = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             std::cout << "Usage: quant_evaluate --model model.quant --task <task> [options]\n";
             std::cout << "Tasks: perplexity, accuracy, classification, generation, hellaswag, all\n";
@@ -56,7 +57,8 @@ static EvalArgs parse_args(int argc, char** argv) {
     return args;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     auto args = parse_args(argc, argv);
 
     if (args.model_path.empty()) {
@@ -67,7 +69,7 @@ int main(int argc, char** argv) {
     quant::DenseModel model;
     try {
         model.load(args.model_path);
-    } catch (const std::exception& e) {
+    } catch (const std::exception & e) {
         std::cerr << "Error loading model: " << e.what() << std::endl;
         return 1;
     }
@@ -80,13 +82,13 @@ int main(int argc, char** argv) {
     quant::Qwen35Tokenizer tokenizer;
     try {
         if (!tokenizer.load_from_dir(args.model_dir)) {
-            std::cerr << "Error: failed to load tokenizer from " << args.model_dir
-                      << " (expected tokenizer.json)" << std::endl;
+            std::cerr << "Error: failed to load tokenizer from " << args.model_dir << " (expected tokenizer.json)"
+                      << std::endl;
             return 1;
         }
         std::cout << "Tokenizer loaded (" << tokenizer.vocab_size() << " vocab)"
                   << " from " << args.model_dir << "\n";
-    } catch (const std::exception& e) {
+    } catch (const std::exception & e) {
         std::cerr << "Error loading tokenizer: " << e.what() << std::endl;
         return 1;
     }
@@ -107,10 +109,10 @@ int main(int argc, char** argv) {
             // BUGFIX (bug census): context_size/2 stride is 0 when --context
             // 1 (hang in evaluator). Clamp stride >= 1.
             int stride = args.context_size / 2;
-            if (stride < 1) stride = 1;
+            if (stride < 1)
+                stride = 1;
             auto r = evaluator.evaluate_perplexity(eval_tokens, "perplexity", args.context_size, stride);
-            std::cout << "Perplexity: " << r.perplexity
-                      << " (tokens: " << r.total_tokens << ")\n";
+            std::cout << "Perplexity: " << r.perplexity << " (tokens: " << r.total_tokens << ")\n";
         }
     }
 
@@ -130,23 +132,21 @@ int main(int argc, char** argv) {
     if (args.task == "classification" || args.task == "all") {
         if (!eval_tokens.empty() && eval_tokens.size() > 1) {
             int64_t V = model.vocab_size();
-            int64_t n = (int64_t)eval_tokens.size() - 1;
-            quant::Tensor logits(quant::Shape{n, V}, quant::DType::F32);
-            std::vector<int> labels((size_t)n);
+            int64_t n = (int64_t) eval_tokens.size() - 1;
+            quant::Tensor logits(quant::Shape{ n, V }, quant::DType::F32);
+            std::vector<int> labels((size_t) n);
             for (int64_t i = 0; i < n; i++) {
-                labels[(size_t)i] = eval_tokens[(size_t)(i + 1)];
-                quant::Tensor input({1, 1});
-                quant::Tensor pos({1, 1});
-                input.data<float>()[0] = (float)eval_tokens[(size_t)i];
+                labels[(size_t) i] = eval_tokens[(size_t) (i + 1)];
+                quant::Tensor input({ 1, 1 });
+                quant::Tensor pos({ 1, 1 });
+                input.data<float>()[0] = (float) eval_tokens[(size_t) i];
                 pos.data<float>()[0] = 0;
                 quant::Tensor out = model.forward(input, pos);
-                std::memcpy(logits.data<float>() + i * V, out.data<float>(), (size_t)V * sizeof(float));
+                std::memcpy(logits.data<float>() + i * V, out.data<float>(), (size_t) V * sizeof(float));
             }
             auto cr = quant::eval_classification(logits, labels);
             std::cout << "Classification accuracy: " << cr.accuracy * 100.0 << "%"
-                      << " f1: " << cr.f1_score
-                      << " precision: " << cr.precision
-                      << " recall: " << cr.recall << "\n";
+                      << " f1: " << cr.f1_score << " precision: " << cr.precision << " recall: " << cr.recall << "\n";
         }
     }
 

@@ -1,12 +1,14 @@
-﻿#include "quant/model.h"
-#include "quant/tokenizer.h"
-#include "quant/trainer.h"
-#include "quant/finetune.h"
+﻿#include "quant/finetune.h"
 
 #include "quant/detail/cli_parse.h"
+#include "quant/model.h"
+#include "quant/safe_load.h"
+#include "quant/tokenizer.h"
+#include "quant/trainer.h"
+
+#include <cstring>
 #include <iostream>
 #include <string>
-#include <cstring>
 
 struct FTArgs {
     std::string model_path;
@@ -21,7 +23,7 @@ struct FTArgs {
     std::string optimizer_name = "adafactor";
 };
 
-static FTArgs parse_args(int argc, char** argv) {
+static FTArgs parse_args(int argc, char ** argv) {
     FTArgs args;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--model") == 0 && i + 1 < argc)
@@ -31,13 +33,13 @@ static FTArgs parse_args(int argc, char** argv) {
         else if (strcmp(argv[i], "--output") == 0 && i + 1 < argc)
             args.output_path = argv[++i];
         else if (strcmp(argv[i], "--lr") == 0 && i + 1 < argc)
-            args.learning_rate = quant::cli_parse::parse_float(argv[i-1], argv[++i]);
+            args.learning_rate = quant::cli_parse::parse_float(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--epochs") == 0 && i + 1 < argc)
-            args.num_epochs = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.num_epochs = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--batch-size") == 0 && i + 1 < argc)
-            args.batch_size = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.batch_size = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--seq-length") == 0 && i + 1 < argc)
-            args.seq_length = static_cast<int>(quant::cli_parse::parse_ll(argv[i-1], argv[++i]));
+            args.seq_length = static_cast<int>(quant::cli_parse::parse_ll(argv[i - 1], argv[++i]));
         else if (strcmp(argv[i], "--optimizer") == 0 && i + 1 < argc)
             args.optimizer_name = argv[++i];
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -49,7 +51,8 @@ static FTArgs parse_args(int argc, char** argv) {
     return args;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     auto args = parse_args(argc, argv);
 
     if (args.model_path.empty() || args.data_path.empty()) {
@@ -65,7 +68,7 @@ int main(int argc, char** argv) {
     quant::DenseModel model;
     try {
         model.load(args.model_path);
-    } catch (const std::exception& e) {
+    } catch (const std::exception & e) {
         std::cerr << "Error loading model: " << e.what() << std::endl;
         return 1;
     }

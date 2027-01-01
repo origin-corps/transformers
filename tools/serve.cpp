@@ -1,23 +1,24 @@
 #include "quant/production.h"
+#include "quant/safe_load.h"
 #if defined(QUANT_TOOLS_GGUF_RUNTIME)
-#include "adapters/gguf_runtime.h"
+#    include "adapters/gguf_runtime.h"
 #endif
+#include "quant/detail/cli_parse.h"
+#include "quant/generator.h"
 #include "quant/model.h"
 #include "quant/tokenizer.h"
-#include "quant/generator.h"
 
-#include "quant/detail/cli_parse.h"
-#include <iostream>
-#include <string>
-#include <cstdlib>
-#include <cstring>
-#include <thread>
 #include <atomic>
 #include <chrono>
-#include <filesystem>
-#include <sstream>
-#include <fstream>
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <thread>
 
 struct ServeArgs {
     std::string model_path;
@@ -29,23 +30,23 @@ struct ServeArgs {
     int max_tokens = 512;
 };
 
-static ServeArgs parse_args(int argc, char** argv) {
+static ServeArgs parse_args(int argc, char ** argv) {
     ServeArgs args;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--model") == 0 && i + 1 < argc)
             args.model_path = argv[++i];
         else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
-            args.port = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.port = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc)
             args.host = argv[++i];
         else if (strcmp(argv[i], "--auth-token") == 0 && i + 1 < argc)
             args.auth_token = argv[++i];
         else if (strcmp(argv[i], "--batch-size") == 0 && i + 1 < argc)
-            args.batch_size = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.batch_size = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--workers") == 0 && i + 1 < argc)
-            args.num_workers = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.num_workers = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc)
-            args.max_tokens = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.max_tokens = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             std::cout << "Usage: quant_serve --model model.quant [options]\n";
             std::cout << "Options:\n";
@@ -60,18 +61,20 @@ static ServeArgs parse_args(int argc, char** argv) {
         }
     }
     if (args.auth_token.empty()) {
-        if (const char* env_tok = std::getenv("QUANT_AUTH_TOKEN")) args.auth_token = env_tok;
+        if (const char * env_tok = std::getenv("QUANT_AUTH_TOKEN"))
+            args.auth_token = env_tok;
     }
     return args;
 }
 
-static std::atomic<bool> g_running{true};
+static std::atomic<bool> g_running{ true };
 
 static void signal_handler(int) {
     g_running = false;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     auto args = parse_args(argc, argv);
 
     if (args.model_path.empty()) {
@@ -88,7 +91,7 @@ int main(int argc, char** argv) {
 #else
         model.load(args.model_path);
 #endif
-    } catch (const std::exception& e) {
+    } catch (const std::exception & e) {
         std::cerr << "Error loading model: " << e.what() << std::endl;
         return 1;
     }
@@ -99,9 +102,9 @@ int main(int argc, char** argv) {
     // never exists, so serve always ran with an EMPTY tokenizer silently.
     // Resolve model-dir/tokenizer.json like infer.cpp; warn loudly when the
     // vocab load is skipped instead of serving silently degraded.
-    std::string model_dir =
-        std::filesystem::path(args.model_path).parent_path().string();
-    if (model_dir.empty()) model_dir = ".";
+    std::string model_dir = std::filesystem::path(args.model_path).parent_path().string();
+    if (model_dir.empty())
+        model_dir = ".";
     std::string tok_json = model_dir + "/tokenizer.json";
     bool tok_loaded = false;
     try {
@@ -123,15 +126,16 @@ int main(int argc, char** argv) {
                 tok_loaded = true;
             }
         }
-    } catch (const std::exception& e) {
+    } catch (const std::exception & e) {
         std::cerr << "[Warning] Optional tokenizer load failed: " << e.what() << std::endl;
     } catch (...) {
         std::cerr << "[Warning] Optional tokenizer load failed with unknown exception." << std::endl;
     }
     if (!tok_loaded) {
-        std::cerr << "[Warning] No tokenizer vocab found (looked for .vocab next to model + "
-                  << tok_json << "); serving with empty tokenizer — "
-                     "generate calls may produce degraded output." << std::endl;
+        std::cerr << "[Warning] No tokenizer vocab found (looked for .vocab next to model + " << tok_json
+                  << "); serving with empty tokenizer — "
+                     "generate calls may produce degraded output."
+                  << std::endl;
     }
 
     std::cout << "Model loaded: " << model.param_count() << " params\n";
@@ -139,7 +143,8 @@ int main(int argc, char** argv) {
 
     quant::ModelHTTPServer http_server(&model, args.port);
     http_server.set_bind_host(args.host);
-    if (!args.auth_token.empty()) http_server.set_auth_token(args.auth_token);
+    if (!args.auth_token.empty())
+        http_server.set_auth_token(args.auth_token);
     // BUGFIX (bug census): batch_size/num_workers/max_tokens were parsed but
     // never forwarded (ModelHTTPServer only takes model+port). Forward what
     // the API supports (thread pool); document the rest as accepted-but-unused

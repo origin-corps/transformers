@@ -9,15 +9,19 @@
 // ============================================================================
 
 #include "adapters/hf_model_converter.h"
+#include "quant/safe_load.h"
 
 #include <cstdio>
 #include <string>
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     if (argc < 3) {
-        std::fprintf(stderr, "usage: hf_to_model_wire <hf-dir> <output-file> [--arch <wire-arch>] [--allow-unmapped] [--target-model-dir <dir>]\n");
+        std::fprintf(stderr,
+                     "usage: hf_to_model_wire <hf-dir> <output-file> [--arch <wire-arch>] [--allow-unmapped] "
+                     "[--target-model-dir <dir>]\n");
         std::fprintf(stderr, "wire architectures:");
-        for (const std::string& arch : quant::adapters::hf_supported_wire_architectures()) {
+        for (const std::string & arch : quant::adapters::hf_supported_wire_architectures()) {
             std::fprintf(stderr, " %s", arch.c_str());
         }
         std::fprintf(stderr, "\n");
@@ -40,19 +44,20 @@ int main(int argc, char** argv) {
 
     quant::adapters::HfConversionReport report;
     quant::adapters::convert_hf_dir_to_model_wire(argv[1], argv[2], options, report);
-    for (const auto& pair : report.mapped) {
+    for (const auto & pair : report.mapped) {
         std::printf("mapped %s -> %s\n", pair.source_name.c_str(), pair.wire_name.c_str());
     }
-    for (const std::string& name : report.unmapped_tensors) {
+    for (const std::string & name : report.unmapped_tensors) {
         std::printf("unmapped %s\n", name.c_str());
     }
-    for (const std::string& name : report.skipped_tensors) {
+    for (const std::string & name : report.skipped_tensors) {
         std::printf("skipped %s\n", name.c_str());
     }
-    for (const std::string& error : report.errors) {
+    for (const std::string & error : report.errors) {
         std::fprintf(stderr, "error: %s\n", error.c_str());
     }
-    if (!report.ok) return 1;
+    if (!report.ok)
+        return 1;
     std::printf("wrote %s (arch=%s, %zu tensors)\n", argv[2], report.architecture.c_str(), report.mapped.size());
     return 0;
 }

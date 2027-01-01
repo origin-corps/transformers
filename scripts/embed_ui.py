@@ -128,10 +128,27 @@ const fusion_server_ui_asset * fusion_server_ui_get_assets(std::size_t & count);
     for i, a in enumerate(assets):
         parts.append("static const unsigned char asset_%d[] = {\n%s\n};\n\n" % (i, c_bytes(a["data"])))
     parts.append("static const fusion_server_ui_asset kAssets[] = {\n")
+    def c_escape(s):
+        # Security audit 7 / A7-09: a dist filename or header value containing
+        # a quote/backslash would break out of the emitted C++ string literal.
+        return (
+            s.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        )
+
     for i, a in enumerate(assets):
         parts.append(
             '    { "%s", asset_%d, %d, "%s", "%s" },\n'
-            % (a["name"], i, len(a["data"]), a["etag"], a["type"])
+            % (
+                c_escape(a["name"]),
+                i,
+                len(a["data"]),
+                c_escape(a["etag"]),
+                c_escape(a["type"]),
+            )
         )
     parts.append("};\n\n")
     parts.append("static const std::size_t kAssetCount = %d;\n\n" % len(assets))

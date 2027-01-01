@@ -1,43 +1,48 @@
 #include "quant/gpu_compute_webgpu.h"
-#include <iostream>
-#include <cstring>
-#include <cstdlib>
-#include <cmath>
+
+#include "quant/safe_load.h"
+
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
 
 #if defined(QUANT_AVX2) || defined(__AVX2__)
-#include <immintrin.h>
+#    include <immintrin.h>
 #endif
 
 #if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#    define WIN32_LEAN_AND_MEAN
+#    include <windows.h>
 #else
-#include <dlfcn.h>
+#    include <dlfcn.h>
 #endif
 
 namespace quant {
 namespace gpu {
 
-static void* load_webgpu_lib() {
+static void * load_webgpu_lib() {
 #if defined(_WIN32)
-    return LoadLibraryA("webgpu.dll");
+    return quant::safe_load::load_library("webgpu.dll");
 #else
-    return dlopen("libwebgpu.so", RTLD_LAZY | RTLD_LOCAL);
+    return quant::safe_load::load_library("libwebgpu.so");
 #endif
 }
 
-static void close_webgpu_lib(void* handle) {
+static void close_webgpu_lib(void * handle) {
 #if defined(_WIN32)
-    if (handle) FreeLibrary((HMODULE)handle);
+    if (handle)
+        FreeLibrary((HMODULE) handle);
 #else
-    if (handle) dlclose(handle);
+    if (handle)
+        dlclose(handle);
 #endif
 }
 
-static void* get_webgpu_sym(void* handle, const char* name) {
+static void * get_webgpu_sym(void * handle, const char * name) {
 #if defined(_WIN32)
-    return (void*)GetProcAddress((HMODULE)handle, name);
+    return (void *) GetProcAddress((HMODULE) handle, name);
 #else
     return dlsym(handle, name);
 #endif
@@ -50,36 +55,40 @@ GPUComputeWebGPU::~GPUComputeWebGPU() {
 }
 
 bool GPUComputeWebGPU::init(int device_id) {
-    if (initialized_) return true;
+    if (initialized_)
+        return true;
     handle_ = load_webgpu_lib();
-    if (!handle_) return false;
+    if (!handle_)
+        return false;
     initialized_ = true;
     return true;
 }
 
 // REAL ONLY: malloc-backed memory is HOST emulation (no Dawn/wgpu device).
 // Compute ops always fail loud via backend wrapper.
-void* GPUComputeWebGPU::alloc(size_t size) {
-    if (!initialized_) return nullptr;
+void * GPUComputeWebGPU::alloc(size_t size) {
+    if (!initialized_)
+        return nullptr;
     return std::malloc(size);
 }
 
-void GPUComputeWebGPU::free_buf(void* ptr) {
+void GPUComputeWebGPU::free_buf(void * ptr) {
     std::free(ptr);
 }
 
-void GPUComputeWebGPU::upload(const void* src, void* dst, size_t size) {
+void GPUComputeWebGPU::upload(const void * src, void * dst, size_t size) {
     std::memcpy(dst, src, size);
 }
 
-void GPUComputeWebGPU::download(const void* src, void* dst, size_t size) {
+void GPUComputeWebGPU::download(const void * src, void * dst, size_t size) {
     std::memcpy(dst, src, size);
 }
 
-void GPUComputeWebGPU::gemm(float alpha, const void* A, const void* B, float beta, void* C, int64_t M, int64_t N, int64_t K) {
+void GPUComputeWebGPU::gemm(
+    float alpha, const void * A, const void * B, float beta, void * C, int64_t M, int64_t N, int64_t K) {
     // Host reference (NOT Dawn/wgpu execution). Delegates to the tuned reference.
-    reference_gemm(alpha, static_cast<const float*>(A), static_cast<const float*>(B),
-                   beta, static_cast<float*>(C), M, N, K);
+    reference_gemm(alpha, static_cast<const float *>(A), static_cast<const float *>(B), beta, static_cast<float *>(C),
+                   M, N, K);
 }
 
 // ========================================================================
@@ -90,14 +99,17 @@ void GPUComputeWebGPU::gemm(float alpha, const void* A, const void* B, float bet
 // null-guarded.
 // ========================================================================
 
-void GPUComputeWebGPU::reference_gemm(float alpha, const float* a, const float* b,
-                                       float beta, float* c, int64_t M, int64_t N, int64_t K) {
-    if (!a || !b || !c || M <= 0 || N <= 0 || K <= 0) return;
+void GPUComputeWebGPU::reference_gemm(
+    float alpha, const float * a, const float * b, float beta, float * c, int64_t M, int64_t N, int64_t K) {
+    if (!a || !b || !c || M <= 0 || N <= 0 || K <= 0)
+        return;
     const int64_t total = M * N;
     if (beta != 0.0f) {
-        for (int64_t i = 0; i < total; ++i) c[i] *= beta;
+        for (int64_t i = 0; i < total; ++i)
+            c[i] *= beta;
     } else {
-        for (int64_t i = 0; i < total; ++i) c[i] = 0.0f;
+        for (int64_t i = 0; i < total; ++i)
+            c[i] = 0.0f;
     }
     constexpr int64_t BM = 64, BN = 256, BK = 128;
     for (int64_t m0 = 0; m0 < M; m0 += BM) {
@@ -107,12 +119,13 @@ void GPUComputeWebGPU::reference_gemm(float alpha, const float* a, const float* 
             for (int64_t k0 = 0; k0 < K; k0 += BK) {
                 const int64_t k1 = (k0 + BK < K) ? k0 + BK : K;
                 for (int64_t i = m0; i < m1; ++i) {
-                    float* crow = c + i * N;
-                    const float* arow = a + i * K;
+                    float * crow = c + i * N;
+                    const float * arow = a + i * K;
                     for (int64_t l = k0; l < k1; ++l) {
                         const float aval = alpha * arow[l];
-                        if (aval == 0.0f) continue;
-                        const float* brow = b + l * N;
+                        if (aval == 0.0f)
+                            continue;
+                        const float * brow = b + l * N;
                         int64_t j = n0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
                         const __m256 av = _mm256_set1_ps(aval);
@@ -122,7 +135,8 @@ void GPUComputeWebGPU::reference_gemm(float alpha, const float* a, const float* 
                             _mm256_storeu_ps(crow + j, _mm256_add_ps(_mm256_mul_ps(av, bv), cv));
                         }
 #endif
-                        for (; j < n1; ++j) crow[j] += aval * brow[j];
+                        for (; j < n1; ++j)
+                            crow[j] += aval * brow[j];
                     }
                 }
             }
@@ -130,11 +144,12 @@ void GPUComputeWebGPU::reference_gemm(float alpha, const float* a, const float* 
     }
 }
 
-void GPUComputeWebGPU::reference_gemv(float alpha, const float* A, const float* x,
-                                       float beta, float* y, int64_t M, int64_t N) {
-    if (!A || !x || !y || M <= 0 || N <= 0) return;
+void GPUComputeWebGPU::reference_gemv(
+    float alpha, const float * A, const float * x, float beta, float * y, int64_t M, int64_t N) {
+    if (!A || !x || !y || M <= 0 || N <= 0)
+        return;
     for (int64_t i = 0; i < M; ++i) {
-        const float* row = A + i * N;
+        const float * row = A + i * N;
         float s = 0.0f;
         int64_t j = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
@@ -148,13 +163,15 @@ void GPUComputeWebGPU::reference_gemv(float alpha, const float* A, const float* 
         _mm256_storeu_ps(tail, acc);
         s = tail[0] + tail[1] + tail[2] + tail[3] + tail[4] + tail[5] + tail[6] + tail[7];
 #endif
-        for (; j < N; ++j) s += row[j] * x[j];
+        for (; j < N; ++j)
+            s += row[j] * x[j];
         y[i] = alpha * s + beta * y[i];
     }
 }
 
-void GPUComputeWebGPU::reference_relu(const float* x, float* y, int64_t n) {
-    if (!x || !y) return;
+void GPUComputeWebGPU::reference_relu(const float * x, float * y, int64_t n) {
+    if (!x || !y)
+        return;
     int64_t i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     const __m256 z = _mm256_setzero_ps();
@@ -163,11 +180,13 @@ void GPUComputeWebGPU::reference_relu(const float* x, float* y, int64_t n) {
         _mm256_storeu_ps(y + i, _mm256_max_ps(v, z));
     }
 #endif
-    for (; i < n; ++i) y[i] = x[i] > 0.0f ? x[i] : 0.0f;
+    for (; i < n; ++i)
+        y[i] = x[i] > 0.0f ? x[i] : 0.0f;
 }
 
-void GPUComputeWebGPU::reference_gelu(const float* x, float* y, int64_t n) {
-    if (!x || !y) return;
+void GPUComputeWebGPU::reference_gelu(const float * x, float * y, int64_t n) {
+    if (!x || !y)
+        return;
     constexpr float c0 = 0.7978845608028654f;
     constexpr float c1 = 0.044715f;
     for (int64_t i = 0; i < n; ++i) {
@@ -176,16 +195,18 @@ void GPUComputeWebGPU::reference_gelu(const float* x, float* y, int64_t n) {
     }
 }
 
-void GPUComputeWebGPU::reference_silu(const float* x, float* y, int64_t n) {
-    if (!x || !y) return;
+void GPUComputeWebGPU::reference_silu(const float * x, float * y, int64_t n) {
+    if (!x || !y)
+        return;
     for (int64_t i = 0; i < n; ++i) {
         const float v = x[i];
         y[i] = v / (1.0f + std::exp(-v));
     }
 }
 
-void GPUComputeWebGPU::reference_add(const float* a, const float* b, float* c, int64_t n) {
-    if (!a || !b || !c) return;
+void GPUComputeWebGPU::reference_add(const float * a, const float * b, float * c, int64_t n) {
+    if (!a || !b || !c)
+        return;
     int64_t i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     for (; i + 8 <= n; i += 8) {
@@ -194,11 +215,13 @@ void GPUComputeWebGPU::reference_add(const float* a, const float* b, float* c, i
         _mm256_storeu_ps(c + i, _mm256_add_ps(av, bv));
     }
 #endif
-    for (; i < n; ++i) c[i] = a[i] + b[i];
+    for (; i < n; ++i)
+        c[i] = a[i] + b[i];
 }
 
-void GPUComputeWebGPU::reference_mul(const float* a, const float* b, float* c, int64_t n) {
-    if (!a || !b || !c) return;
+void GPUComputeWebGPU::reference_mul(const float * a, const float * b, float * c, int64_t n) {
+    if (!a || !b || !c)
+        return;
     int64_t i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     for (; i + 8 <= n; i += 8) {
@@ -207,11 +230,13 @@ void GPUComputeWebGPU::reference_mul(const float* a, const float* b, float* c, i
         _mm256_storeu_ps(c + i, _mm256_mul_ps(av, bv));
     }
 #endif
-    for (; i < n; ++i) c[i] = a[i] * b[i];
+    for (; i < n; ++i)
+        c[i] = a[i] * b[i];
 }
 
-void GPUComputeWebGPU::reference_scale(float s, const float* x, float* y, int64_t n) {
-    if (!x || !y) return;
+void GPUComputeWebGPU::reference_scale(float s, const float * x, float * y, int64_t n) {
+    if (!x || !y)
+        return;
     int64_t i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     const __m256 sv = _mm256_set1_ps(s);
@@ -220,47 +245,56 @@ void GPUComputeWebGPU::reference_scale(float s, const float* x, float* y, int64_
         _mm256_storeu_ps(y + i, _mm256_mul_ps(sv, v));
     }
 #endif
-    for (; i < n; ++i) y[i] = s * x[i];
+    for (; i < n; ++i)
+        y[i] = s * x[i];
 }
 
-void GPUComputeWebGPU::reference_softmax(const float* x, float* y, int64_t rows, int64_t cols) {
-    if (!x || !y || rows <= 0 || cols <= 0) return;
+void GPUComputeWebGPU::reference_softmax(const float * x, float * y, int64_t rows, int64_t cols) {
+    if (!x || !y || rows <= 0 || cols <= 0)
+        return;
     for (int64_t r = 0; r < rows; ++r) {
-        const float* xr = x + r * cols;
-        float* yr = y + r * cols;
+        const float * xr = x + r * cols;
+        float * yr = y + r * cols;
         float mx = xr[0];
-        for (int64_t c = 1; c < cols; ++c) mx = (std::max)(mx, xr[c]);
+        for (int64_t c = 1; c < cols; ++c)
+            mx = (std::max)(mx, xr[c]);
         float sum = 0.0f;
         for (int64_t c = 0; c < cols; ++c) {
             yr[c] = std::exp(xr[c] - mx);
             sum += yr[c];
         }
         const float inv = 1.0f / (sum + 1e-10f);
-        for (int64_t c = 0; c < cols; ++c) yr[c] *= inv;
+        for (int64_t c = 0; c < cols; ++c)
+            yr[c] *= inv;
     }
 }
 
-void GPUComputeWebGPU::reference_rms_norm(const float* x, const float* weight, float* y,
-                                           float eps, int64_t rows, int64_t cols) {
-    if (!x || !weight || !y || rows <= 0 || cols <= 0) return;
+void GPUComputeWebGPU::reference_rms_norm(
+    const float * x, const float * weight, float * y, float eps, int64_t rows, int64_t cols) {
+    if (!x || !weight || !y || rows <= 0 || cols <= 0)
+        return;
     for (int64_t r = 0; r < rows; ++r) {
-        const float* xr = x + r * cols;
-        float* yr = y + r * cols;
+        const float * xr = x + r * cols;
+        float * yr = y + r * cols;
         float ss = 0.0f;
-        for (int64_t c = 0; c < cols; ++c) ss += xr[c] * xr[c];
+        for (int64_t c = 0; c < cols; ++c)
+            ss += xr[c] * xr[c];
         const float rs = 1.0f / std::sqrt(ss / cols + eps);
-        for (int64_t c = 0; c < cols; ++c) yr[c] = xr[c] * rs * weight[c];
+        for (int64_t c = 0; c < cols; ++c)
+            yr[c] = xr[c] * rs * weight[c];
     }
 }
 
-void GPUComputeWebGPU::reference_layer_norm(const float* x, const float* gamma, const float* beta,
-                                             float* y, float eps, int64_t rows, int64_t cols) {
-    if (!x || !gamma || !beta || !y || rows <= 0 || cols <= 0) return;
+void GPUComputeWebGPU::reference_layer_norm(
+    const float * x, const float * gamma, const float * beta, float * y, float eps, int64_t rows, int64_t cols) {
+    if (!x || !gamma || !beta || !y || rows <= 0 || cols <= 0)
+        return;
     for (int64_t r = 0; r < rows; ++r) {
-        const float* xr = x + r * cols;
-        float* yr = y + r * cols;
+        const float * xr = x + r * cols;
+        float * yr = y + r * cols;
         float mn = 0.0f;
-        for (int64_t c = 0; c < cols; ++c) mn += xr[c];
+        for (int64_t c = 0; c < cols; ++c)
+            mn += xr[c];
         mn /= cols;
         float vr = 0.0f;
         for (int64_t c = 0; c < cols; ++c) {
@@ -269,7 +303,8 @@ void GPUComputeWebGPU::reference_layer_norm(const float* x, const float* gamma, 
         }
         vr /= cols;
         const float iv = 1.0f / std::sqrt(vr + eps);
-        for (int64_t c = 0; c < cols; ++c) yr[c] = (xr[c] - mn) * iv * gamma[c] + beta[c];
+        for (int64_t c = 0; c < cols; ++c)
+            yr[c] = (xr[c] - mn) * iv * gamma[c] + beta[c];
     }
 }
 
@@ -287,10 +322,10 @@ void GPUComputeWebGPU::synchronize() {
     // No-op
 }
 
-GPUComputeWebGPU& get_webgpu_compute() {
+GPUComputeWebGPU & get_webgpu_compute() {
     static GPUComputeWebGPU instance;
     return instance;
 }
 
-} // namespace gpu
-} // namespace quant
+}  // namespace gpu
+}  // namespace quant

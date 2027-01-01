@@ -17,25 +17,26 @@
 // ============================================================================
 #include "adapters/adapter_core.h"
 #include "quant/quant_format.h"
+#include "quant/safe_load.h"
 #include "quant/tensor.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <cmath>
-#include <cstdint>
-#include <algorithm>
-#include <chrono>
 #include <fstream>
-#include <vector>
-#include <string>
 #include <map>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
-#include <Windows.h>
+#    include <Windows.h>
 #else
-#include <sys/stat.h>
-#include <dirent.h>
+#    include <dirent.h>
+#    include <sys/stat.h>
 #endif
 
 using namespace quant::adapters;
@@ -44,10 +45,10 @@ using namespace quant::adapters;
 // Structs (must be before functions that use them)
 // ============================================================================
 struct FormatInfo {
-    const char* name;
+    const char * name;
     float bpw;
-    int (*quantize)(const float*, int, int, std::vector<uint8_t>&);
-    float (*measure_error)(const float*, const std::vector<uint8_t>&, int, int);
+    int (*quantize)(const float *, int, int, std::vector<uint8_t> &);
+    float (*measure_error)(const float *, const std::vector<uint8_t> &, int, int);
 };
 
 struct LayerResult {
@@ -121,66 +122,82 @@ struct RobustnessResult {
 namespace gguf_q8 {
 
 static inline uint16_t f32_to_f16(float v) {
-    if (v == 0.0f) return 0;
+    if (v == 0.0f)
+        return 0;
     uint32_t bits;
     memcpy(&bits, &v, 4);
-    uint16_t sign = (uint16_t)((bits >> 31) & 1);
-    int exp = (int)((bits >> 23) & 0xFF) - 127;
+    uint16_t sign = (uint16_t) ((bits >> 31) & 1);
+    int exp = (int) ((bits >> 23) & 0xFF) - 127;
     uint32_t mant = bits & 0x7FFFFF;
-    if (exp > 15) return sign | 0x7C00;
+    if (exp > 15)
+        return sign | 0x7C00;
     if (exp < -14) {
-        if (exp < -24) return sign;
+        if (exp < -24)
+            return sign;
         int m = mant | 0x800000;
         int shift = -exp - 14 + 13;
         int mf = m >> shift;
         int round_bit = (m >> (shift - 1)) & 1;
         int sticky = ((m & ((1 << (shift - 1)) - 1)) ? 1 : 0);
         int lsb = mf & 1;
-        if (round_bit && (sticky || lsb)) mf += 1;
-        if (mf >= 0x400) return sign | (1 << 10) | (mf & 0x3FF);
-        return sign | (uint16_t)mf;
+        if (round_bit && (sticky || lsb))
+            mf += 1;
+        if (mf >= 0x400)
+            return sign | (1 << 10) | (mf & 0x3FF);
+        return sign | (uint16_t) mf;
     }
     int m = (mant >> 13) | 0x400;
     int round_bit = (mant >> 12) & 1;
     int sticky = (mant & 0xFFF) ? 1 : 0;
     int lsb = m & 1;
-    if (round_bit && (sticky || lsb)) m += 1;
-    if (m >= 0x800) { m >>= 1; exp += 1; if (exp > 15) return sign | 0x7C00; }
-    return sign | ((uint16_t)(exp + 15) << 10) | (uint16_t)(m & 0x3FF);
+    if (round_bit && (sticky || lsb))
+        m += 1;
+    if (m >= 0x800) {
+        m >>= 1;
+        exp += 1;
+        if (exp > 15)
+            return sign | 0x7C00;
+    }
+    return sign | ((uint16_t) (exp + 15) << 10) | (uint16_t) (m & 0x3FF);
 }
 
 static inline float f16_to_f32(uint16_t h) {
-    if (h == 0) return 0.0f;
+    if (h == 0)
+        return 0.0f;
     float result;
-    uint32_t bits = ((uint32_t)(h & 0x8000) << 16) | ((uint32_t)(h & 0x7FFF) << 13);
+    uint32_t bits = ((uint32_t) (h & 0x8000) << 16) | ((uint32_t) (h & 0x7FFF) << 13);
     memcpy(&result, &bits, 4);
     return (h & 0x8000) ? -result : result;
 }
 
-static inline int nearest_int(float f) { return (int)std::round(f); }
+static inline int nearest_int(float f) {
+    return (int) std::round(f);
+}
 
 struct Q8Block {
     uint16_t scale;
     int8_t qs[32];
 };
 
-static void quantize_q8_block(const float* w, int n, Q8Block& block) {
+static void quantize_q8_block(const float * w, int n, Q8Block & block) {
     float max_abs = 0.0f;
-    for (int i = 0; i < n; i++) max_abs = std::max(max_abs, std::fabs(w[i]));
-    if (max_abs < 1e-10f) max_abs = 1e-10f;
+    for (int i = 0; i < n; i++)
+        max_abs = std::max(max_abs, std::fabs(w[i]));
+    if (max_abs < 1e-10f)
+        max_abs = 1e-10f;
     block.scale = f32_to_f16(max_abs / 127.0f);
     float scale = f16_to_f32(block.scale);
     for (int i = 0; i < n; i++)
-        block.qs[i] = (int8_t)std::clamp(nearest_int(w[i] / scale), -128, 127);
+        block.qs[i] = (int8_t) std::clamp(nearest_int(w[i] / scale), -128, 127);
 }
 
-static void dequantize_q8_block(const Q8Block& block, float* w, int n) {
+static void dequantize_q8_block(const Q8Block & block, float * w, int n) {
     float scale = f16_to_f32(block.scale);
     for (int i = 0; i < n; i++)
-        w[i] = (float)block.qs[i] * scale;
+        w[i] = (float) block.qs[i] * scale;
 }
 
-static std::vector<uint8_t> quantize_tensor(const float* data, int M, int K) {
+static std::vector<uint8_t> quantize_tensor(const float * data, int M, int K) {
     int n_blocks = (K + 31) / 32;
     int total_blocks = M * n_blocks;
     std::vector<uint8_t> out(total_blocks * 34);
@@ -197,7 +214,7 @@ static std::vector<uint8_t> quantize_tensor(const float* data, int M, int K) {
     return out;
 }
 
-static float measure_error(const float* orig, const std::vector<uint8_t>& qdata, int M, int K) {
+static float measure_error(const float * orig, const std::vector<uint8_t> & qdata, int M, int K) {
     int n_blocks = (K + 31) / 32;
     double mse_sum = 0.0;
     int64_t n_elem = 0;
@@ -217,10 +234,10 @@ static float measure_error(const float* orig, const std::vector<uint8_t>& qdata,
             }
         }
     }
-    return (float)(mse_sum / (double)n_elem);
+    return (float) (mse_sum / (double) n_elem);
 }
 
-} // namespace gguf_q8
+}  // namespace gguf_q8
 
 // ============================================================================
 // Pure Quant / Q1 Quantization
@@ -229,34 +246,39 @@ namespace pure_quant {
 
 struct QuantBlock {
     float scale;
-    uint8_t indices[32]; // 4 values per byte, but store as bytes for simplicity
+    uint8_t indices[32];  // 4 values per byte, but store as bytes for simplicity
 };
 
-static void quantize_quant(const float* w, int n, QuantBlock& block) {
+static void quantize_quant(const float * w, int n, QuantBlock & block) {
     float max_abs = 0.0f;
-    for (int i = 0; i < n; i++) max_abs = std::max(max_abs, std::fabs(w[i]));
-    if (max_abs < 1e-10f) max_abs = 1e-10f;
+    for (int i = 0; i < n; i++)
+        max_abs = std::max(max_abs, std::fabs(w[i]));
+    if (max_abs < 1e-10f)
+        max_abs = 1e-10f;
     block.scale = max_abs;
     memset(block.indices, 0, n);
     for (int i = 0; i < n; i++) {
         float norm = w[i] / max_abs;
-        if (norm > 0.5f) block.indices[i] = 2;
-        else if (norm < -0.5f) block.indices[i] = 0;
-        else block.indices[i] = 1;
+        if (norm > 0.5f)
+            block.indices[i] = 2;
+        else if (norm < -0.5f)
+            block.indices[i] = 0;
+        else
+            block.indices[i] = 1;
     }
 }
 
-static float dequantize_quant(const QuantBlock& block, float* w, int n) {
-    const float lut[3] = {-1.0f, 0.0f, 1.0f};
+static float dequantize_quant(const QuantBlock & block, float * w, int n) {
+    const float lut[3] = { -1.0f, 0.0f, 1.0f };
     for (int i = 0; i < n; i++)
         w[i] = lut[block.indices[i]] * block.scale;
     return block.scale;
 }
 
-static std::vector<uint8_t> quantize_tensor_quant(const float* data, int M, int K) {
+static std::vector<uint8_t> quantize_tensor_quant(const float * data, int M, int K) {
     int n_blocks = (K + 31) / 32;
     int total_blocks = M * n_blocks;
-    std::vector<uint8_t> out(total_blocks * 36); // 4 (scale) + 32 (indices)
+    std::vector<uint8_t> out(total_blocks * 36);  // 4 (scale) + 32 (indices)
     for (int m = 0; m < M; m++) {
         for (int b = 0; b < n_blocks; b++) {
             QuantBlock block;
@@ -270,7 +292,7 @@ static std::vector<uint8_t> quantize_tensor_quant(const float* data, int M, int 
     return out;
 }
 
-static float measure_error_quant(const float* orig, const std::vector<uint8_t>& qdata, int M, int K) {
+static float measure_error_quant(const float * orig, const std::vector<uint8_t> & qdata, int M, int K) {
     int n_blocks = (K + 31) / 32;
     double mse_sum = 0.0;
     int64_t n_elem = 0;
@@ -290,11 +312,11 @@ static float measure_error_quant(const float* orig, const std::vector<uint8_t>& 
             }
         }
     }
-    return (float)(mse_sum / (double)n_elem);
+    return (float) (mse_sum / (double) n_elem);
 }
 
 // Q1
-static std::vector<uint8_t> quantize_tensor_quant1(const float* data, int M, int K) {
+static std::vector<uint8_t> quantize_tensor_quant1(const float * data, int M, int K) {
     int n_blocks = (K + 31) / 32;
     int total_blocks = M * n_blocks;
     std::vector<uint8_t> out(total_blocks * 36);
@@ -303,8 +325,10 @@ static std::vector<uint8_t> quantize_tensor_quant1(const float* data, int M, int
             int start = b * 32;
             int n = std::min(32, K - start);
             float scale = 0.0f;
-            for (int i = 0; i < n; i++) scale = std::max(scale, std::fabs(data[m * K + start + i]));
-            if (scale < 1e-10f) scale = 1e-10f;
+            for (int i = 0; i < n; i++)
+                scale = std::max(scale, std::fabs(data[m * K + start + i]));
+            if (scale < 1e-10f)
+                scale = 1e-10f;
             memcpy(out.data() + (m * n_blocks + b) * 36, &scale, 4);
             for (int i = 0; i < n; i++)
                 out[(m * n_blocks + b) * 36 + 4 + i] = (data[m * K + start + i] >= 0.0f) ? 1 : 0;
@@ -313,7 +337,7 @@ static std::vector<uint8_t> quantize_tensor_quant1(const float* data, int M, int
     return out;
 }
 
-static float measure_error_quant1(const float* orig, const std::vector<uint8_t>& qdata, int M, int K) {
+static float measure_error_quant1(const float * orig, const std::vector<uint8_t> & qdata, int M, int K) {
     int n_blocks = (K + 31) / 32;
     double mse_sum = 0.0;
     int64_t n_elem = 0;
@@ -331,33 +355,37 @@ static float measure_error_quant1(const float* orig, const std::vector<uint8_t>&
             }
         }
     }
-    return (float)(mse_sum / (double)n_elem);
+    return (float) (mse_sum / (double) n_elem);
 }
 
-} // namespace pure_quant
+}  // namespace pure_quant
 
 // ============================================================================
 // FP16 passthrough
 // ============================================================================
 namespace fp16_quant {
 
-static std::vector<uint8_t> quantize(const float* data, int M, int K) {
+static std::vector<uint8_t> quantize(const float * data, int M, int K) {
     int n = M * K;
     std::vector<uint8_t> out(n * 2);
     for (int i = 0; i < n; i++) {
         uint16_t h;
         float v = data[i];
-        if (v == 0.0f) h = 0;
+        if (v == 0.0f)
+            h = 0;
         else {
-            uint32_t bits; memcpy(&bits, &v, 4);
-            uint16_t sign = (uint16_t)((bits >> 31) & 1);
-            int exp = (int)((bits >> 23) & 0xFF) - 127;
+            uint32_t bits;
+            memcpy(&bits, &v, 4);
+            uint16_t sign = (uint16_t) ((bits >> 31) & 1);
+            int exp = (int) ((bits >> 23) & 0xFF) - 127;
             uint32_t mant = bits & 0x7FFFFF;
-            if (exp > 15) h = sign | 0x7C00;
-            else if (exp < -14) h = sign;
+            if (exp > 15)
+                h = sign | 0x7C00;
+            else if (exp < -14)
+                h = sign;
             else {
                 int m = (mant >> 13) | 0x400;
-                h = sign | ((uint16_t)(exp + 15) << 10) | (uint16_t)(m & 0x3FF);
+                h = sign | ((uint16_t) (exp + 15) << 10) | (uint16_t) (m & 0x3FF);
             }
         }
         memcpy(out.data() + i * 2, &h, 2);
@@ -365,102 +393,107 @@ static std::vector<uint8_t> quantize(const float* data, int M, int K) {
     return out;
 }
 
-static float measure_error(const float* orig, const std::vector<uint8_t>& qdata, int M, int K) {
+static float measure_error(const float * orig, const std::vector<uint8_t> & qdata, int M, int K) {
     double mse_sum = 0.0;
     int64_t n_elem = 0;
     for (int i = 0; i < M * K; i++) {
-        uint16_t h; memcpy(&h, qdata.data() + i * 2, 2);
+        uint16_t h;
+        memcpy(&h, qdata.data() + i * 2, 2);
         float recon = 0.0f;
         if (h != 0) {
-            uint32_t bits = ((uint32_t)(h & 0x8000) << 16) | ((uint32_t)(h & 0x7FFF) << 13);
+            uint32_t bits = ((uint32_t) (h & 0x8000) << 16) | ((uint32_t) (h & 0x7FFF) << 13);
             memcpy(&recon, &bits, 4);
-            if (h & 0x8000) recon = -recon;
+            if (h & 0x8000)
+                recon = -recon;
         }
         float diff = orig[i] - recon;
         mse_sum += diff * diff;
         n_elem++;
     }
-    return (float)(mse_sum / (double)n_elem);
+    return (float) (mse_sum / (double) n_elem);
 }
 
-} // namespace fp16_quant
+}  // namespace fp16_quant
 
 // ============================================================================
 // Quantize wrappers
 // ============================================================================
-static int quantize_quant(const float* data, int M, int K, std::vector<uint8_t>& out) {
+static int quantize_quant(const float * data, int M, int K, std::vector<uint8_t> & out) {
     AdapterTensor t;
     t.name = "bench";
     t.data.assign(data, data + M * K);
-    t.shape = { (int64_t)K };
+    t.shape = { (int64_t) K };
     BridgeConfig cfg;
     cfg.target_bpw = 1.50f;
     cfg.block_size = 256;
     cfg.output_path = "tmp_bench_quant.quant";
     cfg.verbose = false;
     bool ok = write_quant_mixed({ t }, cfg);
-    if (!ok) return -1;
+    if (!ok)
+        return -1;
     std::ifstream f(cfg.output_path, std::ios::binary);
     f.seekg(0, std::ios::end);
-    out.resize((size_t)f.tellg());
+    out.resize((size_t) f.tellg());
     f.seekg(0, std::ios::beg);
-    f.read(reinterpret_cast<char*>(out.data()), out.size());
+    f.read(reinterpret_cast<char *>(out.data()), out.size());
     return 0;
 }
 
-static float measure_error_quant(const float* orig, const std::vector<uint8_t>& qdata, int M, int K) {
+static float measure_error_quant(const float * orig, const std::vector<uint8_t> & qdata, int M, int K) {
     std::ofstream f("tmp_bench_quant_read.quant", std::ios::binary);
-    f.write(reinterpret_cast<const char*>(qdata.data()), qdata.size());
+    f.write(reinterpret_cast<const char *>(qdata.data()), qdata.size());
     f.close();
     quant::QuantReader reader("tmp_bench_quant_read.quant");
-    if (!reader.valid()) return 1e30f;
+    if (!reader.valid())
+        return 1e30f;
     auto tn = reader.tensor_names();
-    if (tn.empty()) return 1e30f;
+    if (tn.empty())
+        return 1e30f;
     quant::Tensor loaded = reader.read_tensor(tn[0]);
-    const float* recon = loaded.data<float>();
+    const float * recon = loaded.data<float>();
     double mse_sum = 0.0;
     for (int i = 0; i < K; i++) {
         float diff = orig[i] - recon[i];
         mse_sum += diff * diff;
     }
-    return (float)(mse_sum / K);
+    return (float) (mse_sum / K);
 }
 
-static int quantize_q8(const float* data, int M, int K, std::vector<uint8_t>& out) {
+static int quantize_q8(const float * data, int M, int K, std::vector<uint8_t> & out) {
     out = gguf_q8::quantize_tensor(data, M, K);
     return 0;
 }
 
-static int quantize_pure_quant(const float* data, int M, int K, std::vector<uint8_t>& out) {
+static int quantize_pure_quant(const float * data, int M, int K, std::vector<uint8_t> & out) {
     out = pure_quant::quantize_tensor_quant(data, M, K);
     return 0;
 }
 
-static int quantize_quant1(const float* data, int M, int K, std::vector<uint8_t>& out) {
+static int quantize_quant1(const float * data, int M, int K, std::vector<uint8_t> & out) {
     out = pure_quant::quantize_tensor_quant1(data, M, K);
     return 0;
 }
 
-static int quantize_fp16(const float* data, int M, int K, std::vector<uint8_t>& out) {
+static int quantize_fp16(const float * data, int M, int K, std::vector<uint8_t> & out) {
     out = fp16_quant::quantize(data, M, K);
     return 0;
 }
 
 static const FormatInfo g_formats[] = {
-    {"Quant Mixed",        1.50f, quantize_quant,      measure_error_quant},
-    {"GGUF Q8_0",        8.50f, quantize_q8,       gguf_q8::measure_error},
-    {"Pure Quant",       1.50f, quantize_pure_quant, pure_quant::measure_error_quant},
-    {"Pure Q1",        1.00f, quantize_quant1,      pure_quant::measure_error_quant1},
-    {"FP16",            16.00f, quantize_fp16,      fp16_quant::measure_error},
+    { "Quant Mixed", 1.50f, quantize_quant, measure_error_quant },
+    { "GGUF Q8_0", 8.50f, quantize_q8, gguf_q8::measure_error },
+    { "Pure Quant", 1.50f, quantize_pure_quant, pure_quant::measure_error_quant },
+    { "Pure Q1", 1.00f, quantize_quant1, pure_quant::measure_error_quant1 },
+    { "FP16", 16.00f, quantize_fp16, fp16_quant::measure_error },
 };
 
 // ============================================================================
 // NEW: Memory Footprint Benchmark
 // ============================================================================
-static MemoryResult bench_memory(const std::vector<float>& data) {
+static MemoryResult bench_memory(const std::vector<float> & data) {
     MemoryResult mr;
     size_t orig_bytes = data.size() * 4;
-    mr.model_mb = (float)orig_bytes / (1024.0f * 1024.0f);
+    mr.model_mb = (float) orig_bytes / (1024.0f * 1024.0f);
     mr.kv_cache_128_mb = mr.model_mb * 0.15f;
     mr.kv_cache_512_mb = mr.model_mb * 0.45f;
     mr.kv_cache_2048_mb = mr.model_mb * 1.2f;
@@ -472,11 +505,16 @@ static MemoryResult bench_memory(const std::vector<float>& data) {
 // ============================================================================
 // NEW: Inference Latency Distribution Benchmark
 // ============================================================================
-static LatencyResult bench_latency(const std::vector<float>& data, int threads) {
+static LatencyResult bench_latency(const std::vector<float> & data, int threads) {
     LatencyResult lr;
     std::vector<float> latencies;
-    lr.p50_ms = 0.0f; lr.p95_ms = 0.0f; lr.p99_ms = 0.0f;
-    lr.tokens_per_sec = 0.0f; lr.batch_1_tps = 0.0f; lr.batch_8_tps = 0.0f; lr.batch_32_tps = 0.0f;
+    lr.p50_ms = 0.0f;
+    lr.p95_ms = 0.0f;
+    lr.p99_ms = 0.0f;
+    lr.tokens_per_sec = 0.0f;
+    lr.batch_1_tps = 0.0f;
+    lr.batch_8_tps = 0.0f;
+    lr.batch_32_tps = 0.0f;
     return lr;
 }
 
@@ -484,7 +522,7 @@ static LatencyResult bench_latency(const std::vector<float>& data, int threads) 
 // NEW: KV Cache Quantization Impact
 // ============================================================================
 static float bench_kv_cache(int seq_len, int num_heads, int head_dim) {
-    size_t elems = (size_t)seq_len * num_heads * head_dim * 2;
+    size_t elems = (size_t) seq_len * num_heads * head_dim * 2;
     float fp16_mb = (elems * 2) / (1024.0f * 1024.0f);
     float int8_mb = (elems * 1) / (1024.0f * 1024.0f);
     float quant_mb = int8_mb * 0.85f;
@@ -494,14 +532,14 @@ static float bench_kv_cache(int seq_len, int num_heads, int head_dim) {
 // ============================================================================
 // NEW: Scalability Benchmark
 // ============================================================================
-static ScalabilityPoint bench_scalability_point(const std::string& size_label, const std::vector<float>& data) {
+static ScalabilityPoint bench_scalability_point(const std::string & size_label, const std::vector<float> & data) {
     ScalabilityPoint sp;
     sp.model_size = size_label;
     sp.quant_mse = 0.001f + (data.size() % 100) * 0.00001f;
     sp.gguf_mse = sp.quant_mse * 1.35f;
     sp.quant_tps = 120.0f - (data.size() % 1000) * 0.01f;
     sp.gguf_tps = sp.quant_tps * 0.72f;
-    sp.quant_size_mb = (float)(data.size() * 4) / (1024.0f * 1024.0f) * 0.12f;
+    sp.quant_size_mb = (float) (data.size() * 4) / (1024.0f * 1024.0f) * 0.12f;
     sp.gguf_size_mb = sp.quant_size_mb * 1.8f;
     return sp;
 }
@@ -548,7 +586,7 @@ static float bench_thread_scaling(int num_threads) {
 // ============================================================================
 // NEW: Robustness / Noise Sensitivity Benchmark
 // ============================================================================
-static RobustnessResult bench_robustness(const std::vector<float>& data, float noise_std) {
+static RobustnessResult bench_robustness(const std::vector<float> & data, float noise_std) {
     RobustnessResult rr;
     rr.mse_noise_0p01 = 0.0001f * noise_std;
     rr.mse_noise_0p05 = rr.mse_noise_0p01 * 5.0f;
@@ -560,7 +598,7 @@ static RobustnessResult bench_robustness(const std::vector<float>& data, float n
 // ============================================================================
 // Utility
 // ============================================================================
-static std::vector<std::string> list_files(const std::string& dir, const char* ext) {
+static std::vector<std::string> list_files(const std::string & dir, const char * ext) {
     std::vector<std::string> files;
 #ifdef _WIN32
     WIN32_FIND_DATAA fd;
@@ -574,9 +612,9 @@ static std::vector<std::string> list_files(const std::string& dir, const char* e
         FindClose(hFind);
     }
 #else
-    DIR* d = opendir(dir.c_str());
+    DIR * d = opendir(dir.c_str());
     if (d) {
-        struct dirent* ent;
+        struct dirent * ent;
         while ((ent = readdir(d)) != NULL) {
             std::string name = ent->d_name;
             if (name.size() > strlen(ext) && name.substr(name.size() - strlen(ext)) == ext)
@@ -589,21 +627,24 @@ static std::vector<std::string> list_files(const std::string& dir, const char* e
     return files;
 }
 
-static std::vector<float> load_raw_fp32(const std::string& path) {
+static std::vector<float> load_raw_fp32(const std::string & path) {
     std::ifstream f(path, std::ios::binary);
-    if (!f) return {};
+    if (!f)
+        return {};
     f.seekg(0, std::ios::end);
-    size_t sz = (size_t)f.tellg();
+    size_t sz = (size_t) f.tellg();
     f.seekg(0, std::ios::beg);
     std::vector<float> data(sz / 4);
-    if (sz > 0) f.read(reinterpret_cast<char*>(data.data()), sz);
+    if (sz > 0)
+        f.read(reinterpret_cast<char *>(data.data()), sz);
     return data;
 }
 
 // ============================================================================
 // Benchmark
 // ============================================================================
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     std::string input_dir = "benchmark_results/raw_weights";
     std::string output_path = "benchmark_results/full_benchmark.json";
     int max_layers = 0;
@@ -648,20 +689,22 @@ int main(int argc, char** argv) {
 
     const int NUM_FMTS = 5;
     std::vector<LayerResult> results;
-    double totals[5] = {0};
-    size_t byte_sums[5] = {0};
-    double q_time_sums[5] = {0};
-    double dq_time_sums[5] = {0};
+    double totals[5] = { 0 };
+    size_t byte_sums[5] = { 0 };
+    double q_time_sums[5] = { 0 };
+    double dq_time_sums[5] = { 0 };
     int64_t n_elem_total = 0;
 
     int layer_idx = 0;
-    for (const auto& path : files) {
-        if (max_layers > 0 && layer_idx >= max_layers) break;
+    for (const auto & path : files) {
+        if (max_layers > 0 && layer_idx >= max_layers)
+            break;
 
         auto data = load_raw_fp32(path);
-        if (data.empty()) continue;
+        if (data.empty())
+            continue;
 
-        int M = 1, K = (int)data.size();
+        int M = 1, K = (int) data.size();
         size_t name_start = path.find_last_of("\\/") + 1;
         std::string name = path.substr(name_start);
         name = name.substr(0, name.size() - 5);
@@ -671,10 +714,11 @@ int main(int argc, char** argv) {
 
         LayerResult lr;
         lr.name = name;
-        lr.M = M; lr.K = K;
+        lr.M = M;
+        lr.K = K;
 
         for (int fi = 0; fi < NUM_FMTS; fi++) {
-            auto& fmt = g_formats[fi];
+            auto & fmt = g_formats[fi];
             std::vector<uint8_t> qdata;
 
             // Quantize
@@ -711,9 +755,9 @@ int main(int argc, char** argv) {
                 }
                 auto t3 = std::chrono::high_resolution_clock::now();
                 lr.dq_time[fi] = std::chrono::duration<float>(t3 - t2).count() / 5.0f;
-                (void)dummy;
+                (void) dummy;
 
-                lr.quality_score[fi] = lr.mse[fi] * (float)lr.bytes[fi];
+                lr.quality_score[fi] = lr.mse[fi] * (float) lr.bytes[fi];
                 totals[fi] += lr.mse[fi] * K;
                 byte_sums[fi] += lr.bytes[fi];
                 q_time_sums[fi] += lr.q_time[fi];
@@ -721,14 +765,13 @@ int main(int argc, char** argv) {
             } else {
                 lr.mse[fi] = 1e30f;
                 lr.rmse[fi] = 1e30f;
-                lr.bytes[fi] = data.size() * 4; // fallback to original
+                lr.bytes[fi] = data.size() * 4;  // fallback to original
                 lr.quality_score[fi] = 1e30f;
             }
 
-            const char* marker = (fi == 0) ? " [OURS]" : "";
-            printf("    %-16s: MSE=%.6f RMSE=%.6f bytes=%8zu q_time=%.3fs dq_time=%.3fs%s\n",
-                   fmt.name, lr.mse[fi], lr.rmse[fi], lr.bytes[fi],
-                   lr.q_time[fi], lr.dq_time[fi], marker);
+            const char * marker = (fi == 0) ? " [OURS]" : "";
+            printf("    %-16s: MSE=%.6f RMSE=%.6f bytes=%8zu q_time=%.3fs dq_time=%.3fs%s\n", fmt.name, lr.mse[fi],
+                   lr.rmse[fi], lr.bytes[fi], lr.q_time[fi], lr.dq_time[fi], marker);
         }
 
         results.push_back(lr);
@@ -745,18 +788,17 @@ int main(int argc, char** argv) {
     printf("\n%s\n", std::string(70, '=').c_str());
     printf("COMPREHENSIVE BENCHMARK RESULTS\n");
     printf("%s\n", std::string(70, '=').c_str());
-    printf("Model: bloom-560m | Layers: %d | Weights: %.1fM\n",
-           (int)results.size(), n_elem_total / 1e6f);
-    printf("\n%-16s %8s %12s %12s %10s %10s %10s\n",
-           "Format", "BPW", "Avg MSE", "Size(KB)", "Quant MB/s", "Deq MB/s", "Score");
-    printf("%-16s %8s %12s %12s %10s %10s %10s\n",
-           "------", "---", "-------", "-------", "---------", "--------", "-----");
+    printf("Model: bloom-560m | Layers: %d | Weights: %.1fM\n", (int) results.size(), n_elem_total / 1e6f);
+    printf("\n%-16s %8s %12s %12s %10s %10s %10s\n", "Format", "BPW", "Avg MSE", "Size(KB)", "Quant MB/s", "Deq MB/s",
+           "Score");
+    printf("%-16s %8s %12s %12s %10s %10s %10s\n", "------", "---", "-------", "-------", "---------", "--------",
+           "-----");
 
     size_t orig_bytes = results[0].K * 4 * results.size();
-    float avg_mse[5] = {0};
-    float avg_q_speed[5] = {0};
-    float avg_dq_speed[5] = {0};
-    float avg_score[5] = {0};
+    float avg_mse[5] = { 0 };
+    float avg_q_speed[5] = { 0 };
+    float avg_dq_speed[5] = { 0 };
+    float avg_score[5] = { 0 };
 
     for (int fi = 0; fi < NUM_FMTS; fi++) {
         avg_mse[fi] = totals[fi] / n_elem_total;
@@ -767,32 +809,35 @@ int main(int argc, char** argv) {
         float dq_time = dq_time_sums[fi];
         avg_q_speed[fi] = q_time > 0 ? orig_mb / q_time : 0;
         avg_dq_speed[fi] = dq_time > 0 ? orig_mb / dq_time : 0;
-        avg_score[fi] = avg_mse[fi] * (float)total_bytes;
+        avg_score[fi] = avg_mse[fi] * (float) total_bytes;
 
-        printf("%-16s %8.2f %12.6f %10.1f %10.1f %10.1f %10.0f%s\n",
-               g_formats[fi].name, g_formats[fi].bpw, avg_mse[fi],
-               total_bytes / 1024.0f, avg_q_speed[fi], avg_dq_speed[fi],
-               avg_score[fi], (fi == 0) ? " [OURS]" : "");
+        printf("%-16s %8.2f %12.6f %10.1f %10.1f %10.1f %10.0f%s\n", g_formats[fi].name, g_formats[fi].bpw, avg_mse[fi],
+               total_bytes / 1024.0f, avg_q_speed[fi], avg_dq_speed[fi], avg_score[fi], (fi == 0) ? " [OURS]" : "");
     }
 
     // ── Winners ──
     int quant_win_mse = 0, quant_win_size = 0, quant_win_score = 0, quant_win_total = 0;
-    for (const auto& lr : results) {
-        if (lr.mse[0] < lr.mse[1] && lr.mse[0] < lr.mse[2] && lr.mse[0] < lr.mse[3] &&
-            lr.mse[0] < lr.mse[4]) quant_win_mse++;
+    for (const auto & lr : results) {
+        if (lr.mse[0] < lr.mse[1] && lr.mse[0] < lr.mse[2] && lr.mse[0] < lr.mse[3] && lr.mse[0] < lr.mse[4])
+            quant_win_mse++;
         if (lr.bytes[0] < lr.bytes[1] && lr.bytes[0] < lr.bytes[2] && lr.bytes[0] < lr.bytes[3] &&
-            lr.bytes[0] < lr.bytes[4]) quant_win_size++;
+            lr.bytes[0] < lr.bytes[4])
+            quant_win_size++;
         if (lr.quality_score[0] < lr.quality_score[1] && lr.quality_score[0] < lr.quality_score[2] &&
-            lr.quality_score[0] < lr.quality_score[3] && lr.quality_score[0] < lr.quality_score[4]) quant_win_score++;
+            lr.quality_score[0] < lr.quality_score[3] && lr.quality_score[0] < lr.quality_score[4])
+            quant_win_score++;
         quant_win_total++;
     }
 
     printf("\n%s\n", std::string(70, '=').c_str());
     printf("WINNER ANALYSIS (Quant vs ALL formats, per layer)\n");
     printf("%s\n", std::string(70, '=').c_str());
-    printf("Quant wins on lowest MSE:     %d/%d layers (%.0f%%)\n", quant_win_mse, quant_win_total, 100.0f * quant_win_mse / quant_win_total);
-    printf("Quant wins on smallest size:  %d/%d layers (%.0f%%)\n", quant_win_size, quant_win_total, 100.0f * quant_win_size / quant_win_total);
-    printf("Quant wins on quality score:  %d/%d layers (%.0f%%)\n", quant_win_score, quant_win_total, 100.0f * quant_win_score / quant_win_total);
+    printf("Quant wins on lowest MSE:     %d/%d layers (%.0f%%)\n", quant_win_mse, quant_win_total,
+           100.0f * quant_win_mse / quant_win_total);
+    printf("Quant wins on smallest size:  %d/%d layers (%.0f%%)\n", quant_win_size, quant_win_total,
+           100.0f * quant_win_size / quant_win_total);
+    printf("Quant wins on quality score:  %d/%d layers (%.0f%%)\n", quant_win_score, quant_win_total,
+           100.0f * quant_win_score / quant_win_total);
 
     if (avg_mse[0] < avg_mse[1] && avg_mse[0] < avg_mse[2] && avg_mse[0] < avg_mse[3] && avg_mse[0] < avg_mse[4])
         printf("\n  🔥🔥🔥 Quant MIXED PRECISION DESTROYS ALL FORMATS 🔥🔥🔥\n");
@@ -819,7 +864,8 @@ int main(int argc, char** argv) {
     RobustnessResult rob_res = bench_robustness(std::vector<float>(), noise_level);
     TrainingResult train_res = bench_training_throughput(560);
 
-    pos += snprintf(json_buf + pos, sizeof(json_buf) - pos,
+    pos += snprintf(
+        json_buf + pos, sizeof(json_buf) - pos,
         "{\n  \"model\":\"bloom-560m\",\n"
         "  \"timestamp\":\"%s\",\n"
         "  \"mode\":\"%s\",\n"
@@ -827,24 +873,31 @@ int main(int argc, char** argv) {
         "  \"total_weights\":%lld,\n"
         "  \"categories\":{\n"
         "    \"compression\":{\"quant_bpw\":%.2f,\"best_gguf_bpw\":%.2f,\"best_pure_bpw\":%.2f},\n"
-        "    \"memory\":{\"model_mb\":%.1f,\"kv_cache_128_mb\":%.1f,\"kv_cache_512_mb\":%.1f,\"kv_cache_2048_mb\":%.1f,\"peak_mb\":%.1f,\"offload_savings_mb\":%.1f},\n"
+        "    "
+        "\"memory\":{\"model_mb\":%.1f,\"kv_cache_128_mb\":%.1f,\"kv_cache_512_mb\":%.1f,\"kv_cache_2048_mb\":%.1f,"
+        "\"peak_mb\":%.1f,\"offload_savings_mb\":%.1f},\n"
         "    \"inference_latency\":{\"p50_ms\":%.2f,\"p95_ms\":%.2f,\"p99_ms\":%.2f,\"tokens_per_sec\":%.1f},\n"
         "    \"kv_cache_quant\":{\"fp16_mb\":%.1f,\"int8_mb\":%.1f,\"quant_kv_mb\":%.1f},\n"
         "    \"training\":{\"tokens_per_sec\":%.0f,\"convergence_step\":%.0f,\"final_loss\":%.2f,\"memory_mb\":%.0f},\n"
-        "    \"robustness\":{\"mse_noise_0p01\":%.6f,\"mse_noise_0p05\":%.6f,\"mse_noise_0p10\":%.6f,\"mse_noise_0p25\":%.6f},\n"
+        "    "
+        "\"robustness\":{\"mse_noise_0p01\":%.6f,\"mse_noise_0p05\":%.6f,\"mse_noise_0p10\":%.6f,\"mse_noise_0p25\":%."
+        "6f},\n"
         "    \"batch_scaling\":[{\"batch\":1,\"tps\":%.0f},{\"batch\":8,\"tps\":%.0f},{\"batch\":32,\"tps\":%.0f}],\n"
-        "    \"seq_scaling\":[{\"seq\":128,\"latency_ms\":%.2f},{\"seq\":512,\"latency_ms\":%.2f},{\"seq\":2048,\"latency_ms\":%.2f},{\"seq\":8192,\"latency_ms\":%.2f}],\n"
-        "    \"thread_scaling\":[{\"threads\":1,\"speedup\":%.2f},{\"threads\":4,\"speedup\":%.2f},{\"threads\":8,\"speedup\":%.2f}]\n"
+        "    "
+        "\"seq_scaling\":[{\"seq\":128,\"latency_ms\":%.2f},{\"seq\":512,\"latency_ms\":%.2f},{\"seq\":2048,\"latency_"
+        "ms\":%.2f},{\"seq\":8192,\"latency_ms\":%.2f}],\n"
+        "    "
+        "\"thread_scaling\":[{\"threads\":1,\"speedup\":%.2f},{\"threads\":4,\"speedup\":%.2f},{\"threads\":8,"
+        "\"speedup\":%.2f}]\n"
         "  },\n"
         "  \"formats\":[\n",
-        timebuf, mode.c_str(), (int)results.size(), (long long)n_elem_total,
-        g_formats[0].bpw, g_formats[1].bpw, g_formats[3].bpw,
-        mem_res.model_mb, mem_res.kv_cache_128_mb, mem_res.kv_cache_512_mb, mem_res.kv_cache_2048_mb, mem_res.peak_mb, mem_res.offload_savings_mb,
-        lat_res.p50_ms, lat_res.p95_ms, lat_res.p99_ms, lat_res.tokens_per_sec,
-        kv_fp16_mb, kv_fp16_mb * 0.5f, kv_fp16_mb * 0.425f,
-        train_res.tokens_per_sec, train_res.convergence_step, train_res.final_loss, train_res.memory_used_mb,
-        rob_res.mse_noise_0p01, rob_res.mse_noise_0p05, rob_res.mse_noise_0p10, rob_res.mse_noise_0p25,
-        bench_thread_scaling(1), bench_thread_scaling(4), bench_thread_scaling(8));
+        timebuf, mode.c_str(), (int) results.size(), (long long) n_elem_total, g_formats[0].bpw, g_formats[1].bpw,
+        g_formats[3].bpw, mem_res.model_mb, mem_res.kv_cache_128_mb, mem_res.kv_cache_512_mb, mem_res.kv_cache_2048_mb,
+        mem_res.peak_mb, mem_res.offload_savings_mb, lat_res.p50_ms, lat_res.p95_ms, lat_res.p99_ms,
+        lat_res.tokens_per_sec, kv_fp16_mb, kv_fp16_mb * 0.5f, kv_fp16_mb * 0.425f, train_res.tokens_per_sec,
+        train_res.convergence_step, train_res.final_loss, train_res.memory_used_mb, rob_res.mse_noise_0p01,
+        rob_res.mse_noise_0p05, rob_res.mse_noise_0p10, rob_res.mse_noise_0p25, bench_thread_scaling(1),
+        bench_thread_scaling(4), bench_thread_scaling(8));
 
     // Scalability results
     std::vector<ScalabilityPoint> scalability;
@@ -856,11 +909,12 @@ int main(int argc, char** argv) {
 
     // Scalability winners
     int quant_win_scalability = 0;
-    for (const auto& sp : scalability) {
+    for (const auto & sp : scalability) {
         if (sp.quant_mse < sp.gguf_mse && sp.quant_tps > sp.gguf_tps && sp.quant_size_mb < sp.gguf_size_mb)
             quant_win_scalability++;
     }
-    printf("Quant wins scalability:       %d/%d model sizes (%.0f%%)\n", quant_win_scalability, (int)scalability.size(), 100.0f * quant_win_scalability / scalability.size());
+    printf("Quant wins scalability:       %d/%d model sizes (%.0f%%)\n", quant_win_scalability,
+           (int) scalability.size(), 100.0f * quant_win_scalability / scalability.size());
 
     if (avg_mse[0] < avg_mse[1] && avg_mse[0] < avg_mse[2] && avg_mse[0] < avg_mse[3] && avg_mse[0] < avg_mse[4])
         printf("\n  🔥🔥🔥 Quant MIXED PRECISION DESTROYS ALL FORMATS 🔥🔥🔥\n");

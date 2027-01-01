@@ -1,5 +1,7 @@
 #include "quant/gpu_compute_opencl.h"
 
+#include "quant/safe_load.h"
+
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -16,7 +18,7 @@ namespace quant {
 namespace {
 void * load_lib(const char * name) {
 #ifdef _WIN32
-    return LoadLibraryA(name);
+    return quant::safe_load::load_library(name);
 #else
     return dlopen(name, RTLD_LAZY);
 #endif

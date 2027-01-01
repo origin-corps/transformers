@@ -1198,6 +1198,11 @@ CodeValidationResult CodeGenerator::validate(const std::string & code) {
         result.compiles = false;
         return result;
     }
+    // Security audit 7 / A7-04: the sandbox lives under a shared temp dir and
+    // holds the source a bare-name compiler will read — keep it owner-only so
+    // another local user cannot pre-create or replace entries. (The random
+    // per-process filename from audit 3 still guards against races inside.)
+    fs::permissions(sandbox, fs::perms::owner_all, fs::perm_options::replace, ec);
 
     // Security audit 3 / A4-A5: no fixed filename in a world-writable dir (a
     // planted kernel_test.cpp symlink/junction redirected the write, and a
@@ -1243,10 +1248,10 @@ CodeValidationResult CodeGenerator::validate(const std::string & code) {
     candidates.push_back({ "clang++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f" } });
     candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f" } });
 #    else
-    candidates.push_back({ "g++",
-                           { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f", "-o", out_path.string() } });
-    candidates.push_back({ "clang++",
-                           { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f", "-o", out_path.string() } });
+    candidates.push_back(
+        { "g++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f", "-o", out_path.string() } });
+    candidates.push_back(
+        { "clang++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f", "-o", out_path.string() } });
 #    endif
     result.compiles = false;
 #    if defined(QUANT_HAS_FUSION_SUBPROC)

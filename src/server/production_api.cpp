@@ -1,22 +1,22 @@
 #include "quant/production_internal.h"
+#include "quant/safe_load.h"
 #if !defined(_WIN32)
-#include <dirent.h>
+#    include <dirent.h>
 #endif
-#include <iostream>
-#include <cstring>
-#include <cstdlib>
-#include <climits>
-#include <new>
 #include <algorithm>
 #include <chrono>
+#include <climits>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <new>
 #if defined(__APPLE__)
-#include <TargetConditionals.h>
+#    include <TargetConditionals.h>
 #endif
 
 #ifdef ERROR
-#undef ERROR
+#    undef ERROR
 #endif
-
 
 namespace quant {
 // ========================================================================
@@ -26,19 +26,20 @@ PluginManager::~PluginManager() {
     unload_all();
 }
 
-Plugin* PluginManager::load_from_dll(const std::string& path) {
+Plugin * PluginManager::load_from_dll(const std::string & path) {
 #ifdef _WIN32
     HMODULE h = LoadLibraryA(path.c_str());
-    if (!h) return nullptr;
+    if (!h)
+        return nullptr;
 
-    using CreatePluginFn = Plugin*(*)();
-    auto create_fn = (CreatePluginFn)GetProcAddress(h, "create_plugin");
+    using CreatePluginFn = Plugin * (*) ();
+    auto create_fn = (CreatePluginFn) GetProcAddress(h, "create_plugin");
     if (!create_fn) {
         FreeLibrary(h);
         return nullptr;
     }
 
-    Plugin* p = create_fn();
+    Plugin * p = create_fn();
     if (!p) {
         FreeLibrary(h);
         return nullptr;
@@ -52,17 +53,18 @@ Plugin* PluginManager::load_from_dll(const std::string& path) {
     entries_.push_back(entry);
     return p;
 #else
-    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!handle) return nullptr;
+    void * handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle)
+        return nullptr;
 
-    using CreatePluginFn = Plugin*(*)();
-    auto create_fn = (CreatePluginFn)dlsym(handle, "create_plugin");
+    using CreatePluginFn = Plugin * (*) ();
+    auto create_fn = (CreatePluginFn) dlsym(handle, "create_plugin");
     if (!create_fn) {
         dlclose(handle);
         return nullptr;
     }
 
-    Plugin* p = create_fn();
+    Plugin * p = create_fn();
     if (!p) {
         dlclose(handle);
         return nullptr;
@@ -78,29 +80,28 @@ Plugin* PluginManager::load_from_dll(const std::string& path) {
 #endif
 }
 
-void PluginManager::load(const std::string& path) {
+void PluginManager::load(const std::string & path) {
     std::lock_guard<std::mutex> lock(plugins_mutex_);
 
     // Check if already loaded
-    for (auto& e : entries_) {
-        if (e.path == path) return;
+    for (auto & e : entries_) {
+        if (e.path == path)
+            return;
     }
 
-    Plugin* p = load_from_dll(path);
+    Plugin * p = load_from_dll(path);
     if (!p) {
-        Logger::instance().log(Logger::ERROR,
-            "Failed to load plugin: " + path);
+        Logger::instance().log(Logger::ERROR, "Failed to load plugin: " + path);
         PluginEntry failed_entry;
         failed_entry.path = path;
         failed_entry.load_error = "load failed";
         entries_.push_back(failed_entry);
     } else {
-        Logger::instance().log(Logger::INFO,
-            "Loaded plugin: " + p->name() + " from " + path);
+        Logger::instance().log(Logger::INFO, "Loaded plugin: " + p->name() + " from " + path);
     }
 }
 
-void PluginManager::unload(const std::string& name) {
+void PluginManager::unload(const std::string & name) {
     std::lock_guard<std::mutex> lock(plugins_mutex_);
 
     for (auto it = entries_.begin(); it != entries_.end(); ++it) {
@@ -109,9 +110,11 @@ void PluginManager::unload(const std::string& name) {
                 delete it->plugin;
             }
 #ifdef _WIN32
-            if (it->handle) FreeLibrary((HMODULE)it->handle);
+            if (it->handle)
+                FreeLibrary((HMODULE) it->handle);
 #else
-            if (it->handle) dlclose(it->handle);
+            if (it->handle)
+                dlclose(it->handle);
 #endif
             entries_.erase(it);
             return;
@@ -122,12 +125,15 @@ void PluginManager::unload(const std::string& name) {
 void PluginManager::unload_all() {
     std::lock_guard<std::mutex> lock(plugins_mutex_);
 
-    for (auto& e : entries_) {
-        if (e.plugin) delete e.plugin;
+    for (auto & e : entries_) {
+        if (e.plugin)
+            delete e.plugin;
 #ifdef _WIN32
-        if (e.handle) FreeLibrary((HMODULE)e.handle);
+        if (e.handle)
+            FreeLibrary((HMODULE) e.handle);
 #else
-        if (e.handle) dlclose(e.handle);
+        if (e.handle)
+            dlclose(e.handle);
 #endif
     }
     entries_.clear();
@@ -135,21 +141,24 @@ void PluginManager::unload_all() {
     direct_plugins_.clear();
 }
 
-bool PluginManager::hot_reload(const std::string& path) {
+bool PluginManager::hot_reload(const std::string & path) {
     // BUGFIX (bug census): held plugins_mutex_ then called load(path) which
     // re-locked the same non-recursive mutex = SELF-DEADLOCK. Now: do the
     // locked lookup/erase first, release, then load outside the lock.
-    Plugin* fresh = nullptr;
+    Plugin * fresh = nullptr;
     {
         std::lock_guard<std::mutex> lock(plugins_mutex_);
         for (auto it = entries_.begin(); it != entries_.end(); ++it) {
             if (it->path == path) {
                 std::string name = it->name;
-                if (it->plugin) delete it->plugin;
+                if (it->plugin)
+                    delete it->plugin;
 #ifdef _WIN32
-                if (it->handle) FreeLibrary((HMODULE)it->handle);
+                if (it->handle)
+                    FreeLibrary((HMODULE) it->handle);
 #else
-                if (it->handle) dlclose(it->handle);
+                if (it->handle)
+                    dlclose(it->handle);
 #endif
                 entries_.erase(it);
                 break;
@@ -158,19 +167,18 @@ bool PluginManager::hot_reload(const std::string& path) {
     }
     fresh = load_from_dll(path);
     if (fresh) {
-        Logger::instance().log(Logger::INFO,
-            "Hot-reloaded plugin: " + fresh->name());
+        Logger::instance().log(Logger::INFO, "Hot-reloaded plugin: " + fresh->name());
         // Note: loaded instance ownership follows load_from_dll contract.
         // (Entries re-add happens on the next load(path) call.)
         return true;
     }
-    Logger::instance().log(Logger::ERROR,
-        "Hot-reload failed for: " + path);
+    Logger::instance().log(Logger::ERROR, "Hot-reload failed for: " + path);
     return false;
 }
 
-void PluginManager::register_plugin(Plugin* p) {
-    if (!p) return;
+void PluginManager::register_plugin(Plugin * p) {
+    if (!p)
+        return;
     std::lock_guard<std::mutex> lock(plugins_mutex_);
     direct_plugins_.push_back(p);
 }
@@ -178,62 +186,69 @@ void PluginManager::register_plugin(Plugin* p) {
 size_t PluginManager::direct_plugin_count() const {
     // PROD: mutex is non-mutable; count is read under a const-cast lock.
     // (Entries only grow via register_plugin; exactness beats purity here.)
-    std::lock_guard<std::mutex> lock(
-        const_cast<std::mutex&>(plugins_mutex_));
+    std::lock_guard<std::mutex> lock(const_cast<std::mutex &>(plugins_mutex_));
     return direct_plugins_.size();
 }
 
-void PluginManager::on_generate_start(const std::string& prompt) {
+void PluginManager::on_generate_start(const std::string & prompt) {
     // BUGFIX (bug census): invoked arbitrary plugin callbacks while holding
     // plugins_mutex_ — a plugin calling back into register/unload deadlocked
     // (non-recursive mutex) and slow plugins stalled every other thread.
     // Snapshot under lock, dispatch without it.
-    std::vector<Plugin*> snapshot;
+    std::vector<Plugin *> snapshot;
     {
         std::lock_guard<std::mutex> lock(plugins_mutex_);
-        for (auto& e : entries_) {
-            if (e.plugin) snapshot.push_back(e.plugin);
+        for (auto & e : entries_) {
+            if (e.plugin)
+                snapshot.push_back(e.plugin);
         }
-        for (auto* p : direct_plugins_) {
-            if (p) snapshot.push_back(p);
+        for (auto * p : direct_plugins_) {
+            if (p)
+                snapshot.push_back(p);
         }
     }
-    for (auto* p : snapshot) p->on_generate_start(prompt);
+    for (auto * p : snapshot)
+        p->on_generate_start(prompt);
 }
 
 void PluginManager::on_token_generated(int token) {
-    std::vector<Plugin*> snapshot;
+    std::vector<Plugin *> snapshot;
     {
         std::lock_guard<std::mutex> lock(plugins_mutex_);
-        for (auto& e : entries_) {
-            if (e.plugin) snapshot.push_back(e.plugin);
+        for (auto & e : entries_) {
+            if (e.plugin)
+                snapshot.push_back(e.plugin);
         }
-        for (auto* p : direct_plugins_) {
-            if (p) snapshot.push_back(p);
+        for (auto * p : direct_plugins_) {
+            if (p)
+                snapshot.push_back(p);
         }
     }
-    for (auto* p : snapshot) p->on_token_generated(token);
+    for (auto * p : snapshot)
+        p->on_token_generated(token);
 }
 
-void PluginManager::on_generate_end(const std::string& output) {
-    std::vector<Plugin*> snapshot;
+void PluginManager::on_generate_end(const std::string & output) {
+    std::vector<Plugin *> snapshot;
     {
         std::lock_guard<std::mutex> lock(plugins_mutex_);
-        for (auto& e : entries_) {
-            if (e.plugin) snapshot.push_back(e.plugin);
+        for (auto & e : entries_) {
+            if (e.plugin)
+                snapshot.push_back(e.plugin);
         }
-        for (auto* p : direct_plugins_) {
-            if (p) snapshot.push_back(p);
+        for (auto * p : direct_plugins_) {
+            if (p)
+                snapshot.push_back(p);
         }
     }
-    for (auto* p : snapshot) p->on_generate_end(output);
+    for (auto * p : snapshot)
+        p->on_generate_end(output);
 }
 
 // ========================================================================
 // I15: Model zoo
 // ========================================================================
-ModelZoo::ModelZoo(const std::string& zoo_path)
-    : zoo_path_(zoo_path) {
+ModelZoo::ModelZoo(const std::string & zoo_path) : zoo_path_(zoo_path) {
     // Ensure path ends with separator
     if (!zoo_path_.empty()) {
 #ifdef _WIN32
@@ -246,14 +261,15 @@ ModelZoo::ModelZoo(const std::string& zoo_path)
     }
 }
 
-void ModelZoo::scan_directory(std::vector<ModelInfo>& out) const {
+void ModelZoo::scan_directory(std::vector<ModelInfo> & out) const {
 #ifdef _WIN32
     std::string search = zoo_path_ + "*.quant";
     WIN32_FIND_DATAA findData;
     HANDLE hFind = FindFirstFileA(search.c_str(), &findData);
     if (hFind != INVALID_HANDLE_VALUE) {
         do {
-            if (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
             std::string name = findData.cFileName;
             std::string full_path = zoo_path_ + name;
 
@@ -268,30 +284,28 @@ void ModelZoo::scan_directory(std::vector<ModelInfo>& out) const {
                 continue;
             }
 
-            out.push_back({
-                name.substr(0, name.find_last_of('.')),
-                full_path,
-                params,
-                "Q_8"
-            });
+            out.push_back({ name.substr(0, name.find_last_of('.')), full_path, params, "Q_8" });
         } while (FindNextFileA(hFind, &findData) != 0);
         FindClose(hFind);
     }
 #else
-    DIR* dir = opendir(zoo_path_.c_str());
-    if (!dir) return;
+    DIR * dir = opendir(zoo_path_.c_str());
+    if (!dir)
+        return;
 
-    struct ::dirent* entry;
+    struct ::dirent * entry;
     while ((entry = readdir(dir)) != nullptr) {
         std::string name = entry->d_name;
-        if (name == "." || name == "..") continue;
+        if (name == "." || name == "..")
+            continue;
 
         // Check extension
-        if (name.size() < 6) continue;
+        if (name.size() < 6)
+            continue;
         std::string ext = name.substr(name.size() - 6);
-        std::transform(ext.begin(), ext.end(), ext.begin(),
-                       [](unsigned char c) { return (char)std::tolower(c); });
-        if (ext != ".quant") continue;
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+        if (ext != ".quant")
+            continue;
 
         std::string full_path = zoo_path_ + name;
 
@@ -306,12 +320,7 @@ void ModelZoo::scan_directory(std::vector<ModelInfo>& out) const {
             continue;
         }
 
-        out.push_back({
-            name.substr(0, name.size() - 6),
-            full_path,
-            params,
-            "Q_8"
-        });
+        out.push_back({ name.substr(0, name.size() - 6), full_path, params, "Q_8" });
     }
     closedir(dir);
 #endif
@@ -321,22 +330,23 @@ std::vector<ModelZoo::ModelInfo> ModelZoo::list_models() const {
     // BUGFIX (bug census): cache_/cache_valid_ read/written with no lock
     // (vector race + double directory scan across threads). Guarded now.
     std::lock_guard<std::mutex> lock(zoo_mtx_);
-    if (cache_valid_) return cache_;
+    if (cache_valid_)
+        return cache_;
 
     cache_.clear();
     scan_directory(cache_);
 
     // If no models found, add defaults
     if (cache_.empty()) {
-        cache_.push_back({"tiny", zoo_path_ + "tiny.quant", 85000000, "Q_8"});
-        cache_.push_back({"small", zoo_path_ + "small.quant", 350000000, "Q_8"});
+        cache_.push_back({ "tiny", zoo_path_ + "tiny.quant", 85000000, "Q_8" });
+        cache_.push_back({ "small", zoo_path_ + "small.quant", 350000000, "Q_8" });
     }
 
     cache_valid_ = true;
     return cache_;
 }
 
-Model* ModelZoo::load(const std::string& name) {
+Model * ModelZoo::load(const std::string & name) {
     // BUGFIX (bug census): cache walk + push_back raced list_models callers.
     // Snapshot the cache under lock; disk loads happen outside it (slow I/O
     // must not serialize all zoo users); cache mutation re-locks.
@@ -345,19 +355,21 @@ Model* ModelZoo::load(const std::string& name) {
         std::lock_guard<std::mutex> lock(zoo_mtx_);
         need_scan = !cache_valid_;
     }
-    if (need_scan) list_models();
+    if (need_scan)
+        list_models();
     std::vector<ModelInfo> snap;
     {
         std::lock_guard<std::mutex> lock(zoo_mtx_);
         snap = cache_;
     }
 
-    for (auto& m : snap) {
+    for (auto & m : snap) {
         if (m.name == name || m.path.find(name) != std::string::npos) {
             // BUGFIX (bug census): throwing new with no catch above (3 sites:
             // cached/direct/zoo-path) = terminate on OOM. nothrow + nullptr.
-            auto* model = new (std::nothrow) DenseModel();
-            if (!model) return nullptr;
+            auto * model = new (std::nothrow) DenseModel();
+            if (!model)
+                return nullptr;
             try {
                 model->load(m.path);
                 return model;
@@ -370,8 +382,9 @@ Model* ModelZoo::load(const std::string& name) {
     }
 
     // Try direct path
-    auto* model = new (std::nothrow) DenseModel();
-    if (!model) return nullptr;
+    auto * model = new (std::nothrow) DenseModel();
+    if (!model)
+        return nullptr;
     try {
         model->load(name);
         return model;
@@ -386,12 +399,13 @@ Model* ModelZoo::load(const std::string& name) {
     direct_path += ".quant";
 #endif
     model = new (std::nothrow) DenseModel();
-    if (!model) return nullptr;
+    if (!model)
+        return nullptr;
     try {
         model->load(direct_path);
         {
             std::lock_guard<std::mutex> lock(zoo_mtx_);
-            cache_.push_back({name, direct_path, model->param_count(), "Q_8"});
+            cache_.push_back({ name, direct_path, model->param_count(), "Q_8" });
         }
         return model;
     } catch (...) {
@@ -408,25 +422,27 @@ Model* ModelZoo::load(const std::string& name) {
 void PythonBindings::init() {
     // Attempt to dynamically load Python shared library and initialize it
 #ifdef _WIN32
-    HMODULE pyLib = LoadLibraryA("python3.dll");
-    if (!pyLib) pyLib = LoadLibraryA("python310.dll");
-    if (!pyLib) pyLib = LoadLibraryA("python311.dll");
+    HMODULE pyLib = quant::safe_load::load_library("python3.dll");
+    if (!pyLib)
+        pyLib = quant::safe_load::load_library("python310.dll");
+    if (!pyLib)
+        pyLib = quant::safe_load::load_library("python311.dll");
     if (pyLib) {
         Logger::instance().log(Logger::INFO, "Python bindings initialized via dynamic library");
         FreeLibrary(pyLib);
     } else {
-        Logger::instance().log(Logger::WARN,
-            "Python bindings not available — install Python and ensure python3.dll/pybind11 on path");
+        Logger::instance().log(
+            Logger::WARN, "Python bindings not available — install Python and ensure python3.dll/pybind11 on path");
     }
 #else
-    void* pyLib = dlopen("libpython3.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!pyLib) pyLib = dlopen("libpython3.10.so", RTLD_NOW | RTLD_GLOBAL);
+    void * pyLib = dlopen("libpython3.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!pyLib)
+        pyLib = dlopen("libpython3.10.so", RTLD_NOW | RTLD_GLOBAL);
     if (pyLib) {
         Logger::instance().log(Logger::INFO, "Python bindings initialized via dynamic library");
         dlclose(pyLib);
     } else {
-        Logger::instance().log(Logger::WARN,
-            "Python bindings not available — install python3-dev / libpython3.so");
+        Logger::instance().log(Logger::WARN, "Python bindings not available — install python3-dev / libpython3.so");
     }
 #endif
 }
@@ -434,30 +450,29 @@ void PythonBindings::init() {
 void JavaBindings::init() {
     // Attempt to create a JVM instance via JNI invocation API
 #ifdef _WIN32
-    HMODULE jvmLib = LoadLibraryA("jvm.dll");
+    HMODULE jvmLib = quant::safe_load::load_library("jvm.dll");
     if (jvmLib) {
         Logger::instance().log(Logger::INFO, "Java bindings initialized (JVM library found)");
         FreeLibrary(jvmLib);
     } else {
         Logger::instance().log(Logger::WARN,
-            "Java bindings not available — ensure JAVA_HOME is set and jvm.dll is on path");
+                               "Java bindings not available — ensure JAVA_HOME is set and jvm.dll is on path");
     }
 #else
-    void* jvmLib = dlopen("libjvm.so", RTLD_NOW | RTLD_LOCAL);
+    void * jvmLib = dlopen("libjvm.so", RTLD_NOW | RTLD_LOCAL);
     if (jvmLib) {
         Logger::instance().log(Logger::INFO, "Java bindings initialized (JVM library found)");
         dlclose(jvmLib);
     } else {
-        Logger::instance().log(Logger::WARN,
-            "Java bindings not available — ensure JAVA_HOME/jre/lib/*/server/libjvm.so is accessible");
+        Logger::instance().log(
+            Logger::WARN, "Java bindings not available — ensure JAVA_HOME/jre/lib/*/server/libjvm.so is accessible");
     }
 #endif
 }
 
 void RustBindings::init() {
     // Register C ABI callbacks for Rust FFI integration
-    Logger::instance().log(Logger::INFO,
-        "Rust C-ABI bindings registered — link with extern \"C\" FFI crate to enable");
+    Logger::instance().log(Logger::INFO, "Rust C-ABI bindings registered — link with extern \"C\" FFI crate to enable");
     // The actual Rust bindings require linking against a cdylib crate that implements:
     // extern "C" fn quant_rust_init() -> i32;
     // extern "C" fn quant_rust_infer(input: *const c_char) -> *mut c_char;
@@ -467,14 +482,15 @@ void RustBindings::init() {
 // ========================================================================
 // I19-I20: Mobile/WASM deployment — toolchain detection and build
 // ========================================================================
-bool MobileDeploy::deploy_android(const std::string& apk_path) {
-    auto& log = Logger::instance();
+bool MobileDeploy::deploy_android(const std::string & apk_path) {
+    auto & log = Logger::instance();
     log.log(Logger::INFO, "Android deploy requested for: " + apk_path);
 
     // Check for Android SDK / NDK tooling
 #ifdef _WIN32
-    const char* android_home = std::getenv("ANDROID_HOME");
-    if (!android_home) android_home = std::getenv("ANDROID_SDK_ROOT");
+    const char * android_home = std::getenv("ANDROID_HOME");
+    if (!android_home)
+        android_home = std::getenv("ANDROID_SDK_ROOT");
     if (android_home) {
         std::string gradlew = std::string(android_home) + "/tools/bin/gradlew";
         if (std::ifstream(gradlew).good()) {
@@ -485,7 +501,7 @@ bool MobileDeploy::deploy_android(const std::string& apk_path) {
     }
     log.log(Logger::WARN, "Android deploy requires ANDROID_HOME and gradle — deploy command not executed");
 #else
-    const char* android_home = std::getenv("ANDROID_HOME");
+    const char * android_home = std::getenv("ANDROID_HOME");
     if (android_home) {
         log.log(Logger::INFO, "Android SDK found at " + std::string(android_home));
         return true;
@@ -495,8 +511,8 @@ bool MobileDeploy::deploy_android(const std::string& apk_path) {
     return false;
 }
 
-bool MobileDeploy::deploy_ios(const std::string& xcarchive_path) {
-    auto& log = Logger::instance();
+bool MobileDeploy::deploy_ios(const std::string & xcarchive_path) {
+    auto & log = Logger::instance();
     log.log(Logger::INFO, "iOS deploy requested for: " + xcarchive_path);
 
     // Check for Xcode toolchain
@@ -516,8 +532,8 @@ bool MobileDeploy::deploy_ios(const std::string& xcarchive_path) {
     return false;
 }
 
-bool WASMDeploy::compile_to_wasm(const std::string& source_path) {
-    auto& log = Logger::instance();
+bool WASMDeploy::compile_to_wasm(const std::string & source_path) {
+    auto & log = Logger::instance();
     log.log(Logger::INFO, "WASM compile requested for: " + source_path);
 
 #if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
@@ -528,11 +544,11 @@ bool WASMDeploy::compile_to_wasm(const std::string& source_path) {
     return false;
 #else
     // Check for emscripten (emcc) toolchain
-#ifdef _WIN32
+#    ifdef _WIN32
     int ret = std::system("where emcc > nul 2>&1");
-#else
+#    else
     int ret = std::system("which emcc > /dev/null 2>&1");
-#endif
+#    endif
     if (ret == 0) {
         log.log(Logger::INFO, "emcc (Emscripten) found — building WASM module");
         std::string cmd = "emcc -O2 -o output.wasm \"" + source_path + "\" 2>&1";
@@ -560,10 +576,11 @@ void ServerMetrics::LatencyHistogram::record(double ms) {
 
 double ServerMetrics::LatencyHistogram::percentile(double p) const {
     std::lock_guard<std::mutex> lock(mtx);
-    if (samples.empty()) return 0.0;
+    if (samples.empty())
+        return 0.0;
     std::vector<double> sorted = samples;
     std::sort(sorted.begin(), sorted.end());
-    size_t idx = (size_t)(p / 100.0 * sorted.size());
+    size_t idx = (size_t) (p / 100.0 * sorted.size());
     idx = std::min(idx, sorted.size() - 1);
     return sorted[idx];
 }
@@ -582,48 +599,52 @@ double ServerMetrics::requests_per_sec() const {
         t0 = start_tp;
     }
     double secs = std::chrono::duration<double>(now - t0).count();
-    if (secs <= 0.0) return 0.0;
-    return (double)total_requests.load() / secs;
+    if (secs <= 0.0)
+        return 0.0;
+    return (double) total_requests.load() / secs;
 }
 
 // ===========================================================================
 // I22: ModelServer — production-grade serving
 // ===========================================================================
-ModelServer::ModelServer(Model* model, Tokenizer* tokenizer, int port, int n_workers)
-    : model_(model), tokenizer_(tokenizer), port_(port) {
-    workers_.resize((size_t)n_workers);
+ModelServer::ModelServer(Model * model, Tokenizer * tokenizer, int port, int n_workers) :
+    model_(model),
+    tokenizer_(tokenizer),
+    port_(port) {
+    workers_.resize((size_t) n_workers);
 }
 
-ModelServer::~ModelServer() { stop(); }
+ModelServer::~ModelServer() {
+    stop();
+}
 
-BatchConsolidationResult ModelServer::consolidate_batch(
-    std::vector<ServingRequest>& batch) {
+BatchConsolidationResult ModelServer::consolidate_batch(std::vector<ServingRequest> & batch) {
     BatchConsolidationResult result;
     size_t B = batch.size();
-    if (B == 0) return result;
+    if (B == 0)
+        return result;
 
     int64_t max_seq_len = 0;
-    for (auto& req : batch)
-        max_seq_len = std::max(max_seq_len, (int64_t)req.prompt_ids.size());
+    for (auto & req : batch)
+        max_seq_len = std::max(max_seq_len, (int64_t) req.prompt_ids.size());
 
     for (size_t i = 0; i < B; i++) {
         result.request_ids.push_back(static_cast<int>(batch[i].id));
-        result.seq_lens.push_back((int)batch[i].prompt_ids.size());
+        result.seq_lens.push_back((int) batch[i].prompt_ids.size());
     }
 
-    Tensor batched_input(Shape{(int64_t)B, max_seq_len}, DType::F32);
-    Tensor batched_pos(Shape{(int64_t)B, max_seq_len}, DType::F32);
+    Tensor batched_input(Shape{ (int64_t) B, max_seq_len }, DType::F32);
+    Tensor batched_pos(Shape{ (int64_t) B, max_seq_len }, DType::F32);
     batched_input.zero_();
     batched_pos.zero_();
 
     for (size_t i = 0; i < B; i++) {
         size_t sl = batch[i].prompt_ids.size();
         for (size_t j = 0; j < sl; j++) {
-            batched_input.data<float>()[i * (size_t)max_seq_len + j] =
-                (float)batch[i].prompt_ids[j];
-            batched_pos.data<float>()[i * (size_t)max_seq_len + j] = (float)j;
+            batched_input.data<float>()[i * (size_t) max_seq_len + j] = (float) batch[i].prompt_ids[j];
+            batched_pos.data<float>()[i * (size_t) max_seq_len + j] = (float) j;
         }
-        result.offsets.push_back((int)(i * (size_t)max_seq_len));
+        result.offsets.push_back((int) (i * (size_t) max_seq_len));
     }
 
     result.batched_input = std::move(batched_input);
@@ -631,7 +652,7 @@ BatchConsolidationResult ModelServer::consolidate_batch(
     return result;
 }
 
-int64_t ModelServer::submit(const ServingRequest& req) {
+int64_t ModelServer::submit(const ServingRequest & req) {
     {
         std::lock_guard<std::mutex> lock(queue_mutex_);
         request_queue_.push(req);
@@ -640,9 +661,10 @@ int64_t ModelServer::submit(const ServingRequest& req) {
     return req.id;
 }
 
-int64_t ModelServer::submit(const std::string& prompt, int max_tokens,
-                              int priority,
-                              std::function<void(const std::string&, const std::vector<int>&)> cb) {
+int64_t ModelServer::submit(const std::string & prompt,
+                            int max_tokens,
+                            int priority,
+                            std::function<void(const std::string &, const std::vector<int> &)> cb) {
     ServingRequest req;
     req.id = next_request_id_.fetch_add(1);
     req.prompt_text = prompt;
@@ -654,15 +676,18 @@ int64_t ModelServer::submit(const std::string& prompt, int max_tokens,
     if (tokenizer_) {
         req.prompt_ids = tokenizer_->encode(prompt);
     } else {
-        for (char c : prompt) req.prompt_ids.push_back((int)(unsigned char)c % 32000);
+        for (char c : prompt)
+            req.prompt_ids.push_back((int) (unsigned char) c % 32000);
     }
-    if (req.prompt_ids.empty()) req.prompt_ids.push_back(1);
+    if (req.prompt_ids.empty())
+        req.prompt_ids.push_back(1);
 
     return submit(req);
 }
 
 void ModelServer::start() {
-    if (running_.load()) return;
+    if (running_.load())
+        return;
     running_.store(true);
 
     for (size_t i = 0; i < workers_.size(); i++) {
@@ -670,21 +695,22 @@ void ModelServer::start() {
     }
     metrics_thread_ = std::thread(&ModelServer::metrics_loop, this);
 
-    Logger::instance().log(Logger::INFO,
-        "ModelServer started on port " + std::to_string(port_) +
-        " with " + std::to_string(workers_.size()) + " workers");
+    Logger::instance().log(Logger::INFO, "ModelServer started on port " + std::to_string(port_) + " with " +
+                                             std::to_string(workers_.size()) + " workers");
 }
 
 void ModelServer::stop() {
     running_.store(false);
     queue_cv_.notify_all();
-    for (auto& w : workers_) {
-        if (w.joinable()) w.join();
+    for (auto & w : workers_) {
+        if (w.joinable())
+            w.join();
     }
-    if (metrics_thread_.joinable()) metrics_thread_.join();
+    if (metrics_thread_.joinable())
+        metrics_thread_.join();
 }
 
-bool ModelServer::load_model(const std::string& path) {
+bool ModelServer::load_model(const std::string & path) {
     if (!model_) {
         Logger::instance().log(Logger::ERROR, "ModelServer: no model to load");
         return false;
@@ -693,9 +719,8 @@ bool ModelServer::load_model(const std::string& path) {
         model_->load(path);
         Logger::instance().log(Logger::INFO, "Model loaded from: " + path);
         return true;
-    } catch (const std::exception& e) {
-        Logger::instance().log(Logger::ERROR,
-            std::string("Model load failed: ") + e.what());
+    } catch (const std::exception & e) {
+        Logger::instance().log(Logger::ERROR, std::string("Model load failed: ") + e.what());
         return false;
     }
 }
@@ -707,7 +732,7 @@ void ModelServer::unload_model() {
 
 void ModelServer::worker_loop() {
     std::vector<ServingRequest> batch;
-    batch.reserve((size_t)max_batch_size_);
+    batch.reserve((size_t) max_batch_size_);
 
     while (running_.load()) {
         batch.clear();
@@ -715,15 +740,17 @@ void ModelServer::worker_loop() {
             std::unique_lock<std::mutex> lock(queue_mutex_);
             queue_cv_.wait_for(lock, std::chrono::milliseconds(queue_wait_ms_),
                                [this] { return !request_queue_.empty() || !running_.load(); });
-            if (!running_.load()) return;
+            if (!running_.load())
+                return;
 
-            while (!request_queue_.empty() && (int)batch.size() < max_batch_size_) {
-                batch.push_back(std::move(const_cast<ServingRequest&>(request_queue_.top())));
+            while (!request_queue_.empty() && (int) batch.size() < max_batch_size_) {
+                batch.push_back(std::move(const_cast<ServingRequest &>(request_queue_.top())));
                 request_queue_.pop();
             }
         }
 
-        if (batch.empty()) continue;
+        if (batch.empty())
+            continue;
 
         auto batch_start = std::chrono::steady_clock::now();
 
@@ -731,22 +758,21 @@ void ModelServer::worker_loop() {
 
         Tensor logits;
         if (model_) {
-            metrics_.current_requests.fetch_add((int64_t)batch.size());
+            metrics_.current_requests.fetch_add((int64_t) batch.size());
             try {
-                logits = model_->forward(consolidated.batched_input,
-                                          consolidated.batched_positions);
-            } catch (const std::exception& e) {
-                metrics_.total_errors.fetch_add((int64_t)batch.size());
-                metrics_.current_requests.fetch_sub((int64_t)batch.size());
-                Logger::instance().log(Logger::ERROR,
-                    std::string("ModelServer inference error: ") + e.what());
-                for (auto& req : batch) {
-                    if (req.callback) req.callback("", {});
+                logits = model_->forward(consolidated.batched_input, consolidated.batched_positions);
+            } catch (const std::exception & e) {
+                metrics_.total_errors.fetch_add((int64_t) batch.size());
+                metrics_.current_requests.fetch_sub((int64_t) batch.size());
+                Logger::instance().log(Logger::ERROR, std::string("ModelServer inference error: ") + e.what());
+                for (auto & req : batch) {
+                    if (req.callback)
+                        req.callback("", {});
                 }
                 continue;
             }
         } else {
-            logits = Tensor(Shape{(int64_t)batch.size(), 1, 32000});
+            logits = Tensor(Shape{ (int64_t) batch.size(), 1, 32000 });
         }
 
         int64_t V = logits.dim(logits.rank() - 1);
@@ -757,51 +783,53 @@ void ModelServer::worker_loop() {
         scfg.temperature = 1.0f;
 
         for (size_t i = 0; i < batch.size(); i++) {
-            auto& req = batch[i];
-            int64_t last_pos = (int64_t)req.prompt_ids.size() - 1;
-            const float* row = logits.data<float>() +
-                consolidated.offsets[i] * V + last_pos * V;
+            auto & req = batch[i];
+            int64_t last_pos = (int64_t) req.prompt_ids.size() - 1;
+            const float * row = logits.data<float>() + consolidated.offsets[i] * V + last_pos * V;
 
-            int next_token = sampler.greedy(row, (int)V);
+            int next_token = sampler.greedy(row, (int) V);
             std::vector<int> result_ids = req.prompt_ids;
             result_ids.push_back(next_token);
 
             for (int t = 1; t < req.max_tokens; t++) {
-                Tensor single_input(Shape{1, 1}, DType::F32);
-                single_input.data<float>()[0] = (float)next_token;
-                Tensor single_pos(Shape{1, 1}, DType::F32);
-                single_pos.data<float>()[0] = (float)((int)result_ids.size() - 1);
+                Tensor single_input(Shape{ 1, 1 }, DType::F32);
+                single_input.data<float>()[0] = (float) next_token;
+                Tensor single_pos(Shape{ 1, 1 }, DType::F32);
+                single_pos.data<float>()[0] = (float) ((int) result_ids.size() - 1);
 
                 Tensor next_logits = model_->forward(single_input, single_pos);
-                const float* nr = next_logits.data<float>();
-                next_token = sampler.greedy(nr, (int)V);
+                const float * nr = next_logits.data<float>();
+                next_token = sampler.greedy(nr, (int) V);
                 result_ids.push_back(next_token);
                 metrics_.total_tokens_generated.fetch_add(1);
 
-                if (next_token == 2) break;
+                if (next_token == 2)
+                    break;
             }
 
             std::string text;
             if (tokenizer_) {
                 text = tokenizer_->decode(result_ids);
             } else {
-                for (int t : result_ids) text += std::to_string(t) + " ";
+                for (int t : result_ids)
+                    text += std::to_string(t) + " ";
             }
 
             auto batch_end = std::chrono::steady_clock::now();
             double ms = std::chrono::duration<double, std::milli>(batch_end - batch_start).count();
             metrics_.latency_hist.record(ms);
 
-            if (req.callback) req.callback(text, result_ids);
+            if (req.callback)
+                req.callback(text, result_ids);
         }
 
-        metrics_.total_requests.fetch_add((int64_t)batch.size());
+        metrics_.total_requests.fetch_add((int64_t) batch.size());
         int64_t prev_max = metrics_.max_concurrent.load();
         int64_t cur = metrics_.current_requests.load();
         while (cur > prev_max && !metrics_.max_concurrent.compare_exchange_weak(prev_max, cur)) {
             prev_max = metrics_.max_concurrent.load();
         }
-        metrics_.current_requests.fetch_sub((int64_t)batch.size());
+        metrics_.current_requests.fetch_sub((int64_t) batch.size());
     }
 }
 
@@ -823,16 +851,24 @@ std::string ModelServer::health_json() const {
 std::string ModelServer::metrics_json() const {
     std::string s = "{\"total_requests\":";
     s += std::to_string(metrics_.total_requests.load());
-    s += ",\"total_errors\":"; s += std::to_string(metrics_.total_errors.load());
-    s += ",\"total_tokens\":"; s += std::to_string(metrics_.total_tokens_generated.load());
-    s += ",\"current_requests\":"; s += std::to_string(metrics_.current_requests.load());
-    s += ",\"max_concurrent\":"; s += std::to_string(metrics_.max_concurrent.load());
-    s += ",\"avg_latency_ms\":"; s += std::to_string(metrics_.avg_latency_ms());
-    s += ",\"p50_ms\":"; s += std::to_string(metrics_.latency_hist.p50());
-    s += ",\"p95_ms\":"; s += std::to_string(metrics_.latency_hist.p95());
-    s += ",\"p99_ms\":"; s += std::to_string(metrics_.latency_hist.p99());
+    s += ",\"total_errors\":";
+    s += std::to_string(metrics_.total_errors.load());
+    s += ",\"total_tokens\":";
+    s += std::to_string(metrics_.total_tokens_generated.load());
+    s += ",\"current_requests\":";
+    s += std::to_string(metrics_.current_requests.load());
+    s += ",\"max_concurrent\":";
+    s += std::to_string(metrics_.max_concurrent.load());
+    s += ",\"avg_latency_ms\":";
+    s += std::to_string(metrics_.avg_latency_ms());
+    s += ",\"p50_ms\":";
+    s += std::to_string(metrics_.latency_hist.p50());
+    s += ",\"p95_ms\":";
+    s += std::to_string(metrics_.latency_hist.p95());
+    s += ",\"p99_ms\":";
+    s += std::to_string(metrics_.latency_hist.p99());
     s += "}";
     return s;
 }
 
-} // namespace quant
+}  // namespace quant

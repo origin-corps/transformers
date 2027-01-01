@@ -21,6 +21,7 @@
 #include "adapters/gguf_bridge.h"
 #include "quant/block_codec.h"
 #include "quant/format_registry.h"
+#include "quant/safe_load.h"
 
 #include <cfloat>
 #include <cmath>
@@ -930,6 +931,7 @@ struct Runner {
 };
 
 int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     if (argc < 2) {
         printf("usage: bench_industry_real <model.gguf> [--verbose]\n");
         return 2;

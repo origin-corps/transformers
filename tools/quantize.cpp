@@ -1,51 +1,70 @@
-#include "quant/quant_format.h"
-#include "quant/quant_engines.h"
-#include "quant/codebook.h"
-#include "quant/kernel.h"
-#include "quant/types.h"
-#include "quant/tensor.h"
 #include "quant/block_codec.h"
-
+#include "quant/codebook.h"
 #include "quant/detail/cli_parse.h"
+#include "quant/kernel.h"
+#include "quant/quant_engines.h"
+#include "quant/quant_format.h"
+#include "quant/safe_load.h"
+#include "quant/tensor.h"
+#include "quant/types.h"
+
 #include <algorithm>
-#include <iostream>
-#include <string>
 #include <cstring>
-#include <vector>
-#include <unordered_map>
 #include <fstream>
+#include <iostream>
 #include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 using namespace quant;
 
-static Format parse_format(const std::string& s) {
+static Format parse_format(const std::string & s) {
     // BUGFIX (bug census): duplicated QG alternatives, lowercase qg* never
     // matched, quant1/quant*/quad names from --help rejected, and unknown
     // fail-open defaulted to Q8 with a warning. Now: canonical v3 names +
     // common aliases; unknown is a hard error (no silent misquantize).
     // NOTE: throws on unknown — parse_args lets it propagate as a usage error.
     auto lower = s;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return (char)std::tolower(c); });
-    if (lower == "q1" || lower == "q_1") return Format::Q_1;
-    if (lower == "q2" || lower == "q_2") return Format::Q_2;
-    if (lower == "q3" || lower == "q_3") return Format::Q_3;
-    if (lower == "q4" || lower == "q_4") return Format::Q_4;
-    if (lower == "q6" || lower == "q_6") return Format::Q_6;
-    if (lower == "q8" || lower == "q_8" || lower == "quant8") return Format::Q_8;
-    if (lower == "q12" || lower == "q_12") return Format::Q_12;
-    if (lower == "q16" || lower == "q_16" || lower == "fp16") return Format::Q_16;
-    if (lower == "q24" || lower == "q_24") return Format::Q_24;
-    if (lower == "q32" || lower == "q_32" || lower == "fp32") return Format::Q_32;
-    if (lower == "qg1" || lower == "q_g_1" || lower == "q1_g" || lower == "q1_grp") return Format::Q_G_1;
-    if (lower == "qg2" || lower == "q_g_2" || lower == "q2_g" || lower == "q2_grp") return Format::Q_G_2;
-    if (lower == "qg3" || lower == "q_g_3" || lower == "q3_g" || lower == "q3_grp") return Format::Q_G_3;
-    if (lower == "qg4" || lower == "q_g_4" || lower == "q4_g" || lower == "q4_grp") return Format::Q_G_4;
-    if (lower == "qg6" || lower == "q_g_6" || lower == "q6_g" || lower == "q6_grp") return Format::Q_G_6;
-    if (lower == "qg8" || lower == "q_g_8" || lower == "q8_g" || lower == "q8_grp") return Format::Q_G_8;
-    if (lower == "qg12" || lower == "q_g_12" || lower == "q12_g" || lower == "q12_grp") return Format::Q_G_12;
-    if (lower == "qg16" || lower == "q_g_16" || lower == "q16_g" || lower == "q16_grp") return Format::Q_G_16;
-    if (lower == "qg24" || lower == "q_g_24" || lower == "q24_g" || lower == "q24_grp") return Format::Q_G_24;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+    if (lower == "q1" || lower == "q_1")
+        return Format::Q_1;
+    if (lower == "q2" || lower == "q_2")
+        return Format::Q_2;
+    if (lower == "q3" || lower == "q_3")
+        return Format::Q_3;
+    if (lower == "q4" || lower == "q_4")
+        return Format::Q_4;
+    if (lower == "q6" || lower == "q_6")
+        return Format::Q_6;
+    if (lower == "q8" || lower == "q_8" || lower == "quant8")
+        return Format::Q_8;
+    if (lower == "q12" || lower == "q_12")
+        return Format::Q_12;
+    if (lower == "q16" || lower == "q_16" || lower == "fp16")
+        return Format::Q_16;
+    if (lower == "q24" || lower == "q_24")
+        return Format::Q_24;
+    if (lower == "q32" || lower == "q_32" || lower == "fp32")
+        return Format::Q_32;
+    if (lower == "qg1" || lower == "q_g_1" || lower == "q1_g" || lower == "q1_grp")
+        return Format::Q_G_1;
+    if (lower == "qg2" || lower == "q_g_2" || lower == "q2_g" || lower == "q2_grp")
+        return Format::Q_G_2;
+    if (lower == "qg3" || lower == "q_g_3" || lower == "q3_g" || lower == "q3_grp")
+        return Format::Q_G_3;
+    if (lower == "qg4" || lower == "q_g_4" || lower == "q4_g" || lower == "q4_grp")
+        return Format::Q_G_4;
+    if (lower == "qg6" || lower == "q_g_6" || lower == "q6_g" || lower == "q6_grp")
+        return Format::Q_G_6;
+    if (lower == "qg8" || lower == "q_g_8" || lower == "q8_g" || lower == "q8_grp")
+        return Format::Q_G_8;
+    if (lower == "qg12" || lower == "q_g_12" || lower == "q12_g" || lower == "q12_grp")
+        return Format::Q_G_12;
+    if (lower == "qg16" || lower == "q_g_16" || lower == "q16_g" || lower == "q16_grp")
+        return Format::Q_G_16;
+    if (lower == "qg24" || lower == "q_g_24" || lower == "q24_g" || lower == "q24_grp")
+        return Format::Q_G_24;
     throw std::runtime_error("unknown format '" + s + "'");
 }
 
@@ -54,12 +73,12 @@ static Format s_default_format = Format::Q_8;
 struct QuantArgs {
     std::string input_path;
     std::string output_path;
-    std::string format = "q8"; // BUGFIX: was "quant8" which parse_format rejected (always warned + fell back)
+    std::string format = "q8";  // BUGFIX: was "quant8" which parse_format rejected (always warned + fell back)
     std::string per_layer_format;
-    int num_bits = 8; // BUGFIX: parsed but never read downstream — kept for compat, validated
+    int num_bits = 8;  // BUGFIX: parsed but never read downstream — kept for compat, validated
 };
 
-static QuantArgs parse_args(int argc, char** argv) {
+static QuantArgs parse_args(int argc, char ** argv) {
     QuantArgs args;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--input") == 0)
@@ -70,15 +89,14 @@ static QuantArgs parse_args(int argc, char** argv) {
             args.format = quant::cli_parse::next_value(argc, argv, i);
             try {
                 s_default_format = parse_format(args.format);
-            } catch (const std::exception& e) {
+            } catch (const std::exception & e) {
                 std::cerr << "Error: " << e.what() << "\n";
                 exit(2);
             }
         } else if (strcmp(argv[i], "--per-layer") == 0)
             args.per_layer_format = quant::cli_parse::next_value(argc, argv, i);
         else if (strcmp(argv[i], "--num-bits") == 0) {
-            args.num_bits = quant::cli_parse::parse_int(
-                "--num-bits", quant::cli_parse::next_value(argc, argv, i));
+            args.num_bits = quant::cli_parse::parse_int("--num-bits", quant::cli_parse::next_value(argc, argv, i));
             if (args.num_bits <= 0 || args.num_bits > 32) {
                 std::cerr << "Error: --num-bits needs 1..32\n";
                 exit(2);
@@ -100,7 +118,8 @@ static QuantArgs parse_args(int argc, char** argv) {
     return args;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     auto args = parse_args(argc, argv);
 
     if (args.input_path.empty() || args.output_path.empty()) {
@@ -124,7 +143,7 @@ int main(int argc, char** argv) {
                 std::string fmt = item.substr(eq + 1);
                 try {
                     per_layer[name] = parse_format(fmt);
-                } catch (const std::exception& e) {
+                } catch (const std::exception & e) {
                     std::cerr << "Error: layer '" << name << "': " << e.what() << "\n";
                     return 2;
                 }
@@ -159,7 +178,7 @@ int main(int argc, char** argv) {
     std::vector<BlockData> blocks;
     uint32_t block_id = 0;
 
-    for (const auto& name : tensor_names) {
+    for (const auto & name : tensor_names) {
         Tensor tensor = reader.read_tensor(name);
         // BUGFIX (bug census): empty tensors silently `continue`d yet the
         // tool exited 0 (silent skip). Count + warn instead.
@@ -175,7 +194,7 @@ int main(int argc, char** argv) {
 
         int64_t num_blocks = (tensor.numel() + 255) / 256;
 
-        const float* data = tensor.data<float>();
+        const float * data = tensor.data<float>();
         int64_t total_weights = tensor.numel();
 
         // Real stored bytes produced by the canonical codec for this tensor.
@@ -188,7 +207,7 @@ int main(int argc, char** argv) {
 
             BlockData block;
             block.format = fmt;
-            block.num_weights = (uint32_t)block_size;
+            block.num_weights = (uint32_t) block_size;
 
             // Encode with the CANONICAL block codec — the single source of
             // truth for on-disk payloads. This keeps the tool's output
@@ -196,16 +215,14 @@ int main(int argc, char** argv) {
             // (quantize_block_all/dequantize_block_all), for every format.
             // BUGFIX (bug census): the Q32 fallback return was unchecked —
             // double-failure wrote a corrupt block. Abort loudly instead.
-            if (!quantize_block_all(fmt, data + block_start, (int)block_size,
-                                    block.indices, block.codebook)) {
+            if (!quantize_block_all(fmt, data + block_start, (int) block_size, block.indices, block.codebook)) {
                 std::cerr << "Warning: " << name << " block " << b
                           << ": format unsupported by canonical codec, "
                              "writing raw Q32\n";
                 block.format = Format::Q_32;
-                if (!quantize_block_all(Format::Q_32, data + block_start,
-                                        (int)block_size, block.indices, block.codebook)) {
-                    std::cerr << "Error: " << name << " block " << b
-                              << ": Q32 fallback encode failed — aborting\n";
+                if (!quantize_block_all(Format::Q_32, data + block_start, (int) block_size, block.indices,
+                                        block.codebook)) {
+                    std::cerr << "Error: " << name << " block " << b << ": Q32 fallback encode failed — aborting\n";
                     return 1;
                 }
             }
@@ -215,24 +232,23 @@ int main(int argc, char** argv) {
 
             FormatBlockEntry entry;
             entry.block_id = block_id;
-            entry.format = (uint8_t)block.format;
-            entry.cb_bytes = (uint32_t)block.codebook.size();
+            entry.format = (uint8_t) block.format;
+            entry.cb_bytes = (uint32_t) block.codebook.size();
             ft_entries.push_back(entry);
 
             block_id++;
         }
 
         TensorEntry te;
-        te.name_len = (uint16_t)name.size();
-        te.block_start = block_id - (uint32_t)num_blocks;
-        te.num_blocks = (uint32_t)num_blocks;
+        te.name_len = (uint16_t) name.size();
+        te.block_start = block_id - (uint32_t) num_blocks;
+        te.num_blocks = (uint32_t) num_blocks;
         tensor_entries.push_back(te);
         names.push_back(name);
 
         size_t mb = (tensor.size_bytes() + 1048575) / 1048576;
         size_t qmb = (qbytes + 1048575) / 1048576;
-        std::cout << "  " << name << ": " << mb << "MB -> " << qmb << "MB ("
-                  << args.format << ")\n";
+        std::cout << "  " << name << ": " << mb << "MB -> " << qmb << "MB (" << args.format << ")\n";
     }
 
     // Layout order matters: QuantReader places block data after BOTH tables,
@@ -240,7 +256,7 @@ int main(int argc, char** argv) {
     // it was encoded (the old order) produced a file the reader rejects.
     writer.write_format_table(ft_entries);
     writer.write_tensor_table(tensor_entries, names);
-    for (const auto& block : blocks) {
+    for (const auto & block : blocks) {
         writer.write_block(block);
     }
     writer.close();

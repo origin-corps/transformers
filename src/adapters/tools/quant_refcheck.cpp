@@ -3,6 +3,7 @@
 //  1) lm_head logits from ORIGINAL weights on the engine's final hidden state.
 //  2) layer-0 GLA reference vs the engine's layer-0 output (trace0.bin).
 #include "quant/json_parser.h"
+#include "quant/safe_load.h"
 
 #include <algorithm>
 #include <cmath>
@@ -208,6 +209,7 @@ static float rsqrt(float x) {
 }
 
 int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     if (argc < 4) {
         fprintf(stderr, "usage: quant_refcheck <model_dir> <engine_h.bin> <trace0.bin>\n");
         return 1;

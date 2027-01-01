@@ -19,6 +19,7 @@
 #include "quant/detail/cli_parse.h"
 #include "quant/format_registry.h"
 #include "quant/quant_format.h"
+#include "quant/safe_load.h"
 
 #include <algorithm>
 #include <cctype>
@@ -342,6 +343,7 @@ static bool import_sharded(const std::string & input, const BridgeConfig & cfg) 
 }
 
 int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     if (argc < 2) {
         std::fprintf(stderr,
                      "Quant IMPORT — Auto-detect format & import to a single-format Quant file\n\n"

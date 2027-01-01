@@ -12,26 +12,27 @@
 #include "adapters/adapter_core.h"
 #include "adapters/ptq_bridge.h"
 #include "quant/quant_format.h"
+#include "quant/safe_load.h"
 #include "quant/tensor.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <cmath>
-#include <cstdint>
-#include <algorithm>
-#include <chrono>
 #include <fstream>
-#include <vector>
-#include <string>
 #include <map>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
-#define NOMINMAX  // Windows.h min/max macros clobber std::min/std::max below
-#include <Windows.h>
+#    define NOMINMAX  // Windows.h min/max macros clobber std::min/std::max below
+#    include <Windows.h>
 #else
-#include <sys/stat.h>
-#include <dirent.h>
+#    include <dirent.h>
+#    include <sys/stat.h>
 #endif
 
 using namespace quant::adapters;
@@ -45,52 +46,67 @@ using namespace quant::adapters;
 namespace gguf_q4 {
 
 static inline uint16_t f32_to_f16(float v) {
-    if (v == 0.0f) return 0;
+    if (v == 0.0f)
+        return 0;
     uint32_t bits;
     memcpy(&bits, &v, 4);
-    uint16_t sign = (uint16_t)((bits >> 31) & 1);
-    int exp = (int)((bits >> 23) & 0xFF) - 127;
+    uint16_t sign = (uint16_t) ((bits >> 31) & 1);
+    int exp = (int) ((bits >> 23) & 0xFF) - 127;
     uint32_t mant = bits & 0x7FFFFF;
-    if (exp > 15) return sign | 0x7C00;
+    if (exp > 15)
+        return sign | 0x7C00;
     if (exp < -14) {
-        if (exp < -24) return sign;
+        if (exp < -24)
+            return sign;
         int m = mant | 0x800000;
         int shift = -exp - 14 + 13;
         int mf = m >> shift;
         int round_bit = (m >> (shift - 1)) & 1;
         int sticky = ((m & ((1 << (shift - 1)) - 1)) ? 1 : 0);
         int lsb = mf & 1;
-        if (round_bit && (sticky || lsb)) mf += 1;
-        if (mf >= 0x400) return sign | (1 << 10) | (mf & 0x3FF);
-        return sign | (uint16_t)mf;
+        if (round_bit && (sticky || lsb))
+            mf += 1;
+        if (mf >= 0x400)
+            return sign | (1 << 10) | (mf & 0x3FF);
+        return sign | (uint16_t) mf;
     }
     int m = (mant >> 13) | 0x400;
     int round_bit = (mant >> 12) & 1;
     int sticky = (mant & 0xFFF) ? 1 : 0;
     int lsb = m & 1;
-    if (round_bit && (sticky || lsb)) m += 1;
-    if (m >= 0x800) { m >>= 1; exp += 1; if (exp > 15) return sign | 0x7C00; }
-    return sign | ((uint16_t)(exp + 15) << 10) | (uint16_t)(m & 0x3FF);
+    if (round_bit && (sticky || lsb))
+        m += 1;
+    if (m >= 0x800) {
+        m >>= 1;
+        exp += 1;
+        if (exp > 15)
+            return sign | 0x7C00;
+    }
+    return sign | ((uint16_t) (exp + 15) << 10) | (uint16_t) (m & 0x3FF);
 }
 
 static inline float f16_to_f32(uint16_t h) {
-    if (h == 0) return 0.0f;
+    if (h == 0)
+        return 0.0f;
     float result;
-    uint32_t bits = ((uint32_t)(h & 0x8000) << 16) | ((uint32_t)(h & 0x7FFF) << 13);
+    uint32_t bits = ((uint32_t) (h & 0x8000) << 16) | ((uint32_t) (h & 0x7FFF) << 13);
     memcpy(&result, &bits, 4);
     return (h & 0x8000) ? -result : result;
 }
 
-static inline int nearest_int(float f) { return (int)std::round(f); }
+static inline int nearest_int(float f) {
+    return (int) std::round(f);
+}
 
 // Quantize one sub-block (32 weights) to 4-bit with optimal affine mapping
-static float quantize_subblock(const float* wsub, int n, uint8_t* qout, float& min_out) {
+static float quantize_subblock(const float * wsub, int n, uint8_t * qout, float & min_out) {
     float w_min = *std::min_element(wsub, wsub + n);
     float w_max = *std::max_element(wsub, wsub + n);
 
     if (w_max == w_min) {
         min_out = 0.0f;
-        for (int i = 0; i < n; i++) qout[i] = 8;
+        for (int i = 0; i < n; i++)
+            qout[i] = 8;
         return 0.0f;
     }
 
@@ -118,23 +134,26 @@ static float quantize_subblock(const float* wsub, int n, uint8_t* qout, float& m
         for (int i = 0; i < n; i++) {
             int q = nearest_int((wsub[i] + min_val) / scale);
             q = std::max(0, std::min(15, q));
-            sum_q += q; sum_q2 += (float)q * q;
-            sum_w += wsub[i]; sum_wq += wsub[i] * q;
+            sum_q += q;
+            sum_q2 += (float) q * q;
+            sum_w += wsub[i];
+            sum_wq += wsub[i] * q;
         }
-        float denom = (float)n * sum_q2 - sum_q * sum_q;
+        float denom = (float) n * sum_q2 - sum_q * sum_q;
         if (std::fabs(denom) > 1e-10f) {
-            scale = ((float)n * sum_wq - sum_w * sum_q) / denom;
+            scale = ((float) n * sum_wq - sum_w * sum_q) / denom;
             scale = std::max(scale, 1e-10f);
         }
-        min_val = (sum_w - scale * sum_q) / (float)n;
-        if (min_val > 0.0f) min_val = 0.0f;
+        min_val = (sum_w - scale * sum_q) / (float) n;
+        if (min_val > 0.0f)
+            min_val = 0.0f;
     }
 
     min_out = best_min;
     for (int i = 0; i < n; i++) {
         int q = nearest_int((wsub[i] + best_min) / best_scale);
         q = std::max(0, std::min(15, q));
-        qout[i] = (uint8_t)q;
+        qout[i] = (uint8_t) q;
     }
     return best_scale;
 }
@@ -144,7 +163,7 @@ struct Q4KBlock {
     uint8_t data[144];
 };
 
-static void quantize_superblock(const float* w256, Q4KBlock& block) {
+static void quantize_superblock(const float * w256, Q4KBlock & block) {
     float sub_scales[8];
     float sub_mins[8];
     uint8_t sub_quants[8][32];
@@ -159,15 +178,15 @@ static void quantize_superblock(const float* w256, Q4KBlock& block) {
     float inv_scale = max_scale > 0 ? 63.0f / max_scale : 0.0f;
     float inv_min = max_min > 0 ? 63.0f / max_min : 0.0f;
 
-    uint8_t packed_scales[12] = {0};
+    uint8_t packed_scales[12] = { 0 };
     for (int j = 0; j < 8; j++) {
-        uint8_t ls = (uint8_t)std::min(63, nearest_int(inv_scale * std::fabs(sub_scales[j])));
-        uint8_t lm = (uint8_t)std::min(63, nearest_int(inv_min * std::fabs(sub_mins[j])));
+        uint8_t ls = (uint8_t) std::min(63, nearest_int(inv_scale * std::fabs(sub_scales[j])));
+        uint8_t lm = (uint8_t) std::min(63, nearest_int(inv_min * std::fabs(sub_mins[j])));
         if (j < 4) {
             packed_scales[j] = ls;
             packed_scales[j + 4] = lm;
         } else {
-            packed_scales[j + 4] = (uint8_t)((ls & 0xF) | ((lm & 0xF) << 4));
+            packed_scales[j + 4] = (uint8_t) ((ls & 0xF) | ((lm & 0xF) << 4));
             packed_scales[j - 4] |= ((ls >> 4) << 6);
             packed_scales[j] |= ((lm >> 4) << 6);
         }
@@ -191,14 +210,14 @@ static void quantize_superblock(const float* w256, Q4KBlock& block) {
     }
 }
 
-static float dequantize_superblock(const Q4KBlock& block, float* w256) {
+static float dequantize_superblock(const Q4KBlock & block, float * w256) {
     uint16_t d_half, dmin_half;
     memcpy(&d_half, block.data, 2);
     memcpy(&dmin_half, block.data + 2, 2);
     float d_val = f16_to_f32(d_half);
     float dmin_val = f16_to_f32(dmin_half);
-    const uint8_t* scales = block.data + 4;
-    const uint8_t* quants = block.data + 16;
+    const uint8_t * scales = block.data + 4;
+    const uint8_t * quants = block.data + 16;
 
     for (int j = 0; j < 8; j++) {
         uint8_t sc, m;
@@ -206,8 +225,8 @@ static float dequantize_superblock(const Q4KBlock& block, float* w256) {
             sc = scales[j] & 63;
             m = scales[j + 4] & 63;
         } else {
-            sc = (uint8_t)((scales[j + 4] & 0xF) | ((scales[j - 4] >> 6) << 4));
-            m = (uint8_t)((scales[j + 4] >> 4) | ((scales[j] >> 6) << 4));
+            sc = (uint8_t) ((scales[j + 4] & 0xF) | ((scales[j - 4] >> 6) << 4));
+            m = (uint8_t) ((scales[j + 4] >> 4) | ((scales[j] >> 6) << 4));
         }
         float scale = d_val * sc;
         float min_val = dmin_val * m;
@@ -221,16 +240,17 @@ static float dequantize_superblock(const Q4KBlock& block, float* w256) {
 }
 
 // Quantize entire tensor (M x K) to Q4_K bytes
-static std::vector<uint8_t> quantize_tensor_q4k(const float* data, int M, int K) {
+static std::vector<uint8_t> quantize_tensor_q4k(const float * data, int M, int K) {
     int k_padded = K;
-    if (k_padded % 256 != 0) k_padded = ((k_padded + 255) / 256) * 256;
+    if (k_padded % 256 != 0)
+        k_padded = ((k_padded + 255) / 256) * 256;
     int n_blocks_per_row = k_padded / 256;
     int total_blocks = M * n_blocks_per_row;
     std::vector<uint8_t> out(total_blocks * 144);
     std::vector<float> padded(k_padded);
 
     for (int m = 0; m < M; m++) {
-        const float* row = data + m * K;
+        const float * row = data + m * K;
         for (int sb = 0; sb < n_blocks_per_row; sb++) {
             for (int k = 0; k < 256; k++) {
                 int src_k = sb * 256 + k;
@@ -244,9 +264,10 @@ static std::vector<uint8_t> quantize_tensor_q4k(const float* data, int M, int K)
     return out;
 }
 
-static float measure_q4k_error(const float* orig, const std::vector<uint8_t>& qdata, int M, int K) {
+static float measure_q4k_error(const float * orig, const std::vector<uint8_t> & qdata, int M, int K) {
     int k_padded = K;
-    if (k_padded % 256 != 0) k_padded = ((k_padded + 255) / 256) * 256;
+    if (k_padded % 256 != 0)
+        k_padded = ((k_padded + 255) / 256) * 256;
     int n_blocks_per_row = k_padded / 256;
     double mse_sum = 0.0;
     int64_t n_elem = 0;
@@ -267,16 +288,16 @@ static float measure_q4k_error(const float* orig, const std::vector<uint8_t>& qd
             }
         }
     }
-    return (float)(mse_sum / (double)n_elem);
+    return (float) (mse_sum / (double) n_elem);
 }
 
-} // namespace gguf_q4
+}  // namespace gguf_q4
 
 // ============================================================================
 // Utility: directory listing
 // ============================================================================
 
-static std::vector<std::string> list_files(const std::string& dir, const char* ext) {
+static std::vector<std::string> list_files(const std::string & dir, const char * ext) {
     std::vector<std::string> files;
 #ifdef _WIN32
     WIN32_FIND_DATAA fd;
@@ -291,9 +312,9 @@ static std::vector<std::string> list_files(const std::string& dir, const char* e
         FindClose(hFind);
     }
 #else
-    DIR* d = opendir(dir.c_str());
+    DIR * d = opendir(dir.c_str());
     if (d) {
-        struct dirent* ent;
+        struct dirent * ent;
         while ((ent = readdir(d)) != NULL) {
             std::string name = ent->d_name;
             if (name.size() > strlen(ext) && name.substr(name.size() - strlen(ext)) == ext) {
@@ -307,18 +328,20 @@ static std::vector<std::string> list_files(const std::string& dir, const char* e
     return files;
 }
 
-static std::vector<float> load_raw_fp32(const std::string& path) {
+static std::vector<float> load_raw_fp32(const std::string & path) {
     std::ifstream f(path, std::ios::binary);
-    if (!f) return {};
+    if (!f)
+        return {};
     f.seekg(0, std::ios::end);
-    size_t sz = (size_t)f.tellg();
+    size_t sz = (size_t) f.tellg();
     f.seekg(0, std::ios::beg);
     std::vector<float> data(sz / 4);
-    if (sz > 0) f.read(reinterpret_cast<char*>(data.data()), sz);
+    if (sz > 0)
+        f.read(reinterpret_cast<char *>(data.data()), sz);
     return data;
 }
 
-static void save_json(const std::string& path, const std::string& json) {
+static void save_json(const std::string & path, const std::string & json) {
     std::ofstream f(path);
     f << json;
 }
@@ -347,7 +370,8 @@ struct LayerResult {
     size_t orig_bytes = 0;
 };
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     std::string input_dir = "benchmark_results/raw_weights";
     std::string output_path = "benchmark_results/cpp_results.json";
     int max_layers = 0;
@@ -377,34 +401,37 @@ int main(int argc, char** argv) {
     int64_t n_elem_total = 0;
 
     int layer_idx = 0;
-    for (const auto& path : files) {
-        if (max_layers > 0 && layer_idx >= max_layers) break;
+    for (const auto & path : files) {
+        if (max_layers > 0 && layer_idx >= max_layers)
+            break;
 
         auto data = load_raw_fp32(path);
-        if (data.empty()) continue;
+        if (data.empty())
+            continue;
 
-        int M = 1, K = (int)data.size();
+        int M = 1, K = (int) data.size();
         size_t name_start = path.find_last_of("\\/") + 1;
         std::string name = path.substr(name_start);
-        name = name.substr(0, name.size() - 5); // remove .fp32
+        name = name.substr(0, name.size() - 5);  // remove .fp32
 
         printf("\n[%d] %s shape=(%d, %d)\n", layer_idx + 1, name.c_str(), M, K);
         fflush(stdout);
 
         LayerResult lr;
         lr.name = name;
-        lr.M = M; lr.K = K;
+        lr.M = M;
+        lr.K = K;
         lr.orig_bytes = K * 4;
 
         AdapterTensor t;
         t.name = name;
         t.data = data;  // copy, don't move — needed for GGUF section too
-        t.shape = { (int64_t)K };
+        t.shape = { (int64_t) K };
 
         // ── Quant Mixed Precision ──
         {
             BridgeConfig cfg;
-            cfg.compound = quant::RegFormat::Q_1;   // single, not a mix -> target path active
+            cfg.compound = quant::RegFormat::Q_1;  // single, not a mix -> target path active
             // Operation Clean Q2: honour the 1.50 BPW target. The BridgeConfig
             // default compound names the Q_G_2 mix, which would win over the
             // target; naming a single RegFormat here keeps the target path active.
@@ -421,42 +448,43 @@ int main(int argc, char** argv) {
             if (ok) {
                 std::ifstream f(cfg.output_path, std::ios::binary);
                 f.seekg(0, std::ios::end);
-                lr.quant_bytes = (size_t)f.tellg();
+                lr.quant_bytes = (size_t) f.tellg();
 
                 quant::QuantReader reader(cfg.output_path);
                 if (reader.valid()) {
-                // Operation Clean Q2: report the MEASURED per-format composition
-                // (block counts read back from the written file) instead of a
-                // hardcoded ratio, and measure bytes on the PAYLOAD basis (sum
-                // of per-block stored bytes) so the Quant-vs-GGUF comparison is
-                // on the same byte basis (GGUF qdata.size() is payload-only).
-                size_t payload_bytes = 0;
-                std::map<int, long long> fmt_counts;
-                const auto ft = reader.read_format_table();
-                for (const auto& fe : ft) {
-                    uint32_t cb = 0, ix = 0;
-                    if (reader.block_sizes(fe.block_id, &cb, &ix))
-                        payload_bytes += (size_t)cb + (size_t)ix;
-                    fmt_counts[(int)fe.format]++;
-                }
-                lr.quant_bytes = payload_bytes;
-                for (const auto& kv : fmt_counts) g_fmt_counts[kv.first] += kv.second;
+                    // Operation Clean Q2: report the MEASURED per-format composition
+                    // (block counts read back from the written file) instead of a
+                    // hardcoded ratio, and measure bytes on the PAYLOAD basis (sum
+                    // of per-block stored bytes) so the Quant-vs-GGUF comparison is
+                    // on the same byte basis (GGUF qdata.size() is payload-only).
+                    size_t payload_bytes = 0;
+                    std::map<int, long long> fmt_counts;
+                    const auto ft = reader.read_format_table();
+                    for (const auto & fe : ft) {
+                        uint32_t cb = 0, ix = 0;
+                        if (reader.block_sizes(fe.block_id, &cb, &ix))
+                            payload_bytes += (size_t) cb + (size_t) ix;
+                        fmt_counts[(int) fe.format]++;
+                    }
+                    lr.quant_bytes = payload_bytes;
+                    for (const auto & kv : fmt_counts)
+                        g_fmt_counts[kv.first] += kv.second;
                     auto tn = reader.tensor_names();
                     if (!tn.empty()) {
                         quant::Tensor loaded = reader.read_tensor(tn[0]);
-                        const float* recon = loaded.data<float>();
+                        const float * recon = loaded.data<float>();
                         double mse = 0.0;
                         for (int i = 0; i < K; i++) {
                             float diff = t.data[i] - recon[i];
                             mse += diff * diff;
                         }
-                        lr.quant_mse = (float)(mse / K);
+                        lr.quant_mse = (float) (mse / K);
                         lr.quant_rmse = sqrtf(lr.quant_mse);
                     }
                 }
             }
-            printf("    Quant Mixed:  MSE=%.6f RMSE=%.6f bytes=%zu time=%.3fs\n",
-                   lr.quant_mse, lr.quant_rmse, lr.quant_bytes, lr.quant_time);
+            printf("    Quant Mixed:  MSE=%.6f RMSE=%.6f bytes=%zu time=%.3fs\n", lr.quant_mse, lr.quant_rmse,
+                   lr.quant_bytes, lr.quant_time);
         }
 
         // ── GGUF Q4_K_M ──
@@ -468,8 +496,8 @@ int main(int argc, char** argv) {
             lr.q4_bytes = qdata.size();
             lr.q4_mse = gguf_q4::measure_q4k_error(t.data.data(), qdata, M, K);
             lr.q4_rmse = sqrtf(lr.q4_mse);
-            printf("    GGUF Q4_K:  MSE=%.6f RMSE=%.6f bytes=%zu time=%.3fs\n",
-                   lr.q4_mse, lr.q4_rmse, lr.q4_bytes, lr.q4_time);
+            printf("    GGUF Q4_K:  MSE=%.6f RMSE=%.6f bytes=%zu time=%.3fs\n", lr.q4_mse, lr.q4_rmse, lr.q4_bytes,
+                   lr.q4_time);
         }
 
         results.push_back(lr);
@@ -488,76 +516,77 @@ int main(int argc, char** argv) {
     }
 
     // ── Aggregate ──
-    float quant_avg_mse = (float)(quant_mse_sum / n_elem_total);
-    float q4_avg_mse = (float)(q4_mse_sum / n_elem_total);
-    float quant_ratio = orig_bytes_sum > 0 ? (float)quant_bytes_sum / orig_bytes_sum : 0.0f;
-    float q4_ratio = orig_bytes_sum > 0 ? (float)q4_bytes_sum / orig_bytes_sum : 0.0f;
+    float quant_avg_mse = (float) (quant_mse_sum / n_elem_total);
+    float q4_avg_mse = (float) (q4_mse_sum / n_elem_total);
+    float quant_ratio = orig_bytes_sum > 0 ? (float) quant_bytes_sum / orig_bytes_sum : 0.0f;
+    float q4_ratio = orig_bytes_sum > 0 ? (float) q4_bytes_sum / orig_bytes_sum : 0.0f;
 
     printf("\n%s\n", std::string(60, '=').c_str());
     printf("BENCHMARK RESULTS (PURE C++)\n");
     printf("%s\n", std::string(60, '=').c_str());
-    printf("Layers benchmarked: %d\n", (int)results.size());
+    printf("Layers benchmarked: %d\n", (int) results.size());
     printf("Total weights: %.1fM\n", n_elem_total / 1e6f);
     printf("\nQuant Mixed (measured composition):\n");
     {
         long long total_blocks = 0;
-        for (const auto& kv : g_fmt_counts) total_blocks += kv.second;
+        for (const auto & kv : g_fmt_counts)
+            total_blocks += kv.second;
         if (total_blocks == 0) {
             printf("  (no blocks written)\n");
         } else {
-            for (const auto& kv : g_fmt_counts) {
-                printf("  %-12s %lld blocks (%.1f%%)\n",
-                       quant::format_name((quant::Format)kv.first),
-                       kv.second, 100.0 * (double)kv.second / (double)total_blocks);
+            for (const auto & kv : g_fmt_counts) {
+                printf("  %-12s %lld blocks (%.1f%%)\n", quant::format_name((quant::Format) kv.first), kv.second,
+                       100.0 * (double) kv.second / (double) total_blocks);
             }
         }
     }
     printf("  Avg MSE:   %.6f\n", quant_avg_mse);
     printf("  Avg RMSE:  %.6f\n", sqrtf(quant_avg_mse));
-    printf("  Size:      %.1fKB / %.1fKB (%.1f%%)\n",
-           quant_bytes_sum / 1024.0f, orig_bytes_sum / 1024.0f, quant_ratio * 100.0f);
+    printf("  Size:      %.1fKB / %.1fKB (%.1f%%)\n", quant_bytes_sum / 1024.0f, orig_bytes_sum / 1024.0f,
+           quant_ratio * 100.0f);
     printf("\nGGUF Q4_K_M:\n");
     printf("  Avg MSE:   %.6f\n", q4_avg_mse);
     printf("  Avg RMSE:  %.6f\n", sqrtf(q4_avg_mse));
-    printf("  Size:      %.1fKB / %.1fKB (%.1f%%)\n",
-           q4_bytes_sum / 1024.0f, orig_bytes_sum / 1024.0f, q4_ratio * 100.0f);
+    printf("  Size:      %.1fKB / %.1fKB (%.1f%%)\n", q4_bytes_sum / 1024.0f, orig_bytes_sum / 1024.0f,
+           q4_ratio * 100.0f);
 
     int quant_wins = 0;
-    for (const auto& lr : results) {
-        if (lr.quant_mse < lr.q4_mse) quant_wins++;
+    for (const auto & lr : results) {
+        if (lr.quant_mse < lr.q4_mse)
+            quant_wins++;
     }
-    printf("\nWinner: Quant wins %d/%d layers (%.0f%%)\n",
-           quant_wins, (int)results.size(), results.empty() ? 0 : 100.0f * quant_wins / results.size());
+    printf("\nWinner: Quant wins %d/%d layers (%.0f%%)\n", quant_wins, (int) results.size(),
+           results.empty() ? 0 : 100.0f * quant_wins / results.size());
 
     if (quant_avg_mse < q4_avg_mse)
         printf("  >>> Quant WINS by %.1f%% lower reconstruction error\n",
                (q4_avg_mse - quant_avg_mse) / q4_avg_mse * 100.0f);
     else
-        printf("  >>> GGUF Q4_K_M WINS by %.1f%%\n",
-               (quant_avg_mse - q4_avg_mse) / quant_avg_mse * 100.0f);
+        printf("  >>> GGUF Q4_K_M WINS by %.1f%%\n", (quant_avg_mse - q4_avg_mse) / quant_avg_mse * 100.0f);
 
     // ── JSON output ──
     char json_buf[65536];
     int pos = 0;
     pos += snprintf(json_buf + pos, sizeof(json_buf) - pos,
-        "{\n  \"model\":\"bloom-560m\",\n"
-        "  \"layers\":%d,\n"
-        "  \"quant_avg_mse\":%.6f,\n"
-        "  \"q4_avg_mse\":%.6f,\n"
-        "  \"quant_compression\":%.3f,\n"
-        "  \"q4_compression\":%.3f,\n"
-        "  \"quant_wins\":%d,\n"
-        "  \"q4_wins\":%d,\n",
-        (int)results.size(), quant_avg_mse, q4_avg_mse, quant_ratio, q4_ratio, quant_wins, (int)results.size() - quant_wins);
+                    "{\n  \"model\":\"bloom-560m\",\n"
+                    "  \"layers\":%d,\n"
+                    "  \"quant_avg_mse\":%.6f,\n"
+                    "  \"q4_avg_mse\":%.6f,\n"
+                    "  \"quant_compression\":%.3f,\n"
+                    "  \"q4_compression\":%.3f,\n"
+                    "  \"quant_wins\":%d,\n"
+                    "  \"q4_wins\":%d,\n",
+                    (int) results.size(), quant_avg_mse, q4_avg_mse, quant_ratio, q4_ratio, quant_wins,
+                    (int) results.size() - quant_wins);
 
     pos += snprintf(json_buf + pos, sizeof(json_buf) - pos, "  \"layers\":[\n");
     for (size_t i = 0; i < results.size(); i++) {
-        const auto& lr = results[i];
+        const auto & lr = results[i];
         pos += snprintf(json_buf + pos, sizeof(json_buf) - pos,
-            "    {\"name\":\"%s\",\"quant_mse\":%.6f,\"q4_mse\":%.6f,"
-            "\"quant_bytes\":%zu,\"q4_bytes\":%zu}\n%s",
-            lr.name.c_str(), lr.quant_mse, lr.q4_mse, lr.quant_bytes, lr.q4_bytes,
-            i + 1 < results.size() ? "," : "");
+                        "    {\"name\":\"%s\",\"quant_mse\":%.6f,\"q4_mse\":%.6f,"
+                        "\"quant_bytes\":%zu,\"q4_bytes\":%zu}\n%s",
+                        lr.name.c_str(), lr.quant_mse, lr.q4_mse, lr.quant_bytes, lr.q4_bytes,
+                        i + 1 < results.size() ? "," : "");
     }
     pos += snprintf(json_buf + pos, sizeof(json_buf) - pos, "  ]\n}\n");
 

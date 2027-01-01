@@ -5,43 +5,45 @@
 //   quant_ptq --input <path> [--format raw_fp32|raw_fp16|raw_fp8_e4m3|raw_fp8_e5m2|gguf|safetensors|quant] \\
 //           --output <out.quant> [--bpw 1.50] [--block-size 256] [--verbose]
 // ============================================================================
-#include "adapters/ptq_bridge.h"
 #include "adapters/adapter_core.h"
 #include "adapters/gguf_bridge.h"
+#include "adapters/ptq_bridge.h"
 #include "adapters/safetensors_bridge.h"
 #include "quant/detail/cli_parse.h"
+#include "quant/safe_load.h"
 #include "quant/types.h"
 
-#include <iostream>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
+#include <iostream>
 
 using namespace quant::adapters;
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     if (argc < 2) {
         std::fprintf(stderr,
-            "Quant PTQ — Post-Training Quantization to Quant mixed-precision\n\n"
-            "Usage:\n"
-            "  quant_ptq --input <path> --output <out.quant> [options]\n\n"
-            "Options:\n"
-            "  --format <f>        Input format (default: auto-detect by magic)\n"
-            "                      raw_fp32 | raw_fp16 | raw_fp8_e4m3 | raw_fp8_e5m2\n"
-            "                      gguf | safetensors | quant\n"
-            "  --bpw <float>       Target bits-per-weight (default: 1.50 = Q1_5)\n"
-            "                      1.00 = all Q1, 1.50 = all Q1_5, 4.0 = all Q4,\n"
-            "                       8.0 = all Q8, 16.0 = fp16, 32.0 = fp32\n"
-            "  --out-format <f>    Write exactly this single format (e.g. Q_1_K_H);\n"
-            "                      overrides --bpw; critical small tensors stay Q_32\n"
-            "  --folded            Keep prism.hadamard folded basis (no un-rotate\n"
-            "                      before requantize); writes FHM1 config + flag\n"
-            "  --block-size <N>    Block size for mixed allocation (default: 256)\n"
-            "  --verbose           Print per-tensor stats\n"
-            "  -h, --help          Show this help\n\n"
-            "Examples:\n"
-            "  quant_ptq --input model.gguf --output model.quant --bpw 1.50 --verbose\n"
-            "  quant_ptq --input weights.fp32 --output model.quant --format raw_fp32 --bpw 4.0\n"
-            "  quant_ptq --input model.quant --output model_quant.quant --bpw 1.0  (re-quantize)\n");
+                     "Quant PTQ — Post-Training Quantization to Quant mixed-precision\n\n"
+                     "Usage:\n"
+                     "  quant_ptq --input <path> --output <out.quant> [options]\n\n"
+                     "Options:\n"
+                     "  --format <f>        Input format (default: auto-detect by magic)\n"
+                     "                      raw_fp32 | raw_fp16 | raw_fp8_e4m3 | raw_fp8_e5m2\n"
+                     "                      gguf | safetensors | quant\n"
+                     "  --bpw <float>       Target bits-per-weight (default: 1.50 = Q1_5)\n"
+                     "                      1.00 = all Q1, 1.50 = all Q1_5, 4.0 = all Q4,\n"
+                     "                       8.0 = all Q8, 16.0 = fp16, 32.0 = fp32\n"
+                     "  --out-format <f>    Write exactly this single format (e.g. Q_1_K_H);\n"
+                     "                      overrides --bpw; critical small tensors stay Q_32\n"
+                     "  --folded            Keep prism.hadamard folded basis (no un-rotate\n"
+                     "                      before requantize); writes FHM1 config + flag\n"
+                     "  --block-size <N>    Block size for mixed allocation (default: 256)\n"
+                     "  --verbose           Print per-tensor stats\n"
+                     "  -h, --help          Show this help\n\n"
+                     "Examples:\n"
+                     "  quant_ptq --input model.gguf --output model.quant --bpw 1.50 --verbose\n"
+                     "  quant_ptq --input weights.fp32 --output model.quant --format raw_fp32 --bpw 4.0\n"
+                     "  quant_ptq --input model.quant --output model_quant.quant --bpw 1.0  (re-quantize)\n");
         return 0;
     }
 
@@ -70,20 +72,20 @@ int main(int argc, char** argv) {
                 }
             }
             if (!found) {
-                std::fprintf(stderr, "Error: unknown --out-format '%s' (names are case-sensitive, e.g. Q_1_K_H).\n", out_name);
+                std::fprintf(stderr, "Error: unknown --out-format '%s' (names are case-sensitive, e.g. Q_1_K_H).\n",
+                             out_name);
                 return 2;
             }
-        }
-        else if (strcmp(argv[i], "--bpw") == 0 && i + 1 < argc) {
+        } else if (strcmp(argv[i], "--bpw") == 0 && i + 1 < argc) {
             // BUGFIX (bug census): bare atof fail-open (garbage → 1.5 default
             // silently kept... actually garbage → 0.0). Validated.
-            cfg.target_bpw = quant::cli_parse::parse_float(argv[i-1], argv[++i]);
+            cfg.target_bpw = quant::cli_parse::parse_float(argv[i - 1], argv[++i]);
             if (!(cfg.target_bpw > 0.0f) || cfg.target_bpw > 32.0f) {
                 std::fprintf(stderr, "Error: --bpw needs 0(exclusive)..32\n");
                 return 2;
             }
         } else if (strcmp(argv[i], "--block-size") == 0 && i + 1 < argc) {
-            cfg.block_size = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            cfg.block_size = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
             if (cfg.block_size <= 0 || cfg.block_size > (1 << 20)) {
                 std::fprintf(stderr, "Error: --block-size needs 1..1048576\n");
                 return 2;
@@ -118,19 +120,28 @@ int main(int argc, char** argv) {
     if (fmt_str.empty()) {
         fmt = detect_format(input_path);
     } else {
-        if (fmt_str == "raw_fp32" || fmt_str == "fp32")      fmt = ExternalFormat::RAW_FP32;
-        else if (fmt_str == "raw_fp16" || fmt_str == "fp16")  fmt = ExternalFormat::RAW_FP16;
-        else if (fmt_str == "raw_fp8_e4m3")                    fmt = ExternalFormat::RAW_FP8_E4M3;
-        else if (fmt_str == "raw_fp8_e5m2")                    fmt = ExternalFormat::RAW_FP8_E5M2;
-        else if (fmt_str == "gguf")                            fmt = ExternalFormat::GGUF;
-        else if (fmt_str == "safetensors")                      fmt = ExternalFormat::SAFETENSORS;
-        else if (fmt_str == "quant")                             fmt = ExternalFormat::Quant;
-        else { std::fprintf(stderr, "Error: unknown format '%s'.\n", fmt_str.c_str()); return 1; }
+        if (fmt_str == "raw_fp32" || fmt_str == "fp32")
+            fmt = ExternalFormat::RAW_FP32;
+        else if (fmt_str == "raw_fp16" || fmt_str == "fp16")
+            fmt = ExternalFormat::RAW_FP16;
+        else if (fmt_str == "raw_fp8_e4m3")
+            fmt = ExternalFormat::RAW_FP8_E4M3;
+        else if (fmt_str == "raw_fp8_e5m2")
+            fmt = ExternalFormat::RAW_FP8_E5M2;
+        else if (fmt_str == "gguf")
+            fmt = ExternalFormat::GGUF;
+        else if (fmt_str == "safetensors")
+            fmt = ExternalFormat::SAFETENSORS;
+        else if (fmt_str == "quant")
+            fmt = ExternalFormat::Quant;
+        else {
+            std::fprintf(stderr, "Error: unknown format '%s'.\n", fmt_str.c_str());
+            return 1;
+        }
     }
 
-    std::fprintf(stdout, "Quant PTQ: input=%s fmt=%s output=%s bpw=%.2f\n",
-                 input_path.c_str(), external_format_name(fmt),
-                 cfg.output_path.c_str(), cfg.target_bpw);
+    std::fprintf(stdout, "Quant PTQ: input=%s fmt=%s output=%s bpw=%.2f\n", input_path.c_str(),
+                 external_format_name(fmt), cfg.output_path.c_str(), cfg.target_bpw);
 
     bool ok = false;
     if (fmt == ExternalFormat::Quant) {

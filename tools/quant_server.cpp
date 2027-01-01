@@ -1,40 +1,42 @@
-﻿#include "quant/model.h"
-#include "quant/qwen35_tokenizer.h"
-#include "quant/generator.h"
-#include "quant/production_socket.h"
+﻿#include "quant/generator.h"
 #include "quant/http_parse.h"
+#include "quant/model.h"
+#include "quant/production_socket.h"
+#include "quant/qwen35_tokenizer.h"
+#include "quant/safe_load.h"
 #if defined(QUANT_TOOLS_GGUF_RUNTIME)
-#include "adapters/gguf_runtime.h"
+#    include "adapters/gguf_runtime.h"
 #endif
 #include "quant/detail/cli_parse.h"
-#include <iostream>
-#include <string>
-#include <cstring>
-#include <thread>
-#include <atomic>
-#include <chrono>
-#include <sstream>
-#include <fstream>
-#include <csignal>
-#include <vector>
-#include <queue>
-#include <mutex>
-#include <cctype>
-#include <condition_variable>
+
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <condition_variable>
+#include <csignal>
 #include <cstdlib>
-#include <map>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <queue>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
 
 #ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")
+#    include <winsock2.h>
+#    include <ws2tcpip.h>
+#    pragma comment(lib, "ws2_32.lib")
 #else
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <unistd.h>
-#include <arpa/inet.h>
+#    include <arpa/inet.h>
+#    include <netinet/in.h>
+#    include <sys/socket.h>
+#    include <unistd.h>
 #endif
 
 struct QuantServerArgs {
@@ -50,7 +52,7 @@ struct QuantServerArgs {
     float top_p = 0.9f;
 };
 
-static QuantServerArgs parse_args(int argc, char** argv) {
+static QuantServerArgs parse_args(int argc, char ** argv) {
     QuantServerArgs args;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--model") == 0 && i + 1 < argc)
@@ -58,21 +60,21 @@ static QuantServerArgs parse_args(int argc, char** argv) {
         else if (strcmp(argv[i], "--model-dir") == 0 && i + 1 < argc)
             args.model_dir = argv[++i];
         else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
-            args.port = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.port = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc)
             args.host = argv[++i];
         else if (strcmp(argv[i], "--auth-token") == 0 && i + 1 < argc)
             args.auth_token = argv[++i];
         else if (strcmp(argv[i], "--workers") == 0 && i + 1 < argc)
-            args.num_workers = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.num_workers = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc)
-            args.max_tokens = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.max_tokens = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--temperature") == 0 && i + 1 < argc)
-            args.temperature = quant::cli_parse::parse_float(argv[i-1], argv[++i]);
+            args.temperature = quant::cli_parse::parse_float(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--top-k") == 0 && i + 1 < argc)
-            args.top_k = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.top_k = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "--top-p") == 0 && i + 1 < argc)
-            args.top_p = quant::cli_parse::parse_float(argv[i-1], argv[++i]);
+            args.top_p = quant::cli_parse::parse_float(argv[i - 1], argv[++i]);
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             std::cout << "Usage: quant_server --model model.quant [options]\n";
             std::cout << "Options:\n";
@@ -91,31 +93,48 @@ static QuantServerArgs parse_args(int argc, char** argv) {
         }
     }
     if (args.auth_token.empty()) {
-        if (const char* env_tok = std::getenv("QUANT_AUTH_TOKEN")) args.auth_token = env_tok;
+        if (const char * env_tok = std::getenv("QUANT_AUTH_TOKEN"))
+            args.auth_token = env_tok;
     }
     return args;
 }
 
-static std::atomic<bool> g_running{true};
-static void signal_handler(int) { g_running = false; }
+static std::atomic<bool> g_running{ true };
+static void signal_handler(int) {
+    g_running = false;
+}
 
 // Simple JSON escape
-static std::string json_escape(const std::string& s) {
+static std::string json_escape(const std::string & s) {
     std::string out;
     out.reserve(s.size() + 2);
     for (char c : s) {
         switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
             default:
-                if ((unsigned char)c < 0x20) {
+                if ((unsigned char) c < 0x20) {
                     char buf[8];
-                    snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char)c);
+                    snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char) c);
                     out += buf;
                 } else {
                     out += c;
@@ -126,11 +145,12 @@ static std::string json_escape(const std::string& s) {
 }
 
 // Simple JSON object builder
-static std::string json_obj(const std::map<std::string, std::string>& fields) {
+static std::string json_obj(const std::map<std::string, std::string> & fields) {
     std::string out = "{";
     bool first = true;
-    for (auto& [k, v] : fields) {
-        if (!first) out += ",";
+    for (auto & [k, v] : fields) {
+        if (!first)
+            out += ",";
         first = false;
         out += "\"" + k + "\":\"" + json_escape(v) + "\"";
     }
@@ -138,43 +158,50 @@ static std::string json_obj(const std::map<std::string, std::string>& fields) {
     return out;
 }
 
-static std::string json_error(const std::string& msg) {
+static std::string json_error(const std::string & msg) {
     return "{\"error\":\"" + json_escape(msg) + "\"}";
 }
 
 class QuantHTTPServer {
 public:
-    QuantHTTPServer(quant::DenseModel* model, quant::Tokenizer* tokenizer, int port, int workers,
-                    std::string host = "127.0.0.1", std::string auth_token = "")
-        : model_(model), tokenizer_(tokenizer), port_(port), num_workers_(workers),
-          host_(std::move(host)), auth_token_(std::move(auth_token)) {}
+    QuantHTTPServer(quant::DenseModel * model,
+                    quant::Tokenizer * tokenizer,
+                    int port,
+                    int workers,
+                    std::string host = "127.0.0.1",
+                    std::string auth_token = "") :
+        model_(model),
+        tokenizer_(tokenizer),
+        port_(port),
+        num_workers_(workers),
+        host_(std::move(host)),
+        auth_token_(std::move(auth_token)) {}
 
     void start() {
         running_ = true;
         quant::socket_helpers::platform_init();
 
-        int server_fd = (int)socket(AF_INET, SOCK_STREAM, 0);
+        int server_fd = (int) socket(AF_INET, SOCK_STREAM, 0);
         if (server_fd < 0) {
             std::cerr << "Failed to create socket\n";
             return;
         }
 
         int opt = 1;
-        setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+        setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, (const char *) &opt, sizeof(opt));
 
         sockaddr_in addr;
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = AF_INET;
         if (inet_pton(AF_INET, host_.c_str(), &addr.sin_addr) != 1) {
-            std::cerr << "quant-server: invalid --host '" << host_
-                      << "' (expected an IPv4 literal)\n";
+            std::cerr << "quant-server: invalid --host '" << host_ << "' (expected an IPv4 literal)\n";
             quant::socket_helpers::close_socket(server_fd);
             quant::socket_helpers::platform_cleanup();
             return;
         }
-        addr.sin_port = htons((u_short)port_);
+        addr.sin_port = htons((u_short) port_);
 
-        if (bind(server_fd, (sockaddr*)&addr, sizeof(addr)) < 0) {
+        if (bind(server_fd, (sockaddr *) &addr, sizeof(addr)) < 0) {
             std::cerr << "Failed to bind to port " << port_ << "\n";
             quant::socket_helpers::close_socket(server_fd);
             quant::socket_helpers::platform_cleanup();
@@ -195,8 +222,9 @@ public:
             workers_.emplace_back(&QuantHTTPServer::worker_loop, this, server_fd);
         }
 
-        for (auto& w : workers_) {
-            if (w.joinable()) w.join();
+        for (auto & w : workers_) {
+            if (w.joinable())
+                w.join();
         }
 
         quant::socket_helpers::close_socket(server_fd);
@@ -206,13 +234,13 @@ public:
     void stop() { running_ = false; }
 
 private:
-    quant::DenseModel* model_;
-    quant::Tokenizer* tokenizer_;
+    quant::DenseModel * model_;
+    quant::Tokenizer * tokenizer_;
     int port_;
     int num_workers_;
     std::string host_;
     std::string auth_token_;
-    std::atomic<bool> running_{false};
+    std::atomic<bool> running_{ false };
     std::vector<std::thread> workers_;
 
     struct HTTPRequest {
@@ -222,7 +250,7 @@ private:
         std::string authorization;
     };
 
-    HTTPRequest parse_request(const std::string& raw) {
+    HTTPRequest parse_request(const std::string & raw) {
         HTTPRequest req;
         std::istringstream ss(raw);
         ss >> req.method >> req.path;
@@ -235,14 +263,19 @@ private:
         for (size_t i = 0; i + needle.size() <= raw.size(); ++i) {
             bool match = true;
             for (size_t j = 0; j < needle.size(); ++j) {
-                if (std::tolower((unsigned char)raw[i + j]) !=
-                    std::tolower((unsigned char)needle[j])) { match = false; break; }
+                if (std::tolower((unsigned char) raw[i + j]) != std::tolower((unsigned char) needle[j])) {
+                    match = false;
+                    break;
+                }
             }
-            if (!match) continue;
+            if (!match)
+                continue;
             size_t v = i + needle.size();
-            while (v < raw.size() && (raw[v] == ' ' || raw[v] == '\t')) ++v;
+            while (v < raw.size() && (raw[v] == ' ' || raw[v] == '\t'))
+                ++v;
             size_t e = raw.find("\r\n", v);
-            if (e == std::string::npos) e = raw.find("\n", v);
+            if (e == std::string::npos)
+                e = raw.find("\n", v);
             std::string val = raw.substr(v, (e == std::string::npos ? raw.size() : e) - v);
             while (!val.empty() && (val.back() == ' ' || val.back() == '\t' || val.back() == '\r'))
                 val.pop_back();
@@ -252,22 +285,31 @@ private:
         return req;
     }
 
-    void send_response(int fd, int status, const std::string& content_type, const std::string& body, bool keep_alive = false) {
+    void send_response(
+        int fd, int status, const std::string & content_type, const std::string & body, bool keep_alive = false) {
         // C-24 fix: full reason-phrase table (was 200/400/404/500/501 only;
         // 204/413/414 fell through to "Unknown"). Single source of truth:
         // quant::http_parse::status_text (see include/quant/http_parse.h).
         const std::string status_str = quant::http_parse::status_text(status);
 
-        std::string resp = "HTTP/1.1 " + std::to_string(status) + " " + status_str + "\r\n"
-            "Content-Type: " + content_type + "\r\n"
-            "Content-Length: " + std::to_string(body.size()) + "\r\n"
-            "Connection: " + std::string(keep_alive ? "keep-alive" : "close") + "\r\n"
-            "Access-Control-Allow-Origin: *\r\n"
-            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: Content-Type\r\n"
-            "\r\n" + body;
+        std::string resp = "HTTP/1.1 " + std::to_string(status) + " " + status_str +
+                           "\r\n"
+                           "Content-Type: " +
+                           content_type +
+                           "\r\n"
+                           "Content-Length: " +
+                           std::to_string(body.size()) +
+                           "\r\n"
+                           "Connection: " +
+                           std::string(keep_alive ? "keep-alive" : "close") +
+                           "\r\n"
+                           "Access-Control-Allow-Origin: *\r\n"
+                           "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                           "Access-Control-Allow-Headers: Content-Type\r\n"
+                           "\r\n" +
+                           body;
 
-        send(fd, resp.c_str(), (int)resp.size(), 0);
+        send(fd, resp.c_str(), (int) resp.size(), 0);
     }
 
     void send_sse_headers(int fd) {
@@ -278,10 +320,10 @@ private:
             "Connection: keep-alive\r\n"
             "Access-Control-Allow-Origin: *\r\n"
             "\r\n";
-        send(fd, headers.c_str(), (int)headers.size(), 0);
+        send(fd, headers.c_str(), (int) headers.size(), 0);
     }
 
-    void handle_generate(int fd, const HTTPRequest& req) {
+    void handle_generate(int fd, const HTTPRequest & req) {
         bool stream = req.body.find("\"stream\":true") != std::string::npos ||
                       req.body.find("\"stream\": true") != std::string::npos;
 
@@ -291,53 +333,65 @@ private:
         int top_k = 40;
         float top_p = 0.9f;
 
-        auto extract_str = [&](const std::string& key) -> std::string {
+        auto extract_str = [&](const std::string & key) -> std::string {
             auto pos = req.body.find("\"" + key + "\"");
-            if (pos == std::string::npos) return "";
+            if (pos == std::string::npos)
+                return "";
             auto start_q = req.body.find('"', pos + key.size() + 3);
-            if (start_q == std::string::npos) return "";
+            if (start_q == std::string::npos)
+                return "";
             auto end_q = req.body.find('"', start_q + 1);
-            if (end_q == std::string::npos) return "";
+            if (end_q == std::string::npos)
+                return "";
             std::string val = req.body.substr(start_q + 1, end_q - start_q - 1);
             return val;
         };
 
         // P0 fix: stoi/stof throw invalid_argument/out_of_range on
         // crafted JSON and would kill the request thread. Clamp to def.
-        auto extract_int = [&](const std::string& key, int def) -> int {
+        auto extract_int = [&](const std::string & key, int def) -> int {
             auto pos = req.body.find("\"" + key + "\"");
-            if (pos == std::string::npos) return def;
+            if (pos == std::string::npos)
+                return def;
             auto colon = req.body.find(':', pos);
-            if (colon == std::string::npos) return def;
+            if (colon == std::string::npos)
+                return def;
             auto num_start = req.body.find_first_of("0123456789-", colon + 1);
-            if (num_start == std::string::npos) return def;
+            if (num_start == std::string::npos)
+                return def;
             auto num_end = req.body.find_first_not_of("0123456789", num_start);
-            if (num_end == std::string::npos) num_end = req.body.size();
+            if (num_end == std::string::npos)
+                num_end = req.body.size();
             try {
                 return std::stoi(req.body.substr(num_start, num_end - num_start));
-            } catch (const std::exception&) {
+            } catch (const std::exception &) {
                 return def;
             }
         };
 
-        auto extract_float = [&](const std::string& key, float def) -> float {
+        auto extract_float = [&](const std::string & key, float def) -> float {
             auto pos = req.body.find("\"" + key + "\"");
-            if (pos == std::string::npos) return def;
+            if (pos == std::string::npos)
+                return def;
             auto colon = req.body.find(':', pos);
-            if (colon == std::string::npos) return def;
+            if (colon == std::string::npos)
+                return def;
             auto num_start = req.body.find_first_of("0123456789.-", colon + 1);
-            if (num_start == std::string::npos) return def;
+            if (num_start == std::string::npos)
+                return def;
             size_t end = colon + 1;
-            while (end < req.body.size() && (isdigit(req.body[end]) || req.body[end] == '.' || req.body[end] == '-')) end++;
+            while (end < req.body.size() && (isdigit(req.body[end]) || req.body[end] == '.' || req.body[end] == '-'))
+                end++;
             try {
                 return std::stof(req.body.substr(num_start, end - num_start));
-            } catch (const std::exception&) {
+            } catch (const std::exception &) {
                 return def;
             }
         };
 
         std::string p = extract_str("prompt");
-        if (!p.empty()) prompt = p;
+        if (!p.empty())
+            prompt = p;
         max_tokens = extract_int("max_tokens", max_tokens);
         temperature = extract_float("temperature", temperature);
         top_k = extract_int("top_k", top_k);
@@ -354,11 +408,12 @@ private:
         std::vector<int> tokens;
         try {
             tokens = tokenizer_->encode(prompt);
-        } catch (const std::exception& e) {
+        } catch (const std::exception & e) {
             send_response(fd, 500, "application/json", json_error(std::string("tokenize: ") + e.what()));
             return;
         }
-        if (tokens.empty()) tokens = {1};
+        if (tokens.empty())
+            tokens = { 1 };
 
         if (stream) {
             send_sse_headers(fd);
@@ -369,60 +424,65 @@ private:
             scfg.top_p = top_p;
             scfg.max_tokens = max_tokens;
 
-            quant::KVCache cache((int)model_->config.num_layers,
-                               model_->config.max_seq_len,
-                               model_->config.num_heads,
-                               model_->config.head_dim);
+            quant::KVCache cache((int) model_->config.num_layers, model_->config.max_seq_len, model_->config.num_heads,
+                                 model_->config.head_dim);
 
             int count = 0;
-            int last_token = 0; // P0: per-request (was racy member)
+            int last_token = 0;  // P0: per-request (was racy member)
             for (int i = 0; i < max_tokens; i++) {
                 try {
-                    int64_t seq_len = (int64_t)(tokens.size() + i);
-                    quant::Tensor input({1, seq_len < 2 ? 1 : seq_len});
-                    float* id = input.data<float>();
+                    int64_t seq_len = (int64_t) (tokens.size() + i);
+                    quant::Tensor input({ 1, seq_len < 2 ? 1 : seq_len });
+                    float * id = input.data<float>();
                     if (i == 0) {
-                        for (size_t j = 0; j < tokens.size(); j++) id[j] = (float)tokens[j];
+                        for (size_t j = 0; j < tokens.size(); j++)
+                            id[j] = (float) tokens[j];
                     } else {
                         // P0 fix: was shared member last_token_ (data race
                         // across worker threads). Per-request local instead.
-                        id[0] = (float)last_token;
+                        id[0] = (float) last_token;
                     }
-                    quant::Tensor pos({1, seq_len < 2 ? 1 : seq_len});
-                    float* pd = pos.data<float>();
+                    quant::Tensor pos({ 1, seq_len < 2 ? 1 : seq_len });
+                    float * pd = pos.data<float>();
                     if (i == 0) {
-                        for (int64_t j = 0; j < (int64_t)seq_len; j++) pd[j] = (float)j;
+                        for (int64_t j = 0; j < (int64_t) seq_len; j++)
+                            pd[j] = (float) j;
                     } else {
-                        pd[0] = (float)(tokens.size() + i - 1);
+                        pd[0] = (float) (tokens.size() + i - 1);
                     }
 
                     quant::Tensor logits = model_->forward(input, pos, &cache);
-                    if (logits.numel() == 0) break;
+                    if (logits.numel() == 0)
+                        break;
 
                     int64_t V = logits.dim(logits.rank() - 1);
-                    const float* ld = logits.data<float>() + logits.numel() - V;
+                    const float * ld = logits.data<float>() + logits.numel() - V;
 
                     int next = 0;
                     for (int64_t v = 1; v < V; v++)
-                        if (ld[v] > ld[next]) next = (int)v;
+                        if (ld[v] > ld[next])
+                            next = (int) v;
 
-                    if (next == 2) break;
+                    if (next == 2)
+                        break;
                     last_token = next;
                     count++;
 
-                    std::string token_text = tokenizer_->decode({next});
-                    std::string sse_data = "{\"token\":\"" + json_escape(token_text) + "\",\"index\":" + std::to_string(i) + "}";
+                    std::string token_text = tokenizer_->decode({ next });
+                    std::string sse_data =
+                        "{\"token\":\"" + json_escape(token_text) + "\",\"index\":" + std::to_string(i) + "}";
                     std::string sse = "data: " + sse_data + "\n\n";
-                    if (send(fd, sse.c_str(), (int)sse.size(), 0) < 0) break;
+                    if (send(fd, sse.c_str(), (int) sse.size(), 0) < 0)
+                        break;
                 } catch (...) {
                     std::string err = "data: {\"error\":\"inference failed\"}\n\n";
-                    send(fd, err.c_str(), (int)err.size(), 0);
+                    send(fd, err.c_str(), (int) err.size(), 0);
                     break;
                 }
             }
 
             std::string done = "data: {\"done\":true,\"count\":" + std::to_string(count) + "}\n\n";
-            send(fd, done.c_str(), (int)done.size(), 0);
+            send(fd, done.c_str(), (int) done.size(), 0);
         } else {
             quant::SamplerConfig scfg;
             scfg.temperature = temperature;
@@ -430,43 +490,46 @@ private:
             scfg.top_p = top_p;
             scfg.max_tokens = max_tokens;
 
-            quant::KVCache cache((int)model_->config.num_layers,
-                               model_->config.max_seq_len,
-                               model_->config.num_heads,
-                               model_->config.head_dim);
+            quant::KVCache cache((int) model_->config.num_layers, model_->config.max_seq_len, model_->config.num_heads,
+                                 model_->config.head_dim);
 
             std::vector<int> output;
             output.reserve(max_tokens);
 
             for (int i = 0; i < max_tokens; i++) {
                 try {
-                    int64_t seq_len = (int64_t)(tokens.size() + output.size());
-                    quant::Tensor input({1, seq_len < 2 ? 1 : seq_len});
-                    float* id = input.data<float>();
+                    int64_t seq_len = (int64_t) (tokens.size() + output.size());
+                    quant::Tensor input({ 1, seq_len < 2 ? 1 : seq_len });
+                    float * id = input.data<float>();
                     if (output.empty()) {
-                        for (size_t j = 0; j < tokens.size(); j++) id[j] = (float)tokens[j];
+                        for (size_t j = 0; j < tokens.size(); j++)
+                            id[j] = (float) tokens[j];
                     } else {
-                        id[0] = (float)output.back();
+                        id[0] = (float) output.back();
                     }
-                    quant::Tensor pos({1, seq_len < 2 ? 1 : seq_len});
-                    float* pd = pos.data<float>();
+                    quant::Tensor pos({ 1, seq_len < 2 ? 1 : seq_len });
+                    float * pd = pos.data<float>();
                     if (output.empty()) {
-                        for (int64_t j = 0; j < (int64_t)seq_len; j++) pd[j] = (float)j;
+                        for (int64_t j = 0; j < (int64_t) seq_len; j++)
+                            pd[j] = (float) j;
                     } else {
-                        pd[0] = (float)(tokens.size() + output.size() - 1);
+                        pd[0] = (float) (tokens.size() + output.size() - 1);
                     }
 
                     quant::Tensor logits = model_->forward(input, pos, &cache);
-                    if (logits.numel() == 0) break;
+                    if (logits.numel() == 0)
+                        break;
 
                     int64_t V = logits.dim(logits.rank() - 1);
-                    const float* ld = logits.data<float>() + logits.numel() - V;
+                    const float * ld = logits.data<float>() + logits.numel() - V;
 
                     int next = 0;
                     for (int64_t v = 1; v < V; v++)
-                        if (ld[v] > ld[next]) next = (int)v;
+                        if (ld[v] > ld[next])
+                            next = (int) v;
 
-                    if (next == 2) break;
+                    if (next == 2)
+                        break;
                     output.push_back(next);
                 } catch (...) {
                     break;
@@ -476,14 +539,14 @@ private:
             std::string generated = output.empty() ? "" : tokenizer_->decode(output);
 
             std::string response = "{\"choices\":[{\"text\":\"" + json_escape(generated) +
-                "\"}],\"usage\":{\"prompt_tokens\":" + std::to_string(tokens.size()) +
-                ",\"completion_tokens\":" + std::to_string(output.size()) + "}}";
+                                   "\"}],\"usage\":{\"prompt_tokens\":" + std::to_string(tokens.size()) +
+                                   ",\"completion_tokens\":" + std::to_string(output.size()) + "}}";
 
             send_response(fd, 200, "application/json", response);
         }
     }
 
-    void handle_tokenize(int fd, const HTTPRequest& req) {
+    void handle_tokenize(int fd, const HTTPRequest & req) {
         if (!tokenizer_) {
             send_response(fd, 500, "application/json", json_error("tokenizer not loaded"));
             return;
@@ -502,17 +565,18 @@ private:
             auto tokens = tokenizer_->encode(content);
             std::string arr = "[";
             for (size_t i = 0; i < tokens.size(); i++) {
-                if (i > 0) arr += ",";
+                if (i > 0)
+                    arr += ",";
                 arr += std::to_string(tokens[i]);
             }
             arr += "]";
             send_response(fd, 200, "application/json", "{\"tokens\":" + arr + "}");
-        } catch (const std::exception& e) {
+        } catch (const std::exception & e) {
             send_response(fd, 500, "application/json", json_error(std::string("tokenize: ") + e.what()));
         }
     }
 
-    void handle_detokenize(int fd, const HTTPRequest& req) {
+    void handle_detokenize(int fd, const HTTPRequest & req) {
         if (!tokenizer_) {
             send_response(fd, 500, "application/json", json_error("tokenizer not loaded"));
             return;
@@ -531,13 +595,13 @@ private:
                         // P0 fix: trim + try/catch — whitespace/empty/overflow
                         // tokens threw and killed the request thread.
                         size_t a = item.find_first_not_of(" \t\r\n");
-                        if (a == std::string::npos) continue;
+                        if (a == std::string::npos)
+                            continue;
                         size_t b = item.find_last_not_of(" \t\r\n");
                         try {
                             tokens.push_back(std::stoi(item.substr(a, b - a + 1)));
-                        } catch (const std::exception&) {
-                            send_response(fd, 400, "application/json",
-                                          json_error("invalid token id in tokens array"));
+                        } catch (const std::exception &) {
+                            send_response(fd, 400, "application/json", json_error("invalid token id in tokens array"));
                             return;
                         }
                     }
@@ -547,21 +611,21 @@ private:
         try {
             std::string text = tokenizer_->decode(tokens);
             send_response(fd, 200, "application/json", "{\"content\":\"" + json_escape(text) + "\"}");
-        } catch (const std::exception& e) {
+        } catch (const std::exception & e) {
             send_response(fd, 500, "application/json", json_error(std::string("detokenize: ") + e.what()));
         }
     }
 
     // ---- L017: single timeout style + hard request-size caps ------------
     static constexpr int kClientTimeoutMs = 30000;
-    static constexpr size_t kMaxRequestLineBytes = 8192;   // request-line cap
+    static constexpr size_t kMaxRequestLineBytes = 8192;  // request-line cap
 
     static void set_client_timeout(int client_fd) {
 #ifdef _WIN32
-        DWORD t = (DWORD)kClientTimeoutMs;                 // Windows: DWORD ms
-        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&t, sizeof(t));
+        DWORD t = (DWORD) kClientTimeoutMs;  // Windows: DWORD ms
+        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, (const char *) &t, sizeof(t));
 #else
-        timeval t{kClientTimeoutMs / 1000, (kClientTimeoutMs % 1000) * 1000}; // POSIX: timeval
+        timeval t{ kClientTimeoutMs / 1000, (kClientTimeoutMs % 1000) * 1000 };  // POSIX: timeval
         setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof(t));
 #endif
     }
@@ -576,25 +640,26 @@ private:
         raw.reserve(16384);
         while (raw.size() < kCap) {
             char tmp[4096];
-            int n = recv(client_fd, tmp, (int)sizeof(tmp), 0);
-            if (n <= 0) break;
-            raw.append(tmp, (size_t)n);
+            int n = recv(client_fd, tmp, (int) sizeof(tmp), 0);
+            if (n <= 0)
+                break;
+            raw.append(tmp, (size_t) n);
             auto hend = raw.find("\r\n\r\n");
             if (hend != std::string::npos) {
                 std::string headers = raw.substr(0, hend);
-                int64_t cl = quant::http_parse::parse_content_length(headers, (int64_t)kCap);
+                int64_t cl = quant::http_parse::parse_content_length(headers, (int64_t) kCap);
                 if (cl < 0) {
-                    send_response(client_fd, 400, "application/json",
-                                  json_error("malformed Content-Length"));
+                    send_response(client_fd, 400, "application/json", json_error("malformed Content-Length"));
                     return;
                 }
                 size_t have_body = raw.size() - hend - 4;
-                if (cl > (int64_t)kCap || have_body + 4 > kCap) {
+                if (cl > (int64_t) kCap || have_body + 4 > kCap) {
                     send_response(client_fd, 413, "application/json",
                                   json_error("request too large (header/body cap 64KB)"));
                     return;
                 }
-                if (have_body >= (size_t)cl) break; // full body present
+                if (have_body >= (size_t) cl)
+                    break;  // full body present
                 // else: keep reading until declared bytes arrive
             } else if (raw.size() >= kCap) {
                 send_response(client_fd, 413, "application/json",
@@ -602,13 +667,13 @@ private:
                 return;
             }
         }
-        if (raw.empty()) return;
+        if (raw.empty())
+            return;
 
         // Request-line cap: first CRLF must arrive within 8KB.
         const size_t eol = raw.find("\r\n");
         if (eol != std::string::npos && eol > kMaxRequestLineBytes) {
-            send_response(client_fd, 414, "application/json",
-                          json_error("request line too long"));
+            send_response(client_fd, 414, "application/json", json_error("request line too long"));
             return;
         }
         auto req = parse_request(raw);
@@ -618,10 +683,8 @@ private:
             return;
         }
 
-        if (!auth_token_.empty() &&
-            req.authorization != "Bearer " + auth_token_) {
-            send_response(client_fd, 401, "application/json",
-                          json_error("unauthorized"));
+        if (!auth_token_.empty() && req.authorization != "Bearer " + auth_token_) {
+            send_response(client_fd, 401, "application/json", json_error("unauthorized"));
             return;
         }
 
@@ -633,10 +696,9 @@ private:
             handle_detokenize(client_fd, req);
         } else if (req.path == "/health" || req.path == "/") {
             send_response(client_fd, 200, "application/json",
-                "{\"status\":\"ok\",\"model\":\"Transformers-Fusion-Quant\"}");
+                          "{\"status\":\"ok\",\"model\":\"Transformers-Fusion-Quant\"}");
         } else {
-            send_response(client_fd, 404, "application/json",
-                json_error("not found: " + req.path));
+            send_response(client_fd, 404, "application/json", json_error("not found: " + req.path));
         }
     }
 
@@ -644,10 +706,11 @@ private:
         fd_set read_fds;
         while (g_running) {
             FD_ZERO(&read_fds);
-            FD_SET((unsigned)server_fd, &read_fds);
-            struct timeval tv = {1, 0};
+            FD_SET((unsigned) server_fd, &read_fds);
+            struct timeval tv = { 1, 0 };
             int sel = select(server_fd + 1, &read_fds, nullptr, nullptr, &tv);
-            if (sel <= 0) continue;
+            if (sel <= 0)
+                continue;
 
             sockaddr_in client_addr;
 #ifdef _WIN32
@@ -655,8 +718,9 @@ private:
 #else
             socklen_t addr_len = sizeof(client_addr);
 #endif
-            int client_fd = (int)accept(server_fd, (sockaddr*)&client_addr, &addr_len);
-            if (client_fd < 0) continue;
+            int client_fd = (int) accept(server_fd, (sockaddr *) &client_addr, &addr_len);
+            if (client_fd < 0)
+                continue;
 
             set_client_timeout(client_fd);
 
@@ -667,7 +731,8 @@ private:
     // (P0: racy last_token_ member removed — now a per-request local.)
 };
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     auto args = parse_args(argc, argv);
 
     if (args.model_path.empty()) {
@@ -685,7 +750,7 @@ int main(int argc, char** argv) {
 #else
         model.load(args.model_path);
 #endif
-    } catch (const std::exception& e) {
+    } catch (const std::exception & e) {
         std::cerr << "Error loading model: " << e.what() << "\n";
         return 1;
     }
@@ -708,7 +773,7 @@ int main(int argc, char** argv) {
         }
         std::cout << "Tokenizer loaded (" << tokenizer.vocab_size() << " vocab)"
                   << " from " << args.model_dir << "\n";
-    } catch (const std::exception& e) {
+    } catch (const std::exception & e) {
         std::cerr << "Error loading tokenizer: " << e.what() << "\n";
         return 1;
     }
@@ -716,8 +781,7 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 
-    QuantHTTPServer server(&model, &tokenizer, args.port, args.num_workers,
-                           args.host, args.auth_token);
+    QuantHTTPServer server(&model, &tokenizer, args.port, args.num_workers, args.host, args.auth_token);
     server.start();
 
     return 0;

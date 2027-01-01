@@ -1,5 +1,7 @@
 #include "quant/gpu_compute_cuda.h"
 
+#include "quant/safe_load.h"
+
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -669,11 +671,11 @@ struct GPUComputeCuda::Impl {
 
     bool load_lib() {
 #if defined(_WIN32)
-        lib = LoadLibraryA("nvcuda.dll");
+        lib = quant::safe_load::load_library("nvcuda.dll");
 #else
-        lib = dlopen("libcuda.so", RTLD_NOW);
+        lib = quant::safe_load::load_library("libcuda.so");
         if (!lib)
-            lib = dlopen("libcuda.so.1", RTLD_NOW);
+            lib = quant::safe_load::load_library("libcuda.so.1");
 #endif
         return lib != nullptr;
     }
@@ -691,7 +693,7 @@ struct GPUComputeCuda::Impl {
     bool init(int64_t device_id) {
         if (!load_lib()) {
 #if defined(_WIN32)
-            fail("LoadLibraryA(nvcuda.dll)");
+            fail("quant::safe_load::load_library(nvcuda.dll)");
 #else
             fail("dlopen(libcuda.so.1)");
 #endif

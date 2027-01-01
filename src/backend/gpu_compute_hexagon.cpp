@@ -1,37 +1,40 @@
 #include "quant/gpu_compute_hexagon.h"
-#include <iostream>
-#include <cstring>
-#include <cmath>
+
+#include "quant/safe_load.h"
+
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <iostream>
 
 #if defined(QUANT_AVX2) || defined(__AVX2__)
-#include <immintrin.h>
+#    include <immintrin.h>
 #endif
 
 #ifdef _WIN32
-#include <windows.h>
+#    include <windows.h>
 #else
-#include <dlfcn.h>
+#    include <dlfcn.h>
 #endif
 
 namespace quant {
 
 namespace {
-    void* load_lib(const char* name) {
+void * load_lib(const char * name) {
 #ifdef _WIN32
-        return LoadLibraryA(name);
+    return quant::safe_load::load_library(name);
 #else
-        return dlopen(name, RTLD_LAZY);
+    return dlopen(name, RTLD_LAZY);
 #endif
-    }
-    void* get_sym(void* handle, const char* name) {
-#ifdef _WIN32
-        return (void*)GetProcAddress((HMODULE)handle, name);
-#else
-        return dlsym(handle, name);
-#endif
-    }
 }
+void * get_sym(void * handle, const char * name) {
+#ifdef _WIN32
+    return (void *) GetProcAddress((HMODULE) handle, name);
+#else
+    return dlsym(handle, name);
+#endif
+}
+}  // namespace
 
 GpuComputeHexagon::GpuComputeHexagon() : lib_handle_(nullptr) {}
 
@@ -44,9 +47,10 @@ bool GpuComputeHexagon::init() {
     lib_handle_ = load_lib("libhexagon_nn_skel.so");
 #endif
 
-    if (!lib_handle_) return false;
+    if (!lib_handle_)
+        return false;
 
-    hexagon_nn_init_ = (decltype(hexagon_nn_init_))get_sym(lib_handle_, "hexagon_nn_init");
+    hexagon_nn_init_ = (decltype(hexagon_nn_init_)) get_sym(lib_handle_, "hexagon_nn_init");
 
     if (hexagon_nn_init_) {
         hexagon_nn_init_();
@@ -55,23 +59,23 @@ bool GpuComputeHexagon::init() {
     return false;
 }
 
-void* GpuComputeHexagon::alloc(size_t size) {
+void * GpuComputeHexagon::alloc(size_t size) {
     return new uint8_t[size];
 }
 
-void GpuComputeHexagon::free(void* ptr) {
-    delete[] static_cast<uint8_t*>(ptr);
+void GpuComputeHexagon::free(void * ptr) {
+    delete[] static_cast<uint8_t *>(ptr);
 }
 
-void GpuComputeHexagon::copy_to_device(void* dst, const void* src, size_t size) {
+void GpuComputeHexagon::copy_to_device(void * dst, const void * src, size_t size) {
     std::memcpy(dst, src, size);
 }
 
-void GpuComputeHexagon::copy_to_host(void* dst, const void* src, size_t size) {
+void GpuComputeHexagon::copy_to_host(void * dst, const void * src, size_t size) {
     std::memcpy(dst, src, size);
 }
 
-void GpuComputeHexagon::launch_gemm(int m, int n, int k, const float* a, const float* b, float* c) {
+void GpuComputeHexagon::launch_gemm(int m, int n, int k, const float * a, const float * b, float * c) {
     // Host path (alpha=1, beta=0). Real HVX dispatch needs hexagon_nn_
     // graph build+execute (not implemented) — see DSPHexagonBackend which
     // fails loud instead of claiming this as DSP work.
@@ -86,14 +90,17 @@ void GpuComputeHexagon::launch_gemm(int m, int n, int k, const float* a, const f
 // stay scalar. All routines are beta/alpha-correct and null-guarded.
 // ========================================================================
 
-void GpuComputeHexagon::reference_gemm(float alpha, const float* a, const float* b,
-                                        float beta, float* c, int m, int n, int k) {
-    if (!a || !b || !c || m <= 0 || n <= 0 || k <= 0) return;
+void GpuComputeHexagon::reference_gemm(
+    float alpha, const float * a, const float * b, float beta, float * c, int m, int n, int k) {
+    if (!a || !b || !c || m <= 0 || n <= 0 || k <= 0)
+        return;
     const int total = m * n;
     if (beta != 0.0f) {
-        for (int i = 0; i < total; ++i) c[i] *= beta;
+        for (int i = 0; i < total; ++i)
+            c[i] *= beta;
     } else {
-        for (int i = 0; i < total; ++i) c[i] = 0.0f;
+        for (int i = 0; i < total; ++i)
+            c[i] = 0.0f;
     }
     constexpr int BM = 32, BN = 64, BK = 128;
     for (int m0 = 0; m0 < m; m0 += BM) {
@@ -103,12 +110,13 @@ void GpuComputeHexagon::reference_gemm(float alpha, const float* a, const float*
             for (int k0 = 0; k0 < k; k0 += BK) {
                 const int k1 = (k0 + BK < k) ? k0 + BK : k;
                 for (int i = m0; i < m1; ++i) {
-                    float* crow = c + i * n;
-                    const float* arow = a + i * k;
+                    float * crow = c + i * n;
+                    const float * arow = a + i * k;
                     for (int l = k0; l < k1; ++l) {
                         const float aval = alpha * arow[l];
-                        if (aval == 0.0f) continue;
-                        const float* brow = b + l * n;
+                        if (aval == 0.0f)
+                            continue;
+                        const float * brow = b + l * n;
                         int j = n0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
                         const __m256 av = _mm256_set1_ps(aval);
@@ -118,7 +126,8 @@ void GpuComputeHexagon::reference_gemm(float alpha, const float* a, const float*
                             _mm256_storeu_ps(crow + j, _mm256_add_ps(_mm256_mul_ps(av, bv), cv));
                         }
 #endif
-                        for (; j < n1; ++j) crow[j] += aval * brow[j];
+                        for (; j < n1; ++j)
+                            crow[j] += aval * brow[j];
                     }
                 }
             }
@@ -126,11 +135,12 @@ void GpuComputeHexagon::reference_gemm(float alpha, const float* a, const float*
     }
 }
 
-void GpuComputeHexagon::reference_gemv(float alpha, const float* A, const float* x,
-                                        float beta, float* y, int m, int n) {
-    if (!A || !x || !y || m <= 0 || n <= 0) return;
+void GpuComputeHexagon::reference_gemv(
+    float alpha, const float * A, const float * x, float beta, float * y, int m, int n) {
+    if (!A || !x || !y || m <= 0 || n <= 0)
+        return;
     for (int i = 0; i < m; ++i) {
-        const float* row = A + i * n;
+        const float * row = A + i * n;
         float s = 0.0f;
         int j = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
@@ -144,13 +154,15 @@ void GpuComputeHexagon::reference_gemv(float alpha, const float* A, const float*
         _mm256_storeu_ps(tail, acc);
         s = tail[0] + tail[1] + tail[2] + tail[3] + tail[4] + tail[5] + tail[6] + tail[7];
 #endif
-        for (; j < n; ++j) s += row[j] * x[j];
+        for (; j < n; ++j)
+            s += row[j] * x[j];
         y[i] = alpha * s + beta * y[i];
     }
 }
 
-void GpuComputeHexagon::reference_relu(const float* x, float* y, size_t n) {
-    if (!x || !y) return;
+void GpuComputeHexagon::reference_relu(const float * x, float * y, size_t n) {
+    if (!x || !y)
+        return;
     size_t i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     const __m256 z = _mm256_setzero_ps();
@@ -159,11 +171,13 @@ void GpuComputeHexagon::reference_relu(const float* x, float* y, size_t n) {
         _mm256_storeu_ps(y + i, _mm256_max_ps(v, z));
     }
 #endif
-    for (; i < n; ++i) y[i] = x[i] > 0.0f ? x[i] : 0.0f;
+    for (; i < n; ++i)
+        y[i] = x[i] > 0.0f ? x[i] : 0.0f;
 }
 
-void GpuComputeHexagon::reference_gelu(const float* x, float* y, size_t n) {
-    if (!x || !y) return;
+void GpuComputeHexagon::reference_gelu(const float * x, float * y, size_t n) {
+    if (!x || !y)
+        return;
     constexpr float c0 = 0.7978845608028654f;
     constexpr float c1 = 0.044715f;
     for (size_t i = 0; i < n; ++i) {
@@ -172,16 +186,18 @@ void GpuComputeHexagon::reference_gelu(const float* x, float* y, size_t n) {
     }
 }
 
-void GpuComputeHexagon::reference_silu(const float* x, float* y, size_t n) {
-    if (!x || !y) return;
+void GpuComputeHexagon::reference_silu(const float * x, float * y, size_t n) {
+    if (!x || !y)
+        return;
     for (size_t i = 0; i < n; ++i) {
         const float v = x[i];
         y[i] = v / (1.0f + std::exp(-v));
     }
 }
 
-void GpuComputeHexagon::reference_add(const float* a, const float* b, float* c, size_t n) {
-    if (!a || !b || !c) return;
+void GpuComputeHexagon::reference_add(const float * a, const float * b, float * c, size_t n) {
+    if (!a || !b || !c)
+        return;
     size_t i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     for (; i + 8 <= n; i += 8) {
@@ -190,11 +206,13 @@ void GpuComputeHexagon::reference_add(const float* a, const float* b, float* c, 
         _mm256_storeu_ps(c + i, _mm256_add_ps(av, bv));
     }
 #endif
-    for (; i < n; ++i) c[i] = a[i] + b[i];
+    for (; i < n; ++i)
+        c[i] = a[i] + b[i];
 }
 
-void GpuComputeHexagon::reference_mul(const float* a, const float* b, float* c, size_t n) {
-    if (!a || !b || !c) return;
+void GpuComputeHexagon::reference_mul(const float * a, const float * b, float * c, size_t n) {
+    if (!a || !b || !c)
+        return;
     size_t i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     for (; i + 8 <= n; i += 8) {
@@ -203,11 +221,13 @@ void GpuComputeHexagon::reference_mul(const float* a, const float* b, float* c, 
         _mm256_storeu_ps(c + i, _mm256_mul_ps(av, bv));
     }
 #endif
-    for (; i < n; ++i) c[i] = a[i] * b[i];
+    for (; i < n; ++i)
+        c[i] = a[i] * b[i];
 }
 
-void GpuComputeHexagon::reference_scale(float s, const float* x, float* y, size_t n) {
-    if (!x || !y) return;
+void GpuComputeHexagon::reference_scale(float s, const float * x, float * y, size_t n) {
+    if (!x || !y)
+        return;
     size_t i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     const __m256 sv = _mm256_set1_ps(s);
@@ -216,47 +236,56 @@ void GpuComputeHexagon::reference_scale(float s, const float* x, float* y, size_
         _mm256_storeu_ps(y + i, _mm256_mul_ps(sv, v));
     }
 #endif
-    for (; i < n; ++i) y[i] = s * x[i];
+    for (; i < n; ++i)
+        y[i] = s * x[i];
 }
 
-void GpuComputeHexagon::reference_softmax(const float* x, float* y, int rows, int cols) {
-    if (!x || !y || rows <= 0 || cols <= 0) return;
+void GpuComputeHexagon::reference_softmax(const float * x, float * y, int rows, int cols) {
+    if (!x || !y || rows <= 0 || cols <= 0)
+        return;
     for (int r = 0; r < rows; ++r) {
-        const float* xr = x + r * cols;
-        float* yr = y + r * cols;
+        const float * xr = x + r * cols;
+        float * yr = y + r * cols;
         float mx = xr[0];
-        for (int c = 1; c < cols; ++c) mx = (std::max)(mx, xr[c]);
+        for (int c = 1; c < cols; ++c)
+            mx = (std::max)(mx, xr[c]);
         float sum = 0.0f;
         for (int c = 0; c < cols; ++c) {
             yr[c] = std::exp(xr[c] - mx);
             sum += yr[c];
         }
         const float inv = 1.0f / (sum + 1e-10f);
-        for (int c = 0; c < cols; ++c) yr[c] *= inv;
+        for (int c = 0; c < cols; ++c)
+            yr[c] *= inv;
     }
 }
 
-void GpuComputeHexagon::reference_rms_norm(const float* x, const float* gamma, float* y,
-                                            float eps, int rows, int cols) {
-    if (!x || !gamma || !y || rows <= 0 || cols <= 0) return;
+void GpuComputeHexagon::reference_rms_norm(
+    const float * x, const float * gamma, float * y, float eps, int rows, int cols) {
+    if (!x || !gamma || !y || rows <= 0 || cols <= 0)
+        return;
     for (int r = 0; r < rows; ++r) {
-        const float* xr = x + r * cols;
-        float* yr = y + r * cols;
+        const float * xr = x + r * cols;
+        float * yr = y + r * cols;
         float ss = 0.0f;
-        for (int c = 0; c < cols; ++c) ss += xr[c] * xr[c];
+        for (int c = 0; c < cols; ++c)
+            ss += xr[c] * xr[c];
         const float rs = 1.0f / std::sqrt(ss / cols + eps);
-        for (int c = 0; c < cols; ++c) yr[c] = xr[c] * rs * gamma[c];
+        for (int c = 0; c < cols; ++c)
+            yr[c] = xr[c] * rs * gamma[c];
     }
 }
 
-void GpuComputeHexagon::reference_layer_norm(const float* x, const float* gamma, const float* beta,
-                                              float* y, float eps, int rows, int cols) {
-    if (!x || !gamma || !beta || !y || rows <= 0 || cols <= 0) return;
+void GpuComputeHexagon::reference_layer_norm(
+    const float * x, const float * gamma, const float * beta, float * y, float eps, int rows, int cols) {
+    if (!x || !gamma || !beta || !y || rows <= 0 || cols <= 0)
+        return;
     for (int r = 0; r < rows; ++r) {
-        const float* xr = x + r * cols;
-        float* yr = y + r * cols;
+        const float * xr = x + r * cols;
+        float * yr = y + r * cols;
         float mn = 0.0f;
-        for (int c = 0; c < cols; ++c) mn += xr[c];
+        for (int c = 0; c < cols; ++c)
+            mn += xr[c];
         mn /= cols;
         float vr = 0.0f;
         for (int c = 0; c < cols; ++c) {
@@ -265,8 +294,9 @@ void GpuComputeHexagon::reference_layer_norm(const float* x, const float* gamma,
         }
         vr /= cols;
         const float iv = 1.0f / std::sqrt(vr + eps);
-        for (int c = 0; c < cols; ++c) yr[c] = (xr[c] - mn) * iv * gamma[c] + beta[c];
+        for (int c = 0; c < cols; ++c)
+            yr[c] = (xr[c] - mn) * iv * gamma[c] + beta[c];
     }
 }
 
-} // namespace quant
+}  // namespace quant

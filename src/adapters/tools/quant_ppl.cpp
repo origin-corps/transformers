@@ -20,6 +20,7 @@
 // ============================================================================
 #include "quant/qwen35_engine.h"
 #include "quant/qwen35_tokenizer.h"
+#include "quant/safe_load.h"
 #include "universal_engine.h"
 
 #include <cmath>
@@ -36,15 +37,18 @@ static double now_s() {
 }
 
 int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     if (argc < 4) {
-        std::fprintf(stderr, "usage: quant_ppl <model_dir> <model_path> <text_file> [--max-tokens N] [--tokenizer-gguf <path>]\n");
+        std::fprintf(
+            stderr,
+            "usage: quant_ppl <model_dir> <model_path> <text_file> [--max-tokens N] [--tokenizer-gguf <path>]\n");
         return 1;
     }
     std::string model_dir = argv[1];
     std::string model_path = argv[2];
     std::string text_path = argv[3];
     int max_tokens = 256;
-    const char* tokenizer_gguf = nullptr;
+    const char * tokenizer_gguf = nullptr;
     for (int i = 4; i < argc; i++) {
         if (std::strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) {
             char * end = nullptr;
@@ -79,9 +83,8 @@ int main(int argc, char ** argv) {
         std::string peek_arch;
         bool peek_tmpl = false;
         const bool peek_ok = fusion_model_tiny_peek_info(model_path.c_str(), &peek_nctx, &peek_arch, &peek_tmpl);
-        const bool use_universal =
-            (peek_ok && quant_chat_universal::model_is_ftiny(model_path)) ||
-            (peek_ok && !peek_arch.empty() && peek_arch != "qwen35");
+        const bool use_universal = (peek_ok && quant_chat_universal::model_is_ftiny(model_path)) ||
+                                   (peek_ok && !peek_arch.empty() && peek_arch != "qwen35");
         if (use_universal) {
             quant_chat_universal::UniversalEngine eng;
             std::string load_error;
@@ -98,8 +101,8 @@ int main(int argc, char ** argv) {
                 std::fprintf(stderr, "tokenized text too short (%zu tokens)\n", ids.size());
                 return 1;
             }
-            if ((int)ids.size() > max_tokens) {
-                ids.resize((size_t)max_tokens);
+            if ((int) ids.size() > max_tokens) {
+                ids.resize((size_t) max_tokens);
             }
             std::fprintf(stderr, "scoring %zu tokens (first token unscored)\n", ids.size());
 
@@ -112,10 +115,10 @@ int main(int argc, char ** argv) {
             }
             double total_nll = 0.0;
             int scored = 0;
-            const int want = (int)ids.size() - 1;
-            for (int i = 1; i < (int)ids.size(); ++i) {
-                const float* L = eng.logits();
-                const int tid = ids[(size_t)i];
+            const int want = (int) ids.size() - 1;
+            for (int i = 1; i < (int) ids.size(); ++i) {
+                const float * L = eng.logits();
+                const int tid = ids[(size_t) i];
                 if (tid < 0 || tid >= eng.vocab()) {
                     std::fprintf(stderr, "token id %d out of vocab range at %d\n", tid, i);
                     return 1;
@@ -127,27 +130,27 @@ int main(int argc, char ** argv) {
                 }
                 double sumexp = 0.0;
                 for (int v = 0; v < eng.vocab(); v++) {
-                    sumexp += std::exp((double)L[v] - (double)mx);
+                    sumexp += std::exp((double) L[v] - (double) mx);
                 }
-                const double logprob = (double)L[tid] - ((double)mx + std::log(sumexp));
+                const double logprob = (double) L[tid] - ((double) mx + std::log(sumexp));
                 if (!std::isfinite(logprob)) {
-                    std::fprintf(stderr, "non-finite logprob at token %d (logits mx=%.3f)\n", i, (double)mx);
+                    std::fprintf(stderr, "non-finite logprob at token %d (logits mx=%.3f)\n", i, (double) mx);
                     return 1;
                 }
                 total_nll -= logprob;
                 ++scored;
-                if (i + 1 < (int)ids.size() && !eng.step(tid, step_error)) {
+                if (i + 1 < (int) ids.size() && !eng.step(tid, step_error)) {
                     std::fprintf(stderr, "Error: %s\n", step_error.c_str());
                     return 1;
                 }
                 if (scored % 32 == 0 || scored == want) {
-                    std::fprintf(stderr, "[ppl] %d/%d tokens scored, running PPL %.3f (%.1fs elapsed)\n", scored,
-                                 want, std::exp(total_nll / (double)scored), now_s() - t0);
+                    std::fprintf(stderr, "[ppl] %d/%d tokens scored, running PPL %.3f (%.1fs elapsed)\n", scored, want,
+                                 std::exp(total_nll / (double) scored), now_s() - t0);
                 }
             }
-            const double mean_nll = total_nll / (double)scored;
-            std::printf("PPL %.3f over %d scored tokens (mean NLL %.4f) from %s on %s\n", std::exp(mean_nll),
-                        scored, mean_nll, text_path.c_str(), model_path.c_str());
+            const double mean_nll = total_nll / (double) scored;
+            std::printf("PPL %.3f over %d scored tokens (mean NLL %.4f) from %s on %s\n", std::exp(mean_nll), scored,
+                        mean_nll, text_path.c_str(), model_path.c_str());
             return 0;
         }
     }
@@ -155,7 +158,8 @@ int main(int argc, char ** argv) {
 
     quant::Qwen35Tokenizer tok;
     if (tokenizer_gguf != nullptr && !tok.load_from_gguf(tokenizer_gguf)) {
-        std::fprintf(stderr, "failed to load tokenizer from --tokenizer-gguf %s (explicit choice; no fallback)\n", tokenizer_gguf);
+        std::fprintf(stderr, "failed to load tokenizer from --tokenizer-gguf %s (explicit choice; no fallback)\n",
+                     tokenizer_gguf);
         return 1;
     } else if (!tok.load_from_dir(model_dir) && tokenizer_gguf == nullptr) {
         std::vector<std::string> cands;

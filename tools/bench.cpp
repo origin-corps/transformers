@@ -1,18 +1,19 @@
-#include "quant/kernel.h"
-#include "quant/model.h"
-#include "quant/tokenizer.h"
-#include "quant/generator.h"
-#include "quant/tensor.h"
-#include "quant/math.h"
-
 #include "quant/detail/cli_parse.h"
+#include "quant/generator.h"
+#include "quant/kernel.h"
+#include "quant/math.h"
+#include "quant/model.h"
+#include "quant/safe_load.h"
+#include "quant/tensor.h"
+#include "quant/tokenizer.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <fstream>
 #include <iostream>
 #include <string>
-#include <cstring>
-#include <chrono>
-#include <fstream>
 #include <vector>
-#include <cmath>
 
 struct BenchArgs {
     std::string kernel;
@@ -23,14 +24,14 @@ struct BenchArgs {
     bool run_kernels = false;
 };
 
-static BenchArgs parse_args(int argc, char** argv) {
+static BenchArgs parse_args(int argc, char ** argv) {
     BenchArgs args;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--kernel") == 0 && i + 1 < argc) {
             args.kernel = argv[++i];
             args.run_kernels = true;
         } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
-            args.size = quant::cli_parse::parse_int(argv[i-1], argv[++i]);
+            args.size = quant::cli_parse::parse_int(argv[i - 1], argv[++i]);
             // BUGFIX (bug census): unbounded --size drove adjacent Tensor
             // allocs (size^3 floats ×3 tensors → OOM/hang on typos like
             // --size 1000000). Clamp to a sane bench range.
@@ -58,9 +59,9 @@ static double now_sec() {
 }
 
 static void bench_scalar_gemm(int M, int N, int K) {
-    quant::Tensor A(quant::Shape{M, K}, quant::DType::F32);
-    quant::Tensor B(quant::Shape{K, N}, quant::DType::F32);
-    quant::Tensor C(quant::Shape{M, N}, quant::DType::F32);
+    quant::Tensor A(quant::Shape{ M, K }, quant::DType::F32);
+    quant::Tensor B(quant::Shape{ K, N }, quant::DType::F32);
+    quant::Tensor C(quant::Shape{ M, N }, quant::DType::F32);
     A.fill(1.0f);
     B.fill(2.0f);
 
@@ -74,17 +75,17 @@ static void bench_scalar_gemm(int M, int N, int K) {
         quant::kernel::scalar_gemm(A.data<float>(), B.data<float>(), C.data<float>(), M, N, K);
     double dt = (now_sec() - t0) / iters;
 
-    double flops = 2.0 * (double)M * (double)N * (double)K;
+    double flops = 2.0 * (double) M * (double) N * (double) K;
     double gflops = flops / dt * 1e-9;
-    std::cout << "scalar_gemm M=" << M << " N=" << N << " K=" << K
-              << ": " << dt * 1e6 << " us, " << gflops << " GFLOPS\n";
+    std::cout << "scalar_gemm M=" << M << " N=" << N << " K=" << K << ": " << dt * 1e6 << " us, " << gflops
+              << " GFLOPS\n";
 }
 
 static void bench_avx2_gemm(int M, int N, int K) {
 #if defined(QUANT_AVX2)
-    quant::Tensor A(quant::Shape{M, K}, quant::DType::F32);
-    quant::Tensor B(quant::Shape{K, N}, quant::DType::F32);
-    quant::Tensor C(quant::Shape{M, N}, quant::DType::F32);
+    quant::Tensor A(quant::Shape{ M, K }, quant::DType::F32);
+    quant::Tensor B(quant::Shape{ K, N }, quant::DType::F32);
+    quant::Tensor C(quant::Shape{ M, N }, quant::DType::F32);
     A.fill(1.0f);
     B.fill(2.0f);
 
@@ -98,20 +99,20 @@ static void bench_avx2_gemm(int M, int N, int K) {
         quant::kernel::avx2_gemm(A.data<float>(), B.data<float>(), C.data<float>(), M, N, K);
     double dt = (now_sec() - t0) / iters;
 
-    double flops = 2.0 * (double)M * (double)N * (double)K;
+    double flops = 2.0 * (double) M * (double) N * (double) K;
     double gflops = flops / dt * 1e-9;
-    std::cout << "avx2_gemm   M=" << M << " N=" << N << " K=" << K
-              << ": " << dt * 1e6 << " us, " << gflops << " GFLOPS\n";
+    std::cout << "avx2_gemm   M=" << M << " N=" << N << " K=" << K << ": " << dt * 1e6 << " us, " << gflops
+              << " GFLOPS\n";
 #else
     std::cout << "avx2_gemm   not available (QUANT_AVX2 not defined)\n";
 #endif
 }
 
-static void bench_inference(const std::string& model_path, const std::string& prompt) {
+static void bench_inference(const std::string & model_path, const std::string & prompt) {
     quant::DenseModel model;
     try {
         model.load(model_path);
-    } catch (const std::exception& e) {
+    } catch (const std::exception & e) {
         std::cerr << "Error loading model: " << e.what() << std::endl;
         return;
     }
@@ -123,19 +124,19 @@ static void bench_inference(const std::string& model_path, const std::string& pr
     {
         std::string vp = model_path;
         size_t dot = vp.rfind('.');
-        if (dot != std::string::npos) vp = vp.substr(0, dot);
+        if (dot != std::string::npos)
+            vp = vp.substr(0, dot);
         vp += ".vocab";
         std::ifstream vf(vp, std::ios::binary);
         if (vf.good()) {
             vf.close();
-            try { tokenizer.load(vp); }
-            catch (const std::exception& e) {
-                std::cerr << "[Warning] tokenizer load failed: " << e.what()
-                          << " (empty-vocab bench)\n";
+            try {
+                tokenizer.load(vp);
+            } catch (const std::exception & e) {
+                std::cerr << "[Warning] tokenizer load failed: " << e.what() << " (empty-vocab bench)\n";
             }
         } else {
-            std::cerr << "[Warning] no .vocab next to model (looked for " << vp
-                      << "); bench runs with empty vocab\n";
+            std::cerr << "[Warning] no .vocab next to model (looked for " << vp << "); bench runs with empty vocab\n";
         }
     }
     quant::Generator gen(&model, &tokenizer);
@@ -148,12 +149,12 @@ static void bench_inference(const std::string& model_path, const std::string& pr
     auto result = gen.generate_full(prompt, cfg);
     double dt = now_sec() - t0;
 
-    std::cout << "Inference: " << result.text.length() << " chars, "
-              << dt << "s, "
-              << result.tokens_per_sec << " tok/s\n";
+    std::cout << "Inference: " << result.text.length() << " chars, " << dt << "s, " << result.tokens_per_sec
+              << " tok/s\n";
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     auto args = parse_args(argc, argv);
     std::cout << "Quant Benchmark Suite\n";
 
@@ -163,7 +164,7 @@ int main(int argc, char** argv) {
             bench_avx2_gemm(args.size, args.size, args.size);
         }
         if (args.kernel == "all") {
-            for (int s : {128, 256, 512, 1024}) {
+            for (int s : { 128, 256, 512, 1024 }) {
                 bench_scalar_gemm(s, s, s);
                 bench_avx2_gemm(s, s, s);
             }

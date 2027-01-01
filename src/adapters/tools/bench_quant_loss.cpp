@@ -9,14 +9,15 @@
 #include "adapters/adapter_core.h"
 #include "adapters/safetensors_bridge.h"
 #include "quant/format_registry.h"
+#include "quant/safe_load.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
-#include <cmath>
-#include <algorithm>
-#include <fstream>
 
 using namespace quant::adapters;
 using namespace quant;
@@ -26,7 +27,7 @@ struct Args {
     bool verbose = false;
 };
 
-static Args parse_args(int argc, char** argv) {
+static Args parse_args(int argc, char ** argv) {
     Args a;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--input") == 0 && i + 1 < argc)
@@ -43,11 +44,12 @@ static Args parse_args(int argc, char** argv) {
 }
 
 // Load a single safetensors file's tensors (bridge returns FP32)
-static std::vector<AdapterTensor> load_shard(const std::string& path, bool verbose) {
+static std::vector<AdapterTensor> load_shard(const std::string & path, bool verbose) {
     return load_safetensors(path, verbose);
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     auto args = parse_args(argc, argv);
     if (args.input_path.empty()) {
         std::fprintf(stderr, "Error: --input required\n");
@@ -64,14 +66,14 @@ int main(int argc, char** argv) {
     std::ifstream idx_file(idx_path);
     if (idx_file.is_open()) {
         // Sharded model: parse index.json for weight_map
-        std::string json((std::istreambuf_iterator<char>(idx_file)),
-                          std::istreambuf_iterator<char>());
+        std::string json((std::istreambuf_iterator<char>(idx_file)), std::istreambuf_iterator<char>());
         idx_file.close();
         // Simple key: find all "model-xxxxx-of-xxxxx.safetensors" patterns
         std::string prefix = ".safetensors";
-        for (size_t p = 0; (p = json.find("\"model-", p)) != std::string::npos; ) {
+        for (size_t p = 0; (p = json.find("\"model-", p)) != std::string::npos;) {
             size_t end = json.find('"', p + 1);
-            if (end == std::string::npos) break;
+            if (end == std::string::npos)
+                break;
             std::string fname = json.substr(p + 1, end - p - 1);
             std::string fpath = args.input_path + "/" + fname;
             if (std::find(shard_files.begin(), shard_files.end(), fpath) == shard_files.end())
@@ -91,54 +93,54 @@ int main(int argc, char** argv) {
     std::printf("Q2 Quality Loss Measurement\n");
     std::printf("Input: %s  (%zu shard(s))\n", args.input_path.c_str(), shard_files.size());
     std::printf("Format: %s (BPW=%.2f)\n", quant_fmt.name.c_str(), quant_fmt.bpw);
-    std::printf("\n%-56s %10s %12s %8s %8s\n",
-                "Tensor", "Elements", "MSE", "SNR(dB)", "RelErr%");
+    std::printf("\n%-56s %10s %12s %8s %8s\n", "Tensor", "Elements", "MSE", "SNR(dB)", "RelErr%");
     std::printf("%s\n", std::string(96, '-').c_str());
 
     double total_mse = 0.0;
     int64_t total_elems = 0;
     int total_tensors = 0;
 
-    for (const auto& shard : shard_files) {
+    for (const auto & shard : shard_files) {
         if (!std::ifstream(shard).good()) {
             std::printf("  [SKIP] %s not found\n", shard.c_str());
             continue;
         }
 
         auto tensors = load_shard(shard, false);
-        if (tensors.empty()) continue;
+        if (tensors.empty())
+            continue;
 
-        for (const auto& t : tensors) {
-            int64_t n = (int64_t)t.data.size();
-            if (n == 0) continue;
+        for (const auto & t : tensors) {
+            int64_t n = (int64_t) t.data.size();
+            if (n == 0)
+                continue;
 
             float mse = FormatRegistry::evaluate_format_quality(t.data.data(), n, quant_fmt);
-            double snr = mse > 1e-30f ? -10.0 * std::log10((double)mse) : 999.0;
+            double snr = mse > 1e-30f ? -10.0 * std::log10((double) mse) : 999.0;
             float rel_err = std::sqrt(mse) * 100.0f;
 
             std::string display = t.name.substr(0, 52);
-            if (t.name.size() > 52) display += "..";
-            std::printf("%-56s %10lld %12.4e %7.1f %7.4f\n",
-                        display.c_str(), (long long)n, mse, snr, rel_err);
+            if (t.name.size() > 52)
+                display += "..";
+            std::printf("%-56s %10lld %12.4e %7.1f %7.4f\n", display.c_str(), (long long) n, mse, snr, rel_err);
 
-            total_mse += (double)mse * (double)n;
+            total_mse += (double) mse * (double) n;
             total_elems += n;
             total_tensors++;
         }
     }
 
     if (total_elems > 0) {
-        double avg_mse = total_mse / (double)total_elems;
+        double avg_mse = total_mse / (double) total_elems;
         double avg_snr = avg_mse > 1e-30 ? -10.0 * std::log10(avg_mse) : 999.0;
         double avg_rel = std::sqrt(avg_mse) * 100.0;
         std::printf("%s\n", std::string(96, '-').c_str());
-        std::printf("%-56s %10lld %12.4e %7.1f %7.4f\n",
-                    "AVERAGE", (long long)total_elems, avg_mse, avg_snr, avg_rel);
+        std::printf("%-56s %10lld %12.4e %7.1f %7.4f\n", "AVERAGE", (long long) total_elems, avg_mse, avg_snr, avg_rel);
         std::printf("Metrics over %d tensors | BF16 reference (zero-loss -> FP32 then quantized)\n", total_tensors);
         // Operation Clean Q2: this line hardcoded prose - a claim, not a
         // measurement. Print the measured numbers instead.
         std::printf("%s @%.2f BPW (registry nominal) | measured avg SNR %.1f dB over %d tensors\n",
-                    quant_fmt.name.c_str(), (double)quant_fmt.bpw, avg_snr, total_tensors);
+                    quant_fmt.name.c_str(), (double) quant_fmt.bpw, avg_snr, total_tensors);
     } else {
         std::fprintf(stderr, "Error: no tensors loaded\n");
         return 1;

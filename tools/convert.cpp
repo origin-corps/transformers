@@ -1,30 +1,31 @@
+#include "quant/block_codec.h"
+#include "quant/codebook.h"
+#include "quant/detail/cli_parse.h"
+#include "quant/format_planner.h"
 #include "quant/quant_format.h"
+#include "quant/safe_load.h"
 #include "quant/tensor.h"
 #include "quant/types.h"
-#include "quant/format_planner.h"
-#include "quant/codebook.h"
-#include "quant/block_codec.h"
 
-#include "quant/detail/cli_parse.h"
-#include <iostream>
-#include <string>
-#include <cstring>
-#include <fstream>
-#include <vector>
-#include <cstdint>
-#include <map>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
 
 struct ConvertArgs {
     std::string input_path;
     std::string output_path;
     std::string input_fmt = "rawfp32";
-    float target_bpw = 0.0f; // 0 = no compression (FP32 passthrough)
+    float target_bpw = 0.0f;  // 0 = no compression (FP32 passthrough)
     bool verbose = false;
 };
 
-static ConvertArgs parse_args(int argc, char** argv) {
+static ConvertArgs parse_args(int argc, char ** argv) {
     ConvertArgs args;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--input") == 0)
@@ -36,8 +37,7 @@ static ConvertArgs parse_args(int argc, char** argv) {
         else if (strcmp(argv[i], "--bpw") == 0) {
             // BUGFIX (bug census): bare atof fail-open (garbage → 0.0 =
             // silent no-compression). Validated + range-checked.
-            args.target_bpw = quant::cli_parse::parse_float(
-                "--bpw", quant::cli_parse::next_value(argc, argv, i));
+            args.target_bpw = quant::cli_parse::parse_float("--bpw", quant::cli_parse::next_value(argc, argv, i));
             if (!(args.target_bpw >= 0.0f) || args.target_bpw > 32.0f) {
                 std::cerr << "Error: --bpw needs 0..32\n";
                 exit(2);
@@ -70,145 +70,166 @@ struct QuantTensorInfo {
 static const uint32_t QUANT_TENSOR_TYPE_Q4_0 = 2;
 static const uint32_t QUANT_TENSOR_TYPE_Q4_1 = 3;
 static const uint32_t QUANT_TENSOR_TYPE_Q8_0 = 8;
-static const uint32_t QUANT_TENSOR_TYPE_Q2_0 = 42;   // PrismML stock 2-bit "q2_0"; NOT "PQ2_0"
-static const uint32_t QUANT_TENSOR_TYPE_F16  = 1;
-static const uint32_t QUANT_TENSOR_TYPE_F32  = 0;
+static const uint32_t QUANT_TENSOR_TYPE_Q2_0 = 42;  // PrismML stock 2-bit "q2_0"; NOT "PQ2_0"
+static const uint32_t QUANT_TENSOR_TYPE_F16 = 1;
+static const uint32_t QUANT_TENSOR_TYPE_F32 = 0;
 
-static uint64_t read_le_u64(std::istream& is, bool& ok) {
+static uint64_t read_le_u64(std::istream & is, bool & ok) {
     uint64_t v = 0;
-    is.read(reinterpret_cast<char*>(&v), 8);
-    if (!is) { ok = false; return 0; }
+    is.read(reinterpret_cast<char *>(&v), 8);
+    if (!is) {
+        ok = false;
+        return 0;
+    }
     return v;
 }
-static uint64_t read_le_u64(std::istream& is) {
+static uint64_t read_le_u64(std::istream & is) {
     bool ok = true;
     return read_le_u64(is, ok);
 }
-static uint32_t read_le_u32(std::istream& is, bool& ok) {
+static uint32_t read_le_u32(std::istream & is, bool & ok) {
     uint32_t v = 0;
-    is.read(reinterpret_cast<char*>(&v), 4);
-    if (!is) { ok = false; return 0; }
+    is.read(reinterpret_cast<char *>(&v), 4);
+    if (!is) {
+        ok = false;
+        return 0;
+    }
     return v;
 }
-static uint32_t read_le_u32(std::istream& is) {
+static uint32_t read_le_u32(std::istream & is) {
     bool ok = true;
     return read_le_u32(is, ok);
 }
-[[maybe_unused]] static uint16_t read_le_u16(std::istream& is) {
+[[maybe_unused]] static uint16_t read_le_u16(std::istream & is) {
     uint16_t v = 0;
-    is.read(reinterpret_cast<char*>(&v), 2);
+    is.read(reinterpret_cast<char *>(&v), 2);
     return v;
 }
-[[maybe_unused]] static uint8_t read_u8(std::istream& is) {
+[[maybe_unused]] static uint8_t read_u8(std::istream & is) {
     uint8_t v = 0;
-    is.read(reinterpret_cast<char*>(&v), 1);
+    is.read(reinterpret_cast<char *>(&v), 1);
     return v;
 }
-static std::string read_string(std::istream& is) {
+static std::string read_string(std::istream & is) {
     // BUGFIX (bug census): trusted 8-byte len for string(len) + short read —
     // corrupt length = OOM, and &s[0] on empty string is UB.
     bool ok = true;
     uint64_t len = read_le_u64(is, ok);
-    if (!ok) return "";
-    static constexpr uint64_t kMaxNameLen = 1 << 20; // 1 MiB: names are tiny
-    if (len > kMaxNameLen || !is) return "";
+    if (!ok)
+        return "";
+    static constexpr uint64_t kMaxNameLen = 1 << 20;  // 1 MiB: names are tiny
+    if (len > kMaxNameLen || !is)
+        return "";
     std::string s;
-    if (len == 0) return s;
-    s.resize((size_t)len);
-    is.read(&s[0], (std::streamsize)len);
-    if (!is) return "";
+    if (len == 0)
+        return s;
+    s.resize((size_t) len);
+    is.read(&s[0], (std::streamsize) len);
+    if (!is)
+        return "";
     return s;
 }
 
 // Dequantization helpers — all take (block, out, offset, count) so the tail
 // block writes only its valid remainder (BUGFIX: always wrote 32 floats,
 // overflowing all_weights when numel%32 != 0).
-static void dequantize_q4_0(const uint8_t* block, float* out, int64_t offset, int count) {
+static void dequantize_q4_0(const uint8_t * block, float * out, int64_t offset, int count) {
     // Q4_0 block: 1x fp16 scale (2 bytes) + 32x 4-bit values (16 bytes) = 18 bytes
-    int16_t scale_half = *(const int16_t*)(block);
-    float scale = (float)scale_half;
+    int16_t scale_half = *(const int16_t *) (block);
+    float scale = (float) scale_half;
     // Convert from IEEE 754 half to float manually
     if (scale_half) {
         int sign = (scale_half >> 15) & 1;
-        int exp  = (scale_half >> 10) & 0x1F;
+        int exp = (scale_half >> 10) & 0x1F;
         int mant = scale_half & 0x3FF;
         if (exp == 0) {
             // subnormal
-            scale = (float)(mant) / 16384.0f * 2.0f;
-            if (sign) scale = -scale;
+            scale = (float) (mant) / 16384.0f * 2.0f;
+            if (sign)
+                scale = -scale;
         } else if (exp == 31) {
             scale = mant ? NAN : INFINITY;
         } else {
-            scale = (float)((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
-            if (sign) scale = -scale;
+            scale = (float) ((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
+            if (sign)
+                scale = -scale;
         }
     }
     for (int i = 0; i < count; i++) {
         uint8_t q = block[2 + i / 2];
-        if (i % 2 == 0) q &= 0x0F;
-        else            q >>= 4;
-        out[offset + i] = ((float)q - 8.0f) * scale;
+        if (i % 2 == 0)
+            q &= 0x0F;
+        else
+            q >>= 4;
+        out[offset + i] = ((float) q - 8.0f) * scale;
     }
 }
 
-static void dequantize_q4_1(const uint8_t* block, float* out, int64_t offset, int count) {
+static void dequantize_q4_1(const uint8_t * block, float * out, int64_t offset, int count) {
     // Q4_1 block: 1x fp16 scale (2 bytes) + 1x fp16 min (2 bytes) + 32x 4-bit values (16 bytes) = 20 bytes
-    int16_t scale_half = *(const int16_t*)(block);
-    int16_t min_half   = *(const int16_t*)(block + 2);
+    int16_t scale_half = *(const int16_t *) (block);
+    int16_t min_half = *(const int16_t *) (block + 2);
     auto half_to_float = [](int16_t h) -> float {
         int sign = (h >> 15) & 1;
-        int exp  = (h >> 10) & 0x1F;
+        int exp = (h >> 10) & 0x1F;
         int mant = h & 0x3FF;
         if (exp == 0) {
-            float v = (float)(mant) / 16384.0f * 2.0f;
+            float v = (float) (mant) / 16384.0f * 2.0f;
             return sign ? -v : v;
         } else if (exp == 31) {
             return mant ? NAN : INFINITY;
         } else {
-            float v = (float)((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
+            float v = (float) ((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
             return sign ? -v : v;
         }
     };
     float scale = half_to_float(scale_half);
-    float min   = half_to_float(min_half);
+    float min = half_to_float(min_half);
     for (int i = 0; i < count; i++) {
         uint8_t q = block[4 + i / 2];
-        if (i % 2 == 0) q &= 0x0F;
-        else            q >>= 4;
-        out[offset + i] = (float)q * scale + min;
+        if (i % 2 == 0)
+            q &= 0x0F;
+        else
+            q >>= 4;
+        out[offset + i] = (float) q * scale + min;
     }
 }
 
-static void dequantize_q8_0(const uint8_t* block, float* out, int64_t offset, int count) {
+static void dequantize_q8_0(const uint8_t * block, float * out, int64_t offset, int count) {
     // Q8_0 block: 1x fp16 scale (2 bytes) + 32x int8 values (32 bytes) = 34 bytes
-    int16_t scale_half = *(const int16_t*)(block);
+    int16_t scale_half = *(const int16_t *) (block);
     auto half_to_float = [](int16_t h) -> float {
         int sign = (h >> 15) & 1;
-        int exp  = (h >> 10) & 0x1F;
+        int exp = (h >> 10) & 0x1F;
         int mant = h & 0x3FF;
         if (exp == 0) {
-            float v = (float)(mant) / 16384.0f * 2.0f;
+            float v = (float) (mant) / 16384.0f * 2.0f;
             return sign ? -v : v;
         } else if (exp == 31) {
             return mant ? NAN : INFINITY;
         } else {
-            float v = (float)((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
+            float v = (float) ((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
             return sign ? -v : v;
         }
     };
     float scale = half_to_float(scale_half);
     for (int i = 0; i < count; i++) {
-        int8_t q = (int8_t)block[2 + i];
-        out[offset + i] = (float)q * scale;
+        int8_t q = (int8_t) block[2 + i];
+        out[offset + i] = (float) q * scale;
     }
 }
 
 // Read GGUF model from file and convert to FP32
-static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
-                      std::vector<int64_t>& all_shapes, std::vector<std::string>& all_names,
+static bool read_gguf(const std::string & path,
+                      std::vector<float> & all_weights,
+                      std::vector<int64_t> & all_shapes,
+                      std::vector<std::string> & all_names,
                       bool verbose) {
     std::ifstream is(path, std::ios::binary);
-    if (!is) { std::cerr << "Cannot open " << path << "\n"; return false; }
+    if (!is) {
+        std::cerr << "Cannot open " << path << "\n";
+        return false;
+    }
 
     // Read magic: "GGUF" v1/v2/v3
     char magic[4];
@@ -222,8 +243,8 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
         std::cerr << "Unsupported GGUF version: " << version << "\n";
         return false;
     }
-    uint64_t n_tensors   = read_le_u64(is);
-    uint64_t n_kv        = read_le_u64(is);
+    uint64_t n_tensors = read_le_u64(is);
+    uint64_t n_kv = read_le_u64(is);
     if (verbose)
         std::cout << "GGUF v" << version << " tensors=" << n_tensors << " metadata=" << n_kv << "\n";
 
@@ -233,30 +254,82 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
         uint32_t val_type = read_le_u32(is);
         switch (val_type) {
             // GGUF value sizes (spec): match exactly so the next key isn't misread.
-            case 0: is.ignore(1); break;                             // uint8
-            case 1: is.ignore(1); break;                             // int8
-            case 2: is.ignore(2); break;                             // uint16
-            case 3: is.ignore(2); break;                             // int16
-            case 4: is.ignore(4); break;                             // uint32
-            case 5: is.ignore(4); break;                             // int32
-            case 6: is.ignore(4); break;                             // float32
-            case 7: is.ignore(1); break;                             // bool
-            case 8: read_string(is); break;                          // string
-            case 9: {                                                // array
-                uint32_t atype = read_le_u32(is);
-                uint64_t alen  = read_le_u64(is);
-                size_t elem = 4;
-                switch (atype) { case 0: case 1: case 7: elem = 1; break; case 2: case 3: elem = 2; break;
-                                 case 4: case 5: case 6: elem = 4; break; case 10: case 11: case 12: elem = 8; break; default: elem = 4; break; }
-                for (uint64_t j = 0; j < alen; j++) {
-                    if (atype == 8) read_string(is); else is.ignore((std::streamsize)elem);
+            case 0:
+                is.ignore(1);
+                break;  // uint8
+            case 1:
+                is.ignore(1);
+                break;  // int8
+            case 2:
+                is.ignore(2);
+                break;  // uint16
+            case 3:
+                is.ignore(2);
+                break;  // int16
+            case 4:
+                is.ignore(4);
+                break;  // uint32
+            case 5:
+                is.ignore(4);
+                break;  // int32
+            case 6:
+                is.ignore(4);
+                break;  // float32
+            case 7:
+                is.ignore(1);
+                break;  // bool
+            case 8:
+                read_string(is);
+                break;  // string
+            case 9:
+                {  // array
+                    uint32_t atype = read_le_u32(is);
+                    uint64_t alen = read_le_u64(is);
+                    size_t elem = 4;
+                    switch (atype) {
+                        case 0:
+                        case 1:
+                        case 7:
+                            elem = 1;
+                            break;
+                        case 2:
+                        case 3:
+                            elem = 2;
+                            break;
+                        case 4:
+                        case 5:
+                        case 6:
+                            elem = 4;
+                            break;
+                        case 10:
+                        case 11:
+                        case 12:
+                            elem = 8;
+                            break;
+                        default:
+                            elem = 4;
+                            break;
+                    }
+                    for (uint64_t j = 0; j < alen; j++) {
+                        if (atype == 8)
+                            read_string(is);
+                        else
+                            is.ignore((std::streamsize) elem);
+                    }
+                    break;
                 }
+            case 10:
+                is.ignore(8);
+                break;  // uint64
+            case 11:
+                is.ignore(8);
+                break;  // int64
+            case 12:
+                is.ignore(8);
+                break;  // float64
+            default:
+                is.ignore(4);
                 break;
-            }
-            case 10: is.ignore(8); break;                            // uint64
-            case 11: is.ignore(8); break;                            // int64
-            case 12: is.ignore(8); break;                            // float64
-            default: is.ignore(4); break;
         }
     }
 
@@ -266,19 +339,31 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
     tensor_infos.reserve(n_tensors);
     for (uint64_t i = 0; i < n_tensors; i++) {
         info.name = read_string(is);
-        if (!is) { std::cerr << "Truncated tensor header\n"; return false; }
+        if (!is) {
+            std::cerr << "Truncated tensor header\n";
+            return false;
+        }
         info.n_dims = read_le_u32(is);
         // BUGFIX (bug census): attacker n_dims wrote past ne[4] stack array.
-        if (!is || info.n_dims > 4) { std::cerr << "Bad n_dims\n"; return false; }
+        if (!is || info.n_dims > 4) {
+            std::cerr << "Bad n_dims\n";
+            return false;
+        }
         // GGUF tensor info order (spec): name | n_dims | dims[] | quant_tensor_type | offset.
         // dims FIRST, then type, then offset. (Was reversed -> garbage on real GGUF.)
         // No version-dependent fields: GGUF v3 has NO extra offset field. (Was bogus.)
         for (uint32_t d = 0; d < info.n_dims; d++)
             info.ne[d] = read_le_u64(is);
-        if (!is) { std::cerr << "Truncated tensor dims\n"; return false; }
+        if (!is) {
+            std::cerr << "Truncated tensor dims\n";
+            return false;
+        }
         info.quant_tensor_type = read_le_u32(is);
         info.offset = read_le_u64(is);
-        if (!is) { std::cerr << "Truncated tensor header\n"; return false; }
+        if (!is) {
+            std::cerr << "Truncated tensor header\n";
+            return false;
+        }
         for (uint32_t d = info.n_dims; d < 4; d++)
             info.ne[d] = 1;
         tensor_infos.push_back(info);
@@ -286,14 +371,21 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
 
     // GGUF tensor offsets are relative to the aligned end of the tensor-info list.
     uint32_t alignment = 32;
-    std::streamoff after_info = is.tellg(); if (after_info < 0) return false;
-    uint64_t data_start = (uint64_t)after_info; { uint64_t rem = data_start % alignment; if (rem) data_start += alignment - rem; }
+    std::streamoff after_info = is.tellg();
+    if (after_info < 0)
+        return false;
+    uint64_t data_start = (uint64_t) after_info;
+    {
+        uint64_t rem = data_start % alignment;
+        if (rem)
+            data_start += alignment - rem;
+    }
 
     // Read and dequantize each tensor
-    for (auto& ti : tensor_infos) {
+    for (auto & ti : tensor_infos) {
         int64_t num_el = 1;
         for (uint32_t d = 0; d < ti.n_dims; d++)
-            num_el *= (int64_t)ti.ne[d];
+            num_el *= (int64_t) ti.ne[d];
 
         all_names.push_back(ti.name);
         all_shapes.push_back(num_el);
@@ -302,53 +394,63 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
 
         is.seekg((std::streamoff)(data_start + ti.offset), std::ios::beg);
         if (verbose)
-            std::cout << "  tensor " << ti.name << " type=" << ti.quant_tensor_type << " n_el=" << num_el << " offset=" << ti.offset << "\n";
+            std::cout << "  tensor " << ti.name << " type=" << ti.quant_tensor_type << " n_el=" << num_el
+                      << " offset=" << ti.offset << "\n";
 
         if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F32) {
             // Direct FP32 read
-            is.read(reinterpret_cast<char*>(&all_weights[start]), (std::streamsize)(num_el * 4));
+            is.read(reinterpret_cast<char *>(&all_weights[start]), (std::streamsize)(num_el * 4));
         } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_F16) {
             for (int64_t j = 0; j < num_el; j++) {
                 int16_t h = 0;
-                is.read(reinterpret_cast<char*>(&h), 2);
+                is.read(reinterpret_cast<char *>(&h), 2);
                 int sign = (h >> 15) & 1;
-                int exp  = (h >> 10) & 0x1F;
+                int exp = (h >> 10) & 0x1F;
                 int mant = h & 0x3FF;
                 float f;
                 if (exp == 0)
-                    f = (float)(mant) / 16384.0f * 2.0f;
+                    f = (float) (mant) / 16384.0f * 2.0f;
                 else if (exp == 31)
                     f = mant ? NAN : INFINITY;
                 else
-                    f = (float)((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
+                    f = (float) ((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
                 all_weights[start + j] = sign ? -f : f;
             }
         } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_Q4_0) {
             int64_t n_blocks = (num_el + 31) / 32;
             for (int64_t b = 0; b < n_blocks; b++) {
                 uint8_t block[18];
-                is.read(reinterpret_cast<char*>(block), 18);
-                if (!is) { std::cerr << "Truncated Q4_0 block\n"; return false; }
+                is.read(reinterpret_cast<char *>(block), 18);
+                if (!is) {
+                    std::cerr << "Truncated Q4_0 block\n";
+                    return false;
+                }
                 int64_t done = std::min<int64_t>(32, num_el - b * 32);
-                dequantize_q4_0(block, all_weights.data(), start + b * 32, (int)done);
+                dequantize_q4_0(block, all_weights.data(), start + b * 32, (int) done);
             }
         } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_Q4_1) {
             int64_t n_blocks = (num_el + 31) / 32;
             for (int64_t b = 0; b < n_blocks; b++) {
                 uint8_t block[20];
-                is.read(reinterpret_cast<char*>(block), 20);
-                if (!is) { std::cerr << "Truncated Q4_1 block\n"; return false; }
+                is.read(reinterpret_cast<char *>(block), 20);
+                if (!is) {
+                    std::cerr << "Truncated Q4_1 block\n";
+                    return false;
+                }
                 int64_t done = std::min<int64_t>(32, num_el - b * 32);
-                dequantize_q4_1(block, all_weights.data(), start + b * 32, (int)done);
+                dequantize_q4_1(block, all_weights.data(), start + b * 32, (int) done);
             }
         } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_Q8_0) {
             int64_t n_blocks = (num_el + 31) / 32;
             for (int64_t b = 0; b < n_blocks; b++) {
                 uint8_t block[34];
-                is.read(reinterpret_cast<char*>(block), 34);
-                if (!is) { std::cerr << "Truncated Q8_0 block\n"; return false; }
+                is.read(reinterpret_cast<char *>(block), 34);
+                if (!is) {
+                    std::cerr << "Truncated Q8_0 block\n";
+                    return false;
+                }
                 int64_t done = std::min<int64_t>(32, num_el - b * 32);
-                dequantize_q8_0(block, all_weights.data(), start + b * 32, (int)done);
+                dequantize_q8_0(block, all_weights.data(), start + b * 32, (int) done);
             }
         } else if (ti.quant_tensor_type == QUANT_TENSOR_TYPE_Q2_0) {
             // Q2_0 block 64 / 18 bytes: fp16 d + 16 packed 2-bit bytes; y=(code-1)*d.
@@ -356,13 +458,28 @@ static bool read_gguf(const std::string& path, std::vector<float>& all_weights,
             int64_t n_blocks = (num_el + 63) / 64;
             for (int64_t b = 0; b < n_blocks; b++) {
                 uint8_t block[18];
-                is.read(reinterpret_cast<char*>(block), 18);
-                if (!is) { std::cerr << "Truncated Q2_0 block\n"; return false; }
-                int16_t dh = *(const int16_t*)block; int sign = (dh >> 15) & 1, exp = (dh >> 10) & 0x1F, mant = dh & 0x3FF; float d;
-                if (exp == 0) d = (float)mant / 16384.0f * 2.0f; else if (exp == 31) d = mant ? NAN : INFINITY; else { d = (float)((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15); }
-                if (sign) d = -d;
+                is.read(reinterpret_cast<char *>(block), 18);
+                if (!is) {
+                    std::cerr << "Truncated Q2_0 block\n";
+                    return false;
+                }
+                int16_t dh = *(const int16_t *) block;
+                int sign = (dh >> 15) & 1, exp = (dh >> 10) & 0x1F, mant = dh & 0x3FF;
+                float d;
+                if (exp == 0)
+                    d = (float) mant / 16384.0f * 2.0f;
+                else if (exp == 31)
+                    d = mant ? NAN : INFINITY;
+                else {
+                    d = (float) ((mant | 0x400) << 13) / 8388608.0f * std::ldexp(1.0f, exp - 15);
+                }
+                if (sign)
+                    d = -d;
                 int64_t done = std::min<int64_t>(64, num_el - b * 64);
-                for (int64_t i = 0; i < done; i++) { int q = (block[2 + i / 4] >> ((i % 4) * 2)) & 0x03; all_weights[start + b * 64 + i] = ((float)q - 1.0f) * d; }
+                for (int64_t i = 0; i < done; i++) {
+                    int q = (block[2 + i / 4] >> ((i % 4) * 2)) & 0x03;
+                    all_weights[start + b * 64 + i] = ((float) q - 1.0f) * d;
+                }
             }
         } else {
             std::cerr << "Unsupported GGML type " << ti.quant_tensor_type << " for tensor " << ti.name << "\n";
@@ -382,28 +499,31 @@ struct TensorBlockData {
     std::vector<uint8_t> codebook;
 };
 
-static bool quantize_tensor_blocks(const float* data, int64_t numel, float target_bpw,
-                                   quant::FormatPlan* plan_out,
-                                   std::vector<TensorBlockData>& blocks,
-                                   std::vector<quant::Format>& formats) {
-    if (!data || numel <= 0 || target_bpw <= 0.0f) return false;
+static bool quantize_tensor_blocks(const float * data,
+                                   int64_t numel,
+                                   float target_bpw,
+                                   quant::FormatPlan * plan_out,
+                                   std::vector<TensorBlockData> & blocks,
+                                   std::vector<quant::Format> & formats) {
+    if (!data || numel <= 0 || target_bpw <= 0.0f)
+        return false;
 
     quant::FormatPlanner planner(target_bpw);
-    int64_t num_blocks = (int64_t)((numel + 255) / 256);
+    int64_t num_blocks = (int64_t) ((numel + 255) / 256);
     quant::FormatPlan plan = planner.plan_for_model(num_blocks * 256);
-    if (plan_out) *plan_out = plan;
+    if (plan_out)
+        *plan_out = plan;
 
     blocks.clear();
     formats.clear();
     for (int64_t b = 0; b < num_blocks; b++) {
         const int64_t start = b * 256;
         const int64_t blen = std::min<int64_t>(256, numel - start);
-        quant::Format fmt = (b < (int64_t)plan.blocks.size())
-                              ? plan.blocks[(size_t)b].assigned_format
-                              : quant::Format::Q_8;
+        quant::Format fmt =
+            (b < (int64_t) plan.blocks.size()) ? plan.blocks[(size_t) b].assigned_format : quant::Format::Q_8;
         TensorBlockData blk;
         blk.format = fmt;
-        if (!quant::quantize_block_all(fmt, data + start, (int)blen, blk.indices, blk.codebook))
+        if (!quant::quantize_block_all(fmt, data + start, (int) blen, blk.indices, blk.codebook))
             return false;
         formats.push_back(fmt);
         blocks.push_back(std::move(blk));
@@ -411,14 +531,14 @@ static bool quantize_tensor_blocks(const float* data, int64_t numel, float targe
     return true;
 }
 
-static bool convert_raw_fp32(const std::string& in_path, const std::string& out_path) {
+static bool convert_raw_fp32(const std::string & in_path, const std::string & out_path) {
     std::ifstream in(in_path, std::ios::binary);
     if (!in.is_open()) {
         std::cerr << "Error: cannot open input: " << in_path << std::endl;
         return false;
     }
     in.seekg(0, std::ios::end);
-    size_t file_size = (size_t)in.tellg();
+    size_t file_size = (size_t) in.tellg();
     in.seekg(0, std::ios::beg);
 
     if (file_size == 0 || file_size % 4 != 0) {
@@ -428,10 +548,10 @@ static bool convert_raw_fp32(const std::string& in_path, const std::string& out_
 
     size_t num_floats = file_size / 4;
     std::vector<float> data(num_floats);
-    in.read(reinterpret_cast<char*>(data.data()), (std::streamsize)file_size);
+    in.read(reinterpret_cast<char *>(data.data()), (std::streamsize) file_size);
     in.close();
 
-    quant::Tensor weights(quant::Shape{1, (int64_t)num_floats}, quant::DType::F32);
+    quant::Tensor weights(quant::Shape{ 1, (int64_t) num_floats }, quant::DType::F32);
     memcpy(weights.data(), data.data(), file_size);
 
     quant::QuantWriter writer(out_path);
@@ -444,19 +564,19 @@ static bool convert_raw_fp32(const std::string& in_path, const std::string& out_
 
     quant::FormatBlockEntry ft_entry;
     ft_entry.block_id = 0;
-    ft_entry.format = (uint8_t)quant::Format::Q_32;
+    ft_entry.format = (uint8_t) quant::Format::Q_32;
     ft_entry.cb_bytes = 0;
-    writer.write_format_table({ft_entry});
+    writer.write_format_table({ ft_entry });
 
     quant::TensorEntry t_entry;
     t_entry.name_len = 0;
     t_entry.block_start = 0;
     t_entry.num_blocks = 1;
-    writer.write_tensor_table({t_entry}, {"weights"});
+    writer.write_tensor_table({ t_entry }, { "weights" });
 
     quant::BlockData block;
     block.format = quant::Format::Q_32;
-    block.num_weights = (uint32_t)num_floats;
+    block.num_weights = (uint32_t) num_floats;
     block.indices.resize(file_size);
     memcpy(block.indices.data(), data.data(), file_size);
     writer.write_block(block);
@@ -466,7 +586,7 @@ static bool convert_raw_fp32(const std::string& in_path, const std::string& out_
 }
 
 // High-level GGUF conversion: reads via read_gguf(), optionally compresses with FormatPlanner, writes Quant
-static bool convert_gguf(const std::string& in_path, const std::string& out_path, float target_bpw) {
+static bool convert_gguf(const std::string & in_path, const std::string & out_path, float target_bpw) {
     std::vector<float> all_weights;
     std::vector<int64_t> all_shapes;
     std::vector<std::string> all_names;
@@ -497,11 +617,14 @@ static bool convert_gguf(const std::string& in_path, const std::string& out_path
     size_t cursor = 0;
     for (size_t i = 0; i < all_names.size(); i++) {
         const int64_t numel = all_shapes[i];
-        if (numel < 0) { std::cerr << "Error: negative tensor size for " << all_names[i] << "\n"; return false; }
+        if (numel < 0) {
+            std::cerr << "Error: negative tensor size for " << all_names[i] << "\n";
+            return false;
+        }
 
         quant::TensorEntry te;
-        te.name_len = (uint32_t)all_names[i].size();
-        te.block_start = (uint32_t)fmt_entries.size();
+        te.name_len = (uint32_t) all_names[i].size();
+        te.block_start = (uint32_t) fmt_entries.size();
         te.num_blocks = 0;
         t_entries.push_back(te);
         t_names.push_back(all_names[i]);
@@ -512,26 +635,23 @@ static bool convert_gguf(const std::string& in_path, const std::string& out_path
             std::vector<TensorBlockData> blocks;
             std::vector<quant::Format> formats;
             quant::FormatPlan plan;
-            if (!quantize_tensor_blocks(all_weights.data() + cursor, numel, target_bpw,
-                                        &plan, blocks, formats)) {
+            if (!quantize_tensor_blocks(all_weights.data() + cursor, numel, target_bpw, &plan, blocks, formats)) {
                 std::cerr << "Error: block quantization failed for " << all_names[i] << "\n";
                 return false;
             }
             for (size_t b = 0; b < blocks.size(); b++) {
-                total_qbytes += (double)(blocks[b].indices.size() +
-                                         blocks[b].codebook.size());
-                total_qweights += (int64_t)std::min<int64_t>(
-                    256, numel - (int64_t)b * 256);
+                total_qbytes += (double) (blocks[b].indices.size() + blocks[b].codebook.size());
+                total_qweights += (int64_t) std::min<int64_t>(256, numel - (int64_t) b * 256);
 
                 quant::FormatBlockEntry fe;
-                fe.block_id = (uint32_t)fmt_entries.size();
-                fe.format = (uint8_t)blocks[b].format;
-                fe.cb_bytes = (uint32_t)blocks[b].codebook.size();
+                fe.block_id = (uint32_t) fmt_entries.size();
+                fe.format = (uint8_t) blocks[b].format;
+                fe.cb_bytes = (uint32_t) blocks[b].codebook.size();
                 fmt_entries.push_back(fe);
 
                 quant::BlockData block;
                 block.format = blocks[b].format;
-                block.num_weights = (uint32_t)std::min<int64_t>(256, numel - (int64_t)b * 256);
+                block.num_weights = (uint32_t) std::min<int64_t>(256, numel - (int64_t) b * 256);
                 block.indices = std::move(blocks[b].indices);
                 block.codebook = std::move(blocks[b].codebook);
                 block_data.push_back(std::move(block));
@@ -542,41 +662,42 @@ static bool convert_gguf(const std::string& in_path, const std::string& out_path
         } else {
             // FP32: one raw block per tensor.
             quant::FormatBlockEntry fe;
-            fe.block_id = (uint32_t)fmt_entries.size();
-            fe.format = (uint8_t)quant::Format::Q_32;
+            fe.block_id = (uint32_t) fmt_entries.size();
+            fe.format = (uint8_t) quant::Format::Q_32;
             fe.cb_bytes = 0;
             fmt_entries.push_back(fe);
 
             quant::BlockData block;
             block.format = quant::Format::Q_32;
-            block.num_weights = (uint32_t)numel;
-            const size_t byte_size = (size_t)numel * sizeof(float);
+            block.num_weights = (uint32_t) numel;
+            const size_t byte_size = (size_t) numel * sizeof(float);
             block.indices.resize(byte_size);
-            if (byte_size > 0) memcpy(block.indices.data(), &all_weights[cursor], byte_size);
+            if (byte_size > 0)
+                memcpy(block.indices.data(), &all_weights[cursor], byte_size);
             block_data.push_back(std::move(block));
             t_entries.back().num_blocks = 1;
         }
-        cursor += (size_t)numel;
+        cursor += (size_t) numel;
     }
 
     writer.write_format_table(fmt_entries);
     writer.write_tensor_table(t_entries, t_names);
-    for (auto& block : block_data) writer.write_block(block);
+    for (auto & block : block_data)
+        writer.write_block(block);
 
     writer.close();
     std::cout << "Converted " << all_names.size() << " tensors to Quant: " << out_path;
     if (use_compression) {
-        const double achieved = (total_qweights > 0)
-            ? total_qbytes * 8.0 / (double)total_qweights : 0.0;
-        std::cout << " (requested " << target_bpw << " BPW; achieved "
-                  << achieved << " BPW; primary format "
+        const double achieved = (total_qweights > 0) ? total_qbytes * 8.0 / (double) total_qweights : 0.0;
+        std::cout << " (requested " << target_bpw << " BPW; achieved " << achieved << " BPW; primary format "
                   << quant::format_name(primary_format) << ")";
     }
     std::cout << std::endl;
     return true;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv) {
+    quant::safe_load::harden_process_search_path();
     auto args = parse_args(argc, argv);
     std::cout << "Quant Converter" << std::endl;
 
@@ -595,7 +716,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (!ok) return 1;
+    if (!ok)
+        return 1;
     if (args.verbose) {
         std::cout << "Written: " << args.output_path << std::endl;
     }
