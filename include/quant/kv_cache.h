@@ -299,6 +299,15 @@ protected:
     void async_worker_loop();
     bool block_is_resident(int layer, int64_t block_id) const;
     bool enqueue_async(int layer, int64_t block_id, bool evict) const;
+    // Internal: caller MUST hold async_mtx_ (non-recursive). Enqueue + wait
+    // without re-locking; the caller holds the lock as a unique_lock it drops
+    // across the wait. (Audit 5 regression: append() locked async_mtx_ and
+    // then called the public ensure_resident(), which re-locked it — a
+    // self-deadlock observed as test_paged_kv_4m timeouts under sanitizers.)
+    bool ensure_resident_locked(std::unique_lock<std::mutex> & lk,
+                                int layer,
+                                int64_t block_id,
+                                int timeout_ms = 5000) const;
 
     mutable std::mutex async_mtx_;
     mutable std::condition_variable async_cv_;

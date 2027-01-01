@@ -29,6 +29,18 @@ namespace code_gen {
 
 namespace {
 
+// Emitted-source portability (compile gates, Audit 3 follow-up): a generated
+// TU must compile under MSVC, GCC and Clang. `__restrict__` is GNU-only (MSVC
+// spells it __restrict and errors otherwise), so every emitted signature uses
+// QUANT_JIT_RESTRICT and the prologue defines it per toolchain.
+const char * quant_jit_restrict_define() {
+    return "#if defined(_MSC_VER)\n"
+           "#define QUANT_JIT_RESTRICT __restrict\n"
+           "#else\n"
+           "#define QUANT_JIT_RESTRICT __restrict__\n"
+           "#endif\n";
+}
+
 double now_ms() {
     return (double) std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -255,14 +267,14 @@ CodeGenerator::gemm_tiled(int64_t M, int64_t N, int64_t K, int tile_m, int tile_
     std::ostringstream code;
     int sw = simd_width(simd);
 
-    code << "#include <cstdint>\n#include <cmath>\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n#include <cmath>\n";
     if (simd == SIMDTarget::AVX2)
         code << "#include <immintrin.h>\n";
     if (simd == SIMDTarget::AVX512)
         code << "#include <immintrin.h>\n";
 
-    code << "\nextern \"C\" void quant_gemm(const float* __restrict__ A,\n";
-    code << "    const float* __restrict__ B, float* __restrict__ C,\n";
+    code << "\nextern \"C\" void quant_gemm(const float* QUANT_JIT_RESTRICT A,\n";
+    code << "    const float* QUANT_JIT_RESTRICT B, float* QUANT_JIT_RESTRICT C,\n";
     code << "    int64_t M, int64_t N, int64_t K) {\n\n";
 
     code << indent(1) << "const int64_t TM = " << tile_m << ", TN = " << tile_n << ", TK = " << tile_k << ";\n";
@@ -330,7 +342,7 @@ std::string CodeGenerator::generate_attention(int64_t seq_len, int64_t head_dim,
 std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, int num_heads, SIMDTarget simd) {
     std::ostringstream code;
 
-    code << "#include <cstdint>\n#include <cmath>\n#include <vector>\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n#include <cmath>\n#include <vector>\n";
     // NEON needs arm_neon.h (not emitted: the NEON branch below stays scalar);
     // AVX2/AVX512 need immintrin only.
     if (simd == SIMDTarget::AVX2 || simd == SIMDTarget::AVX512)
@@ -352,8 +364,8 @@ std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, in
         code << "#endif\n";
     }
     code << "\nextern \"C\" void quant_attention(\n";
-    code << "    const float* __restrict__ Q, const float* __restrict__ K,\n";
-    code << "    const float* __restrict__ V, float* __restrict__ out,\n";
+    code << "    const float* QUANT_JIT_RESTRICT Q, const float* QUANT_JIT_RESTRICT K,\n";
+    code << "    const float* QUANT_JIT_RESTRICT V, float* QUANT_JIT_RESTRICT out,\n";
     code << "    int64_t seq_len, int64_t head_dim, int num_heads) {\n\n";
 
     code << indent(1) << "float scale = 1.0f / sqrtf((float)head_dim);\n";
@@ -441,9 +453,9 @@ std::string CodeGenerator::attention_flash(int64_t seq_len, int64_t head_dim, in
 
 std::string CodeGenerator::norm_kernel(const std::string & name, int64_t dim, bool rms, SIMDTarget simd) {
     std::ostringstream code;
-    code << "#include <cstdint>\n#include <cmath>\n";
-    code << "\nextern \"C\" void " << name << "(const float* __restrict__ input,\n";
-    code << "    float* __restrict__ output, const float* __restrict__ weight, int64_t dim) {\n\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n#include <cmath>\n";
+    code << "\nextern \"C\" void " << name << "(const float* QUANT_JIT_RESTRICT input,\n";
+    code << "    float* QUANT_JIT_RESTRICT output, const float* QUANT_JIT_RESTRICT weight, int64_t dim) {\n\n";
 
     code << indent(1) << "for (int64_t i = 0; i < dim; i++) {\n";
 
@@ -494,7 +506,7 @@ std::string CodeGenerator::generate_layer_norm(int64_t dim, SIMDTarget simd) {
 std::string
 CodeGenerator::activation_kernel(const std::string & name, int64_t n, const std::string & op, SIMDTarget simd) {
     std::ostringstream code;
-    code << "#include <cstdint>\n#include <cmath>\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n#include <cmath>\n";
     // Security audit 3 / A6: the SIMD branch used to call _mm*_exp_ps and
     // _mm*_tanh_ps, which are not intrinsics (and no header was included).
     // Emit the two helpers the branch calls; they are scalar-under-the-hood
@@ -536,8 +548,8 @@ CodeGenerator::activation_kernel(const std::string & name, int64_t n, const std:
         code << "__attribute__((target(\"avx512f,fma\"))) \n";
         code << "#endif\n";
     }
-    code << "\nextern \"C\" void " << name << "(const float* __restrict__ input,\n";
-    code << "    float* __restrict__ output, int64_t n) {\n\n";
+    code << "\nextern \"C\" void " << name << "(const float* QUANT_JIT_RESTRICT input,\n";
+    code << "    float* QUANT_JIT_RESTRICT output, int64_t n) {\n\n";
 
     if (simd != SIMDTarget::SCALAR) {
         int sw = simd_width(simd);
@@ -612,9 +624,9 @@ std::string CodeGenerator::generate_gelu(int64_t n, SIMDTarget simd) {
 std::string CodeGenerator::generate_softmax(int64_t dim, SIMDTarget simd) {
     check_jit_dim("dim", dim);
     std::ostringstream code;
-    code << "#include <cstdint>\n#include <cmath>\n";
-    code << "\nextern \"C\" void quant_softmax(const float* __restrict__ input,\n";
-    code << "    float* __restrict__ output, int64_t n) {\n\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n#include <cmath>\n";
+    code << "\nextern \"C\" void quant_softmax(const float* QUANT_JIT_RESTRICT input,\n";
+    code << "    float* QUANT_JIT_RESTRICT output, int64_t n) {\n\n";
 
     code << indent(1) << "for (int64_t i = 0; i < n; i++) {\n";
     code << indent(2) << "float max_val = input[i * " << dim << "];\n";
@@ -641,11 +653,11 @@ std::string CodeGenerator::generate_softmax(int64_t dim, SIMDTarget simd) {
 std::string CodeGenerator::generate_add(int64_t n, SIMDTarget simd) {
     check_jit_dim("n", n);
     std::ostringstream code;
-    code << "#include <cstdint>\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n";
     if (simd != SIMDTarget::SCALAR)
         code << "#include <immintrin.h>\n";
-    code << "\nextern \"C\" void quant_add(const float* __restrict__ a,\n";
-    code << "    const float* __restrict__ b, float* __restrict__ c, int64_t n) {\n";
+    code << "\nextern \"C\" void quant_add(const float* QUANT_JIT_RESTRICT a,\n";
+    code << "    const float* QUANT_JIT_RESTRICT b, float* QUANT_JIT_RESTRICT c, int64_t n) {\n";
 
     if (simd != SIMDTarget::SCALAR) {
         int sw = simd_width(simd);
@@ -666,11 +678,11 @@ std::string CodeGenerator::generate_add(int64_t n, SIMDTarget simd) {
 std::string CodeGenerator::generate_mul(int64_t n, SIMDTarget simd) {
     check_jit_dim("n", n);
     std::ostringstream code;
-    code << "#include <cstdint>\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n";
     if (simd != SIMDTarget::SCALAR)
         code << "#include <immintrin.h>\n";
-    code << "\nextern \"C\" void quant_mul(const float* __restrict__ a,\n";
-    code << "    const float* __restrict__ b, float* __restrict__ c, int64_t n) {\n";
+    code << "\nextern \"C\" void quant_mul(const float* QUANT_JIT_RESTRICT a,\n";
+    code << "    const float* QUANT_JIT_RESTRICT b, float* QUANT_JIT_RESTRICT c, int64_t n) {\n";
 
     if (simd != SIMDTarget::SCALAR) {
         int sw = simd_width(simd);
@@ -690,11 +702,11 @@ std::string CodeGenerator::generate_mul(int64_t n, SIMDTarget simd) {
 
 std::string CodeGenerator::generate_scale(int64_t n, float scale_val, SIMDTarget simd) {
     std::ostringstream code;
-    code << "#include <cstdint>\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n";
     if (simd != SIMDTarget::SCALAR)
         code << "#include <immintrin.h>\n";
-    code << "\nextern \"C\" void quant_scale(const float* __restrict__ input,\n";
-    code << "    float* __restrict__ output, int64_t n, float scale) {\n";
+    code << "\nextern \"C\" void quant_scale(const float* QUANT_JIT_RESTRICT input,\n";
+    code << "    float* QUANT_JIT_RESTRICT output, int64_t n, float scale) {\n";
 
     if (simd != SIMDTarget::SCALAR) {
         int sw = simd_width(simd);
@@ -714,11 +726,11 @@ std::string CodeGenerator::generate_scale(int64_t n, float scale_val, SIMDTarget
 
 std::string CodeGenerator::generate_residual_add(int64_t n, SIMDTarget simd) {
     std::ostringstream code;
-    code << "#include <cstdint>\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n";
     if (simd != SIMDTarget::SCALAR)
         code << "#include <immintrin.h>\n";
-    code << "\nextern \"C\" void quant_residual_add(const float* __restrict__ a,\n";
-    code << "    const float* __restrict__ b, float* __restrict__ out, int64_t n) {\n";
+    code << "\nextern \"C\" void quant_residual_add(const float* QUANT_JIT_RESTRICT a,\n";
+    code << "    const float* QUANT_JIT_RESTRICT b, float* QUANT_JIT_RESTRICT out, int64_t n) {\n";
 
     if (simd != SIMDTarget::SCALAR) {
         int sw = simd_width(simd);
@@ -743,9 +755,9 @@ std::string CodeGenerator::generate_residual_add(int64_t n, SIMDTarget simd) {
 std::string CodeGenerator::generate_embedding_lookup(int64_t vocab_size, int64_t embed_dim, SIMDTarget simd) {
     check_jit_dims({ { "vocab_size", vocab_size }, { "embed_dim", embed_dim } });
     std::ostringstream code;
-    code << "#include <cstdint>\n";
-    code << "\nextern \"C\" void quant_embedding_lookup(const float* __restrict__ table,\n";
-    code << "    const int32_t* __restrict__ indices, float* __restrict__ output,\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n";
+    code << "\nextern \"C\" void quant_embedding_lookup(const float* QUANT_JIT_RESTRICT table,\n";
+    code << "    const int32_t* QUANT_JIT_RESTRICT indices, float* QUANT_JIT_RESTRICT output,\n";
     code << "    int64_t batch, int64_t embed_dim, int64_t vocab_size) {\n\n";
 
     code << indent(1) << "for (int64_t i = 0; i < batch; i++) {\n";
@@ -764,9 +776,9 @@ std::string CodeGenerator::generate_embedding_lookup(int64_t vocab_size, int64_t
 std::string CodeGenerator::generate_quantize_dequantize(int64_t n, Format src_format, Format dst_format) {
     check_jit_dim("n", n);
     std::ostringstream code;
-    code << "#include <cstdint>\n#include <cmath>\n";
-    code << "\nextern \"C\" void quant_quantize_dequantize(const float* __restrict__ input,\n";
-    code << "    float* __restrict__ output, int64_t n) {\n\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n#include <cmath>\n";
+    code << "\nextern \"C\" void quant_quantize_dequantize(const float* QUANT_JIT_RESTRICT input,\n";
+    code << "    float* QUANT_JIT_RESTRICT output, int64_t n) {\n\n";
 
     if (src_format == Format::Q_32 && dst_format == Format::Q_8) {
         code << indent(1) << "for (int64_t i = 0; i < n; i++) {\n";
@@ -1222,13 +1234,19 @@ CodeValidationResult CodeGenerator::validate(const std::string & code) {
 #    ifdef _WIN32
     // bare names: CreateProcess appends .exe itself, and a PATH entry may carry
     // either spelling (clang++ installed as clang++.exe, g++ via msys as g++).
+    // CI AVX-512 gates: GCC (and some clang builds) only declare the _mm512_*
+    // intrinsics when the TU is compiled with -mavx512f, so the probe TU needs
+    // the full ISA the generator can emit (AVX2+FMA+AVX-512; a superset flag
+    // set never hides a non-compiling kernel — it is a compile gate, not an
+    // execution test. Runtime ISA availability is covered by dispatch tests).
     candidates.push_back({ "cl", { "/nologo", "/EHsc", "/c", "/arch:AVX512" } });
-    candidates.push_back({ "clang++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma" } });
-    candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma" } });
+    candidates.push_back({ "clang++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f" } });
+    candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f" } });
 #    else
-    candidates.push_back({ "g++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-o", out_path.string() } });
-    candidates.push_back(
-        { "clang++", { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-o", out_path.string() } });
+    candidates.push_back({ "g++",
+                           { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f", "-o", out_path.string() } });
+    candidates.push_back({ "clang++",
+                           { "-x", "c++", "-std=c++20", "-c", "-mavx2", "-mfma", "-mavx512f", "-o", out_path.string() } });
 #    endif
     result.compiles = false;
 #    if defined(QUANT_HAS_FUSION_SUBPROC)
@@ -1582,7 +1600,7 @@ std::string CodeGenerator::generate_full_source(const std::vector<GeneratedKerne
     std::ostringstream code;
     code << "// Auto-generated Quant kernel collection\n";
     code << "// Generated by Transformers-Fusion CodeGenerator\n";
-    code << "#include <cstdint>\n#include <cmath>\n";
+    code << quant_jit_restrict_define() << "#include <cstdint>\n#include <cmath>\n";
     code << "#include <immintrin.h>\n\n";
 
     for (auto & k : kernels) {

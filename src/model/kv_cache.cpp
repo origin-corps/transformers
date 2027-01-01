@@ -854,20 +854,45 @@ void PagedKVCacheBase::prefetch_range(int layer, int64_t start, int64_t end) con
 }
 
 bool PagedKVCacheBase::ensure_resident(int layer, int64_t block_id, int timeout_ms) const {
-    if (block_is_resident(layer, block_id))
+    std::unique_lock<std::mutex> lk(async_mtx_);
+    return ensure_resident_locked(lk, layer, block_id, timeout_ms);
+}
+
+bool PagedKVCacheBase::ensure_resident_locked(std::unique_lock<std::mutex> & lk,
+                                              int layer,
+                                              int64_t block_id,
+                                              int timeout_ms) const {
+    // Caller holds async_mtx_ via lk. Every nested operation here uses the
+    // _locked / no-lock internals; the lock is dropped across the condition
+    // wait so the worker (which needs async_mtx_ after each I/O) can run.
+    if (layer < 0 || layer >= num_layers_)
+        return false;
+    auto & ls = layers_[(size_t) layer];
+    auto it = ls.blocks.find(block_id);
+    if (it == ls.blocks.end())
+        return false;
+    if (!it->second.on_disk)
         return true;
 
     const auto key = std::make_pair(layer, block_id);
-    enqueue_async(layer, block_id, false);  // false if already in flight
-
-    std::unique_lock<std::mutex> lk(async_mtx_);
+    {
+        // Inline of enqueue_async (which takes the lock itself) — we already
+        // hold it. false if a request is already in flight.
+        if (!async_inflight_.count(key)) {
+            async_inflight_.insert(key);
+            async_queue_.push_back(AsyncRequest{ layer, block_id, false });
+            async_cv_.notify_one();
+        }
+    }
     const bool ok = async_done_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms),
                                             [this, &key] { return async_inflight_.count(key) == 0; });
-    lk.unlock();
     // Either the worker finished (ok) or we gave up. Re-check the block itself:
     // a completed-but-failed load leaves on_disk == true, which must be reported
     // as not resident rather than trusted because the request drained.
-    return ok && block_is_resident(layer, block_id);
+    if (!ok)
+        return false;
+    auto it2 = ls.blocks.find(block_id);
+    return it2 != ls.blocks.end() && !it2->second.on_disk;
 }
 
 bool PagedKVCacheBase::async_worker_running() const {
@@ -943,7 +968,10 @@ int PagedKVCacheBase::context_len() const {
 void PagedKVCacheBase::append(int layer, int64_t logical_pos, const Tensor & k, const Tensor & v) {
     // Security audit 5 / A5-02: the reader/mutator paths must serialize with
     // clear()/eviction, which free blocks under async_mtx_ (probe: SIGSEGV).
-    std::lock_guard<std::mutex> guard(async_mtx_);
+    // Audit 5 regression fix: unique_lock (not lock_guard) — the on-disk block
+    // load below waits on the async worker, which itself needs this mutex
+    // after each I/O; holding it across the wait deadlocks the cache.
+    std::unique_lock<std::mutex> guard(async_mtx_);
     if (layer < 0 || layer >= num_layers_)
         return;
     if (logical_pos < 0)
@@ -1001,7 +1029,9 @@ void PagedKVCacheBase::append(int layer, int64_t logical_pos, const Tensor & k, 
             // normally means there is nothing to wait for.
             // D6 W6/W7: void ABI -> state is the return proxy. Failure keeps
             // on_disk==true; never touch buffers after failed load.
-            if (!ensure_resident(layer, block_id))
+            // Locked form: we already hold async_mtx_ via guard; the wait drops
+            // it so the worker can run (deadlock-free).
+            if (!ensure_resident_locked(guard, layer, block_id))
                 return;
             if (blk.on_disk)
                 return;
@@ -1542,6 +1572,10 @@ int64_t PagedKVCache4M::alloc_block_id(int layer, int64_t logical_pos) {
 }
 
 std::pair<Tensor, Tensor> PagedKVCache4M::get_block(int layer, int64_t logical_pos) const {
+    // Audit 5 regression fix: this path mutated block state (load_from_disk)
+    // without holding async_mtx_, and while holding it called the non-locked
+    // ensure path — take the lock once, use _locked internals throughout.
+    std::unique_lock<std::mutex> lk(async_mtx_);
     if (layer < 0 || layer >= num_layers_)
         return { Tensor(), Tensor() };
     if (logical_pos < 0)
