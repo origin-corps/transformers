@@ -49,10 +49,14 @@ int main() {
         inp[(size_t)s] = (float)((s + 1) % (size_t)ncfg.vocab_size);
         tgt[(size_t)s] = (float)((s + 2) % (size_t)ncfg.vocab_size);
     }
+    auto freeze = model.step(inp.data(), tgt.data(), (size_t)B, (size_t)S, 0.0f, 0.0f);
     auto m0 = model.step(inp.data(), tgt.data(), (size_t)B, (size_t)S, 0.2f, 1.0f);
     auto m1 = model.step(inp.data(), tgt.data(), (size_t)B, (size_t)S, 0.2f, 1.0f);
     printf("  step loss: %.4f -> %.4f (grad_norm %.4f)\n", m0.loss, m1.loss, m1.grad_norm);
     TEST_CHECK(std::isfinite(m1.loss), "training loss finite");
+    TEST_CHECK(freeze.loss == m0.loss, "zero learning rates leave the model unchanged");
+    TEST_CHECK(std::isfinite(m0.grad_norm) && m0.grad_norm > 0, "native training has real gradients");
+    TEST_CHECK(m1.loss < m0.loss, "a nonzero update learns from the repeated batch");
     TEST_CHECK(m1.loss <= m0.loss + 1e-3f, "training loss does not increase");
 
     model.print_memory_report();
