@@ -276,17 +276,13 @@ std::vector<Tensor> MatMulFunction::backward(const std::vector<Tensor> & grad_ou
     // does not fall back for the {P,R} form, unlike avx2_gemm_bt).
     Tensor ga({ M, K });
     {
-        static thread_local std::vector<float> bt;
-        const size_t need = (size_t) K * (size_t) N;
-        if (bt.size() < need)
-            bt.resize(need);
-        const float * bd = b.data<float>();
-        for (int64_t n = 0; n < N; ++n) {
-            const float * row = bd + n * K;
-            for (int64_t k = 0; k < K; ++k)
-                bt[(size_t) (k * N + n)] = row[k];
-        }
-        kernel::avx2_gemm(g.data<float>(), bt.data(), ga.data<float>(), (int) M, (int) K, (int) N);
+        // dA[m,k] = sum_n g[m,n] * B[n,k] with B = W {N,K} (out,in). The
+        // kernel wants Bmat {inner=N, out=K} row-major — which is exactly W as
+        // stored. No transpose here (the first version transposed anyway and
+        // swapped the kernel arguments into the wrong shape, caught by
+        // test_autograd on Linux/Windows CI: dA off by ~0.3 absolute while dB
+        // was exact).
+        kernel::avx2_gemm(g.data<float>(), b.data<float>(), ga.data<float>(), (int) M, (int) K, (int) N);
     }
     // dB[n,k] = sum_m g[m,n] * a[m,k]   (B stays {N, K})
     Tensor gb({ N, K });
