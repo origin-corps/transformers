@@ -46,7 +46,7 @@ Tensor AutogradEngine::matmul_op(const Tensor& a, const Tensor& b, int64_t M, in
         );
         return out;
     }
-    auto fn = std::make_shared<MatMulFunction>();
+    auto fn = std::make_shared<MatMulFunction>(a.requires_grad(), b.requires_grad());
     auto outputs = fn->forward({a, b});
     Tensor& out = outputs[0];
     out.requires_grad(true);
@@ -403,6 +403,7 @@ void AutogradEngine::backward(Tensor& loss) {
         auto ait = accum.find(t);
         if (ait == accum.end()) { stack.pop_back(); continue; }
         auto grad_outputs = node->fn->backward({ ait->second });
+        accum.erase(ait);
 
         stack.pop_back();
 
@@ -425,17 +426,27 @@ void AutogradEngine::backward(Tensor& loss) {
             }
             if (pmit != param_map_.end() && pmit->second->data() == inp.data()) {
                 Tensor* orig = pmit->second;
+                // Routed experts may all read a flattened view of the same
+                // parameter. Restore the registered shape before accumulating.
+                if (!(orig->shape() == grad_outputs[i].shape()) && orig->numel() == grad_outputs[i].numel())
+                    grad_outputs[i] = grad_outputs[i].reshape(orig->shape());
                 bool same_shape = orig->shape() == grad_outputs[i].shape();
                 if (!same_shape) g_guard_shape_mismatch++;
-                if (!orig->has_grad()) {
-                    orig->set_grad(grad_outputs[i]);
-                } else if (same_shape) {
-                    Tensor acc(orig->shape());
-                    math::add(orig->grad(), grad_outputs[i], acc);
-                    orig->set_grad(acc);
+                // A leaf has no upstream consumer. Keep only the parameter's
+                // sum and reuse a private result, never an aliased gradient.
+                const bool leaf = !output_to_node_.contains(inp.data());
+                Tensor& g = grad_outputs[i];
+                if (!orig->has_grad() || !same_shape) {
+                    orig->set_grad(g);
+                } else if (leaf && g.buffer_.use_count() == 1) {
+                    math::add(orig->grad(), g, g);
+                    orig->set_grad(g);
                 } else {
-                    orig->set_grad(grad_outputs[i]);
+                    Tensor sum(orig->shape());
+                    math::add(orig->grad(), g, sum);
+                    orig->set_grad(sum);
                 }
+                if (leaf) continue;
             }
 
             auto aait = accum.find(inp.data());

@@ -59,6 +59,46 @@ Public headers mirror this surface in `include/quant/`
 `ddp.h`, `fsdp.h`, `tensor_parallelism.h`, `zero_optimizer.h`,
 `autograd.h`, `hf_streamer.h`).
 
+## Native sparse MoE training reference
+
+`native::NativeQuantMoEModel` takes token IDs and next-token targets. Set
+`loop_groups` to partition the physical layers evenly and `passes_per_group`
+to reuse each group before advancing. Each layer in this mode has a top-k
+router and one shared expert. The default (`loop_groups = 0`) keeps the dense
+trunk and final mixture. Only selected rows enter the routed expert FFNs.
+
+`NativeMoEConfig::use_packed_ternary()` selects three native levels, **not**
+the four-level wire format `Q_2`. Five indices fit in one byte. For each tensor
+of n weights, `weight_bytes()` charges ceil(n/5) bytes plus four bytes per
+128-weight scale block, including partial blocks. Check the actual total
+against the 2 BPW budget: tiny tensors can exceed it. The native update changes
+indices and scales, not an FP32 master. FP32 compute views, gradients and
+activations still require additional memory. This is a CPU reference, not a
+distributed GPU trainer or a checkpoint format.
+
+`test_moe_training` checks the dense masked result and finite-difference
+gradients. `test_native_quant_moe` checks packed replay, real updates and
+the 128-layer, eight-group, two-pass schedule at reduced width. Those tests
+do not establish convergence or throughput at full scale.
+
+## Measuring training compute
+
+Build `bench_training` in Release mode. Run it with `--weight-gradient`
+to time the CPU product `dW = dYᵀ X` on a dense layer and both expert
+projection shapes (32 routed rows, 8,192 × 16,384). The largest output
+uses 512 MiB. This is a kernel timing, not a training-step estimate.
+`--gradients` measures a dense forward, cross-entropy and backward pass,
+including graph cleanup but excluding the optimizer. It checks for
+finite, nonzero gradients in the first attention block and the output head.
+
+The AVX2 kernel packs bounded panels instead of transposing the whole
+upstream gradient. It preserves the token reduction order; `test_kernel`
+checks both layouts and partial panels. `test_autograd` covers repeated
+weights, frozen operands and checkpoint recomputation. These are FP32
+products even with packed weights: neither operand of `dW` is a weight.
+Compare time and held-out loss at equal token counts on the target
+hardware before extrapolating any speedup.
+
 ## Checkpoint persistence seam
 
 Training checkpoints persist through `.qckpt` so native low-bit
