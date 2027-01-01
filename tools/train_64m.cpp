@@ -105,14 +105,18 @@ int main(int argc, char ** argv) {
         } else if (strcmp(argv[a], "--log-every") == 0 && a + 1 < argc) {
             log_every = atoll(argv[++a]);
         } else if (strcmp(argv[a], "--help") == 0) {
-            printf("Usage: train_64m [--test] [--batch-size N] [--seq-len N]\\n"
-                   "                 [--max-tokens N] [--steps N] [--log-every N]\\n");
+            printf(
+                "Usage: train_64m [--test] [--batch-size N] [--seq-len N]\\n"
+                "                 [--max-tokens N] [--steps N] [--log-every N]\\n");
             return 0;
         }
     }
-    if (quick_test && max_steps <= 0) max_steps = 5;
-    if (max_steps > 0 && max_steps * B * S < max_tokens) max_tokens = max_steps * B * S;
-    if (log_every < 1) log_every = 1;
+    if (quick_test && max_steps <= 0)
+        max_steps = 5;
+    if (max_steps > 0 && max_steps * B * S < max_tokens)
+        max_tokens = max_steps * B * S;
+    if (log_every < 1)
+        log_every = 1;
 
     DenseModel model(mcfg);
     int64_t total_params = model.param_count();
