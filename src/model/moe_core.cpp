@@ -78,10 +78,11 @@ ExpertFFN::ExpertFFN(int64_t hidden_size, int64_t ffn_hidden, Activation act)
 Tensor ExpertFFN::forward(const Tensor& x) const {
     Tensor gate = gate_proj.forward(x);
     Tensor up = up_proj.forward(x);
-    Tensor act_out({gate.shape()});
     if (activation == Activation::SiLU) {
-        math::silu(gate, act_out);
-    } else if (activation == Activation::GELU) {
+        return down_proj.forward(AutogradEngine::mul_op(AutogradEngine::silu_op(gate), up));
+    }
+    Tensor act_out({gate.shape()});
+    if (activation == Activation::GELU) {
         math::gelu(gate, act_out);
     } else {
         math::relu(gate, act_out);
@@ -211,6 +212,168 @@ std::vector<ExpertFFN> create_experts(int64_t count, int64_t hidden, int64_t ffn
 // Batched expert dispatch
 // ========================================================================
 
+namespace {
+
+Tensor record(std::shared_ptr<AutogradFunction> fn, std::vector<Tensor> inputs) {
+    auto node = std::make_shared<AutogradNode>();
+    node->fn = std::move(fn);
+    node->inputs = std::move(inputs);
+    node->outputs = node->fn->forward(node->inputs);
+    node->outputs[0].requires_grad(true);
+    AutogradEngine::instance().register_node(node);
+    return node->outputs[0];
+}
+
+// One expert sees each selected row once. The adjoint scatters rows back
+// into the input; autograd sums contributions from different experts.
+struct ExpertBatch final : AutogradFunction {
+    struct Route { int64_t token; float weight; };
+    int64_t expert;
+    int64_t tokens;
+    std::vector<Route> routes;
+
+    ExpertBatch(int64_t e, int64_t t) : expert(e), tokens(t) {}
+
+    std::vector<Tensor> forward(const std::vector<Tensor>& inputs) override {
+        const auto& x = inputs[0];
+        const int64_t D = x.dim(1);
+        Tensor compact({(int64_t)routes.size(), D});
+        for (size_t r = 0; r < routes.size(); ++r)
+            std::memcpy(compact.data<float>() + r * D, x.data<float>() + routes[r].token * D, D * sizeof(float));
+        return {compact};
+    }
+
+    std::vector<Tensor> backward(const std::vector<Tensor>& grads) override {
+        const int64_t D = grads[0].dim(1);
+        Tensor dx = Tensor::zeros({tokens, D});
+        for (size_t r = 0; r < routes.size(); ++r)
+            std::memcpy(dx.data<float>() + routes[r].token * D, grads[0].data<float>() + r * D, D * sizeof(float));
+        return {dx};
+    }
+};
+
+struct CombineExperts final : AutogradFunction {
+    int64_t tokens, width;
+    std::vector<std::shared_ptr<ExpertBatch>> batches;
+    Tensor probabilities;
+    float z_loss = 0.0f;
+
+    CombineExperts(int64_t t, int64_t d) : tokens(t), width(d) {}
+
+    std::vector<Tensor> forward(const std::vector<Tensor>& inputs) override {
+        saved = inputs;
+        Tensor output = Tensor::zeros({tokens, width});
+        z_loss = 0.0f;
+        for (size_t i = 0; i < batches.size(); ++i) {
+            const auto& rows = batches[i]->routes;
+            for (size_t r = 0; r < rows.size(); ++r) {
+                const float* src = inputs[i].data<float>() + r * width;
+                float* dst = output.data<float>() + rows[r].token * width;
+                for (int64_t d = 0; d < width; ++d) {
+                    const float v = src[d] * rows[r].weight;
+                    dst[d] += v;
+                    z_loss += v * v;
+                }
+            }
+        }
+        return {output};
+    }
+
+    std::vector<Tensor> backward(const std::vector<Tensor>& grads) override {
+        const bool train_router = saved.size() > batches.size();
+        std::vector<Tensor> result;
+        Tensor dlogits;
+        if (train_router) dlogits = Tensor::zeros(probabilities.shape());
+        for (size_t i = 0; i < batches.size(); ++i) {
+            const auto& batch = *batches[i];
+            Tensor dy(saved[i].shape());
+            for (size_t r = 0; r < batch.routes.size(); ++r) {
+                const auto& route = batch.routes[r];
+                const float* g = grads[0].data<float>() + route.token * width;
+                float* dest = dy.data<float>() + r * width;
+                for (int64_t d = 0; d < width; ++d) dest[d] = route.weight * g[d];
+                if (train_router) {
+                    const float* y = saved[i].data<float>() + r * width;
+                    float dot = 0.0f;
+                    for (int64_t d = 0; d < width; ++d) dot += g[d] * y[d];
+                    dlogits.data<float>()[route.token * probabilities.dim(1) + batch.expert] = dot;
+                }
+            }
+            result.push_back(std::move(dy));
+        }
+        if (train_router) {
+            // Top-k selects entries of the full softmax; unselected logits
+            // still contribute to its denominator.
+            const int64_t E = probabilities.dim(1);
+            for (int64_t t = 0; t < tokens; ++t) {
+                const float* p = probabilities.data<float>() + t * E;
+                float* g = dlogits.data<float>() + t * E;
+                float dot = 0.0f;
+                for (int64_t e = 0; e < E; ++e) dot += p[e] * g[e];
+                for (int64_t e = 0; e < E; ++e) g[e] = p[e] * (g[e] - dot);
+            }
+            result.push_back(std::move(dlogits));
+        }
+        return result;
+    }
+};
+
+Tensor dispatch_training(const Tensor& x, const std::vector<ExpertFFN>& experts,
+                         const int64_t* indices, const float* weights,
+                         int64_t T, int64_t K, int64_t E, int64_t D, float* z_loss,
+                         const Tensor& logits = {}, const Tensor& probabilities = {}) {
+    std::vector<std::shared_ptr<ExpertBatch>> groups((size_t)E);
+    std::vector<int64_t> last((size_t)E, -1);
+    for (int64_t t = 0; t < T; ++t) {
+        for (int64_t k = 0; k < K; ++k) {
+            const int64_t e = indices[t * K + k];
+            // Preserve the first match for variants with padded or duplicate routes.
+            if (e < 0 || e >= E || last[e] == t) continue;
+            last[e] = t;
+            const float w = weights[t * K + k];
+            if (w == 0.0f) continue;
+            if (!groups[e]) groups[e] = std::make_shared<ExpertBatch>(e, T);
+            groups[e]->routes.push_back({t, w});
+        }
+    }
+    auto combine = std::make_shared<CombineExperts>(T, D);
+    std::vector<Tensor> inputs;
+    for (const auto& group : groups) {
+        if (!group) continue;
+        combine->batches.push_back(group);
+        Tensor batch = x.requires_grad() ? record(group, {x}) : group->forward({x})[0];
+        inputs.push_back(experts[group->expert].forward(batch));
+    }
+    if (logits.requires_grad()) {
+        combine->probabilities = probabilities;
+        inputs.push_back(logits);
+    }
+    Tensor out = record(combine, std::move(inputs));
+    if (z_loss) *z_loss = combine->z_loss;
+    return out;
+}
+
+} // namespace
+
+MoEOutput SparseMoE::route_topk(const Tensor& x, int k) {
+    const int64_t T = x.dim(0), E = config.num_experts;
+    MoEOutput out;
+    out.router_logits = router_weight.forward(x);
+    Tensor probs = softmax_with_topk(out.router_logits, k, out.expert_indices, out.expert_weights);
+    const int64_t K = out.expert_indices.dim(1);
+    const auto* ids = out.expert_indices.data<int64_t>();
+    const auto* weights = out.expert_weights.data<float>();
+    if (AutogradEngine::enabled() && T > 0 && E > 0) {
+        out.output = dispatch_training(x, experts, ids, weights, T, K, E, hidden_size, &out.z_loss,
+                                       out.router_logits, probs);
+    } else {
+        out.output = moe_dispatch_batched(x, experts, ids, weights, T, K, E, hidden_size,
+                                          &out.z_loss, &out.tokens_dropped);
+    }
+    out.num_activated_experts = K;
+    return out;
+}
+
 Tensor moe_dispatch_batched(const Tensor& x_flat,
                             const std::vector<ExpertFFN>& experts,
                             const int64_t* indices, const float* weights,
@@ -241,51 +404,10 @@ Tensor moe_dispatch_batched(const Tensor& x_flat,
         }
         if (K > E) K = E;
     }
-    // Autograd-aware path: when enabled, route through mul/add ops so
-    // router and expert parameters receive gradients. Fallback to manual
-    // batched dispatch when autograd is off (inference).
     if (AutogradEngine::enabled()) {
-        Tensor output({T, D});
-        output.zero_();
-        // Pre-check which experts have work to avoid empty forwards
-        std::vector<char> has_work((size_t)E, 0);
-        for (int64_t t = 0; t < T; ++t)
-            for (int64_t k = 0; k < K; ++k) {
-                int64_t e = indices[t * K + k];
-                if (e >= 0 && e < E) has_work[(size_t)e] = 1;
-            }
-        float zl = 0.0f;
-        for (int64_t e = 0; e < E; ++e) {
-            if (!has_work[(size_t)e]) continue;
-            // Forward all tokens through this expert; Linear matmul is autograd-aware
-            // so expert weights stay in the graph.
-            Tensor expert_out = experts[(size_t)e].forward(x_flat); // {T,D}
-            // Build per-token mask that broadcasts the routing weight to D dims
-            Tensor mask({T, D});
-            mask.zero_();
-            float* md = mask.data<float>();
-            bool any = false;
-            for (int64_t t = 0; t < T; ++t) {
-                float wgt = 0.0f;
-                for (int64_t k = 0; k < K; ++k)
-                    if (indices[t * K + k] == e) { wgt = weights[t * K + k]; break; }
-                if (wgt != 0.0f) {
-                    any = true;
-                    for (int64_t d = 0; d < D; ++d) md[t * D + d] = wgt;
-                }
-            }
-            if (!any) continue;
-            Tensor weighted = AutogradEngine::mul_op(expert_out, mask);
-            output = AutogradEngine::add_op(output, weighted);
-            // z_loss accumulates squared weighted output for this expert
-            const float* wd = weighted.data<float>();
-            for (int64_t i = 0; i < T * D; ++i) zl += wd[i] * wd[i];
-        }
-        if (z_loss_out) *z_loss_out = zl;
         if (dropped_out) *dropped_out = 0;
-        return output;
+        return dispatch_training(x_flat, experts, indices, weights, T, K, E, D, z_loss_out);
     }
-
     Tensor output({T, D});
     output.zero_();
 
