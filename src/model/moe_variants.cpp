@@ -20,9 +20,7 @@ namespace {
 // Phase 8-G6 W1 helpers (file-local; no header change).
 //
 // Design rules applied to every variant below:
-//  - All expert combines go through moe_dispatch_batched (its enabled-path
-//    already routes expert_out through AutogradEngine::mul_op/add_op with a
-//    constant routing mask) plus explicit AutogradEngine::add_op/mul_op with
+//  - Expert combines use compact routed batches plus AutogradEngine::add_op/mul_op with
 //    constant masks for residual/shared/domain/product/quant combines.
 //    No manual `od[]` accumulation loops, no memcpy batching, no const_cast.
 //  - Router/bias/hint/dropout adjustments use bias_add_op/add_op/mul_op with
@@ -141,29 +139,11 @@ MoEOutput SparseMoE::forward(const Tensor& x, bool training) {
     // The flag stays for the common variant signature. (void)training removed (was hiding intent).
     (void)training; // documented-unused: deterministic routing
     int64_t B = x.dim(0), S = x.dim(1), D = hidden_size;
-    int64_t T = B * S, E = config.num_experts, K = config.top_k;
-
-    Tensor x_flat = x.reshape({T, D});
-    Tensor logits = router_weight.forward(x_flat);
-
-    Tensor indices, weights;
-    Tensor probs = softmax_with_topk(logits, K, indices, weights);
-
-    float zl = 0.0f;
-    int64_t dropped = 0;
-    Tensor output = moe_dispatch_batched(x_flat, experts,
-        indices.data<int64_t>(), weights.data<float>(),
-        T, K, E, D, &zl, &dropped);
-
-    MoEOutput out;
-    out.output = output.reshape({B, S, D});
-    out.router_logits = logits;
-    out.expert_indices = indices;
-    out.expert_weights = weights;
-    out.load_balance_loss = w1_lb_loss(logits, indices, E, config.load_balance_coef);
-    out.z_loss = w1_z_loss(zl, config.z_loss_coef, 1.0f / (float)T);
-    out.num_activated_experts = K;
-    out.tokens_dropped = dropped;
+    int64_t T = B * S;
+    MoEOutput out = route_topk(x.reshape({T, D}), (int)config.top_k);
+    out.output = out.output.reshape({B, S, D});
+    out.load_balance_loss = w1_lb_loss(out.router_logits, out.expert_indices, config.num_experts, config.load_balance_coef);
+    out.z_loss = w1_z_loss(out.z_loss, config.z_loss_coef, 1.0f / (float)T);
     return out;
 }
 
