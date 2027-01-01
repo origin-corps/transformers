@@ -12,135 +12,120 @@
 namespace quant {
 namespace native {
 
-using moe::MoEAllConfig;
-using moe::MoEVariant;
-using moe::SparseMoE;
-using moe::MoEOutput;
+// Five ternary indices fit in a byte (3^5 = 243). A 128-weight block
+// needs 26 bytes plus its FP32 scale, or 32 bytes including alignment.
+struct NativeQuantMoEModel::WeightState {
+    struct Block {
+        float scale;
+        uint8_t codes[26];
+    };
+    static_assert(sizeof(Block) == 32);
+    std::vector<Block> packed;
+    std::unique_ptr<NativeQWeightStore> mixed;
 
-NativeQuantMoEModel::NativeQuantMoEModel(const NativeMoEConfig& cfg)
-    : cfg_(cfg), total_params_(0), emb_params_(0), head_params_(0)
-{
-#ifdef QUANT_DEBUG
-#endif
-    emb_ = new Embedding(cfg_.vocab_size, cfg_.hidden_size);
-#ifdef QUANT_DEBUG
-#endif
-    emb_params_ = (size_t)cfg_.vocab_size * (size_t)cfg_.hidden_size;
+    void pack(const NativeQWeightStore& store) {
+        packed.resize(store.num_blocks());
+        for (size_t b = 0; b < packed.size(); ++b) {
+            auto& block = packed[b];
+            block.scale = store.block_scales_data()[b];
+            const size_t count = std::min<size_t>(128, store.size() - b * 128);
+            for (size_t j = 0; j < count; j += 5) {
+                unsigned code = 0;
+                for (size_t k = std::min(count, j + 5); k > j; --k)
+                    code = 3 * code + store.indices_data()[b * 128 + k - 1];
+                block.codes[j / 5] = (uint8_t)code;
+            }
+        }
+    }
 
-    layers_.resize(cfg_.num_layers);
-#ifdef QUANT_DEBUG
-#endif
+    void unpack(NativeQWeightStore& store) const {
+        for (size_t b = 0; b < packed.size(); ++b) {
+            const auto& block = packed[b];
+            store.block_scales_data()[b] = block.scale;
+            const size_t count = std::min<size_t>(128, store.size() - b * 128);
+            for (size_t j = 0; j < count; j += 5) {
+                unsigned code = block.codes[j / 5];
+                for (size_t k = j; k < std::min(count, j + 5); ++k) {
+                    store.indices_data()[b * 128 + k] = (uint8_t)(code % 3);
+                    code /= 3;
+                }
+            }
+        }
+    }
+};
+
+NativeQuantMoEModel::NativeQuantMoEModel(const NativeMoEConfig& cfg) : cfg_(cfg) {
+    QUANT_CHECK(cfg.block_size > 0 && cfg.num_heads > 0 && cfg.hidden_size > 0 &&
+                cfg.hidden_size % cfg.num_heads == 0, "Invalid native MoE dimensions");
+    QUANT_CHECK(cfg.top_k > 0 && cfg.top_k <= cfg.num_experts, "Invalid native MoE top-k");
+    QUANT_CHECK(cfg.frac_quant8 >= 0 && cfg.frac_quant >= 0 && cfg.frac_quant8 + cfg.frac_quant <= 1,
+                "Invalid native MoE format fractions");
+    emb_ = std::make_unique<Embedding>(cfg.vocab_size, cfg.hidden_size);
     TransformerConfig tcfg;
-    tcfg.hidden_size = cfg_.hidden_size;
-    tcfg.num_heads = cfg_.num_heads;
-    tcfg.head_dim = cfg_.hidden_size / cfg_.num_heads;
-    tcfg.ffn_hidden_size = cfg_.ffn_hidden;
-    tcfg.vocab_size = cfg_.vocab_size;
-    tcfg.max_seq_len = cfg_.max_seq_len;
-    for (int64_t i = 0; i < cfg_.num_layers; i++) {
-#ifdef QUANT_DEBUG
-#endif
-        layers_[i] = std::make_unique<TransformerBlock>(tcfg);
-    }
+    tcfg.hidden_size = cfg.hidden_size;
+    tcfg.num_heads = cfg.num_heads;
+    tcfg.head_dim = cfg.hidden_size / cfg.num_heads;
+    tcfg.ffn_hidden_size = cfg.ffn_hidden;
+    tcfg.vocab_size = cfg.vocab_size;
+    tcfg.max_seq_len = cfg.max_seq_len;
+    for (int64_t i = 0; i < cfg.num_layers; ++i)
+        layers_.push_back(std::make_unique<TransformerBlock>(tcfg));
 
-#ifdef QUANT_DEBUG
-#endif
-    MoEAllConfig mc;
-    mc.variant = MoEVariant::SPARSE_TOPK;
-    mc.num_experts = cfg_.num_experts;
-    mc.top_k = cfg_.top_k;
-    mc.expert_hidden_size = cfg_.ffn_hidden;
-    mc.load_balance_coef = cfg_.load_balance_coef;
-    mc.z_loss_coef = cfg_.z_loss_coef;
-#ifdef QUANT_DEBUG
-#endif
-    moe_ = new SparseMoE(cfg_.hidden_size, mc);
-#ifdef QUANT_DEBUG
-#endif
+    moe::MoEAllConfig mc;
+    mc.num_experts = cfg.num_experts;
+    mc.top_k = cfg.top_k;
+    mc.expert_hidden_size = cfg.ffn_hidden;
+    mc.load_balance_coef = cfg.load_balance_coef;
+    mc.z_loss_coef = cfg.z_loss_coef;
+    moe_ = std::make_unique<moe::SparseMoE>(cfg.hidden_size, mc);
+    norm_ = std::make_unique<RMSNorm>(cfg.hidden_size);
+    lm_head_ = std::make_unique<Linear>(cfg.hidden_size, cfg.vocab_size);
 
-    norm_ = new RMSNorm(cfg_.hidden_size);
-    lm_head_ = new Linear(cfg_.hidden_size, cfg_.vocab_size);
-    head_params_ = (size_t)cfg_.hidden_size * (size_t)cfg_.vocab_size;
-
-#ifdef QUANT_DEBUG
-#endif
-    total_params_ = emb_params_ + head_params_;
+    auto linear = [this](Linear& layer) {
+        params_.push_back(&layer.weight);
+        if (layer.bias.numel()) params_.push_back(&layer.bias);
+    };
+    params_.push_back(&emb_->weight);
     for (auto& l : layers_) {
-        total_params_ += (size_t)cfg_.hidden_size;
-        total_params_ += 4 * (size_t)cfg_.hidden_size * (cfg_.hidden_size / cfg_.num_heads) * cfg_.num_heads;
-        total_params_ += 4 * (cfg_.hidden_size / cfg_.num_heads) * cfg_.num_heads;
-        total_params_ += (size_t)cfg_.hidden_size;
+        params_.push_back(&l->attention_norm.weight);
+        linear(l->attention.q_proj);
+        linear(l->attention.k_proj);
+        linear(l->attention.v_proj);
+        linear(l->attention.o_proj);
+        params_.push_back(&l->ffn_norm.weight);
+        linear(l->ffn.gate_proj);
+        linear(l->ffn.up_proj);
+        linear(l->ffn.down_proj);
     }
-    total_params_ += (size_t)cfg_.num_experts * 3 * (size_t)cfg_.hidden_size * (size_t)cfg_.ffn_hidden;
-    total_params_ += (size_t)cfg_.hidden_size * (size_t)cfg_.num_experts;
-//DBG
-//DBG#ifdef QUANT_DEBUG
-//DBG           (unsigned long long)(total_params_ + 4096),
-//DBG           (unsigned long long)((total_params_ + 4096) * sizeof(float)));
-//DBG    fflush(stdout);
-//DBG#endif
-    temp_deq_ = std::make_unique<float[]>(total_params_ + 4096);
-#ifdef QUANT_DEBUG
-#endif
-
-    printf("[NativeQuantMoE] Config: hidden=%lld layers=%lld experts=%lld top_k=%lld\n",
-           (long long)cfg_.hidden_size, (long long)cfg_.num_layers,
-           (long long)cfg_.num_experts, (long long)cfg_.top_k);
-    printf("[NativeQuantMoE] Total params: %lld (%.2fM)\n",
-           (long long)total_params_, total_params_ / 1e6);
-#ifdef QUANT_DEBUG
-#endif
-}
-
-NativeQuantMoEModel::~NativeQuantMoEModel() {
-    delete emb_;
-    delete moe_;
-    delete norm_;
-    delete lm_head_;
-}
-
-void NativeQuantMoEModel::collect_all_params(std::vector<Tensor*>& params) {
-    params.push_back(&emb_->weight);
-    for (auto& l : layers_) {
-        params.push_back(&l->attention_norm.weight);
-        params.push_back(&l->attention.q_proj.weight);
-        if (l->attention.q_proj.bias.numel() > 0)
-            params.push_back(&l->attention.q_proj.bias);
-        params.push_back(&l->attention.k_proj.weight);
-        if (l->attention.k_proj.bias.numel() > 0)
-            params.push_back(&l->attention.k_proj.bias);
-        params.push_back(&l->attention.v_proj.weight);
-        if (l->attention.v_proj.bias.numel() > 0)
-            params.push_back(&l->attention.v_proj.bias);
-        params.push_back(&l->attention.o_proj.weight);
-        if (l->attention.o_proj.bias.numel() > 0)
-            params.push_back(&l->attention.o_proj.bias);
-        params.push_back(&l->ffn_norm.weight);
+    linear(moe_->router_weight);
+    for (auto& expert : moe_->experts) {
+        linear(expert.gate_proj);
+        linear(expert.up_proj);
+        linear(expert.down_proj);
     }
-    params.push_back(&norm_->weight);
-    params.push_back(&lm_head_->weight);
-    if (lm_head_->bias.numel() > 0)
-        params.push_back(&lm_head_->bias);
+    params_.push_back(&norm_->weight);
+    linear(*lm_head_);
+    for (auto* p : params_) total_params_ += (size_t)p->numel();
+    const auto& e = moe_->experts.front();
+    const size_t per_expert = e.gate_proj.param_count() + e.up_proj.param_count() + e.down_proj.param_count();
+    active_params_ = total_params_ - (cfg.num_experts - cfg.top_k) * per_expert;
 }
+
+NativeQuantMoEModel::~NativeQuantMoEModel() = default;
 
 Tensor NativeQuantMoEModel::forward(const Tensor& input_ids) {
-#ifdef QUANT_DEBUG
-    printf("[DBG:FWD] begin B=%lld S=%lld\n", (long long)input_ids.dim(0), (long long)input_ids.dim(1)); fflush(stdout);
-#endif
     int64_t B = input_ids.dim(0), S = input_ids.dim(1);
     Tensor h = emb_->forward(input_ids);
     h = h.reshape(Shape{B, S, cfg_.hidden_size});
-#ifdef QUANT_DEBUG
-    printf("[DBG:FWD] embedding done, h.rank=%d, h.numel=%lld\n", h.rank(), (long long)h.numel()); fflush(stdout);
-#endif
     Tensor positions(Shape{B, S});
     for (int64_t i = 0; i < B * S; i++) positions.data<float>()[i] = (float)(i % S);
     int64_t head_dim = cfg_.hidden_size / cfg_.num_heads;
     Tensor mask;
     KVCache cache(static_cast<int>(cfg_.num_layers), cfg_.max_seq_len, cfg_.num_heads, head_dim);
+    int layer = 0;
     for (auto& l : layers_) {
         Tensor n = l->attention_norm.forward(h);
-        Tensor a = l->attention.forward(n, positions, mask, cache, 0);
+        Tensor a = l->attention.forward(n, positions, mask, cache, layer++);
         a = AutogradEngine::add_op(a, h);
         Tensor fn = l->ffn_norm.forward(a);
         Tensor f = l->ffn.forward(fn);
@@ -154,99 +139,113 @@ Tensor NativeQuantMoEModel::forward(const Tensor& input_ids) {
 }
 
 void NativeQuantMoEModel::backward(const Tensor& loss) {
-    Tensor& loss_mut = const_cast<Tensor&>(loss);
-    auto& engine = AutogradEngine::instance();
-    engine.backward(loss_mut);
-}
-
-void NativeQuantMoEModel::apply_update(float lr_scale, float lr_weight) {
-    std::vector<Tensor*> params;
-    collect_all_params(params);
-    for (Tensor* t : params) {
-        if (!t || t->numel() == 0) continue;
-        if (!t->has_grad()) continue;
-        float* pd = t->data<float>();
-        const float* gd = t->grad().data<float>();
-        int64_t n = t->numel();
-        float lr = lr_scale * lr_weight;
-        for (int64_t i = 0; i < n; i++) {
-            pd[i] -= lr * gd[i];
-        }
-    }
+    Tensor root = loss;
+    AutogradEngine::instance().backward(root);
 }
 
 void NativeQuantMoEModel::init_from_fp32() {
-    std::vector<Tensor*> params;
-    collect_all_params(params);
-    for (Tensor* t : params) {
-        if (!t || t->numel() == 0) continue;
-        float* d = t->data<float>();
-        int64_t n = t->numel();
-        for (int64_t i = 0; i < n; i++) {
-            d[i] = d[i];
+    weights_.clear();
+    const bool pack = cfg_.block_size == 128 && cfg_.frac_quant8 == 0.0f && cfg_.frac_quant == 1.0f;
+    for (Tensor* p : params_) {
+        p->requires_grad(true);
+        AutogradEngine::instance().register_parameter(p);
+        auto state = std::make_unique<WeightState>();
+        auto store = std::make_unique<NativeQWeightStore>((size_t)p->numel(), cfg_.block_size);
+        if (pack) {
+            store->convert_from_fp32(p->data<float>());
+            state->pack(*store);
+        } else {
+            std::vector<float> sensitivity(store->size());
+            for (size_t i = 0; i < sensitivity.size(); ++i)
+                sensitivity[i] = std::abs(p->data<float>()[i]);
+            store->initialize(p->data<float>(), sensitivity.data(), cfg_.frac_quant8, cfg_.frac_quant);
+        }
+        store->dequantize(p->data<float>());
+        if (!pack) state->mixed = std::move(store);
+        weights_.push_back(std::move(state));
+    }
+}
+
+void NativeQuantMoEModel::apply_update(float lr_scale, float lr_weight) {
+    QUANT_CHECK(weights_.size() == params_.size(), "Native MoE weights are not initialized");
+    if (lr_scale == 0.0f && lr_weight == 0.0f) return;
+    for (size_t i = 0; i < params_.size(); ++i) {
+        Tensor* p = params_[i];
+        if (!p->has_grad()) continue;
+        auto& state = *weights_[i];
+        // Only the integer codes and scales are updated. The model's
+        // float tensors are a compute view, never a master weight copy.
+        if (state.mixed) {
+            state.mixed->apply_quant_update(p->grad().data<float>(), lr_scale, lr_weight);
+            state.mixed->dequantize(p->data<float>());
+        } else {
+            NativeQWeightStore scratch((size_t)p->numel(), 128);
+            state.unpack(scratch);
+            scratch.apply_quant_update(p->grad().data<float>(), lr_scale, lr_weight);
+            state.pack(scratch);
+            scratch.dequantize(p->data<float>());
         }
     }
-    printf("[NativeQuantMoE] init_from_fp32: %zu params initialized\n", params.size());
 }
 
 NativeMoEMetrics NativeQuantMoEModel::step(const float* input_ids, const float* targets,
                                            size_t B, size_t S, float lr_s, float lr_w) {
-    (void)lr_s;
-    (void)lr_w;
-    NativeMoEMetrics m;
-    m.total_params = total_params_;
-    m.active_params = (size_t)(cfg_.top_k * cfg_.ffn_hidden * 3 * 2);
-
-    Tensor inp(Shape{(int64_t)B, (int64_t)S});
-    std::memcpy(inp.data<float>(), input_ids, B * S * sizeof(float));
-    Tensor tgt(Shape{(int64_t)B, (int64_t)S});
-    std::memcpy(tgt.data<float>(), targets, B * S * sizeof(float));
-
-    AutogradEngine::set_enabled(true);
-    Tensor logits = forward(inp);
-    Tensor loss_t = AutogradEngine::cross_entropy_op(logits, tgt);
-    Tensor& loss_mut = const_cast<Tensor&>(loss_t);
-    backward(loss_mut);
+    if (weights_.empty()) init_from_fp32();
     auto& engine = AutogradEngine::instance();
-    engine.clear();
-    AutogradEngine::set_enabled(false);
-
-    m.loss = *(const float*)loss_t.data();
-    return m;
-}
-
-void NativeQuantMoEModel::push_weights() {
-    std::vector<Tensor*> params;
-    collect_all_params(params);
-    for (Tensor* t : params) {
-        if (!t || t->numel() == 0) continue;
-        const float* src = t->data<float>();
-        float* dst = temp_deq_.get();
-        int64_t n = t->numel();
-        std::memcpy(dst, src, n * sizeof(float));
-        dst += n;
+    for (auto* p : params_) {
+        engine.register_parameter(p);
+        if (p->has_grad()) p->zero_grad();
     }
+    Tensor inp({(int64_t)B, (int64_t)S}), tgt(inp.shape());
+    std::memcpy(inp.data(), input_ids, inp.size_bytes());
+    std::memcpy(tgt.data(), targets, tgt.size_bytes());
+    bool enabled = AutogradEngine::enabled();
+    AutogradEngine::set_enabled(true);
+    NativeMoEMetrics metrics;
+    try {
+        Tensor logits = forward(inp);
+        Tensor loss = AutogradEngine::cross_entropy_op(logits, tgt);
+        metrics.loss = loss.data<float>()[0];
+        backward(loss);
+    } catch (...) {
+        engine.clear();
+        AutogradEngine::set_enabled(enabled);
+        throw;
+    }
+    engine.clear();
+    AutogradEngine::set_enabled(enabled);
+    double norm_sq = 0;
+    for (const Tensor* p : params_) {
+        if (!p->has_grad()) continue;
+        const auto& grad = p->grad();
+        const float* g = grad.data<float>();
+        for (int64_t i = 0; i < grad.numel(); ++i) norm_sq += (double)g[i] * g[i];
+    }
+    metrics.grad_norm = (float)std::sqrt(norm_sq);
+    metrics.total_params = total_params_;
+    metrics.active_params = active_params_;
+    QUANT_CHECK(std::isfinite(metrics.grad_norm) && std::isfinite(metrics.loss), "Non-finite native MoE step");
+    apply_update(lr_s, lr_w);
+    return metrics;
 }
 
-void NativeQuantMoEModel::pull_gradients() {
-    std::vector<Tensor*> params;
-    collect_all_params(params);
-    for (Tensor* t : params) {
-        if (!t || t->numel() == 0) continue;
-        if (!t->has_grad()) {
-            Tensor g(t->shape());
-            g.zero_();
-            t->set_grad(g);
+size_t NativeQuantMoEModel::weight_bytes() const {
+    if (weights_.empty()) return total_params_ * sizeof(float);
+    size_t bytes = 0;
+    for (const auto& w : weights_) {
+        if (w->mixed) {
+            bytes += w->mixed->size() + w->mixed->num_blocks() * (sizeof(float) + sizeof(NativeFormat));
+        } else {
+            bytes += w->packed.size() * sizeof(WeightState::Block);
         }
     }
+    return bytes;
 }
 
 void NativeQuantMoEModel::print_memory_report() const {
-    size_t weight_bytes = total_params_ * sizeof(float);
-    size_t quant_bytes = total_params_ / 8 * 3;
-    printf("[MEMORY] FP32 weights: %.2f MB\n", weight_bytes / 1e6);
-    printf("[MEMORY] Quant 1.50 BPW:  %.2f MB\n", quant_bytes / 1e6);
-    printf("[MEMORY] Savings:       %.1fx\n", (float)weight_bytes / quant_bytes);
+    const size_t bytes = weight_bytes();
+    std::printf("[MEMORY] Weight representation: %zu bytes (%.3f BPW; excludes FP32 compute views and gradients)\n",
+                bytes, 8.0 * (double)bytes / (double)total_params_);
 }
 
 } // namespace native

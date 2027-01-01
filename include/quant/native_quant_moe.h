@@ -18,6 +18,7 @@ struct NativeMoEConfig {
     float load_balance_coef = 0.01f;
     float z_loss_coef = 0.001f;
     size_t block_size = 128;
+    // Pure ternary (0, 1) with 128 weights/block uses the packed 2 BPW store.
     float frac_quant8 = 0.01f;
     float frac_quant = 0.95f;
     int64_t vocab_size = 256;
@@ -49,29 +50,22 @@ public:
     NativeMoEMetrics step(const float* input_ids, const float* targets,
                           size_t B, size_t S, float lr_s, float lr_w);
     size_t total_params() const { return total_params_; }
+    size_t weight_bytes() const;
     void print_memory_report() const;
 
 private:
     NativeMoEConfig cfg_;
-    Embedding* emb_;
+    std::unique_ptr<Embedding> emb_;
     std::vector<std::unique_ptr<TransformerBlock>> layers_;
-    RMSNorm* norm_;
-    Linear* lm_head_;
-    moe::SparseMoE* moe_;
+    std::unique_ptr<RMSNorm> norm_;
+    std::unique_ptr<Linear> lm_head_;
+    std::unique_ptr<moe::SparseMoE> moe_;
 
-    size_t num_moe_stores_;
-    std::unique_ptr<NativeQWeightStore> emb_store_;
-    std::unique_ptr<NativeQWeightStore> head_store_;
-    std::vector<std::unique_ptr<NativeQWeightStore>> moe_expert_stores_;
-
-    std::unique_ptr<float[]> temp_deq_;
-    size_t total_params_;
-    size_t emb_params_;
-    size_t head_params_;
-
-    void collect_all_params(std::vector<Tensor*>& params);
-    void push_weights();
-    void pull_gradients();
+    struct WeightState;
+    std::vector<Tensor*> params_;
+    std::vector<std::unique_ptr<WeightState>> weights_;
+    size_t total_params_ = 0;
+    size_t active_params_ = 0;
 };
 
 } // namespace native
