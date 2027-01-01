@@ -3,6 +3,7 @@
 #include "quant/autograd.h"
 
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstring>
 
@@ -30,77 +31,36 @@ std::vector<Tensor> ScaledDotProductAttentionFunction::forward(const std::vector
 
     float scale = 1.0f / std::sqrt((float) D_);
 
-    Tensor score({ B_, H_, S_, S_full_ }, DType::F32);
     Tensor attn_weights({ B_, H_, S_, S_full_ }, DType::F32);
     Tensor attn_out({ B_, H_, S_, D_ }, DType::F32);
 
     const float * qd = Q.data<float>();
     const float * kd = K.data<float>();
     const float * vd = V.data<float>();
-    float * sd = score.data<float>();
-    float * wd = attn_weights.data<float>();
-    float * od = attn_out.data<float>();
-
     const bool causal = (S_full_ == S_);
-    for (int64_t b = 0; b < B_; b++) {
-        for (int64_t h = 0; h < H_; h++) {
-            int64_t kh = h % KV_H_;
-            int64_t h_base = (b * H_ + h) * S_ * S_full_;
-            int64_t kh_off = (b * KV_H_ + kh) * S_full_ * D_;
-            for (int64_t s = 0; s < S_; s++) {
-                int64_t q_off = ((b * H_ + h) * S_ + s) * D_;
-                int64_t score_row = h_base + s * S_full_;
-                for (int64_t t = 0; t < S_full_; t++) {
-                    if (causal && t > s) {
-                        sd[score_row + t] = -FLT_MAX / 4.0f;
-                        continue;
-                    }
-                    int64_t k_off = kh_off + t * D_;
+    for (int64_t b = 0; b < B_; ++b) {
+        for (int64_t h = 0; h < H_; ++h) {
+            const int64_t kh = (b * KV_H_ + h % KV_H_) * S_full_ * D_;
+            for (int64_t s = 0; s < S_; ++s) {
+                const int64_t row = (b * H_ + h) * S_ + s;
+                const int64_t live = causal ? s + 1 : S_full_;
+                const float * q = qd + row * D_;
+                float * weights = attn_weights.data<float>() + row * S_full_;
+                for (int64_t t = 0; t < live; ++t) {
+                    const float * k = kd + kh + t * D_;
                     float sum = 0;
-                    for (int64_t d = 0; d < D_; d++)
-                        sum += qd[q_off + d] * kd[k_off + d];
-                    sd[score_row + t] = sum * scale;
+                    for (int64_t d = 0; d < D_; ++d)
+                        sum += q[d] * k[d];
+                    weights[t] = sum * scale;
                 }
-            }
-        }
-    }
-
-    for (int64_t b = 0; b < B_; b++) {
-        for (int64_t h = 0; h < H_; h++) {
-            int64_t h_base = (b * H_ + h) * S_ * S_full_;
-            for (int64_t s = 0; s < S_; s++) {
-                int64_t row = h_base + s * S_full_;
-                if (causal) {
-                    // Compute multiplier (same family as the causal-skip
-                    // patch): a causal row has s+1 live entries; the old
-                    // path softmaxed the full S_full row and then
-                    // renormalized (~4S work per row where 3(s+1) suffices).
-                    // Masked entries are still zeroed so the buffer
-                    // invariant downstream readers rely on holds.
-                    const int64_t live = s + 1;
-                    softmax_forward_avx2(wd + row, sd + row, live);
-                    for (int64_t t = live; t < S_full_; t++)
-                        wd[row + t] = 0.0f;
-                } else {
-                    softmax_forward_avx2(wd + row, sd + row, S_full_);
-                }
-            }
-        }
-    }
-
-    for (int64_t b = 0; b < B_; b++) {
-        for (int64_t h = 0; h < H_; h++) {
-            int64_t kh = h % KV_H_;
-            int64_t h_base = (b * H_ + h) * S_ * S_full_;
-            int64_t kh_off = (b * KV_H_ + kh) * S_full_ * D_;
-            for (int64_t s = 0; s < S_; s++) {
-                int64_t row = h_base + s * S_full_;
-                int64_t out_off = ((b * H_ + h) * S_ + s) * D_;
-                for (int64_t d = 0; d < D_; d++) {
+                // In-place softmax leaves the zero-initialized masked suffix untouched.
+                softmax_forward_avx2(weights, weights, live);
+                float * out = attn_out.data<float>() + row * D_;
+                for (int64_t d = 0; d < D_; ++d) {
                     float sum = 0;
-                    for (int64_t t = 0; t < (causal ? s + 1 : S_full_); t++)
-                        sum += wd[row + t] * vd[kh_off + t * D_ + d];
-                    od[out_off + d] = sum;
+                    for (int64_t t = 0; t < live; ++t)
+                        sum += weights[t] * vd[kh + t * D_ + d];
+                    out[d] = sum;
                 }
             }
         }
@@ -128,103 +88,51 @@ std::vector<Tensor> ScaledDotProductAttentionFunction::backward(const std::vecto
     Tensor dQ({ B_, H_, S_, D_ }, DType::F32);
     Tensor dK({ B_, KV_H_, S_full_, D_ }, DType::F32);
     Tensor dV({ B_, KV_H_, S_full_, D_ }, DType::F32);
-    dQ.zero_();
-    dK.zero_();
-    dV.zero_();
-
-    float scale = 1.0f / std::sqrt((float) D_);
-    int64_t H = H_, KV_H = KV_H_, S = S_, S_full = S_full_, D = D_;
-    int64_t B = B_;
-
-    // Match forward: rectangular attention uses every key. For causal
-    // rows, masked probabilities and their score gradients are zero.
-    const bool causal = (S_full == S);
-    Tensor d_aw({ B, H, S, S_full }, DType::F32);
-    float * daw = d_aw.data<float>();
-
-    for (int64_t b = 0; b < B; b++) {
-        for (int64_t h = 0; h < H; h++) {
-            int64_t kh = h % KV_H;
-            int64_t h_base = (b * H + h) * S * S_full;
-            int64_t kh_off = (b * KV_H + kh) * S_full * D;
-            for (int64_t s = 0; s < S; s++) {
-                int64_t row = h_base + s * S_full;
-                int64_t d_out_off = ((b * H + h) * S + s) * D;
-                for (int64_t t = 0; t < (causal ? s + 1 : S_full); t++) {
+    const float scale = 1.0f / std::sqrt((float) D_);
+    const bool causal = S_full_ == S_;
+    // Each head consumes its score gradient before the next head starts.
+    // Keep the per-head reduction order when several heads share K and V.
+    Tensor scores({ S_, S_full_ });
+    for (int64_t b = 0; b < B_; ++b) {
+        for (int64_t h = 0; h < H_; ++h) {
+            const int64_t kh = (b * KV_H_ + h % KV_H_) * S_full_ * D_;
+            const int64_t base = (b * H_ + h) * S_;
+            for (int64_t s = 0; s < S_; ++s) {
+                const int64_t live = causal ? s + 1 : S_full_;
+                const float * weights = wd + (base + s) * S_full_;
+                const float * g = dd + (base + s) * D_;
+                float * ds = scores.data<float>() + s * S_full_;
+                for (int64_t t = 0; t < live; ++t) {
                     float sum = 0;
-                    for (int64_t d = 0; d < D; d++)
-                        sum += dd[d_out_off + d] * vd[kh_off + t * D + d];
-                    daw[row + t] = sum;
+                    for (int64_t d = 0; d < D_; ++d)
+                        sum += g[d] * vd[kh + t * D_ + d];
+                    ds[t] = sum;
                 }
-            }
-        }
-    }
-
-    Tensor d_score({ B_, H_, S_, S_full_ }, DType::F32);
-    float * ds = d_score.data<float>();
-    for (int64_t b = 0; b < B_; b++) {
-        for (int64_t h = 0; h < H_; h++) {
-            int64_t h_base = (b * H_ + h) * S_ * S_full_;
-            for (int64_t s = 0; s < S_; s++) {
-                int64_t row = h_base + s * S_full_;
                 float dot = 0;
-                for (int64_t t = 0; t < (causal ? s + 1 : S_full_); t++)
-                    dot += wd[row + t] * daw[row + t];
-                for (int64_t t = 0; t < (causal ? s + 1 : S_full_); t++)
-                    ds[row + t] = wd[row + t] * (daw[row + t] - dot);
-            }
-        }
-    }
+                for (int64_t t = 0; t < live; ++t)
+                    dot += weights[t] * ds[t];
+                for (int64_t t = 0; t < live; ++t)
+                    ds[t] = weights[t] * (ds[t] - dot);
 
-    for (int64_t b = 0; b < B_; b++) {
-        for (int64_t h = 0; h < H_; h++) {
-            int64_t kh = h % KV_H_;
-            int64_t h_base = (b * H_ + h) * S_ * S_full_;
-            int64_t kh_off = (b * KV_H_ + kh) * S_full_ * D_;
-            for (int64_t s = 0; s < S_; s++) {
-                int64_t row = h_base + s * S_full_;
-                int64_t dq_off = ((b * H_ + h) * S_ + s) * D_;
-                for (int64_t d = 0; d < D_; d++) {
+                for (int64_t d = 0; d < D_; ++d) {
                     float sum = 0;
-                    for (int64_t t = 0; t < (causal ? s + 1 : S_full_); t++)
-                        sum += ds[row + t] * kd[kh_off + t * D_ + d];
-                    dQ.data<float>()[dq_off + d] = sum * scale;
+                    for (int64_t t = 0; t < live; ++t)
+                        sum += ds[t] * kd[kh + t * D_ + d];
+                    dQ.data<float>()[(base + s) * D_ + d] = sum * scale;
                 }
             }
-        }
-    }
-
-    for (int64_t b = 0; b < B_; b++) {
-        for (int64_t h = 0; h < H_; h++) {
-            int64_t kh = h % KV_H_;
-            int64_t h_base = (b * H_ + h) * S_ * S_full_;
-            int64_t kh_off = (b * KV_H_ + kh) * S_full_ * D_;
-            for (int64_t t = 0; t < S_full_; t++) {
-                for (int64_t d = 0; d < D_; d++) {
+            for (int64_t t = 0; t < S_full_; ++t) {
+                for (int64_t d = 0; d < D_; ++d) {
                     float sum = 0;
-                    for (int64_t s = causal ? t : 0; s < S_; s++) {
-                        int64_t row = h_base + s * S_full_;
-                        sum += ds[row + t] * qd[((b * H_ + h) * S_ + s) * D_ + d];
-                    }
-                    dK.data<float>()[kh_off + t * D_ + d] += sum * scale;
+                    for (int64_t s = causal ? t : 0; s < S_; ++s)
+                        sum += scores.data<float>()[s * S_full_ + t] * qd[(base + s) * D_ + d];
+                    dK.data<float>()[kh + t * D_ + d] += sum * scale;
                 }
-            }
-        }
-    }
-
-    for (int64_t b = 0; b < B_; b++) {
-        for (int64_t h = 0; h < H_; h++) {
-            int64_t kh = h % KV_H_;
-            int64_t h_base = (b * H_ + h) * S_ * S_full_;
-            int64_t kh_off = (b * KV_H_ + kh) * S_full_ * D_;
-            for (int64_t t = 0; t < S_full_; t++) {
-                for (int64_t d = 0; d < D_; d++) {
+                for (int64_t d = 0; d < D_; ++d) {
                     float sum = 0;
-                    for (int64_t s = causal ? t : 0; s < S_; s++) {
-                        int64_t row = h_base + s * S_full_;
-                        sum += wd[row + t] * dd[((b * H_ + h) * S_ + s) * D_ + d];
-                    }
-                    dV.data<float>()[kh_off + t * D_ + d] += sum;
+                    for (int64_t s = causal ? t : 0; s < S_; ++s)
+                        sum += wd[(base + s) * S_full_ + t] * dd[(base + s) * D_ + d];
+                    dV.data<float>()[kh + t * D_ + d] += sum;
                 }
             }
         }
@@ -237,69 +145,45 @@ std::vector<Tensor> ScaledDotProductAttentionFunction::backward(const std::vecto
 // MatMulFunction
 // ========================================================================
 
+namespace {
+
+// All three GEMMs overwrite their full output, including reduction tails.
+Tensor matrix_output(int64_t rows, int64_t cols) {
+    QUANT_CHECK(rows >= 0 && rows <= INT_MAX && cols >= 0 && cols <= INT_MAX &&
+                (uint64_t) rows * cols <= SIZE_MAX / sizeof(float), "matmul: invalid dimensions");
+    return Tensor({ rows, cols }, std::make_shared<Buffer>((size_t) rows * cols * sizeof(float)));
+}
+
+}  // namespace
+
 std::vector<Tensor> MatMulFunction::forward(const std::vector<Tensor> & inputs) {
     saved = inputs;
     const Tensor & a = inputs[0];
     const Tensor & b = inputs[1];
-    int64_t M = a.dim(0);
-    int64_t K = a.dim(1);
-    int64_t N = b.dim(0);  // weights are stored row-major {N, K} = {out, in}
-    Tensor out({ M, N }, DType::F32);
-    // Compute multiplier: every Linear layer in the training path rode the
-    // SCALAR gemm even in an AVX2 build, while kernel::avx2_gemm_bt (the
-    // 8-wide FMA dot-product over K, same {N,K} weight layout) sat compiled
-    // and unused everywhere except one backend shim. Dispatch to it; on
-    // non-AVX2 builds its fallback is scalar_gemm_bt itself.
+    const int64_t M = a.dim(0), N = b.dim(0), K = a.dim(1);
+    QUANT_CHECK(K == b.dim(1) && K >= 0 && K <= INT_MAX, "matmul: invalid inner dimension");
+    Tensor out = matrix_output(M, N);
     kernel::avx2_gemm_bt(a.data<float>(), b.data<float>(), out.data<float>(), (int) M, (int) N, (int) K);
     return { out };
 }
 
 std::vector<Tensor> MatMulFunction::backward(const std::vector<Tensor> & grad_output) {
-    const Tensor & g_orig = grad_output[0];
     const Tensor & a = saved[0];
     const Tensor & b = saved[1];
-    int64_t M = a.dim(0);
-    int64_t K = a.dim(1);
-    int64_t N = b.dim(0);
-    Tensor g = g_orig;
-    if (g_orig.rank() > 2) {
-        g = g_orig.reshape(Shape{ M, N });
+    const int M = (int) a.dim(0), N = (int) b.dim(0), K = (int) a.dim(1);
+    QUANT_CHECK(grad_output[0].numel() == (int64_t) M * N, "matmul: gradient size mismatch");
+    const float * g = grad_output[0].data<float>();
+    // Linear stores W as {out, in}: dX = G W and dW = G^T X.
+    std::vector<Tensor> grads(2);
+    if (need_input_grad_) {
+        grads[0] = matrix_output(M, K);
+        kernel::avx2_gemm(g, b.data<float>(), grads[0].data<float>(), M, K, N);
     }
-    // Compute multiplier (same family as M2 in forward): both backward
-    // products were naive stride-K/stride-N scalar loops while the
-    // register-blocked kernel::avx2_gemm sat unused. Re-express each as the
-    // one GEMM shape avx2_gemm speaks (A {P,Q} row-major x B {Q,R} row-major
-    // -> C {P,R}) and pay exactly one transpose per call:
-    //   dA {M,K} = g {M,N} @ B^T {K,N}     — transpose B ({N,K} -> {K,N})
-    //   dB {N,K} = g^T {N,M} @ a {M,K}     — transpose g ({M,N} -> {N,M})
-    // Fall back to the scalar loops on non-AVX2 builds (avx2_gemm itself
-    // does not fall back for the {P,R} form, unlike avx2_gemm_bt).
-    Tensor ga({ M, K });
-    {
-        // dA[m,k] = sum_n g[m,n] * B[n,k] with B = W {N,K} (out,in). The
-        // kernel wants Bmat {inner=N, out=K} row-major — which is exactly W as
-        // stored. No transpose here (the first version transposed anyway and
-        // swapped the kernel arguments into the wrong shape, caught by
-        // test_autograd on Linux/Windows CI: dA off by ~0.3 absolute while dB
-        // was exact).
-        kernel::avx2_gemm(g.data<float>(), b.data<float>(), ga.data<float>(), (int) M, (int) K, (int) N);
+    if (need_weight_grad_) {
+        grads[1] = matrix_output(N, K);
+        kernel::avx2_gemm_at(g, a.data<float>(), grads[1].data<float>(), N, K, M);
     }
-    // dB[n,k] = sum_m g[m,n] * a[m,k]   (B stays {N, K})
-    Tensor gb({ N, K });
-    {
-        static thread_local std::vector<float> gt;
-        const size_t need = (size_t) M * (size_t) N;
-        if (gt.size() < need)
-            gt.resize(need);
-        const float * gd = g.data<float>();
-        for (int64_t m = 0; m < M; ++m) {
-            const float * row = gd + m * N;
-            for (int64_t n = 0; n < N; ++n)
-                gt[(size_t) (n * M + m)] = row[n];
-        }
-        kernel::avx2_gemm(gt.data(), a.data<float>(), gb.data<float>(), (int) N, (int) K, (int) M);
-    }
-    return { ga, gb };
+    return grads;
 }
 
 // ========================================================================

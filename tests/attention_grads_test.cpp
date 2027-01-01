@@ -142,5 +142,5 @@ int main() {
     run_case("causal L=513", 1, 1, 1, 513, 513, 4, 61);
 
     std::printf("=== attention gradient checks done ===\n");
-    return 0;
+    return TEST_REPORT() > 0 ? 1 : 0;
 }

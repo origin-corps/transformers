@@ -36,10 +36,11 @@ static inline void softmax_forward_avx2(float* output, const float* input, int64
     }
 
     float sum_exp = 0;
+    i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     __m256 vmax = _mm256_set1_ps(max_val);
     __m256 vsum = _mm256_setzero_ps();
-    for (i = 0; i + 8 <= cols; i += 8) {
+    for (; i + 8 <= cols; i += 8) {
         __m256 v = _mm256_loadu_ps(input + i);
         v = _mm256_sub_ps(v, vmax);
         v = _mm256_exp_ps(v);
@@ -49,11 +50,6 @@ static inline void softmax_forward_avx2(float* output, const float* input, int64
     float sum_arr[8];
     _mm256_storeu_ps(sum_arr, vsum);
     for (int j = 0; j < 8; j++) sum_exp += sum_arr[j];
-#else
-    for (i = 0; i < cols; i++) {
-        output[i] = std::exp(input[i] - max_val);
-        sum_exp += output[i];
-    }
 #endif
     for (; i < cols; i++) {
         output[i] = std::exp(input[i] - max_val);
@@ -61,9 +57,10 @@ static inline void softmax_forward_avx2(float* output, const float* input, int64
     }
 
     float inv_sum = 1.0f / (sum_exp + 1e-10f);
+    i = 0;
 #if defined(QUANT_AVX2) || defined(__AVX2__)
     __m256 v_inv = _mm256_set1_ps(inv_sum);
-    for (i = 0; i + 8 <= cols; i += 8) {
+    for (; i + 8 <= cols; i += 8) {
         __m256 v = _mm256_loadu_ps(output + i);
         v = _mm256_mul_ps(v, v_inv);
         _mm256_storeu_ps(output + i, v);
@@ -99,8 +96,13 @@ private:
 
 class MatMulFunction : public AutogradFunction {
 public:
+    MatMulFunction(bool need_input_grad = true, bool need_weight_grad = true)
+        : need_input_grad_(need_input_grad), need_weight_grad_(need_weight_grad) {}
     std::vector<Tensor> forward(const std::vector<Tensor>& inputs) override;
     std::vector<Tensor> backward(const std::vector<Tensor>& grad_output) override;
+
+private:
+    bool need_input_grad_, need_weight_grad_;
 };
 
 // ========================================================================
