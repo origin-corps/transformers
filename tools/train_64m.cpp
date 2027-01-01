@@ -81,17 +81,38 @@ int main(int argc, char ** argv) {
     int64_t V = mcfg.vocab_size;
     int64_t max_tokens = 65536000000;  // 65.5B tokens = 2 epochs
     int64_t warmup_tokens = 67108864;  // 64M tokens warmup (~1 epoch over 64M)
+    int64_t log_every = 50;            // loss line cadence (--log-every)
+    int64_t max_steps = 0;             // >0 caps steps (--steps), for small anchors
 
-    // For testing: limit to a few steps
+    // For testing: limit to a few steps. All overrides are explicit flags so the
+    // defaults above stay bit-identical for the full run; small-RAM hosts pass
+    // --batch-size/--seq-len/--steps instead of relying on new defaults (D-85:
+    // an anchor must be reproducible from the exact command line).
     bool quick_test = false;
     for (int a = 1; a < argc; a++) {
         if (strcmp(argv[a], "--test") == 0) {
             quick_test = true;
             max_tokens = B * S * 5;  // just 5 batches
             printf("  QUICK TEST MODE: %lld tokens\n", (long long) max_tokens);
-            break;
+        } else if (strcmp(argv[a], "--batch-size") == 0 && a + 1 < argc) {
+            B = atoll(argv[++a]);
+        } else if (strcmp(argv[a], "--seq-len") == 0 && a + 1 < argc) {
+            S = atoll(argv[++a]);
+        } else if (strcmp(argv[a], "--max-tokens") == 0 && a + 1 < argc) {
+            max_tokens = atoll(argv[++a]);
+        } else if (strcmp(argv[a], "--steps") == 0 && a + 1 < argc) {
+            max_steps = atoll(argv[++a]);
+        } else if (strcmp(argv[a], "--log-every") == 0 && a + 1 < argc) {
+            log_every = atoll(argv[++a]);
+        } else if (strcmp(argv[a], "--help") == 0) {
+            printf("Usage: train_64m [--test] [--batch-size N] [--seq-len N]\\n"
+                   "                 [--max-tokens N] [--steps N] [--log-every N]\\n");
+            return 0;
         }
     }
+    if (quick_test && max_steps <= 0) max_steps = 5;
+    if (max_steps > 0 && max_steps * B * S < max_tokens) max_tokens = max_steps * B * S;
+    if (log_every < 1) log_every = 1;
 
     DenseModel model(mcfg);
     int64_t total_params = model.param_count();
@@ -286,7 +307,7 @@ int main(int argc, char ** argv) {
         total_tokens += B * S;
         step++;
 
-        if (step % 50 == 0) {
+        if (step % log_every == 0) {
             double el = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
             double tps = total_tokens / el;
             int64_t pct = total_tokens * 100 / max_tokens;
