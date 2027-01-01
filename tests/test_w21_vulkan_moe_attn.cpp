@@ -1,5 +1,5 @@
 // W2.1 probe: verify Vulkan moe_gather/moe_scatter_add/flash_attention numerically
-// against CPU reference on THIS host's Vulkan device. Build ad-hoc, run once.
+// against the CPU reference on this host's Vulkan device.
 #include "quant/gpu_compute.h"
 #include <cstdio>
 #include <cmath>
@@ -8,12 +8,24 @@
 using namespace quant::gpu;
 
 static float maxdiff(const float* a, const float* b, size_t n) {
-    float m = 0; for (size_t i = 0; i < n; i++) m = std::fmax(m, std::fabs(a[i]-b[i])); return m;
+    float m = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!std::isfinite(a[i]) || !std::isfinite(b[i])) return INFINITY;
+        m = std::fmax(m, std::fabs(a[i]-b[i]));
+    }
+    return m;
 }
 
 int main() {
     VulkanBackend& vk = get_vulkan_backend();
-    if (!vk.init() || !vk.compute_ready()) { printf("Vulkan not available or shaders invalid\n"); return 2; }
+    if (!vk.init() && vk.no_device_found()) {
+        printf("SKIP: no Vulkan loader, compatible driver or device\n");
+        return 77;
+    }
+    if (!vk.compute_ready()) {
+        printf("Vulkan initialization or shader validation failed\n");
+        return 2;
+    }
     std::mt19937 rng(7); std::uniform_real_distribution<float> U(-1.f, 1.f);
 
     // --- moe_gather: T=4 K=2 D=8, idx in [0,4) unique

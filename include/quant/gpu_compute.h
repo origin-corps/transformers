@@ -97,6 +97,8 @@ public:
     // True when the device is up AND the embedded compute shaders passed
     // structural validation. is_initialized() only speaks about the device.
     bool compute_ready() const;
+    // After a failed init, distinguish a missing loader/driver/device from a backend error.
+    bool no_device_found() const;
     void shutdown();
 
     void* allocate(size_t bytes);
