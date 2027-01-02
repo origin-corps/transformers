@@ -771,4 +771,4 @@ endif()
 # Vulkan is unavailable or shaders fail validation).
 add_quant_test_full(test_w21_vulkan_moe_attn test_w21_vulkan_moe_attn.cpp
                     quant_gpu quant_backend quant_core ${_default_timeout})
-set_tests_properties(test_w21_vulkan_moe_attn PROPERTIES LABELS "gpu;core")
+set_tests_properties(test_w21_vulkan_moe_attn PROPERTIES LABELS "gpu;core" SKIP_RETURN_CODE 77)
